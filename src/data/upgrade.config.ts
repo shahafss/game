@@ -1,30 +1,45 @@
 import type { Rarity } from "@/types/item";
 import { MAX_ITEM_LEVEL } from "@/types/item";
 
-export const UPGRADE_SUCCESS_CHANCE: Readonly<Record<number, number>> = Object.freeze({
-  0: 1.0,
-  1: 1.0,
-  2: 1.0,
-  3: 1.0,
-  4: 0.9,
-  5: 0.9,
-  6: 0.9,
-  7: 0.6,
-  8: 0.6,
-  9: 0.6,
-  10: 0.5,
-});
+export interface UpgradeBracket {
+  fromLevelInclusive: number;
+  toLevelInclusive: number;
+  diamondCost: number;
+  successChance: number;
+  demoteOnFailure: boolean;
+}
 
-export const getSuccessChance = (currentLevel: number): number => {
-  if (currentLevel < 0) return 1.0;
-  if (currentLevel >= MAX_ITEM_LEVEL) return UPGRADE_SUCCESS_CHANCE[MAX_ITEM_LEVEL];
-  return UPGRADE_SUCCESS_CHANCE[currentLevel] ?? 0;
+export const UPGRADE_BRACKETS: readonly UpgradeBracket[] = [
+  { fromLevelInclusive: 0, toLevelInclusive: 2, diamondCost: 1, successChance: 1.0, demoteOnFailure: false },
+  { fromLevelInclusive: 3, toLevelInclusive: 5, diamondCost: 2, successChance: 0.9, demoteOnFailure: true },
+  { fromLevelInclusive: 6, toLevelInclusive: 8, diamondCost: 4, successChance: 0.6, demoteOnFailure: true },
+  { fromLevelInclusive: 9, toLevelInclusive: 9, diamondCost: 10, successChance: 0.5, demoteOnFailure: true },
+] as const;
+
+const resolveBracket = (currentLevel: number): UpgradeBracket | null => {
+  if (currentLevel < 0 || currentLevel >= MAX_ITEM_LEVEL) return null;
+  for (const bracket of UPGRADE_BRACKETS) {
+    if (
+      currentLevel >= bracket.fromLevelInclusive &&
+      currentLevel <= bracket.toLevelInclusive
+    ) {
+      return bracket;
+    }
+  }
+  return null;
 };
 
-export const diamondCostForUpgrade = (currentLevel: number): number => {
-  const clamped = Math.max(0, currentLevel);
-  return Math.round(10 * Math.pow(1.35, clamped));
-};
+export const getUpgradeBracket = (currentLevel: number): UpgradeBracket | null =>
+  resolveBracket(currentLevel);
+
+export const diamondCostForUpgrade = (currentLevel: number): number =>
+  resolveBracket(currentLevel)?.diamondCost ?? 0;
+
+export const getSuccessChance = (currentLevel: number): number =>
+  resolveBracket(currentLevel)?.successChance ?? 0;
+
+export const canUpgradeLevel = (currentLevel: number): boolean =>
+  resolveBracket(currentLevel) !== null;
 
 export const DISMANTLE_DIAMOND_REFUND_RATIO = 0.75;
 

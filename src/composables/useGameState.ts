@@ -1,0 +1,268 @@
+import { computed, reactive, readonly, ref, toRaw, watch } from "vue";
+import { nanoid } from "nanoid";
+import type { Item, EquipSlot, Rarity } from "@/types/item";
+import type { ItemId } from "@/types/ids";
+import { toItemId } from "@/types/ids";
+import type { CurrencyDelta } from "@/types/currency";
+import type { SaveFileV1 } from "@/types/save";
+import { createEmptySave } from "@/types/save";
+import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog";
+import { RARITY_CONFIG } from "@/data/rarity.config";
+import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence";
+
+interface GameStateContainer {
+  gold: number;
+  diamonds: number;
+  inventory: Item[];
+  equipped: Partial<Record<EquipSlot, ItemId>>;
+  skillTree: Record<string, number>;
+  highestWave: number;
+  updatedAt: number;
+}
+
+interface GameStateSnapshot {
+  gold: number;
+  diamonds: number;
+  inventory: Item[];
+  equipped: Partial<Record<EquipSlot, ItemId>>;
+  skillTree: Record<string, number>;
+  highestWave: number;
+}
+
+export interface CreateItemOptions {
+  baseId: string;
+  rarity: Rarity;
+  level?: number;
+  investedDiamonds?: number;
+}
+
+type Listener = (snapshot: GameStateSnapshot) => void;
+
+const initial: GameStateContainer = {
+  ...createEmptySave(),
+};
+
+const state = reactive<GameStateContainer>(initial);
+const isReady = ref(false);
+const listeners = new Set<Listener>();
+const saver = createDebouncedSaver(250);
+
+const rollRarityStats = (rarity: Rarity, baseStats: Item["baseStats"]): Item["baseStats"] => {
+  const multiplier = RARITY_CONFIG[rarity].statMultiplier;
+  const scaled: Item["baseStats"] = {};
+  for (const [key, value] of Object.entries(baseStats)) {
+    if (typeof value !== "number") continue;
+    scaled[key as keyof Item["baseStats"]] = Math.round(value * multiplier * 100) / 100;
+  }
+  return scaled;
+};
+
+export const createItem = ({
+  baseId,
+  rarity,
+  level = 0,
+  investedDiamonds = 0,
+}: CreateItemOptions): Item => {
+  const base = getItemBase(baseId);
+  if (!base) {
+    throw new Error(`Unknown item baseId: ${baseId}`);
+  }
+  return {
+    id: toItemId(nanoid(10)),
+    baseId: base.baseId,
+    slot: base.slot,
+    rarity,
+    level,
+    baseStats: rollRarityStats(rarity, base.baseStats),
+    investedDiamonds,
+  };
+};
+
+const toSnapshot = (): GameStateSnapshot => ({
+  gold: state.gold,
+  diamonds: state.diamonds,
+  inventory: state.inventory.map((item) => ({ ...item, baseStats: { ...item.baseStats } })),
+  equipped: { ...state.equipped },
+  skillTree: { ...state.skillTree },
+  highestWave: state.highestWave,
+});
+
+const toSaveFile = (): SaveFileV1 => ({
+  version: 1,
+  gold: state.gold,
+  diamonds: state.diamonds,
+  inventory: toRaw(state.inventory).map((item) => ({
+    ...toRaw(item),
+    baseStats: { ...toRaw(item.baseStats) },
+  })),
+  equipped: { ...toRaw(state.equipped) },
+  skillTree: { ...toRaw(state.skillTree) },
+  highestWave: state.highestWave,
+  updatedAt: Date.now(),
+});
+
+const notifyListeners = (): void => {
+  if (listeners.size === 0) return;
+  const snap = toSnapshot();
+  for (const listener of listeners) listener(snap);
+};
+
+watch(
+  () => toSaveFile(),
+  (save) => {
+    if (!isReady.value) return;
+    saver.schedule(save);
+    notifyListeners();
+  },
+  { deep: true },
+);
+
+const hydrate = async (): Promise<void> => {
+  const save = await loadSave();
+  state.gold = save.gold;
+  state.diamonds = save.diamonds;
+  state.inventory.splice(0, state.inventory.length, ...save.inventory);
+  state.equipped = { ...save.equipped };
+  state.skillTree = { ...save.skillTree };
+  state.highestWave = save.highestWave;
+  state.updatedAt = save.updatedAt;
+  isReady.value = true;
+};
+
+let hydratePromise: Promise<void> | null = null;
+const ensureHydrated = (): Promise<void> => {
+  if (!hydratePromise) hydratePromise = hydrate();
+  return hydratePromise;
+};
+
+void ensureHydrated();
+
+export const findItem = (itemId: ItemId): Item | undefined =>
+  state.inventory.find((item) => item.id === itemId);
+
+export const canAfford = (delta: CurrencyDelta): boolean => {
+  const goldCost = delta.gold ?? 0;
+  const diamondCost = delta.diamonds ?? 0;
+  return state.gold >= goldCost && state.diamonds >= diamondCost;
+};
+
+const clampAtZero = (n: number): number => (n < 0 ? 0 : n);
+
+export const addCurrency = (delta: CurrencyDelta): void => {
+  state.gold = clampAtZero(state.gold + (delta.gold ?? 0));
+  state.diamonds = clampAtZero(state.diamonds + (delta.diamonds ?? 0));
+};
+
+export const spendCurrency = (cost: CurrencyDelta): boolean => {
+  if (!canAfford(cost)) return false;
+  addCurrency({
+    gold: -(cost.gold ?? 0),
+    diamonds: -(cost.diamonds ?? 0),
+  });
+  return true;
+};
+
+export const addItem = (item: Item): void => {
+  state.inventory.push(item);
+};
+
+export const addNewItem = (options: CreateItemOptions): Item => {
+  const item = createItem(options);
+  addItem(item);
+  return item;
+};
+
+export const removeItem = (itemId: ItemId): Item | undefined => {
+  const index = state.inventory.findIndex((candidate) => candidate.id === itemId);
+  if (index < 0) return undefined;
+  for (const slot of Object.keys(state.equipped) as EquipSlot[]) {
+    if (state.equipped[slot] === itemId) {
+      delete state.equipped[slot];
+    }
+  }
+  const [removed] = state.inventory.splice(index, 1);
+  return removed;
+};
+
+export const updateItem = (
+  itemId: ItemId,
+  patch: Partial<Pick<Item, "level" | "investedDiamonds">>,
+): Item | undefined => {
+  const item = state.inventory.find((candidate) => candidate.id === itemId);
+  if (!item) return undefined;
+  if (patch.level !== undefined) item.level = patch.level;
+  if (patch.investedDiamonds !== undefined) item.investedDiamonds = patch.investedDiamonds;
+  return item;
+};
+
+export const equipItem = (itemId: ItemId): boolean => {
+  const item = findItem(itemId);
+  if (!item) return false;
+  state.equipped[item.slot] = itemId;
+  return true;
+};
+
+export const unequipSlot = (slot: EquipSlot): void => {
+  delete state.equipped[slot];
+};
+
+export const recordHighestWave = (wave: number): void => {
+  if (wave > state.highestWave) state.highestWave = wave;
+};
+
+export const upsertSkillTreeNode = (nodeId: string, level: number): void => {
+  state.skillTree[nodeId] = level;
+};
+
+export const resetProgress = async (): Promise<void> => {
+  const fresh = createEmptySave();
+  state.gold = fresh.gold;
+  state.diamonds = fresh.diamonds;
+  state.inventory.splice(0, state.inventory.length);
+  state.equipped = {};
+  state.skillTree = {};
+  state.highestWave = 0;
+  state.updatedAt = Date.now();
+  await wipeSave();
+};
+
+export const flushSave = async (): Promise<void> => {
+  await saver.flush();
+  await persistSave(toSaveFile());
+};
+
+export const subscribe = (listener: Listener): (() => void) => {
+  listeners.add(listener);
+  listener(toSnapshot());
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+const catalogBaseIds = computed(() => Object.keys(ITEM_CATALOG));
+
+export const useGameState = () => ({
+  state: readonly(state),
+  isReady,
+  snapshot: toSnapshot,
+  catalogBaseIds,
+  findItem,
+  canAfford,
+  addCurrency,
+  spendCurrency,
+  addItem,
+  addNewItem,
+  createItem,
+  removeItem,
+  updateItem,
+  equipItem,
+  unequipSlot,
+  recordHighestWave,
+  upsertSkillTreeNode,
+  resetProgress,
+  flushSave,
+  subscribe,
+  awaitHydration: ensureHydrated,
+});
+
+export type UseGameStateApi = ReturnType<typeof useGameState>;
