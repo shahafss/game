@@ -145,6 +145,42 @@ export const EnhancementView = defineComponent({
       selectedItemId.value = null;
     };
 
+    const isSelectedEquipped = computed<boolean>(() => {
+      const item = selectedItem.value;
+      if (!item) return false;
+      return gameState.state.equipped[item.slot] === item.id;
+    });
+
+    const toggleEquipFor = (item: Item): void => {
+      const currentlyEquipped =
+        gameState.state.equipped[item.slot] === item.id;
+      if (currentlyEquipped) {
+        gameState.unequipSlot(item.slot);
+        showBanner({
+          flavor: "failure-held",
+          title: "Unequipped",
+          subtitle: `${item.baseId} returned to inventory.`,
+        });
+      } else {
+        gameState.equipItem(item.id);
+        showBanner({
+          flavor: "success",
+          title: "Equipped",
+          subtitle: `${item.baseId} now in ${item.slot} slot.`,
+        });
+      }
+    };
+
+    const handleToggleEquip = (): void => {
+      const item = selectedItem.value;
+      if (!item) return;
+      toggleEquipFor(item);
+    };
+
+    const handleCardEquipToggle = (item: Item): void => {
+      toggleEquipFor(item);
+    };
+
     const grantDebugItem = (): void => {
       const bases = listItemBases();
       const base = bases[Math.floor(Math.random() * bases.length)];
@@ -187,7 +223,9 @@ export const EnhancementView = defineComponent({
                 <InventoryGrid
                   items={gameState.state.inventory as unknown as Item[]}
                   selectedItemId={selectedItemId.value}
+                  equipped={gameState.state.equipped}
                   onSelect={handleSelect}
+                  onEquipToggle={handleCardEquipToggle}
                 />
               </div>
               <div class={debugRowStyle}>
@@ -216,7 +254,12 @@ export const EnhancementView = defineComponent({
               <div class={anvilSlotStyle(item?.rarity ?? null, itemIsRolling)}>
                 {item ? (
                   <div class={selectedWrapperStyle}>
-                    <ItemCard item={item} selected compact={false} />
+                    <ItemCard
+                      item={item}
+                      selected
+                      compact={false}
+                      equipped={isSelectedEquipped.value}
+                    />
                   </div>
                 ) : (
                   <div class={emptySlotStyle}>Select an item to enhance</div>
@@ -273,6 +316,15 @@ export const EnhancementView = defineComponent({
                   onClick={handleUpgrade}
                 >
                   {item && item.level >= MAX_ITEM_LEVEL ? "Max Level" : "Upgrade"}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  fullWidth
+                  disabled={!item}
+                  onClick={handleToggleEquip}
+                >
+                  {isSelectedEquipped.value ? "Unequip" : "Equip"}
                 </Button>
                 <Button
                   variant="danger"
@@ -340,10 +392,13 @@ const titleStyle = css({
   margin: 0,
   fontSize: fontSize.xxl,
   fontWeight: 700,
-  background: `linear-gradient(135deg, ${colors.accent}, ${colors.diamond})`,
+  letterSpacing: "0.04em",
+  fontFamily: `"Cinzel", "Trajan Pro", "Times New Roman", serif`,
+  background: `linear-gradient(135deg, ${colors.gold}, ${colors.parchment})`,
   WebkitBackgroundClip: "text",
   WebkitTextFillColor: "transparent",
   backgroundClip: "text",
+  textShadow: `0 1px 0 rgba(0,0,0,0.35)`,
 });
 
 const bodyStyle = css({
@@ -421,9 +476,9 @@ const debugRowStyle = css({
 });
 
 const pulseAnim = keyframes({
-  "0%": { boxShadow: "0 0 0 0 rgba(124, 92, 255, 0.4)" },
-  "70%": { boxShadow: "0 0 0 14px rgba(124, 92, 255, 0)" },
-  "100%": { boxShadow: "0 0 0 0 rgba(124, 92, 255, 0)" },
+  "0%": { boxShadow: "0 0 0 0 rgba(242, 194, 75, 0.45)" },
+  "70%": { boxShadow: "0 0 0 14px rgba(242, 194, 75, 0)" },
+  "100%": { boxShadow: "0 0 0 0 rgba(242, 194, 75, 0)" },
 });
 
 const anvilSlotStyle = (rarity: Rarity | null, rolling: boolean) => {
@@ -491,12 +546,12 @@ const previewRowStyle = css({
 
 const previewArrowStyle = css({
   fontSize: fontSize.xl,
-  color: colors.accent,
+  color: colors.gold,
   fontWeight: 700,
 });
 
 const nextLevelStyle = css({
-  color: colors.accent,
+  color: colors.gold,
 });
 
 const costBlockStyle = css({

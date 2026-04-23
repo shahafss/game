@@ -4,11 +4,13 @@ import type { Item, EquipSlot, Rarity } from "@/types/item";
 import type { ItemId } from "@/types/ids";
 import { toItemId } from "@/types/ids";
 import type { CurrencyDelta } from "@/types/currency";
+import type { CharacterStats } from "@/types/character";
 import type { SaveFileV1 } from "@/types/save";
 import { createEmptySave } from "@/types/save";
 import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog";
 import { RARITY_CONFIG } from "@/data/rarity.config";
 import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence";
+import { computeCharacterStats } from "@/composables/useCharacterStats";
 
 interface GameStateContainer {
   gold: number;
@@ -27,6 +29,7 @@ interface GameStateSnapshot {
   equipped: Partial<Record<EquipSlot, ItemId>>;
   skillTree: Record<string, number>;
   highestWave: number;
+  stats: CharacterStats;
 }
 
 export interface CreateItemOptions {
@@ -78,14 +81,22 @@ export const createItem = ({
   };
 };
 
-const toSnapshot = (): GameStateSnapshot => ({
-  gold: state.gold,
-  diamonds: state.diamonds,
-  inventory: state.inventory.map((item) => ({ ...item, baseStats: { ...item.baseStats } })),
-  equipped: { ...state.equipped },
-  skillTree: { ...state.skillTree },
-  highestWave: state.highestWave,
-});
+const toSnapshot = (): GameStateSnapshot => {
+  const inventory = state.inventory.map((item) => ({
+    ...item,
+    baseStats: { ...item.baseStats },
+  }));
+  const equipped = { ...state.equipped };
+  return {
+    gold: state.gold,
+    diamonds: state.diamonds,
+    inventory,
+    equipped,
+    skillTree: { ...state.skillTree },
+    highestWave: state.highestWave,
+    stats: computeCharacterStats({ inventory, equipped }),
+  };
+};
 
 const toSaveFile = (): SaveFileV1 => ({
   version: 1,
@@ -107,11 +118,28 @@ const notifyListeners = (): void => {
   for (const listener of listeners) listener(snap);
 };
 
+/**
+ * IMPORTANT — Reactivity contract:
+ *
+ * The previous version watched `() => toSaveFile()`, but `toSaveFile()`
+ * uses `toRaw(state.equipped)` / `toRaw(state.inventory)` to build the
+ * snapshot. `toRaw` strips the Proxy, so Vue never *tracks* per-key
+ * property accesses on the reactive sources. The result: inner
+ * mutations like `state.equipped[slot] = id` (i.e. equip/unequip) did
+ * NOT re-fire the watcher, so subscribed Phaser systems never learned
+ * about gear changes.
+ *
+ * Fix: watch the reactive `state` object directly with `deep: true`.
+ * Vue then traverses every nested reactive node (state.equipped,
+ * state.inventory[i].*, …) and registers a dependency on each. Now any
+ * mutation — including a single key on `state.equipped` — triggers the
+ * subscriber notification path that drives `Player.updateAppearance()`.
+ */
 watch(
-  () => toSaveFile(),
-  (save) => {
+  state,
+  () => {
     if (!isReady.value) return;
-    saver.schedule(save);
+    saver.schedule(toSaveFile());
     notifyListeners();
   },
   { deep: true },

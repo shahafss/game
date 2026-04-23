@@ -1,6 +1,6 @@
 import { defineComponent, type PropType } from "vue";
 import { css } from "@emotion/css";
-import type { Item } from "@/types/item";
+import type { Item, EquipSlot } from "@/types/item";
 import type { ItemId } from "@/types/ids";
 import { colors, fontSize, spacing } from "@/styles/tokens";
 import { ItemCard } from "@/components/meta/ItemCard";
@@ -16,6 +16,10 @@ export const InventoryGrid = defineComponent({
       type: String as unknown as PropType<ItemId | null>,
       default: null,
     },
+    equipped: {
+      type: Object as PropType<Partial<Record<EquipSlot, ItemId>>>,
+      default: () => ({}),
+    },
     emptyLabel: {
       type: String,
       default: "No items yet — slay enemies to earn loot.",
@@ -23,8 +27,12 @@ export const InventoryGrid = defineComponent({
   },
   emits: {
     select: (_item: Item) => true,
+    equipToggle: (_item: Item) => true,
   },
   setup(props, { emit }) {
+    const isEquipped = (item: Item): boolean =>
+      props.equipped[item.slot] === item.id;
+
     return () => {
       if (props.items.length === 0) {
         return <div class={emptyStyle}>{props.emptyLabel}</div>;
@@ -36,7 +44,10 @@ export const InventoryGrid = defineComponent({
               key={item.id}
               item={item}
               selected={item.id === props.selectedItemId}
+              equipped={isEquipped(item)}
+              showEquipAction={true}
               onSelect={(selected: Item) => emit("select", selected)}
+              onEquipToggle={(toggled: Item) => emit("equipToggle", toggled)}
             />
           ))}
         </div>

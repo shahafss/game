@@ -12,6 +12,13 @@ export type BridgeEvent =
   | { type: "run:hp-changed"; hp: number; max: number }
   | { type: "run:xp-changed"; xp: number; needed: number; level: number }
   | { type: "run:wave-changed"; wave: number; isBossWave: boolean }
+  | {
+      type: "run:combat-stats";
+      fps: number;
+      enemyCount: number;
+      projectileCount: number;
+    }
+  | { type: "run:enemy-killed"; x: number; y: number; xp: number }
   | { type: "run:levelup-offer"; cards: SkillCard[] }
   | { type: "run:levelup-applied"; cardKey: string }
   | { type: "run:paused" }
