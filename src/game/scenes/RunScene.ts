@@ -10,9 +10,10 @@ import { EnemyPool } from "@/game/pools/EnemyPool";
 import { ProjectilePool } from "@/game/pools/ProjectilePool";
 import { CombatSystem } from "@/game/systems/CombatSystem";
 import { SpawnDirector } from "@/game/systems/SpawnDirector";
+import { XpSystem } from "@/game/systems/XpSystem";
+import { LevelUpDirector } from "@/game/systems/LevelUpDirector";
 import { Enemy } from "@/game/entities/Enemy";
 import { Projectile } from "@/game/entities/Projectile";
-import { ENEMY_ARCHETYPE_STATS } from "@/data/waves.config";
 
 const WORLD_HALF = 1500;
 const WORLD_MIN = -WORLD_HALF;
@@ -33,15 +34,15 @@ const BORDER_THICKNESS = 32;
 
 const ENEMY_POOL_CAPACITY = 500;
 const PROJECTILE_POOL_CAPACITY = 1024;
-const SPAWN_TARGET_CONCURRENT = 320;
+const GEM_POOL_CAPACITY = 1_000;
 
 /**
- * RunScene — M5 vertical slice.
+ * RunScene — M6 wave loop.
  *
- * Owns the paper-doll Player, Enemy/Projectile pools, CombatSystem and
- * SpawnDirector. Phaser arcade overlaps handle projectile↔enemy damage
- * and enemy↔player contact. HP / combat stats are pushed to Vue via the
- * PhaserBridge at throttled intervals (≤10Hz) per architecture rules.
+ * Owns the paper-doll Player, Enemy/Projectile/XpGem pools, CombatSystem,
+ * SpawnDirector (wave-based), XpSystem (magnet + collect), and
+ * LevelUpDirector (pause handshake). HP / XP / wave state are pushed to
+ * Vue via the PhaserBridge at throttled intervals (≤10 Hz).
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player;
@@ -53,6 +54,8 @@ export class RunScene extends Phaser.Scene {
   private projectiles!: ProjectilePool;
   private combat!: CombatSystem;
   private spawner!: SpawnDirector;
+  private xpSystem!: XpSystem;
+  private levelUpDir!: LevelUpDirector;
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
 
   private readonly vectorScratch = { x: 0, y: 0 };
@@ -93,16 +96,11 @@ export class RunScene extends Phaser.Scene {
       projectiles: this.projectiles,
     });
 
-    const orcStats = ENEMY_ARCHETYPE_STATS.grunt;
+    // LevelUpDirector must exist before XpSystem (it receives collected XP).
+    this.levelUpDir = new LevelUpDirector(this, this.player);
+    this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY);
+
     this.spawner = new SpawnDirector(this, this.enemies, this.player, {
-      targetConcurrent: SPAWN_TARGET_CONCURRENT,
-      spawnIntervalMs: 140,
-      spawnRadius: 640,
-      hp: orcStats.hp,
-      damage: orcStats.damage,
-      moveSpeed: orcStats.moveSpeed,
-      xpValue: orcStats.xpValue,
-      goldValue: orcStats.goldValue,
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
     });
@@ -111,12 +109,6 @@ export class RunScene extends Phaser.Scene {
 
     const gameState = useGameState();
     const unsubState = gameState.subscribe((snapshot) => {
-      console.log(
-        "[RunScene] gameState.subscribe fired — equipped:",
-        { ...snapshot.equipped },
-        "inventory:",
-        snapshot.inventory.length,
-      );
       this.player.applyStats(snapshot.stats);
       this.player.updateAppearance({
         inventory: snapshot.inventory,
@@ -134,12 +126,14 @@ export class RunScene extends Phaser.Scene {
 
   /**
    * Frame loop order:
-   *   1. Apply input → player movement (clamped + animated).
+   *   1. Apply input → player movement.
    *   2. Drive enemy tracking + hit-flash decay.
-   *   3. Advance projectile lifetimes (auto-release expired ones).
+   *   3. Advance projectile lifetimes.
    *   4. Tick combat (auto-fire nearest).
-   *   5. Tick spawner (continuous pressure).
-   *   6. Emit throttled UI events.
+   *   5. Tick XP gem magnet + collect.
+   *   6. Tick LevelUpDirector (XP emit throttle).
+   *   7. Tick wave spawner.
+   *   8. Emit throttled UI events.
    */
   update(_time: number, delta: number): void {
     const vector = this.input$.readVector(this.vectorScratch);
@@ -149,6 +143,7 @@ export class RunScene extends Phaser.Scene {
     this.enemies.update(delta, playerPos.x, playerPos.y);
     this.projectiles.update(delta);
     this.combat.update(delta);
+    this.xpSystem.update(delta);
     this.spawner.update(delta);
 
     if (this.playerHurtCooldownMs > 0) {
@@ -169,9 +164,8 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * One-time collider wiring. The groups from the pools already contain
-   * every possible sprite (alive or inactive) — disabled bodies are
-   * skipped by arcade physics so we pay zero per-frame for dead entities.
+   * One-time collider wiring. Disabled physics bodies are skipped by
+   * arcade — we pay zero per-frame cost for dead entities.
    */
   private wireOverlaps(): void {
     this.physics.add.overlap(
@@ -216,6 +210,7 @@ export class RunScene extends Phaser.Scene {
     const xp = enemy.xpValue;
     this.deathEmitter.explode(6, x, y);
     this.enemies.release(enemy);
+    this.xpSystem.spawnGem(x, y, xp);
     phaserBridge.emit({ type: "run:enemy-killed", x, y, xp });
   }
 
@@ -304,13 +299,7 @@ export class RunScene extends Phaser.Scene {
   }
 
   private buildBackground(): void {
-    this.ground = this.add.tileSprite(
-      0,
-      0,
-      WORLD_SIZE,
-      WORLD_SIZE,
-      TILE_TEXTURE_KEY,
-    );
+    this.ground = this.add.tileSprite(0, 0, WORLD_SIZE, WORLD_SIZE, TILE_TEXTURE_KEY);
     this.ground.setOrigin(0.5, 0.5);
     this.ground.setDepth(-100);
   }
@@ -321,28 +310,20 @@ export class RunScene extends Phaser.Scene {
 
     this.worldBorder.fillStyle(COLOR_BORDER, 1);
     this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS,
-      WORLD_MIN - BORDER_THICKNESS,
-      WORLD_SIZE + BORDER_THICKNESS * 2,
-      BORDER_THICKNESS,
+      WORLD_MIN - BORDER_THICKNESS, WORLD_MIN - BORDER_THICKNESS,
+      WORLD_SIZE + BORDER_THICKNESS * 2, BORDER_THICKNESS,
     );
     this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS,
-      WORLD_MAX,
-      WORLD_SIZE + BORDER_THICKNESS * 2,
-      BORDER_THICKNESS,
+      WORLD_MIN - BORDER_THICKNESS, WORLD_MAX,
+      WORLD_SIZE + BORDER_THICKNESS * 2, BORDER_THICKNESS,
     );
     this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS,
-      WORLD_MIN,
-      BORDER_THICKNESS,
-      WORLD_SIZE,
+      WORLD_MIN - BORDER_THICKNESS, WORLD_MIN,
+      BORDER_THICKNESS, WORLD_SIZE,
     );
     this.worldBorder.fillRect(
-      WORLD_MAX,
-      WORLD_MIN,
-      BORDER_THICKNESS,
-      WORLD_SIZE,
+      WORLD_MAX, WORLD_MIN,
+      BORDER_THICKNESS, WORLD_SIZE,
     );
 
     this.worldBorder.lineStyle(4, COLOR_BORDER_RIM, 0.95);
@@ -355,5 +336,7 @@ export class RunScene extends Phaser.Scene {
     this.input$?.destroy();
     this.enemies?.releaseAll();
     this.projectiles?.releaseAll();
+    this.xpSystem?.releaseAll();
+    this.levelUpDir?.destroy();
   }
 }

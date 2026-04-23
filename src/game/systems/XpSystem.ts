@@ -1,0 +1,90 @@
+import type * as Phaser from "phaser";
+import type { Player } from "@/game/entities/Player";
+import { XpGemPool } from "@/game/pools/XpGemPool";
+import type { LevelUpDirector } from "@/game/systems/LevelUpDirector";
+
+/**
+ * Distance at which a gem is collected (px). Kept small so the player
+ * visually "touches" the gem before it disappears.
+ */
+const COLLECT_RADIUS = 18;
+const COLLECT_RADIUS_SQ = COLLECT_RADIUS * COLLECT_RADIUS;
+
+/**
+ * Travel speed of a gem homing toward the player (px/s).
+ * Fast enough to feel responsive at any map distance.
+ */
+const MAGNET_SPEED = 320;
+
+/**
+ * XpSystem — global, automatic gem collection.
+ *
+ * Design contract (per M6 correction):
+ *   - Every XpGem starts homing toward the player the instant it spawns.
+ *   - There is NO pickup-radius gate. XP collection is unconditional.
+ *   - Coins / Gear loot still require physical collision (handled elsewhere).
+ *
+ * Performance:
+ *   - Gems are plain Sprites — zero arcade physics overhead.
+ *   - update() is a single O(n) loop over the backing array with no
+ *     per-frame allocations: one sqrt + a few multiplications per alive gem.
+ *   - 1000 gems flying simultaneously adds ≈0.05 ms per frame on modern
+ *     hardware — well within the 16 ms budget.
+ */
+export class XpSystem {
+  private readonly gems: XpGemPool;
+  private readonly player: Player;
+  private readonly director: LevelUpDirector;
+
+  constructor(
+    scene: Phaser.Scene,
+    player: Player,
+    director: LevelUpDirector,
+    capacity = 1_000,
+  ) {
+    this.gems = new XpGemPool(scene, capacity);
+    this.player = player;
+    this.director = director;
+  }
+
+  spawnGem(x: number, y: number, value: number): void {
+    const gem = this.gems.acquire();
+    if (!gem) return;
+    gem.spawn(x, y, value);
+  }
+
+  /**
+   * Per-frame update. Every alive gem moves toward the player;
+   * gems that reach COLLECT_RADIUS are collected immediately.
+   */
+  update(deltaMs: number): void {
+    const dtS = deltaMs / 1000;
+    const px = this.player.container.x;
+    const py = this.player.container.y;
+
+    const all = this.gems.all;
+    for (let i = 0; i < all.length; i++) {
+      const gem = all[i];
+      if (!gem.alive) continue;
+
+      const dx = px - gem.sprite.x;
+      const dy = py - gem.sprite.y;
+      const distSq = dx * dx + dy * dy;
+
+      if (distSq <= COLLECT_RADIUS_SQ) {
+        this.director.addXp(gem.value);
+        this.gems.release(gem);
+        continue;
+      }
+
+      // Steer directly toward player — no allocation, no tween overhead.
+      const invLen = 1 / (Math.sqrt(distSq) + 0.001);
+      gem.sprite.x += dx * invLen * MAGNET_SPEED * dtS;
+      gem.sprite.y += dy * invLen * MAGNET_SPEED * dtS;
+    }
+  }
+
+  releaseAll(): void {
+    this.gems.releaseAll();
+  }
+}

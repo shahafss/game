@@ -3,6 +3,7 @@ import { css } from "@emotion/css";
 import { colors, fontSize, radius, shadow, spacing, zIndex } from "@/styles/tokens";
 import { Battlefield } from "@/components/game/Battlefield";
 import { EnhancementView } from "@/components/meta/EnhancementView";
+import { LevelUpModal } from "@/components/game/LevelUpModal";
 
 type AppView = "battle" | "blacksmith";
 
@@ -29,6 +30,9 @@ const App = defineComponent({
             <EnhancementView />
           </div>
         )}
+
+        {/* Level-up modal — always mounted, shows itself on run:levelup-offer */}
+        <LevelUpModal />
 
         <nav class={navStyle}>
           <button

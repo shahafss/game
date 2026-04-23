@@ -12,6 +12,7 @@ export type BridgeEvent =
   | { type: "run:hp-changed"; hp: number; max: number }
   | { type: "run:xp-changed"; xp: number; needed: number; level: number }
   | { type: "run:wave-changed"; wave: number; isBossWave: boolean }
+  | { type: "run:wave-break"; wave: number }
   | {
       type: "run:combat-stats";
       fps: number;

@@ -106,17 +106,23 @@ export const ENEMY_ARCHETYPE_STATS: Record<EnemyArchetype, EnemyArchetypeStats> 
   boss: { hp: 1200, damage: 35, moveSpeed: 60, xpValue: 120, goldValue: 200 },
 };
 
+/**
+ * Exponential difficulty curve: Stat_New = Stat_Base × 1.15^(wave-1)
+ * HP and speed both scale; speed is softer at 1.05^(wave-1) so enemies
+ * don't become impossible to kite at high waves.
+ */
 export const scaleEnemyStats = (
   archetype: EnemyArchetype,
   wave: number,
 ): EnemyArchetypeStats => {
   const base = ENEMY_ARCHETYPE_STATS[archetype];
-  const hpScale = 1 + wave * 0.12;
-  const dmgScale = 1 + wave * 0.08;
+  const hpScale = Math.pow(1.15, wave - 1);
+  const dmgScale = Math.pow(1.15, wave - 1);
+  const spdScale = Math.pow(1.05, wave - 1);
   return {
     hp: Math.round(base.hp * hpScale),
     damage: Math.round(base.damage * dmgScale),
-    moveSpeed: base.moveSpeed,
+    moveSpeed: Math.round(base.moveSpeed * spdScale),
     xpValue: base.xpValue,
     goldValue: base.goldValue,
   };

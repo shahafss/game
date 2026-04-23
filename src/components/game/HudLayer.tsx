@@ -1,12 +1,18 @@
-import { defineComponent, onMounted, ref, watchEffect } from "vue";
-import { css } from "@emotion/css";
+import { defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "vue";
+import { css, keyframes } from "@emotion/css";
 import { useCharacterStats } from "@/composables/useCharacterStats";
 import { useBridge } from "@/composables/useBridge";
-import { colors, fontSize, radius, spacing, zIndex } from "@/styles/tokens";
+import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens";
 
 interface HpState {
   hp: number;
   max: number;
+}
+
+interface XpState {
+  xp: number;
+  needed: number;
+  level: number;
 }
 
 interface CombatState {
@@ -15,9 +21,14 @@ interface CombatState {
   projectileCount: number;
 }
 
+const BREAK_BANNER_DURATION_MS = 3_000;
+
 /**
- * Vue DOM HUD. Subscribes to bridge events for live HP + computed stats
- * for Move Speed. Renders above the Phaser canvas.
+ * Vue DOM HUD. Subscribes to bridge events for live HP, XP, wave and
+ * combat-stats. Renders above the Phaser canvas via fixed positioning.
+ *
+ * All updates are event-driven (≤10 Hz from Phaser) so Vue never polls
+ * the game loop.
  */
 export const HudLayer = defineComponent({
   name: "HudLayer",
@@ -26,59 +37,119 @@ export const HudLayer = defineComponent({
     const bridge = useBridge();
 
     const live = ref<HpState>({ hp: stats.value.hp, max: stats.value.hp });
-    const combat = ref<CombatState>({
-      fps: 0,
-      enemyCount: 0,
-      projectileCount: 0,
-    });
-    const fillRef = ref<HTMLDivElement | null>(null);
+    const xpState = ref<XpState>({ xp: 0, needed: 100, level: 1 });
+    const waveNum = ref(1);
+    const isBossWave = ref(false);
+    const combat = ref<CombatState>({ fps: 0, enemyCount: 0, projectileCount: 0 });
+    const breakBanner = ref<string | null>(null);
+
+    const hpFillRef = ref<HTMLDivElement | null>(null);
+    const xpFillRef = ref<HTMLDivElement | null>(null);
+
+    let breakTimer: ReturnType<typeof setTimeout> | null = null;
 
     onMounted(() => {
-      bridge.on("run:hp-changed", (event) => {
-        live.value = { hp: event.hp, max: event.max };
+      bridge.on("run:hp-changed", (e) => {
+        live.value = { hp: e.hp, max: e.max };
       });
-      bridge.on("run:combat-stats", (event) => {
-        combat.value = {
-          fps: event.fps,
-          enemyCount: event.enemyCount,
-          projectileCount: event.projectileCount,
-        };
+
+      bridge.on("run:xp-changed", (e) => {
+        xpState.value = { xp: e.xp, needed: e.needed, level: e.level };
+      });
+
+      bridge.on("run:wave-changed", (e) => {
+        waveNum.value = e.wave;
+        isBossWave.value = e.isBossWave;
+        // Hide the banner on wave start
+        breakBanner.value = null;
+      });
+
+      bridge.on("run:wave-break", (e) => {
+        const label = `Wave ${e.wave} Complete — Get Ready!`;
+        breakBanner.value = label;
+        if (breakTimer !== null) clearTimeout(breakTimer);
+        breakTimer = setTimeout(() => {
+          breakBanner.value = null;
+          breakTimer = null;
+        }, BREAK_BANNER_DURATION_MS);
+      });
+
+      bridge.on("run:combat-stats", (e) => {
+        combat.value = { fps: e.fps, enemyCount: e.enemyCount, projectileCount: e.projectileCount };
       });
     });
 
+    onBeforeUnmount(() => {
+      if (breakTimer !== null) {
+        clearTimeout(breakTimer);
+        breakTimer = null;
+      }
+    });
+
+    // HP bar — imperative DOM write to avoid Vue vdom diff overhead
     watchEffect(() => {
-      const el = fillRef.value;
+      const el = hpFillRef.value;
       if (!el) return;
-      const ratio =
-        live.value.max <= 0
-          ? 0
-          : Math.max(0, Math.min(1, live.value.hp / live.value.max));
+      const ratio = live.value.max <= 0 ? 0 : Math.max(0, Math.min(1, live.value.hp / live.value.max));
+      el.style.width = `${ratio * 100}%`;
+    });
+
+    // XP bar
+    watchEffect(() => {
+      const el = xpFillRef.value;
+      if (!el) return;
+      const ratio = xpState.value.needed <= 0 ? 0 : Math.max(0, Math.min(1, xpState.value.xp / xpState.value.needed));
       el.style.width = `${ratio * 100}%`;
     });
 
     return () => {
       const s = stats.value;
+      const xp = xpState.value;
+
       return (
         <div class={rootStyle}>
+          {/* Wave break banner */}
+          {breakBanner.value && (
+            <div class={breakBannerStyle}>{breakBanner.value}</div>
+          )}
+
           <div class={topBlockStyle}>
+            {/* Wave badge */}
+            <div class={waveBadgeRowStyle}>
+              <span class={waveBadgeStyle(isBossWave.value)}>
+                {isBossWave.value ? "⚠ BOSS WAVE" : `Wave ${waveNum.value}`}
+              </span>
+              <span class={levelBadgeStyle}>Lv.{xp.level}</span>
+            </div>
+
+            {/* HP bar */}
             <div class={hpRowStyle}>
-              <span class={hpLabelStyle}>HP</span>
+              <span class={barLabelStyle}>HP</span>
               <div class={barShellStyle}>
-                <div ref={fillRef} class={barFillStyle} />
+                <div ref={hpFillRef} class={hpFillStyle} />
               </div>
-              <span class={hpValueStyle}>
+              <span class={barValueStyle}>
                 {Math.round(live.value.hp)} / {Math.round(live.value.max)}
               </span>
             </div>
 
+            {/* XP bar */}
+            <div class={xpRowStyle}>
+              <span class={barLabelStyle}>XP</span>
+              <div class={barShellStyle}>
+                <div ref={xpFillRef} class={xpFillStyle} />
+              </div>
+              <span class={barValueStyle}>
+                {xp.xp} / {xp.needed}
+              </span>
+            </div>
+
+            {/* Stat pills */}
             <div class={statsRowStyle}>
               <StatPill label="SPD" value={Math.round(s.moveSpeed)} />
               <StatPill label="ATK" value={Math.round(s.atk)} />
               <StatPill label="DEF" value={Math.round(s.def)} />
-              <StatPill
-                label="CRIT"
-                value={`${Math.round(s.critChance * 100)}%`}
-              />
+              <StatPill label="CRIT" value={`${Math.round(s.critChance * 100)}%`} />
             </div>
 
             <div class={statsRowStyle}>
@@ -92,6 +163,8 @@ export const HudLayer = defineComponent({
     };
   },
 });
+
+// ─── Sub-component ────────────────────────────────────────────────────────────
 
 const StatPill = defineComponent({
   name: "StatPill",
@@ -109,6 +182,8 @@ const StatPill = defineComponent({
   },
 });
 
+// ─── Styles ───────────────────────────────────────────────────────────────────
+
 const rootStyle = css({
   position: "fixed",
   top: 0,
@@ -119,11 +194,71 @@ const rootStyle = css({
   padding: `calc(env(safe-area-inset-top, 0px) + ${spacing.md}) ${spacing.lg} 0`,
 });
 
+const bannerEntrance = keyframes({
+  from: { opacity: 0, marginTop: "-12px" },
+  to: { opacity: 1, marginTop: "0px" },
+});
+
+const breakBannerStyle = css({
+  position: "fixed",
+  top: "50%",
+  left: "50%",
+  transform: "translate(-50%, -50%)",
+  padding: `${spacing.md} ${spacing.xxl}`,
+  background: "rgba(10, 7, 4, 0.88)",
+  border: `2px solid ${colors.gold}`,
+  borderRadius: radius.lg,
+  fontSize: fontSize.lg,
+  fontWeight: 900,
+  color: colors.gold,
+  letterSpacing: "0.08em",
+  textAlign: "center",
+  boxShadow: `0 0 32px rgba(212, 165, 72, 0.4), 0 8px 32px rgba(0,0,0,0.7)`,
+  backdropFilter: "blur(6px)",
+  pointerEvents: "none",
+  animation: `${bannerEntrance} 250ms ease-out`,
+  zIndex: zIndex.overlay,
+  whiteSpace: "nowrap",
+});
+
 const topBlockStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
   maxWidth: "640px",
+});
+
+const waveBadgeRowStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.sm,
+});
+
+const waveBadgeStyle = (boss: boolean) =>
+  css({
+    padding: `2px ${spacing.md}`,
+    background: boss ? colors.danger : "rgba(36,25,15,0.88)",
+    border: `1px solid ${boss ? colors.danger : colors.borderStrong}`,
+    borderRadius: radius.pill,
+    fontSize: fontSize.xs,
+    fontWeight: 900,
+    letterSpacing: "0.1em",
+    color: boss ? colors.parchment : colors.gold,
+    textTransform: "uppercase",
+    backdropFilter: "blur(6px)",
+    boxShadow: boss ? `0 0 10px ${colors.danger}88` : "none",
+  });
+
+const levelBadgeStyle = css({
+  padding: `2px ${spacing.md}`,
+  background: "rgba(36,25,15,0.88)",
+  border: `1px solid ${colors.borderStrong}`,
+  borderRadius: radius.pill,
+  fontSize: fontSize.xs,
+  fontWeight: 900,
+  color: colors.diamond,
+  backdropFilter: "blur(6px)",
+  letterSpacing: "0.06em",
 });
 
 const hpRowStyle = css({
@@ -134,11 +269,23 @@ const hpRowStyle = css({
   background: colors.bgPanel,
   border: `1px solid ${colors.border}`,
   borderRadius: radius.pill,
-  boxShadow: `inset 0 0 0 1px rgba(0,0,0,0.3)`,
+  boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.3)",
   backdropFilter: "blur(6px)",
 });
 
-const hpLabelStyle = css({
+const xpRowStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.sm,
+  padding: `${spacing.xs} ${spacing.md}`,
+  background: colors.bgPanel,
+  border: `1px solid ${colors.border}`,
+  borderRadius: radius.pill,
+  boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.3)",
+  backdropFilter: "blur(6px)",
+});
+
+const barLabelStyle = css({
   fontSize: fontSize.xs,
   letterSpacing: "0.12em",
   color: colors.gold,
@@ -155,14 +302,21 @@ const barShellStyle = css({
   overflow: "hidden",
 });
 
-const barFillStyle = css({
+const hpFillStyle = css({
   height: "100%",
   background: `linear-gradient(90deg, #6b0f0f, ${colors.hp})`,
   boxShadow: `0 0 12px ${colors.hp}88`,
-  transition: "width 120ms ease-out",
+  transition: `width ${transition.fast}`,
 });
 
-const hpValueStyle = css({
+const xpFillStyle = css({
+  height: "100%",
+  background: `linear-gradient(90deg, #1a4f7a, ${colors.xp})`,
+  boxShadow: `0 0 10px ${colors.xp}88`,
+  transition: `width ${transition.fast}`,
+});
+
+const barValueStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   fontVariantNumeric: "tabular-nums",

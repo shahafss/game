@@ -79,6 +79,8 @@ export const EnhancementView = defineComponent({
           return "Not enough diamonds.";
         case "item-not-found":
           return "Item no longer exists.";
+        default:
+          return "Something went wrong.";
       }
     };
 

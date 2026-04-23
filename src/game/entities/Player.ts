@@ -1,5 +1,5 @@
 import * as Phaser from "phaser";
-import type { CharacterStats } from "@/types/character";
+import type { CharacterStats, StatBlock } from "@/types/character";
 import type { EquipSlot, Item } from "@/types/item";
 import type { ItemId } from "@/types/ids";
 import {
@@ -174,46 +174,63 @@ export class Player {
   updateAppearance(snapshot: EquippedSnapshot): void {
     const inv = snapshot.inventory;
 
-    const weaponItem = lookupEquipped(inv, snapshot.equipped.weapon, "weapon");
-    const armorItem = lookupEquipped(inv, snapshot.equipped.armor, "armor");
-    const amuletItem = lookupEquipped(inv, snapshot.equipped.amulet, "amulet");
-    const ringItem = lookupEquipped(inv, snapshot.equipped.ring, "ring");
+    const weaponItem = lookupEquipped(inv, snapshot.equipped.weapon);
+    const armorItem = lookupEquipped(inv, snapshot.equipped.armor);
+    const amuletItem = lookupEquipped(inv, snapshot.equipped.amulet);
+    const ringItem = lookupEquipped(inv, snapshot.equipped.ring);
 
-    this.applyLayer("weapon", weaponItem, this.layers.weapon);
-    this.applyLayer("armor", armorItem, this.layers.armor);
-    this.applyLayer("boots", amuletItem, this.layers.boots);
-    this.applyLayer("head", ringItem, this.layers.head);
-
-    console.log("[Player.updateAppearance]", {
-      equipped: { ...snapshot.equipped },
-      inventoryCount: inv.length,
-      resolved: {
-        weapon: describeItem(weaponItem),
-        armor: describeItem(armorItem),
-        boots_from_amulet: describeItem(amuletItem),
-        head_from_ring: describeItem(ringItem),
-      },
-    });
+    this.applyLayer(weaponItem, this.layers.weapon);
+    this.applyLayer(armorItem, this.layers.armor);
+    this.applyLayer(amuletItem, this.layers.boots);
+    this.applyLayer(ringItem, this.layers.head);
   }
 
   private applyLayer(
-    label: string,
     item: Item | null,
     layer: { setVisible(v: boolean): void; setTint(c: number): void },
   ): void {
     if (!item) {
       layer.setVisible(false);
-      console.log(`[Player.layer:${label}] empty → hidden`);
       return;
     }
-    const tint = tintForRarity(item.rarity);
     layer.setVisible(true);
-    layer.setTint(tint);
-    console.log(
-      `[Player.layer:${label}] ${item.baseId} (${item.rarity}) → tint #${tint
-        .toString(16)
-        .padStart(6, "0")}`,
-    );
+    layer.setTint(tintForRarity(item.rarity));
+  }
+
+  /**
+   * Apply flat in-run stat bonuses (from skill cards). HP bonus also
+   * raises current HP so the player isn't immediately damaged by their
+   * own level-up.
+   */
+  addRunBonus(bonuses: StatBlock): void {
+    if (bonuses.atk !== undefined) this.atk += bonuses.atk;
+    if (bonuses.moveSpeed !== undefined) this.moveSpeed += bonuses.moveSpeed;
+    if (bonuses.attackSpeed !== undefined) this.attackSpeed += bonuses.attackSpeed;
+    if (bonuses.critChance !== undefined) this.critChance += bonuses.critChance;
+    if (bonuses.critDmg !== undefined) this.critDmg += bonuses.critDmg;
+    if (bonuses.pickupRadius !== undefined) this.pickupRadius += bonuses.pickupRadius;
+    if (bonuses.hp !== undefined) {
+      this.maxHp += bonuses.hp;
+      this.hp += bonuses.hp;
+    }
+  }
+
+  /**
+   * Apply multiplicative in-run stat bonuses (e.g. +20% attack speed).
+   * Each multiplier value is the fractional increase: 0.2 → ×1.2.
+   */
+  addRunMultiplier(multipliers: StatBlock): void {
+    if (multipliers.atk !== undefined) this.atk *= 1 + multipliers.atk;
+    if (multipliers.moveSpeed !== undefined) this.moveSpeed *= 1 + multipliers.moveSpeed;
+    if (multipliers.attackSpeed !== undefined) this.attackSpeed *= 1 + multipliers.attackSpeed;
+    if (multipliers.critChance !== undefined) this.critChance *= 1 + multipliers.critChance;
+    if (multipliers.critDmg !== undefined) this.critDmg *= 1 + multipliers.critDmg;
+    if (multipliers.pickupRadius !== undefined) this.pickupRadius *= 1 + multipliers.pickupRadius;
+    if (multipliers.hp !== undefined) {
+      const bonus = Math.round(this.maxHp * multipliers.hp);
+      this.maxHp += bonus;
+      this.hp += bonus;
+    }
   }
 
   getWorldPosition(): { x: number; y: number } {
@@ -225,26 +242,13 @@ export class Player {
   }
 }
 
-/**
- * Find the equipped item for a slot inside the inventory snapshot.
- * Returns null when the slot is empty AND warns when a non-empty slot
- * references an ItemId that isn't present in the inventory — that
- * mismatch would otherwise silently mis-render the paper-doll.
- */
 const lookupEquipped = (
   inventory: readonly Item[],
   id: ItemId | undefined,
-  slotLabel: string,
 ): Item | null => {
   if (!id) return null;
   for (let i = 0; i < inventory.length; i++) {
     if (inventory[i].id === id) return inventory[i];
   }
-  console.warn(
-    `[Player.updateAppearance] equipped ${slotLabel} ID "${id}" not found in inventory (${inventory.length} items)`,
-  );
   return null;
 };
-
-const describeItem = (item: Item | null): string =>
-  item ? `${item.baseId}#${item.id} (${item.rarity})` : "—";
