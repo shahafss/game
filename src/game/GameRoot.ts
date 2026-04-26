@@ -26,7 +26,8 @@ let _returnToLobbyUnsub: (() => void) | null = null;
  */
 export const createGame = ({ parent }: CreateGameOptions): Phaser.Game => {
   const config: Phaser.Types.Core.GameConfig = {
-    type: Phaser.AUTO,
+    // WebGL is required for per-object filter effects (Glow). Canvas has no `filters` pipeline.
+    type: Phaser.WEBGL,
     parent,
     backgroundColor: "#14100a",
     scale: {
@@ -44,7 +45,7 @@ export const createGame = ({ parent }: CreateGameOptions): Phaser.Game => {
       antialias: true,
       roundPixels: false,
     },
-    fps: { target: 60, forceSetTimeOut: false },
+    fps: { target: 120, forceSetTimeOut: false },
     scene: [RunScene],
   };
 

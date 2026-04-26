@@ -36,6 +36,8 @@ const WORLD_SIZE = WORLD_HALF * 2;
 const TILE_SIZE = 64;
 const TILE_TEXTURE_KEY = "tile_stone";
 const PARTICLE_TEXTURE_KEY = "fx_particle";
+const GLOW_TEXTURE_KEY = "glow_mask";
+const GLOW_TEXTURE_SIZE = 64;
 
 const HP_EMIT_INTERVAL_MS = 100;
 const COMBAT_STATS_EMIT_INTERVAL_MS = 500;
@@ -165,6 +167,7 @@ export class RunScene extends Phaser.Scene {
 
     this.buildTileTexture();
     this.buildParticleTexture();
+    this.buildGlowMaskTexture();
     this.buildBackground();
     this.buildWorldBorder();
 
@@ -264,6 +267,8 @@ export class RunScene extends Phaser.Scene {
   /** Transitions from lobby-idle to active gameplay. */
   private beginRun(): void {
     this.waitingForStart = false;
+    // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
+    this.player.updateAppearance(this.readEquippedSnapshot());
     this.emitHpNow();
     this.emitStatsNow();
     phaserBridge.emit({ type: "run:started" });
@@ -609,6 +614,35 @@ export class RunScene extends Phaser.Scene {
     g.fillStyle(0xffffff, 1);
     g.fillRect(0, 0, 4, 4);
     g.generateTexture(PARTICLE_TEXTURE_KEY, 4, 4);
+    g.destroy();
+  }
+
+  /**
+   * Pre-bakes the soft radial gradient used by the MU-style enhancement glow.
+   *
+   * Why pre-bake: WebGL filter shaders (`postFX.addGlow`) cost ~1ms per object
+   * per frame and tank FPS in heavy combat. A pre-baked texture rendered as an
+   * additive sprite is essentially free — the GPU just samples once and blends.
+   *
+   * Technique: ~32 concentric white circles drawn at low alpha. Alpha
+   * accumulates more strongly toward the center (where every circle overlaps),
+   * less toward the edges, producing a smooth Gaussian-ish falloff suitable for
+   * tinting + additive blending.
+   */
+  private buildGlowMaskTexture(): void {
+    if (this.textures.exists(GLOW_TEXTURE_KEY)) return;
+    const g = this.make.graphics({ x: 0, y: 0 }, false);
+
+    const center = GLOW_TEXTURE_SIZE / 2;
+    const maxRadius = center;
+    const steps = 32;
+    for (let i = steps; i > 0; i--) {
+      const t = i / steps;
+      g.fillStyle(0xffffff, 0.06);
+      g.fillCircle(center, center, maxRadius * t);
+    }
+
+    g.generateTexture(GLOW_TEXTURE_KEY, GLOW_TEXTURE_SIZE, GLOW_TEXTURE_SIZE);
     g.destroy();
   }
 

@@ -6,6 +6,7 @@ import { MAX_ITEM_LEVEL, RARITIES } from "@/types/item";
 import {
   colors,
   fontSize,
+  getGlowConfig,
   radius,
   shadow,
   spacing,
@@ -42,6 +43,13 @@ export const EnhancementView = defineComponent({
     const selectedItemId = ref<ItemId | null>(null);
     const resultBanner = ref<ResultBanner | null>(null);
     const rollingForItemId = ref<ItemId | null>(null);
+    /**
+     * Incremented on each successful upgrade so the burst wrapper is
+     * remounted (restarting the CSS animation) even at the same level tier.
+     */
+    const successBurstKey = ref(0);
+    /** The new item level after the latest successful upgrade (for burst color). */
+    const successBurstLevel = ref(0);
     let bannerCounter = 0;
     let bannerTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -122,6 +130,10 @@ export const EnhancementView = defineComponent({
       rollingForItemId.value = item.id;
       const result = enhancement.upgradeItem(item.id);
       describeResult(result, item);
+      if (result.kind === "success") {
+        successBurstKey.value += 1;
+        successBurstLevel.value = result.newLevel;
+      }
       setTimeout(() => {
         if (rollingForItemId.value === item.id) rollingForItemId.value = null;
       }, 700);
@@ -204,6 +216,8 @@ export const EnhancementView = defineComponent({
       const previewValue = preview.value;
       const banner = resultBanner.value;
       const itemIsRolling = item !== null && rollingForItemId.value === item.id;
+      const burstKey = successBurstKey.value;
+      const burstLevel = successBurstLevel.value;
 
       return (
         <div class={rootStyle}>
@@ -255,7 +269,7 @@ export const EnhancementView = defineComponent({
 
               <div class={anvilSlotStyle(item?.rarity ?? null, itemIsRolling)}>
                 {item ? (
-                  <div class={selectedWrapperStyle}>
+                  <div key={burstKey} class={selectedWrapperStyle(burstKey > 0, burstLevel)}>
                     <ItemCard
                       item={item}
                       selected
@@ -502,11 +516,25 @@ const anvilSlotStyle = (rarity: Rarity | null, rolling: boolean) => {
   });
 };
 
-const selectedWrapperStyle = css({
-  flex: 1,
-  display: "flex",
-  "& > *": { flex: 1 },
+const glowBurstAnim = (cssColor: string) => keyframes({
+  "0%":   { boxShadow: `0 0  0   0 ${cssColor}` },
+  "25%":  { boxShadow: `0 0 28px 10px ${cssColor}` },
+  "70%":  { boxShadow: `0 0 14px  4px ${cssColor}` },
+  "100%": { boxShadow: `0 0  0   0 ${cssColor}` },
 });
+
+const selectedWrapperStyle = (burst: boolean, burstLevel: number) => {
+  if (!burst) {
+    return css({ flex: 1, display: "flex", "& > *": { flex: 1 } });
+  }
+  const glowCfg = getGlowConfig(burstLevel);
+  return css({
+    flex: 1,
+    display: "flex",
+    "& > *": { flex: 1 },
+    animation: `${glowBurstAnim(glowCfg.cssColor)} 900ms ease-out forwards`,
+  });
+};
 
 const emptySlotStyle = css({
   flex: 1,

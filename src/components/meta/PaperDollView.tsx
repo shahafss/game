@@ -1,10 +1,10 @@
 import { defineComponent, ref } from "vue";
-import { css } from "@emotion/css";
+import { css, cx } from "@emotion/css";
 import type { Item, EquipSlot } from "@/types/item";
 import type { ItemId } from "@/types/ids";
 import { useGameState } from "@/composables/useGameState";
 import { useInventory, computeItemPower } from "@/composables/useInventory";
-import { colors, fontSize, radius, rarityPalette, shadow, spacing, transition, zIndex } from "@/styles/tokens";
+import { colors, fontSize, getGlowStyle, radius, rarityPalette, shadow, spacing, transition, zIndex } from "@/styles/tokens";
 
 // ─── Slot layout metadata ────────────────────────────────────────────────────
 
@@ -34,21 +34,26 @@ const JEWELRY_SLOTS: PaperSlot[] = [
 const SlotButton = defineComponent({
   name: "SlotButton",
   props: {
-    slot:  { type: String as unknown as () => EquipSlot, required: true },
-    label: { type: String, required: true },
-    icon:  { type: String, required: true },
-    item:  { type: Object as () => Item | undefined, default: undefined },
+    slot:        { type: String as unknown as () => EquipSlot, required: true },
+    label:       { type: String, required: true },
+    icon:        { type: String, required: true },
+    item:        { type: Object as () => Item | undefined, default: undefined },
+    /** When true the slot is a jewelry slot — glow is suppressed per M14 spec. */
+    isJewelry:   { type: Boolean, default: false },
   },
   emits: { click: () => true },
   setup(props, { emit }) {
     return () => {
-      const { item, label, icon } = props;
+      const { item, label, icon, isJewelry } = props;
       const pal = item ? rarityPalette[item.rarity] : null;
+      const glowClass = (!isJewelry && item && item.level > 0)
+        ? getGlowStyle(item.level)
+        : "";
 
       return (
         <button
           type="button"
-          class={slotBtnStyle(!!item, pal?.glow ?? null)}
+          class={cx(slotBtnStyle(!!item, pal?.glow ?? null), glowClass)}
           title={label}
           onClick={() => emit("click")}
         >
@@ -111,10 +116,12 @@ const SlotPickerModal = defineComponent({
                   const pal = rarityPalette[item.rarity];
                   const power = computeItemPower(item);
 
+                  const isJewelrySlot = props.slot === "amulet" || props.slot === "ring";
+
                   return (
                     <div
                       key={item.id}
-                      class={modalItemRowStyle(isEquipped, pal.glow)}
+                      class={cx(modalItemRowStyle(isEquipped, pal.glow), !isJewelrySlot && item.level > 0 ? getGlowStyle(item.level) : "")}
                       onClick={() => isEquipped ? emit("unequip") : emit("equip", item.id)}
                     >
                       <div class={modalItemIconStyle(pal.bg, pal.glow, isEquipped)}>⚙</div>
@@ -253,6 +260,7 @@ export const PaperDollView = defineComponent({
                     label={label}
                     icon={icon}
                     item={item}
+                    isJewelry={true}
                     onClick={() => openSlotPicker(slot)}
                   />
                 );

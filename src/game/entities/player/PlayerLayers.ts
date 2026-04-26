@@ -23,6 +23,19 @@ export interface LayerLocal {
 }
 
 /**
+ * Anchor describing where (and how big) an additive glow sprite sits relative
+ * to the layer's pivot. Only equipment-bearing layers (armor, weapon) have a
+ * non-null anchor — body/boots/head are either always-on or jewelry-driven and
+ * therefore explicitly excluded from the enhancement glow system (M14).
+ */
+export interface GlowAnchor {
+  x: number;
+  y: number;
+  /** Multiplier applied to the 64×64 `glow_mask` texture (≈ visual diameter / 64). */
+  baseScale: number;
+}
+
+/**
  * Iron/leather fallback palette when a slot is empty. Rarity → color
  * mapping follows the rarity palette; unequipped uses iron grey per the
  * brief ("Grey for Iron").
@@ -51,6 +64,10 @@ export const tintForRarity = (rarity: Rarity | null): number =>
  * `setVisible(false)` toggles every owned child off — used by the
  * Player to dramatically *hide* an unequipped slot (e.g. no weapon →
  * empty hands), making gear changes unmistakable.
+ *
+ * `attachGlowSprite(sprite)` registers an externally-owned glow sprite so
+ * `applyTransform` keeps it in sync with walk-bob / attack-swing motion.
+ * Pass `null` to detach. The Player owns the sprite's lifecycle.
  */
 export interface PlayerLayer {
   readonly kind: LayerKind;
@@ -58,9 +75,12 @@ export interface PlayerLayer {
   readonly restX: number;
   readonly restY: number;
   readonly restRotation: number;
+  /** Where the additive glow sprite sits relative to the layer pivot, or `null` if this layer never glows. */
+  readonly glowAnchor: GlowAnchor | null;
   applyTransform(local: LayerLocal): void;
   setTint(color: number): void;
   setVisible(visible: boolean): void;
+  attachGlowSprite(sprite: Phaser.GameObjects.Sprite | null): void;
 }
 
 const asDisplayObject = (
@@ -88,33 +108,50 @@ const makeLayer = (
   restRotation: number,
   children: Phaser.GameObjects.GameObject[],
   tintTargets: Phaser.GameObjects.GameObject[],
-): PlayerLayer => ({
-  kind,
-  children,
-  restX,
-  restY,
-  restRotation,
-  applyTransform(local) {
-    for (let i = 0; i < children.length; i++) {
-      const child = asDisplayObject(children[i]);
-      const baseX = (child as unknown as { __baseX: number }).__baseX;
-      const baseY = (child as unknown as { __baseY: number }).__baseY;
-      const baseRot = (child as unknown as { __baseRot: number }).__baseRot;
-      child.x = baseX + restX + local.x;
-      child.y = baseY + restY + local.y;
-      (child as unknown as { rotation: number }).rotation =
-        baseRot + restRotation + local.rotation;
-    }
-  },
-  setTint(color) {
-    for (const target of tintTargets) setFill(target, color);
-  },
-  setVisible(visible) {
-    for (let i = 0; i < children.length; i++) {
-      asDisplayObject(children[i]).visible = visible;
-    }
-  },
-});
+  glowAnchor: GlowAnchor | null,
+): PlayerLayer => {
+  // Captured in the closure so applyTransform can keep the glow sprite
+  // glued to the layer (matters most during the weapon-attack swing).
+  let glowSprite: Phaser.GameObjects.Sprite | null = null;
+
+  return {
+    kind,
+    children,
+    restX,
+    restY,
+    restRotation,
+    glowAnchor,
+    applyTransform(local) {
+      for (let i = 0; i < children.length; i++) {
+        const child = asDisplayObject(children[i]);
+        const baseX = (child as unknown as { __baseX: number }).__baseX;
+        const baseY = (child as unknown as { __baseY: number }).__baseY;
+        const baseRot = (child as unknown as { __baseRot: number }).__baseRot;
+        child.x = baseX + restX + local.x;
+        child.y = baseY + restY + local.y;
+        (child as unknown as { rotation: number }).rotation =
+          baseRot + restRotation + local.rotation;
+      }
+
+      if (glowSprite && glowSprite.active && glowAnchor) {
+        const sprite = asDisplayObject(glowSprite);
+        sprite.x = glowAnchor.x + restX + local.x;
+        sprite.y = glowAnchor.y + restY + local.y;
+      }
+    },
+    setTint(color) {
+      for (const target of tintTargets) setFill(target, color);
+    },
+    setVisible(visible) {
+      for (let i = 0; i < children.length; i++) {
+        asDisplayObject(children[i]).visible = visible;
+      }
+    },
+    attachGlowSprite(sprite) {
+      glowSprite = sprite;
+    },
+  };
+};
 
 const pinBase = (
   obj: Phaser.GameObjects.GameObject,
@@ -144,6 +181,10 @@ export interface BuiltLayers {
  *
  * Rest-pose coordinates are expressed in local container space: origin
  * sits at the player's pivot (ground contact midpoint).
+ *
+ * Glow anchors (M14): only `armor` and `weapon` get one. Anchor coords are
+ * the geometric center of the equipment cluster; `baseScale` sizes the 64×64
+ * glow_mask to wrap the silhouette with a soft bleed.
  */
 export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
   const bootsLeft = pinBase(
@@ -163,6 +204,7 @@ export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     [bootsLeft, bootsRight],
     [bootsLeft, bootsRight],
+    null,
   );
 
   const bodyTorso = pinBase(
@@ -187,6 +229,7 @@ export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     [bodyTorso, bodyBelt, bodyFace],
     [bodyTorso],
+    null,
   );
 
   const armorChest = pinBase(
@@ -215,6 +258,7 @@ export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     [armorChest, armorPauldronL, armorPauldronR],
     [armorChest, armorPauldronL, armorPauldronR],
+    { x: 0, y: -2, baseScale: 0.85 },
   );
 
   const headHelm = pinBase(
@@ -224,7 +268,7 @@ export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     -18,
   );
-  const head = makeLayer("head", 0, 0, 0, [headHelm], [headHelm]);
+  const head = makeLayer("head", 0, 0, 0, [headHelm], [headHelm], null);
 
   const weaponHilt = pinBase(
     scene.add.rectangle(0, 0, 3, 8, LEATHER_TINT),
@@ -250,6 +294,7 @@ export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     [weaponHilt, weaponGuard, weaponBlade],
     [weaponBlade],
+    { x: 14, y: -6, baseScale: 0.75 },
   );
 
   const all: PlayerLayer[] = [boots, body, armor, head, weapon];
