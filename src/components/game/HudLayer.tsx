@@ -2,6 +2,8 @@ import { defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "v
 import { css, keyframes } from "@emotion/css"
 import { useCharacterStats } from "@/composables/useCharacterStats"
 import { useBridge } from "@/composables/useBridge"
+import { useGameState } from "@/composables/useGameState"
+import { getHeroConfig } from "@/data/heroes.config"
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
 import type { CharacterStats } from "@/types/character"
 import { SKILL_CATALOG } from "@/data/skills.catalog"
@@ -32,6 +34,7 @@ interface ActiveWeaponSlot {
 
 const BREAK_BANNER_DURATION_MS = 3_000
 const MEGA_FLASH_DURATION_MS = 1_800
+const SPECIAL_SKILL_COOLDOWN_MS = 5_000
 
 /**
  * Vue DOM HUD. Subscribes to bridge events for live HP, XP, wave and
@@ -45,6 +48,34 @@ export const HudLayer = defineComponent({
   setup() {
     const { stats: gearStats } = useCharacterStats()
     const bridge = useBridge()
+    const game = useGameState()
+
+    // ── Special skill cooldown ────────────────────────────────────────────────
+    // cooldownRatio: 0 = just fired (fully blocked), 1 = ready
+    const isRunActive = ref(false)
+    const cooldownRatio = ref(1)
+    let cooldownTimer: ReturnType<typeof setInterval> | null = null
+
+    const startSpecialCooldown = (): void => {
+      cooldownRatio.value = 0
+      const start = Date.now()
+      if (cooldownTimer !== null) clearInterval(cooldownTimer)
+      cooldownTimer = setInterval(() => {
+        const ratio = Math.min(1, (Date.now() - start) / SPECIAL_SKILL_COOLDOWN_MS)
+        cooldownRatio.value = ratio
+        if (ratio >= 1) {
+          clearInterval(cooldownTimer!)
+          cooldownTimer = null
+        }
+      }, 50)
+    }
+
+    const handleSpecialSkill = (): void => {
+      if (cooldownRatio.value < 1) return
+      startSpecialCooldown()
+      bridge.emit({ type: "cmd:use-special-skill" })
+    }
+    // ─────────────────────────────────────────────────────────────────────────
 
     const live = ref<HpState>({ hp: gearStats.value.hp, max: gearStats.value.hp })
     const xpState = ref<XpState>({ xp: 0, needed: 100, level: 1 })
@@ -132,15 +163,21 @@ export const HudLayer = defineComponent({
 
       // Reset live stats on run start/end.
       bridge.on("run:started", () => {
+        isRunActive.value = true
         xpState.value = { xp: 0, needed: 100, level: 1 }
         waveNum.value = 1
         isBossWave.value = false
         activeWeapons.value = []
         megaFlash.value = false
+        cooldownRatio.value = 1
+        if (cooldownTimer !== null) { clearInterval(cooldownTimer); cooldownTimer = null }
       })
       bridge.on("run:ended", () => {
+        isRunActive.value = false
         runStats.value = null
         activeWeapons.value = []
+        cooldownRatio.value = 1
+        if (cooldownTimer !== null) { clearInterval(cooldownTimer); cooldownTimer = null }
       })
     })
 
@@ -152,6 +189,10 @@ export const HudLayer = defineComponent({
       if (megaTimer !== null) {
         clearTimeout(megaTimer)
         megaTimer = null
+      }
+      if (cooldownTimer !== null) {
+        clearInterval(cooldownTimer)
+        cooldownTimer = null
       }
     })
 
@@ -179,6 +220,11 @@ export const HudLayer = defineComponent({
       // Use live in-run stats when available; fall back to gear-only stats.
       const s: CharacterStats = runStats.value ?? gearStats.value
       const xp = xpState.value
+      const heroConfig = getHeroConfig(game.state.selectedHeroId)
+      const skillName = heroConfig?.specialSkill.name ?? "Special"
+      const isReady = cooldownRatio.value >= 1
+      const overlayDeg = Math.round((1 - cooldownRatio.value) * 360)
+      const secondsLeft = Math.ceil(((1 - cooldownRatio.value) * SPECIAL_SKILL_COOLDOWN_MS) / 1000)
 
       return (
         <div class={rootStyle}>
@@ -264,6 +310,29 @@ export const HudLayer = defineComponent({
               <StatPill label="SHOTS" value={combat.value.projectileCount} />
             </div>
           </div>
+
+          {/* ── Special Skill Button ── */}
+          {isRunActive.value && (
+            <div class={specialSkillAreaStyle}>
+              <button
+                type="button"
+                class={specialSkillBtnStyle(isReady)}
+                onClick={handleSpecialSkill}
+                aria-label={`${skillName} (special skill)`}
+              >
+                {/* Cooldown pie overlay */}
+                {!isReady && (
+                  <div
+                    class={cooldownOverlayStyle}
+                    style={{ backgroundImage: `conic-gradient(from -90deg at center, rgba(0,0,0,0.75) ${overlayDeg}deg, transparent ${overlayDeg}deg)` }}
+                  />
+                )}
+                <span class={specialSkillIconStyle}>⚡</span>
+                <span class={specialSkillNameStyle}>{skillName}</span>
+                {!isReady && <span class={cooldownCountStyle}>{secondsLeft}s</span>}
+              </button>
+            </div>
+          )}
         </div>
       )
     }
@@ -309,9 +378,7 @@ const DevPill = defineComponent({
 
 const rootStyle = css({
   position: "fixed",
-  top: 0,
-  left: 0,
-  right: 0,
+  inset: 0,
   zIndex: zIndex.hud,
   pointerEvents: "none",
   padding: `calc(env(safe-area-inset-top, 0px) + ${spacing.md}) ${spacing.lg} 0`,
@@ -631,4 +698,85 @@ const megaBadgeStyle = css({
   borderRadius: radius.pill,
   padding: "1px 5px",
   lineHeight: 1.4,
+})
+
+// ─── Special Skill Button ─────────────────────────────────────────────────────
+
+const specialSkillAreaStyle = css({
+  position: "absolute",
+  bottom: `calc(env(safe-area-inset-bottom, 0px) + 100px)`,
+  right: spacing.xl,
+  pointerEvents: "auto",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: "4px",
+})
+
+const skillReadyKf = keyframes({
+  "0%,100%": { boxShadow: "0 0 10px rgba(242,194,75,0.5), 0 0 0 2px rgba(242,194,75,0.3)" },
+  "50%": { boxShadow: "0 0 22px rgba(242,194,75,0.9), 0 0 0 4px rgba(242,194,75,0.18)" },
+})
+
+const specialSkillBtnStyle = (ready: boolean) =>
+  css({
+    position: "relative",
+    width: "64px",
+    height: "64px",
+    borderRadius: "50%",
+    background: ready
+      ? `radial-gradient(circle at 35% 35%, #6b4010, #3a200a)`
+      : "rgba(20, 14, 8, 0.82)",
+    border: `2px solid ${ready ? colors.gold : colors.borderStrong}`,
+    cursor: ready ? "pointer" : "not-allowed",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: "2px",
+    overflow: "hidden",
+    backdropFilter: "blur(6px)",
+    transition: `background ${transition.fast}, border-color ${transition.fast}`,
+    animation: ready ? `${skillReadyKf} 1.8s ease-in-out infinite` : "none",
+    "&:active": ready ? { transform: "scale(0.94)" } : {},
+  })
+
+const cooldownOverlayStyle = css({
+  position: "absolute",
+  inset: 0,
+  borderRadius: "50%",
+  pointerEvents: "none",
+  zIndex: 1,
+})
+
+const specialSkillIconStyle = css({
+  fontSize: "22px",
+  lineHeight: 1,
+  position: "relative",
+  zIndex: 2,
+})
+
+const specialSkillNameStyle = css({
+  fontSize: "7px",
+  fontWeight: 900,
+  letterSpacing: "0.08em",
+  color: colors.gold,
+  textTransform: "uppercase",
+  lineHeight: 1,
+  position: "relative",
+  zIndex: 2,
+  maxWidth: "56px",
+  textAlign: "center",
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+})
+
+const cooldownCountStyle = css({
+  fontSize: "9px",
+  fontWeight: 900,
+  color: colors.textMuted,
+  lineHeight: 1,
+  position: "relative",
+  zIndex: 2,
 })

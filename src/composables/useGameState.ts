@@ -5,13 +5,18 @@ import type { ItemId, StageId } from "@/types/ids"
 import { toItemId } from "@/types/ids"
 import type { CurrencyDelta } from "@/types/currency"
 import type { CharacterStats } from "@/types/character"
-import type { SaveFileV1 } from "@/types/save"
+import type { SaveFileV1, HeroProgressionEntry } from "@/types/save"
 import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { Difficulty } from "@/types/stages"
 import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog"
 import { RARITY_CONFIG } from "@/data/rarity.config"
+import { getHeroConfig, DEFAULT_HERO_ID } from "@/data/heroes.config"
 import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence"
 import { computeCharacterStats } from "@/composables/useCharacterStats"
+
+const XP_PER_HERO_LEVEL = 1000
+
+const computeHeroLevel = (xp: number): number => Math.floor(xp / XP_PER_HERO_LEVEL)
 
 interface GameStateContainer {
   gold: number
@@ -19,7 +24,10 @@ interface GameStateContainer {
   passivePoints: number
   inventory: Item[]
   equipped: Partial<Record<EquipSlot, ItemId>>
-  skillTree: Record<string, boolean>
+  selectedHeroId: string
+  heroProgression: Record<string, HeroProgressionEntry>
+  /** heroId → nodeId → unlocked */
+  skillTree: Record<string, Record<string, boolean>>
   highestWave: number
   updatedAt: number
   unlockedStages: StageId[]
@@ -33,7 +41,9 @@ interface GameStateSnapshot {
   passivePoints: number
   inventory: Item[]
   equipped: Partial<Record<EquipSlot, ItemId>>
-  skillTree: Record<string, boolean>
+  selectedHeroId: string
+  heroProgression: Record<string, HeroProgressionEntry>
+  skillTree: Record<string, Record<string, boolean>>
   highestWave: number
   stats: CharacterStats
   unlockedStages: StageId[]
@@ -53,6 +63,9 @@ type Listener = (snapshot: GameStateSnapshot) => void
 const initial: GameStateContainer = {
   ...createEmptySave(),
   passivePoints: 0,
+  selectedHeroId: DEFAULT_HERO_ID,
+  heroProgression: {},
+  skillTree: {},
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
@@ -100,16 +113,24 @@ const toSnapshot = (): GameStateSnapshot => {
     baseStats: { ...item.baseStats },
   }))
   const equipped = { ...state.equipped }
-  const skillTree = { ...state.skillTree }
+  const heroSkillTree = state.skillTree[state.selectedHeroId] ?? {}
+  const heroConfig = getHeroConfig(state.selectedHeroId)
   return {
     gold: state.gold,
     diamonds: state.diamonds,
     passivePoints: state.passivePoints,
     inventory,
     equipped,
-    skillTree,
+    selectedHeroId: state.selectedHeroId,
+    heroProgression: { ...state.heroProgression },
+    skillTree: { ...state.skillTree },
     highestWave: state.highestWave,
-    stats: computeCharacterStats({ inventory, equipped, skillTree }),
+    stats: computeCharacterStats({
+      inventory,
+      equipped,
+      skillTree: heroSkillTree,
+      heroBaseStats: heroConfig?.baseStats,
+    }),
     unlockedStages: [...state.unlockedStages],
     selectedStage: state.selectedStage,
     selectedDifficulty: state.selectedDifficulty,
@@ -126,6 +147,8 @@ const toSaveFile = (): SaveFileV1 => ({
     baseStats: { ...toRaw(item.baseStats) },
   })),
   equipped: { ...toRaw(state.equipped) },
+  selectedHeroId: state.selectedHeroId,
+  heroProgression: { ...toRaw(state.heroProgression) },
   skillTree: { ...toRaw(state.skillTree) },
   highestWave: state.highestWave,
   updatedAt: Date.now(),
@@ -174,6 +197,8 @@ const hydrate = async (): Promise<void> => {
   state.passivePoints = save.passivePoints ?? 0
   state.inventory.splice(0, state.inventory.length, ...save.inventory)
   state.equipped = { ...save.equipped }
+  state.selectedHeroId = save.selectedHeroId ?? DEFAULT_HERO_ID
+  state.heroProgression = { ...save.heroProgression }
   state.skillTree = { ...save.skillTree }
   state.highestWave = save.highestWave
   state.updatedAt = save.updatedAt
@@ -289,8 +314,25 @@ export const spendPassivePoints = (amount: number): boolean => {
   return true
 }
 
-export const setSkillNodeUnlocked = (nodeId: string): void => {
-  state.skillTree[nodeId] = true
+export const setSkillNodeUnlocked = (heroId: string, nodeId: string): void => {
+  if (!state.skillTree[heroId]) {
+    state.skillTree[heroId] = {}
+  }
+  state.skillTree[heroId][nodeId] = true
+}
+
+export const setSelectedHero = (heroId: string): void => {
+  state.selectedHeroId = heroId
+}
+
+export const addHeroXp = (heroId: string, amount: number): void => {
+  if (amount <= 0) return
+  const current = state.heroProgression[heroId] ?? { xp: 0, level: 0 }
+  const newXp = current.xp + amount
+  state.heroProgression[heroId] = {
+    xp: newXp,
+    level: computeHeroLevel(newXp),
+  }
 }
 
 export const setSelectedStage = (stageId: StageId): void => {
@@ -313,6 +355,8 @@ export const resetProgress = async (): Promise<void> => {
   state.passivePoints = 0
   state.inventory.splice(0, state.inventory.length)
   state.equipped = {}
+  state.selectedHeroId = DEFAULT_HERO_ID
+  state.heroProgression = {}
   state.skillTree = {}
   state.highestWave = 0
   state.updatedAt = Date.now()
@@ -358,6 +402,8 @@ export const useGameState = () => ({
   grantPassivePoints,
   spendPassivePoints,
   setSkillNodeUnlocked,
+  setSelectedHero,
+  addHeroXp,
   setSelectedStage,
   setSelectedDifficulty,
   unlockStage,

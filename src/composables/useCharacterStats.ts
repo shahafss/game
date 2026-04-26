@@ -5,6 +5,7 @@ import { EQUIP_SLOTS } from "@/types/item"
 import type { CharacterStats, StatBlock, StatKey } from "@/types/character"
 import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock, addStatBlocks } from "@/types/character"
 import { PASSIVE_SKILL_NODES } from "@/data/passiveSkills.config"
+import { getHeroConfig } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
 
 /**
@@ -28,6 +29,7 @@ export interface StatsContext {
   inventory: readonly Item[]
   equipped: Partial<Record<EquipSlot, ItemId>>
   skillTree?: Record<string, boolean>
+  heroBaseStats?: StatBlock
 }
 
 const findItemById = (inventory: readonly Item[], id: ItemId | undefined): Item | undefined => {
@@ -57,9 +59,10 @@ export const computeCharacterStats = (context: StatsContext): CharacterStats => 
     gearMods.push(scaleItemStats(item))
   }
 
+  const heroBonus: StatBlock = context.heroBaseStats ?? {}
   const passiveBonus = context.skillTree ? computePassiveBonus(context.skillTree) : {}
 
-  return applyStatBlock(BASE_CHARACTER_STATS, ...gearMods, passiveBonus)
+  return applyStatBlock(BASE_CHARACTER_STATS, heroBonus, ...gearMods, passiveBonus)
 }
 
 export interface StatContribution {
@@ -85,11 +88,21 @@ export const breakdownCharacterStats = (context: StatsContext): StatContribution
 export const useCharacterStats = () => {
   const game = useGameState()
 
+  const heroBaseStats = computed(() => {
+    const config = getHeroConfig(game.state.selectedHeroId)
+    return config?.baseStats
+  })
+
+  const heroSkillTree = computed(
+    () => (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
+  )
+
   const stats = computed<CharacterStats>(() =>
     computeCharacterStats({
       inventory: game.state.inventory as readonly Item[],
       equipped: game.state.equipped,
-      skillTree: game.state.skillTree as Record<string, boolean>,
+      skillTree: heroSkillTree.value,
+      heroBaseStats: heroBaseStats.value,
     })
   )
 
@@ -97,7 +110,8 @@ export const useCharacterStats = () => {
     breakdownCharacterStats({
       inventory: game.state.inventory as readonly Item[],
       equipped: game.state.equipped,
-      skillTree: game.state.skillTree as Record<string, boolean>,
+      skillTree: heroSkillTree.value,
+      heroBaseStats: heroBaseStats.value,
     })
   )
 

@@ -53,6 +53,7 @@ export type BridgeEvent =
   | { type: "cmd:end-run" }
   | { type: "cmd:select-levelup-card"; cardKey: string }
   | { type: "cmd:apply-joystick"; x: number; y: number }
+  | { type: "cmd:use-special-skill" }
 
 export type BridgeEventType = BridgeEvent["type"]
 

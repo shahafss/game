@@ -1,6 +1,8 @@
 import { defineComponent } from "vue"
 import { css } from "@emotion/css"
 import { useCharacterStats } from "@/composables/useCharacterStats"
+import { useGameState } from "@/composables/useGameState"
+import { getHeroConfig } from "@/data/heroes.config"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
 import type { StatKey } from "@/types/character"
 
@@ -27,46 +29,62 @@ const STAT_ROWS: StatRow[] = [
   { key: "pickupRadius", label: "Pickup Radius", icon: "🧲", format: (v) => v.toFixed(0) },
 ]
 
+const HERO_ACCENT: Record<string, string> = {
+  warrior: "#d4842a",
+  mage: "#a560ff",
+  archer: "#4ec84e",
+}
+
 export const CharacterStatsPanel = defineComponent({
   name: "CharacterStatsPanel",
   setup() {
     const { stats, breakdown } = useCharacterStats()
+    const game = useGameState()
 
-    return () => (
-      <div class={panelStyle}>
-        <h3 class={titleStyle}>Character Stats</h3>
-        <div class={gridStyle}>
-          {STAT_ROWS.map((row) => {
-            const contrib = breakdown.value.find((b) => b.key === row.key)
-            const total = stats.value[row.key]
-            const fromGear = contrib ? contrib.fromGear : 0
-            const fromTree = contrib ? contrib.fromPassiveTree : 0
+    return () => {
+      const hero = getHeroConfig(game.state.selectedHeroId)
+      const heroName = hero?.name ?? "Character"
+      const accentColor = HERO_ACCENT[game.state.selectedHeroId] ?? colors.accent
 
-            return (
-              <div key={row.key} class={rowStyle}>
-                <span class={iconStyle}>{row.icon}</span>
-                <span class={labelStyle}>{row.label}</span>
-                <span class={valueStyle}>
-                  {row.format(total)}
-                  {fromGear !== 0 && (
-                    <span class={bonusStyle(fromGear > 0, "gear")}>
-                      {fromGear > 0 ? "+" : ""}
-                      {row.format(fromGear)}
-                    </span>
-                  )}
-                  {fromTree !== 0 && (
-                    <span class={bonusStyle(fromTree > 0, "tree")}>
-                      {fromTree > 0 ? "+" : ""}
-                      {row.format(fromTree)}✦
-                    </span>
-                  )}
-                </span>
-              </div>
-            )
-          })}
+      return (
+        <div class={panelStyle}>
+          <div class={titleRowStyle}>
+            <h3 class={titleStyle}>Character Stats</h3>
+            <span class={heroBadgeStyle(accentColor)}>{heroName}</span>
+          </div>
+          <div class={gridStyle}>
+            {STAT_ROWS.map((row) => {
+              const contrib = breakdown.value.find((b) => b.key === row.key)
+              const total = stats.value[row.key]
+              const fromGear = contrib ? contrib.fromGear : 0
+              const fromTree = contrib ? contrib.fromPassiveTree : 0
+
+              return (
+                <div key={row.key} class={rowStyle}>
+                  <span class={iconStyle}>{row.icon}</span>
+                  <span class={labelStyle}>{row.label}</span>
+                  <span class={valueStyle}>
+                    {row.format(total)}
+                    {fromGear !== 0 && (
+                      <span class={bonusStyle(fromGear > 0, "gear")}>
+                        {fromGear > 0 ? "+" : ""}
+                        {row.format(fromGear)}
+                      </span>
+                    )}
+                    {fromTree !== 0 && (
+                      <span class={bonusStyle(fromTree > 0, "tree")}>
+                        {fromTree > 0 ? "+" : ""}
+                        {row.format(fromTree)}✦
+                      </span>
+                    )}
+                  </span>
+                </div>
+              )
+            })}
+          </div>
         </div>
-      </div>
-    )
+      )
+    }
   },
 })
 
@@ -82,6 +100,14 @@ const panelStyle = css({
   gap: spacing.md,
 })
 
+const titleRowStyle = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  borderBottom: `1px solid ${colors.border}`,
+  paddingBottom: spacing.sm,
+})
+
 const titleStyle = css({
   margin: 0,
   fontSize: fontSize.xs,
@@ -89,9 +115,20 @@ const titleStyle = css({
   color: colors.textMuted,
   letterSpacing: "0.15em",
   textTransform: "uppercase",
-  borderBottom: `1px solid ${colors.border}`,
-  paddingBottom: spacing.sm,
 })
+
+const heroBadgeStyle = (accentColor: string) =>
+  css({
+    fontSize: fontSize.xs,
+    fontWeight: 700,
+    color: accentColor,
+    background: `${accentColor}18`,
+    border: `1px solid ${accentColor}44`,
+    borderRadius: radius.pill,
+    padding: `1px ${spacing.sm}`,
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
+  })
 
 const gridStyle = css({
   display: "flex",

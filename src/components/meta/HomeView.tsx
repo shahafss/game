@@ -5,6 +5,7 @@ import { useRunSession } from "@/composables/useRunSession"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
 import { StageCard } from "@/components/meta/StageCard"
+import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
@@ -48,6 +49,9 @@ export const HomeView = defineComponent({
               {highestWave > 0 && <span class={recordPillStyle}>Best: Wave {highestWave}</span>}
             </div>
           </div>
+
+          {/* ── Hero Selector ── */}
+          <HeroSelectCarousel />
 
           {/* ── Stage Picker ── */}
           <div class={stageListStyle}>

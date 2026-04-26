@@ -2,11 +2,17 @@ import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { toStageId } from "@/types/ids"
+import { DEFAULT_HERO_ID } from "@/data/heroes.config"
 
 export const SAVE_VERSION = 1 as const
 
 export const DEFAULT_STAGE_ID: StageId = toStageId("stage_1")
 export const DEFAULT_DIFFICULTY: Difficulty = "normal"
+
+export interface HeroProgressionEntry {
+  xp: number
+  level: number
+}
 
 export interface SaveFileV1 {
   version: typeof SAVE_VERSION
@@ -16,8 +22,11 @@ export interface SaveFileV1 {
   passivePoints: number
   inventory: Item[]
   equipped: Partial<Record<EquipSlot, ItemId>>
-  /** nodeId → unlocked (boolean). Legacy numeric values are migrated on load. */
-  skillTree: Record<string, boolean>
+  selectedHeroId: string
+  /** heroId → { xp, level } */
+  heroProgression: Record<string, HeroProgressionEntry>
+  /** heroId → nodeId → unlocked */
+  skillTree: Record<string, Record<string, boolean>>
   highestWave: number
   updatedAt: number
   unlockedStages: StageId[]
@@ -34,6 +43,8 @@ export const createEmptySave = (): SaveFileV1 => ({
   passivePoints: 0,
   inventory: [],
   equipped: {},
+  selectedHeroId: DEFAULT_HERO_ID,
+  heroProgression: {},
   skillTree: {},
   highestWave: 0,
   updatedAt: Date.now(),
@@ -52,6 +63,9 @@ export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
     Array.isArray(candidate.inventory) &&
     typeof candidate.equipped === "object" &&
     candidate.equipped !== null &&
+    typeof candidate.selectedHeroId === "string" &&
+    typeof candidate.heroProgression === "object" &&
+    candidate.heroProgression !== null &&
     typeof candidate.skillTree === "object" &&
     candidate.skillTree !== null &&
     typeof candidate.highestWave === "number"
@@ -63,14 +77,16 @@ export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
   ...createEmptySave(),
   ...save,
   passivePoints: save.passivePoints ?? 0,
+  selectedHeroId: save.selectedHeroId ?? DEFAULT_HERO_ID,
+  heroProgression: save.heroProgression ?? {},
+  skillTree:
+    typeof save.skillTree === "object" && save.skillTree !== null
+      ? (save.skillTree as Record<string, Record<string, boolean>>)
+      : {},
   unlockedStages:
     Array.isArray(save.unlockedStages) && save.unlockedStages.length > 0
       ? save.unlockedStages
       : [DEFAULT_STAGE_ID],
   selectedStage: save.selectedStage ?? DEFAULT_STAGE_ID,
   selectedDifficulty: save.selectedDifficulty ?? DEFAULT_DIFFICULTY,
-  // Migrate legacy numeric skill tree values to boolean
-  skillTree: save.skillTree
-    ? Object.fromEntries(Object.entries(save.skillTree).map(([k, v]) => [k, Boolean(v)]))
-    : {},
 })

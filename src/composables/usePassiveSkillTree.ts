@@ -7,12 +7,19 @@ import type { PassiveSkillNode } from "@/types/skills"
  * usePassiveSkillTree — reactive façade over the permanent passive skill tree.
  *
  * All mutations write through useGameState so state is persisted atomically.
+ * Skill trees are isolated per hero — operations always target the currently
+ * selected hero's tree.
  */
 export const usePassiveSkillTree = () => {
   const game = useGameState()
 
-  /** Whether a specific node is already unlocked. */
-  const isUnlocked = (id: string): boolean => Boolean(game.state.skillTree[id])
+  const currentHeroTree = computed(
+    () =>
+      (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
+  )
+
+  /** Whether a specific node is already unlocked for the current hero. */
+  const isUnlocked = (id: string): boolean => Boolean(currentHeroTree.value[id])
 
   /**
    * Whether a node can be unlocked right now:
@@ -29,8 +36,8 @@ export const usePassiveSkillTree = () => {
   }
 
   /**
-   * Attempt to unlock a node. Returns true on success, false if conditions
-   * are not met (idempotent — safe to call from UI without pre-checks).
+   * Attempt to unlock a node for the current hero. Returns true on success,
+   * false if conditions are not met (idempotent — safe to call from UI without pre-checks).
    */
   const unlockNode = (id: string): boolean => {
     if (!canUnlock(id)) return false
@@ -38,7 +45,7 @@ export const usePassiveSkillTree = () => {
     if (!node) return false
     const spent = game.spendPassivePoints(node.cost)
     if (!spent) return false
-    game.setSkillNodeUnlocked(id)
+    game.setSkillNodeUnlocked(game.state.selectedHeroId, id)
     return true
   }
 
@@ -47,7 +54,7 @@ export const usePassiveSkillTree = () => {
     PASSIVE_SKILL_NODES.filter((n) => canUnlock(n.id))
   )
 
-  /** All nodes that are already unlocked. */
+  /** All nodes that are already unlocked for the current hero. */
   const unlockedNodes = computed<readonly PassiveSkillNode[]>(() =>
     PASSIVE_SKILL_NODES.filter((n) => isUnlocked(n.id))
   )
