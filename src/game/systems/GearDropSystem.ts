@@ -1,29 +1,27 @@
-import type * as Phaser from "phaser";
-import { ObjectPool } from "@/game/pools/ObjectPool";
-import { GearDrop } from "@/game/entities/GearDrop";
-import { createItem } from "@/composables/useGameState";
-import { ITEM_CATALOG } from "@/data/items.catalog";
-import { phaserBridge } from "@/game/PhaserBridge";
-import type { Item, Rarity } from "@/types/item";
+import type * as Phaser from "phaser"
+import { ObjectPool } from "@/game/pools/ObjectPool"
+import { GearDrop } from "@/game/entities/GearDrop"
+import { createItem } from "@/composables/useGameState"
+import { ITEM_CATALOG } from "@/data/items.catalog"
+import { phaserBridge } from "@/game/PhaserBridge"
+import type { Item, Rarity } from "@/types/item"
 
-const GEAR_DROP_POOL_CAPACITY = 60;
+const GEAR_DROP_POOL_CAPACITY = 60
 
 /** 1% drop chance for regular enemies. */
-const DROP_CHANCE_REGULAR = 0.01;
+const DROP_CHANCE_REGULAR = 0.01
 /** 5% drop chance for elite enemies. */
-const DROP_CHANCE_ELITE = 0.05;
+const DROP_CHANCE_ELITE = 0.05
 
-const catalogKeys = Object.keys(ITEM_CATALOG);
+const catalogKeys = Object.keys(ITEM_CATALOG)
 
-const rollRandomBaseId = (): string =>
-  catalogKeys[Math.floor(Math.random() * catalogKeys.length)];
+const rollRandomBaseId = (): string => catalogKeys[Math.floor(Math.random() * catalogKeys.length)]
 
 /**
  * Roll a rarity for an elite drop: 60% uncommon, 40% rare.
  * Regular enemy drops are always common (callers don't need to call this).
  */
-const rollEliteRarity = (): Rarity =>
-  Math.random() < 0.6 ? "uncommon" : "rare";
+const rollEliteRarity = (): Rarity => (Math.random() < 0.6 ? "uncommon" : "rare")
 
 /**
  * GearDropSystem — manages pooled ground-loot gems dropped by enemies.
@@ -41,22 +39,22 @@ const rollEliteRarity = (): Rarity =>
  * drop (kills tweens, hides sprites, returns instances to the pool).
  */
 export class GearDropSystem {
-  readonly group: Phaser.Physics.Arcade.Group;
-  private readonly pool: ObjectPool<GearDrop>;
+  readonly group: Phaser.Physics.Arcade.Group
+  private readonly pool: ObjectPool<GearDrop>
 
   private readonly runLoot: { items: Item[]; gold: number; diamonds: number } = {
     items: [],
     gold: 0,
     diamonds: 0,
-  };
+  }
 
   constructor(scene: Phaser.Scene) {
-    this.group = scene.physics.add.group();
+    this.group = scene.physics.add.group()
     this.pool = new ObjectPool<GearDrop>(() => {
-      const drop = new GearDrop(scene);
-      this.group.add(drop.sprite);
-      return drop;
-    }, GEAR_DROP_POOL_CAPACITY);
+      const drop = new GearDrop(scene)
+      this.group.add(drop.sprite)
+      return drop
+    }, GEAR_DROP_POOL_CAPACITY)
   }
 
   /**
@@ -64,12 +62,12 @@ export class GearDropSystem {
    * inside `onEnemyKilled()` with the enemy's world position and elite flag.
    */
   tryDropFromEnemy(x: number, y: number, isElite: boolean): void {
-    const chance = isElite ? DROP_CHANCE_ELITE : DROP_CHANCE_REGULAR;
-    if (Math.random() >= chance) return;
+    const chance = isElite ? DROP_CHANCE_ELITE : DROP_CHANCE_REGULAR
+    if (Math.random() >= chance) return
 
-    const rarity: Rarity = isElite ? rollEliteRarity() : "common";
-    const item = createItem({ baseId: rollRandomBaseId(), rarity });
-    this.spawnDrop(x, y, item);
+    const rarity: Rarity = isElite ? rollEliteRarity() : "common"
+    const item = createItem({ baseId: rollRandomBaseId(), rarity })
+    this.spawnDrop(x, y, item)
   }
 
   /**
@@ -78,11 +76,11 @@ export class GearDropSystem {
    * event that RunScene uses to persist to useGameState.
    */
   collectDrop(drop: GearDrop): void {
-    if (drop.isCollected || !drop.item) return;
-    const item = drop.item;
+    if (drop.isCollected || !drop.item) return
+    const item = drop.item
     drop.collect(() => {
       // Accumulate for run summary
-      this.runLoot.items.push(item);
+      this.runLoot.items.push(item)
 
       // Persist immediately via bridge
       phaserBridge.emit({
@@ -90,30 +88,30 @@ export class GearDropSystem {
         items: [item],
         gold: 0,
         diamonds: 0,
-      });
+      })
 
-      this.pool.release(drop);
-    });
+      this.pool.release(drop)
+    })
   }
 
   /** Items collected from ground drops this run (for end-of-run summary). */
   get totalRunLoot(): Readonly<{ items: Item[]; gold: number; diamonds: number }> {
-    return this.runLoot;
+    return this.runLoot
   }
 
   /** Release all active drops (kills tweens, hides sprites). Called on teardown. */
   releaseAll(): void {
-    this.pool.releaseAll();
+    this.pool.releaseAll()
   }
 
   // ─── Private ─────────────────────────────────────────────────────────────
 
   private spawnDrop(x: number, y: number, item: Item): void {
-    const drop = this.pool.acquire();
-    if (!drop) return;
+    const drop = this.pool.acquire()
+    if (!drop) return
     // Slight random scatter so stacked drops are distinguishable
-    const offsetX = (Math.random() - 0.5) * 24;
-    const offsetY = (Math.random() - 0.5) * 24;
-    drop.spawn(x + offsetX, y + offsetY, item);
+    const offsetX = (Math.random() - 0.5) * 24
+    const offsetY = (Math.random() - 0.5) * 24
+    drop.spawn(x + offsetX, y + offsetY, item)
   }
 }

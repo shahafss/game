@@ -1,8 +1,8 @@
-import { defineComponent } from "vue";
-import { css } from "@emotion/css";
-import { GameCanvas } from "@/components/game/GameCanvas";
-import { HudLayer } from "@/components/game/HudLayer";
-import { JoystickOverlay } from "@/components/game/JoystickOverlay";
+import { defineComponent } from "vue"
+import { css } from "@emotion/css"
+import { GameCanvas } from "@/components/game/GameCanvas"
+import { HudLayer } from "@/components/game/HudLayer"
+import { JoystickOverlay } from "@/components/game/JoystickOverlay"
 
 /**
  * First-playable container: Vue HUD chrome + Phaser canvas + virtual joystick.
@@ -16,9 +16,9 @@ export const Battlefield = defineComponent({
         <HudLayer />
         <JoystickOverlay />
       </div>
-    );
+    )
   },
-});
+})
 
 const rootStyle = css({
   position: "absolute",
@@ -26,4 +26,4 @@ const rootStyle = css({
   width: "100%",
   height: "100%",
   overflow: "hidden",
-});
+})

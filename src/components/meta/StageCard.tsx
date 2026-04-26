@@ -1,8 +1,8 @@
-import { defineComponent, type PropType } from "vue";
-import { css } from "@emotion/css";
-import type { StageConfig } from "@/types/stages";
-import type { StageId } from "@/types/ids";
-import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens";
+import { defineComponent, type PropType } from "vue"
+import { css } from "@emotion/css"
+import type { StageConfig } from "@/types/stages"
+import type { StageId } from "@/types/ids"
+import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const StageCard = defineComponent({
   name: "StageCard",
@@ -25,18 +25,18 @@ export const StageCard = defineComponent({
   },
   setup(props, { emit }) {
     const handleClick = (): void => {
-      if (props.unlocked) emit("select", props.stage.id);
-    };
+      if (props.unlocked) emit("select", props.stage.id)
+    }
 
     const unlockHint = (): string => {
-      const cond = props.stage.unlockCondition;
-      if (!cond) return "";
-      if ("highestWave" in cond) return `Reach wave ${cond.highestWave}`;
-      return "Complete previous stage";
-    };
+      const cond = props.stage.unlockCondition
+      if (!cond) return ""
+      if ("highestWave" in cond) return `Reach wave ${cond.highestWave}`
+      return "Complete previous stage"
+    }
 
     return () => {
-      const { stage, unlocked, selected } = props;
+      const { stage, unlocked, selected } = props
       return (
         <button
           type="button"
@@ -57,23 +57,17 @@ export const StageCard = defineComponent({
             <span class={descStyle}>{stage.description}</span>
 
             <div class={metaRowStyle}>
-              <span class={wavePillStyle(unlocked)}>
-                {stage.waveCount} Waves
-              </span>
-              {!unlocked && (
-                <span class={lockHintStyle}>{unlockHint()}</span>
-              )}
+              <span class={wavePillStyle(unlocked)}>{stage.waveCount} Waves</span>
+              {!unlocked && <span class={lockHintStyle}>{unlockHint()}</span>}
             </div>
           </div>
 
-          {selected && unlocked && (
-            <div class={selectedBadgeStyle}>SELECTED</div>
-          )}
+          {selected && unlocked && <div class={selectedBadgeStyle}>SELECTED</div>}
         </button>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -89,9 +83,7 @@ const cardStyle = (unlocked: boolean, selected: boolean) =>
       : unlocked
         ? `rgba(36, 25, 15, 0.9)`
         : `rgba(20, 16, 10, 0.6)`,
-    border: selected
-      ? `1px solid ${colors.borderStrong}`
-      : `1px solid ${colors.border}`,
+    border: selected ? `1px solid ${colors.borderStrong}` : `1px solid ${colors.border}`,
     borderRadius: radius.lg,
     textAlign: "left",
     cursor: unlocked ? "pointer" : "not-allowed",
@@ -106,7 +98,7 @@ const cardStyle = (unlocked: boolean, selected: boolean) =>
     "&:active:not(:disabled)": {
       transform: "translateY(0)",
     },
-  });
+  })
 
 const thumbnailStyle = (unlocked: boolean) =>
   css({
@@ -121,11 +113,11 @@ const thumbnailStyle = (unlocked: boolean) =>
     alignItems: "center",
     justifyContent: "center",
     border: `1px solid ${unlocked ? colors.borderStrong : colors.border}`,
-  });
+  })
 
 const thumbnailIconStyle = css({
   fontSize: "22px",
-});
+})
 
 const infoStyle = css({
   flex: 1,
@@ -133,7 +125,7 @@ const infoStyle = css({
   flexDirection: "column",
   gap: spacing.xxs,
   minWidth: 0,
-});
+})
 
 const nameStyle = (unlocked: boolean) =>
   css({
@@ -141,7 +133,7 @@ const nameStyle = (unlocked: boolean) =>
     fontWeight: 700,
     color: unlocked ? colors.text : colors.textMuted,
     lineHeight: 1.2,
-  });
+  })
 
 const descStyle = css({
   fontSize: fontSize.xs,
@@ -151,14 +143,14 @@ const descStyle = css({
   display: "-webkit-box",
   WebkitLineClamp: 2,
   WebkitBoxOrient: "vertical",
-});
+})
 
 const metaRowStyle = css({
   display: "flex",
   alignItems: "center",
   gap: spacing.sm,
   marginTop: spacing.xxs,
-});
+})
 
 const wavePillStyle = (unlocked: boolean) =>
   css({
@@ -170,13 +162,13 @@ const wavePillStyle = (unlocked: boolean) =>
     color: unlocked ? colors.accent : colors.textDim,
     fontWeight: 600,
     letterSpacing: "0.06em",
-  });
+  })
 
 const lockHintStyle = css({
   fontSize: fontSize.xs,
   color: colors.textDim,
   fontStyle: "italic",
-});
+})
 
 const selectedBadgeStyle = css({
   position: "absolute",
@@ -189,4 +181,4 @@ const selectedBadgeStyle = css({
   fontWeight: 900,
   letterSpacing: "0.14em",
   color: colors.stoneDark,
-});
+})

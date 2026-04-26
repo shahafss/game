@@ -1,37 +1,37 @@
-import { defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "vue";
-import { css, keyframes } from "@emotion/css";
-import { useCharacterStats } from "@/composables/useCharacterStats";
-import { useBridge } from "@/composables/useBridge";
-import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens";
-import type { CharacterStats } from "@/types/character";
-import { SKILL_CATALOG } from "@/data/skills.catalog";
+import { defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "vue"
+import { css, keyframes } from "@emotion/css"
+import { useCharacterStats } from "@/composables/useCharacterStats"
+import { useBridge } from "@/composables/useBridge"
+import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
+import type { CharacterStats } from "@/types/character"
+import { SKILL_CATALOG } from "@/data/skills.catalog"
 
 interface HpState {
-  hp: number;
-  max: number;
+  hp: number
+  max: number
 }
 
 interface XpState {
-  xp: number;
-  needed: number;
-  level: number;
+  xp: number
+  needed: number
+  level: number
 }
 
 interface CombatState {
-  fps: number;
-  enemyCount: number;
-  projectileCount: number;
+  fps: number
+  enemyCount: number
+  projectileCount: number
 }
 
 interface ActiveWeaponSlot {
-  weaponId: string;
-  level: number;
-  isMega: boolean;
-  label: string;
+  weaponId: string
+  level: number
+  isMega: boolean
+  label: string
 }
 
-const BREAK_BANNER_DURATION_MS = 3_000;
-const MEGA_FLASH_DURATION_MS = 1_800;
+const BREAK_BANNER_DURATION_MS = 3_000
+const MEGA_FLASH_DURATION_MS = 1_800
 
 /**
  * Vue DOM HUD. Subscribes to bridge events for live HP, XP, wave and
@@ -43,66 +43,66 @@ const MEGA_FLASH_DURATION_MS = 1_800;
 export const HudLayer = defineComponent({
   name: "HudLayer",
   setup() {
-    const { stats: gearStats } = useCharacterStats();
-    const bridge = useBridge();
+    const { stats: gearStats } = useCharacterStats()
+    const bridge = useBridge()
 
-    const live = ref<HpState>({ hp: gearStats.value.hp, max: gearStats.value.hp });
-    const xpState = ref<XpState>({ xp: 0, needed: 100, level: 1 });
-    const waveNum = ref(1);
-    const isBossWave = ref(false);
-    const combat = ref<CombatState>({ fps: 0, enemyCount: 0, projectileCount: 0 });
-    const breakBanner = ref<string | null>(null);
+    const live = ref<HpState>({ hp: gearStats.value.hp, max: gearStats.value.hp })
+    const xpState = ref<XpState>({ xp: 0, needed: 100, level: 1 })
+    const waveNum = ref(1)
+    const isBossWave = ref(false)
+    const combat = ref<CombatState>({ fps: 0, enemyCount: 0, projectileCount: 0 })
+    const breakBanner = ref<string | null>(null)
     // Live in-run stats (includes run-skill bonuses). Null until run starts.
-    const runStats = ref<CharacterStats | null>(null);
+    const runStats = ref<CharacterStats | null>(null)
 
-    const activeWeapons = ref<ActiveWeaponSlot[]>([]);
-    const megaFlash = ref(false);
+    const activeWeapons = ref<ActiveWeaponSlot[]>([])
+    const megaFlash = ref(false)
 
-    const hpFillRef = ref<HTMLDivElement | null>(null);
-    const xpFillRef = ref<HTMLDivElement | null>(null);
+    const hpFillRef = ref<HTMLDivElement | null>(null)
+    const xpFillRef = ref<HTMLDivElement | null>(null)
 
-    let breakTimer: ReturnType<typeof setTimeout> | null = null;
-    let megaTimer: ReturnType<typeof setTimeout> | null = null;
+    let breakTimer: ReturnType<typeof setTimeout> | null = null
+    let megaTimer: ReturnType<typeof setTimeout> | null = null
 
     const handlePause = (): void => {
-      bridge.emit({ type: "cmd:pause" });
-    };
+      bridge.emit({ type: "cmd:pause" })
+    }
 
     onMounted(() => {
       bridge.on("run:hp-changed", (e) => {
-        live.value = { hp: e.hp, max: e.max };
-      });
+        live.value = { hp: e.hp, max: e.max }
+      })
 
       bridge.on("run:xp-changed", (e) => {
-        xpState.value = { xp: e.xp, needed: e.needed, level: e.level };
-      });
+        xpState.value = { xp: e.xp, needed: e.needed, level: e.level }
+      })
 
       bridge.on("run:wave-changed", (e) => {
-        waveNum.value = e.wave;
-        isBossWave.value = e.isBossWave;
-        breakBanner.value = null;
-      });
+        waveNum.value = e.wave
+        isBossWave.value = e.isBossWave
+        breakBanner.value = null
+      })
 
       bridge.on("run:wave-break", (e) => {
-        const label = `Wave ${e.wave} Complete — Get Ready!`;
-        breakBanner.value = label;
-        if (breakTimer !== null) clearTimeout(breakTimer);
+        const label = `Wave ${e.wave} Complete — Get Ready!`
+        breakBanner.value = label
+        if (breakTimer !== null) clearTimeout(breakTimer)
         breakTimer = setTimeout(() => {
-          breakBanner.value = null;
-          breakTimer = null;
-        }, BREAK_BANNER_DURATION_MS);
-      });
+          breakBanner.value = null
+          breakTimer = null
+        }, BREAK_BANNER_DURATION_MS)
+      })
 
       bridge.on("run:combat-stats", (e) => {
-        combat.value = { fps: e.fps, enemyCount: e.enemyCount, projectileCount: e.projectileCount };
-      });
+        combat.value = { fps: e.fps, enemyCount: e.enemyCount, projectileCount: e.projectileCount }
+      })
 
       // run:stats-changed carries live player stats including all run-skill
       // bonuses. Formula: FinalStat = (Base + Gear) × (1 + RunSkills%)
       // The Player entity already applies this math; we just display it.
       bridge.on("run:stats-changed", (e) => {
-        runStats.value = e.stats;
-      });
+        runStats.value = e.stats
+      })
 
       bridge.on("run:weapons-changed", (e) => {
         activeWeapons.value = e.weapons.map((w) => {
@@ -110,71 +110,75 @@ export const HudLayer = defineComponent({
             (c) =>
               (c.effect.kind === "new-weapon" || c.effect.kind === "weapon-upgrade") &&
               "weaponId" in c.effect &&
-              c.effect.weaponId === w.weaponId,
-          );
+              c.effect.weaponId === w.weaponId
+          )
           return {
             weaponId: w.weaponId,
             level: w.level,
             isMega: w.isMega,
             label: def?.title ?? w.weaponId,
-          };
-        });
-      });
+          }
+        })
+      })
 
       bridge.on("run:skill-mega", () => {
-        megaFlash.value = true;
-        if (megaTimer !== null) clearTimeout(megaTimer);
+        megaFlash.value = true
+        if (megaTimer !== null) clearTimeout(megaTimer)
         megaTimer = setTimeout(() => {
-          megaFlash.value = false;
-          megaTimer = null;
-        }, MEGA_FLASH_DURATION_MS);
-      });
+          megaFlash.value = false
+          megaTimer = null
+        }, MEGA_FLASH_DURATION_MS)
+      })
 
       // Reset live stats on run start/end.
       bridge.on("run:started", () => {
-        xpState.value = { xp: 0, needed: 100, level: 1 };
-        waveNum.value = 1;
-        isBossWave.value = false;
-        activeWeapons.value = [];
-        megaFlash.value = false;
-      });
+        xpState.value = { xp: 0, needed: 100, level: 1 }
+        waveNum.value = 1
+        isBossWave.value = false
+        activeWeapons.value = []
+        megaFlash.value = false
+      })
       bridge.on("run:ended", () => {
-        runStats.value = null;
-        activeWeapons.value = [];
-      });
-    });
+        runStats.value = null
+        activeWeapons.value = []
+      })
+    })
 
     onBeforeUnmount(() => {
       if (breakTimer !== null) {
-        clearTimeout(breakTimer);
-        breakTimer = null;
+        clearTimeout(breakTimer)
+        breakTimer = null
       }
       if (megaTimer !== null) {
-        clearTimeout(megaTimer);
-        megaTimer = null;
+        clearTimeout(megaTimer)
+        megaTimer = null
       }
-    });
+    })
 
     // HP bar — imperative DOM write to avoid Vue vdom diff overhead
     watchEffect(() => {
-      const el = hpFillRef.value;
-      if (!el) return;
-      const ratio = live.value.max <= 0 ? 0 : Math.max(0, Math.min(1, live.value.hp / live.value.max));
-      el.style.width = `${ratio * 100}%`;
-    });
+      const el = hpFillRef.value
+      if (!el) return
+      const ratio =
+        live.value.max <= 0 ? 0 : Math.max(0, Math.min(1, live.value.hp / live.value.max))
+      el.style.width = `${ratio * 100}%`
+    })
 
     // XP bar
     watchEffect(() => {
-      const el = xpFillRef.value;
-      if (!el) return;
-      const ratio = xpState.value.needed <= 0 ? 0 : Math.max(0, Math.min(1, xpState.value.xp / xpState.value.needed));
-      el.style.width = `${ratio * 100}%`;
-    });
+      const el = xpFillRef.value
+      if (!el) return
+      const ratio =
+        xpState.value.needed <= 0
+          ? 0
+          : Math.max(0, Math.min(1, xpState.value.xp / xpState.value.needed))
+      el.style.width = `${ratio * 100}%`
+    })
 
     return () => {
       // Use live in-run stats when available; fall back to gear-only stats.
-      const s: CharacterStats = runStats.value ?? gearStats.value;
-      const xp = xpState.value;
+      const s: CharacterStats = runStats.value ?? gearStats.value
+      const xp = xpState.value
 
       return (
         <div class={rootStyle}>
@@ -182,9 +186,7 @@ export const HudLayer = defineComponent({
           {megaFlash.value && <div class={megaFlashOverlayStyle} />}
 
           {/* Wave break banner */}
-          {breakBanner.value && (
-            <div class={breakBannerStyle}>{breakBanner.value}</div>
-          )}
+          {breakBanner.value && <div class={breakBannerStyle}>{breakBanner.value}</div>}
 
           <div class={topBlockStyle}>
             {/* Wave badge + pause button row */}
@@ -196,12 +198,7 @@ export const HudLayer = defineComponent({
               {/* Spacer */}
               <div style={{ flex: 1 }} />
               {/* Pause button — touch-friendly, pointer-events auto */}
-              <button
-                type="button"
-                class={pauseBtnStyle}
-                onClick={handlePause}
-                aria-label="Pause"
-              >
+              <button type="button" class={pauseBtnStyle} onClick={handlePause} aria-label="Pause">
                 ⏸
               </button>
             </div>
@@ -232,11 +229,11 @@ export const HudLayer = defineComponent({
             <div class={devPanelStyle}>
               <span class={devPanelLabelStyle}>DEV STATS</span>
               <div class={devStatsGridStyle}>
-                <DevPill label="ATK"  value={Math.round(s.atk)} />
-                <DevPill label="HP"   value={Math.round(s.hp)} />
-                <DevPill label="DEF"  value={Math.round(s.def)} />
+                <DevPill label="ATK" value={Math.round(s.atk)} />
+                <DevPill label="HP" value={Math.round(s.hp)} />
+                <DevPill label="DEF" value={Math.round(s.def)} />
                 <DevPill label="ASPD" value={s.attackSpeed.toFixed(2)} />
-                <DevPill label="SPD"  value={Math.round(s.moveSpeed)} />
+                <DevPill label="SPD" value={Math.round(s.moveSpeed)} />
                 <DevPill label="CRIT" value={`${Math.round(s.critChance * 100)}%`} />
                 <DevPill label="CRIT×" value={`${s.critDmg.toFixed(1)}×`} />
                 <DevPill label="PICK" value={Math.round(s.pickupRadius)} />
@@ -251,10 +248,7 @@ export const HudLayer = defineComponent({
                     <span class={skillSlotLabelStyle(w.isMega)}>{w.label}</span>
                     <div class={skillPipsRowStyle}>
                       {Array.from({ length: 4 }).map((_, i) => (
-                        <div
-                          key={i}
-                          class={skillPipStyle(i < w.level, w.isMega)}
-                        />
+                        <div key={i} class={skillPipStyle(i < w.level, w.isMega)} />
                       ))}
                     </div>
                     {w.isMega && <span class={megaBadgeStyle}>MEGA</span>}
@@ -271,10 +265,10 @@ export const HudLayer = defineComponent({
             </div>
           </div>
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
@@ -290,9 +284,9 @@ const StatPill = defineComponent({
         <span class={pillLabelStyle}>{props.label}</span>
         <span class={pillValueStyle}>{props.value}</span>
       </div>
-    );
+    )
   },
-});
+})
 
 /** Compact pill used inside the Dev Stats Panel (10 px font). */
 const DevPill = defineComponent({
@@ -307,9 +301,9 @@ const DevPill = defineComponent({
         <span class={devPillLabelStyle}>{props.label}</span>
         <span class={devPillValueStyle}>{props.value}</span>
       </div>
-    );
+    )
   },
-});
+})
 
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
@@ -321,7 +315,7 @@ const rootStyle = css({
   zIndex: zIndex.hud,
   pointerEvents: "none",
   padding: `calc(env(safe-area-inset-top, 0px) + ${spacing.md}) ${spacing.lg} 0`,
-});
+})
 
 const pauseBtnStyle = css({
   pointerEvents: "auto",
@@ -339,12 +333,12 @@ const pauseBtnStyle = css({
   transition: `opacity ${transition.fast}`,
   "&:hover": { opacity: 0.8 },
   "&:active": { opacity: 0.6 },
-});
+})
 
 const bannerEntrance = keyframes({
   from: { opacity: 0, marginTop: "-12px" },
   to: { opacity: 1, marginTop: "0px" },
-});
+})
 
 const breakBannerStyle = css({
   position: "fixed",
@@ -366,20 +360,20 @@ const breakBannerStyle = css({
   animation: `${bannerEntrance} 250ms ease-out`,
   zIndex: zIndex.overlay,
   whiteSpace: "nowrap",
-});
+})
 
 const topBlockStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
   maxWidth: "640px",
-});
+})
 
 const waveBadgeRowStyle = css({
   display: "flex",
   alignItems: "center",
   gap: spacing.sm,
-});
+})
 
 const waveBadgeStyle = (boss: boolean) =>
   css({
@@ -394,7 +388,7 @@ const waveBadgeStyle = (boss: boolean) =>
     textTransform: "uppercase",
     backdropFilter: "blur(6px)",
     boxShadow: boss ? `0 0 10px ${colors.danger}88` : "none",
-  });
+  })
 
 const levelBadgeStyle = css({
   padding: `2px ${spacing.md}`,
@@ -406,7 +400,7 @@ const levelBadgeStyle = css({
   color: colors.diamond,
   backdropFilter: "blur(6px)",
   letterSpacing: "0.06em",
-});
+})
 
 const hpRowStyle = css({
   display: "flex",
@@ -418,7 +412,7 @@ const hpRowStyle = css({
   borderRadius: radius.pill,
   boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.3)",
   backdropFilter: "blur(6px)",
-});
+})
 
 const xpRowStyle = css({
   display: "flex",
@@ -430,7 +424,7 @@ const xpRowStyle = css({
   borderRadius: radius.pill,
   boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.3)",
   backdropFilter: "blur(6px)",
-});
+})
 
 const barLabelStyle = css({
   fontSize: fontSize.xs,
@@ -438,7 +432,7 @@ const barLabelStyle = css({
   color: colors.gold,
   fontWeight: 700,
   width: "24px",
-});
+})
 
 const barShellStyle = css({
   flex: 1,
@@ -447,21 +441,21 @@ const barShellStyle = css({
   background: "rgba(0,0,0,0.55)",
   border: `1px solid ${colors.borderStrong}`,
   overflow: "hidden",
-});
+})
 
 const hpFillStyle = css({
   height: "100%",
   background: `linear-gradient(90deg, #6b0f0f, ${colors.hp})`,
   boxShadow: `0 0 12px ${colors.hp}88`,
   transition: `width ${transition.fast}`,
-});
+})
 
 const xpFillStyle = css({
   height: "100%",
   background: `linear-gradient(90deg, #1a4f7a, ${colors.xp})`,
   boxShadow: `0 0 10px ${colors.xp}88`,
   transition: `width ${transition.fast}`,
-});
+})
 
 const barValueStyle = css({
   fontSize: fontSize.xs,
@@ -469,13 +463,13 @@ const barValueStyle = css({
   fontVariantNumeric: "tabular-nums",
   minWidth: "72px",
   textAlign: "right",
-});
+})
 
 const statsRowStyle = css({
   display: "flex",
   gap: spacing.xs,
   flexWrap: "wrap",
-});
+})
 
 const pillStyle = css({
   display: "inline-flex",
@@ -487,19 +481,19 @@ const pillStyle = css({
   borderRadius: radius.pill,
   fontSize: fontSize.xs,
   backdropFilter: "blur(6px)",
-});
+})
 
 const pillLabelStyle = css({
   color: colors.textDim,
   letterSpacing: "0.1em",
   fontWeight: 700,
-});
+})
 
 const pillValueStyle = css({
   color: colors.gold,
   fontWeight: 700,
   fontVariantNumeric: "tabular-nums",
-});
+})
 
 // ─── Dev Stats Panel ──────────────────────────────────────────────────────────
 
@@ -512,7 +506,7 @@ const devPanelStyle = css({
   border: `1px solid rgba(107, 94, 75, 0.38)`,
   borderRadius: radius.md,
   backdropFilter: "blur(6px)",
-});
+})
 
 const devPanelLabelStyle = css({
   fontSize: "9px",
@@ -522,13 +516,13 @@ const devPanelLabelStyle = css({
   textTransform: "uppercase",
   lineHeight: 1,
   marginBottom: "2px",
-});
+})
 
 const devStatsGridStyle = css({
   display: "flex",
   flexWrap: "wrap",
   gap: "3px",
-});
+})
 
 const devPillStyle = css({
   display: "inline-flex",
@@ -539,21 +533,21 @@ const devPillStyle = css({
   border: `1px solid rgba(107, 94, 75, 0.28)`,
   borderRadius: radius.pill,
   fontSize: "10px",
-});
+})
 
 const devPillLabelStyle = css({
   color: colors.stone,
   letterSpacing: "0.08em",
   fontWeight: 700,
   lineHeight: 1.4,
-});
+})
 
 const devPillValueStyle = css({
   color: colors.parchment,
   fontWeight: 700,
   fontVariantNumeric: "tabular-nums",
   lineHeight: 1.4,
-});
+})
 
 // ─── Skill Bar ────────────────────────────────────────────────────────────────
 
@@ -561,22 +555,23 @@ const megaFlashKf = keyframes({
   "0%": { opacity: 0.85 },
   "30%": { opacity: 0.4 },
   "100%": { opacity: 0 },
-});
+})
 
 const megaFlashOverlayStyle = css({
   position: "fixed",
   inset: 0,
-  background: "radial-gradient(ellipse at center, rgba(168,0,255,0.6) 0%, rgba(255,0,200,0.35) 60%, transparent 100%)",
+  background:
+    "radial-gradient(ellipse at center, rgba(168,0,255,0.6) 0%, rgba(255,0,200,0.35) 60%, transparent 100%)",
   pointerEvents: "none",
   zIndex: zIndex.overlay,
   animation: `${megaFlashKf} 1800ms ease-out forwards`,
-});
+})
 
 const skillBarStyle = css({
   display: "flex",
   gap: spacing.xs,
   flexWrap: "wrap",
-});
+})
 
 const skillSlotStyle = (isMega: boolean) =>
   css({
@@ -585,9 +580,7 @@ const skillSlotStyle = (isMega: boolean) =>
     alignItems: "center",
     gap: "3px",
     padding: `4px ${spacing.sm}`,
-    background: isMega
-      ? "rgba(90,0,140,0.75)"
-      : "rgba(36, 25, 15, 0.88)",
+    background: isMega ? "rgba(90,0,140,0.75)" : "rgba(36, 25, 15, 0.88)",
     border: `1px solid ${isMega ? "rgba(168,0,255,0.7)" : colors.borderStrong}`,
     borderRadius: radius.md,
     backdropFilter: "blur(6px)",
@@ -595,7 +588,7 @@ const skillSlotStyle = (isMega: boolean) =>
     minWidth: "52px",
     position: "relative",
     transition: `box-shadow ${transition.fast}`,
-  });
+  })
 
 const skillSlotLabelStyle = (isMega: boolean) =>
   css({
@@ -606,13 +599,13 @@ const skillSlotLabelStyle = (isMega: boolean) =>
     textTransform: "uppercase",
     lineHeight: 1,
     whiteSpace: "nowrap",
-  });
+  })
 
 const skillPipsRowStyle = css({
   display: "flex",
   gap: "3px",
   alignItems: "center",
-});
+})
 
 const skillPipStyle = (filled: boolean, isMega: boolean) =>
   css({
@@ -626,7 +619,7 @@ const skillPipStyle = (filled: boolean, isMega: boolean) =>
       : "rgba(255,255,255,0.12)",
     border: `1px solid ${filled ? (isMega ? "#d888ff" : colors.gold) : "rgba(255,255,255,0.18)"}`,
     boxShadow: filled && isMega ? "0 0 6px #d888ff" : "none",
-  });
+  })
 
 const megaBadgeStyle = css({
   fontSize: "7px",
@@ -638,4 +631,4 @@ const megaBadgeStyle = css({
   borderRadius: radius.pill,
   padding: "1px 5px",
   lineHeight: 1.4,
-});
+})

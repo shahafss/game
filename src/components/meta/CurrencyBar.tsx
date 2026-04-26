@@ -1,12 +1,12 @@
-import { defineComponent } from "vue";
-import { css } from "@emotion/css";
-import { colors, fontSize, radius, spacing } from "@/styles/tokens";
-import { useGameState } from "@/composables/useGameState";
+import { defineComponent } from "vue"
+import { css } from "@emotion/css"
+import { colors, fontSize, radius, spacing } from "@/styles/tokens"
+import { useGameState } from "@/composables/useGameState"
 
 export const CurrencyBar = defineComponent({
   name: "CurrencyBar",
   setup() {
-    const { state } = useGameState();
+    const { state } = useGameState()
     return () => (
       <div class={rootStyle}>
         <div class={pillStyle(colors.gold)}>
@@ -18,20 +18,20 @@ export const CurrencyBar = defineComponent({
           <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
         </div>
       </div>
-    );
+    )
   },
-});
+})
 
 const formatNumber = (n: number): string => {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toLocaleString();
-};
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`
+  return n.toLocaleString()
+}
 
 const rootStyle = css({
   display: "flex",
   gap: spacing.sm,
-});
+})
 
 const pillStyle = (accentColor: string) =>
   css({
@@ -47,7 +47,7 @@ const pillStyle = (accentColor: string) =>
     fontWeight: 600,
     backdropFilter: "blur(6px)",
     boxShadow: `inset 0 0 0 1px ${accentColor}22`,
-  });
+  })
 
 const iconStyle = css({
   display: "inline-flex",
@@ -60,8 +60,8 @@ const iconStyle = css({
   fontSize: fontSize.xs,
   fontWeight: 700,
   letterSpacing: "0.05em",
-});
+})
 
 const valueStyle = css({
   fontVariantNumeric: "tabular-nums",
-});
+})

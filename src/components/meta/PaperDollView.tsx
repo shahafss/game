@@ -1,32 +1,42 @@
-import { defineComponent, ref } from "vue";
-import { css, cx } from "@emotion/css";
-import type { Item, EquipSlot } from "@/types/item";
-import type { ItemId } from "@/types/ids";
-import { useGameState } from "@/composables/useGameState";
-import { useInventory, computeItemPower } from "@/composables/useInventory";
-import { colors, fontSize, getGlowStyle, radius, rarityPalette, shadow, spacing, transition, zIndex } from "@/styles/tokens";
+import { defineComponent, ref } from "vue"
+import { css, cx } from "@emotion/css"
+import type { Item, EquipSlot } from "@/types/item"
+import type { ItemId } from "@/types/ids"
+import { useGameState } from "@/composables/useGameState"
+import { useInventory, computeItemPower } from "@/composables/useInventory"
+import {
+  colors,
+  fontSize,
+  getGlowStyle,
+  radius,
+  rarityPalette,
+  shadow,
+  spacing,
+  transition,
+  zIndex,
+} from "@/styles/tokens"
 
 // ─── Slot layout metadata ────────────────────────────────────────────────────
 
 interface PaperSlot {
-  slot: EquipSlot;
-  label: string;
-  icon: string;
+  slot: EquipSlot
+  label: string
+  icon: string
   /** Position as percentage within the silhouette container. */
-  top: string;
-  left: string;
+  top: string
+  left: string
 }
 
 /** Only wearable slots appear on the silhouette. Jewelry has its own row. */
 const PAPER_SLOTS: PaperSlot[] = [
-  { slot: "armor",  label: "Armor",  icon: "🛡", top: "28%", left: "calc(50% - 22px)" },
+  { slot: "armor", label: "Armor", icon: "🛡", top: "28%", left: "calc(50% - 22px)" },
   { slot: "weapon", label: "Weapon", icon: "⚔", top: "52%", left: "70%" },
-];
+]
 
 const JEWELRY_SLOTS: PaperSlot[] = [
   { slot: "amulet", label: "Amulet", icon: "🔮", top: "0", left: "0" },
-  { slot: "ring",   label: "Ring",   icon: "💍", top: "0", left: "0" },
-];
+  { slot: "ring", label: "Ring", icon: "💍", top: "0", left: "0" },
+]
 
 // ─── Sub-components ──────────────────────────────────────────────────────────
 
@@ -34,21 +44,19 @@ const JEWELRY_SLOTS: PaperSlot[] = [
 const SlotButton = defineComponent({
   name: "SlotButton",
   props: {
-    slot:        { type: String as unknown as () => EquipSlot, required: true },
-    label:       { type: String, required: true },
-    icon:        { type: String, required: true },
-    item:        { type: Object as () => Item | undefined, default: undefined },
+    slot: { type: String as unknown as () => EquipSlot, required: true },
+    label: { type: String, required: true },
+    icon: { type: String, required: true },
+    item: { type: Object as () => Item | undefined, default: undefined },
     /** When true the slot is a jewelry slot — glow is suppressed per M14 spec. */
-    isJewelry:   { type: Boolean, default: false },
+    isJewelry: { type: Boolean, default: false },
   },
   emits: { click: () => true },
   setup(props, { emit }) {
     return () => {
-      const { item, label, icon, isJewelry } = props;
-      const pal = item ? rarityPalette[item.rarity] : null;
-      const glowClass = (!isJewelry && item && item.level > 0)
-        ? getGlowStyle(item.level)
-        : "";
+      const { item, label, icon, isJewelry } = props
+      const pal = item ? rarityPalette[item.rarity] : null
+      const glowClass = !isJewelry && item && item.level > 0 ? getGlowStyle(item.level) : ""
 
       return (
         <button
@@ -60,40 +68,41 @@ const SlotButton = defineComponent({
           {item ? (
             <>
               <span class={slotItemIconStyle}>{icon}</span>
-              {item.level > 0 && (
-                <span class={slotLevelBadgeStyle(pal!.fg)}>+{item.level}</span>
-              )}
+              {item.level > 0 && <span class={slotLevelBadgeStyle(pal!.fg)}>+{item.level}</span>}
             </>
           ) : (
             <span class={slotEmptyIconStyle}>{icon}</span>
           )}
           <span class={slotLabelStyle(!!item)}>{label}</span>
         </button>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 /** Slot picker modal overlay — shows all items for a given slot. */
 const SlotPickerModal = defineComponent({
   name: "SlotPickerModal",
   props: {
-    slot:         { type: String as unknown as () => EquipSlot, required: true },
-    equippedId:   { type: String as unknown as () => ItemId | undefined, default: undefined },
-    slotItems:    { type: Array as () => Item[], required: true },
+    slot: { type: String as unknown as () => EquipSlot, required: true },
+    equippedId: { type: String as unknown as () => ItemId | undefined, default: undefined },
+    slotItems: { type: Array as () => Item[], required: true },
   },
   emits: {
-    equip:   (_id: ItemId) => true,
+    equip: (_id: ItemId) => true,
     unequip: () => true,
-    close:   () => true,
+    close: () => true,
   },
   setup(props, { emit }) {
     const SLOT_LABELS: Record<EquipSlot, string> = {
-      weapon: "Weapon", armor: "Armor", amulet: "Amulet", ring: "Ring",
-    };
+      weapon: "Weapon",
+      armor: "Armor",
+      amulet: "Amulet",
+      ring: "Ring",
+    }
 
     return () => {
-      const { slot, equippedId, slotItems } = props;
+      const { slot, equippedId, slotItems } = props
 
       return (
         <div class={modalBackdropStyle} onClick={() => emit("close")}>
@@ -112,31 +121,28 @@ const SlotPickerModal = defineComponent({
             ) : (
               <div class={modalListStyle}>
                 {slotItems.map((item) => {
-                  const isEquipped = item.id === equippedId;
-                  const pal = rarityPalette[item.rarity];
-                  const power = computeItemPower(item);
+                  const isEquipped = item.id === equippedId
+                  const pal = rarityPalette[item.rarity]
+                  const power = computeItemPower(item)
 
-                  const isJewelrySlot = props.slot === "amulet" || props.slot === "ring";
+                  const isJewelrySlot = props.slot === "amulet" || props.slot === "ring"
 
                   return (
                     <div
                       key={item.id}
-                      class={cx(modalItemRowStyle(isEquipped, pal.glow), !isJewelrySlot && item.level > 0 ? getGlowStyle(item.level) : "")}
-                      onClick={() => isEquipped ? emit("unequip") : emit("equip", item.id)}
+                      class={cx(
+                        modalItemRowStyle(isEquipped, pal.glow),
+                        !isJewelrySlot && item.level > 0 ? getGlowStyle(item.level) : ""
+                      )}
+                      onClick={() => (isEquipped ? emit("unequip") : emit("equip", item.id))}
                     >
                       <div class={modalItemIconStyle(pal.bg, pal.glow, isEquipped)}>⚙</div>
                       <div class={modalItemInfoStyle}>
-                        <span class={modalItemNameStyle}>
-                          {item.baseId.replace(/_/g, " ")}
-                        </span>
+                        <span class={modalItemNameStyle}>{item.baseId.replace(/_/g, " ")}</span>
                         <span class={modalItemMetaStyle}>
                           <span class={rarityLabelStyle(pal.fg)}>{item.rarity}</span>
-                          {item.level > 0 && (
-                            <span class={levelBadgeStyle}>+{item.level}</span>
-                          )}
-                          <span class={powerLabelStyle}>
-                            ⚡ {power.toFixed(0)}
-                          </span>
+                          {item.level > 0 && <span class={levelBadgeStyle}>+{item.level}</span>}
+                          <span class={powerLabelStyle}>⚡ {power.toFixed(0)}</span>
                         </span>
                       </div>
                       <div class={modalItemActionStyle}>
@@ -147,7 +153,7 @@ const SlotPickerModal = defineComponent({
                         )}
                       </div>
                     </div>
-                  );
+                  )
                 })}
               </div>
             )}
@@ -159,45 +165,45 @@ const SlotPickerModal = defineComponent({
             )}
           </div>
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export const PaperDollView = defineComponent({
   name: "PaperDollView",
   setup() {
-    const game = useGameState();
-    const { itemsForSlot } = useInventory();
+    const game = useGameState()
+    const { itemsForSlot } = useInventory()
 
-    const activeSlot = ref<EquipSlot | null>(null);
+    const activeSlot = ref<EquipSlot | null>(null)
 
     const getEquippedItem = (slot: EquipSlot): Item | undefined => {
-      const id = game.state.equipped[slot];
-      if (!id) return undefined;
-      return (game.state.inventory as Item[]).find((i) => i.id === id);
-    };
+      const id = game.state.equipped[slot]
+      if (!id) return undefined
+      return (game.state.inventory as Item[]).find((i) => i.id === id)
+    }
 
     const openSlotPicker = (slot: EquipSlot): void => {
-      activeSlot.value = slot;
-    };
+      activeSlot.value = slot
+    }
 
     const handleEquip = (itemId: ItemId): void => {
-      game.equipItem(itemId);
-      activeSlot.value = null;
-    };
+      game.equipItem(itemId)
+      activeSlot.value = null
+    }
 
     const handleUnequip = (): void => {
       if (activeSlot.value) {
-        game.unequipSlot(activeSlot.value);
+        game.unequipSlot(activeSlot.value)
       }
-      activeSlot.value = null;
-    };
+      activeSlot.value = null
+    }
 
     return () => {
-      const { equipped } = game.state;
+      const { equipped } = game.state
 
       return (
         <div class={containerStyle}>
@@ -212,26 +218,67 @@ export const PaperDollView = defineComponent({
                 aria-hidden="true"
               >
                 {/* Head */}
-                <circle cx="50" cy="20" r="13" fill="rgba(90,70,40,0.25)" stroke="rgba(166,122,66,0.35)" stroke-width="1.5" />
+                <circle
+                  cx="50"
+                  cy="20"
+                  r="13"
+                  fill="rgba(90,70,40,0.25)"
+                  stroke="rgba(166,122,66,0.35)"
+                  stroke-width="1.5"
+                />
                 {/* Neck */}
                 <rect x="44" y="32" width="12" height="9" fill="rgba(90,70,40,0.2)" />
                 {/* Torso */}
-                <path d="M28 41 L72 41 L76 98 L24 98 Z" fill="rgba(90,70,40,0.22)" stroke="rgba(166,122,66,0.3)" stroke-width="1.5" />
+                <path
+                  d="M28 41 L72 41 L76 98 L24 98 Z"
+                  fill="rgba(90,70,40,0.22)"
+                  stroke="rgba(166,122,66,0.3)"
+                  stroke-width="1.5"
+                />
                 {/* Left arm */}
-                <path d="M28 44 L12 56 L10 92 L20 92 L21 60 L32 50 Z" fill="rgba(90,70,40,0.2)" stroke="rgba(166,122,66,0.25)" stroke-width="1.2" />
+                <path
+                  d="M28 44 L12 56 L10 92 L20 92 L21 60 L32 50 Z"
+                  fill="rgba(90,70,40,0.2)"
+                  stroke="rgba(166,122,66,0.25)"
+                  stroke-width="1.2"
+                />
                 {/* Right arm */}
-                <path d="M72 44 L88 56 L90 92 L80 92 L79 60 L68 50 Z" fill="rgba(90,70,40,0.2)" stroke="rgba(166,122,66,0.25)" stroke-width="1.2" />
+                <path
+                  d="M72 44 L88 56 L90 92 L80 92 L79 60 L68 50 Z"
+                  fill="rgba(90,70,40,0.2)"
+                  stroke="rgba(166,122,66,0.25)"
+                  stroke-width="1.2"
+                />
                 {/* Left leg */}
-                <path d="M30 98 L26 168 L40 168 L43 108 Z" fill="rgba(90,70,40,0.2)" stroke="rgba(166,122,66,0.25)" stroke-width="1.2" />
+                <path
+                  d="M30 98 L26 168 L40 168 L43 108 Z"
+                  fill="rgba(90,70,40,0.2)"
+                  stroke="rgba(166,122,66,0.25)"
+                  stroke-width="1.2"
+                />
                 {/* Right leg */}
-                <path d="M70 98 L74 168 L60 168 L57 108 Z" fill="rgba(90,70,40,0.2)" stroke="rgba(166,122,66,0.25)" stroke-width="1.2" />
+                <path
+                  d="M70 98 L74 168 L60 168 L57 108 Z"
+                  fill="rgba(90,70,40,0.2)"
+                  stroke="rgba(166,122,66,0.25)"
+                  stroke-width="1.2"
+                />
                 {/* Belt */}
-                <rect x="24" y="90" width="52" height="8" rx="2" fill="rgba(100,70,30,0.3)" stroke="rgba(166,122,66,0.3)" stroke-width="1" />
+                <rect
+                  x="24"
+                  y="90"
+                  width="52"
+                  height="8"
+                  rx="2"
+                  fill="rgba(100,70,30,0.3)"
+                  stroke="rgba(166,122,66,0.3)"
+                  stroke-width="1"
+                />
               </svg>
 
               {/* Equipment slot overlays */}
               {PAPER_SLOTS.map(({ slot, label, icon, top, left }) => {
-                const item = getEquippedItem(slot);
+                const item = getEquippedItem(slot)
                 return (
                   <div key={slot} class={slotOverlayStyle(top, left)}>
                     <SlotButton
@@ -242,7 +289,7 @@ export const PaperDollView = defineComponent({
                       onClick={() => openSlotPicker(slot)}
                     />
                   </div>
-                );
+                )
               })}
             </div>
           </div>
@@ -252,7 +299,7 @@ export const PaperDollView = defineComponent({
             <span class={jewelrySectionLabelStyle}>Jewelry</span>
             <div class={jewelrySlotsStyle}>
               {JEWELRY_SLOTS.map(({ slot, label, icon }) => {
-                const item = getEquippedItem(slot);
+                const item = getEquippedItem(slot)
                 return (
                   <SlotButton
                     key={slot}
@@ -263,7 +310,7 @@ export const PaperDollView = defineComponent({
                     isJewelry={true}
                     onClick={() => openSlotPicker(slot)}
                   />
-                );
+                )
               })}
             </div>
           </div>
@@ -276,14 +323,16 @@ export const PaperDollView = defineComponent({
               slotItems={itemsForSlot(activeSlot.value)}
               onEquip={handleEquip}
               onUnequip={handleUnequip}
-              onClose={() => { activeSlot.value = null; }}
+              onClose={() => {
+                activeSlot.value = null
+              }}
             />
           )}
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -293,20 +342,20 @@ const containerStyle = css({
   alignItems: "center",
   gap: spacing.lg,
   position: "relative",
-});
+})
 
 const dollContainerStyle = css({
   display: "flex",
   justifyContent: "center",
   width: "100%",
-});
+})
 
 const silhouetteWrapStyle = css({
   position: "relative",
   width: "200px",
   height: "200px",
   flexShrink: 0,
-});
+})
 
 const silhouetteSvgStyle = css({
   position: "absolute",
@@ -316,14 +365,14 @@ const silhouetteSvgStyle = css({
   width: "100%",
   height: "100%",
   pointerEvents: "none",
-});
+})
 
 const slotOverlayStyle = (top: string, left: string) =>
   css({
     position: "absolute",
     top,
     left,
-  });
+  })
 
 const slotBtnStyle = (hasItem: boolean, glow: string | null) =>
   css({
@@ -343,18 +392,18 @@ const slotBtnStyle = (hasItem: boolean, glow: string | null) =>
     "&:active": {
       transform: "scale(0.94)",
     },
-  });
+  })
 
 const slotItemIconStyle = css({
   fontSize: "18px",
   lineHeight: 1,
-});
+})
 
 const slotEmptyIconStyle = css({
   fontSize: "18px",
   lineHeight: 1,
   opacity: 0.3,
-});
+})
 
 const slotLabelStyle = (hasItem: boolean) =>
   css({
@@ -365,7 +414,7 @@ const slotLabelStyle = (hasItem: boolean) =>
     letterSpacing: "0.06em",
     lineHeight: 1,
     textAlign: "center",
-  });
+  })
 
 const slotLevelBadgeStyle = (fg: string) =>
   css({
@@ -380,7 +429,7 @@ const slotLevelBadgeStyle = (fg: string) =>
     borderRadius: radius.pill,
     padding: "0 3px",
     lineHeight: "12px",
-  });
+  })
 
 const jewelryRowStyle = css({
   display: "flex",
@@ -388,7 +437,7 @@ const jewelryRowStyle = css({
   alignItems: "center",
   gap: spacing.xs,
   width: "100%",
-});
+})
 
 const jewelrySectionLabelStyle = css({
   fontSize: fontSize.xs,
@@ -396,13 +445,13 @@ const jewelrySectionLabelStyle = css({
   color: colors.textDim,
   textTransform: "uppercase",
   letterSpacing: "0.15em",
-});
+})
 
 const jewelrySlotsStyle = css({
   display: "flex",
   gap: spacing.md,
   justifyContent: "center",
-});
+})
 
 // ─── Modal styles ─────────────────────────────────────────────────────────────
 
@@ -413,7 +462,7 @@ const modalBackdropStyle = css({
   zIndex: zIndex.modal,
   display: "flex",
   alignItems: "flex-end",
-});
+})
 
 const modalSheetStyle = css({
   width: "100%",
@@ -430,7 +479,7 @@ const modalSheetStyle = css({
   maxHeight: "70vh",
   overflowY: "auto",
   boxShadow: "0 -8px 40px rgba(0,0,0,0.6)",
-});
+})
 
 const modalHeaderStyle = css({
   display: "flex",
@@ -438,14 +487,14 @@ const modalHeaderStyle = css({
   justifyContent: "space-between",
   paddingBottom: spacing.sm,
   borderBottom: `1px solid ${colors.border}`,
-});
+})
 
 const modalTitleStyle = css({
   fontSize: fontSize.md,
   fontWeight: 800,
   color: colors.parchment,
   letterSpacing: "0.04em",
-});
+})
 
 const modalCloseStyle = css({
   fontSize: fontSize.sm,
@@ -456,7 +505,7 @@ const modalCloseStyle = css({
   padding: spacing.xs,
   borderRadius: radius.sm,
   "&:hover": { color: colors.text },
-});
+})
 
 const modalEmptyStyle = css({
   padding: spacing.xl,
@@ -464,13 +513,13 @@ const modalEmptyStyle = css({
   color: colors.textDim,
   fontSize: fontSize.sm,
   fontStyle: "italic",
-});
+})
 
 const modalListStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
-});
+})
 
 const modalItemRowStyle = (isEquipped: boolean, glow: string) =>
   css({
@@ -485,7 +534,7 @@ const modalItemRowStyle = (isEquipped: boolean, glow: string) =>
     transition: `all ${transition.fast}`,
     boxShadow: isEquipped ? `0 0 10px ${glow}` : "none",
     "&:active": { transform: "scale(0.98)" },
-  });
+  })
 
 const modalItemIconStyle = (bg: string, glow: string, isEquipped: boolean) =>
   css({
@@ -499,27 +548,27 @@ const modalItemIconStyle = (bg: string, glow: string, isEquipped: boolean) =>
     justifyContent: "center",
     fontSize: fontSize.lg,
     flexShrink: 0,
-  });
+  })
 
 const modalItemInfoStyle = css({
   flex: 1,
   display: "flex",
   flexDirection: "column",
   gap: "3px",
-});
+})
 
 const modalItemNameStyle = css({
   fontSize: fontSize.sm,
   fontWeight: 700,
   color: colors.text,
   textTransform: "capitalize",
-});
+})
 
 const modalItemMetaStyle = css({
   display: "flex",
   alignItems: "center",
   gap: spacing.xs,
-});
+})
 
 const rarityLabelStyle = (fg: string) =>
   css({
@@ -528,7 +577,7 @@ const rarityLabelStyle = (fg: string) =>
     color: fg,
     textTransform: "uppercase",
     letterSpacing: "0.1em",
-  });
+  })
 
 const levelBadgeStyle = css({
   fontSize: "9px",
@@ -538,29 +587,29 @@ const levelBadgeStyle = css({
   border: `1px solid rgba(242, 194, 75, 0.4)`,
   borderRadius: radius.pill,
   padding: "0 4px",
-});
+})
 
 const powerLabelStyle = css({
   fontSize: "9px",
   color: colors.textDim,
   fontWeight: 600,
-});
+})
 
 const modalItemActionStyle = css({
   flexShrink: 0,
-});
+})
 
 const equippedTagStyle = css({
   fontSize: fontSize.xs,
   fontWeight: 700,
   color: colors.accent,
-});
+})
 
 const equipActionStyle = css({
   fontSize: fontSize.xs,
   fontWeight: 600,
   color: colors.textMuted,
-});
+})
 
 const unequipBtnStyle = css({
   width: "100%",
@@ -579,4 +628,4 @@ const unequipBtnStyle = css({
     color: colors.danger,
     borderColor: colors.danger,
   },
-});
+})

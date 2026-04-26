@@ -1,12 +1,12 @@
-import type { Player } from "@/game/entities/Player";
-import type { Enemy } from "@/game/entities/Enemy";
-import type { EnemyPool } from "@/game/pools/EnemyPool";
-import type { ProjectilePool } from "@/game/pools/ProjectilePool";
-import type { WeaponLevelConfig } from "@/types/skills";
-import { nearest } from "@/game/util/math";
+import type { Player } from "@/game/entities/Player"
+import type { Enemy } from "@/game/entities/Enemy"
+import type { EnemyPool } from "@/game/pools/EnemyPool"
+import type { ProjectilePool } from "@/game/pools/ProjectilePool"
+import type { WeaponLevelConfig } from "@/types/skills"
+import { nearest } from "@/game/util/math"
 
-const TARGET_RANGE = 520;
-const TARGET_RANGE_SQ = TARGET_RANGE * TARGET_RANGE;
+const TARGET_RANGE = 520
+const TARGET_RANGE_SQ = TARGET_RANGE * TARGET_RANGE
 
 // ─── Weapon level data ────────────────────────────────────────────────────────
 
@@ -195,7 +195,7 @@ const WEAPON_LEVELS: Readonly<Record<string, WeaponLevelConfig[]>> = {
       isMega: true,
     },
   ],
-};
+}
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
@@ -204,45 +204,45 @@ const WEAPON_LEVELS: Readonly<Record<string, WeaponLevelConfig[]>> = {
  * Keeps CombatSystem decoupled from concrete entity types.
  */
 export interface Targetable {
-  alive: boolean;
-  readonly sprite: { x: number; y: number };
+  alive: boolean
+  readonly sprite: { x: number; y: number }
 }
 
 export interface CombatContext {
-  player: Player;
-  enemies: EnemyPool;
-  projectiles: ProjectilePool;
+  player: Player
+  enemies: EnemyPool
+  projectiles: ProjectilePool
   /**
    * Optional boss source. When provided, bosses are prioritised over
    * regular enemies — if any boss is alive within TARGET_RANGE the
    * player fires at the nearest boss, otherwise falls back to enemies.
    */
-  bosses?: { allBosses: readonly Targetable[] };
+  bosses?: { allBosses: readonly Targetable[] }
 }
 
 /**
  * Run-time state per registered weapon.
  */
 interface ActiveWeaponState {
-  level: number;
-  cooldownAccMs: number;
+  level: number
+  cooldownAccMs: number
 }
 
 /**
  * Public interface exposed to LevelUpDirector.
  */
 export interface WeaponRegistry {
-  registerWeapon(weaponId: string): void;
-  upgradeWeapon(weaponId: string): void;
-  getActiveWeapons(): ReadonlyMap<string, number>;
+  registerWeapon(weaponId: string): void
+  upgradeWeapon(weaponId: string): void
+  getActiveWeapons(): ReadonlyMap<string, number>
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const isAlive = (e: Targetable): boolean => e.alive;
-const positionOf = (e: Targetable): { x: number; y: number } => e.sprite;
-const isEnemyAlive = (e: Enemy): boolean => e.alive;
-const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite;
+const isAlive = (e: Targetable): boolean => e.alive
+const positionOf = (e: Targetable): { x: number; y: number } => e.sprite
+const isEnemyAlive = (e: Enemy): boolean => e.alive
+const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite
 
 // ─── CombatSystem ─────────────────────────────────────────────────────────────
 
@@ -261,78 +261,78 @@ const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite;
  * weapons without importing Phaser types.
  */
 export class CombatSystem implements WeaponRegistry {
-  private readonly ctx: CombatContext;
-  private readonly weapons = new Map<string, ActiveWeaponState>();
+  private readonly ctx: CombatContext
+  private readonly weapons = new Map<string, ActiveWeaponState>()
 
   constructor(ctx: CombatContext) {
-    this.ctx = ctx;
+    this.ctx = ctx
     // Base arrow is always active from the start
-    this.weapons.set("base_arrow", { level: 1, cooldownAccMs: 0 });
+    this.weapons.set("base_arrow", { level: 1, cooldownAccMs: 0 })
   }
 
   // ─── WeaponRegistry ─────────────────────────────────────────────────────
 
   registerWeapon(weaponId: string): void {
-    if (this.weapons.has(weaponId)) return;
-    this.weapons.set(weaponId, { level: 1, cooldownAccMs: 0 });
+    if (this.weapons.has(weaponId)) return
+    this.weapons.set(weaponId, { level: 1, cooldownAccMs: 0 })
   }
 
   upgradeWeapon(weaponId: string): void {
-    const state = this.weapons.get(weaponId);
-    if (!state) return;
-    const configs = WEAPON_LEVELS[weaponId];
-    if (!configs) return;
-    const nextLevel = Math.min(state.level + 1, configs.length);
-    state.level = nextLevel;
+    const state = this.weapons.get(weaponId)
+    if (!state) return
+    const configs = WEAPON_LEVELS[weaponId]
+    if (!configs) return
+    const nextLevel = Math.min(state.level + 1, configs.length)
+    state.level = nextLevel
   }
 
   getActiveWeapons(): ReadonlyMap<string, number> {
-    const out = new Map<string, number>();
+    const out = new Map<string, number>()
     for (const [id, state] of this.weapons) {
-      out.set(id, state.level);
+      out.set(id, state.level)
     }
-    return out;
+    return out
   }
 
   // ─── Frame update ────────────────────────────────────────────────────────
 
   update(deltaMs: number): void {
-    const { player, enemies, projectiles, bosses } = this.ctx;
-    const origin = player.getWorldPosition();
+    const { player, enemies, projectiles, bosses } = this.ctx
+    const origin = player.getWorldPosition()
 
     // Resolve target once — all weapons aim at the same target this frame.
-    const target = this.findTarget(origin, enemies, bosses);
+    const target = this.findTarget(origin, enemies, bosses)
 
     for (const [weaponId, state] of this.weapons) {
-      const configs = WEAPON_LEVELS[weaponId];
-      if (!configs) continue;
-      const cfg = configs[state.level - 1];
-      if (!cfg) continue;
+      const configs = WEAPON_LEVELS[weaponId]
+      if (!configs) continue
+      const cfg = configs[state.level - 1]
+      if (!cfg) continue
 
-      state.cooldownAccMs += deltaMs;
-      const effectiveCooldownMs = cfg.baseCooldownMs / Math.max(0.1, player.attackSpeed);
-      if (state.cooldownAccMs < effectiveCooldownMs) continue;
+      state.cooldownAccMs += deltaMs
+      const effectiveCooldownMs = cfg.baseCooldownMs / Math.max(0.1, player.attackSpeed)
+      if (state.cooldownAccMs < effectiveCooldownMs) continue
 
-      state.cooldownAccMs -= effectiveCooldownMs;
+      state.cooldownAccMs -= effectiveCooldownMs
       // Cap accumulated cooldown at one period to prevent burst-fire on lag spikes
       if (state.cooldownAccMs > effectiveCooldownMs) {
-        state.cooldownAccMs = effectiveCooldownMs;
+        state.cooldownAccMs = effectiveCooldownMs
       }
 
-      if (!target) continue;
+      if (!target) continue
 
-      this.fireWeapon(cfg, origin, target, player, projectiles);
+      this.fireWeapon(cfg, origin, target, player, projectiles)
 
       if (weaponId === "base_arrow") {
-        const dx = target.sprite.x - origin.x;
-        player.playAttack(dx >= 0 ? 1 : -1);
+        const dx = target.sprite.x - origin.x
+        player.playAttack(dx >= 0 ? 1 : -1)
       }
     }
   }
 
   reset(): void {
     for (const state of this.weapons.values()) {
-      state.cooldownAccMs = 0;
+      state.cooldownAccMs = 0
     }
   }
 
@@ -341,17 +341,15 @@ export class CombatSystem implements WeaponRegistry {
   private findTarget(
     origin: { x: number; y: number },
     enemies: EnemyPool,
-    bosses?: { allBosses: readonly Targetable[] },
+    bosses?: { allBosses: readonly Targetable[] }
   ): Targetable | null {
-    const bossAll = bosses?.allBosses ?? [];
+    const bossAll = bosses?.allBosses ?? []
     const nearestBoss =
-      bossAll.length > 0
-        ? nearest(origin, bossAll, isAlive, positionOf, TARGET_RANGE_SQ)
-        : null;
+      bossAll.length > 0 ? nearest(origin, bossAll, isAlive, positionOf, TARGET_RANGE_SQ) : null
     const nearestEnemy = nearestBoss
       ? null
-      : nearest(origin, enemies.all, isEnemyAlive, enemyPosition, TARGET_RANGE_SQ);
-    return nearestBoss ?? nearestEnemy;
+      : nearest(origin, enemies.all, isEnemyAlive, enemyPosition, TARGET_RANGE_SQ)
+    return nearestBoss ?? nearestEnemy
   }
 
   private fireWeapon(
@@ -359,41 +357,39 @@ export class CombatSystem implements WeaponRegistry {
     origin: { x: number; y: number },
     target: Targetable,
     player: Player,
-    projectiles: ProjectilePool,
+    projectiles: ProjectilePool
   ): void {
-    const dx = target.sprite.x - origin.x;
-    const dy = target.sprite.y - origin.y;
-    const invLen = 1 / Math.max(1, Math.sqrt(dx * dx + dy * dy));
-    const baseDirX = dx * invLen;
-    const baseDirY = dy * invLen;
+    const dx = target.sprite.x - origin.x
+    const dy = target.sprite.y - origin.y
+    const invLen = 1 / Math.max(1, Math.sqrt(dx * dx + dy * dy))
+    const baseDirX = dx * invLen
+    const baseDirY = dy * invLen
 
-    const baseAngle = Math.atan2(baseDirY, baseDirX);
-    const crit = Math.random() < player.critChance;
-    const damage = Math.round(
-      player.atk * cfg.damageMultiplier * (crit ? player.critDmg : 1),
-    );
+    const baseAngle = Math.atan2(baseDirY, baseDirX)
+    const crit = Math.random() < player.critChance
+    const damage = Math.round(player.atk * cfg.damageMultiplier * (crit ? player.critDmg : 1))
 
-    const { count, spreadDeg } = cfg;
-    const spreadRad = (spreadDeg * Math.PI) / 180;
+    const { count, spreadDeg } = cfg
+    const spreadRad = (spreadDeg * Math.PI) / 180
 
     for (let i = 0; i < count; i++) {
-      let angle: number;
+      let angle: number
       if (count === 1) {
-        angle = baseAngle;
+        angle = baseAngle
       } else if (spreadDeg >= 360) {
         // Full 360° burst — evenly distribute ignoring target direction
-        angle = (i / count) * Math.PI * 2;
+        angle = (i / count) * Math.PI * 2
       } else {
         // Fan spread centred on target
-        const step = spreadRad / (count - 1);
-        angle = baseAngle - spreadRad / 2 + step * i;
+        const step = spreadRad / (count - 1)
+        angle = baseAngle - spreadRad / 2 + step * i
       }
 
-      const dirX = Math.cos(angle);
-      const dirY = Math.sin(angle);
+      const dirX = Math.cos(angle)
+      const dirY = Math.sin(angle)
 
-      const p = projectiles.acquire();
-      if (!p) continue;
+      const p = projectiles.acquire()
+      if (!p) continue
 
       p.fire({
         x: origin.x + dirX * 18,
@@ -407,7 +403,7 @@ export class CombatSystem implements WeaponRegistry {
         scale: cfg.scale,
         tint: cfg.tint !== 0xffffff ? cfg.tint : undefined,
         piercesRemaining: cfg.piercesRemaining,
-      });
+      })
     }
   }
 }

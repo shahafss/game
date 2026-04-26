@@ -1,4 +1,4 @@
-import type { ItemBase } from "@/types/item";
+import type { ItemBase } from "@/types/item"
 
 export const ITEM_CATALOG: Readonly<Record<string, ItemBase>> = Object.freeze({
   starter_blade: {
@@ -61,15 +61,13 @@ export const ITEM_CATALOG: Readonly<Record<string, ItemBase>> = Object.freeze({
     slot: "ring",
     baseStats: { hp: 30, def: 1 },
   },
-});
+})
 
-export type CatalogItemId = keyof typeof ITEM_CATALOG;
+export type CatalogItemId = keyof typeof ITEM_CATALOG
 
-export const getItemBase = (baseId: string): ItemBase | undefined =>
-  ITEM_CATALOG[baseId];
+export const getItemBase = (baseId: string): ItemBase | undefined => ITEM_CATALOG[baseId]
 
-export const listItemBases = (): ItemBase[] => Object.values(ITEM_CATALOG);
+export const listItemBases = (): ItemBase[] => Object.values(ITEM_CATALOG)
 
-export const listItemBasesBySlot = (
-  slot: ItemBase["slot"],
-): ItemBase[] => listItemBases().filter((base) => base.slot === slot);
+export const listItemBasesBySlot = (slot: ItemBase["slot"]): ItemBase[] =>
+  listItemBases().filter((base) => base.slot === slot)

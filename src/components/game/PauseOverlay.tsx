@@ -1,15 +1,15 @@
-import { defineComponent, ref, onMounted } from "vue";
-import { css } from "@emotion/css";
-import { useBridge } from "@/composables/useBridge";
-import { getSkillDefinition } from "@/data/skills.catalog";
-import { rarityPalette } from "@/styles/tokens";
-import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens";
+import { defineComponent, ref, onMounted } from "vue"
+import { css } from "@emotion/css"
+import { useBridge } from "@/composables/useBridge"
+import { getSkillDefinition } from "@/data/skills.catalog"
+import { rarityPalette } from "@/styles/tokens"
+import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
 interface AcquiredSkill {
-  cardKey: string;
-  title: string;
-  description: string;
-  rarity: string;
+  cardKey: string
+  title: string
+  description: string
+  rarity: string
 }
 
 /**
@@ -26,69 +26,69 @@ interface AcquiredSkill {
 export const PauseOverlay = defineComponent({
   name: "PauseOverlay",
   setup() {
-    const bridge = useBridge();
-    const visible = ref(false);
-    const acquiredSkills = ref<AcquiredSkill[]>([]);
+    const bridge = useBridge()
+    const visible = ref(false)
+    const acquiredSkills = ref<AcquiredSkill[]>([])
 
     onMounted(() => {
       bridge.on("run:paused", () => {
-        visible.value = true;
-      });
+        visible.value = true
+      })
 
       bridge.on("run:resumed", () => {
-        visible.value = false;
-      });
+        visible.value = false
+      })
 
       // Reset skill list when a fresh run starts.
       bridge.on("run:started", () => {
-        acquiredSkills.value = [];
-        visible.value = false;
-      });
+        acquiredSkills.value = []
+        visible.value = false
+      })
 
       // Track every skill card the player picks.
       bridge.on("run:levelup-applied", (e) => {
-        const def = getSkillDefinition(e.cardKey);
-        if (!def) return;
+        const def = getSkillDefinition(e.cardKey)
+        if (!def) return
         acquiredSkills.value.push({
           cardKey: def.cardKey,
           title: def.title,
           description: def.description,
           rarity: def.rarity,
-        });
-      });
+        })
+      })
 
       bridge.on("run:ended", () => {
-        visible.value = false;
-      });
-    });
+        visible.value = false
+      })
+    })
 
     const handleResume = (): void => {
-      bridge.emit({ type: "cmd:resume" });
-    };
+      bridge.emit({ type: "cmd:resume" })
+    }
 
     const handleRestart = (): void => {
-      visible.value = false;
-      acquiredSkills.value = [];
+      visible.value = false
+      acquiredSkills.value = []
       try {
-        bridge.emit({ type: "cmd:restart-run" });
+        bridge.emit({ type: "cmd:restart-run" })
       } catch (err) {
-        console.error("PauseOverlay: cmd:restart-run handler threw", err);
+        console.error("PauseOverlay: cmd:restart-run handler threw", err)
       }
-    };
+    }
 
     const handleSurrender = (): void => {
-      visible.value = false;
-      acquiredSkills.value = [];
+      visible.value = false
+      acquiredSkills.value = []
       // cmd:end-run triggers RunScene.endRun() → run:ended → RunResultModal
       try {
-        bridge.emit({ type: "cmd:end-run" });
+        bridge.emit({ type: "cmd:end-run" })
       } catch (err) {
-        console.error("PauseOverlay: cmd:end-run handler threw", err);
+        console.error("PauseOverlay: cmd:end-run handler threw", err)
       }
-    };
+    }
 
     return () => {
-      if (!visible.value) return null;
+      if (!visible.value) return null
 
       return (
         <div class={overlayStyle}>
@@ -107,8 +107,9 @@ export const PauseOverlay = defineComponent({
               ) : (
                 <div class={skillsListStyle}>
                   {acquiredSkills.value.map((skill, i) => {
-                    const pal = rarityPalette[skill.rarity as keyof typeof rarityPalette]
-                      ?? rarityPalette.common;
+                    const pal =
+                      rarityPalette[skill.rarity as keyof typeof rarityPalette] ??
+                      rarityPalette.common
                     return (
                       <div key={`${skill.cardKey}-${i}`} class={skillRowStyle(pal.bg, pal.glow)}>
                         <span class={skillRarityDotStyle(pal.fg)} />
@@ -117,7 +118,7 @@ export const PauseOverlay = defineComponent({
                           <span class={skillDescStyle}>{skill.description}</span>
                         </div>
                       </div>
-                    );
+                    )
                   })}
                 </div>
               )}
@@ -125,36 +126,24 @@ export const PauseOverlay = defineComponent({
 
             {/* ── Actions ── */}
             <div class={actionsStyle}>
-              <button
-                type="button"
-                class={resumeBtnStyle}
-                onClick={handleResume}
-              >
+              <button type="button" class={resumeBtnStyle} onClick={handleResume}>
                 ▶ Resume
               </button>
 
-              <button
-                type="button"
-                class={restartBtnStyle}
-                onClick={handleRestart}
-              >
+              <button type="button" class={restartBtnStyle} onClick={handleRestart}>
                 ↺ Restart
               </button>
 
-              <button
-                type="button"
-                class={surrenderBtnStyle}
-                onClick={handleSurrender}
-              >
+              <button type="button" class={surrenderBtnStyle} onClick={handleSurrender}>
                 🏳 Surrender
               </button>
             </div>
           </div>
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -168,7 +157,7 @@ const overlayStyle = css({
   background: "rgba(8, 4, 2, 0.88)",
   backdropFilter: "blur(8px)",
   padding: spacing.lg,
-});
+})
 
 const panelStyle = css({
   display: "flex",
@@ -181,19 +170,19 @@ const panelStyle = css({
   border: `1px solid ${colors.borderStrong}`,
   borderRadius: radius.xl,
   boxShadow: shadow.floating,
-});
+})
 
 const headerStyle = css({
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
   gap: spacing.md,
-});
+})
 
 const pauseIconStyle = css({
   fontSize: "28px",
   opacity: 0.8,
-});
+})
 
 const titleStyle = css({
   margin: 0,
@@ -202,13 +191,13 @@ const titleStyle = css({
   color: colors.parchment,
   letterSpacing: "0.2em",
   textShadow: `0 2px 16px rgba(212,165,72,0.35)`,
-});
+})
 
 const sectionStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
-});
+})
 
 const sectionTitleStyle = css({
   margin: 0,
@@ -219,7 +208,7 @@ const sectionTitleStyle = css({
   textTransform: "uppercase",
   borderBottom: `1px solid ${colors.border}`,
   paddingBottom: spacing.xs,
-});
+})
 
 const emptySkillsStyle = css({
   fontSize: fontSize.sm,
@@ -227,7 +216,7 @@ const emptySkillsStyle = css({
   textAlign: "center",
   padding: spacing.md,
   fontStyle: "italic",
-});
+})
 
 const skillsListStyle = css({
   display: "flex",
@@ -236,7 +225,7 @@ const skillsListStyle = css({
   maxHeight: "240px",
   overflowY: "auto",
   paddingRight: spacing.xs,
-});
+})
 
 const skillRowStyle = (bg: string, glow: string) =>
   css({
@@ -248,7 +237,7 @@ const skillRowStyle = (bg: string, glow: string) =>
     border: `1px solid ${glow}`,
     borderRadius: radius.md,
     boxShadow: `0 0 6px ${glow}`,
-  });
+  })
 
 const skillRarityDotStyle = (color: string) =>
   css({
@@ -258,32 +247,32 @@ const skillRarityDotStyle = (color: string) =>
     background: color,
     flexShrink: 0,
     boxShadow: `0 0 6px ${color}`,
-  });
+  })
 
 const skillTextStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: "1px",
   minWidth: 0,
-});
+})
 
 const skillTitleStyle = css({
   fontSize: fontSize.sm,
   fontWeight: 700,
   color: colors.text,
-});
+})
 
 const skillDescStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   lineHeight: 1.3,
-});
+})
 
 const actionsStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
-});
+})
 
 const baseBtnStyle = css({
   width: "100%",
@@ -297,7 +286,7 @@ const baseBtnStyle = css({
   transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
   "&:hover": { transform: "translateY(-1px)" },
   "&:active": { transform: "translateY(0)" },
-});
+})
 
 const resumeBtnStyle = css(baseBtnStyle, {
   background: `linear-gradient(135deg, #3a6b18, #6aa143)`,
@@ -308,7 +297,7 @@ const resumeBtnStyle = css(baseBtnStyle, {
     transform: "translateY(-1px)",
     boxShadow: `0 0 22px rgba(106,161,67,0.5)`,
   },
-});
+})
 
 const restartBtnStyle = css(baseBtnStyle, {
   background: `rgba(36,25,15,0.8)`,
@@ -318,7 +307,7 @@ const restartBtnStyle = css(baseBtnStyle, {
     transform: "translateY(-1px)",
     background: `rgba(60,45,25,0.9)`,
   },
-});
+})
 
 const surrenderBtnStyle = css(baseBtnStyle, {
   background: `rgba(60,10,10,0.6)`,
@@ -329,4 +318,4 @@ const surrenderBtnStyle = css(baseBtnStyle, {
     background: `rgba(90,15,15,0.7)`,
     boxShadow: `0 0 16px rgba(160,27,27,0.4)`,
   },
-});
+})

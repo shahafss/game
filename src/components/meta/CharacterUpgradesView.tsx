@@ -1,24 +1,24 @@
-import { defineComponent, ref, computed } from "vue";
-import { css } from "@emotion/css";
-import { usePassiveSkillTree } from "@/composables/usePassiveSkillTree";
-import { PASSIVE_SKILL_NODES, TREE_CANVAS } from "@/data/passiveSkills.config";
-import type { PassiveSkillNode } from "@/types/skills";
-import { colors, fontSize, radius, spacing, shadow, transition } from "@/styles/tokens";
+import { defineComponent, ref, computed } from "vue"
+import { css } from "@emotion/css"
+import { usePassiveSkillTree } from "@/composables/usePassiveSkillTree"
+import { PASSIVE_SKILL_NODES, TREE_CANVAS } from "@/data/passiveSkills.config"
+import type { PassiveSkillNode } from "@/types/skills"
+import { colors, fontSize, radius, spacing, shadow, transition } from "@/styles/tokens"
 
 /** Radius of each node circle in pixels. */
-const NODE_R = 28;
+const NODE_R = 28
 /** How many pixels of vertical space to add below the canvas for node overflow. */
-const CANVAS_PAD_BOTTOM = NODE_R + 4;
+const CANVAS_PAD_BOTTOM = NODE_R + 4
 
-type NodeState = "locked" | "available" | "unlocked";
+type NodeState = "locked" | "available" | "unlocked"
 
 // ─── Sub-component: single passive skill node ────────────────────────────────
 
 interface PassiveNodeProps {
-  node: PassiveSkillNode;
-  nodeState: NodeState;
-  selected: boolean;
-  onSelect: () => void;
+  node: PassiveSkillNode
+  nodeState: NodeState
+  selected: boolean
+  onSelect: () => void
 }
 
 const PassiveSkillNodeCard = defineComponent({
@@ -31,7 +31,7 @@ const PassiveSkillNodeCard = defineComponent({
   },
   setup(props) {
     return () => {
-      const { node, nodeState, selected } = props;
+      const { node, nodeState, selected } = props
       return (
         <div
           class={nodeCircleStyle(nodeState, selected)}
@@ -44,85 +44,83 @@ const PassiveSkillNodeCard = defineComponent({
           aria-label={`${node.name}: ${nodeState}`}
         >
           <span class={nodeIconStyle(nodeState)}>{node.icon}</span>
-          {nodeState === "unlocked" && (
-            <span class={checkmarkStyle}>✓</span>
-          )}
+          {nodeState === "unlocked" && <span class={checkmarkStyle}>✓</span>}
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Main component ──────────────────────────────────────────────────────────
 
 export const CharacterUpgradesView = defineComponent({
   name: "CharacterUpgradesView",
   setup() {
-    const tree = usePassiveSkillTree();
-    const selectedId = ref<string | null>(null);
+    const tree = usePassiveSkillTree()
+    const selectedId = ref<string | null>(null)
 
     const selectedNode = computed<PassiveSkillNode | null>(() => {
-      if (!selectedId.value) return null;
-      return PASSIVE_SKILL_NODES.find((n) => n.id === selectedId.value) ?? null;
-    });
+      if (!selectedId.value) return null
+      return PASSIVE_SKILL_NODES.find((n) => n.id === selectedId.value) ?? null
+    })
 
     const getState = (id: string): NodeState => {
-      if (tree.isUnlocked(id)) return "unlocked";
-      if (tree.canUnlock(id)) return "available";
-      return "locked";
-    };
+      if (tree.isUnlocked(id)) return "unlocked"
+      if (tree.canUnlock(id)) return "available"
+      return "locked"
+    }
 
     const handleSelect = (id: string): void => {
-      selectedId.value = selectedId.value === id ? null : id;
-    };
+      selectedId.value = selectedId.value === id ? null : id
+    }
 
     const handleUnlock = (): void => {
-      if (!selectedId.value) return;
-      const success = tree.unlockNode(selectedId.value);
+      if (!selectedId.value) return
+      const success = tree.unlockNode(selectedId.value)
       if (success) {
-        selectedId.value = null;
+        selectedId.value = null
       }
-    };
+    }
 
     // Edges: list of { from: PassiveSkillNode, to: PassiveSkillNode }
     const edges = computed(() => {
-      const result: Array<{ from: PassiveSkillNode; to: PassiveSkillNode }> = [];
-      const nodeMap = new Map(PASSIVE_SKILL_NODES.map((n) => [n.id, n]));
+      const result: Array<{ from: PassiveSkillNode; to: PassiveSkillNode }> = []
+      const nodeMap = new Map(PASSIVE_SKILL_NODES.map((n) => [n.id, n]))
       for (const node of PASSIVE_SKILL_NODES) {
         for (const prereqId of node.prerequisites) {
-          const parent = nodeMap.get(prereqId);
-          if (parent) result.push({ from: parent, to: node });
+          const parent = nodeMap.get(prereqId)
+          if (parent) result.push({ from: parent, to: node })
         }
       }
-      return result;
-    });
+      return result
+    })
 
     // Edge state: "unlocked" if both ends unlocked, "available" if from is unlocked, else "locked"
     const edgeState = (from: PassiveSkillNode, to: PassiveSkillNode): NodeState => {
-      if (tree.isUnlocked(from.id) && tree.isUnlocked(to.id)) return "unlocked";
-      if (tree.isUnlocked(from.id)) return "available";
-      return "locked";
-    };
+      if (tree.isUnlocked(from.id) && tree.isUnlocked(to.id)) return "unlocked"
+      if (tree.isUnlocked(from.id)) return "available"
+      return "locked"
+    }
 
     const formatEffect = (node: PassiveSkillNode): string => {
-      const parts: string[] = [];
-      const e = node.effect;
-      if (e.atk) parts.push(`+${e.atk} ATK`);
-      if (e.hp) parts.push(`+${e.hp} HP`);
-      if (e.def) parts.push(`+${e.def} DEF`);
-      if (e.moveSpeed) parts.push(`+${e.moveSpeed} Speed`);
-      if (e.attackSpeed) parts.push(`+${e.attackSpeed.toFixed(1)}× Atk Spd`);
-      if (e.critChance) parts.push(`+${(e.critChance * 100).toFixed(0)}% Crit`);
-      if (e.critDmg) parts.push(`+${e.critDmg.toFixed(1)}× Crit Dmg`);
-      if (e.pickupRadius) parts.push(`+${e.pickupRadius} Pickup`);
-      return parts.join("  ·  ");
-    };
+      const parts: string[] = []
+      const e = node.effect
+      if (e.atk) parts.push(`+${e.atk} ATK`)
+      if (e.hp) parts.push(`+${e.hp} HP`)
+      if (e.def) parts.push(`+${e.def} DEF`)
+      if (e.moveSpeed) parts.push(`+${e.moveSpeed} Speed`)
+      if (e.attackSpeed) parts.push(`+${e.attackSpeed.toFixed(1)}× Atk Spd`)
+      if (e.critChance) parts.push(`+${(e.critChance * 100).toFixed(0)}% Crit`)
+      if (e.critDmg) parts.push(`+${e.critDmg.toFixed(1)}× Crit Dmg`)
+      if (e.pickupRadius) parts.push(`+${e.pickupRadius} Pickup`)
+      return parts.join("  ·  ")
+    }
 
     return () => {
-      const svgW = TREE_CANVAS.width;
-      const svgH = TREE_CANVAS.height + CANVAS_PAD_BOTTOM;
-      const node = selectedNode.value;
-      const nodeState = node ? getState(node.id) : null;
+      const svgW = TREE_CANVAS.width
+      const svgH = TREE_CANVAS.height + CANVAS_PAD_BOTTOM
+      const node = selectedNode.value
+      const nodeState = node ? getState(node.id) : null
 
       return (
         <div class={containerStyle}>
@@ -143,10 +141,7 @@ export const CharacterUpgradesView = defineComponent({
 
           {/* ── Tree canvas ───────────────────────────────────────────── */}
           <div class={scrollAreaStyle}>
-            <div
-              class={canvasStyle}
-              style={{ width: `${svgW}px`, height: `${svgH}px` }}
-            >
+            <div class={canvasStyle} style={{ width: `${svgW}px`, height: `${svgH}px` }}>
               {/* SVG connector lines (rendered below nodes) */}
               <svg
                 width={svgW}
@@ -156,7 +151,7 @@ export const CharacterUpgradesView = defineComponent({
                 aria-hidden="true"
               >
                 {edges.value.map(({ from, to }) => {
-                  const state = edgeState(from, to);
+                  const state = edgeState(from, to)
                   return (
                     <line
                       key={`${from.id}->${to.id}`}
@@ -166,7 +161,7 @@ export const CharacterUpgradesView = defineComponent({
                       y2={to.pos.y}
                       class={edgeLineStyle(state)}
                     />
-                  );
+                  )
                 })}
               </svg>
 
@@ -190,7 +185,9 @@ export const CharacterUpgradesView = defineComponent({
                 <span class={detailIconStyle}>{node.icon}</span>
                 <div>
                   <div class={detailNameStyle}>{node.name}</div>
-                  <div class={detailTierStyle}>Tier {node.tier} · {node.cost} {node.cost === 1 ? "point" : "points"}</div>
+                  <div class={detailTierStyle}>
+                    Tier {node.tier} · {node.cost} {node.cost === 1 ? "point" : "points"}
+                  </div>
                 </div>
                 <span class={stateBadgeStyle(nodeState!)}>{stateLabel[nodeState!]}</span>
               </div>
@@ -201,23 +198,19 @@ export const CharacterUpgradesView = defineComponent({
                 <div class={prereqRowStyle}>
                   <span class={prereqLabelStyle}>Requires: </span>
                   {node.prerequisites.map((prereqId) => {
-                    const prereqNode = PASSIVE_SKILL_NODES.find((n) => n.id === prereqId);
-                    const met = tree.isUnlocked(prereqId);
+                    const prereqNode = PASSIVE_SKILL_NODES.find((n) => n.id === prereqId)
+                    const met = tree.isUnlocked(prereqId)
                     return (
                       <span key={prereqId} class={prereqChipStyle(met)}>
                         {prereqNode?.icon ?? "?"} {prereqNode?.name ?? prereqId}
                       </span>
-                    );
+                    )
                   })}
                 </div>
               )}
 
               {nodeState === "available" && (
-                <button
-                  type="button"
-                  class={unlockButtonStyle}
-                  onClick={handleUnlock}
-                >
+                <button type="button" class={unlockButtonStyle} onClick={handleUnlock}>
                   Unlock — {node.cost} {node.cost === 1 ? "point" : "points"}
                 </button>
               )}
@@ -232,14 +225,12 @@ export const CharacterUpgradesView = defineComponent({
             </div>
           )}
 
-          {!node && (
-            <p class={hintStyle}>Tap a node to inspect it.</p>
-          )}
+          {!node && <p class={hintStyle}>Tap a node to inspect it.</p>}
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Label maps ──────────────────────────────────────────────────────────────
 
@@ -247,7 +238,7 @@ const stateLabel: Record<NodeState, string> = {
   locked: "Locked",
   available: "Available",
   unlocked: "Unlocked",
-};
+}
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -259,7 +250,7 @@ const containerStyle = css({
   overflowY: "auto",
   height: "100%",
   boxSizing: "border-box",
-});
+})
 
 const headerStyle = css({
   paddingTop: spacing.xl,
@@ -267,7 +258,7 @@ const headerStyle = css({
   alignItems: "flex-start",
   justifyContent: "space-between",
   gap: spacing.md,
-});
+})
 
 const titleStyle = css({
   margin: 0,
@@ -276,14 +267,14 @@ const titleStyle = css({
   color: colors.parchment,
   letterSpacing: "0.04em",
   textShadow: `0 2px 12px rgba(212,165,72,0.3)`,
-});
+})
 
 const subtitleStyle = css({
   margin: `${spacing.xxs} 0 0`,
   fontSize: fontSize.xs,
   color: colors.textDim,
   lineHeight: 1.5,
-});
+})
 
 const pointsBadgeStyle = css({
   display: "flex",
@@ -295,13 +286,13 @@ const pointsBadgeStyle = css({
   border: `1px solid ${colors.borderStrong}`,
   borderRadius: radius.lg,
   boxShadow: `0 0 16px rgba(212,165,72,0.15)`,
-});
+})
 
 const pointsIconStyle = css({
   fontSize: fontSize.lg,
   color: colors.gold,
   lineHeight: 1,
-});
+})
 
 const pointsValueStyle = css({
   fontSize: fontSize.xl,
@@ -309,7 +300,7 @@ const pointsValueStyle = css({
   color: colors.gold,
   lineHeight: 1,
   textShadow: shadow.glow("rgba(212,165,72,0.4)"),
-});
+})
 
 const pointsLabelStyle = css({
   fontSize: "9px",
@@ -318,25 +309,25 @@ const pointsLabelStyle = css({
   textTransform: "uppercase" as const,
   fontWeight: 600,
   marginTop: "2px",
-});
+})
 
 const scrollAreaStyle = css({
   overflowX: "auto",
   display: "flex",
   justifyContent: "center",
   paddingBottom: spacing.sm,
-});
+})
 
 const canvasStyle = css({
   position: "relative",
   flexShrink: 0,
-});
+})
 
 const svgLayerStyle = css({
   position: "absolute",
   inset: 0,
   pointerEvents: "none",
-});
+})
 
 const edgeLineStyle = (state: NodeState) =>
   css({
@@ -349,7 +340,7 @@ const edgeLineStyle = (state: NodeState) =>
     strokeWidth: state === "unlocked" ? 2.5 : 1.5,
     strokeLinecap: "round" as const,
     transition: `stroke ${transition.base}`,
-  });
+  })
 
 const nodeCircleStyle = (state: NodeState, selected: boolean) =>
   css({
@@ -385,17 +376,18 @@ const nodeCircleStyle = (state: NodeState, selected: boolean) =>
       boxShadow: "none",
       opacity: 0.55,
     }),
-    ...(selected && state !== "locked" && {
-      transform: "scale(1.12)",
-    }),
-  });
+    ...(selected &&
+      state !== "locked" && {
+        transform: "scale(1.12)",
+      }),
+  })
 
 const nodeIconStyle = (state: NodeState) =>
   css({
     fontSize: "18px",
     lineHeight: 1,
     filter: state === "locked" ? "grayscale(1) brightness(0.5)" : "none",
-  });
+  })
 
 const checkmarkStyle = css({
   position: "absolute",
@@ -405,7 +397,7 @@ const checkmarkStyle = css({
   fontWeight: 900,
   color: colors.gold,
   lineHeight: 1,
-});
+})
 
 const detailPanelStyle = (state: NodeState) =>
   css({
@@ -427,36 +419,33 @@ const detailPanelStyle = (state: NodeState) =>
     display: "flex",
     flexDirection: "column",
     gap: spacing.md,
-    boxShadow:
-      state === "unlocked"
-        ? `0 0 20px rgba(212,165,72,0.15)`
-        : "none",
-  });
+    boxShadow: state === "unlocked" ? `0 0 20px rgba(212,165,72,0.15)` : "none",
+  })
 
 const detailHeaderStyle = css({
   display: "flex",
   alignItems: "center",
   gap: spacing.md,
-});
+})
 
 const detailIconStyle = css({
   fontSize: "28px",
   lineHeight: 1,
   flexShrink: 0,
-});
+})
 
 const detailNameStyle = css({
   fontSize: fontSize.md,
   fontWeight: 800,
   color: colors.parchment,
   letterSpacing: "0.02em",
-});
+})
 
 const detailTierStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   marginTop: "2px",
-});
+})
 
 const stateBadgeStyle = (state: NodeState) =>
   css({
@@ -483,7 +472,7 @@ const stateBadgeStyle = (state: NodeState) =>
       color: colors.textDim,
       border: `1px solid rgba(80,60,40,0.3)`,
     }),
-  });
+  })
 
 const detailEffectStyle = css({
   fontSize: fontSize.sm,
@@ -494,21 +483,21 @@ const detailEffectStyle = css({
   background: `rgba(0,0,0,0.2)`,
   borderRadius: radius.md,
   borderLeft: `3px solid rgba(212,165,72,0.5)`,
-});
+})
 
 const prereqRowStyle = css({
   display: "flex",
   flexWrap: "wrap" as const,
   alignItems: "center",
   gap: spacing.xs,
-});
+})
 
 const prereqLabelStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   fontWeight: 600,
   letterSpacing: "0.06em",
-});
+})
 
 const prereqChipStyle = (met: boolean) =>
   css({
@@ -519,7 +508,7 @@ const prereqChipStyle = (met: boolean) =>
     border: `1px solid ${met ? "rgba(110,167,74,0.5)" : "rgba(80,60,40,0.3)"}`,
     color: met ? "#6ea74a" : colors.textDim,
     fontWeight: 600,
-  });
+  })
 
 const unlockButtonStyle = css({
   padding: `${spacing.md} ${spacing.xl}`,
@@ -540,7 +529,7 @@ const unlockButtonStyle = css({
     boxShadow: `0 0 32px rgba(212,165,72,0.6)`,
   },
   "&:active": { transform: "translateY(0)" },
-});
+})
 
 const lockedReasonStyle = css({
   margin: 0,
@@ -549,7 +538,7 @@ const lockedReasonStyle = css({
   textAlign: "center" as const,
   fontStyle: "italic",
   padding: `${spacing.sm} 0`,
-});
+})
 
 const hintStyle = css({
   margin: 0,
@@ -558,4 +547,4 @@ const hintStyle = css({
   textAlign: "center" as const,
   fontStyle: "italic",
   padding: spacing.md,
-});
+})

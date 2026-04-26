@@ -1,4 +1,4 @@
-import { readonly, ref } from "vue";
+import { readonly, ref } from "vue"
 
 /**
  * Tracks whether a run is currently active. Shared as a module-level
@@ -6,8 +6,8 @@ import { readonly, ref } from "vue";
  * the RunResultModal (which ends the run) can coordinate without prop
  * drilling or a bridge event loop.
  */
-const inRun = ref(false);
-const activeTab = ref<"home" | "character" | "shop" | "blacksmith" | "upgrades">("home");
+const inRun = ref(false)
+const activeTab = ref<"home" | "character" | "shop" | "blacksmith" | "upgrades">("home")
 
 export const useRunSession = () => {
   /**
@@ -16,24 +16,22 @@ export const useRunSession = () => {
    * into the next one. Matches the "Fresh Boot" contract in RunScene.
    */
   const resetRunState = (): void => {
-    inRun.value = false;
-    activeTab.value = "home";
-  };
+    inRun.value = false
+    activeTab.value = "home"
+  }
 
   const startRun = (): void => {
-    resetRunState();
-    inRun.value = true;
-  };
+    resetRunState()
+    inRun.value = true
+  }
 
   const endRun = (): void => {
-    resetRunState();
-  };
+    resetRunState()
+  }
 
-  const setActiveTab = (
-    tab: "home" | "character" | "shop" | "blacksmith" | "upgrades",
-  ): void => {
-    activeTab.value = tab;
-  };
+  const setActiveTab = (tab: "home" | "character" | "shop" | "blacksmith" | "upgrades"): void => {
+    activeTab.value = tab
+  }
 
   return {
     inRun: readonly(inRun),
@@ -42,7 +40,7 @@ export const useRunSession = () => {
     endRun,
     resetRunState,
     setActiveTab,
-  };
-};
+  }
+}
 
-export type UseRunSessionApi = ReturnType<typeof useRunSession>;
+export type UseRunSessionApi = ReturnType<typeof useRunSession>

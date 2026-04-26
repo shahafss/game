@@ -1,18 +1,18 @@
-import type * as Phaser from "phaser";
-import { nanoid } from "nanoid";
-import { phaserBridge } from "@/game/PhaserBridge";
-import { SKILL_CATALOG } from "@/data/skills.catalog";
-import { toSkillCardId } from "@/types/ids";
-import type { Player } from "@/game/entities/Player";
-import type { SkillCard } from "@/types/skills";
-import type { WeaponRegistry } from "@/game/systems/CombatSystem";
+import type * as Phaser from "phaser"
+import { nanoid } from "nanoid"
+import { phaserBridge } from "@/game/PhaserBridge"
+import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { toSkillCardId } from "@/types/ids"
+import type { Player } from "@/game/entities/Player"
+import type { SkillCard } from "@/types/skills"
+import type { WeaponRegistry } from "@/game/systems/CombatSystem"
 
 /** XP required = XP_BASE × XP_GROWTH^(level-1)  (level 1 → 10 xp) */
-const XP_BASE = 10;
-const XP_GROWTH = 1.2;
+const XP_BASE = 10
+const XP_GROWTH = 1.2
 
 /** Number of skill cards offered per level-up. */
-const OFFER_COUNT = 3;
+const OFFER_COUNT = 3
 
 /**
  * LevelUpDirector — owns the XP curve, the pause/resume handshake, and
@@ -32,75 +32,71 @@ const OFFER_COUNT = 3;
  *   emits run:skill-mega + run:weapons-changed.
  */
 export class LevelUpDirector {
-  private readonly scene: Phaser.Scene;
-  private readonly player: Player;
-  private readonly weaponRegistry: WeaponRegistry;
+  private readonly scene: Phaser.Scene
+  private readonly player: Player
+  private readonly weaponRegistry: WeaponRegistry
 
-  private xp = 0;
-  private level = 1;
-  private xpRequired: number;
-  private waitingForChoice = false;
+  private xp = 0
+  private level = 1
+  private xpRequired: number
+  private waitingForChoice = false
 
   /**
    * cardKey → current level (1..maxLevel) for all skills picked this run.
    */
-  private readonly pickedSkills = new Map<string, number>();
+  private readonly pickedSkills = new Map<string, number>()
 
-  private readonly unsubCard: () => void;
+  private readonly unsubCard: () => void
 
-  constructor(
-    scene: Phaser.Scene,
-    player: Player,
-    weaponRegistry: WeaponRegistry,
-  ) {
-    this.scene = scene;
-    this.player = player;
-    this.weaponRegistry = weaponRegistry;
-    this.xpRequired = this.calcRequired(1);
+  constructor(scene: Phaser.Scene, player: Player, weaponRegistry: WeaponRegistry) {
+    this.scene = scene
+    this.player = player
+    this.weaponRegistry = weaponRegistry
+    this.xpRequired = this.calcRequired(1)
 
     this.unsubCard = phaserBridge.on("cmd:select-levelup-card", (event) => {
-      this.onCardSelected(event.cardKey);
-    });
+      this.onCardSelected(event.cardKey)
+    })
 
-    this.emitXpNow();
+    this.emitXpNow()
   }
 
   addXp(amount: number): void {
-    if (this.waitingForChoice) return;
-    this.xp += amount;
+    if (this.waitingForChoice) return
+    this.xp += amount
     if (this.xp >= this.xpRequired) {
-      this.triggerLevelUp();
+      this.triggerLevelUp()
     } else {
-      this.emitXpNow();
+      this.emitXpNow()
     }
   }
 
   destroy(): void {
-    this.unsubCard();
+    this.unsubCard()
   }
 
   // ─── private ────────────────────────────────────────────────────────────────
 
   private triggerLevelUp(): void {
-    this.waitingForChoice = true;
-    this.xp = this.xpRequired - 1;
-    this.emitXpNow();
+    this.waitingForChoice = true
+    this.xp = this.xpRequired - 1
+    this.emitXpNow()
 
-    this.scene.scene.pause();
+    this.scene.scene.pause()
 
-    const cards = this.pickCards(OFFER_COUNT);
-    phaserBridge.emit({ type: "run:levelup-offer", cards });
+    const cards = this.pickCards(OFFER_COUNT)
+    phaserBridge.emit({ type: "run:levelup-offer", cards })
   }
 
   private onCardSelected(cardKey: string): void {
-    if (!this.waitingForChoice) return;
+    if (!this.waitingForChoice) return
 
-    this.applySkill(cardKey);
+    this.applySkill(cardKey)
 
-    this.level++;
-    this.xp = 0;
-    this.xpRequired = this.calcRequired(this.level);
-    this.waitingForChoice = false;
+    this.level++
+    this.xp = 0
+    this.xpRequired = this.calcRequired(this.level)
+    this.waitingForChoice = false
 
     phaserBridge.emit({
       type: "run:stats-changed",
@@ -114,23 +110,22 @@ export class LevelUpDirector {
         critDmg: this.player.critDmg,
         pickupRadius: this.player.pickupRadius,
       },
-    });
+    })
 
-    phaserBridge.emit({ type: "run:levelup-applied", cardKey });
-    this.emitXpNow();
-    this.scene.scene.resume();
+    phaserBridge.emit({ type: "run:levelup-applied", cardKey })
+    this.emitXpNow()
+    this.scene.scene.resume()
   }
 
   private applySkill(cardKey: string): void {
-    const def = SKILL_CATALOG.find((c) => c.cardKey === cardKey);
-    if (!def) return;
+    const def = SKILL_CATALOG.find((c) => c.cardKey === cardKey)
+    if (!def) return
 
-    const currentLevel = this.pickedSkills.get(cardKey) ?? 0;
-    const nextLevel = currentLevel + 1;
-    this.pickedSkills.set(cardKey, nextLevel);
+    const currentLevel = this.pickedSkills.get(cardKey) ?? 0
+    const nextLevel = currentLevel + 1
+    this.pickedSkills.set(cardKey, nextLevel)
 
-    const isWeaponCard =
-      def.effect.kind === "new-weapon" || def.effect.kind === "weapon-upgrade";
+    const isWeaponCard = def.effect.kind === "new-weapon" || def.effect.kind === "weapon-upgrade"
 
     if (isWeaponCard) {
       const weaponId =
@@ -138,35 +133,35 @@ export class LevelUpDirector {
           ? def.effect.weaponId
           : def.effect.kind === "weapon-upgrade"
             ? def.effect.weaponId
-            : "";
+            : ""
 
       if (nextLevel === 1) {
         // First pick — register the weapon
-        this.weaponRegistry.registerWeapon(weaponId);
+        this.weaponRegistry.registerWeapon(weaponId)
       } else {
         // Upgrade — level it up in the combat system
-        this.weaponRegistry.upgradeWeapon(weaponId);
+        this.weaponRegistry.upgradeWeapon(weaponId)
 
         if (nextLevel === def.maxLevel) {
           // Mega Evolution!
-          phaserBridge.emit({ type: "run:skill-mega", weaponId });
+          phaserBridge.emit({ type: "run:skill-mega", weaponId })
         }
       }
 
-      this.emitWeaponsChanged();
-      return;
+      this.emitWeaponsChanged()
+      return
     }
 
     // Stat-based effects — apply each time the card is picked (stacking)
     switch (def.effect.kind) {
       case "stat-bonus":
-        this.player.addRunBonus(def.effect.bonuses);
-        break;
+        this.player.addRunBonus(def.effect.bonuses)
+        break
       case "stat-multiplier":
-        this.player.addRunMultiplier(def.effect.multipliers);
-        break;
+        this.player.addRunMultiplier(def.effect.multipliers)
+        break
       default:
-        break;
+        break
     }
   }
 
@@ -175,20 +170,20 @@ export class LevelUpDirector {
    * Uses the registry's live snapshot (includes base_arrow).
    */
   private emitWeaponsChanged(): void {
-    const weapons: Array<{ weaponId: string; level: number; isMega: boolean }> = [];
+    const weapons: Array<{ weaponId: string; level: number; isMega: boolean }> = []
     for (const [weaponId, level] of this.weaponRegistry.getActiveWeapons()) {
       // Skip the base arrow — it's always present and not displayed as a skill
-      if (weaponId === "base_arrow") continue;
+      if (weaponId === "base_arrow") continue
       const def = SKILL_CATALOG.find(
         (c) =>
           (c.effect.kind === "new-weapon" || c.effect.kind === "weapon-upgrade") &&
           "weaponId" in c.effect &&
-          c.effect.weaponId === weaponId,
-      );
-      const isMega = !!def && level >= def.maxLevel;
-      weapons.push({ weaponId, level, isMega });
+          c.effect.weaponId === weaponId
+      )
+      const isMega = !!def && level >= def.maxLevel
+      weapons.push({ weaponId, level, isMega })
     }
-    phaserBridge.emit({ type: "run:weapons-changed", weapons });
+    phaserBridge.emit({ type: "run:weapons-changed", weapons })
   }
 
   /**
@@ -202,32 +197,32 @@ export class LevelUpDirector {
   private pickCards(count: number): SkillCard[] {
     // Build eligible pool
     const eligibleDefs = SKILL_CATALOG.filter((def) => {
-      const currentLevel = this.pickedSkills.get(def.cardKey) ?? 0;
-      return currentLevel < def.maxLevel;
-    });
+      const currentLevel = this.pickedSkills.get(def.cardKey) ?? 0
+      return currentLevel < def.maxLevel
+    })
 
-    const result: SkillCard[] = [];
-    const pool = [...eligibleDefs];
+    const result: SkillCard[] = []
+    const pool = [...eligibleDefs]
 
     for (let i = 0; i < count && pool.length > 0; i++) {
-      const totalWeight = pool.reduce((sum, c) => sum + c.weight, 0);
-      let roll = Math.random() * totalWeight;
+      const totalWeight = pool.reduce((sum, c) => sum + c.weight, 0)
+      let roll = Math.random() * totalWeight
 
       for (let j = 0; j < pool.length; j++) {
-        roll -= pool[j].weight;
+        roll -= pool[j].weight
         if (roll <= 0) {
-          const def = pool.splice(j, 1)[0];
-          const currentLevel = this.pickedSkills.get(def.cardKey) ?? 0;
-          const nextLevel = currentLevel + 1;
-          const isMega = nextLevel === def.maxLevel && nextLevel === 4;
+          const def = pool.splice(j, 1)[0]
+          const currentLevel = this.pickedSkills.get(def.cardKey) ?? 0
+          const nextLevel = currentLevel + 1
+          const isMega = nextLevel === def.maxLevel && nextLevel === 4
 
           // Derive the display title, description, and effect for this level
-          let title = def.title;
+          let title = def.title
           let description =
             def.levelDescriptions[nextLevel - 1] ??
             def.levelDescriptions[def.levelDescriptions.length - 1] ??
-            def.description;
-          let effect = def.effect;
+            def.description
+          let effect = def.effect
 
           if (def.effect.kind === "new-weapon" && nextLevel > 1) {
             // Re-present a weapon upgrade card
@@ -235,12 +230,10 @@ export class LevelUpDirector {
               kind: "weapon-upgrade",
               weaponId: def.effect.weaponId,
               nextLevel,
-            };
-            title = isMega
-              ? `✦ MEGA — ${def.title}`
-              : `${def.title} Lv.${nextLevel}`;
+            }
+            title = isMega ? `✦ MEGA — ${def.title}` : `${def.title} Lv.${nextLevel}`
           } else if (nextLevel > 1 && def.effect.kind !== "new-weapon") {
-            title = `${def.title} Lv.${nextLevel}`;
+            title = `${def.title} Lv.${nextLevel}`
           }
 
           result.push({
@@ -254,17 +247,17 @@ export class LevelUpDirector {
             level: nextLevel,
             maxLevel: def.maxLevel,
             isMega,
-          });
-          break;
+          })
+          break
         }
       }
     }
 
-    return result;
+    return result
   }
 
   private calcRequired(level: number): number {
-    return Math.round(XP_BASE * Math.pow(XP_GROWTH, level - 1));
+    return Math.round(XP_BASE * Math.pow(XP_GROWTH, level - 1))
   }
 
   private emitXpNow(): void {
@@ -273,6 +266,6 @@ export class LevelUpDirector {
       xp: this.xp,
       needed: this.xpRequired,
       level: this.level,
-    });
+    })
   }
 }

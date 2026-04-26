@@ -1,9 +1,9 @@
-import { defineComponent, type PropType } from "vue";
-import { css, cx } from "@emotion/css";
-import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens";
+import { defineComponent, type PropType } from "vue"
+import { css, cx } from "@emotion/css"
+import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
-export type ButtonVariant = "primary" | "secondary" | "danger" | "ghost";
-export type ButtonSize = "sm" | "md" | "lg";
+export type ButtonVariant = "primary" | "secondary" | "danger" | "ghost"
+export type ButtonSize = "sm" | "md" | "lg"
 
 export const Button = defineComponent({
   name: "Button",
@@ -34,9 +34,9 @@ export const Button = defineComponent({
   },
   setup(props, { slots, emit }) {
     const handleClick = (event: MouseEvent): void => {
-      if (props.disabled) return;
-      emit("click", event);
-    };
+      if (props.disabled) return
+      emit("click", event)
+    }
     return () => (
       <button
         type={props.type}
@@ -45,15 +45,15 @@ export const Button = defineComponent({
           baseStyle,
           variantStyle(props.variant),
           sizeStyle(props.size),
-          props.fullWidth ? fullWidthStyle : undefined,
+          props.fullWidth ? fullWidthStyle : undefined
         )}
         onClick={handleClick}
       >
         {slots.default?.()}
       </button>
-    );
+    )
   },
-});
+})
 
 const baseStyle = css({
   display: "inline-flex",
@@ -75,9 +75,9 @@ const baseStyle = css({
   "&:not(:disabled):active": {
     transform: "scale(0.97)",
   },
-});
+})
 
-const fullWidthStyle = css({ width: "100%" });
+const fullWidthStyle = css({ width: "100%" })
 
 const variantStyle = (variant: ButtonVariant) => {
   switch (variant) {
@@ -87,29 +87,29 @@ const variantStyle = (variant: ButtonVariant) => {
         color: colors.text,
         boxShadow: shadow.glow(colors.accentSoft),
         "&:not(:disabled):hover": { filter: "brightness(1.08)" },
-      });
+      })
     case "secondary":
       return css({
         background: colors.bgElevated,
         color: colors.text,
         border: `1px solid ${colors.borderStrong}`,
         "&:not(:disabled):hover": { background: "#181833" },
-      });
+      })
     case "danger":
       return css({
         background: colors.danger,
         color: colors.text,
         "&:not(:disabled):hover": { filter: "brightness(1.08)" },
-      });
+      })
     case "ghost":
       return css({
         background: "transparent",
         color: colors.textMuted,
         border: `1px solid ${colors.border}`,
         "&:not(:disabled):hover": { color: colors.text, borderColor: colors.borderStrong },
-      });
+      })
   }
-};
+}
 
 const sizeStyle = (size: ButtonSize) => {
   switch (size) {
@@ -118,18 +118,18 @@ const sizeStyle = (size: ButtonSize) => {
         padding: `${spacing.xs} ${spacing.md}`,
         fontSize: fontSize.sm,
         minHeight: "32px",
-      });
+      })
     case "md":
       return css({
         padding: `${spacing.sm} ${spacing.lg}`,
         fontSize: fontSize.md,
         minHeight: "40px",
-      });
+      })
     case "lg":
       return css({
         padding: `${spacing.md} ${spacing.xl}`,
         fontSize: fontSize.lg,
         minHeight: "52px",
-      });
+      })
   }
-};
+}

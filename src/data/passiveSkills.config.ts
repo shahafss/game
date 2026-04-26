@@ -1,4 +1,4 @@
-import type { PassiveSkillNode } from "@/types/skills";
+import type { PassiveSkillNode } from "@/types/skills"
 
 /**
  * Passive Skill Tree — 11 nodes across 4 tiers.
@@ -139,13 +139,13 @@ export const PASSIVE_SKILL_NODES: readonly PassiveSkillNode[] = [
     icon: "⚡",
     pos: { x: 262, y: 370 },
   },
-] as const;
+] as const
 
-export const PASSIVE_NODE_MAP: Readonly<Record<string, PassiveSkillNode>> =
-  Object.fromEntries(PASSIVE_SKILL_NODES.map((n) => [n.id, n]));
+export const PASSIVE_NODE_MAP: Readonly<Record<string, PassiveSkillNode>> = Object.fromEntries(
+  PASSIVE_SKILL_NODES.map((n) => [n.id, n])
+)
 
-export const getPassiveNode = (id: string): PassiveSkillNode | undefined =>
-  PASSIVE_NODE_MAP[id];
+export const getPassiveNode = (id: string): PassiveSkillNode | undefined => PASSIVE_NODE_MAP[id]
 
 /** Pixel dimensions of the tree canvas (includes 20px bottom padding). */
-export const TREE_CANVAS = { width: 300, height: 420 } as const;
+export const TREE_CANVAS = { width: 300, height: 420 } as const

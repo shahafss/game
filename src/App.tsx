@@ -1,17 +1,17 @@
-import { defineComponent } from "vue";
-import { css } from "@emotion/css";
-import { colors, zIndex } from "@/styles/tokens";
-import { Battlefield } from "@/components/game/Battlefield";
-import { NavigationShell } from "@/components/meta/NavigationShell";
-import { LevelUpModal } from "@/components/game/LevelUpModal";
-import { RunResultModal } from "@/components/game/RunResultModal";
-import { PauseOverlay } from "@/components/game/PauseOverlay";
-import { useRunSession } from "@/composables/useRunSession";
+import { defineComponent } from "vue"
+import { css } from "@emotion/css"
+import { colors, zIndex } from "@/styles/tokens"
+import { Battlefield } from "@/components/game/Battlefield"
+import { NavigationShell } from "@/components/meta/NavigationShell"
+import { LevelUpModal } from "@/components/game/LevelUpModal"
+import { RunResultModal } from "@/components/game/RunResultModal"
+import { PauseOverlay } from "@/components/game/PauseOverlay"
+import { useRunSession } from "@/composables/useRunSession"
 
 const App = defineComponent({
   name: "App",
   setup() {
-    const { inRun } = useRunSession();
+    const { inRun } = useRunSession()
 
     return () => (
       <div class={rootStyle}>
@@ -45,11 +45,11 @@ const App = defineComponent({
         {/* Post-run summary — shows itself on run:ended, triggers lobby return */}
         <RunResultModal />
       </div>
-    );
+    )
   },
-});
+})
 
-export default App;
+export default App
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -59,7 +59,7 @@ const rootStyle = css({
   color: colors.text,
   background: colors.bg,
   overflow: "hidden",
-});
+})
 
 const battlefieldLayerStyle = (visible: boolean) =>
   css({
@@ -70,10 +70,10 @@ const battlefieldLayerStyle = (visible: boolean) =>
     opacity: visible ? 1 : 0,
     pointerEvents: visible ? "auto" : "none",
     transition: "opacity 200ms ease-out",
-  });
+  })
 
 const shellLayerStyle = css({
   position: "absolute",
   inset: 0,
   zIndex: zIndex.hud,
-});
+})

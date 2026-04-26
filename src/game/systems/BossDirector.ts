@@ -1,16 +1,16 @@
-import * as Phaser from "phaser";
-import { ObjectPool } from "@/game/pools/ObjectPool";
-import { Boss } from "@/game/entities/Boss";
-import { Chest } from "@/game/entities/Chest";
-import { rollChestLoot } from "@/game/systems/LootSystem";
-import { phaserBridge } from "@/game/PhaserBridge";
-import { scaleEnemyStats } from "@/data/waves.config";
-import type { Player } from "@/game/entities/Player";
-import type { ChestRewards } from "@/game/systems/LootSystem";
+import * as Phaser from "phaser"
+import { ObjectPool } from "@/game/pools/ObjectPool"
+import { Boss } from "@/game/entities/Boss"
+import { Chest } from "@/game/entities/Chest"
+import { rollChestLoot } from "@/game/systems/LootSystem"
+import { phaserBridge } from "@/game/PhaserBridge"
+import { scaleEnemyStats } from "@/data/waves.config"
+import type { Player } from "@/game/entities/Player"
+import type { ChestRewards } from "@/game/systems/LootSystem"
 
-const BOSS_POOL_CAPACITY = 5;
-const CHEST_POOL_CAPACITY = 10;
-const FX_PARTICLE_KEY = "fx_particle";
+const BOSS_POOL_CAPACITY = 5
+const CHEST_POOL_CAPACITY = 10
+const FX_PARTICLE_KEY = "fx_particle"
 
 /**
  * BossDirector — owns Boss and Chest pools for the current run.
@@ -28,35 +28,35 @@ const FX_PARTICLE_KEY = "fx_particle";
  *   player.container   ↔  chestGroup  (open chest)
  */
 export class BossDirector {
-  readonly bossGroup: Phaser.Physics.Arcade.Group;
-  readonly chestGroup: Phaser.Physics.Arcade.Group;
+  readonly bossGroup: Phaser.Physics.Arcade.Group
+  readonly chestGroup: Phaser.Physics.Arcade.Group
 
-  private readonly bossPool: ObjectPool<Boss>;
-  private readonly chestPool: ObjectPool<Chest>;
-  private readonly deathEmitter: Phaser.GameObjects.Particles.ParticleEmitter;
+  private readonly bossPool: ObjectPool<Boss>
+  private readonly chestPool: ObjectPool<Chest>
+  private readonly deathEmitter: Phaser.GameObjects.Particles.ParticleEmitter
 
-  private readonly scene: Phaser.Scene;
-  private readonly player: Player;
-  private currentWave = 1;
-  private readonly runLoot: ChestRewards = { items: [], gold: 0, diamonds: 0 };
+  private readonly scene: Phaser.Scene
+  private readonly player: Player
+  private currentWave = 1
+  private readonly runLoot: ChestRewards = { items: [], gold: 0, diamonds: 0 }
 
   constructor(scene: Phaser.Scene, player: Player) {
-    this.scene = scene;
-    this.player = player;
-    this.bossGroup = scene.physics.add.group();
-    this.chestGroup = scene.physics.add.group();
+    this.scene = scene
+    this.player = player
+    this.bossGroup = scene.physics.add.group()
+    this.chestGroup = scene.physics.add.group()
 
     this.bossPool = new ObjectPool<Boss>(() => {
-      const boss = new Boss(scene);
-      this.bossGroup.add(boss.sprite);
-      return boss;
-    }, BOSS_POOL_CAPACITY);
+      const boss = new Boss(scene)
+      this.bossGroup.add(boss.sprite)
+      return boss
+    }, BOSS_POOL_CAPACITY)
 
     this.chestPool = new ObjectPool<Chest>(() => {
-      const chest = new Chest(scene);
-      this.chestGroup.add(chest.sprite);
-      return chest;
-    }, CHEST_POOL_CAPACITY);
+      const chest = new Chest(scene)
+      this.chestGroup.add(chest.sprite)
+      return chest
+    }, CHEST_POOL_CAPACITY)
 
     // Boss death particle burst — reddish-orange to contrast enemy green bursts
     this.deathEmitter = scene.add.particles(0, 0, FX_PARTICLE_KEY, {
@@ -68,22 +68,22 @@ export class BossDirector {
       tint: [0xff2020, 0xff7030, 0xffd040, 0xffaa10],
       quantity: 0,
       emitting: false,
-    });
-    this.deathEmitter.setDepth(9);
+    })
+    this.deathEmitter.setDepth(9)
   }
 
   // ─── Public API (called by RunScene / SpawnDirector) ─────────────────────
 
   setWave(wave: number): void {
-    this.currentWave = wave;
+    this.currentWave = wave
   }
 
   /** Acquire a boss from the pool and place it at (x, y) using wave stats. */
   spawnBoss(x: number, y: number): void {
-    const boss = this.bossPool.acquire();
-    if (!boss) return;
-    const stats = scaleEnemyStats("boss", this.currentWave);
-    boss.spawn({ x, y, ...stats });
+    const boss = this.bossPool.acquire()
+    if (!boss) return
+    const stats = scaleEnemyStats("boss", this.currentWave)
+    boss.spawn({ x, y, ...stats })
   }
 
   /**
@@ -96,9 +96,9 @@ export class BossDirector {
    * so the boss's values are read before this method resets the entity.
    */
   onBossKilled(boss: Boss, x: number, y: number): void {
-    this.deathEmitter.explode(32, x, y);
-    this.bossPool.release(boss);
-    this.dropChest(x, y);
+    this.deathEmitter.explode(32, x, y)
+    this.bossPool.release(boss)
+    this.dropChest(x, y)
   }
 
   /**
@@ -107,15 +107,15 @@ export class BossDirector {
    * and accumulates loot in the run total.
    */
   openChest(chest: Chest): void {
-    if (chest.isOpen) return;
-    const wave = this.currentWave;
+    if (chest.isOpen) return
+    const wave = this.currentWave
     chest.open(() => {
-      const rewards = rollChestLoot(wave, true);
+      const rewards = rollChestLoot(wave, true)
 
       // Accumulate for post-run summary
-      this.runLoot.items.push(...rewards.items);
-      this.runLoot.gold += rewards.gold;
-      this.runLoot.diamonds += rewards.diamonds;
+      this.runLoot.items.push(...rewards.items)
+      this.runLoot.gold += rewards.gold
+      this.runLoot.diamonds += rewards.diamonds
 
       // Immediately persist loot via the bridge → useGameState.grantLoot()
       phaserBridge.emit({
@@ -123,57 +123,57 @@ export class BossDirector {
         items: rewards.items,
         gold: rewards.gold,
         diamonds: rewards.diamonds,
-      });
+      })
 
-      this.chestPool.release(chest);
-    });
+      this.chestPool.release(chest)
+    })
   }
 
   /** Per-frame: move all live bosses toward the player. */
   update(deltaMs: number): void {
-    const all = this.bossPool.all;
-    const pos = this.player.getWorldPosition();
+    const all = this.bossPool.all
+    const pos = this.player.getWorldPosition()
     for (let i = 0; i < all.length; i++) {
-      const boss = all[i];
-      if (!boss.alive) continue;
-      boss.trackTarget(pos.x, pos.y);
-      boss.update(deltaMs);
+      const boss = all[i]
+      if (!boss.alive) continue
+      boss.trackTarget(pos.x, pos.y)
+      boss.update(deltaMs)
     }
   }
 
   countAlive(): number {
-    return this.bossPool.countAlive();
+    return this.bossPool.countAlive()
   }
 
   /** Expose live boss list so CombatSystem can include them in target search. */
   get allBosses(): readonly Boss[] {
-    return this.bossPool.all;
+    return this.bossPool.all
   }
 
   get totalRunLoot(): Readonly<ChestRewards> {
-    return this.runLoot;
+    return this.runLoot
   }
 
   releaseAll(): void {
-    this.bossPool.releaseAll();
-    this.chestPool.releaseAll();
+    this.bossPool.releaseAll()
+    this.chestPool.releaseAll()
   }
 
   // ─── Private ─────────────────────────────────────────────────────────────
 
   private dropChest(x: number, y: number): void {
-    const chest = this.chestPool.acquire();
-    if (!chest) return;
-    chest.spawn(x, y);
+    const chest = this.chestPool.acquire()
+    if (!chest) return
+    chest.spawn(x, y)
 
     // Chest pop-in
-    chest.sprite.setScale(0.15);
+    chest.sprite.setScale(0.15)
     this.scene.tweens.add({
       targets: chest.sprite,
       scaleX: 1,
       scaleY: 1,
       duration: 340,
       ease: "Back.Out",
-    });
+    })
   }
 }

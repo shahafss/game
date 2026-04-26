@@ -1,5 +1,5 @@
-import { css, keyframes } from "@emotion/css";
-import type { Rarity } from "@/types/item";
+import { css, keyframes } from "@emotion/css"
+import type { Rarity } from "@/types/item"
 
 /**
  * Medieval Fantasy palette.
@@ -30,7 +30,7 @@ export const colors = {
   parchment: "#e8d9b1",
   hp: "#a01b1b",
   xp: "#6fa2c7",
-} as const;
+} as const
 
 export const rarityPalette: Record<Rarity, { fg: string; bg: string; glow: string }> = {
   common: {
@@ -58,7 +58,7 @@ export const rarityPalette: Record<Rarity, { fg: string; bg: string; glow: strin
     bg: "rgba(232, 162, 58, 0.2)",
     glow: "rgba(232, 162, 58, 0.6)",
   },
-};
+}
 
 export const spacing = {
   xxs: "2px",
@@ -69,7 +69,7 @@ export const spacing = {
   xl: "24px",
   xxl: "32px",
   xxxl: "48px",
-} as const;
+} as const
 
 export const radius = {
   sm: "4px",
@@ -77,7 +77,7 @@ export const radius = {
   lg: "12px",
   xl: "16px",
   pill: "999px",
-} as const;
+} as const
 
 export const fontSize = {
   xs: "11px",
@@ -87,7 +87,7 @@ export const fontSize = {
   xl: "22px",
   xxl: "28px",
   hero: "36px",
-} as const;
+} as const
 
 export const zIndex = {
   canvas: 0,
@@ -96,19 +96,19 @@ export const zIndex = {
   overlay: 30,
   modal: 40,
   toast: 50,
-} as const;
+} as const
 
 export const shadow = {
   panel: "0 10px 30px rgba(0, 0, 0, 0.55)",
   floating: "0 14px 40px rgba(0, 0, 0, 0.65)",
   glow: (color: string) => `0 0 18px ${color}`,
-} as const;
+} as const
 
 export const transition = {
   fast: "120ms ease-out",
   base: "200ms ease-out",
   slow: "320ms ease-out",
-} as const;
+} as const
 
 // ─── Enhancement Glow System (M14) ───────────────────────────────────────────
 
@@ -118,90 +118,123 @@ export const transition = {
  * `cssColor` is the rgba string used in box-shadow / drop-shadow.
  */
 export interface GlowTierConfig {
-  phaserColor: number;
-  cssColor: string;
-  outerStrength: number;
-  innerStrength: number;
-  distance: number;
+  phaserColor: number
+  cssColor: string
+  outerStrength: number
+  innerStrength: number
+  distance: number
 }
 
 export const GLOW_TIERS = {
-  none:  { phaserColor: 0x000000, cssColor: "transparent",             outerStrength: 0,   innerStrength: 0,    distance: 0  },
-  tier1: { phaserColor: 0xe8e3d0, cssColor: "rgba(232, 227, 208, 0.7)", outerStrength: 1.2, innerStrength: 0.1, distance: 4  },
-  tier2: { phaserColor: 0x4488ff, cssColor: "rgba(68, 136, 255, 0.8)",  outerStrength: 2,   innerStrength: 0.2, distance: 6  },
-  tier3: { phaserColor: 0xaa55ff, cssColor: "rgba(170, 85, 255, 0.85)", outerStrength: 3,   innerStrength: 0.3, distance: 8  },
-  tier4: { phaserColor: 0xffcc22, cssColor: "rgba(255, 204, 34, 0.9)",  outerStrength: 4.5, innerStrength: 0.5, distance: 10 },
-} as const satisfies Record<string, GlowTierConfig>;
+  none: {
+    phaserColor: 0x000000,
+    cssColor: "transparent",
+    outerStrength: 0,
+    innerStrength: 0,
+    distance: 0,
+  },
+  tier1: {
+    phaserColor: 0xe8e3d0,
+    cssColor: "rgba(232, 227, 208, 0.7)",
+    outerStrength: 1.2,
+    innerStrength: 0.1,
+    distance: 4,
+  },
+  tier2: {
+    phaserColor: 0x4488ff,
+    cssColor: "rgba(68, 136, 255, 0.8)",
+    outerStrength: 2,
+    innerStrength: 0.2,
+    distance: 6,
+  },
+  tier3: {
+    phaserColor: 0xaa55ff,
+    cssColor: "rgba(170, 85, 255, 0.85)",
+    outerStrength: 3,
+    innerStrength: 0.3,
+    distance: 8,
+  },
+  tier4: {
+    phaserColor: 0xffcc22,
+    cssColor: "rgba(255, 204, 34, 0.9)",
+    outerStrength: 4.5,
+    innerStrength: 0.5,
+    distance: 10,
+  },
+} as const satisfies Record<string, GlowTierConfig>
 
-export type GlowTierKey = keyof typeof GLOW_TIERS;
+export type GlowTierKey = keyof typeof GLOW_TIERS
 
 /** Map an item level (0‑10) to its glow tier key. */
 export const getGlowTierKey = (level: number): GlowTierKey => {
-  if (level >= 10) return "tier4";
-  if (level >= 7)  return "tier3";
-  if (level >= 4)  return "tier2";
-  if (level >= 1)  return "tier1";
-  return "none";
-};
+  if (level >= 10) return "tier4"
+  if (level >= 7) return "tier3"
+  if (level >= 4) return "tier2"
+  if (level >= 1) return "tier1"
+  return "none"
+}
 
 /**
  * Return the {@link GlowTierConfig} for a given item level.
  * Used by Phaser (postFX) and CSS utilities alike.
  */
-export const getGlowConfig = (level: number): GlowTierConfig =>
-  GLOW_TIERS[getGlowTierKey(level)];
+export const getGlowConfig = (level: number): GlowTierConfig => GLOW_TIERS[getGlowTierKey(level)]
 
 // ─── Keyframe animations ──────────────────────────────────────────────────────
 
 const glowPulseBlue = keyframes({
   "0%, 100%": { boxShadow: "0 0 6px 1px rgba(68, 136, 255, 0.45)" },
-  "50%":      { boxShadow: "0 0 18px 5px rgba(68, 136, 255, 0.85)" },
-});
+  "50%": { boxShadow: "0 0 18px 5px rgba(68, 136, 255, 0.85)" },
+})
 
 const glowShimmerPurple = keyframes({
-  "0%":       { boxShadow: "0 0 10px 2px rgba(170,  85, 255, 0.55)" },
-  "33%":      { boxShadow: "0 0 20px 6px rgba(200, 100, 255, 0.80)" },
-  "66%":      { boxShadow: "0 0 14px 4px rgba(130,  60, 220, 0.65)" },
-  "100%":     { boxShadow: "0 0 10px 2px rgba(170,  85, 255, 0.55)" },
-});
+  "0%": { boxShadow: "0 0 10px 2px rgba(170,  85, 255, 0.55)" },
+  "33%": { boxShadow: "0 0 20px 6px rgba(200, 100, 255, 0.80)" },
+  "66%": { boxShadow: "0 0 14px 4px rgba(130,  60, 220, 0.65)" },
+  "100%": { boxShadow: "0 0 10px 2px rgba(170,  85, 255, 0.55)" },
+})
 
 const glowRadiantGold = keyframes({
-  "0%, 100%": { boxShadow: "0 0 20px 6px rgba(255, 204, 34, 0.65), 0 0 42px 12px rgba(255, 200, 30, 0.25)" },
-  "50%":      { boxShadow: "0 0 34px 10px rgba(255, 220, 60, 0.90), 0 0 66px 18px rgba(255, 200, 30, 0.45)" },
-});
+  "0%, 100%": {
+    boxShadow: "0 0 20px 6px rgba(255, 204, 34, 0.65), 0 0 42px 12px rgba(255, 200, 30, 0.25)",
+  },
+  "50%": {
+    boxShadow: "0 0 34px 10px rgba(255, 220, 60, 0.90), 0 0 66px 18px rgba(255, 200, 30, 0.45)",
+  },
+})
 
 // ─── Pre-computed CSS class names (one per tier) ──────────────────────────────
 
-const glowNoneClass   = css({});
+const glowNoneClass = css({})
 
-const glowTier1Class  = css({
+const glowTier1Class = css({
   boxShadow: "0 0 8px 2px rgba(232, 227, 208, 0.55)",
   border: "1px solid rgba(232, 227, 208, 0.5) !important",
-});
+})
 
-const glowTier2Class  = css({
+const glowTier2Class = css({
   animation: `${glowPulseBlue} 2s ease-in-out infinite`,
   border: "1px solid rgba(68, 136, 255, 0.6) !important",
-});
+})
 
-const glowTier3Class  = css({
+const glowTier3Class = css({
   animation: `${glowShimmerPurple} 2.5s ease-in-out infinite`,
   border: "1px solid rgba(170, 85, 255, 0.7) !important",
-});
+})
 
-const glowTier4Class  = css({
+const glowTier4Class = css({
   animation: `${glowRadiantGold} 1.8s ease-in-out infinite`,
   border: "1px solid rgba(255, 204, 34, 0.85) !important",
-});
+})
 
 /**
  * Return an Emotion CSS class name that applies the MU-style enhancement glow
  * for the given item level. Safe to use with {@link cx}.
  */
 export const getGlowStyle = (level: number): string => {
-  if (level >= 10) return glowTier4Class;
-  if (level >= 7)  return glowTier3Class;
-  if (level >= 4)  return glowTier2Class;
-  if (level >= 1)  return glowTier1Class;
-  return glowNoneClass;
-};
+  if (level >= 10) return glowTier4Class
+  if (level >= 7) return glowTier3Class
+  if (level >= 4) return glowTier2Class
+  if (level >= 1) return glowTier1Class
+  return glowNoneClass
+}

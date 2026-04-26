@@ -1,18 +1,18 @@
-import * as Phaser from "phaser";
-import { RunScene } from "@/game/scenes/RunScene";
-import { phaserBridge } from "@/game/PhaserBridge";
-import { getStageById } from "@/data/stages.config";
+import * as Phaser from "phaser"
+import { RunScene } from "@/game/scenes/RunScene"
+import { phaserBridge } from "@/game/PhaserBridge"
+import { getStageById } from "@/data/stages.config"
 
 export interface CreateGameOptions {
-  parent: HTMLElement;
+  parent: HTMLElement
 }
 
 /**
  * Module-level unsubs for bridge listeners that must outlive RunScene.
  * Lives outside the scene so they survive scene shutdown/restart cycles.
  */
-let _startRunUnsub: (() => void) | null = null;
-let _returnToLobbyUnsub: (() => void) | null = null;
+let _startRunUnsub: (() => void) | null = null
+let _returnToLobbyUnsub: (() => void) | null = null
 
 /**
  * Functional factory for the Phaser.Game instance. Keeps Phaser config in
@@ -47,33 +47,33 @@ export const createGame = ({ parent }: CreateGameOptions): Phaser.Game => {
     },
     fps: { target: 120, forceSetTimeOut: false },
     scene: [RunScene],
-  };
+  }
 
-  const game = new Phaser.Game(config);
+  const game = new Phaser.Game(config)
 
   // Clean up any listeners left over from a previous game instance.
-  _startRunUnsub?.();
-  _returnToLobbyUnsub?.();
+  _startRunUnsub?.()
+  _returnToLobbyUnsub?.()
 
   // Eagerly stop the RunScene the moment the user returns to the lobby.
   // This transitions the scene from PAUSED → STOPPED immediately, so that
   // the subsequent cmd:start-run always starts from a clean STOPPED state
   // instead of a PAUSED one (which caused the black-canvas bug).
   _returnToLobbyUnsub = phaserBridge.on("cmd:return-to-lobby", () => {
-    console.log("PHASER: GameRoot received cmd:return-to-lobby — stopping RunScene");
-    game.scene.stop("RunScene");
-  });
+    console.log("PHASER: GameRoot received cmd:return-to-lobby — stopping RunScene")
+    game.scene.stop("RunScene")
+  })
 
   // This listener must outlive the RunScene instances it controls.
   // Using game.scene (SceneManager) bypasses any paused/sleeping state
   // that would prevent a same-scene restart from working correctly.
   _startRunUnsub = phaserBridge.on("cmd:start-run", (event) => {
-    const stage = getStageById(event.stageId);
+    const stage = getStageById(event.stageId)
     const data = {
       stageId: event.stageId,
       difficulty: event.difficulty,
       waveCount: stage?.waveCount,
-    };
+    }
 
     // Validate that stage data resolved correctly — undefined waveCount
     // causes init() to fall through to lobby-idle mode (no auto-start).
@@ -82,22 +82,22 @@ export const createGame = ({ parent }: CreateGameOptions): Phaser.Game => {
       difficulty: data.difficulty,
       waveCount: data.waveCount,
       stageFound: !!stage,
-    });
+    })
 
     // Stop the old instance first (fires SHUTDOWN → full pool/bridge
     // cleanup inside RunScene.shutdown()), then start fresh.
     // If cmd:return-to-lobby already stopped it, this is a safe no-op.
-    game.scene.stop("RunScene");
-    game.scene.start("RunScene", data);
-  });
+    game.scene.stop("RunScene")
+    game.scene.start("RunScene", data)
+  })
 
-  return game;
-};
+  return game
+}
 
 export const destroyGame = (game: Phaser.Game): void => {
-  _startRunUnsub?.();
-  _startRunUnsub = null;
-  _returnToLobbyUnsub?.();
-  _returnToLobbyUnsub = null;
-  game.destroy(true);
-};
+  _startRunUnsub?.()
+  _startRunUnsub = null
+  _returnToLobbyUnsub?.()
+  _returnToLobbyUnsub = null
+  game.destroy(true)
+}

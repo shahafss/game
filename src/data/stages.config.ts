@@ -1,5 +1,5 @@
-import type { StageConfig } from "@/types/stages";
-import { toStageId } from "@/types/ids";
+import type { StageConfig } from "@/types/stages"
+import { toStageId } from "@/types/ids"
 
 export const STAGES: StageConfig[] = [
   {
@@ -42,10 +42,10 @@ export const STAGES: StageConfig[] = [
     background: "bg_abyss",
     unlockCondition: { stageId: toStageId("stage_4") },
   },
-];
+]
 
 export const STAGES_BY_ID: Record<string, StageConfig> = Object.fromEntries(
-  STAGES.map((s) => [s.id, s]),
-);
+  STAGES.map((s) => [s.id, s])
+)
 
-export const getStageById = (id: string): StageConfig | undefined => STAGES_BY_ID[id];
+export const getStageById = (id: string): StageConfig | undefined => STAGES_BY_ID[id]

@@ -1,14 +1,14 @@
-import type { SkillCard } from "@/types/skills";
-import type { Item } from "@/types/item";
-import type { CurrencyDelta } from "@/types/currency";
-import type { StageId } from "@/types/ids";
-import type { Difficulty } from "@/types/stages";
-import type { CharacterStats } from "@/types/character";
+import type { SkillCard } from "@/types/skills"
+import type { Item } from "@/types/item"
+import type { CurrencyDelta } from "@/types/currency"
+import type { StageId } from "@/types/ids"
+import type { Difficulty } from "@/types/stages"
+import type { CharacterStats } from "@/types/character"
 
 export interface RunRewards {
-  currency: CurrencyDelta;
-  items: Item[];
-  xp: number;
+  currency: CurrencyDelta
+  items: Item[]
+  xp: number
 }
 
 export type BridgeEvent =
@@ -17,10 +17,10 @@ export type BridgeEvent =
   | { type: "run:wave-changed"; wave: number; isBossWave: boolean }
   | { type: "run:wave-break"; wave: number }
   | {
-      type: "run:combat-stats";
-      fps: number;
-      enemyCount: number;
-      projectileCount: number;
+      type: "run:combat-stats"
+      fps: number
+      enemyCount: number
+      projectileCount: number
     }
   | { type: "run:enemy-killed"; x: number; y: number; xp: number }
   | { type: "run:levelup-offer"; cards: SkillCard[] }
@@ -29,16 +29,16 @@ export type BridgeEvent =
   | { type: "run:resumed" }
   | { type: "run:started" }
   | {
-      type: "run:ended";
-      survivedWaves: number;
-      rewards: RunRewards;
-      victory: boolean;
-      stageId: StageId | null;
+      type: "run:ended"
+      survivedWaves: number
+      rewards: RunRewards
+      victory: boolean
+      stageId: StageId | null
     }
   | { type: "run:stats-changed"; stats: CharacterStats }
   | {
-      type: "run:weapons-changed";
-      weapons: ReadonlyArray<{ weaponId: string; level: number; isMega: boolean }>;
+      type: "run:weapons-changed"
+      weapons: ReadonlyArray<{ weaponId: string; level: number; isMega: boolean }>
     }
   | { type: "run:skill-mega"; weaponId: string }
   | { type: "meta:chest-opened"; rewards: RunRewards }
@@ -52,15 +52,10 @@ export type BridgeEvent =
   | { type: "cmd:return-to-lobby" }
   | { type: "cmd:end-run" }
   | { type: "cmd:select-levelup-card"; cardKey: string }
-  | { type: "cmd:apply-joystick"; x: number; y: number };
+  | { type: "cmd:apply-joystick"; x: number; y: number }
 
-export type BridgeEventType = BridgeEvent["type"];
+export type BridgeEventType = BridgeEvent["type"]
 
-export type BridgeEventOf<T extends BridgeEventType> = Extract<
-  BridgeEvent,
-  { type: T }
->;
+export type BridgeEventOf<T extends BridgeEventType> = Extract<BridgeEvent, { type: T }>
 
-export type BridgeEventHandler<T extends BridgeEventType> = (
-  event: BridgeEventOf<T>,
-) => void;
+export type BridgeEventHandler<T extends BridgeEventType> = (event: BridgeEventOf<T>) => void

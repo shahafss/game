@@ -1,21 +1,21 @@
-import * as Phaser from "phaser";
-import type { CharacterStats, StatBlock } from "@/types/character";
-import type { EquipSlot, Item } from "@/types/item";
-import type { ItemId } from "@/types/ids";
+import * as Phaser from "phaser"
+import type { CharacterStats, StatBlock } from "@/types/character"
+import type { EquipSlot, Item } from "@/types/item"
+import type { ItemId } from "@/types/ids"
 import {
   buildPlayerLayers,
   tintForRarity,
   type BuiltLayers,
   type PlayerLayer,
-} from "@/game/entities/player/PlayerLayers";
-import { PlayerAnimator } from "@/game/entities/player/PlayerAnimator";
-import { getGlowConfig, getGlowTierKey, type GlowTierKey } from "@/styles/tokens";
+} from "@/game/entities/player/PlayerLayers"
+import { PlayerAnimator } from "@/game/entities/player/PlayerAnimator"
+import { getGlowConfig, getGlowTierKey, type GlowTierKey } from "@/styles/tokens"
 
 /**
  * Slot whose enhancement level participates in the glow system.
  * Jewelry (ring, amulet) is intentionally excluded — see `updateAppearance`.
  */
-type GlowSlot = "weapon" | "armor";
+type GlowSlot = "weapon" | "armor"
 
 /**
  * Per-tier pulse ranges for the additive aura sprite.
@@ -27,21 +27,24 @@ type GlowSlot = "weapon" | "armor";
  * Pulse intensity and frequency both ramp up with tier so a +10 weapon feels
  * dramatically more "alive" than a +1 one.
  */
-const GLOW_PULSE: Record<GlowTierKey, { scaleMul: number; alphaMin: number; alphaMax: number; duration: number } | null> = {
-  none:  null,
-  tier1: { scaleMul: 1.10, alphaMin: 0.50, alphaMax: 0.70, duration: 1100 },
-  tier2: { scaleMul: 1.15, alphaMin: 0.55, alphaMax: 0.78, duration: 850  },
-  tier3: { scaleMul: 1.20, alphaMin: 0.60, alphaMax: 0.86, duration: 650  },
-  tier4: { scaleMul: 1.30, alphaMin: 0.65, alphaMax: 0.95, duration: 480  },
-};
+const GLOW_PULSE: Record<
+  GlowTierKey,
+  { scaleMul: number; alphaMin: number; alphaMax: number; duration: number } | null
+> = {
+  none: null,
+  tier1: { scaleMul: 1.1, alphaMin: 0.5, alphaMax: 0.7, duration: 1100 },
+  tier2: { scaleMul: 1.15, alphaMin: 0.55, alphaMax: 0.78, duration: 850 },
+  tier3: { scaleMul: 1.2, alphaMin: 0.6, alphaMax: 0.86, duration: 650 },
+  tier4: { scaleMul: 1.3, alphaMin: 0.65, alphaMax: 0.95, duration: 480 },
+}
 
-const GLOW_TEXTURE_KEY = "glow_mask";
+const GLOW_TEXTURE_KEY = "glow_mask"
 
-const BODY_RADIUS = 22;
+const BODY_RADIUS = 22
 
 export interface EquippedSnapshot {
-  inventory: readonly Item[];
-  equipped: Partial<Record<EquipSlot, ItemId>>;
+  inventory: readonly Item[]
+  equipped: Partial<Record<EquipSlot, ItemId>>
 }
 
 /**
@@ -57,22 +60,22 @@ export interface EquippedSnapshot {
  * the same frame-perfect local transform — no per-layer Tweens.
  */
 export class Player {
-  readonly container: Phaser.GameObjects.Container;
-  hp: number;
-  maxHp: number;
-  def: number;
-  moveSpeed: number;
-  atk: number;
-  attackSpeed: number;
-  critChance: number;
-  critDmg: number;
-  pickupRadius: number;
+  readonly container: Phaser.GameObjects.Container
+  hp: number
+  maxHp: number
+  def: number
+  moveSpeed: number
+  atk: number
+  attackSpeed: number
+  critChance: number
+  critDmg: number
+  pickupRadius: number
 
-  private readonly layers: BuiltLayers;
-  private readonly animator: PlayerAnimator;
-  private facingX = 1;
-  private hurtFlashMs = 0;
-  private readonly scene: Phaser.Scene;
+  private readonly layers: BuiltLayers
+  private readonly animator: PlayerAnimator
+  private facingX = 1
+  private hurtFlashMs = 0
+  private readonly scene: Phaser.Scene
 
   /**
    * Dirty-check key: encodes equipped weapon + armor IDs and their levels.
@@ -81,46 +84,43 @@ export class Player {
    *
    * Format: `w:<id>:<level>|a:<id>:<level>` (or `w:-` / `a:-` when empty).
    */
-  private lastGlowKey = "";
+  private lastGlowKey = ""
   /** Active additive aura sprite per slot. Destroyed before each re-application. */
-  private readonly glowSprites = new Map<GlowSlot, Phaser.GameObjects.Sprite>();
+  private readonly glowSprites = new Map<GlowSlot, Phaser.GameObjects.Sprite>()
   /** Active pulse tween per slot. Stopped + removed before each re-application. */
-  private readonly glowTweens = new Map<GlowSlot, Phaser.Tweens.Tween>();
+  private readonly glowTweens = new Map<GlowSlot, Phaser.Tweens.Tween>()
 
-  constructor(
-    scene: Phaser.Scene,
-    x: number,
-    y: number,
-    stats: CharacterStats,
-  ) {
-    this.scene = scene;
-    this.maxHp = Math.round(stats.hp);
-    this.hp = this.maxHp;
-    this.def = stats.def;
-    this.moveSpeed = stats.moveSpeed;
-    this.atk = stats.atk;
-    this.attackSpeed = stats.attackSpeed;
-    this.critChance = stats.critChance;
-    this.critDmg = stats.critDmg;
-    this.pickupRadius = stats.pickupRadius;
+  constructor(scene: Phaser.Scene, x: number, y: number, stats: CharacterStats) {
+    this.scene = scene
+    this.maxHp = Math.round(stats.hp)
+    this.hp = this.maxHp
+    this.def = stats.def
+    this.moveSpeed = stats.moveSpeed
+    this.atk = stats.atk
+    this.attackSpeed = stats.attackSpeed
+    this.critChance = stats.critChance
+    this.critDmg = stats.critDmg
+    this.pickupRadius = stats.pickupRadius
 
-    this.layers = buildPlayerLayers(scene);
-    this.animator = new PlayerAnimator(this.layers);
+    this.layers = buildPlayerLayers(scene)
+    this.animator = new PlayerAnimator(this.layers)
 
     this.container = scene.add.container(
       x,
       y,
-      this.layers.all.flatMap((layer) => layer.children) as unknown as Phaser.GameObjects.GameObject[],
-    );
-    this.container.setDepth(10);
-    this.container.setSize(BODY_RADIUS * 2, BODY_RADIUS * 2);
-    scene.physics.add.existing(this.container);
-    const body = this.container.body as Phaser.Physics.Arcade.Body;
-    body.setCircle(BODY_RADIUS, -BODY_RADIUS, -BODY_RADIUS);
-    body.setAllowGravity(false);
-    body.setImmovable(true);
+      this.layers.all.flatMap(
+        (layer) => layer.children
+      ) as unknown as Phaser.GameObjects.GameObject[]
+    )
+    this.container.setDepth(10)
+    this.container.setSize(BODY_RADIUS * 2, BODY_RADIUS * 2)
+    scene.physics.add.existing(this.container)
+    const body = this.container.body as Phaser.Physics.Arcade.Body
+    body.setCircle(BODY_RADIUS, -BODY_RADIUS, -BODY_RADIUS)
+    body.setAllowGravity(false)
+    body.setImmovable(true)
 
-    this.animator.update(0, false);
+    this.animator.update(0, false)
   }
 
   /**
@@ -132,31 +132,31 @@ export class Player {
     vector: { x: number; y: number },
     deltaMs: number,
     worldMin: number,
-    worldMax: number,
+    worldMax: number
   ): void {
-    const moving = vector.x !== 0 || vector.y !== 0;
+    const moving = vector.x !== 0 || vector.y !== 0
 
     if (vector.x !== 0) {
-      this.facingX = vector.x >= 0 ? 1 : -1;
-      this.container.scaleX = this.facingX;
+      this.facingX = vector.x >= 0 ? 1 : -1
+      this.container.scaleX = this.facingX
     }
 
     if (moving) {
-      const seconds = deltaMs / 1000;
-      const candidateX = this.container.x + vector.x * this.moveSpeed * seconds;
-      const candidateY = this.container.y + vector.y * this.moveSpeed * seconds;
-      const minBound = worldMin + BODY_RADIUS;
-      const maxBound = worldMax - BODY_RADIUS;
-      this.container.x = Phaser.Math.Clamp(candidateX, minBound, maxBound);
-      this.container.y = Phaser.Math.Clamp(candidateY, minBound, maxBound);
+      const seconds = deltaMs / 1000
+      const candidateX = this.container.x + vector.x * this.moveSpeed * seconds
+      const candidateY = this.container.y + vector.y * this.moveSpeed * seconds
+      const minBound = worldMin + BODY_RADIUS
+      const maxBound = worldMax - BODY_RADIUS
+      this.container.x = Phaser.Math.Clamp(candidateX, minBound, maxBound)
+      this.container.y = Phaser.Math.Clamp(candidateY, minBound, maxBound)
     }
 
-    this.animator.update(deltaMs, moving);
+    this.animator.update(deltaMs, moving)
 
     if (this.hurtFlashMs > 0) {
-      this.hurtFlashMs -= deltaMs;
+      this.hurtFlashMs -= deltaMs
       if (this.hurtFlashMs <= 0) {
-        this.container.alpha = 1;
+        this.container.alpha = 1
       }
     }
   }
@@ -167,14 +167,14 @@ export class Player {
    * facing the opposite way.
    */
   playAttack(dirX: number): void {
-    this.animator.triggerAttack(this.facingX === 1 ? dirX : -dirX);
+    this.animator.triggerAttack(this.facingX === 1 ? dirX : -dirX)
   }
 
   takeDamage(amount: number): void {
-    this.hp = Math.max(0, this.hp - amount);
-    this.hurtFlashMs = 90;
-    this.container.alpha = 0.55;
-    this.scene.cameras.main.shake(60, 0.002);
+    this.hp = Math.max(0, this.hp - amount)
+    this.hurtFlashMs = 90
+    this.container.alpha = 0.55
+    this.scene.cameras.main.shake(60, 0.002)
   }
 
   /**
@@ -182,18 +182,18 @@ export class Player {
    * max HP shifts so gear upgrades mid-run feel natural.
    */
   applyStats(stats: CharacterStats): void {
-    this.def = stats.def;
-    this.moveSpeed = stats.moveSpeed;
-    this.atk = stats.atk;
-    this.attackSpeed = stats.attackSpeed;
-    this.critChance = stats.critChance;
-    this.critDmg = stats.critDmg;
-    this.pickupRadius = stats.pickupRadius;
-    const nextMax = Math.round(stats.hp);
+    this.def = stats.def
+    this.moveSpeed = stats.moveSpeed
+    this.atk = stats.atk
+    this.attackSpeed = stats.attackSpeed
+    this.critChance = stats.critChance
+    this.critDmg = stats.critDmg
+    this.pickupRadius = stats.pickupRadius
+    const nextMax = Math.round(stats.hp)
     if (nextMax !== this.maxHp) {
-      const ratio = this.maxHp > 0 ? this.hp / this.maxHp : 1;
-      this.maxHp = nextMax;
-      this.hp = Math.min(this.maxHp, Math.round(nextMax * ratio));
+      const ratio = this.maxHp > 0 ? this.hp / this.maxHp : 1
+      this.maxHp = nextMax
+      this.hp = Math.min(this.maxHp, Math.round(nextMax * ratio))
     }
   }
 
@@ -217,29 +217,29 @@ export class Player {
    * never per-frame.
    */
   updateAppearance(snapshot: EquippedSnapshot): void {
-    const inv = snapshot.inventory;
+    const inv = snapshot.inventory
 
-    const weaponItem = lookupEquipped(inv, snapshot.equipped.weapon);
-    const armorItem  = lookupEquipped(inv, snapshot.equipped.armor);
-    const amuletItem = lookupEquipped(inv, snapshot.equipped.amulet);
-    const ringItem   = lookupEquipped(inv, snapshot.equipped.ring);
+    const weaponItem = lookupEquipped(inv, snapshot.equipped.weapon)
+    const armorItem = lookupEquipped(inv, snapshot.equipped.armor)
+    const amuletItem = lookupEquipped(inv, snapshot.equipped.amulet)
+    const ringItem = lookupEquipped(inv, snapshot.equipped.ring)
 
     // ── Visibility + tint (cheap property writes — always run) ───────────
-    this.applyLayer(weaponItem, this.layers.weapon);
-    this.applyLayer(armorItem,  this.layers.armor);
-    this.applyLayer(amuletItem, this.layers.boots);
-    this.applyLayer(ringItem,   this.layers.head);
+    this.applyLayer(weaponItem, this.layers.weapon)
+    this.applyLayer(armorItem, this.layers.armor)
+    this.applyLayer(amuletItem, this.layers.boots)
+    this.applyLayer(ringItem, this.layers.head)
 
     // ── Dirty check (sprite/tween churn — only when equipment/levels change) ─
     // Key encodes weapon + armor IDs and levels; ring/amulet are excluded
     // because jewelry never receives a glow regardless of their enhancement level.
-    const glowKey = buildGlowKey(weaponItem, armorItem);
-    if (glowKey === this.lastGlowKey) return;
-    this.lastGlowKey = glowKey;
+    const glowKey = buildGlowKey(weaponItem, armorItem)
+    if (glowKey === this.lastGlowKey) return
+    this.lastGlowKey = glowKey
 
     // ── Apply pulsing additive aura to weapon + armor only ───────────────
-    this.applyGlowWithPulse("weapon", this.layers.weapon, weaponItem);
-    this.applyGlowWithPulse("armor",  this.layers.armor,  armorItem);
+    this.applyGlowWithPulse("weapon", this.layers.weapon, weaponItem)
+    this.applyGlowWithPulse("armor", this.layers.armor, armorItem)
   }
 
   /**
@@ -258,60 +258,56 @@ export class Player {
    *
    * Ring and amulet are **never** passed here (see `updateAppearance`).
    */
-  private applyGlowWithPulse(
-    slot: GlowSlot,
-    layer: PlayerLayer,
-    item: Item | null,
-  ): void {
-    this.tearDownGlow(slot, layer);
+  private applyGlowWithPulse(slot: GlowSlot, layer: PlayerLayer, item: Item | null): void {
+    this.tearDownGlow(slot, layer)
 
-    if (!item || item.level <= 0) return;
+    if (!item || item.level <= 0) return
 
-    const anchor = layer.glowAnchor;
-    if (!anchor) return;
+    const anchor = layer.glowAnchor
+    if (!anchor) return
 
-    const tierKey = getGlowTierKey(item.level);
-    if (tierKey === "none") return;
+    const tierKey = getGlowTierKey(item.level)
+    if (tierKey === "none") return
 
-    const cfg = getGlowConfig(item.level);
+    const cfg = getGlowConfig(item.level)
 
     // ── Build the additive aura sprite ───────────────────────────────────
-    const sprite = this.scene.add.sprite(anchor.x, anchor.y, GLOW_TEXTURE_KEY);
-    sprite.setBlendMode(Phaser.BlendModes.ADD);
-    sprite.setTint(cfg.phaserColor);
-    sprite.setScale(anchor.baseScale);
-    sprite.setAlpha(GLOW_PULSE[tierKey]?.alphaMin ?? 0.6);
+    const sprite = this.scene.add.sprite(anchor.x, anchor.y, GLOW_TEXTURE_KEY)
+    sprite.setBlendMode(Phaser.BlendModes.ADD)
+    sprite.setTint(cfg.phaserColor)
+    sprite.setScale(anchor.baseScale)
+    sprite.setAlpha(GLOW_PULSE[tierKey]?.alphaMin ?? 0.6)
 
     // Insert into the player container immediately BEFORE the layer's first
     // child so the aura renders behind the equipment silhouette (Phaser
     // containers render in insertion order).
-    const firstChild = layer.children[0];
-    const insertIdx = firstChild ? this.container.getIndex(firstChild) : -1;
+    const firstChild = layer.children[0]
+    const insertIdx = firstChild ? this.container.getIndex(firstChild) : -1
     if (insertIdx >= 0) {
-      this.container.addAt(sprite, insertIdx);
+      this.container.addAt(sprite, insertIdx)
     } else {
-      this.container.add(sprite);
+      this.container.add(sprite)
     }
 
     // Hand the sprite to the layer so applyTransform keeps it glued during
     // walk-bob and weapon-attack swings.
-    layer.attachGlowSprite(sprite);
-    this.glowSprites.set(slot, sprite);
+    layer.attachGlowSprite(sprite)
+    this.glowSprites.set(slot, sprite)
 
     // ── Pulse: single tween animates scale + alpha together ──────────────
-    const pulse = GLOW_PULSE[tierKey];
-    if (!pulse) return;
+    const pulse = GLOW_PULSE[tierKey]
+    if (!pulse) return
 
     const tween = this.scene.tweens.add({
-      targets:  sprite,
-      scale:    anchor.baseScale * pulse.scaleMul,
-      alpha:    pulse.alphaMax,
+      targets: sprite,
+      scale: anchor.baseScale * pulse.scaleMul,
+      alpha: pulse.alphaMax,
       duration: pulse.duration,
-      ease:     "Sine.InOut",
-      yoyo:     true,
-      repeat:   -1,
-    });
-    this.glowTweens.set(slot, tween);
+      ease: "Sine.InOut",
+      yoyo: true,
+      repeat: -1,
+    })
+    this.glowTweens.set(slot, tween)
   }
 
   /**
@@ -319,31 +315,31 @@ export class Player {
    * from the layer. Safe to call when nothing is currently active.
    */
   private tearDownGlow(slot: GlowSlot, layer: PlayerLayer): void {
-    const prevTween = this.glowTweens.get(slot);
+    const prevTween = this.glowTweens.get(slot)
     if (prevTween) {
-      prevTween.stop();
-      prevTween.remove();
-      this.glowTweens.delete(slot);
+      prevTween.stop()
+      prevTween.remove()
+      this.glowTweens.delete(slot)
     }
 
-    const prevSprite = this.glowSprites.get(slot);
+    const prevSprite = this.glowSprites.get(slot)
     if (prevSprite) {
-      layer.attachGlowSprite(null);
-      prevSprite.destroy();
-      this.glowSprites.delete(slot);
+      layer.attachGlowSprite(null)
+      prevSprite.destroy()
+      this.glowSprites.delete(slot)
     }
   }
 
   private applyLayer(
     item: Item | null,
-    layer: { setVisible(v: boolean): void; setTint(c: number): void },
+    layer: { setVisible(v: boolean): void; setTint(c: number): void }
   ): void {
     if (!item) {
-      layer.setVisible(false);
-      return;
+      layer.setVisible(false)
+      return
     }
-    layer.setVisible(true);
-    layer.setTint(tintForRarity(item.rarity));
+    layer.setVisible(true)
+    layer.setTint(tintForRarity(item.rarity))
   }
 
   /**
@@ -352,16 +348,16 @@ export class Player {
    * own level-up.
    */
   addRunBonus(bonuses: StatBlock): void {
-    if (bonuses.atk !== undefined) this.atk += bonuses.atk;
-    if (bonuses.def !== undefined) this.def += bonuses.def;
-    if (bonuses.moveSpeed !== undefined) this.moveSpeed += bonuses.moveSpeed;
-    if (bonuses.attackSpeed !== undefined) this.attackSpeed += bonuses.attackSpeed;
-    if (bonuses.critChance !== undefined) this.critChance += bonuses.critChance;
-    if (bonuses.critDmg !== undefined) this.critDmg += bonuses.critDmg;
-    if (bonuses.pickupRadius !== undefined) this.pickupRadius += bonuses.pickupRadius;
+    if (bonuses.atk !== undefined) this.atk += bonuses.atk
+    if (bonuses.def !== undefined) this.def += bonuses.def
+    if (bonuses.moveSpeed !== undefined) this.moveSpeed += bonuses.moveSpeed
+    if (bonuses.attackSpeed !== undefined) this.attackSpeed += bonuses.attackSpeed
+    if (bonuses.critChance !== undefined) this.critChance += bonuses.critChance
+    if (bonuses.critDmg !== undefined) this.critDmg += bonuses.critDmg
+    if (bonuses.pickupRadius !== undefined) this.pickupRadius += bonuses.pickupRadius
     if (bonuses.hp !== undefined) {
-      this.maxHp += bonuses.hp;
-      this.hp += bonuses.hp;
+      this.maxHp += bonuses.hp
+      this.hp += bonuses.hp
     }
   }
 
@@ -370,52 +366,49 @@ export class Player {
    * Each multiplier value is the fractional increase: 0.2 → ×1.2.
    */
   addRunMultiplier(multipliers: StatBlock): void {
-    if (multipliers.atk !== undefined) this.atk *= 1 + multipliers.atk;
-    if (multipliers.def !== undefined) this.def *= 1 + multipliers.def;
-    if (multipliers.moveSpeed !== undefined) this.moveSpeed *= 1 + multipliers.moveSpeed;
-    if (multipliers.attackSpeed !== undefined) this.attackSpeed *= 1 + multipliers.attackSpeed;
-    if (multipliers.critChance !== undefined) this.critChance *= 1 + multipliers.critChance;
-    if (multipliers.critDmg !== undefined) this.critDmg *= 1 + multipliers.critDmg;
-    if (multipliers.pickupRadius !== undefined) this.pickupRadius *= 1 + multipliers.pickupRadius;
+    if (multipliers.atk !== undefined) this.atk *= 1 + multipliers.atk
+    if (multipliers.def !== undefined) this.def *= 1 + multipliers.def
+    if (multipliers.moveSpeed !== undefined) this.moveSpeed *= 1 + multipliers.moveSpeed
+    if (multipliers.attackSpeed !== undefined) this.attackSpeed *= 1 + multipliers.attackSpeed
+    if (multipliers.critChance !== undefined) this.critChance *= 1 + multipliers.critChance
+    if (multipliers.critDmg !== undefined) this.critDmg *= 1 + multipliers.critDmg
+    if (multipliers.pickupRadius !== undefined) this.pickupRadius *= 1 + multipliers.pickupRadius
     if (multipliers.hp !== undefined) {
-      const bonus = Math.round(this.maxHp * multipliers.hp);
-      this.maxHp += bonus;
-      this.hp += bonus;
+      const bonus = Math.round(this.maxHp * multipliers.hp)
+      this.maxHp += bonus
+      this.hp += bonus
     }
   }
 
   getWorldPosition(): { x: number; y: number } {
-    return { x: this.container.x, y: this.container.y };
+    return { x: this.container.x, y: this.container.y }
   }
 
   destroy(): void {
     // Stop all glow tweens + destroy aura sprites before container teardown
     // to prevent dangling tween updates against released GameObjects.
     for (const tw of this.glowTweens.values()) {
-      tw.stop();
-      tw.remove();
+      tw.stop()
+      tw.remove()
     }
-    this.glowTweens.clear();
+    this.glowTweens.clear()
 
     for (const sprite of this.glowSprites.values()) {
-      sprite.destroy();
+      sprite.destroy()
     }
-    this.glowSprites.clear();
+    this.glowSprites.clear()
 
-    this.container.destroy();
+    this.container.destroy()
   }
 }
 
-const lookupEquipped = (
-  inventory: readonly Item[],
-  id: ItemId | undefined,
-): Item | null => {
-  if (!id) return null;
+const lookupEquipped = (inventory: readonly Item[], id: ItemId | undefined): Item | null => {
+  if (!id) return null
   for (let i = 0; i < inventory.length; i++) {
-    if (inventory[i].id === id) return inventory[i];
+    if (inventory[i].id === id) return inventory[i]
   }
-  return null;
-};
+  return null
+}
 
 /**
  * Builds a compact string key that uniquely encodes the weapon + armor
@@ -426,7 +419,7 @@ const lookupEquipped = (
  * Format: `w:<id>:<level>|a:<id>:<level>` (e.g. `w:sword_1:10|a:plate_1:8`).
  */
 const buildGlowKey = (weapon: Item | null, armor: Item | null): string => {
-  const w = weapon ? `w:${weapon.id}:${weapon.level}` : "w:-";
-  const a = armor  ? `a:${armor.id}:${armor.level}`   : "a:-";
-  return `${w}|${a}`;
-};
+  const w = weapon ? `w:${weapon.id}:${weapon.level}` : "w:-"
+  const a = armor ? `a:${armor.id}:${armor.level}` : "a:-"
+  return `${w}|${a}`
+}

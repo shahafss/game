@@ -1,20 +1,20 @@
-import { defineComponent, computed } from "vue";
-import { css } from "@emotion/css";
-import { useRunSession } from "@/composables/useRunSession";
-import { HomeView } from "@/components/meta/HomeView";
-import { CharacterView } from "@/components/meta/CharacterView";
-import { ShopView } from "@/components/meta/ShopView";
-import { EnhancementView } from "@/components/meta/EnhancementView";
-import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView";
-import { CurrencyBar } from "@/components/meta/CurrencyBar";
-import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens";
+import { defineComponent, computed } from "vue"
+import { css } from "@emotion/css"
+import { useRunSession } from "@/composables/useRunSession"
+import { HomeView } from "@/components/meta/HomeView"
+import { CharacterView } from "@/components/meta/CharacterView"
+import { ShopView } from "@/components/meta/ShopView"
+import { EnhancementView } from "@/components/meta/EnhancementView"
+import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
+import { CurrencyBar } from "@/components/meta/CurrencyBar"
+import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
-type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades";
+type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
 
 interface TabDef {
-  id: TabId;
-  label: string;
-  icon: string;
+  id: TabId
+  label: string
+  icon: string
 }
 
 const TABS: TabDef[] = [
@@ -23,28 +23,34 @@ const TABS: TabDef[] = [
   { id: "shop", label: "Shop", icon: "🛒" },
   { id: "blacksmith", label: "Blacksmith", icon: "🔨" },
   { id: "upgrades", label: "Upgrades", icon: "⭐" },
-];
+]
 
 export const NavigationShell = defineComponent({
   name: "NavigationShell",
   setup() {
-    const runSession = useRunSession();
-    const activeTab = computed(() => runSession.activeTab.value);
+    const runSession = useRunSession()
+    const activeTab = computed(() => runSession.activeTab.value)
 
     const setTab = (id: TabId): void => {
-      runSession.setActiveTab(id);
-    };
+      runSession.setActiveTab(id)
+    }
 
     const renderView = () => {
       switch (activeTab.value) {
-        case "home": return <HomeView />;
-        case "character": return <CharacterView />;
-        case "shop": return <ShopView />;
-        case "blacksmith": return <EnhancementView />;
-        case "upgrades": return <CharacterUpgradesView />;
-        default: return <HomeView />;
+        case "home":
+          return <HomeView />
+        case "character":
+          return <CharacterView />
+        case "shop":
+          return <ShopView />
+        case "blacksmith":
+          return <EnhancementView />
+        case "upgrades":
+          return <CharacterUpgradesView />
+        default:
+          return <HomeView />
       }
-    };
+    }
 
     return () => (
       <div class={shellStyle}>
@@ -54,14 +60,12 @@ export const NavigationShell = defineComponent({
         </div>
 
         {/* ── Active View ── */}
-        <div class={viewportStyle}>
-          {renderView()}
-        </div>
+        <div class={viewportStyle}>{renderView()}</div>
 
         {/* ── Bottom Tab Bar ── */}
         <nav class={tabBarStyle}>
           {TABS.map((tab) => {
-            const isActive = activeTab.value === tab.id;
+            const isActive = activeTab.value === tab.id
             return (
               <button
                 key={tab.id}
@@ -73,13 +77,13 @@ export const NavigationShell = defineComponent({
                 <span class={tabLabelStyle(isActive)}>{tab.label}</span>
                 {isActive && <div class={activeIndicatorStyle} />}
               </button>
-            );
+            )
           })}
         </nav>
       </div>
-    );
+    )
   },
-});
+})
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -90,7 +94,7 @@ const shellStyle = css({
   flexDirection: "column",
   background: colors.bg,
   overflow: "hidden",
-});
+})
 
 const currencyBarWrapStyle = css({
   flexShrink: 0,
@@ -98,13 +102,13 @@ const currencyBarWrapStyle = css({
   background: `rgba(20,14,8,0.95)`,
   borderBottom: `1px solid ${colors.border}`,
   zIndex: zIndex.hud,
-});
+})
 
 const viewportStyle = css({
   flex: 1,
   overflow: "hidden",
   position: "relative",
-});
+})
 
 const tabBarStyle = css({
   flexShrink: 0,
@@ -116,7 +120,7 @@ const tabBarStyle = css({
   borderTop: `1px solid ${colors.border}`,
   backdropFilter: "blur(10px)",
   zIndex: zIndex.overlay,
-});
+})
 
 const tabItemStyle = (active: boolean) =>
   css({
@@ -138,7 +142,7 @@ const tabItemStyle = (active: boolean) =>
     "&:active": {
       opacity: 1,
     },
-  });
+  })
 
 const tabIconStyle = (active: boolean) =>
   css({
@@ -146,7 +150,7 @@ const tabIconStyle = (active: boolean) =>
     lineHeight: 1,
     filter: active ? `drop-shadow(0 0 6px ${colors.accentSoft})` : "none",
     transition: `filter ${transition.fast}`,
-  });
+  })
 
 const tabLabelStyle = (active: boolean) =>
   css({
@@ -156,7 +160,7 @@ const tabLabelStyle = (active: boolean) =>
     letterSpacing: "0.06em",
     textTransform: "uppercase",
     transition: `color ${transition.fast}`,
-  });
+  })
 
 const activeIndicatorStyle = css({
   position: "absolute",
@@ -168,4 +172,4 @@ const activeIndicatorStyle = css({
   background: `linear-gradient(90deg, ${colors.gold}, ${colors.accent})`,
   borderRadius: radius.pill,
   boxShadow: shadow.glow(colors.accentSoft),
-});
+})

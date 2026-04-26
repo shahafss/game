@@ -1,6 +1,6 @@
-import { defineComponent, ref, onMounted } from "vue";
-import { css } from "@emotion/css";
-import { useBridge } from "@/composables/useBridge";
+import { defineComponent, ref, onMounted } from "vue"
+import { css } from "@emotion/css"
+import { useBridge } from "@/composables/useBridge"
 import {
   colors,
   fontSize,
@@ -10,8 +10,8 @@ import {
   transition,
   zIndex,
   rarityPalette,
-} from "@/styles/tokens";
-import type { SkillCard } from "@/types/skills";
+} from "@/styles/tokens"
+import type { SkillCard } from "@/types/skills"
 
 /**
  * LevelUpModal — appears as a full-screen overlay when `run:levelup-offer`
@@ -25,22 +25,22 @@ import type { SkillCard } from "@/types/skills";
 export const LevelUpModal = defineComponent({
   name: "LevelUpModal",
   setup() {
-    const bridge = useBridge();
-    const visible = ref(false);
-    const cards = ref<SkillCard[]>([]);
-    const hoveredKey = ref<string | null>(null);
+    const bridge = useBridge()
+    const visible = ref(false)
+    const cards = ref<SkillCard[]>([])
+    const hoveredKey = ref<string | null>(null)
 
     onMounted(() => {
       bridge.on("run:levelup-offer", (event) => {
-        cards.value = event.cards;
-        visible.value = true;
-      });
-    });
+        cards.value = event.cards
+        visible.value = true
+      })
+    })
 
     const handlePick = (cardKey: string): void => {
-      visible.value = false;
-      bridge.emit({ type: "cmd:select-levelup-card", cardKey });
-    };
+      visible.value = false
+      bridge.emit({ type: "cmd:select-levelup-card", cardKey })
+    }
 
     const rarityLabel: Record<string, string> = {
       common: "Common",
@@ -48,10 +48,10 @@ export const LevelUpModal = defineComponent({
       rare: "Rare",
       epic: "Epic",
       legendary: "Legendary",
-    };
+    }
 
     return () => {
-      if (!visible.value) return null;
+      if (!visible.value) return null
 
       return (
         <div class={overlayStyle}>
@@ -66,28 +66,25 @@ export const LevelUpModal = defineComponent({
             {/* Cards */}
             <div class={cardsRowStyle}>
               {cards.value.map((card) => {
-                const pal = rarityPalette[card.rarity];
-                const hovered = hoveredKey.value === card.cardKey;
+                const pal = rarityPalette[card.rarity]
+                const hovered = hoveredKey.value === card.cardKey
                 const isWeapon =
-                  card.effect.kind === "new-weapon" ||
-                  card.effect.kind === "weapon-upgrade";
+                  card.effect.kind === "new-weapon" || card.effect.kind === "weapon-upgrade"
                 return (
                   <button
                     key={card.cardKey}
                     type="button"
                     class={cardStyle(pal.bg, pal.glow, hovered, card.isMega)}
                     onMouseenter={() => {
-                      hoveredKey.value = card.cardKey;
+                      hoveredKey.value = card.cardKey
                     }}
                     onMouseleave={() => {
-                      hoveredKey.value = null;
+                      hoveredKey.value = null
                     }}
                     onClick={() => handlePick(card.cardKey)}
                   >
                     {/* Mega Evolution banner */}
-                    {card.isMega && (
-                      <div class={megaBannerStyle}>✦ MEGA EVOLUTION</div>
-                    )}
+                    {card.isMega && <div class={megaBannerStyle}>✦ MEGA EVOLUTION</div>}
 
                     {/* Rarity badge */}
                     <span class={rarityBadgeStyle(pal.fg)}>
@@ -118,15 +115,15 @@ export const LevelUpModal = defineComponent({
                     {/* Bottom CTA hint */}
                     <span class={ctaStyle(pal.glow, hovered)}>Tap to Select</span>
                   </button>
-                );
+                )
               })}
             </div>
           </div>
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -140,7 +137,7 @@ const overlayStyle = css({
   background: "rgba(8, 5, 2, 0.9)",
   backdropFilter: "blur(5px)",
   padding: spacing.lg,
-});
+})
 
 const panelStyle = css({
   display: "flex",
@@ -149,7 +146,7 @@ const panelStyle = css({
   gap: spacing.xl,
   width: "100%",
   maxWidth: "640px",
-});
+})
 
 const headerStyle = css({
   display: "flex",
@@ -157,7 +154,7 @@ const headerStyle = css({
   alignItems: "center",
   gap: spacing.sm,
   textAlign: "center",
-});
+})
 
 const levelBadgeStyle = css({
   padding: `${spacing.xs} ${spacing.xl}`,
@@ -169,7 +166,7 @@ const levelBadgeStyle = css({
   color: colors.stoneDark,
   boxShadow: `0 0 20px rgba(212, 165, 72, 0.5)`,
   textTransform: "uppercase",
-});
+})
 
 const titleStyle = css({
   margin: 0,
@@ -178,13 +175,13 @@ const titleStyle = css({
   color: colors.parchment,
   letterSpacing: "0.04em",
   textShadow: `0 2px 16px rgba(212, 165, 72, 0.45)`,
-});
+})
 
 const subtitleStyle = css({
   margin: 0,
   fontSize: fontSize.sm,
   color: colors.textMuted,
-});
+})
 
 const cardsRowStyle = css({
   display: "flex",
@@ -192,7 +189,7 @@ const cardsRowStyle = css({
   width: "100%",
   justifyContent: "center",
   flexWrap: "wrap",
-});
+})
 
 const rarityBadgeStyle = (fg: string) =>
   css({
@@ -202,7 +199,7 @@ const rarityBadgeStyle = (fg: string) =>
     color: fg,
     textTransform: "uppercase",
     opacity: 0.9,
-  });
+  })
 
 const cardDescStyle = css({
   fontSize: fontSize.xs,
@@ -210,7 +207,7 @@ const cardDescStyle = css({
   lineHeight: 1.6,
   margin: 0,
   flexGrow: 1,
-});
+})
 
 const ctaStyle = (glow: string, hovered: boolean) =>
   css({
@@ -222,7 +219,7 @@ const ctaStyle = (glow: string, hovered: boolean) =>
     fontWeight: 700,
     marginTop: spacing.xs,
     textShadow: hovered ? shadow.glow(glow) : "none",
-  });
+  })
 
 // ─── Levelling additions ──────────────────────────────────────────────────────
 
@@ -244,14 +241,14 @@ const megaBannerStyle = css({
   borderRadius: `${radius.lg} ${radius.lg} 0 0`,
   animation: "none",
   zIndex: 1,
-});
+})
 
 const levelPipsRowStyle = css({
   display: "flex",
   gap: "5px",
   alignItems: "center",
   justifyContent: "center",
-});
+})
 
 const levelPipStyle = (filled: boolean, color: string, isMega: boolean) =>
   css({
@@ -266,7 +263,7 @@ const levelPipStyle = (filled: boolean, color: string, isMega: boolean) =>
     border: `1.5px solid ${filled ? color : "rgba(255,255,255,0.2)"}`,
     boxShadow: filled && isMega ? `0 0 8px ${color}` : "none",
     transition: `background ${transition.fast}`,
-  });
+  })
 
 const cardStyle = (bg: string, glow: string, hovered: boolean, isMega = false) =>
   css({
@@ -281,7 +278,7 @@ const cardStyle = (bg: string, glow: string, hovered: boolean, isMega = false) =
     background: hovered
       ? `linear-gradient(160deg, ${bg}, rgba(36,25,15,0.95))`
       : `linear-gradient(160deg, ${bg}, rgba(26,16,8,0.98))`,
-    border: `2px solid ${hovered ? glow : `${glow.replace(/[\d.]+\)$/, "0.45)")}` }`,
+    border: `2px solid ${hovered ? glow : `${glow.replace(/[\d.]+\)$/, "0.45)")}`}`,
     borderRadius: radius.lg,
     cursor: "pointer",
     transition: `all ${transition.base}`,
@@ -314,7 +311,7 @@ const cardStyle = (bg: string, glow: string, hovered: boolean, isMega = false) =
       background: `linear-gradient(0deg, ${bg.replace(/[\d.]+\)$/, "0.25)")} 0%, transparent 100%)`,
       pointerEvents: "none",
     },
-  });
+  })
 
 const cardTitleStyle = (fg: string, isMega = false) =>
   css({
@@ -324,7 +321,7 @@ const cardTitleStyle = (fg: string, isMega = false) =>
     lineHeight: 1.3,
     margin: 0,
     textShadow: isMega ? `0 0 10px ${fg}` : "none",
-  });
+  })
 
 const iconOrbStyle = (glow: string, hovered: boolean, isMega = false) =>
   css({
@@ -340,4 +337,4 @@ const iconOrbStyle = (glow: string, hovered: boolean, isMega = false) =>
         ? `0 0 20px ${glow}, inset 0 0 10px ${glow.replace(/[\d.]+\)$/, "0.3)")}`
         : `0 0 10px ${glow.replace(/[\d.]+\)$/, "0.4)")}`,
     transition: `box-shadow ${transition.fast}`,
-  });
+  })

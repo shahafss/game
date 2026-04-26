@@ -5,15 +5,15 @@
  */
 
 export interface Point2 {
-  x: number;
-  y: number;
+  x: number
+  y: number
 }
 
 export const distanceSquared = (a: Point2, b: Point2): number => {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  return dx * dx + dy * dy;
-};
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  return dx * dx + dy * dy
+}
 
 /**
  * Nearest-within-radius search. Iterates the candidates array and returns
@@ -30,21 +30,21 @@ export const nearest = <T>(
   candidates: readonly T[],
   isAlive: (candidate: T) => boolean,
   positionOf: (candidate: T) => Point2,
-  maxRangeSq = Number.POSITIVE_INFINITY,
+  maxRangeSq = Number.POSITIVE_INFINITY
 ): T | null => {
-  let best: T | null = null;
-  let bestDistSq = maxRangeSq;
+  let best: T | null = null
+  let bestDistSq = maxRangeSq
   for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i];
-    if (!isAlive(c)) continue;
-    const pos = positionOf(c);
-    const dx = pos.x - origin.x;
-    const dy = pos.y - origin.y;
-    const d = dx * dx + dy * dy;
+    const c = candidates[i]
+    if (!isAlive(c)) continue
+    const pos = positionOf(c)
+    const dx = pos.x - origin.x
+    const dy = pos.y - origin.y
+    const d = dx * dx + dy * dy
     if (d < bestDistSq) {
-      bestDistSq = d;
-      best = c;
+      bestDistSq = d
+      best = c
     }
   }
-  return best;
-};
+  return best
+}

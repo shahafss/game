@@ -1,7 +1,7 @@
-import { defineComponent, computed, type PropType } from "vue";
-import { css, cx } from "@emotion/css";
-import type { Item } from "@/types/item";
-import { MAX_ITEM_LEVEL } from "@/types/item";
+import { defineComponent, computed, type PropType } from "vue"
+import { css, cx } from "@emotion/css"
+import type { Item } from "@/types/item"
+import { MAX_ITEM_LEVEL } from "@/types/item"
 import {
   colors,
   fontSize,
@@ -10,13 +10,10 @@ import {
   rarityPalette,
   spacing,
   transition,
-} from "@/styles/tokens";
-import { RARITY_CONFIG } from "@/data/rarity.config";
-import { getItemBase } from "@/data/items.catalog";
-import {
-  LEVEL_SCALE_PER_LEVEL,
-  scaleItemStats,
-} from "@/composables/useCharacterStats";
+} from "@/styles/tokens"
+import { RARITY_CONFIG } from "@/data/rarity.config"
+import { getItemBase } from "@/data/items.catalog"
+import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
 
 /**
  * ItemCard
@@ -58,44 +55,42 @@ export const ItemCard = defineComponent({
     equipToggle: (_item: Item) => true,
   },
   setup(props, { emit }) {
-    const base = computed(() => getItemBase(props.item.baseId));
-    const palette = computed(() => rarityPalette[props.item.rarity]);
+    const base = computed(() => getItemBase(props.item.baseId))
+    const palette = computed(() => rarityPalette[props.item.rarity])
 
     // Stats shown on the card MUST be the same numbers fed to in-run stats.
     // computed(scaleItemStats) re-runs reactively as item.level changes, so
     // upgrading a piece visibly bumps the values right here.
-    const scaled = computed(() => scaleItemStats(props.item));
+    const scaled = computed(() => scaleItemStats(props.item))
     const statsList = computed(() =>
       Object.entries(scaled.value)
         .filter(([, value]) => typeof value === "number" && value !== 0)
         .map(([key, value]) => {
-          const statKey = key as keyof Item["baseStats"];
+          const statKey = key as keyof Item["baseStats"]
           return {
             key,
             current: value as number,
             base: (props.item.baseStats[statKey] ?? 0) as number,
-          };
-        }),
-    );
+          }
+        })
+    )
 
-    const multiplier = computed(
-      () => 1 + props.item.level * LEVEL_SCALE_PER_LEVEL,
-    );
+    const multiplier = computed(() => 1 + props.item.level * LEVEL_SCALE_PER_LEVEL)
 
     const handleSelect = (): void => {
-      emit("select", props.item);
-    };
+      emit("select", props.item)
+    }
 
     const handleSelectKey = (event: KeyboardEvent): void => {
-      if (event.key !== "Enter" && event.key !== " ") return;
-      event.preventDefault();
-      emit("select", props.item);
-    };
+      if (event.key !== "Enter" && event.key !== " ") return
+      event.preventDefault()
+      emit("select", props.item)
+    }
 
     const handleEquipClick = (event: MouseEvent): void => {
-      event.stopPropagation();
-      emit("equipToggle", props.item);
-    };
+      event.stopPropagation()
+      emit("equipToggle", props.item)
+    }
 
     return () => (
       <div
@@ -105,7 +100,7 @@ export const ItemCard = defineComponent({
           cardStyle(palette.value.fg, palette.value.bg, palette.value.glow),
           props.selected ? selectedStyle(palette.value.fg) : undefined,
           props.compact ? compactStyle : undefined,
-          getGlowStyle(props.item.level),
+          getGlowStyle(props.item.level)
         )}
         onClick={handleSelect}
         onKeydown={handleSelectKey}
@@ -158,36 +153,32 @@ export const ItemCard = defineComponent({
         {props.showEquipAction && (
           <button
             type="button"
-            class={cx(
-              equipButtonStyle,
-              props.equipped ? equipButtonActiveStyle : undefined,
-            )}
+            class={cx(equipButtonStyle, props.equipped ? equipButtonActiveStyle : undefined)}
             onClick={handleEquipClick}
           >
             {props.equipped ? "✓ Equipped — Tap to Unequip" : "Equip"}
           </button>
         )}
       </div>
-    );
+    )
   },
-});
+})
 
 const formatStatKey = (key: string): string =>
   key
     .replace(/([A-Z])/g, " $1")
     .replace(/^./, (c) => c.toUpperCase())
-    .trim();
+    .trim()
 
 const formatStatValue = (key: string, value: number): string => {
-  const isPercent =
-    key === "critChance" || key === "critDmg" || key === "attackSpeed";
+  const isPercent = key === "critChance" || key === "critDmg" || key === "attackSpeed"
   if (isPercent) {
-    const pct = Math.round(value * 100);
-    return `${pct >= 0 ? "+" : ""}${pct}%`;
+    const pct = Math.round(value * 100)
+    return `${pct >= 0 ? "+" : ""}${pct}%`
   }
-  const rounded = Math.round(value * 100) / 100;
-  return rounded >= 0 ? `+${rounded}` : `${rounded}`;
-};
+  const rounded = Math.round(value * 100) / 100
+  return rounded >= 0 ? `+${rounded}` : `${rounded}`
+}
 
 const cardStyle = (fg: string, bg: string, glow: string) =>
   css({
@@ -215,30 +206,30 @@ const cardStyle = (fg: string, bg: string, glow: string) =>
       outline: `2px solid ${fg}`,
       outlineOffset: "2px",
     },
-  });
+  })
 
 const selectedStyle = (fg: string) =>
   css({
     borderColor: fg,
     boxShadow: `0 0 0 2px ${fg}, 0 12px 32px -12px ${fg}88`,
     transform: "translateY(-2px)",
-  });
+  })
 
 const compactStyle = css({
   minHeight: "72px",
-});
+})
 
 const headerStyle = css({
   display: "flex",
   justifyContent: "space-between",
   alignItems: "center",
-});
+})
 
 const headerRightStyle = css({
   display: "flex",
   alignItems: "center",
   gap: spacing.xs,
-});
+})
 
 const equippedBadgeStyle = css({
   padding: `1px 6px`,
@@ -249,7 +240,7 @@ const equippedBadgeStyle = css({
   background: `linear-gradient(135deg, ${colors.gold}, #a97728)`,
   borderRadius: "3px",
   boxShadow: `0 1px 3px rgba(0,0,0,0.4)`,
-});
+})
 
 const rarityTagStyle = (fg: string, bg: string) =>
   css({
@@ -261,7 +252,7 @@ const rarityTagStyle = (fg: string, bg: string) =>
     textTransform: "uppercase",
     background: bg,
     color: fg,
-  });
+  })
 
 const levelStyle = (level: number) =>
   css({
@@ -269,33 +260,33 @@ const levelStyle = (level: number) =>
     fontWeight: 700,
     fontVariantNumeric: "tabular-nums",
     color: level >= MAX_ITEM_LEVEL ? colors.gold : colors.text,
-  });
+  })
 
 const titleStyle = css({
   fontSize: fontSize.md,
   fontWeight: 600,
-});
+})
 
 const metaRowStyle = css({
   display: "flex",
   justifyContent: "space-between",
   alignItems: "center",
   gap: spacing.sm,
-});
+})
 
 const slotStyle = css({
   fontSize: fontSize.xs,
   textTransform: "uppercase",
   letterSpacing: "0.12em",
   color: colors.textMuted,
-});
+})
 
 const multiplierStyle = css({
   fontSize: fontSize.xs,
   fontWeight: 700,
   color: colors.gold,
   fontVariantNumeric: "tabular-nums",
-});
+})
 
 const statsStyle = css({
   listStyle: "none",
@@ -305,29 +296,29 @@ const statsStyle = css({
   flexDirection: "column",
   gap: "2px",
   marginTop: spacing.xs,
-});
+})
 
 const statRowStyle = css({
   display: "flex",
   justifyContent: "space-between",
   fontSize: fontSize.xs,
   color: colors.textMuted,
-});
+})
 
 const statKeyStyle = css({
   color: colors.textDim,
-});
+})
 
 const statValueStyle = css({
   color: colors.success,
   fontWeight: 600,
   textAlign: "right",
-});
+})
 
 const baselineStyle = css({
   color: colors.textDim,
   fontWeight: 400,
-});
+})
 
 const footerStyle = css({
   display: "flex",
@@ -338,13 +329,13 @@ const footerStyle = css({
   borderTop: `1px dashed ${colors.border}`,
   fontSize: fontSize.xs,
   color: colors.textMuted,
-});
+})
 
 const investedStyle = css({
   display: "inline-flex",
   gap: spacing.xs,
   "& strong": { color: colors.diamond, fontWeight: 700 },
-});
+})
 
 const maxBadgeStyle = css({
   padding: `0 ${spacing.sm}`,
@@ -353,7 +344,7 @@ const maxBadgeStyle = css({
   color: colors.gold,
   fontWeight: 700,
   letterSpacing: "0.1em",
-});
+})
 
 const equipButtonStyle = css({
   display: "block",
@@ -378,7 +369,7 @@ const equipButtonStyle = css({
   "&:active": {
     transform: "scale(0.98)",
   },
-});
+})
 
 const equipButtonActiveStyle = css({
   color: colors.stoneDark,
@@ -388,4 +379,4 @@ const equipButtonActiveStyle = css({
     filter: "brightness(0.95)",
     background: `linear-gradient(135deg, ${colors.gold}, #a97728)`,
   },
-});
+})

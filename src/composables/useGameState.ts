@@ -1,54 +1,54 @@
-import { computed, reactive, readonly, ref, toRaw, watch } from "vue";
-import { nanoid } from "nanoid";
-import type { Item, EquipSlot, Rarity } from "@/types/item";
-import type { ItemId, StageId } from "@/types/ids";
-import { toItemId } from "@/types/ids";
-import type { CurrencyDelta } from "@/types/currency";
-import type { CharacterStats } from "@/types/character";
-import type { SaveFileV1 } from "@/types/save";
-import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save";
-import type { Difficulty } from "@/types/stages";
-import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog";
-import { RARITY_CONFIG } from "@/data/rarity.config";
-import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence";
-import { computeCharacterStats } from "@/composables/useCharacterStats";
+import { computed, reactive, readonly, ref, toRaw, watch } from "vue"
+import { nanoid } from "nanoid"
+import type { Item, EquipSlot, Rarity } from "@/types/item"
+import type { ItemId, StageId } from "@/types/ids"
+import { toItemId } from "@/types/ids"
+import type { CurrencyDelta } from "@/types/currency"
+import type { CharacterStats } from "@/types/character"
+import type { SaveFileV1 } from "@/types/save"
+import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
+import type { Difficulty } from "@/types/stages"
+import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog"
+import { RARITY_CONFIG } from "@/data/rarity.config"
+import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence"
+import { computeCharacterStats } from "@/composables/useCharacterStats"
 
 interface GameStateContainer {
-  gold: number;
-  diamonds: number;
-  passivePoints: number;
-  inventory: Item[];
-  equipped: Partial<Record<EquipSlot, ItemId>>;
-  skillTree: Record<string, boolean>;
-  highestWave: number;
-  updatedAt: number;
-  unlockedStages: StageId[];
-  selectedStage: StageId;
-  selectedDifficulty: Difficulty;
+  gold: number
+  diamonds: number
+  passivePoints: number
+  inventory: Item[]
+  equipped: Partial<Record<EquipSlot, ItemId>>
+  skillTree: Record<string, boolean>
+  highestWave: number
+  updatedAt: number
+  unlockedStages: StageId[]
+  selectedStage: StageId
+  selectedDifficulty: Difficulty
 }
 
 interface GameStateSnapshot {
-  gold: number;
-  diamonds: number;
-  passivePoints: number;
-  inventory: Item[];
-  equipped: Partial<Record<EquipSlot, ItemId>>;
-  skillTree: Record<string, boolean>;
-  highestWave: number;
-  stats: CharacterStats;
-  unlockedStages: StageId[];
-  selectedStage: StageId;
-  selectedDifficulty: Difficulty;
+  gold: number
+  diamonds: number
+  passivePoints: number
+  inventory: Item[]
+  equipped: Partial<Record<EquipSlot, ItemId>>
+  skillTree: Record<string, boolean>
+  highestWave: number
+  stats: CharacterStats
+  unlockedStages: StageId[]
+  selectedStage: StageId
+  selectedDifficulty: Difficulty
 }
 
 export interface CreateItemOptions {
-  baseId: string;
-  rarity: Rarity;
-  level?: number;
-  investedDiamonds?: number;
+  baseId: string
+  rarity: Rarity
+  level?: number
+  investedDiamonds?: number
 }
 
-type Listener = (snapshot: GameStateSnapshot) => void;
+type Listener = (snapshot: GameStateSnapshot) => void
 
 const initial: GameStateContainer = {
   ...createEmptySave(),
@@ -56,22 +56,22 @@ const initial: GameStateContainer = {
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
-};
+}
 
-const state = reactive<GameStateContainer>(initial);
-const isReady = ref(false);
-const listeners = new Set<Listener>();
-const saver = createDebouncedSaver(250);
+const state = reactive<GameStateContainer>(initial)
+const isReady = ref(false)
+const listeners = new Set<Listener>()
+const saver = createDebouncedSaver(250)
 
 const rollRarityStats = (rarity: Rarity, baseStats: Item["baseStats"]): Item["baseStats"] => {
-  const multiplier = RARITY_CONFIG[rarity].statMultiplier;
-  const scaled: Item["baseStats"] = {};
+  const multiplier = RARITY_CONFIG[rarity].statMultiplier
+  const scaled: Item["baseStats"] = {}
   for (const [key, value] of Object.entries(baseStats)) {
-    if (typeof value !== "number") continue;
-    scaled[key as keyof Item["baseStats"]] = Math.round(value * multiplier * 100) / 100;
+    if (typeof value !== "number") continue
+    scaled[key as keyof Item["baseStats"]] = Math.round(value * multiplier * 100) / 100
   }
-  return scaled;
-};
+  return scaled
+}
 
 export const createItem = ({
   baseId,
@@ -79,9 +79,9 @@ export const createItem = ({
   level = 0,
   investedDiamonds = 0,
 }: CreateItemOptions): Item => {
-  const base = getItemBase(baseId);
+  const base = getItemBase(baseId)
   if (!base) {
-    throw new Error(`Unknown item baseId: ${baseId}`);
+    throw new Error(`Unknown item baseId: ${baseId}`)
   }
   return {
     id: toItemId(nanoid(10)),
@@ -91,16 +91,16 @@ export const createItem = ({
     level,
     baseStats: rollRarityStats(rarity, base.baseStats),
     investedDiamonds,
-  };
-};
+  }
+}
 
 const toSnapshot = (): GameStateSnapshot => {
   const inventory = state.inventory.map((item) => ({
     ...item,
     baseStats: { ...item.baseStats },
-  }));
-  const equipped = { ...state.equipped };
-  const skillTree = { ...state.skillTree };
+  }))
+  const equipped = { ...state.equipped }
+  const skillTree = { ...state.skillTree }
   return {
     gold: state.gold,
     diamonds: state.diamonds,
@@ -113,8 +113,8 @@ const toSnapshot = (): GameStateSnapshot => {
     unlockedStages: [...state.unlockedStages],
     selectedStage: state.selectedStage,
     selectedDifficulty: state.selectedDifficulty,
-  };
-};
+  }
+}
 
 const toSaveFile = (): SaveFileV1 => ({
   version: 1,
@@ -132,13 +132,13 @@ const toSaveFile = (): SaveFileV1 => ({
   unlockedStages: [...toRaw(state.unlockedStages)],
   selectedStage: state.selectedStage,
   selectedDifficulty: state.selectedDifficulty,
-});
+})
 
 const notifyListeners = (): void => {
-  if (listeners.size === 0) return;
-  const snap = toSnapshot();
-  for (const listener of listeners) listener(snap);
-};
+  if (listeners.size === 0) return
+  const snap = toSnapshot()
+  for (const listener of listeners) listener(snap)
+}
 
 /**
  * IMPORTANT — Reactivity contract:
@@ -160,110 +160,110 @@ const notifyListeners = (): void => {
 watch(
   state,
   () => {
-    if (!isReady.value) return;
-    saver.schedule(toSaveFile());
-    notifyListeners();
+    if (!isReady.value) return
+    saver.schedule(toSaveFile())
+    notifyListeners()
   },
-  { deep: true },
-);
+  { deep: true }
+)
 
 const hydrate = async (): Promise<void> => {
-  const save = await loadSave();
-  state.gold = save.gold;
-  state.diamonds = save.diamonds;
-  state.passivePoints = save.passivePoints ?? 0;
-  state.inventory.splice(0, state.inventory.length, ...save.inventory);
-  state.equipped = { ...save.equipped };
-  state.skillTree = { ...save.skillTree };
-  state.highestWave = save.highestWave;
-  state.updatedAt = save.updatedAt;
+  const save = await loadSave()
+  state.gold = save.gold
+  state.diamonds = save.diamonds
+  state.passivePoints = save.passivePoints ?? 0
+  state.inventory.splice(0, state.inventory.length, ...save.inventory)
+  state.equipped = { ...save.equipped }
+  state.skillTree = { ...save.skillTree }
+  state.highestWave = save.highestWave
+  state.updatedAt = save.updatedAt
   state.unlockedStages =
-    save.unlockedStages.length > 0 ? [...save.unlockedStages] : [DEFAULT_STAGE_ID];
-  state.selectedStage = save.selectedStage ?? DEFAULT_STAGE_ID;
-  state.selectedDifficulty = save.selectedDifficulty ?? DEFAULT_DIFFICULTY;
-  isReady.value = true;
-};
+    save.unlockedStages.length > 0 ? [...save.unlockedStages] : [DEFAULT_STAGE_ID]
+  state.selectedStage = save.selectedStage ?? DEFAULT_STAGE_ID
+  state.selectedDifficulty = save.selectedDifficulty ?? DEFAULT_DIFFICULTY
+  isReady.value = true
+}
 
-let hydratePromise: Promise<void> | null = null;
+let hydratePromise: Promise<void> | null = null
 const ensureHydrated = (): Promise<void> => {
-  if (!hydratePromise) hydratePromise = hydrate();
-  return hydratePromise;
-};
+  if (!hydratePromise) hydratePromise = hydrate()
+  return hydratePromise
+}
 
-void ensureHydrated();
+void ensureHydrated()
 
 export const findItem = (itemId: ItemId): Item | undefined =>
-  state.inventory.find((item) => item.id === itemId);
+  state.inventory.find((item) => item.id === itemId)
 
 export const canAfford = (delta: CurrencyDelta): boolean => {
-  const goldCost = delta.gold ?? 0;
-  const diamondCost = delta.diamonds ?? 0;
-  return state.gold >= goldCost && state.diamonds >= diamondCost;
-};
+  const goldCost = delta.gold ?? 0
+  const diamondCost = delta.diamonds ?? 0
+  return state.gold >= goldCost && state.diamonds >= diamondCost
+}
 
-const clampAtZero = (n: number): number => (n < 0 ? 0 : n);
+const clampAtZero = (n: number): number => (n < 0 ? 0 : n)
 
 export const addCurrency = (delta: CurrencyDelta): void => {
-  state.gold = clampAtZero(state.gold + (delta.gold ?? 0));
-  state.diamonds = clampAtZero(state.diamonds + (delta.diamonds ?? 0));
-};
+  state.gold = clampAtZero(state.gold + (delta.gold ?? 0))
+  state.diamonds = clampAtZero(state.diamonds + (delta.diamonds ?? 0))
+}
 
 export const spendCurrency = (cost: CurrencyDelta): boolean => {
-  if (!canAfford(cost)) return false;
+  if (!canAfford(cost)) return false
   addCurrency({
     gold: -(cost.gold ?? 0),
     diamonds: -(cost.diamonds ?? 0),
-  });
-  return true;
-};
+  })
+  return true
+}
 
 export const addItem = (item: Item): void => {
-  state.inventory.push(item);
-};
+  state.inventory.push(item)
+}
 
 export const addNewItem = (options: CreateItemOptions): Item => {
-  const item = createItem(options);
-  addItem(item);
-  return item;
-};
+  const item = createItem(options)
+  addItem(item)
+  return item
+}
 
 export const removeItem = (itemId: ItemId): Item | undefined => {
-  const index = state.inventory.findIndex((candidate) => candidate.id === itemId);
-  if (index < 0) return undefined;
+  const index = state.inventory.findIndex((candidate) => candidate.id === itemId)
+  if (index < 0) return undefined
   for (const slot of Object.keys(state.equipped) as EquipSlot[]) {
     if (state.equipped[slot] === itemId) {
-      delete state.equipped[slot];
+      delete state.equipped[slot]
     }
   }
-  const [removed] = state.inventory.splice(index, 1);
-  return removed;
-};
+  const [removed] = state.inventory.splice(index, 1)
+  return removed
+}
 
 export const updateItem = (
   itemId: ItemId,
-  patch: Partial<Pick<Item, "level" | "investedDiamonds">>,
+  patch: Partial<Pick<Item, "level" | "investedDiamonds">>
 ): Item | undefined => {
-  const item = state.inventory.find((candidate) => candidate.id === itemId);
-  if (!item) return undefined;
-  if (patch.level !== undefined) item.level = patch.level;
-  if (patch.investedDiamonds !== undefined) item.investedDiamonds = patch.investedDiamonds;
-  return item;
-};
+  const item = state.inventory.find((candidate) => candidate.id === itemId)
+  if (!item) return undefined
+  if (patch.level !== undefined) item.level = patch.level
+  if (patch.investedDiamonds !== undefined) item.investedDiamonds = patch.investedDiamonds
+  return item
+}
 
 export const equipItem = (itemId: ItemId): boolean => {
-  const item = findItem(itemId);
-  if (!item) return false;
-  state.equipped[item.slot] = itemId;
-  return true;
-};
+  const item = findItem(itemId)
+  if (!item) return false
+  state.equipped[item.slot] = itemId
+  return true
+}
 
 export const unequipSlot = (slot: EquipSlot): void => {
-  delete state.equipped[slot];
-};
+  delete state.equipped[slot]
+}
 
 export const recordHighestWave = (wave: number): void => {
-  if (wave > state.highestWave) state.highestWave = wave;
-};
+  if (wave > state.highestWave) state.highestWave = wave
+}
 
 /**
  * Apply loot rewards earned during a run directly to persistent state.
@@ -272,70 +272,70 @@ export const recordHighestWave = (wave: number): void => {
  */
 export const grantLoot = (items: Item[], gold: number, diamonds: number): void => {
   for (const item of items) {
-    state.inventory.push(item);
+    state.inventory.push(item)
   }
-  state.gold = clampAtZero(state.gold + gold);
-  state.diamonds = clampAtZero(state.diamonds + diamonds);
-};
+  state.gold = clampAtZero(state.gold + gold)
+  state.diamonds = clampAtZero(state.diamonds + diamonds)
+}
 
 export const grantPassivePoints = (amount: number): void => {
-  if (amount <= 0) return;
-  state.passivePoints = clampAtZero(state.passivePoints + amount);
-};
+  if (amount <= 0) return
+  state.passivePoints = clampAtZero(state.passivePoints + amount)
+}
 
 export const spendPassivePoints = (amount: number): boolean => {
-  if (state.passivePoints < amount) return false;
-  state.passivePoints = clampAtZero(state.passivePoints - amount);
-  return true;
-};
+  if (state.passivePoints < amount) return false
+  state.passivePoints = clampAtZero(state.passivePoints - amount)
+  return true
+}
 
 export const setSkillNodeUnlocked = (nodeId: string): void => {
-  state.skillTree[nodeId] = true;
-};
+  state.skillTree[nodeId] = true
+}
 
 export const setSelectedStage = (stageId: StageId): void => {
-  state.selectedStage = stageId;
-};
+  state.selectedStage = stageId
+}
 
 export const setSelectedDifficulty = (difficulty: Difficulty): void => {
-  state.selectedDifficulty = difficulty;
-};
+  state.selectedDifficulty = difficulty
+}
 
 export const unlockStage = (stageId: StageId): void => {
   if (!state.unlockedStages.includes(stageId)) {
-    state.unlockedStages.push(stageId);
-  };
-};
+    state.unlockedStages.push(stageId)
+  }
+}
 
 export const resetProgress = async (): Promise<void> => {
-  state.gold = 0;
-  state.diamonds = 0;
-  state.passivePoints = 0;
-  state.inventory.splice(0, state.inventory.length);
-  state.equipped = {};
-  state.skillTree = {};
-  state.highestWave = 0;
-  state.updatedAt = Date.now();
-  state.unlockedStages = [DEFAULT_STAGE_ID];
-  state.selectedStage = DEFAULT_STAGE_ID;
-  state.selectedDifficulty = DEFAULT_DIFFICULTY;
-  await wipeSave();
-};
+  state.gold = 0
+  state.diamonds = 0
+  state.passivePoints = 0
+  state.inventory.splice(0, state.inventory.length)
+  state.equipped = {}
+  state.skillTree = {}
+  state.highestWave = 0
+  state.updatedAt = Date.now()
+  state.unlockedStages = [DEFAULT_STAGE_ID]
+  state.selectedStage = DEFAULT_STAGE_ID
+  state.selectedDifficulty = DEFAULT_DIFFICULTY
+  await wipeSave()
+}
 
 export const flushSave = async (): Promise<void> => {
-  await saver.flush();
-  await persistSave(toSaveFile());
-};
+  await saver.flush()
+  await persistSave(toSaveFile())
+}
 
 export const subscribe = (listener: Listener): (() => void) => {
-  listeners.add(listener);
-  listener(toSnapshot());
+  listeners.add(listener)
+  listener(toSnapshot())
   return () => {
-    listeners.delete(listener);
-  };
-};
+    listeners.delete(listener)
+  }
+}
 
-const catalogBaseIds = computed(() => Object.keys(ITEM_CATALOG));
+const catalogBaseIds = computed(() => Object.keys(ITEM_CATALOG))
 
 export const useGameState = () => ({
   state: readonly(state),
@@ -365,6 +365,6 @@ export const useGameState = () => ({
   flushSave,
   subscribe,
   awaitHydration: ensureHydrated,
-});
+})
 
-export type UseGameStateApi = ReturnType<typeof useGameState>;
+export type UseGameStateApi = ReturnType<typeof useGameState>

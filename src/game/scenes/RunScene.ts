@@ -1,56 +1,56 @@
-import * as Phaser from "phaser";
-import { Player } from "@/game/entities/Player";
-import { InputAdapter } from "@/game/input/InputAdapter";
-import { phaserBridge } from "@/game/PhaserBridge";
-import { useGameState } from "@/composables/useGameState";
-import type { CharacterStats } from "@/types/character";
-import type { EquipSlot, Item } from "@/types/item";
-import type { ItemId, StageId } from "@/types/ids";
-import type { Difficulty } from "@/types/stages";
-import { EnemyPool } from "@/game/pools/EnemyPool";
-import { ProjectilePool } from "@/game/pools/ProjectilePool";
-import { CombatSystem } from "@/game/systems/CombatSystem";
-import { SpawnDirector } from "@/game/systems/SpawnDirector";
-import { XpSystem } from "@/game/systems/XpSystem";
-import { LevelUpDirector } from "@/game/systems/LevelUpDirector";
-import { BossDirector } from "@/game/systems/BossDirector";
-import { GearDropSystem } from "@/game/systems/GearDropSystem";
-import { goldForKill } from "@/game/systems/LootSystem";
-import { Enemy } from "@/game/entities/Enemy";
-import { Boss } from "@/game/entities/Boss";
-import { Chest } from "@/game/entities/Chest";
-import { GearDrop } from "@/game/entities/GearDrop";
-import { Projectile } from "@/game/entities/Projectile";
+import * as Phaser from "phaser"
+import { Player } from "@/game/entities/Player"
+import { InputAdapter } from "@/game/input/InputAdapter"
+import { phaserBridge } from "@/game/PhaserBridge"
+import { useGameState } from "@/composables/useGameState"
+import type { CharacterStats } from "@/types/character"
+import type { EquipSlot, Item } from "@/types/item"
+import type { ItemId, StageId } from "@/types/ids"
+import type { Difficulty } from "@/types/stages"
+import { EnemyPool } from "@/game/pools/EnemyPool"
+import { ProjectilePool } from "@/game/pools/ProjectilePool"
+import { CombatSystem } from "@/game/systems/CombatSystem"
+import { SpawnDirector } from "@/game/systems/SpawnDirector"
+import { XpSystem } from "@/game/systems/XpSystem"
+import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
+import { BossDirector } from "@/game/systems/BossDirector"
+import { GearDropSystem } from "@/game/systems/GearDropSystem"
+import { goldForKill } from "@/game/systems/LootSystem"
+import { Enemy } from "@/game/entities/Enemy"
+import { Boss } from "@/game/entities/Boss"
+import { Chest } from "@/game/entities/Chest"
+import { GearDrop } from "@/game/entities/GearDrop"
+import { Projectile } from "@/game/entities/Projectile"
 
 interface RunSceneData {
-  stageId?: StageId;
-  difficulty?: Difficulty;
-  waveCount?: number;
+  stageId?: StageId
+  difficulty?: Difficulty
+  waveCount?: number
 }
 
-const WORLD_HALF = 1500;
-const WORLD_MIN = -WORLD_HALF;
-const WORLD_MAX = WORLD_HALF;
-const WORLD_SIZE = WORLD_HALF * 2;
+const WORLD_HALF = 1500
+const WORLD_MIN = -WORLD_HALF
+const WORLD_MAX = WORLD_HALF
+const WORLD_SIZE = WORLD_HALF * 2
 
-const TILE_SIZE = 64;
-const TILE_TEXTURE_KEY = "tile_stone";
-const PARTICLE_TEXTURE_KEY = "fx_particle";
-const GLOW_TEXTURE_KEY = "glow_mask";
-const GLOW_TEXTURE_SIZE = 64;
+const TILE_SIZE = 64
+const TILE_TEXTURE_KEY = "tile_stone"
+const PARTICLE_TEXTURE_KEY = "fx_particle"
+const GLOW_TEXTURE_KEY = "glow_mask"
+const GLOW_TEXTURE_SIZE = 64
 
-const HP_EMIT_INTERVAL_MS = 100;
-const COMBAT_STATS_EMIT_INTERVAL_MS = 500;
-const PLAYER_HURT_COOLDOWN_MS = 600;
-const BOSS_HURT_COOLDOWN_MS = 400;
+const HP_EMIT_INTERVAL_MS = 100
+const COMBAT_STATS_EMIT_INTERVAL_MS = 500
+const PLAYER_HURT_COOLDOWN_MS = 600
+const BOSS_HURT_COOLDOWN_MS = 400
 
-const COLOR_BORDER = 0x6b5e4b;
-const COLOR_BORDER_RIM = 0xe0b45a;
-const BORDER_THICKNESS = 32;
+const COLOR_BORDER = 0x6b5e4b
+const COLOR_BORDER_RIM = 0xe0b45a
+const BORDER_THICKNESS = 32
 
-const ENEMY_POOL_CAPACITY = 500;
-const PROJECTILE_POOL_CAPACITY = 1024;
-const GEM_POOL_CAPACITY = 1_000;
+const ENEMY_POOL_CAPACITY = 500
+const PROJECTILE_POOL_CAPACITY = 1024
+const GEM_POOL_CAPACITY = 1_000
 
 /**
  * Module-level carrier for stage data across a scene.restart() boundary.
@@ -59,7 +59,7 @@ const GEM_POOL_CAPACITY = 1_000;
  * cmd:start-run fires while the scene is mid-teardown and its own
  * bridge listeners are temporarily unsubscribed.
  */
-let pendingRunData: RunSceneData | null = null;
+let pendingRunData: RunSceneData | null = null
 
 /**
  * RunScene — M8 with waiting-for-start state and fresh-boot restart.
@@ -84,45 +84,45 @@ let pendingRunData: RunSceneData | null = null;
  * a second run reused the paused, already-ended scene.
  */
 export class RunScene extends Phaser.Scene {
-  private player!: Player;
-  private input$!: InputAdapter;
-  private ground!: Phaser.GameObjects.TileSprite;
-  private worldBorder!: Phaser.GameObjects.Graphics;
+  private player!: Player
+  private input$!: InputAdapter
+  private ground!: Phaser.GameObjects.TileSprite
+  private worldBorder!: Phaser.GameObjects.Graphics
 
-  private enemies!: EnemyPool;
-  private projectiles!: ProjectilePool;
-  private combat!: CombatSystem;
-  private spawner!: SpawnDirector;
-  private xpSystem!: XpSystem;
-  private levelUpDir!: LevelUpDirector;
-  private bossDir!: BossDirector;
-  private gearDrops!: GearDropSystem;
-  private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private enemies!: EnemyPool
+  private projectiles!: ProjectilePool
+  private combat!: CombatSystem
+  private spawner!: SpawnDirector
+  private xpSystem!: XpSystem
+  private levelUpDir!: LevelUpDirector
+  private bossDir!: BossDirector
+  private gearDrops!: GearDropSystem
+  private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
-  private readonly vectorScratch = { x: 0, y: 0 };
-  private lastHpEmit = 0;
-  private lastCombatEmit = 0;
-  private playerHurtCooldownMs = 0;
-  private bossHurtCooldownMs = 0;
-  private runGold = 0;
-  private runEnded = false;
-  private waitingForStart = true;
+  private readonly vectorScratch = { x: 0, y: 0 }
+  private lastHpEmit = 0
+  private lastCombatEmit = 0
+  private playerHurtCooldownMs = 0
+  private bossHurtCooldownMs = 0
+  private runGold = 0
+  private runEnded = false
+  private waitingForStart = true
   /**
    * Set to true in create(), false at the top of shutdown().
    * Guards any post-teardown callbacks (update loop, stale bridge closures)
    * from accessing already-released state.
    */
-  private isActive = false;
-  private readonly unsubs: Array<() => void> = [];
+  private isActive = false
+  private readonly unsubs: Array<() => void> = []
 
   // Active stage parameters, set via init(data) on scene.restart().
-  private currentStageId: StageId | null = null;
-  private currentDifficulty: Difficulty = "normal";
-  private currentWaveCount: number | undefined = undefined;
-  private shouldAutoStart = false;
+  private currentStageId: StageId | null = null
+  private currentDifficulty: Difficulty = "normal"
+  private currentWaveCount: number | undefined = undefined
+  private shouldAutoStart = false
 
   constructor() {
-    super({ key: "RunScene" });
+    super({ key: "RunScene" })
   }
 
   /**
@@ -131,22 +131,22 @@ export class RunScene extends Phaser.Scene {
    * first method called on each (re)boot, before create().
    */
   init(data: RunSceneData = {}): void {
-    console.log("PHASER: RunScene Init", data);
+    console.log("PHASER: RunScene Init", data)
     const incoming: RunSceneData = {
       stageId: data.stageId ?? pendingRunData?.stageId,
       difficulty: data.difficulty ?? pendingRunData?.difficulty,
       waveCount: data.waveCount ?? pendingRunData?.waveCount,
-    };
-    pendingRunData = null;
+    }
+    pendingRunData = null
 
     if (incoming.stageId && incoming.difficulty && incoming.waveCount) {
-      this.currentStageId = incoming.stageId;
-      this.currentDifficulty = incoming.difficulty;
-      this.currentWaveCount = incoming.waveCount;
-      this.shouldAutoStart = true;
+      this.currentStageId = incoming.stageId
+      this.currentDifficulty = incoming.difficulty
+      this.currentWaveCount = incoming.waveCount
+      this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
-      this.shouldAutoStart = false;
+      this.shouldAutoStart = false
     }
   }
 
@@ -154,58 +154,58 @@ export class RunScene extends Phaser.Scene {
     // Explicitly unfreeze the world in case the previous run left it paused.
     // Phaser's SceneManager does not automatically resume the physics world or
     // clock when restarting a scene — these must be set manually.
-    this.physics.world.resume();
-    this.time.paused = false;
-    this.isActive = true;
+    this.physics.world.resume()
+    this.time.paused = false
+    this.isActive = true
 
-    this.runEnded = false;
-    this.runGold = 0;
-    this.lastHpEmit = 0;
-    this.lastCombatEmit = 0;
-    this.playerHurtCooldownMs = 0;
-    this.bossHurtCooldownMs = 0;
+    this.runEnded = false
+    this.runGold = 0
+    this.lastHpEmit = 0
+    this.lastCombatEmit = 0
+    this.playerHurtCooldownMs = 0
+    this.bossHurtCooldownMs = 0
 
-    this.buildTileTexture();
-    this.buildParticleTexture();
-    this.buildGlowMaskTexture();
-    this.buildBackground();
-    this.buildWorldBorder();
+    this.buildTileTexture()
+    this.buildParticleTexture()
+    this.buildGlowMaskTexture()
+    this.buildBackground()
+    this.buildWorldBorder()
 
-    const stats = this.readLiveStats();
-    this.player = new Player(this, 0, 0, stats);
-    this.player.updateAppearance(this.readEquippedSnapshot());
+    const stats = this.readLiveStats()
+    this.player = new Player(this, 0, 0, stats)
+    this.player.updateAppearance(this.readEquippedSnapshot())
 
-    const cam = this.cameras.main;
-    cam.setBounds(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE);
+    const cam = this.cameras.main
+    cam.setBounds(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE)
     // startFollow must be called after the player container exists.
-    cam.startFollow(this.player.container, true, 0.15, 0.15);
-    cam.centerOn(0, 0);
+    cam.startFollow(this.player.container, true, 0.15, 0.15)
+    cam.centerOn(0, 0)
     // Hard-reset the camera's render pipeline state from any previous run.
     // setBackgroundColor ensures the canvas clears to black before objects
     // render; fadeIn creates a smooth black→scene transition and confirms
     // the camera is active (black screen = camera broken, fade = it works).
-    cam.setBackgroundColor(0x000000);
-    cam.fadeIn(250, 0, 0, 0);
+    cam.setBackgroundColor(0x000000)
+    cam.fadeIn(250, 0, 0, 0)
 
-    this.input$ = new InputAdapter(this);
+    this.input$ = new InputAdapter(this)
 
-    this.enemies = new EnemyPool(this, ENEMY_POOL_CAPACITY);
-    this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY);
+    this.enemies = new EnemyPool(this, ENEMY_POOL_CAPACITY)
+    this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY)
 
-    this.buildDeathEmitter();
+    this.buildDeathEmitter()
 
-    this.bossDir = new BossDirector(this, this.player);
-    this.gearDrops = new GearDropSystem(this);
+    this.bossDir = new BossDirector(this, this.player)
+    this.gearDrops = new GearDropSystem(this)
 
     this.combat = new CombatSystem({
       player: this.player,
       enemies: this.enemies,
       projectiles: this.projectiles,
       bosses: this.bossDir,
-    });
+    })
 
-    this.levelUpDir = new LevelUpDirector(this, this.player, this.combat);
-    this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY);
+    this.levelUpDir = new LevelUpDirector(this, this.player, this.combat)
+    this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
 
     this.spawner = new SpawnDirector(this, this.enemies, this.player, {
       worldMin: WORLD_MIN,
@@ -213,46 +213,46 @@ export class RunScene extends Phaser.Scene {
       bossDir: this.bossDir,
       maxWave: this.currentWaveCount,
       onVictory: () => this.endRun(true),
-    });
+    })
 
-    this.wireOverlaps();
-    this.wireCommands();
-    this.wireEscKey();
+    this.wireOverlaps()
+    this.wireCommands()
+    this.wireEscKey()
 
-    const gameState = useGameState();
+    const gameState = useGameState()
 
     // Keep player stats in sync with meta-game gear changes ONLY while
     // waiting for start — during a run, gear changes should not reset
     // run bonuses (addRunBonus/addRunMultiplier are cumulative).
     const unsubState = gameState.subscribe((snapshot) => {
       if (this.waitingForStart) {
-        this.player.applyStats(snapshot.stats);
+        this.player.applyStats(snapshot.stats)
       }
       this.player.updateAppearance({
         inventory: snapshot.inventory,
         equipped: snapshot.equipped,
-      });
-    });
-    this.unsubs.push(unsubState);
+      })
+    })
+    this.unsubs.push(unsubState)
 
     const unsubLoot = phaserBridge.on("meta:loot-granted", (event) => {
-      gameState.grantLoot(event.items, event.gold, event.diamonds);
-    });
-    this.unsubs.push(unsubLoot);
+      gameState.grantLoot(event.items, event.gold, event.diamonds)
+    })
+    this.unsubs.push(unsubLoot)
 
     // Use .once() with explicit `this` binding — both SHUTDOWN (fires on
     // scene.start/scene.stop) and DESTROY (fires on game.destroy) trigger
     // cleanup. The idempotent guard inside shutdown() makes double-calls safe.
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this);
-    this.events.once(Phaser.Scenes.Events.DESTROY, this.shutdown, this);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this)
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.shutdown, this)
 
     // If this (re)boot carried stage data, begin the run immediately.
     // Otherwise we're on the initial cold boot and sit idle in the lobby.
     if (this.shouldAutoStart) {
-      this.shouldAutoStart = false;
-      this.beginRun();
+      this.shouldAutoStart = false
+      this.beginRun()
     } else {
-      this.waitingForStart = true;
+      this.waitingForStart = true
     }
 
     console.log("PHASER: RunScene Create Finished", {
@@ -261,17 +261,17 @@ export class RunScene extends Phaser.Scene {
       stageId: this.currentStageId,
       difficulty: this.currentDifficulty,
       waveCount: this.currentWaveCount,
-    });
+    })
   }
 
   /** Transitions from lobby-idle to active gameplay. */
   private beginRun(): void {
-    this.waitingForStart = false;
+    this.waitingForStart = false
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
-    this.player.updateAppearance(this.readEquippedSnapshot());
-    this.emitHpNow();
-    this.emitStatsNow();
-    phaserBridge.emit({ type: "run:started" });
+    this.player.updateAppearance(this.readEquippedSnapshot())
+    this.emitHpNow()
+    this.emitStatsNow()
+    phaserBridge.emit({ type: "run:started" })
   }
 
   /**
@@ -284,9 +284,9 @@ export class RunScene extends Phaser.Scene {
    * the new one.
    */
   private restartWithData(data: RunSceneData): void {
-    pendingRunData = data;
-    this.scene.stop("RunScene");
-    this.scene.start("RunScene", data);
+    pendingRunData = data
+    this.scene.stop("RunScene")
+    this.scene.start("RunScene", data)
   }
 
   /** Wire all Vue→Phaser command bridge listeners. */
@@ -296,51 +296,51 @@ export class RunScene extends Phaser.Scene {
     // the SceneManager directly (game.scene.stop + game.scene.start).
 
     const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
-      if (!this.currentStageId || this.currentWaveCount === undefined) return;
+      if (!this.currentStageId || this.currentWaveCount === undefined) return
       this.restartWithData({
         stageId: this.currentStageId,
         difficulty: this.currentDifficulty,
         waveCount: this.currentWaveCount,
-      });
-    });
-    this.unsubs.push(unsubRestart);
+      })
+    })
+    this.unsubs.push(unsubRestart)
 
     const unsubEnd = phaserBridge.on("cmd:end-run", () => {
       if (!this.waitingForStart && !this.runEnded) {
-        this.endRun(false);
+        this.endRun(false)
       }
-    });
-    this.unsubs.push(unsubEnd);
+    })
+    this.unsubs.push(unsubEnd)
 
     const unsubPause = phaserBridge.on("cmd:pause", () => {
-      if (this.waitingForStart || this.runEnded) return;
+      if (this.waitingForStart || this.runEnded) return
       if (!this.scene.isPaused()) {
-        this.scene.pause();
-        phaserBridge.emit({ type: "run:paused" });
+        this.scene.pause()
+        phaserBridge.emit({ type: "run:paused" })
       }
-    });
-    this.unsubs.push(unsubPause);
+    })
+    this.unsubs.push(unsubPause)
 
     const unsubResume = phaserBridge.on("cmd:resume", () => {
       if (this.scene.isPaused()) {
-        this.scene.resume();
-        phaserBridge.emit({ type: "run:resumed" });
+        this.scene.resume()
+        phaserBridge.emit({ type: "run:resumed" })
       }
-    });
-    this.unsubs.push(unsubResume);
+    })
+    this.unsubs.push(unsubResume)
   }
 
   /** ESC key emits cmd:pause (desktop convenience). */
   private wireEscKey(): void {
-    const esc = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+    const esc = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC)
     esc?.on("down", () => {
-      if (this.waitingForStart || this.runEnded) return;
+      if (this.waitingForStart || this.runEnded) return
       if (this.scene.isPaused()) {
-        phaserBridge.emit({ type: "cmd:resume" });
+        phaserBridge.emit({ type: "cmd:resume" })
       } else {
-        phaserBridge.emit({ type: "cmd:pause" });
+        phaserBridge.emit({ type: "cmd:pause" })
       }
-    });
+    })
   }
 
   /**
@@ -357,36 +357,36 @@ export class RunScene extends Phaser.Scene {
    *  10. Check player death → end run.
    */
   update(_time: number, delta: number): void {
-    if (!this.isActive || this.waitingForStart || this.runEnded) return;
+    if (!this.isActive || this.waitingForStart || this.runEnded) return
 
-    const vector = this.input$.readVector(this.vectorScratch);
-    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX);
+    const vector = this.input$.readVector(this.vectorScratch)
+    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX)
 
-    const playerPos = this.player.getWorldPosition();
-    this.enemies.update(delta, playerPos.x, playerPos.y);
-    this.projectiles.update(delta);
-    this.combat.update(delta);
-    this.xpSystem.update(delta);
-    this.bossDir.update(delta);
-    this.spawner.update(delta);
+    const playerPos = this.player.getWorldPosition()
+    this.enemies.update(delta, playerPos.x, playerPos.y)
+    this.projectiles.update(delta)
+    this.combat.update(delta)
+    this.xpSystem.update(delta)
+    this.bossDir.update(delta)
+    this.spawner.update(delta)
 
-    if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= delta;
-    if (this.bossHurtCooldownMs > 0) this.bossHurtCooldownMs -= delta;
+    if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= delta
+    if (this.bossHurtCooldownMs > 0) this.bossHurtCooldownMs -= delta
 
-    this.lastHpEmit += delta;
+    this.lastHpEmit += delta
     if (this.lastHpEmit >= HP_EMIT_INTERVAL_MS) {
-      this.lastHpEmit = 0;
-      this.emitHpNow();
+      this.lastHpEmit = 0
+      this.emitHpNow()
     }
 
-    this.lastCombatEmit += delta;
+    this.lastCombatEmit += delta
     if (this.lastCombatEmit >= COMBAT_STATS_EMIT_INTERVAL_MS) {
-      this.lastCombatEmit = 0;
-      this.emitCombatStats();
+      this.lastCombatEmit = 0
+      this.emitCombatStats()
     }
 
     if (this.player.hp <= 0) {
-      this.endRun(false);
+      this.endRun(false)
     }
   }
 
@@ -402,132 +402,132 @@ export class RunScene extends Phaser.Scene {
       this.projectiles.group,
       this.enemies.group,
       (projSprite, enemySprite) => {
-        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite;
-        const arcadeEnemy = enemySprite as Phaser.Physics.Arcade.Sprite;
-        const projectile = arcadeProj.getData("entity") as Projectile | undefined;
-        const enemy = arcadeEnemy.getData("entity") as Enemy | undefined;
-        if (!projectile || !enemy) return;
-        if (!projectile.alive || !enemy.alive) return;
+        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite
+        const arcadeEnemy = enemySprite as Phaser.Physics.Arcade.Sprite
+        const projectile = arcadeProj.getData("entity") as Projectile | undefined
+        const enemy = arcadeEnemy.getData("entity") as Enemy | undefined
+        if (!projectile || !enemy) return
+        if (!projectile.alive || !enemy.alive) return
         // Prevent the same enemy from being hit twice by a piercing projectile
-        if (projectile.hitSprites.has(arcadeEnemy)) return;
+        if (projectile.hitSprites.has(arcadeEnemy)) return
 
-        projectile.hitSprites.add(arcadeEnemy);
-        const lethal = enemy.applyDamage(projectile.damage);
+        projectile.hitSprites.add(arcadeEnemy)
+        const lethal = enemy.applyDamage(projectile.damage)
 
         if (projectile.piercesRemaining === 0) {
           // Standard — release on first contact
-          this.projectiles.release(projectile);
+          this.projectiles.release(projectile)
         } else if (projectile.piercesRemaining > 0) {
           // Finite pierce budget — consume one charge
-          projectile.piercesRemaining--;
+          projectile.piercesRemaining--
         }
         // piercesRemaining === -1: infinite pierce; never released by hits
 
-        if (lethal) this.onEnemyKilled(enemy);
-      },
-    );
+        if (lethal) this.onEnemyKilled(enemy)
+      }
+    )
 
     // Projectile → Boss
     this.physics.add.overlap(
       this.projectiles.group,
       this.bossDir.bossGroup,
       (projSprite, bossSprite) => {
-        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite;
-        const arcadeBoss = bossSprite as Phaser.Physics.Arcade.Sprite;
-        const projectile = arcadeProj.getData("entity") as Projectile | undefined;
-        const boss = arcadeBoss.getData("entity") as Boss | undefined;
-        if (!projectile || !boss) return;
-        if (!projectile.alive || !boss.alive) return;
-        if (projectile.hitSprites.has(arcadeBoss)) return;
+        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite
+        const arcadeBoss = bossSprite as Phaser.Physics.Arcade.Sprite
+        const projectile = arcadeProj.getData("entity") as Projectile | undefined
+        const boss = arcadeBoss.getData("entity") as Boss | undefined
+        if (!projectile || !boss) return
+        if (!projectile.alive || !boss.alive) return
+        if (projectile.hitSprites.has(arcadeBoss)) return
 
-        projectile.hitSprites.add(arcadeBoss);
-        const lethal = boss.applyDamage(projectile.damage);
+        projectile.hitSprites.add(arcadeBoss)
+        const lethal = boss.applyDamage(projectile.damage)
 
         if (projectile.piercesRemaining === 0) {
-          this.projectiles.release(projectile);
+          this.projectiles.release(projectile)
         } else if (projectile.piercesRemaining > 0) {
-          projectile.piercesRemaining--;
+          projectile.piercesRemaining--
         }
 
-        if (lethal) this.onBossKilled(boss);
-      },
-    );
+        if (lethal) this.onBossKilled(boss)
+      }
+    )
 
     // Player → Enemy contact damage
     this.physics.add.overlap(
       this.player.container,
       this.enemies.group,
       (_playerObj, enemySprite) => {
-        const enemy = (enemySprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as Enemy | undefined;
-        if (!enemy || !enemy.alive) return;
-        if (this.playerHurtCooldownMs > 0) return;
+        const enemy = (enemySprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
+          | Enemy
+          | undefined
+        if (!enemy || !enemy.alive) return
+        if (this.playerHurtCooldownMs > 0) return
 
-        this.player.takeDamage(enemy.damage);
-        this.playerHurtCooldownMs = PLAYER_HURT_COOLDOWN_MS;
-        this.emitHpNow();
-      },
-    );
+        this.player.takeDamage(enemy.damage)
+        this.playerHurtCooldownMs = PLAYER_HURT_COOLDOWN_MS
+        this.emitHpNow()
+      }
+    )
 
     // Player → Boss contact damage
     this.physics.add.overlap(
       this.player.container,
       this.bossDir.bossGroup,
       (_playerObj, bossSprite) => {
-        const boss = (bossSprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as Boss | undefined;
-        if (!boss || !boss.alive) return;
-        if (this.bossHurtCooldownMs > 0) return;
+        const boss = (bossSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
+          | Boss
+          | undefined
+        if (!boss || !boss.alive) return
+        if (this.bossHurtCooldownMs > 0) return
 
-        this.player.takeDamage(boss.damage);
-        this.bossHurtCooldownMs = BOSS_HURT_COOLDOWN_MS;
-        this.emitHpNow();
-      },
-    );
+        this.player.takeDamage(boss.damage)
+        this.bossHurtCooldownMs = BOSS_HURT_COOLDOWN_MS
+        this.emitHpNow()
+      }
+    )
 
     // Player → Chest (open on touch)
     this.physics.add.overlap(
       this.player.container,
       this.bossDir.chestGroup,
       (_playerObj, chestSprite) => {
-        const chest = (chestSprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as Chest | undefined;
-        if (!chest || !chest.alive || chest.isOpen) return;
-        this.bossDir.openChest(chest);
-      },
-    );
+        const chest = (chestSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
+          | Chest
+          | undefined
+        if (!chest || !chest.alive || chest.isOpen) return
+        this.bossDir.openChest(chest)
+      }
+    )
 
     // Player → Ground gear drop (collect on touch)
     this.physics.add.overlap(
       this.player.container,
       this.gearDrops.group,
       (_playerObj, dropSprite) => {
-        const drop = (dropSprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as GearDrop | undefined;
-        if (!drop || !drop.alive || drop.isCollected) return;
-        this.gearDrops.collectDrop(drop);
-      },
-    );
+        const drop = (dropSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
+          | GearDrop
+          | undefined
+        if (!drop || !drop.alive || drop.isCollected) return
+        this.gearDrops.collectDrop(drop)
+      }
+    )
   }
 
   // ─── Kill / end-run logic ──────────────────────────────────────────────────
 
   private onEnemyKilled(enemy: Enemy): void {
-    const x = enemy.sprite.x;
-    const y = enemy.sprite.y;
-    const xp = enemy.xpValue;
-    const isElite = enemy.isElite;
-    this.deathEmitter.explode(6, x, y);
-    this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave);
-    this.enemies.release(enemy);
-    this.xpSystem.spawnGem(x, y, xp);
+    const x = enemy.sprite.x
+    const y = enemy.sprite.y
+    const xp = enemy.xpValue
+    const isElite = enemy.isElite
+    this.deathEmitter.explode(6, x, y)
+    this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave)
+    this.enemies.release(enemy)
+    this.xpSystem.spawnGem(x, y, xp)
     // Gear drop chance: 1% regular, 5% elite
-    this.gearDrops.tryDropFromEnemy(x, y, isElite);
-    phaserBridge.emit({ type: "run:enemy-killed", x, y, xp });
+    this.gearDrops.tryDropFromEnemy(x, y, isElite)
+    phaserBridge.emit({ type: "run:enemy-killed", x, y, xp })
   }
 
   /**
@@ -535,44 +535,44 @@ export class RunScene extends Phaser.Scene {
    * the entity, then delegates visual/chest logic to BossDirector.
    */
   private onBossKilled(boss: Boss): void {
-    const x = boss.sprite.x;
-    const y = boss.sprite.y;
-    const xp = boss.xpValue;
-    const goldValue = boss.goldValue;
+    const x = boss.sprite.x
+    const y = boss.sprite.y
+    const xp = boss.xpValue
+    const goldValue = boss.goldValue
     // BossDirector fires the death burst and drops a chest
-    this.bossDir.onBossKilled(boss, x, y);
+    this.bossDir.onBossKilled(boss, x, y)
     // Spawn XP gems at the boss's death position
-    this.xpSystem.spawnGem(x, y, xp);
-    this.runGold += goldForKill(goldValue, this.spawner.currentWave);
-    phaserBridge.emit({ type: "run:enemy-killed", x, y, xp });
+    this.xpSystem.spawnGem(x, y, xp)
+    this.runGold += goldForKill(goldValue, this.spawner.currentWave)
+    phaserBridge.emit({ type: "run:enemy-killed", x, y, xp })
   }
 
   private endRun(victory: boolean): void {
-    if (this.runEnded) return;
-    this.runEnded = true;
+    if (this.runEnded) return
+    this.runEnded = true
     // Prevent any stale callbacks from accessing systems after this point.
-    this.isActive = false;
+    this.isActive = false
 
     // Halt spawning and pause physics immediately — no more game-state changes
     // should happen between now and scene teardown.
-    this.spawner?.stop();
-    this.physics.world.pause();
+    this.spawner?.stop()
+    this.physics.world.pause()
 
-    const wave = this.spawner.currentWave;
-    const gs = useGameState();
+    const wave = this.spawner.currentWave
+    const gs = useGameState()
 
     // Persist enemy kill gold + highest wave to permanent state
-    gs.recordHighestWave(wave);
+    gs.recordHighestWave(wave)
     if (this.runGold > 0) {
-      gs.addCurrency({ gold: this.runGold });
+      gs.addCurrency({ gold: this.runGold })
     }
 
     // Merge loot from all sources: boss chests + ground gear drops
-    const chestLoot = this.bossDir.totalRunLoot;
-    const dropLoot = this.gearDrops.totalRunLoot;
-    const allItems = [...chestLoot.items, ...dropLoot.items];
-    const totalGold = chestLoot.gold + dropLoot.gold + this.runGold;
-    const totalDiamonds = chestLoot.diamonds + dropLoot.diamonds;
+    const chestLoot = this.bossDir.totalRunLoot
+    const dropLoot = this.gearDrops.totalRunLoot
+    const allItems = [...chestLoot.items, ...dropLoot.items]
+    const totalGold = chestLoot.gold + dropLoot.gold + this.runGold
+    const totalDiamonds = chestLoot.diamonds + dropLoot.diamonds
 
     phaserBridge.emit({
       type: "run:ended",
@@ -584,12 +584,12 @@ export class RunScene extends Phaser.Scene {
         items: allItems,
         xp: 0,
       },
-    });
+    })
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
     // there is no race with the restart path.
-    this.scene.pause();
+    this.scene.pause()
   }
 
   // ─── Particle / texture builders ──────────────────────────────────────────
@@ -604,17 +604,17 @@ export class RunScene extends Phaser.Scene {
       tint: [0x4e6b2c, 0x6ea74a, 0x3e5a25],
       quantity: 0,
       emitting: false,
-    });
-    this.deathEmitter.setDepth(7);
+    })
+    this.deathEmitter.setDepth(7)
   }
 
   private buildParticleTexture(): void {
-    if (this.textures.exists(PARTICLE_TEXTURE_KEY)) return;
-    const g = this.make.graphics({ x: 0, y: 0 }, false);
-    g.fillStyle(0xffffff, 1);
-    g.fillRect(0, 0, 4, 4);
-    g.generateTexture(PARTICLE_TEXTURE_KEY, 4, 4);
-    g.destroy();
+    if (this.textures.exists(PARTICLE_TEXTURE_KEY)) return
+    const g = this.make.graphics({ x: 0, y: 0 }, false)
+    g.fillStyle(0xffffff, 1)
+    g.fillRect(0, 0, 4, 4)
+    g.generateTexture(PARTICLE_TEXTURE_KEY, 4, 4)
+    g.destroy()
   }
 
   /**
@@ -630,20 +630,20 @@ export class RunScene extends Phaser.Scene {
    * tinting + additive blending.
    */
   private buildGlowMaskTexture(): void {
-    if (this.textures.exists(GLOW_TEXTURE_KEY)) return;
-    const g = this.make.graphics({ x: 0, y: 0 }, false);
+    if (this.textures.exists(GLOW_TEXTURE_KEY)) return
+    const g = this.make.graphics({ x: 0, y: 0 }, false)
 
-    const center = GLOW_TEXTURE_SIZE / 2;
-    const maxRadius = center;
-    const steps = 32;
+    const center = GLOW_TEXTURE_SIZE / 2
+    const maxRadius = center
+    const steps = 32
     for (let i = steps; i > 0; i--) {
-      const t = i / steps;
-      g.fillStyle(0xffffff, 0.06);
-      g.fillCircle(center, center, maxRadius * t);
+      const t = i / steps
+      g.fillStyle(0xffffff, 0.06)
+      g.fillCircle(center, center, maxRadius * t)
     }
 
-    g.generateTexture(GLOW_TEXTURE_KEY, GLOW_TEXTURE_SIZE, GLOW_TEXTURE_SIZE);
-    g.destroy();
+    g.generateTexture(GLOW_TEXTURE_KEY, GLOW_TEXTURE_SIZE, GLOW_TEXTURE_SIZE)
+    g.destroy()
   }
 
   // ─── Bridge helpers ───────────────────────────────────────────────────────
@@ -653,7 +653,7 @@ export class RunScene extends Phaser.Scene {
       type: "run:hp-changed",
       hp: this.player.hp,
       max: this.player.maxHp,
-    });
+    })
   }
 
   emitStatsNow(): void {
@@ -669,7 +669,7 @@ export class RunScene extends Phaser.Scene {
         critDmg: this.player.critDmg,
         pickupRadius: this.player.pickupRadius,
       },
-    });
+    })
   }
 
   private emitCombatStats(): void {
@@ -678,87 +678,85 @@ export class RunScene extends Phaser.Scene {
       fps: Math.round(this.game.loop.actualFps),
       enemyCount: this.enemies.countAlive(),
       projectileCount: this.projectiles.countAlive(),
-    });
+    })
   }
 
   // ─── State helpers ────────────────────────────────────────────────────────
 
   private readLiveStats(): CharacterStats {
-    return useGameState().snapshot().stats;
+    return useGameState().snapshot().stats
   }
 
   private readEquippedSnapshot(): {
-    inventory: readonly Item[];
-    equipped: Partial<Record<EquipSlot, ItemId>>;
+    inventory: readonly Item[]
+    equipped: Partial<Record<EquipSlot, ItemId>>
   } {
-    const snap = useGameState().snapshot();
-    return { inventory: snap.inventory, equipped: snap.equipped };
+    const snap = useGameState().snapshot()
+    return { inventory: snap.inventory, equipped: snap.equipped }
   }
 
   // ─── Background / border builders ────────────────────────────────────────
 
   private buildTileTexture(): void {
-    if (this.textures.exists(TILE_TEXTURE_KEY)) return;
-    const g = this.make.graphics({ x: 0, y: 0 }, false);
+    if (this.textures.exists(TILE_TEXTURE_KEY)) return
+    const g = this.make.graphics({ x: 0, y: 0 }, false)
 
-    g.fillStyle(0x2a1d10, 1);
-    g.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
-    g.fillStyle(0x3a2a18, 1);
-    g.fillRect(0, 0, TILE_SIZE, TILE_SIZE / 2);
+    g.fillStyle(0x2a1d10, 1)
+    g.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
+    g.fillStyle(0x3a2a18, 1)
+    g.fillRect(0, 0, TILE_SIZE, TILE_SIZE / 2)
 
-    g.fillStyle(0x4e5b2c, 1);
+    g.fillStyle(0x4e5b2c, 1)
     for (let i = 0; i < 20; i++) {
-      const x = Phaser.Math.Between(0, TILE_SIZE - 2);
-      const y = Phaser.Math.Between(0, TILE_SIZE - 2);
-      g.fillRect(x, y, 2, 2);
+      const x = Phaser.Math.Between(0, TILE_SIZE - 2)
+      const y = Phaser.Math.Between(0, TILE_SIZE - 2)
+      g.fillRect(x, y, 2, 2)
     }
-    g.fillStyle(0x6e7a3a, 1);
+    g.fillStyle(0x6e7a3a, 1)
     for (let i = 0; i < 8; i++) {
-      const x = Phaser.Math.Between(0, TILE_SIZE - 1);
-      const y = Phaser.Math.Between(0, TILE_SIZE - 1);
-      g.fillRect(x, y, 1, 1);
+      const x = Phaser.Math.Between(0, TILE_SIZE - 1)
+      const y = Phaser.Math.Between(0, TILE_SIZE - 1)
+      g.fillRect(x, y, 1, 1)
     }
 
-    g.lineStyle(1, 0x0f0a06, 0.75);
-    g.strokeRect(0, 0, TILE_SIZE, TILE_SIZE);
-    g.lineStyle(1, 0x0f0a06, 0.4);
-    g.lineBetween(TILE_SIZE / 2, 0, TILE_SIZE / 2, TILE_SIZE);
-    g.lineBetween(0, TILE_SIZE / 2, TILE_SIZE, TILE_SIZE / 2);
+    g.lineStyle(1, 0x0f0a06, 0.75)
+    g.strokeRect(0, 0, TILE_SIZE, TILE_SIZE)
+    g.lineStyle(1, 0x0f0a06, 0.4)
+    g.lineBetween(TILE_SIZE / 2, 0, TILE_SIZE / 2, TILE_SIZE)
+    g.lineBetween(0, TILE_SIZE / 2, TILE_SIZE, TILE_SIZE / 2)
 
-    g.generateTexture(TILE_TEXTURE_KEY, TILE_SIZE, TILE_SIZE);
-    g.destroy();
+    g.generateTexture(TILE_TEXTURE_KEY, TILE_SIZE, TILE_SIZE)
+    g.destroy()
   }
 
   private buildBackground(): void {
-    this.ground = this.add.tileSprite(0, 0, WORLD_SIZE, WORLD_SIZE, TILE_TEXTURE_KEY);
-    this.ground.setOrigin(0.5, 0.5);
-    this.ground.setDepth(-100);
+    this.ground = this.add.tileSprite(0, 0, WORLD_SIZE, WORLD_SIZE, TILE_TEXTURE_KEY)
+    this.ground.setOrigin(0.5, 0.5)
+    this.ground.setDepth(-100)
   }
 
   private buildWorldBorder(): void {
-    this.worldBorder = this.add.graphics();
-    this.worldBorder.setDepth(-50);
+    this.worldBorder = this.add.graphics()
+    this.worldBorder.setDepth(-50)
 
-    this.worldBorder.fillStyle(COLOR_BORDER, 1);
+    this.worldBorder.fillStyle(COLOR_BORDER, 1)
     this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS, WORLD_MIN - BORDER_THICKNESS,
-      WORLD_SIZE + BORDER_THICKNESS * 2, BORDER_THICKNESS,
-    );
+      WORLD_MIN - BORDER_THICKNESS,
+      WORLD_MIN - BORDER_THICKNESS,
+      WORLD_SIZE + BORDER_THICKNESS * 2,
+      BORDER_THICKNESS
+    )
     this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS, WORLD_MAX,
-      WORLD_SIZE + BORDER_THICKNESS * 2, BORDER_THICKNESS,
-    );
-    this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS, WORLD_MIN,
-      BORDER_THICKNESS, WORLD_SIZE,
-    );
-    this.worldBorder.fillRect(
-      WORLD_MAX, WORLD_MIN,
-      BORDER_THICKNESS, WORLD_SIZE,
-    );
+      WORLD_MIN - BORDER_THICKNESS,
+      WORLD_MAX,
+      WORLD_SIZE + BORDER_THICKNESS * 2,
+      BORDER_THICKNESS
+    )
+    this.worldBorder.fillRect(WORLD_MIN - BORDER_THICKNESS, WORLD_MIN, BORDER_THICKNESS, WORLD_SIZE)
+    this.worldBorder.fillRect(WORLD_MAX, WORLD_MIN, BORDER_THICKNESS, WORLD_SIZE)
 
-    this.worldBorder.lineStyle(4, COLOR_BORDER_RIM, 0.95);
-    this.worldBorder.strokeRect(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE);
+    this.worldBorder.lineStyle(4, COLOR_BORDER_RIM, 0.95)
+    this.worldBorder.strokeRect(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE)
   }
 
   // ─── Teardown ─────────────────────────────────────────────────────────────
@@ -779,35 +777,35 @@ export class RunScene extends Phaser.Scene {
    * `time.removeAllEvents()` is belt-and-suspenders; Clock has already run it.
    */
   private shutdown(): void {
-    console.log("PHASER: RunScene Shutdown");
+    console.log("PHASER: RunScene Shutdown")
     // Guard against double-run from SHUTDOWN + DESTROY both firing.
-    if (!this.isActive && this.unsubs.length === 0) return;
-    this.isActive = false;
+    if (!this.isActive && this.unsubs.length === 0) return
+    this.isActive = false
 
     // Unsubscribe all bridge listeners first — nothing should respond to
     // commands while the scene is tearing down.
-    for (const unsub of this.unsubs) unsub();
-    this.unsubs.length = 0;
+    for (const unsub of this.unsubs) unsub()
+    this.unsubs.length = 0
 
     // Belt-and-suspenders: cancel any pending timer callbacks (e.g., a queued
     // scene pause) before Phaser's Clock shutdown removes them anyway.
-    this.time?.removeAllEvents();
+    this.time?.removeAllEvents()
 
     // Stop the spawn director so no new enemies queue after teardown.
-    this.spawner?.stop();
+    this.spawner?.stop()
 
     // Destroy the input adapter (removes Phaser keyboard/pointer listeners).
-    this.input$?.destroy();
+    this.input$?.destroy()
 
     // Release every object pool — returns all active entities to the inactive
     // state so sprites are hidden and physics bodies are disabled.
-    this.enemies?.releaseAll();
-    this.projectiles?.releaseAll();
-    this.xpSystem?.releaseAll();
-    this.bossDir?.releaseAll();
-    this.gearDrops?.releaseAll();
+    this.enemies?.releaseAll()
+    this.projectiles?.releaseAll()
+    this.xpSystem?.releaseAll()
+    this.bossDir?.releaseAll()
+    this.gearDrops?.releaseAll()
 
     // Dispose systems that hold bridge subscriptions of their own.
-    this.levelUpDir?.destroy();
+    this.levelUpDir?.destroy()
   }
 }

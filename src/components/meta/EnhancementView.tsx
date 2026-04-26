@@ -1,8 +1,8 @@
-import { computed, defineComponent, ref } from "vue";
-import { css, cx, keyframes } from "@emotion/css";
-import type { Item, Rarity } from "@/types/item";
-import type { ItemId } from "@/types/ids";
-import { MAX_ITEM_LEVEL, RARITIES } from "@/types/item";
+import { computed, defineComponent, ref } from "vue"
+import { css, cx, keyframes } from "@emotion/css"
+import type { Item, Rarity } from "@/types/item"
+import type { ItemId } from "@/types/ids"
+import { MAX_ITEM_LEVEL, RARITIES } from "@/types/item"
 import {
   colors,
   fontSize,
@@ -12,85 +12,82 @@ import {
   spacing,
   rarityPalette,
   transition,
-} from "@/styles/tokens";
-import { Button } from "@/components/shared/Button";
-import { CurrencyBar } from "@/components/meta/CurrencyBar";
-import { InventoryGrid } from "@/components/meta/InventoryGrid";
-import { ItemCard } from "@/components/meta/ItemCard";
-import { useGameState } from "@/composables/useGameState";
-import { useEnhancement } from "@/composables/useEnhancement";
-import type {
-  UpgradeErrorReason,
-  UpgradeResult,
-} from "@/composables/useEnhancement";
-import { listItemBases } from "@/data/items.catalog";
+} from "@/styles/tokens"
+import { Button } from "@/components/shared/Button"
+import { CurrencyBar } from "@/components/meta/CurrencyBar"
+import { InventoryGrid } from "@/components/meta/InventoryGrid"
+import { ItemCard } from "@/components/meta/ItemCard"
+import { useGameState } from "@/composables/useGameState"
+import { useEnhancement } from "@/composables/useEnhancement"
+import type { UpgradeErrorReason, UpgradeResult } from "@/composables/useEnhancement"
+import { listItemBases } from "@/data/items.catalog"
 
-type ResultFlavor = "success" | "failure-demoted" | "failure-held" | "error";
+type ResultFlavor = "success" | "failure-demoted" | "failure-held" | "error"
 
 interface ResultBanner {
-  id: number;
-  flavor: ResultFlavor;
-  title: string;
-  subtitle: string;
+  id: number
+  flavor: ResultFlavor
+  title: string
+  subtitle: string
 }
 
 export const EnhancementView = defineComponent({
   name: "EnhancementView",
   setup() {
-    const gameState = useGameState();
-    const enhancement = useEnhancement();
+    const gameState = useGameState()
+    const enhancement = useEnhancement()
 
-    const selectedItemId = ref<ItemId | null>(null);
-    const resultBanner = ref<ResultBanner | null>(null);
-    const rollingForItemId = ref<ItemId | null>(null);
+    const selectedItemId = ref<ItemId | null>(null)
+    const resultBanner = ref<ResultBanner | null>(null)
+    const rollingForItemId = ref<ItemId | null>(null)
     /**
      * Incremented on each successful upgrade so the burst wrapper is
      * remounted (restarting the CSS animation) even at the same level tier.
      */
-    const successBurstKey = ref(0);
+    const successBurstKey = ref(0)
     /** The new item level after the latest successful upgrade (for burst color). */
-    const successBurstLevel = ref(0);
-    let bannerCounter = 0;
-    let bannerTimer: ReturnType<typeof setTimeout> | null = null;
+    const successBurstLevel = ref(0)
+    let bannerCounter = 0
+    let bannerTimer: ReturnType<typeof setTimeout> | null = null
 
     const selectedItem = computed<Item | null>(() => {
-      const id = selectedItemId.value;
-      if (id === null) return null;
-      return gameState.findItem(id) ?? null;
-    });
+      const id = selectedItemId.value
+      if (id === null) return null
+      return gameState.findItem(id) ?? null
+    })
 
     const preview = computed(() => {
-      const item = selectedItem.value;
-      if (!item) return null;
-      return enhancement.previewUpgrade(item.id);
-    });
+      const item = selectedItem.value
+      if (!item) return null
+      return enhancement.previewUpgrade(item.id)
+    })
 
     const handleSelect = (item: Item): void => {
-      selectedItemId.value = item.id;
-    };
+      selectedItemId.value = item.id
+    }
 
     const showBanner = (banner: Omit<ResultBanner, "id">): void => {
-      bannerCounter += 1;
-      resultBanner.value = { id: bannerCounter, ...banner };
-      if (bannerTimer) clearTimeout(bannerTimer);
+      bannerCounter += 1
+      resultBanner.value = { id: bannerCounter, ...banner }
+      if (bannerTimer) clearTimeout(bannerTimer)
       bannerTimer = setTimeout(() => {
-        resultBanner.value = null;
-        bannerTimer = null;
-      }, 2200);
-    };
+        resultBanner.value = null
+        bannerTimer = null
+      }, 2200)
+    }
 
     const errorReasonCopy = (reason: UpgradeErrorReason): string => {
       switch (reason) {
         case "max-level":
-          return "This item is already max level.";
+          return "This item is already max level."
         case "insufficient-diamonds":
-          return "Not enough diamonds.";
+          return "Not enough diamonds."
         case "item-not-found":
-          return "Item no longer exists.";
+          return "Item no longer exists."
         default:
-          return "Something went wrong.";
+          return "Something went wrong."
       }
-    };
+    }
 
     const describeResult = (result: UpgradeResult, item: Item): void => {
       if (result.kind === "error") {
@@ -98,126 +95,125 @@ export const EnhancementView = defineComponent({
           flavor: "error",
           title: "Cannot Upgrade",
           subtitle: errorReasonCopy(result.reason),
-        });
-        return;
+        })
+        return
       }
       if (result.kind === "success") {
         showBanner({
           flavor: "success",
           title: "Upgrade Success!",
           subtitle: `${item.baseId} ascended to +${result.newLevel}.`,
-        });
-        return;
+        })
+        return
       }
       if (result.leveledDown) {
         showBanner({
           flavor: "failure-demoted",
           title: "Upgrade Failed",
           subtitle: `Level dropped to +${result.newLevel}. Diamonds lost.`,
-        });
-        return;
+        })
+        return
       }
       showBanner({
         flavor: "failure-held",
         title: "Upgrade Failed",
         subtitle: `Level held at +${result.newLevel}. Diamonds lost.`,
-      });
-    };
+      })
+    }
 
     const handleUpgrade = (): void => {
-      const item = selectedItem.value;
-      if (!item) return;
-      rollingForItemId.value = item.id;
-      const result = enhancement.upgradeItem(item.id);
-      describeResult(result, item);
+      const item = selectedItem.value
+      if (!item) return
+      rollingForItemId.value = item.id
+      const result = enhancement.upgradeItem(item.id)
+      describeResult(result, item)
       if (result.kind === "success") {
-        successBurstKey.value += 1;
-        successBurstLevel.value = result.newLevel;
+        successBurstKey.value += 1
+        successBurstLevel.value = result.newLevel
       }
       setTimeout(() => {
-        if (rollingForItemId.value === item.id) rollingForItemId.value = null;
-      }, 700);
-    };
+        if (rollingForItemId.value === item.id) rollingForItemId.value = null
+      }, 700)
+    }
 
     const handleDismantle = (): void => {
-      const item = selectedItem.value;
-      if (!item) return;
-      const result = enhancement.dismantleItem(item.id);
+      const item = selectedItem.value
+      if (!item) return
+      const result = enhancement.dismantleItem(item.id)
       if (result.kind === "error") {
         showBanner({
           flavor: "error",
           title: "Dismantle Failed",
           subtitle: errorReasonCopy(result.reason),
-        });
-        return;
+        })
+        return
       }
       showBanner({
         flavor: "success",
         title: "Dismantled",
         subtitle: `Refunded ${result.refund.gold} gold, ${result.refund.diamonds} diamonds.`,
-      });
-      selectedItemId.value = null;
-    };
+      })
+      selectedItemId.value = null
+    }
 
     const isSelectedEquipped = computed<boolean>(() => {
-      const item = selectedItem.value;
-      if (!item) return false;
-      return gameState.state.equipped[item.slot] === item.id;
-    });
+      const item = selectedItem.value
+      if (!item) return false
+      return gameState.state.equipped[item.slot] === item.id
+    })
 
     const toggleEquipFor = (item: Item): void => {
-      const currentlyEquipped =
-        gameState.state.equipped[item.slot] === item.id;
+      const currentlyEquipped = gameState.state.equipped[item.slot] === item.id
       if (currentlyEquipped) {
-        gameState.unequipSlot(item.slot);
+        gameState.unequipSlot(item.slot)
         showBanner({
           flavor: "failure-held",
           title: "Unequipped",
           subtitle: `${item.baseId} returned to inventory.`,
-        });
+        })
       } else {
-        gameState.equipItem(item.id);
+        gameState.equipItem(item.id)
         showBanner({
           flavor: "success",
           title: "Equipped",
           subtitle: `${item.baseId} now in ${item.slot} slot.`,
-        });
+        })
       }
-    };
+    }
 
     const handleToggleEquip = (): void => {
-      const item = selectedItem.value;
-      if (!item) return;
-      toggleEquipFor(item);
-    };
+      const item = selectedItem.value
+      if (!item) return
+      toggleEquipFor(item)
+    }
 
     const handleCardEquipToggle = (item: Item): void => {
-      toggleEquipFor(item);
-    };
+      toggleEquipFor(item)
+    }
 
     const grantDebugItem = (): void => {
-      const bases = listItemBases();
-      const base = bases[Math.floor(Math.random() * bases.length)];
-      const rarity: Rarity = RARITIES[Math.floor(Math.random() * RARITIES.length)];
-      const created = gameState.addNewItem({ baseId: base.baseId, rarity });
-      selectedItemId.value = created.id;
-    };
+      const bases = listItemBases()
+      const base = bases[Math.floor(Math.random() * bases.length)]
+      const rarity: Rarity = RARITIES[Math.floor(Math.random() * RARITIES.length)]
+      const created = gameState.addNewItem({ baseId: base.baseId, rarity })
+      selectedItemId.value = created.id
+    }
 
     const grantDebugDiamonds = (): void => {
-      gameState.addCurrency({ diamonds: 25 });
-    };
+      gameState.addCurrency({ diamonds: 25 })
+    }
 
     const grantDebugGold = (): void => {
-      gameState.addCurrency({ gold: 500 });
-    };
+      gameState.addCurrency({ gold: 500 })
+    }
 
     return () => {
-      const item = selectedItem.value;
-      const previewValue = preview.value;
-      const banner = resultBanner.value;
-      const itemIsRolling = item !== null && rollingForItemId.value === item.id;
-      const burstKey = successBurstKey.value;
-      const burstLevel = successBurstLevel.value;
+      const item = selectedItem.value
+      const previewValue = preview.value
+      const banner = resultBanner.value
+      const itemIsRolling = item !== null && rollingForItemId.value === item.id
+      const burstKey = successBurstKey.value
+      const burstLevel = successBurstLevel.value
 
       return (
         <div class={rootStyle}>
@@ -288,9 +284,7 @@ export const EnhancementView = defineComponent({
                     <span>Current</span>
                     <strong>+{previewValue.currentLevel}</strong>
                   </div>
-                  <div class={previewArrowStyle}>
-                    {item.level >= MAX_ITEM_LEVEL ? "MAX" : "→"}
-                  </div>
+                  <div class={previewArrowStyle}>{item.level >= MAX_ITEM_LEVEL ? "MAX" : "→"}</div>
                   <div class={previewRowStyle}>
                     <span>Next</span>
                     <strong class={nextLevelStyle}>
@@ -304,9 +298,7 @@ export const EnhancementView = defineComponent({
                 <div class={costBlockStyle}>
                   <div class={costRowStyle}>
                     <span>Cost</span>
-                    <strong class={diamondCostStyle}>
-                      {previewValue.diamondCost} diamonds
-                    </strong>
+                    <strong class={diamondCostStyle}>{previewValue.diamondCost} diamonds</strong>
                   </div>
                   <div class={costRowStyle}>
                     <span>Success</span>
@@ -356,19 +348,16 @@ export const EnhancementView = defineComponent({
           </section>
 
           {banner && (
-            <div
-              key={banner.id}
-              class={cx(bannerBaseStyle, bannerFlavorStyle(banner.flavor))}
-            >
+            <div key={banner.id} class={cx(bannerBaseStyle, bannerFlavorStyle(banner.flavor))}>
               <div class={bannerTitleStyle}>{banner.title}</div>
               <div class={bannerSubtitleStyle}>{banner.subtitle}</div>
             </div>
           )}
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 const rootStyle = css({
   position: "relative",
@@ -381,7 +370,7 @@ const rootStyle = css({
   padding: spacing.lg,
   gap: spacing.lg,
   background: `radial-gradient(ellipse at top, ${colors.bgElevated} 0%, ${colors.bg} 70%)`,
-});
+})
 
 const headerStyle = css({
   display: "flex",
@@ -389,20 +378,20 @@ const headerStyle = css({
   alignItems: "flex-end",
   gap: spacing.md,
   flexWrap: "wrap",
-});
+})
 
 const titleBlockStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.xxs,
-});
+})
 
 const eyebrowStyle = css({
   fontSize: fontSize.xs,
   letterSpacing: "0.2em",
   textTransform: "uppercase",
   color: colors.textMuted,
-});
+})
 
 const titleStyle = css({
   margin: 0,
@@ -415,7 +404,7 @@ const titleStyle = css({
   WebkitTextFillColor: "transparent",
   backgroundClip: "text",
   textShadow: `0 1px 0 rgba(0,0,0,0.35)`,
-});
+})
 
 const bodyStyle = css({
   flex: 1,
@@ -427,7 +416,7 @@ const bodyStyle = css({
     gridTemplateColumns: "1fr",
     gridTemplateRows: "1fr auto",
   },
-});
+})
 
 const inventoryColumnStyle = css({
   display: "flex",
@@ -440,7 +429,7 @@ const inventoryColumnStyle = css({
   borderRadius: radius.lg,
   boxShadow: shadow.panel,
   backdropFilter: "blur(6px)",
-});
+})
 
 const anvilColumnStyle = css({
   display: "flex",
@@ -452,7 +441,7 @@ const anvilColumnStyle = css({
   borderRadius: radius.lg,
   boxShadow: shadow.panel,
   backdropFilter: "blur(6px)",
-});
+})
 
 const panelHeaderStyle = css({
   display: "flex",
@@ -463,13 +452,13 @@ const panelHeaderStyle = css({
   letterSpacing: "0.1em",
   textTransform: "uppercase",
   color: colors.textMuted,
-});
+})
 
 const mutedStyle = css({
   color: colors.textDim,
   fontWeight: 500,
   letterSpacing: "0.05em",
-});
+})
 
 const inventoryScrollStyle = css({
   flex: 1,
@@ -481,7 +470,7 @@ const inventoryScrollStyle = css({
     background: colors.border,
     borderRadius: radius.pill,
   },
-});
+})
 
 const debugRowStyle = css({
   display: "flex",
@@ -489,18 +478,18 @@ const debugRowStyle = css({
   flexWrap: "wrap",
   paddingTop: spacing.sm,
   borderTop: `1px dashed ${colors.border}`,
-});
+})
 
 const pulseAnim = keyframes({
   "0%": { boxShadow: "0 0 0 0 rgba(242, 194, 75, 0.45)" },
   "70%": { boxShadow: "0 0 0 14px rgba(242, 194, 75, 0)" },
   "100%": { boxShadow: "0 0 0 0 rgba(242, 194, 75, 0)" },
-});
+})
 
 const anvilSlotStyle = (rarity: Rarity | null, rolling: boolean) => {
-  const palette = rarity ? rarityPalette[rarity] : null;
-  const accent = palette?.fg ?? colors.border;
-  const glow = palette?.glow ?? "rgba(255,255,255,0.05)";
+  const palette = rarity ? rarityPalette[rarity] : null
+  const accent = palette?.fg ?? colors.border
+  const glow = palette?.glow ?? "rgba(255,255,255,0.05)"
   return css({
     position: "relative",
     padding: spacing.md,
@@ -513,28 +502,29 @@ const anvilSlotStyle = (rarity: Rarity | null, rolling: boolean) => {
     justifyContent: "stretch",
     transition: `border-color ${transition.base}, background ${transition.base}`,
     animation: rolling ? `${pulseAnim} 700ms ease-out` : undefined,
-  });
-};
+  })
+}
 
-const glowBurstAnim = (cssColor: string) => keyframes({
-  "0%":   { boxShadow: `0 0  0   0 ${cssColor}` },
-  "25%":  { boxShadow: `0 0 28px 10px ${cssColor}` },
-  "70%":  { boxShadow: `0 0 14px  4px ${cssColor}` },
-  "100%": { boxShadow: `0 0  0   0 ${cssColor}` },
-});
+const glowBurstAnim = (cssColor: string) =>
+  keyframes({
+    "0%": { boxShadow: `0 0  0   0 ${cssColor}` },
+    "25%": { boxShadow: `0 0 28px 10px ${cssColor}` },
+    "70%": { boxShadow: `0 0 14px  4px ${cssColor}` },
+    "100%": { boxShadow: `0 0  0   0 ${cssColor}` },
+  })
 
 const selectedWrapperStyle = (burst: boolean, burstLevel: number) => {
   if (!burst) {
-    return css({ flex: 1, display: "flex", "& > *": { flex: 1 } });
+    return css({ flex: 1, display: "flex", "& > *": { flex: 1 } })
   }
-  const glowCfg = getGlowConfig(burstLevel);
+  const glowCfg = getGlowConfig(burstLevel)
   return css({
     flex: 1,
     display: "flex",
     "& > *": { flex: 1 },
     animation: `${glowBurstAnim(glowCfg.cssColor)} 900ms ease-out forwards`,
-  });
-};
+  })
+}
 
 const emptySlotStyle = css({
   flex: 1,
@@ -544,7 +534,7 @@ const emptySlotStyle = css({
   color: colors.textMuted,
   fontSize: fontSize.sm,
   letterSpacing: "0.06em",
-});
+})
 
 const previewStyle = css({
   display: "grid",
@@ -555,7 +545,7 @@ const previewStyle = css({
   border: `1px solid ${colors.border}`,
   borderRadius: radius.md,
   background: "rgba(255,255,255,0.02)",
-});
+})
 
 const previewRowStyle = css({
   display: "flex",
@@ -572,17 +562,17 @@ const previewRowStyle = css({
     fontWeight: 700,
     fontVariantNumeric: "tabular-nums",
   },
-});
+})
 
 const previewArrowStyle = css({
   fontSize: fontSize.xl,
   color: colors.gold,
   fontWeight: 700,
-});
+})
 
 const nextLevelStyle = css({
   color: colors.gold,
-});
+})
 
 const costBlockStyle = css({
   display: "flex",
@@ -591,7 +581,7 @@ const costBlockStyle = css({
   padding: spacing.sm,
   borderRadius: radius.md,
   background: "rgba(0, 0, 0, 0.25)",
-});
+})
 
 const costRowStyle = css({
   display: "flex",
@@ -599,37 +589,37 @@ const costRowStyle = css({
   alignItems: "center",
   fontSize: fontSize.sm,
   color: colors.textMuted,
-});
+})
 
 const diamondCostStyle = css({
   color: colors.diamond,
   fontWeight: 600,
-});
+})
 
 const successStyle = (chance: number) =>
   css({
     color: chance >= 0.9 ? colors.success : chance >= 0.6 ? colors.warning : colors.danger,
     fontWeight: 700,
-  });
+  })
 
 const failStyle = css({
   color: colors.danger,
   fontWeight: 600,
-});
+})
 
 const actionsStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
   marginTop: "auto",
-});
+})
 
 const bannerDropIn = keyframes({
   "0%": { transform: "translate(-50%, -30%) scale(0.85)", opacity: 0 },
   "40%": { transform: "translate(-50%, -50%) scale(1.05)", opacity: 1 },
   "70%": { transform: "translate(-50%, -50%) scale(0.98)", opacity: 1 },
   "100%": { transform: "translate(-50%, -50%) scale(1)", opacity: 1 },
-});
+})
 
 const bannerBaseStyle = css({
   position: "absolute",
@@ -644,19 +634,19 @@ const bannerBaseStyle = css({
   animation: `${bannerDropIn} 320ms cubic-bezier(0.22, 1, 0.36, 1)`,
   zIndex: 40,
   backdropFilter: "blur(10px)",
-});
+})
 
 const bannerTitleStyle = css({
   fontSize: fontSize.xl,
   fontWeight: 700,
   letterSpacing: "0.04em",
-});
+})
 
 const bannerSubtitleStyle = css({
   fontSize: fontSize.sm,
   marginTop: spacing.xs,
   color: "rgba(255, 255, 255, 0.82)",
-});
+})
 
 const bannerFlavorStyle = (flavor: ResultFlavor) => {
   switch (flavor) {
@@ -665,25 +655,25 @@ const bannerFlavorStyle = (flavor: ResultFlavor) => {
         background: `linear-gradient(135deg, ${colors.success}, #2ea670)`,
         color: "#06210e",
         boxShadow: `0 18px 40px -10px ${colors.success}88`,
-      });
+      })
     case "failure-demoted":
       return css({
         background: `linear-gradient(135deg, ${colors.danger}, #b8213a)`,
         color: colors.text,
         boxShadow: `0 18px 40px -10px ${colors.danger}88`,
-      });
+      })
     case "failure-held":
       return css({
         background: `linear-gradient(135deg, ${colors.warning}, #b8740f)`,
         color: "#261708",
         boxShadow: `0 18px 40px -10px ${colors.warning}88`,
-      });
+      })
     case "error":
       return css({
         background: colors.bgElevated,
         color: colors.text,
         border: `1px solid ${colors.borderStrong}`,
         boxShadow: shadow.floating,
-      });
+      })
   }
-};
+}

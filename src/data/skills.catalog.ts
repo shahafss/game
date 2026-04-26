@@ -1,25 +1,25 @@
-import type { Rarity } from "@/types/item";
-import type { SkillEffect } from "@/types/skills";
+import type { Rarity } from "@/types/item"
+import type { SkillEffect } from "@/types/skills"
 
 export interface SkillCardDefinition {
-  cardKey: string;
-  title: string;
-  description: string;
-  rarity: Rarity;
-  weight: number;
-  effect: SkillEffect;
+  cardKey: string
+  title: string
+  description: string
+  rarity: Rarity
+  weight: number
+  effect: SkillEffect
   /**
    * How many times this skill can be picked (levels 1..maxLevel).
    * Defaults to 1 for one-shot boosts. Weapons are 4 (Mega at level 4).
    * Stat-boost skills are 3 (each pick re-applies the same bonus).
    */
-  maxLevel: number;
+  maxLevel: number
   /**
    * Per-level descriptions indexed by level-1.
    * Index 0 = level 1, index 1 = level 2, etc.
    * If shorter than maxLevel the last entry is reused.
    */
-  levelDescriptions: string[];
+  levelDescriptions: string[]
 }
 
 export const SKILL_CATALOG: readonly SkillCardDefinition[] = [
@@ -33,11 +33,7 @@ export const SKILL_CATALOG: readonly SkillCardDefinition[] = [
     weight: 60,
     effect: { kind: "stat-bonus", bonuses: { atk: 150 } },
     maxLevel: 3,
-    levelDescriptions: [
-      "+150 attack.",
-      "+150 attack. (+300 total)",
-      "+150 attack. (+450 total)",
-    ],
+    levelDescriptions: ["+150 attack.", "+150 attack. (+300 total)", "+150 attack. (+450 total)"],
   },
   {
     cardKey: "swift_feet",
@@ -163,9 +159,7 @@ export const SKILL_CATALOG: readonly SkillCardDefinition[] = [
       "MEGA: Four shuriken burst in a cardinal cross.",
     ],
   },
-] as const;
+] as const
 
-export const getSkillDefinition = (
-  cardKey: string,
-): SkillCardDefinition | undefined =>
-  SKILL_CATALOG.find((card) => card.cardKey === cardKey);
+export const getSkillDefinition = (cardKey: string): SkillCardDefinition | undefined =>
+  SKILL_CATALOG.find((card) => card.cardKey === cardKey)

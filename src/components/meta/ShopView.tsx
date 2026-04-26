@@ -1,12 +1,12 @@
-import { defineComponent } from "vue";
-import { css } from "@emotion/css";
-import { useGameState } from "@/composables/useGameState";
-import { colors, fontSize, radius, spacing } from "@/styles/tokens";
+import { defineComponent } from "vue"
+import { css } from "@emotion/css"
+import { useGameState } from "@/composables/useGameState"
+import { colors, fontSize, radius, spacing } from "@/styles/tokens"
 
 export const ShopView = defineComponent({
   name: "ShopView",
   setup() {
-    const game = useGameState();
+    const game = useGameState()
 
     return () => (
       <div class={containerStyle}>
@@ -35,9 +35,9 @@ export const ShopView = defineComponent({
           </p>
         </div>
       </div>
-    );
+    )
   },
-});
+})
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -49,11 +49,11 @@ const containerStyle = css({
   overflowY: "auto",
   height: "100%",
   boxSizing: "border-box",
-});
+})
 
 const headerStyle = css({
   paddingTop: spacing.xl,
-});
+})
 
 const titleStyle = css({
   margin: 0,
@@ -62,12 +62,12 @@ const titleStyle = css({
   color: colors.parchment,
   letterSpacing: "0.04em",
   textShadow: `0 2px 12px rgba(212,165,72,0.3)`,
-});
+})
 
 const currencyRowStyle = css({
   display: "flex",
   gap: spacing.md,
-});
+})
 
 const currencyChipStyle = css({
   display: "flex",
@@ -78,19 +78,19 @@ const currencyChipStyle = css({
   border: `1px solid ${colors.border}`,
   borderRadius: radius.pill,
   fontSize: fontSize.md,
-});
+})
 
 const currencyValueStyle = css({
   fontWeight: 900,
   color: colors.text,
-});
+})
 
 const currencyLabelStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   textTransform: "uppercase",
   letterSpacing: "0.08em",
-});
+})
 
 const comingSoonStyle = css({
   display: "flex",
@@ -104,19 +104,19 @@ const comingSoonStyle = css({
   border: `1px dashed ${colors.border}`,
   borderRadius: radius.xl,
   textAlign: "center",
-});
+})
 
 const comingSoonIconStyle = css({
   fontSize: "48px",
   opacity: 0.5,
-});
+})
 
 const comingSoonTitleStyle = css({
   margin: 0,
   fontSize: fontSize.lg,
   fontWeight: 700,
   color: colors.textMuted,
-});
+})
 
 const comingSoonDescStyle = css({
   margin: 0,
@@ -124,4 +124,4 @@ const comingSoonDescStyle = css({
   color: colors.textDim,
   lineHeight: 1.6,
   maxWidth: "300px",
-});
+})

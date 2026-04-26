@@ -1,10 +1,10 @@
-import { defineComponent, ref, onMounted } from "vue";
-import { css } from "@emotion/css";
-import { useBridge } from "@/composables/useBridge";
-import { useRunSession } from "@/composables/useRunSession";
-import { useStageManager } from "@/composables/useStageManager";
-import { useGameState } from "@/composables/useGameState";
-import type { Difficulty } from "@/types/stages";
+import { defineComponent, ref, onMounted } from "vue"
+import { css } from "@emotion/css"
+import { useBridge } from "@/composables/useBridge"
+import { useRunSession } from "@/composables/useRunSession"
+import { useStageManager } from "@/composables/useStageManager"
+import { useGameState } from "@/composables/useGameState"
+import type { Difficulty } from "@/types/stages"
 import {
   colors,
   fontSize,
@@ -14,16 +14,16 @@ import {
   transition,
   zIndex,
   rarityPalette,
-} from "@/styles/tokens";
-import type { Item } from "@/types/item";
+} from "@/styles/tokens"
+import type { Item } from "@/types/item"
 
 interface RunSummary {
-  survivedWaves: number;
-  items: Item[];
-  gold: number;
-  diamonds: number;
-  passivePointsEarned: number;
-  victory: boolean;
+  survivedWaves: number
+  items: Item[]
+  gold: number
+  diamonds: number
+  passivePointsEarned: number
+  victory: boolean
 }
 
 /**
@@ -31,13 +31,13 @@ interface RunSummary {
  * and a hard-mode bonus. Min: 1 point for any completion.
  */
 const computePassivePointsReward = (survivedWaves: number, difficulty: Difficulty): number => {
-  let points = survivedWaves >= 1 ? 1 : 0;
-  if (survivedWaves >= 5) points += 1;
-  if (survivedWaves >= 10) points += 1;
-  if (survivedWaves >= 20) points += 1;
-  if (difficulty === "hard") points += 1;
-  return points;
-};
+  let points = survivedWaves >= 1 ? 1 : 0
+  if (survivedWaves >= 5) points += 1
+  if (survivedWaves >= 10) points += 1
+  if (survivedWaves >= 20) points += 1
+  if (difficulty === "hard") points += 1
+  return points
+}
 
 /**
  * RunResultModal — full-screen post-run summary.
@@ -52,12 +52,12 @@ const computePassivePointsReward = (survivedWaves: number, difficulty: Difficult
 export const RunResultModal = defineComponent({
   name: "RunResultModal",
   setup() {
-    const bridge = useBridge();
-    const runSession = useRunSession();
-    const stageManager = useStageManager();
-    const game = useGameState();
-    const visible = ref(false);
-    const newlyUnlockedStages = ref<string[]>([]);
+    const bridge = useBridge()
+    const runSession = useRunSession()
+    const stageManager = useStageManager()
+    const game = useGameState()
+    const visible = ref(false)
+    const newlyUnlockedStages = ref<string[]>([])
     const summary = ref<RunSummary>({
       survivedWaves: 0,
       items: [],
@@ -65,14 +65,14 @@ export const RunResultModal = defineComponent({
       diamonds: 0,
       passivePointsEarned: 0,
       victory: false,
-    });
+    })
 
     onMounted(() => {
       bridge.on("run:ended", (event) => {
         const passivePointsEarned = computePassivePointsReward(
           event.survivedWaves,
-          game.state.selectedDifficulty,
-        );
+          game.state.selectedDifficulty
+        )
 
         summary.value = {
           survivedWaves: event.survivedWaves,
@@ -81,45 +81,45 @@ export const RunResultModal = defineComponent({
           diamonds: event.rewards.currency?.diamonds ?? 0,
           passivePointsEarned,
           victory: event.victory,
-        };
+        }
 
-        game.recordHighestWave(event.survivedWaves);
-        game.grantPassivePoints(passivePointsEarned);
+        game.recordHighestWave(event.survivedWaves)
+        game.grantPassivePoints(passivePointsEarned)
 
         // Unlock the next stage explicitly on victory (regardless of
         // highestWave thresholds) then evaluate any condition-based
         // unlocks on top.
-        const newlyUnlockedIds = new Set<string>();
+        const newlyUnlockedIds = new Set<string>()
         if (event.victory && event.stageId) {
-          const next = stageManager.markStageCompleted(event.stageId);
-          if (next) newlyUnlockedIds.add(next);
+          const next = stageManager.markStageCompleted(event.stageId)
+          if (next) newlyUnlockedIds.add(next)
         }
         for (const id of stageManager.evaluateUnlocks()) {
-          newlyUnlockedIds.add(id);
+          newlyUnlockedIds.add(id)
         }
         newlyUnlockedStages.value = Array.from(newlyUnlockedIds).map((id) => {
-          const stage = stageManager.getStage(id);
-          return stage?.name ?? id;
-        });
-        visible.value = true;
-      });
-    });
+          const stage = stageManager.getStage(id)
+          return stage?.name ?? id
+        })
+        visible.value = true
+      })
+    })
 
     const handleContinue = (): void => {
-      visible.value = false;
-      newlyUnlockedStages.value = [];
+      visible.value = false
+      newlyUnlockedStages.value = []
       // Reset Vue run state first so the UI is already in "lobby" mode before
       // Phaser's synchronous shutdown cascade runs (prevents stale HUD flicker).
-      runSession.endRun();
+      runSession.endRun()
       // Signal Phaser to stop the RunScene. This is last so that if the shutdown
       // throws unexpectedly, the Vue state is already clean and won't be left in
       // a broken "still in run" state.
       try {
-        bridge.emit({ type: "cmd:return-to-lobby" });
+        bridge.emit({ type: "cmd:return-to-lobby" })
       } catch (err) {
-        console.error("RunResultModal: cmd:return-to-lobby handler threw", err);
+        console.error("RunResultModal: cmd:return-to-lobby handler threw", err)
       }
-    };
+    }
 
     const rarityLabel: Record<string, string> = {
       common: "Common",
@@ -127,20 +127,13 @@ export const RunResultModal = defineComponent({
       rare: "Rare",
       epic: "Epic",
       legendary: "Legendary",
-    };
+    }
 
     return () => {
-      if (!visible.value) return null;
+      if (!visible.value) return null
 
-      const {
-        survivedWaves,
-        items,
-        gold,
-        diamonds,
-        passivePointsEarned,
-        victory,
-      } = summary.value;
-      const unlocked = newlyUnlockedStages.value;
+      const { survivedWaves, items, gold, diamonds, passivePointsEarned, victory } = summary.value
+      const unlocked = newlyUnlockedStages.value
 
       return (
         <div class={overlayStyle}>
@@ -152,14 +145,10 @@ export const RunResultModal = defineComponent({
               ) : (
                 <div class={defeatedBadgeStyle}>☠ RUN ENDED</div>
               )}
-              <h2 class={titleStyle}>
-                {victory ? "Stage Cleared" : "Battle Report"}
-              </h2>
+              <h2 class={titleStyle}>{victory ? "Stage Cleared" : "Battle Report"}</h2>
 
               <div class={waveBadgeStyle}>
-                <span class={waveLabelStyle}>
-                  {victory ? "Waves Cleared" : "Waves Survived"}
-                </span>
+                <span class={waveLabelStyle}>{victory ? "Waves Cleared" : "Waves Survived"}</span>
                 <span class={waveCountStyle}>{survivedWaves}</span>
               </div>
             </div>
@@ -193,16 +182,14 @@ export const RunResultModal = defineComponent({
               {items.length > 0 ? (
                 <div class={itemsGridStyle}>
                   {items.map((item, i) => {
-                    const pal = rarityPalette[item.rarity];
+                    const pal = rarityPalette[item.rarity]
                     return (
                       <div key={`${item.id}-${i}`} class={itemCardStyle(pal.bg, pal.glow)}>
-                        <span class={itemRarityStyle(pal.fg)}>
-                          {rarityLabel[item.rarity]}
-                        </span>
+                        <span class={itemRarityStyle(pal.fg)}>{rarityLabel[item.rarity]}</span>
                         <span class={itemNameStyle}>{item.baseId.replace(/_/g, " ")}</span>
                         <span class={itemSlotStyle}>{item.slot}</span>
                       </div>
-                    );
+                    )
                   })}
                 </div>
               ) : (
@@ -224,19 +211,15 @@ export const RunResultModal = defineComponent({
             )}
 
             {/* ── CTA ── */}
-            <button
-              type="button"
-              class={continueButtonStyle}
-              onClick={handleContinue}
-            >
+            <button type="button" class={continueButtonStyle} onClick={handleContinue}>
               Return to Camp
             </button>
           </div>
         </div>
-      );
-    };
+      )
+    }
   },
-});
+})
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
@@ -251,7 +234,7 @@ const overlayStyle = css({
   backdropFilter: "blur(6px)",
   padding: spacing.lg,
   overflowY: "auto",
-});
+})
 
 const panelStyle = css({
   display: "flex",
@@ -265,7 +248,7 @@ const panelStyle = css({
   border: `1px solid ${colors.borderStrong}`,
   borderRadius: radius.xl,
   boxShadow: shadow.floating,
-});
+})
 
 const headerStyle = css({
   display: "flex",
@@ -274,7 +257,7 @@ const headerStyle = css({
   gap: spacing.md,
   textAlign: "center",
   width: "100%",
-});
+})
 
 const defeatedBadgeStyle = css({
   padding: `${spacing.xs} ${spacing.xl}`,
@@ -286,7 +269,7 @@ const defeatedBadgeStyle = css({
   color: "#ffcccc",
   boxShadow: `0 0 20px rgba(160, 27, 27, 0.5)`,
   textTransform: "uppercase" as const,
-});
+})
 
 const victoryBadgeStyle = css({
   padding: `${spacing.xs} ${spacing.xl}`,
@@ -298,7 +281,7 @@ const victoryBadgeStyle = css({
   color: colors.stoneDark,
   boxShadow: `0 0 24px rgba(212, 165, 72, 0.6)`,
   textTransform: "uppercase" as const,
-});
+})
 
 const titleStyle = css({
   margin: 0,
@@ -307,7 +290,7 @@ const titleStyle = css({
   color: colors.parchment,
   letterSpacing: "0.04em",
   textShadow: `0 2px 16px rgba(212, 165, 72, 0.4)`,
-});
+})
 
 const waveBadgeStyle = css({
   display: "flex",
@@ -319,7 +302,7 @@ const waveBadgeStyle = css({
   border: `1px solid ${colors.borderStrong}`,
   borderRadius: radius.lg,
   minWidth: "140px",
-});
+})
 
 const waveLabelStyle = css({
   fontSize: fontSize.xs,
@@ -327,7 +310,7 @@ const waveLabelStyle = css({
   letterSpacing: "0.1em",
   textTransform: "uppercase" as const,
   fontWeight: 600,
-});
+})
 
 const waveCountStyle = css({
   fontSize: fontSize.hero,
@@ -335,14 +318,14 @@ const waveCountStyle = css({
   color: colors.gold,
   lineHeight: 1,
   textShadow: shadow.glow(colors.accentSoft),
-});
+})
 
 const sectionStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.md,
   width: "100%",
-});
+})
 
 const sectionTitleStyle = css({
   margin: 0,
@@ -353,13 +336,13 @@ const sectionTitleStyle = css({
   textTransform: "uppercase" as const,
   borderBottom: `1px solid ${colors.border}`,
   paddingBottom: spacing.sm,
-});
+})
 
 const currencyRowStyle = css({
   display: "flex",
   gap: spacing.md,
   justifyContent: "center",
-});
+})
 
 const currencyChipStyle = (color: string) =>
   css({
@@ -372,30 +355,30 @@ const currencyChipStyle = (color: string) =>
     borderRadius: radius.pill,
     minWidth: "110px",
     justifyContent: "center",
-  });
+  })
 
 const currencyIconStyle = css({
   fontSize: fontSize.md,
-});
+})
 
 const currencyValueStyle = css({
   fontSize: fontSize.lg,
   fontWeight: 900,
   color: colors.text,
-});
+})
 
 const currencyLabelStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   textTransform: "uppercase" as const,
   letterSpacing: "0.08em",
-});
+})
 
 const itemsGridStyle = css({
   display: "grid",
   gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
   gap: spacing.sm,
-});
+})
 
 const itemCardStyle = (bg: string, glow: string) =>
   css({
@@ -407,7 +390,7 @@ const itemCardStyle = (bg: string, glow: string) =>
     border: `1px solid ${glow}`,
     borderRadius: radius.md,
     boxShadow: `0 0 8px ${glow}`,
-  });
+  })
 
 const itemRarityStyle = (fg: string) =>
   css({
@@ -417,7 +400,7 @@ const itemRarityStyle = (fg: string) =>
     color: fg,
     textTransform: "uppercase" as const,
     opacity: 0.9,
-  });
+  })
 
 const itemNameStyle = css({
   fontSize: fontSize.xs,
@@ -425,14 +408,14 @@ const itemNameStyle = css({
   color: colors.text,
   textTransform: "capitalize" as const,
   lineHeight: 1.3,
-});
+})
 
 const itemSlotStyle = css({
   fontSize: "9px",
   color: colors.textDim,
   textTransform: "uppercase" as const,
   letterSpacing: "0.1em",
-});
+})
 
 const emptyLootStyle = css({
   fontSize: fontSize.sm,
@@ -440,7 +423,7 @@ const emptyLootStyle = css({
   textAlign: "center",
   padding: spacing.lg,
   fontStyle: "italic",
-});
+})
 
 const unlockedSectionStyle = css({
   display: "flex",
@@ -451,7 +434,7 @@ const unlockedSectionStyle = css({
   background: `rgba(110,167,74,0.1)`,
   border: `1px solid rgba(110,167,74,0.4)`,
   borderRadius: radius.lg,
-});
+})
 
 const unlockedStageStyle = css({
   display: "flex",
@@ -461,7 +444,7 @@ const unlockedStageStyle = css({
   fontWeight: 700,
   color: "#6ea74a",
   letterSpacing: "0.06em",
-});
+})
 
 const continueButtonStyle = css({
   padding: `${spacing.md} ${spacing.xxxl}`,
@@ -482,4 +465,4 @@ const continueButtonStyle = css({
   "&:active": {
     transform: "translateY(0)",
   },
-});
+})

@@ -1,5 +1,5 @@
-import { computePassiveBonus } from "@/composables/useCharacterStats";
-import type { StatBlock } from "@/types/character";
+import { computePassiveBonus } from "@/composables/useCharacterStats"
+import type { StatBlock } from "@/types/character"
 
 /**
  * SkillTreeSystem — Phaser-side utility that translates the persisted
@@ -24,6 +24,6 @@ export class SkillTreeSystem {
    * Returns an empty object if no nodes are unlocked.
    */
   static readBonus(skillTree: Record<string, boolean>): StatBlock {
-    return computePassiveBonus(skillTree);
+    return computePassiveBonus(skillTree)
   }
 }

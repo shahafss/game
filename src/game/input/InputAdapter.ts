@@ -1,9 +1,9 @@
-import * as Phaser from "phaser";
-import { phaserBridge } from "@/game/PhaserBridge";
+import * as Phaser from "phaser"
+import { phaserBridge } from "@/game/PhaserBridge"
 
 export interface InputVector {
-  x: number;
-  y: number;
+  x: number
+  y: number
 }
 
 /**
@@ -11,19 +11,19 @@ export interface InputVector {
  * single normalized vector read every frame by the scene.
  */
 export class InputAdapter {
-  private readonly joystick: InputVector = { x: 0, y: 0 };
-  private readonly cursor: Phaser.Types.Input.Keyboard.CursorKeys | null;
+  private readonly joystick: InputVector = { x: 0, y: 0 }
+  private readonly cursor: Phaser.Types.Input.Keyboard.CursorKeys | null
   private readonly wasd: {
-    W: Phaser.Input.Keyboard.Key;
-    A: Phaser.Input.Keyboard.Key;
-    S: Phaser.Input.Keyboard.Key;
-    D: Phaser.Input.Keyboard.Key;
-  } | null;
-  private readonly unsubJoystick: () => void;
+    W: Phaser.Input.Keyboard.Key
+    A: Phaser.Input.Keyboard.Key
+    S: Phaser.Input.Keyboard.Key
+    D: Phaser.Input.Keyboard.Key
+  } | null
+  private readonly unsubJoystick: () => void
 
   constructor(scene: Phaser.Scene) {
-    const keyboard = scene.input.keyboard;
-    this.cursor = keyboard ? keyboard.createCursorKeys() : null;
+    const keyboard = scene.input.keyboard
+    this.cursor = keyboard ? keyboard.createCursorKeys() : null
     this.wasd = keyboard
       ? (keyboard.addKeys({
           W: Phaser.Input.Keyboard.KeyCodes.W,
@@ -31,12 +31,12 @@ export class InputAdapter {
           S: Phaser.Input.Keyboard.KeyCodes.S,
           D: Phaser.Input.Keyboard.KeyCodes.D,
         }) as InputAdapter["wasd"])
-      : null;
+      : null
 
     this.unsubJoystick = phaserBridge.on("cmd:apply-joystick", (event) => {
-      this.joystick.x = event.x;
-      this.joystick.y = event.y;
-    });
+      this.joystick.x = event.x
+      this.joystick.y = event.y
+    })
   }
 
   /**
@@ -44,37 +44,33 @@ export class InputAdapter {
    * Keyboard input additively combines with the joystick vector.
    */
   readVector(out: InputVector = { x: 0, y: 0 }): InputVector {
-    let x = this.joystick.x;
-    let y = this.joystick.y;
+    let x = this.joystick.x
+    let y = this.joystick.y
 
     if (this.cursor || this.wasd) {
-      const leftDown =
-        (this.cursor?.left?.isDown ?? false) || (this.wasd?.A.isDown ?? false);
-      const rightDown =
-        (this.cursor?.right?.isDown ?? false) || (this.wasd?.D.isDown ?? false);
-      const upDown =
-        (this.cursor?.up?.isDown ?? false) || (this.wasd?.W.isDown ?? false);
-      const downDown =
-        (this.cursor?.down?.isDown ?? false) || (this.wasd?.S.isDown ?? false);
+      const leftDown = (this.cursor?.left?.isDown ?? false) || (this.wasd?.A.isDown ?? false)
+      const rightDown = (this.cursor?.right?.isDown ?? false) || (this.wasd?.D.isDown ?? false)
+      const upDown = (this.cursor?.up?.isDown ?? false) || (this.wasd?.W.isDown ?? false)
+      const downDown = (this.cursor?.down?.isDown ?? false) || (this.wasd?.S.isDown ?? false)
 
-      if (leftDown) x = -1;
-      if (rightDown) x = 1;
-      if (upDown) y = -1;
-      if (downDown) y = 1;
+      if (leftDown) x = -1
+      if (rightDown) x = 1
+      if (upDown) y = -1
+      if (downDown) y = 1
     }
 
-    const magnitude = Math.hypot(x, y);
+    const magnitude = Math.hypot(x, y)
     if (magnitude > 1) {
-      x /= magnitude;
-      y /= magnitude;
+      x /= magnitude
+      y /= magnitude
     }
 
-    out.x = x;
-    out.y = y;
-    return out;
+    out.x = x
+    out.y = y
+    return out
   }
 
   destroy(): void {
-    this.unsubJoystick();
+    this.unsubJoystick()
   }
 }

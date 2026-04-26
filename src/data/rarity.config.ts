@@ -1,10 +1,10 @@
-import type { Rarity } from "@/types/item";
-import { RARITIES } from "@/types/item";
+import type { Rarity } from "@/types/item"
+import { RARITIES } from "@/types/item"
 
 export interface RarityConfig {
-  label: string;
-  dropWeight: number;
-  statMultiplier: number;
+  label: string
+  dropWeight: number
+  statMultiplier: number
 }
 
 export const RARITY_CONFIG: Record<Rarity, RarityConfig> = {
@@ -13,12 +13,12 @@ export const RARITY_CONFIG: Record<Rarity, RarityConfig> = {
   rare: { label: "Rare", dropWeight: 10, statMultiplier: 1.6 },
   epic: { label: "Epic", dropWeight: 4, statMultiplier: 2.1 },
   legendary: { label: "Legendary", dropWeight: 1, statMultiplier: 3.0 },
-};
+}
 
 export const rarityWeightTable = (): Array<{ rarity: Rarity; weight: number }> =>
   RARITIES.map((rarity) => ({
     rarity,
     weight: RARITY_CONFIG[rarity].dropWeight,
-  }));
+  }))
 
-export const rarityIndex = (rarity: Rarity): number => RARITIES.indexOf(rarity);
+export const rarityIndex = (rarity: Rarity): number => RARITIES.indexOf(rarity)
