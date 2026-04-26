@@ -223,7 +223,7 @@ export const EnhancementView = defineComponent({
               </div>
               <div class={inventoryScrollStyle}>
                 <InventoryGrid
-                  items={gameState.state.inventory as unknown as Item[]}
+                  showControls={true}
                   selectedItemId={selectedItemId.value}
                   equipped={gameState.state.equipped}
                   onSelect={handleSelect}
