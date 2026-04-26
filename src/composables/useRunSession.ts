@@ -10,13 +10,23 @@ const inRun = ref(false);
 const activeTab = ref<"home" | "character" | "shop" | "blacksmith" | "upgrades">("home");
 
 export const useRunSession = () => {
+  /**
+   * Reset the Vue-side run state to its initial values. Called before
+   * every new run so residual flags from a previous run can never leak
+   * into the next one. Matches the "Fresh Boot" contract in RunScene.
+   */
+  const resetRunState = (): void => {
+    inRun.value = false;
+    activeTab.value = "home";
+  };
+
   const startRun = (): void => {
+    resetRunState();
     inRun.value = true;
   };
 
   const endRun = (): void => {
-    inRun.value = false;
-    activeTab.value = "home";
+    resetRunState();
   };
 
   const setActiveTab = (
@@ -30,6 +40,7 @@ export const useRunSession = () => {
     activeTab: readonly(activeTab),
     startRun,
     endRun,
+    resetRunState,
     setActiveTab,
   };
 };

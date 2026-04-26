@@ -7,7 +7,9 @@ import {
   BASE_CHARACTER_STATS,
   STAT_KEYS,
   applyStatBlock,
+  addStatBlocks,
 } from "@/types/character";
+import { PASSIVE_SKILL_NODES } from "@/data/passiveSkills.config";
 import { useGameState } from "@/composables/useGameState";
 
 /**
@@ -30,6 +32,7 @@ export const scaleItemStats = (item: Item): StatBlock => {
 export interface StatsContext {
   inventory: readonly Item[];
   equipped: Partial<Record<EquipSlot, ItemId>>;
+  skillTree?: Record<string, boolean>;
 }
 
 const findItemById = (
@@ -43,54 +46,69 @@ const findItemById = (
   return undefined;
 };
 
-export const computeCharacterStats = (
-  context: StatsContext,
-): CharacterStats => {
+/** Sum the effect StatBlocks of all unlocked passive nodes. */
+export const computePassiveBonus = (skillTree: Record<string, boolean>): StatBlock => {
   const mods: StatBlock[] = [];
+  for (const node of PASSIVE_SKILL_NODES) {
+    if (skillTree[node.id]) {
+      mods.push(node.effect);
+    }
+  }
+  return addStatBlocks(...mods);
+};
+
+export const computeCharacterStats = (context: StatsContext): CharacterStats => {
+  const gearMods: StatBlock[] = [];
   for (const slot of EQUIP_SLOTS) {
     const item = findItemById(context.inventory, context.equipped[slot]);
     if (!item) continue;
-    mods.push(scaleItemStats(item));
+    gearMods.push(scaleItemStats(item));
   }
-  return applyStatBlock(BASE_CHARACTER_STATS, ...mods);
+
+  const passiveBonus = context.skillTree ? computePassiveBonus(context.skillTree) : {};
+
+  return applyStatBlock(BASE_CHARACTER_STATS, ...gearMods, passiveBonus);
 };
 
 export interface StatContribution {
   key: StatKey;
   base: number;
   fromGear: number;
+  fromPassiveTree: number;
   total: number;
 }
 
-export const breakdownCharacterStats = (
-  context: StatsContext,
-): StatContribution[] => {
+export const breakdownCharacterStats = (context: StatsContext): StatContribution[] => {
+  const gearOnly = computeCharacterStats({ ...context, skillTree: undefined });
   const total = computeCharacterStats(context);
+
   return STAT_KEYS.map((key) => {
     const base = BASE_CHARACTER_STATS[key];
-    return {
-      key,
-      base,
-      fromGear: total[key] - base,
-      total: total[key],
-    };
+    const fromGear = gearOnly[key] - base;
+    const fromPassiveTree = total[key] - gearOnly[key];
+    return { key, base, fromGear, fromPassiveTree, total: total[key] };
   });
 };
 
 export const useCharacterStats = () => {
   const game = useGameState();
+
   const stats = computed<CharacterStats>(() =>
     computeCharacterStats({
       inventory: game.state.inventory as readonly Item[],
       equipped: game.state.equipped,
+      skillTree: game.state.skillTree as Record<string, boolean>,
     }),
   );
+
   const breakdown = computed<StatContribution[]>(() =>
     breakdownCharacterStats({
       inventory: game.state.inventory as readonly Item[],
       equipped: game.state.equipped,
+      skillTree: game.state.skillTree as Record<string, boolean>,
     }),
   );
+
   return { stats, breakdown };
 };
 

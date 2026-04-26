@@ -2,6 +2,22 @@ import type { SkillCardId } from "@/types/ids";
 import type { Rarity } from "@/types/item";
 import type { StatBlock } from "@/types/character";
 
+export interface PassiveSkillNode {
+  id: string;
+  name: string;
+  description: string;
+  /** Flat stat bonuses applied permanently when this node is unlocked. */
+  effect: StatBlock;
+  /** Cost in passivePoints to unlock. */
+  cost: number;
+  /** IDs of nodes that must already be unlocked before this one is available. */
+  prerequisites: string[];
+  tier: number;
+  icon: string;
+  /** Pixel-space center position in the tree canvas (for SVG line rendering). */
+  pos: { x: number; y: number };
+}
+
 export type SkillEffectKind =
   | "stat-bonus"
   | "stat-multiplier"

@@ -16,9 +16,10 @@ import { computeCharacterStats } from "@/composables/useCharacterStats";
 interface GameStateContainer {
   gold: number;
   diamonds: number;
+  passivePoints: number;
   inventory: Item[];
   equipped: Partial<Record<EquipSlot, ItemId>>;
-  skillTree: Record<string, number>;
+  skillTree: Record<string, boolean>;
   highestWave: number;
   updatedAt: number;
   unlockedStages: StageId[];
@@ -29,9 +30,10 @@ interface GameStateContainer {
 interface GameStateSnapshot {
   gold: number;
   diamonds: number;
+  passivePoints: number;
   inventory: Item[];
   equipped: Partial<Record<EquipSlot, ItemId>>;
-  skillTree: Record<string, number>;
+  skillTree: Record<string, boolean>;
   highestWave: number;
   stats: CharacterStats;
   unlockedStages: StageId[];
@@ -50,6 +52,7 @@ type Listener = (snapshot: GameStateSnapshot) => void;
 
 const initial: GameStateContainer = {
   ...createEmptySave(),
+  passivePoints: 0,
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
@@ -97,14 +100,16 @@ const toSnapshot = (): GameStateSnapshot => {
     baseStats: { ...item.baseStats },
   }));
   const equipped = { ...state.equipped };
+  const skillTree = { ...state.skillTree };
   return {
     gold: state.gold,
     diamonds: state.diamonds,
+    passivePoints: state.passivePoints,
     inventory,
     equipped,
-    skillTree: { ...state.skillTree },
+    skillTree,
     highestWave: state.highestWave,
-    stats: computeCharacterStats({ inventory, equipped }),
+    stats: computeCharacterStats({ inventory, equipped, skillTree }),
     unlockedStages: [...state.unlockedStages],
     selectedStage: state.selectedStage,
     selectedDifficulty: state.selectedDifficulty,
@@ -115,6 +120,7 @@ const toSaveFile = (): SaveFileV1 => ({
   version: 1,
   gold: state.gold,
   diamonds: state.diamonds,
+  passivePoints: state.passivePoints,
   inventory: toRaw(state.inventory).map((item) => ({
     ...toRaw(item),
     baseStats: { ...toRaw(item.baseStats) },
@@ -165,12 +171,14 @@ const hydrate = async (): Promise<void> => {
   const save = await loadSave();
   state.gold = save.gold;
   state.diamonds = save.diamonds;
+  state.passivePoints = save.passivePoints ?? 0;
   state.inventory.splice(0, state.inventory.length, ...save.inventory);
   state.equipped = { ...save.equipped };
   state.skillTree = { ...save.skillTree };
   state.highestWave = save.highestWave;
   state.updatedAt = save.updatedAt;
-  state.unlockedStages = save.unlockedStages.length > 0 ? [...save.unlockedStages] : [DEFAULT_STAGE_ID];
+  state.unlockedStages =
+    save.unlockedStages.length > 0 ? [...save.unlockedStages] : [DEFAULT_STAGE_ID];
   state.selectedStage = save.selectedStage ?? DEFAULT_STAGE_ID;
   state.selectedDifficulty = save.selectedDifficulty ?? DEFAULT_DIFFICULTY;
   isReady.value = true;
@@ -270,8 +278,19 @@ export const grantLoot = (items: Item[], gold: number, diamonds: number): void =
   state.diamonds = clampAtZero(state.diamonds + diamonds);
 };
 
-export const upsertSkillTreeNode = (nodeId: string, level: number): void => {
-  state.skillTree[nodeId] = level;
+export const grantPassivePoints = (amount: number): void => {
+  if (amount <= 0) return;
+  state.passivePoints = clampAtZero(state.passivePoints + amount);
+};
+
+export const spendPassivePoints = (amount: number): boolean => {
+  if (state.passivePoints < amount) return false;
+  state.passivePoints = clampAtZero(state.passivePoints - amount);
+  return true;
+};
+
+export const setSkillNodeUnlocked = (nodeId: string): void => {
+  state.skillTree[nodeId] = true;
 };
 
 export const setSelectedStage = (stageId: StageId): void => {
@@ -289,9 +308,9 @@ export const unlockStage = (stageId: StageId): void => {
 };
 
 export const resetProgress = async (): Promise<void> => {
-  const fresh = createEmptySave();
-  state.gold = fresh.gold;
-  state.diamonds = fresh.diamonds;
+  state.gold = 0;
+  state.diamonds = 0;
+  state.passivePoints = 0;
   state.inventory.splice(0, state.inventory.length);
   state.equipped = {};
   state.skillTree = {};
@@ -336,7 +355,9 @@ export const useGameState = () => ({
   unequipSlot,
   grantLoot,
   recordHighestWave,
-  upsertSkillTreeNode,
+  grantPassivePoints,
+  spendPassivePoints,
+  setSkillNodeUnlocked,
   setSelectedStage,
   setSelectedDifficulty,
   unlockStage,

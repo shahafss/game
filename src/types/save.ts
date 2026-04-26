@@ -12,9 +12,12 @@ export interface SaveFileV1 {
   version: typeof SAVE_VERSION;
   gold: number;
   diamonds: number;
+  /** Points earned from run completions; spent on the passive skill tree. */
+  passivePoints: number;
   inventory: Item[];
   equipped: Partial<Record<EquipSlot, ItemId>>;
-  skillTree: Record<string, number>;
+  /** nodeId → unlocked (boolean). Legacy numeric values are migrated on load. */
+  skillTree: Record<string, boolean>;
   highestWave: number;
   updatedAt: number;
   unlockedStages: StageId[];
@@ -28,6 +31,7 @@ export const createEmptySave = (): SaveFileV1 => ({
   version: SAVE_VERSION,
   gold: 0,
   diamonds: 0,
+  passivePoints: 0,
   inventory: [],
   equipped: {},
   skillTree: {},
@@ -58,9 +62,17 @@ export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
 export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
   ...createEmptySave(),
   ...save,
-  unlockedStages: Array.isArray(save.unlockedStages) && save.unlockedStages.length > 0
-    ? save.unlockedStages
-    : [DEFAULT_STAGE_ID],
+  passivePoints: save.passivePoints ?? 0,
+  unlockedStages:
+    Array.isArray(save.unlockedStages) && save.unlockedStages.length > 0
+      ? save.unlockedStages
+      : [DEFAULT_STAGE_ID],
   selectedStage: save.selectedStage ?? DEFAULT_STAGE_ID,
   selectedDifficulty: save.selectedDifficulty ?? DEFAULT_DIFFICULTY,
+  // Migrate legacy numeric skill tree values to boolean
+  skillTree: save.skillTree
+    ? Object.fromEntries(
+        Object.entries(save.skillTree).map(([k, v]) => [k, Boolean(v)]),
+      )
+    : {},
 });

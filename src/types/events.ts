@@ -28,7 +28,13 @@ export type BridgeEvent =
   | { type: "run:paused" }
   | { type: "run:resumed" }
   | { type: "run:started" }
-  | { type: "run:ended"; survivedWaves: number; rewards: RunRewards }
+  | {
+      type: "run:ended";
+      survivedWaves: number;
+      rewards: RunRewards;
+      victory: boolean;
+      stageId: StageId | null;
+    }
   | { type: "run:stats-changed"; stats: CharacterStats }
   | { type: "meta:chest-opened"; rewards: RunRewards }
   | { type: "meta:loot-granted"; items: Item[]; gold: number; diamonds: number }

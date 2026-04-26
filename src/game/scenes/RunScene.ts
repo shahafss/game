@@ -5,7 +5,9 @@ import { phaserBridge } from "@/game/PhaserBridge";
 import { useGameState } from "@/composables/useGameState";
 import type { CharacterStats } from "@/types/character";
 import type { EquipSlot, Item } from "@/types/item";
-import type { ItemId } from "@/types/ids";
+import type { ItemId, StageId } from "@/types/ids";
+import type { Difficulty } from "@/types/stages";
+import { getStageById } from "@/data/stages.config";
 import { EnemyPool } from "@/game/pools/EnemyPool";
 import { ProjectilePool } from "@/game/pools/ProjectilePool";
 import { CombatSystem } from "@/game/systems/CombatSystem";
@@ -20,6 +22,12 @@ import { Boss } from "@/game/entities/Boss";
 import { Chest } from "@/game/entities/Chest";
 import { GearDrop } from "@/game/entities/GearDrop";
 import { Projectile } from "@/game/entities/Projectile";
+
+interface RunSceneData {
+  stageId?: StageId;
+  difficulty?: Difficulty;
+  waveCount?: number;
+}
 
 const WORLD_HALF = 1500;
 const WORLD_MIN = -WORLD_HALF;
@@ -44,13 +52,16 @@ const PROJECTILE_POOL_CAPACITY = 1024;
 const GEM_POOL_CAPACITY = 1_000;
 
 /**
- * Module-level flag so that a cmd:start-run fired while the scene is
- * restarting (or before create() is called) is not lost.
+ * Module-level carrier for stage data across a scene.restart() boundary.
+ * `scene.restart(data)` in Phaser 4 passes the payload straight into
+ * `init(data)` — but we also stash it here as a safety net in case a
+ * cmd:start-run fires while the scene is mid-teardown and its own
+ * bridge listeners are temporarily unsubscribed.
  */
-let pendingStart = false;
+let pendingRunData: RunSceneData | null = null;
 
 /**
- * RunScene — M8 with waiting-for-start state.
+ * RunScene — M8 with waiting-for-start state and fresh-boot restart.
  *
  * The scene is always loaded when Phaser boots (so the canvas and camera
  * are ready) but all gameplay systems are frozen until cmd:start-run
@@ -58,12 +69,18 @@ let pendingStart = false;
  *
  * Control flow:
  *   lobby:   waitingForStart = true  → update() no-ops
- *   start:   cmd:start-run → waitingForStart = false → run:started emitted
+ *   start:   cmd:start-run → scene.restart(data) → init → create → beginRun
  *   in-run:  normal update loop
  *   pause:   cmd:pause → scene.pause() + run:paused
  *   resume:  cmd:resume → scene.resume() + run:resumed
- *   end:     player dies / cmd:end-run → endRun() → run:ended
- *   restart: cmd:restart-run → pendingStart=true → scene.restart()
+ *   end:     player dies / cmd:end-run → endRun(false) → run:ended
+ *   victory: last wave cleared → endRun(true) → run:ended (victory=true)
+ *   restart: cmd:restart-run → scene.restart(currentData) → fresh boot
+ *
+ * Every `cmd:start-run` triggers a full `scene.restart()` so pools,
+ * directors and the player entity are created from scratch. This is the
+ * fix for the "frozen scene on new run" bug that happened when starting
+ * a second run reused the paused, already-ended scene.
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player;
@@ -91,8 +108,38 @@ export class RunScene extends Phaser.Scene {
   private waitingForStart = true;
   private readonly unsubs: Array<() => void> = [];
 
+  // Active stage parameters, set via init(data) on scene.restart().
+  private currentStageId: StageId | null = null;
+  private currentDifficulty: Difficulty = "normal";
+  private currentWaveCount: number | undefined = undefined;
+  private shouldAutoStart = false;
+
   constructor() {
     super({ key: "RunScene" });
+  }
+
+  /**
+   * Phaser lifecycle hook — receives the data payload passed to
+   * `scene.restart(data)` / `scene.start("RunScene", data)`. This is the
+   * first method called on each (re)boot, before create().
+   */
+  init(data: RunSceneData = {}): void {
+    const incoming: RunSceneData = {
+      stageId: data.stageId ?? pendingRunData?.stageId,
+      difficulty: data.difficulty ?? pendingRunData?.difficulty,
+      waveCount: data.waveCount ?? pendingRunData?.waveCount,
+    };
+    pendingRunData = null;
+
+    if (incoming.stageId && incoming.difficulty && incoming.waveCount) {
+      this.currentStageId = incoming.stageId;
+      this.currentDifficulty = incoming.difficulty;
+      this.currentWaveCount = incoming.waveCount;
+      this.shouldAutoStart = true;
+    } else {
+      // Cold boot (initial Phaser start) — sit idle in the lobby.
+      this.shouldAutoStart = false;
+    }
   }
 
   create(): void {
@@ -141,6 +188,8 @@ export class RunScene extends Phaser.Scene {
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
       bossDir: this.bossDir,
+      maxWave: this.currentWaveCount,
+      onVictory: () => this.endRun(true),
     });
 
     this.wireOverlaps();
@@ -171,9 +220,10 @@ export class RunScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
     this.events.once(Phaser.Scenes.Events.DESTROY, () => this.teardown());
 
-    // If a start was requested before/during scene restart, begin immediately.
-    if (pendingStart) {
-      pendingStart = false;
+    // If this (re)boot carried stage data, begin the run immediately.
+    // Otherwise we're on the initial cold boot and sit idle in the lobby.
+    if (this.shouldAutoStart) {
+      this.shouldAutoStart = false;
       this.beginRun();
     } else {
       this.waitingForStart = true;
@@ -188,26 +238,47 @@ export class RunScene extends Phaser.Scene {
     phaserBridge.emit({ type: "run:started" });
   }
 
+  /**
+   * Fresh-boot entry point. Stashes the stage payload (so it survives the
+   * brief window while the scene is tearing down and bridge listeners
+   * are unsubscribed) and triggers Phaser's init → create lifecycle.
+   * Resumes first so scene.restart() works even while paused.
+   */
+  private restartWithData(data: RunSceneData): void {
+    pendingRunData = data;
+    if (this.scene.isPaused()) this.scene.resume();
+    this.scene.restart(data);
+  }
+
   /** Wire all Vue→Phaser command bridge listeners. */
   private wireCommands(): void {
-    const unsubStart = phaserBridge.on("cmd:start-run", () => {
-      if (!this.waitingForStart) {
-        // Already running — ignore duplicate starts.
-        return;
-      }
-      this.beginRun();
+    // Every cmd:start-run performs a full fresh boot via scene.restart(data)
+    // so pools, directors and the player entity are rebuilt from scratch.
+    // This is the fix for the "frozen scene on new run" bug.
+    const unsubStart = phaserBridge.on("cmd:start-run", (event) => {
+      const stage = getStageById(event.stageId);
+      const data: RunSceneData = {
+        stageId: event.stageId,
+        difficulty: event.difficulty,
+        waveCount: stage?.waveCount,
+      };
+      this.restartWithData(data);
     });
     this.unsubs.push(unsubStart);
 
     const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
-      pendingStart = true;
-      this.scene.restart();
+      if (!this.currentStageId || this.currentWaveCount === undefined) return;
+      this.restartWithData({
+        stageId: this.currentStageId,
+        difficulty: this.currentDifficulty,
+        waveCount: this.currentWaveCount,
+      });
     });
     this.unsubs.push(unsubRestart);
 
     const unsubEnd = phaserBridge.on("cmd:end-run", () => {
       if (!this.waitingForStart && !this.runEnded) {
-        this.endRun();
+        this.endRun(false);
       }
     });
     this.unsubs.push(unsubEnd);
@@ -286,7 +357,7 @@ export class RunScene extends Phaser.Scene {
     }
 
     if (this.player.hp <= 0) {
-      this.endRun();
+      this.endRun(false);
     }
   }
 
@@ -431,9 +502,13 @@ export class RunScene extends Phaser.Scene {
     phaserBridge.emit({ type: "run:enemy-killed", x, y, xp });
   }
 
-  private endRun(): void {
+  private endRun(victory: boolean): void {
     if (this.runEnded) return;
     this.runEnded = true;
+
+    // Halt spawning immediately so nothing new appears between end-of-run
+    // and the scene pausing a frame later.
+    this.spawner?.stop();
 
     const wave = this.spawner.currentWave;
     const gs = useGameState();
@@ -454,6 +529,8 @@ export class RunScene extends Phaser.Scene {
     phaserBridge.emit({
       type: "run:ended",
       survivedWaves: wave,
+      victory,
+      stageId: this.currentStageId,
       rewards: {
         currency: { gold: totalGold, diamonds: totalDiamonds },
         items: allItems,
@@ -508,7 +585,7 @@ export class RunScene extends Phaser.Scene {
       stats: {
         atk: this.player.atk,
         hp: this.player.maxHp,
-        def: 0,
+        def: this.player.def,
         moveSpeed: this.player.moveSpeed,
         attackSpeed: this.player.attackSpeed,
         critChance: this.player.critChance,
@@ -609,9 +686,23 @@ export class RunScene extends Phaser.Scene {
 
   // ─── Teardown ─────────────────────────────────────────────────────────────
 
+  /**
+   * Clears and resets every piece of run-scoped state so the next scene
+   * boot starts from a clean slate:
+   *   - Unsubscribes all bridge listeners
+   *   - Stops the spawn director
+   *   - Releases every object pool (enemies, projectiles, XP gems,
+   *     bosses, chests, gear drops)
+   *   - Disposes the LevelUpDirector
+   *   - Destroys the input adapter
+   *
+   * Called on both SHUTDOWN (scene.restart / scene.stop) and DESTROY so
+   * it's safe to call multiple times — each system is null-guarded.
+   */
   private teardown(): void {
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
+    this.spawner?.stop();
     this.input$?.destroy();
     this.enemies?.releaseAll();
     this.projectiles?.releaseAll();

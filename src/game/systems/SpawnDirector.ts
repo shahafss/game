@@ -29,6 +29,14 @@ export interface SpawnDirectorOptions {
   worldMax: number;
   /** Optional BossDirector — wired in RunScene after both are created. */
   bossDir?: BossDirector;
+  /**
+   * Total waves for the current stage. When the director attempts to
+   * begin a wave number greater than this, it halts spawning and fires
+   * `onVictory` so the scene can trigger its victory flow.
+   */
+  maxWave?: number;
+  /** Invoked once when the final wave of the stage has been cleared. */
+  onVictory?: () => void;
 }
 
 /**
@@ -52,8 +60,10 @@ export class SpawnDirector {
   private readonly worldMin: number;
   private readonly worldMax: number;
   private readonly bossDir?: BossDirector;
+  private readonly maxWave?: number;
+  private readonly onVictory?: () => void;
 
-  private phase: WavePhase = "spawning";
+  private phase: WavePhase | "done" = "spawning";
   private waveNumber = 0;
   private totalForWave = 0;
   private spawnedThisWave = 0;
@@ -61,6 +71,7 @@ export class SpawnDirector {
   private spawnTimer = 0;
   private breakTimer = 0;
   private waveComposition: WaveComposition[] = [];
+  private victoryFired = false;
 
   constructor(
     scene: Phaser.Scene,
@@ -74,6 +85,8 @@ export class SpawnDirector {
     this.worldMin = opts.worldMin;
     this.worldMax = opts.worldMax;
     this.bossDir = opts.bossDir;
+    this.maxWave = opts.maxWave;
+    this.onVictory = opts.onVictory;
     this.beginWave(1);
   }
 
@@ -88,7 +101,15 @@ export class SpawnDirector {
       case "break":
         this.tickBreak(deltaMs);
         break;
+      case "done":
+        // Stage cleared — nothing to do.
+        break;
     }
+  }
+
+  /** Halts all spawning — used by RunScene on victory / end-of-run. */
+  stop(): void {
+    this.phase = "done";
   }
 
   get currentWave(): number {
@@ -147,8 +168,21 @@ export class SpawnDirector {
   private tickBreak(deltaMs: number): void {
     this.breakTimer += deltaMs;
     if (this.breakTimer >= BREAK_DURATION_MS) {
-      this.beginWave(this.waveNumber + 1);
+      const nextWave = this.waveNumber + 1;
+      if (this.maxWave !== undefined && nextWave > this.maxWave) {
+        this.fireVictory();
+        return;
+      }
+      this.beginWave(nextWave);
     }
+  }
+
+  /** Called once when the final wave of the stage has been cleared. */
+  private fireVictory(): void {
+    if (this.victoryFired) return;
+    this.victoryFired = true;
+    this.phase = "done";
+    this.onVictory?.();
   }
 
   private spawnOne(): void {

@@ -4,6 +4,7 @@ import { useBridge } from "@/composables/useBridge";
 import { useRunSession } from "@/composables/useRunSession";
 import { useStageManager } from "@/composables/useStageManager";
 import { useGameState } from "@/composables/useGameState";
+import type { Difficulty } from "@/types/stages";
 import {
   colors,
   fontSize,
@@ -21,7 +22,22 @@ interface RunSummary {
   items: Item[];
   gold: number;
   diamonds: number;
+  passivePointsEarned: number;
+  victory: boolean;
 }
+
+/**
+ * Passive points awarded at the end of a run, scaled by waves survived
+ * and a hard-mode bonus. Min: 1 point for any completion.
+ */
+const computePassivePointsReward = (survivedWaves: number, difficulty: Difficulty): number => {
+  let points = survivedWaves >= 1 ? 1 : 0;
+  if (survivedWaves >= 5) points += 1;
+  if (survivedWaves >= 10) points += 1;
+  if (survivedWaves >= 20) points += 1;
+  if (difficulty === "hard") points += 1;
+  return points;
+};
 
 /**
  * RunResultModal — full-screen post-run summary.
@@ -47,19 +63,41 @@ export const RunResultModal = defineComponent({
       items: [],
       gold: 0,
       diamonds: 0,
+      passivePointsEarned: 0,
+      victory: false,
     });
 
     onMounted(() => {
       bridge.on("run:ended", (event) => {
+        const passivePointsEarned = computePassivePointsReward(
+          event.survivedWaves,
+          game.state.selectedDifficulty,
+        );
+
         summary.value = {
           survivedWaves: event.survivedWaves,
           items: event.rewards.items ?? [],
-          gold: (event.rewards.currency?.gold ?? 0),
-          diamonds: (event.rewards.currency?.diamonds ?? 0),
+          gold: event.rewards.currency?.gold ?? 0,
+          diamonds: event.rewards.currency?.diamonds ?? 0,
+          passivePointsEarned,
+          victory: event.victory,
         };
+
         game.recordHighestWave(event.survivedWaves);
-        const unlocked = stageManager.evaluateUnlocks();
-        newlyUnlockedStages.value = unlocked.map((id) => {
+        game.grantPassivePoints(passivePointsEarned);
+
+        // Unlock the next stage explicitly on victory (regardless of
+        // highestWave thresholds) then evaluate any condition-based
+        // unlocks on top.
+        const newlyUnlockedIds = new Set<string>();
+        if (event.victory && event.stageId) {
+          const next = stageManager.markStageCompleted(event.stageId);
+          if (next) newlyUnlockedIds.add(next);
+        }
+        for (const id of stageManager.evaluateUnlocks()) {
+          newlyUnlockedIds.add(id);
+        }
+        newlyUnlockedStages.value = Array.from(newlyUnlockedIds).map((id) => {
           const stage = stageManager.getStage(id);
           return stage?.name ?? id;
         });
@@ -84,7 +122,14 @@ export const RunResultModal = defineComponent({
     return () => {
       if (!visible.value) return null;
 
-      const { survivedWaves, items, gold, diamonds } = summary.value;
+      const {
+        survivedWaves,
+        items,
+        gold,
+        diamonds,
+        passivePointsEarned,
+        victory,
+      } = summary.value;
       const unlocked = newlyUnlockedStages.value;
 
       return (
@@ -92,11 +137,19 @@ export const RunResultModal = defineComponent({
           <div class={panelStyle}>
             {/* ── Header ── */}
             <div class={headerStyle}>
-              <div class={defeatedBadgeStyle}>☠ RUN ENDED</div>
-              <h2 class={titleStyle}>Battle Report</h2>
+              {victory ? (
+                <div class={victoryBadgeStyle}>★ VICTORY!</div>
+              ) : (
+                <div class={defeatedBadgeStyle}>☠ RUN ENDED</div>
+              )}
+              <h2 class={titleStyle}>
+                {victory ? "Stage Cleared" : "Battle Report"}
+              </h2>
 
               <div class={waveBadgeStyle}>
-                <span class={waveLabelStyle}>Waves Survived</span>
+                <span class={waveLabelStyle}>
+                  {victory ? "Waves Cleared" : "Waves Survived"}
+                </span>
                 <span class={waveCountStyle}>{survivedWaves}</span>
               </div>
             </div>
@@ -117,6 +170,13 @@ export const RunResultModal = defineComponent({
                   <span class={currencyValueStyle}>{diamonds}</span>
                   <span class={currencyLabelStyle}>Diamonds</span>
                 </div>
+                {passivePointsEarned > 0 && (
+                  <div class={currencyChipStyle("#d4a548")}>
+                    <span class={currencyIconStyle}>✦</span>
+                    <span class={currencyValueStyle}>+{passivePointsEarned}</span>
+                    <span class={currencyLabelStyle}>Skill Pts</span>
+                  </div>
+                )}
               </div>
 
               {/* Items */}
@@ -215,6 +275,18 @@ const defeatedBadgeStyle = css({
   letterSpacing: "0.25em",
   color: "#ffcccc",
   boxShadow: `0 0 20px rgba(160, 27, 27, 0.5)`,
+  textTransform: "uppercase" as const,
+});
+
+const victoryBadgeStyle = css({
+  padding: `${spacing.xs} ${spacing.xl}`,
+  background: `linear-gradient(135deg, #8b4f10, ${colors.gold})`,
+  borderRadius: radius.pill,
+  fontSize: fontSize.xs,
+  fontWeight: 900,
+  letterSpacing: "0.25em",
+  color: colors.stoneDark,
+  boxShadow: `0 0 24px rgba(212, 165, 72, 0.6)`,
   textTransform: "uppercase" as const,
 });
 

@@ -179,14 +179,22 @@ export const HudLayer = defineComponent({
               </span>
             </div>
 
-            {/* Stat pills — show live run stats (gear + skills) */}
-            <div class={statsRowStyle}>
-              <StatPill label="SPD" value={Math.round(s.moveSpeed)} />
-              <StatPill label="ATK" value={Math.round(s.atk)} />
-              <StatPill label="DEF" value={Math.round(s.def)} />
-              <StatPill label="CRIT" value={`${Math.round(s.critChance * 100)}%`} />
+            {/* Dev Stats Panel — base + gear + passive tree + in-run modifiers */}
+            <div class={devPanelStyle}>
+              <span class={devPanelLabelStyle}>DEV STATS</span>
+              <div class={devStatsGridStyle}>
+                <DevPill label="ATK"  value={Math.round(s.atk)} />
+                <DevPill label="HP"   value={Math.round(s.hp)} />
+                <DevPill label="DEF"  value={Math.round(s.def)} />
+                <DevPill label="ASPD" value={s.attackSpeed.toFixed(2)} />
+                <DevPill label="SPD"  value={Math.round(s.moveSpeed)} />
+                <DevPill label="CRIT" value={`${Math.round(s.critChance * 100)}%`} />
+                <DevPill label="CRIT×" value={`${s.critDmg.toFixed(1)}×`} />
+                <DevPill label="PICK" value={Math.round(s.pickupRadius)} />
+              </div>
             </div>
 
+            {/* Combat debug row */}
             <div class={statsRowStyle}>
               <StatPill label="FPS" value={combat.value.fps} />
               <StatPill label="ORCS" value={combat.value.enemyCount} />
@@ -199,7 +207,7 @@ export const HudLayer = defineComponent({
   },
 });
 
-// ─── Sub-component ────────────────────────────────────────────────────────────
+// ─── Sub-components ───────────────────────────────────────────────────────────
 
 const StatPill = defineComponent({
   name: "StatPill",
@@ -212,6 +220,23 @@ const StatPill = defineComponent({
       <div class={pillStyle}>
         <span class={pillLabelStyle}>{props.label}</span>
         <span class={pillValueStyle}>{props.value}</span>
+      </div>
+    );
+  },
+});
+
+/** Compact pill used inside the Dev Stats Panel (10 px font). */
+const DevPill = defineComponent({
+  name: "DevPill",
+  props: {
+    label: { type: String, required: true },
+    value: { type: [String, Number], required: true },
+  },
+  setup(props) {
+    return () => (
+      <div class={devPillStyle}>
+        <span class={devPillLabelStyle}>{props.label}</span>
+        <span class={devPillValueStyle}>{props.value}</span>
       </div>
     );
   },
@@ -405,4 +430,58 @@ const pillValueStyle = css({
   color: colors.gold,
   fontWeight: 700,
   fontVariantNumeric: "tabular-nums",
+});
+
+// ─── Dev Stats Panel ──────────────────────────────────────────────────────────
+
+const devPanelStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4px",
+  padding: `5px ${spacing.sm}`,
+  background: `rgba(59, 47, 34, 0.78)`,
+  border: `1px solid rgba(107, 94, 75, 0.38)`,
+  borderRadius: radius.md,
+  backdropFilter: "blur(6px)",
+});
+
+const devPanelLabelStyle = css({
+  fontSize: "9px",
+  fontWeight: 900,
+  letterSpacing: "0.18em",
+  color: colors.stone,
+  textTransform: "uppercase",
+  lineHeight: 1,
+  marginBottom: "2px",
+});
+
+const devStatsGridStyle = css({
+  display: "flex",
+  flexWrap: "wrap",
+  gap: "3px",
+});
+
+const devPillStyle = css({
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "3px",
+  padding: `1px 6px`,
+  background: "rgba(20, 14, 8, 0.55)",
+  border: `1px solid rgba(107, 94, 75, 0.28)`,
+  borderRadius: radius.pill,
+  fontSize: "10px",
+});
+
+const devPillLabelStyle = css({
+  color: colors.stone,
+  letterSpacing: "0.08em",
+  fontWeight: 700,
+  lineHeight: 1.4,
+});
+
+const devPillValueStyle = css({
+  color: colors.parchment,
+  fontWeight: 700,
+  fontVariantNumeric: "tabular-nums",
+  lineHeight: 1.4,
 });

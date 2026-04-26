@@ -55,6 +55,22 @@ export const useStageManager = () => {
     return newlyUnlocked;
   };
 
+  /**
+   * Called when the player beats the final wave of a stage. Unlocks the
+   * next stage in the ordered STAGES list regardless of the `highestWave`
+   * threshold so victory always rewards progression. Returns the StageId
+   * that was unlocked, or null if the completed stage was the last one
+   * (or the next stage is already unlocked).
+   */
+  const markStageCompleted = (stageId: StageId): StageId | null => {
+    const idx = STAGES.findIndex((s) => s.id === stageId);
+    if (idx < 0 || idx >= STAGES.length - 1) return null;
+    const next = STAGES[idx + 1];
+    if (isStageUnlocked(next.id)) return null;
+    game.unlockStage(next.id);
+    return next.id;
+  };
+
   const allStages = STAGES;
 
   const getStage = getStageById;
@@ -69,6 +85,7 @@ export const useStageManager = () => {
     selectStage,
     selectDifficulty,
     evaluateUnlocks,
+    markStageCompleted,
     getStage,
   };
 };

@@ -32,6 +32,7 @@ export class Player {
   readonly container: Phaser.GameObjects.Container;
   hp: number;
   maxHp: number;
+  def: number;
   moveSpeed: number;
   atk: number;
   attackSpeed: number;
@@ -54,6 +55,7 @@ export class Player {
     this.scene = scene;
     this.maxHp = Math.round(stats.hp);
     this.hp = this.maxHp;
+    this.def = stats.def;
     this.moveSpeed = stats.moveSpeed;
     this.atk = stats.atk;
     this.attackSpeed = stats.attackSpeed;
@@ -139,6 +141,7 @@ export class Player {
    * max HP shifts so gear upgrades mid-run feel natural.
    */
   applyStats(stats: CharacterStats): void {
+    this.def = stats.def;
     this.moveSpeed = stats.moveSpeed;
     this.atk = stats.atk;
     this.attackSpeed = stats.attackSpeed;
@@ -204,6 +207,7 @@ export class Player {
    */
   addRunBonus(bonuses: StatBlock): void {
     if (bonuses.atk !== undefined) this.atk += bonuses.atk;
+    if (bonuses.def !== undefined) this.def += bonuses.def;
     if (bonuses.moveSpeed !== undefined) this.moveSpeed += bonuses.moveSpeed;
     if (bonuses.attackSpeed !== undefined) this.attackSpeed += bonuses.attackSpeed;
     if (bonuses.critChance !== undefined) this.critChance += bonuses.critChance;
@@ -221,6 +225,7 @@ export class Player {
    */
   addRunMultiplier(multipliers: StatBlock): void {
     if (multipliers.atk !== undefined) this.atk *= 1 + multipliers.atk;
+    if (multipliers.def !== undefined) this.def *= 1 + multipliers.def;
     if (multipliers.moveSpeed !== undefined) this.moveSpeed *= 1 + multipliers.moveSpeed;
     if (multipliers.attackSpeed !== undefined) this.attackSpeed *= 1 + multipliers.attackSpeed;
     if (multipliers.critChance !== undefined) this.critChance *= 1 + multipliers.critChance;

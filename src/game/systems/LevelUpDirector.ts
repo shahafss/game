@@ -91,7 +91,7 @@ export class LevelUpDirector {
       stats: {
         atk: this.player.atk,
         hp: this.player.maxHp,
-        def: 0,
+        def: this.player.def,
         moveSpeed: this.player.moveSpeed,
         attackSpeed: this.player.attackSpeed,
         critChance: this.player.critChance,

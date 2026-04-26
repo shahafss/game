@@ -34,8 +34,8 @@ export const CharacterStatsPanel = defineComponent({
           {STAT_ROWS.map((row) => {
             const contrib = breakdown.value.find((b) => b.key === row.key);
             const total = stats.value[row.key];
-            const bonus = contrib ? contrib.fromGear : 0;
-            const hasBonus = bonus !== 0;
+            const fromGear = contrib ? contrib.fromGear : 0;
+            const fromTree = contrib ? contrib.fromPassiveTree : 0;
 
             return (
               <div key={row.key} class={rowStyle}>
@@ -43,9 +43,14 @@ export const CharacterStatsPanel = defineComponent({
                 <span class={labelStyle}>{row.label}</span>
                 <span class={valueStyle}>
                   {row.format(total)}
-                  {hasBonus && (
-                    <span class={bonusStyle(bonus > 0)}>
-                      {bonus > 0 ? "+" : ""}{row.format(bonus)}
+                  {fromGear !== 0 && (
+                    <span class={bonusStyle(fromGear > 0, "gear")}>
+                      {fromGear > 0 ? "+" : ""}{row.format(fromGear)}
+                    </span>
+                  )}
+                  {fromTree !== 0 && (
+                    <span class={bonusStyle(fromTree > 0, "tree")}>
+                      {fromTree > 0 ? "+" : ""}{row.format(fromTree)}✦
                     </span>
                   )}
                 </span>
@@ -117,9 +122,12 @@ const valueStyle = css({
   color: colors.text,
 });
 
-const bonusStyle = (positive: boolean) =>
+const bonusStyle = (positive: boolean, source: "gear" | "tree") =>
   css({
     fontSize: fontSize.xs,
-    color: positive ? "#6ea74a" : colors.danger,
+    color:
+      source === "tree"
+        ? positive ? "#d4a548" : colors.danger
+        : positive ? "#6ea74a" : colors.danger,
     fontWeight: 600,
   });
