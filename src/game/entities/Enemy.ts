@@ -166,9 +166,13 @@ export class Enemy implements Poolable {
     sprite.setActive(false);
     sprite.setVisible(false);
     sprite.clearTint();
-    const body = sprite.body as Phaser.Physics.Arcade.Body;
-    body.enable = false;
-    body.setVelocity(0, 0);
+    // Physics world may already be shut down (Phaser tears down bodies before
+    // our shutdown() callback runs), so guard before touching the body.
+    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined;
+    if (body) {
+      body.enable = false;
+      body.setVelocity(0, 0);
+    }
     this.hp = 0;
     this.maxHp = 0;
     this.hitFlashTimer = 0;

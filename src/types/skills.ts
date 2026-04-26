@@ -67,6 +67,38 @@ export interface SkillCard {
   rarity: Rarity;
   effect: SkillEffect;
   weight: number;
+  /** Current level this offer represents (1 = new, 2-4 = upgrade). */
+  level: number;
+  /** Max level this skill can reach (4 for weapons, 3 for stat-boosts, 1 for one-shots). */
+  maxLevel: number;
+  /** True when this card represents a Level 4 Mega Evolution for a weapon. */
+  isMega: boolean;
+}
+
+/**
+ * Per-level visual and mechanical config for a weapon emitter.
+ * Lives in CombatSystem; this interface is the contract.
+ */
+export interface WeaponLevelConfig {
+  /** Base cooldown in ms (divided by player.attackSpeed for effective rate). */
+  baseCooldownMs: number;
+  /** Damage = player.atk × damageMultiplier × critMultiplier. */
+  damageMultiplier: number;
+  /** Number of projectiles fired per burst. */
+  count: number;
+  /** Total arc of spread in degrees (0 = straight, 360 = full circle burst). */
+  spreadDeg: number;
+  speed: number;
+  scale: number;
+  rangeMs: number;
+  /**
+   * How many additional enemies a projectile can pierce after the first hit.
+   * -1 = unlimited (orb), 0 = no pierce (arrow/dagger).
+   */
+  piercesRemaining: number;
+  /** Phaser tint colour (0xRRGGBB). */
+  tint: number;
+  isMega: boolean;
 }
 
 export const isWeaponEffect = (

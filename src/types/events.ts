@@ -36,6 +36,11 @@ export type BridgeEvent =
       stageId: StageId | null;
     }
   | { type: "run:stats-changed"; stats: CharacterStats }
+  | {
+      type: "run:weapons-changed";
+      weapons: ReadonlyArray<{ weaponId: string; level: number; isMega: boolean }>;
+    }
+  | { type: "run:skill-mega"; weaponId: string }
   | { type: "meta:chest-opened"; rewards: RunRewards }
   | { type: "meta:loot-granted"; items: Item[]; gold: number; diamonds: number }
   | { type: "meta:item-upgraded"; itemBaseId: string; newLevel: number; success: boolean }

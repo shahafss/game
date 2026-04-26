@@ -135,14 +135,14 @@ export class GearDrop implements Poolable {
     this.item = null;
 
     const sprite = this.sprite;
-    sprite.scene.tweens.killTweensOf(sprite);
+    sprite.scene?.tweens?.killTweensOf(sprite);
     sprite.setActive(false);
     sprite.setVisible(false);
     sprite.setAlpha(1);
     sprite.setScale(1);
     sprite.clearTint();
 
-    const body = sprite.body as Phaser.Physics.Arcade.Body;
-    body.enable = false;
+    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined;
+    if (body) body.enable = false;
   }
 }

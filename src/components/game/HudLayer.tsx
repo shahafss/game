@@ -4,6 +4,7 @@ import { useCharacterStats } from "@/composables/useCharacterStats";
 import { useBridge } from "@/composables/useBridge";
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens";
 import type { CharacterStats } from "@/types/character";
+import { SKILL_CATALOG } from "@/data/skills.catalog";
 
 interface HpState {
   hp: number;
@@ -22,7 +23,15 @@ interface CombatState {
   projectileCount: number;
 }
 
+interface ActiveWeaponSlot {
+  weaponId: string;
+  level: number;
+  isMega: boolean;
+  label: string;
+}
+
 const BREAK_BANNER_DURATION_MS = 3_000;
+const MEGA_FLASH_DURATION_MS = 1_800;
 
 /**
  * Vue DOM HUD. Subscribes to bridge events for live HP, XP, wave and
@@ -46,10 +55,14 @@ export const HudLayer = defineComponent({
     // Live in-run stats (includes run-skill bonuses). Null until run starts.
     const runStats = ref<CharacterStats | null>(null);
 
+    const activeWeapons = ref<ActiveWeaponSlot[]>([]);
+    const megaFlash = ref(false);
+
     const hpFillRef = ref<HTMLDivElement | null>(null);
     const xpFillRef = ref<HTMLDivElement | null>(null);
 
     let breakTimer: ReturnType<typeof setTimeout> | null = null;
+    let megaTimer: ReturnType<typeof setTimeout> | null = null;
 
     const handlePause = (): void => {
       bridge.emit({ type: "cmd:pause" });
@@ -91,14 +104,43 @@ export const HudLayer = defineComponent({
         runStats.value = e.stats;
       });
 
+      bridge.on("run:weapons-changed", (e) => {
+        activeWeapons.value = e.weapons.map((w) => {
+          const def = SKILL_CATALOG.find(
+            (c) =>
+              (c.effect.kind === "new-weapon" || c.effect.kind === "weapon-upgrade") &&
+              "weaponId" in c.effect &&
+              c.effect.weaponId === w.weaponId,
+          );
+          return {
+            weaponId: w.weaponId,
+            level: w.level,
+            isMega: w.isMega,
+            label: def?.title ?? w.weaponId,
+          };
+        });
+      });
+
+      bridge.on("run:skill-mega", () => {
+        megaFlash.value = true;
+        if (megaTimer !== null) clearTimeout(megaTimer);
+        megaTimer = setTimeout(() => {
+          megaFlash.value = false;
+          megaTimer = null;
+        }, MEGA_FLASH_DURATION_MS);
+      });
+
       // Reset live stats on run start/end.
       bridge.on("run:started", () => {
         xpState.value = { xp: 0, needed: 100, level: 1 };
         waveNum.value = 1;
         isBossWave.value = false;
+        activeWeapons.value = [];
+        megaFlash.value = false;
       });
       bridge.on("run:ended", () => {
         runStats.value = null;
+        activeWeapons.value = [];
       });
     });
 
@@ -106,6 +148,10 @@ export const HudLayer = defineComponent({
       if (breakTimer !== null) {
         clearTimeout(breakTimer);
         breakTimer = null;
+      }
+      if (megaTimer !== null) {
+        clearTimeout(megaTimer);
+        megaTimer = null;
       }
     });
 
@@ -132,6 +178,9 @@ export const HudLayer = defineComponent({
 
       return (
         <div class={rootStyle}>
+          {/* Mega Evolution screen flash */}
+          {megaFlash.value && <div class={megaFlashOverlayStyle} />}
+
           {/* Wave break banner */}
           {breakBanner.value && (
             <div class={breakBannerStyle}>{breakBanner.value}</div>
@@ -193,6 +242,26 @@ export const HudLayer = defineComponent({
                 <DevPill label="PICK" value={Math.round(s.pickupRadius)} />
               </div>
             </div>
+
+            {/* Skill Bar — active weapons with levels */}
+            {activeWeapons.value.length > 0 && (
+              <div class={skillBarStyle}>
+                {activeWeapons.value.map((w) => (
+                  <div key={w.weaponId} class={skillSlotStyle(w.isMega)}>
+                    <span class={skillSlotLabelStyle(w.isMega)}>{w.label}</span>
+                    <div class={skillPipsRowStyle}>
+                      {Array.from({ length: 4 }).map((_, i) => (
+                        <div
+                          key={i}
+                          class={skillPipStyle(i < w.level, w.isMega)}
+                        />
+                      ))}
+                    </div>
+                    {w.isMega && <span class={megaBadgeStyle}>MEGA</span>}
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Combat debug row */}
             <div class={statsRowStyle}>
@@ -483,5 +552,90 @@ const devPillValueStyle = css({
   color: colors.parchment,
   fontWeight: 700,
   fontVariantNumeric: "tabular-nums",
+  lineHeight: 1.4,
+});
+
+// ─── Skill Bar ────────────────────────────────────────────────────────────────
+
+const megaFlashKf = keyframes({
+  "0%": { opacity: 0.85 },
+  "30%": { opacity: 0.4 },
+  "100%": { opacity: 0 },
+});
+
+const megaFlashOverlayStyle = css({
+  position: "fixed",
+  inset: 0,
+  background: "radial-gradient(ellipse at center, rgba(168,0,255,0.6) 0%, rgba(255,0,200,0.35) 60%, transparent 100%)",
+  pointerEvents: "none",
+  zIndex: zIndex.overlay,
+  animation: `${megaFlashKf} 1800ms ease-out forwards`,
+});
+
+const skillBarStyle = css({
+  display: "flex",
+  gap: spacing.xs,
+  flexWrap: "wrap",
+});
+
+const skillSlotStyle = (isMega: boolean) =>
+  css({
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: "3px",
+    padding: `4px ${spacing.sm}`,
+    background: isMega
+      ? "rgba(90,0,140,0.75)"
+      : "rgba(36, 25, 15, 0.88)",
+    border: `1px solid ${isMega ? "rgba(168,0,255,0.7)" : colors.borderStrong}`,
+    borderRadius: radius.md,
+    backdropFilter: "blur(6px)",
+    boxShadow: isMega ? "0 0 14px rgba(168,0,255,0.5)" : "none",
+    minWidth: "52px",
+    position: "relative",
+    transition: `box-shadow ${transition.fast}`,
+  });
+
+const skillSlotLabelStyle = (isMega: boolean) =>
+  css({
+    fontSize: "9px",
+    fontWeight: 900,
+    letterSpacing: "0.1em",
+    color: isMega ? "#d888ff" : colors.gold,
+    textTransform: "uppercase",
+    lineHeight: 1,
+    whiteSpace: "nowrap",
+  });
+
+const skillPipsRowStyle = css({
+  display: "flex",
+  gap: "3px",
+  alignItems: "center",
+});
+
+const skillPipStyle = (filled: boolean, isMega: boolean) =>
+  css({
+    width: "7px",
+    height: "7px",
+    borderRadius: "50%",
+    background: filled
+      ? isMega
+        ? "radial-gradient(circle, #fff 0%, #d888ff 70%)"
+        : colors.gold
+      : "rgba(255,255,255,0.12)",
+    border: `1px solid ${filled ? (isMega ? "#d888ff" : colors.gold) : "rgba(255,255,255,0.18)"}`,
+    boxShadow: filled && isMega ? "0 0 6px #d888ff" : "none",
+  });
+
+const megaBadgeStyle = css({
+  fontSize: "7px",
+  fontWeight: 900,
+  letterSpacing: "0.15em",
+  color: "#fff",
+  textTransform: "uppercase",
+  background: "linear-gradient(90deg, #7b00ff, #ff00cc)",
+  borderRadius: radius.pill,
+  padding: "1px 5px",
   lineHeight: 1.4,
 });

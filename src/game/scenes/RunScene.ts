@@ -7,7 +7,6 @@ import type { CharacterStats } from "@/types/character";
 import type { EquipSlot, Item } from "@/types/item";
 import type { ItemId, StageId } from "@/types/ids";
 import type { Difficulty } from "@/types/stages";
-import { getStageById } from "@/data/stages.config";
 import { EnemyPool } from "@/game/pools/EnemyPool";
 import { ProjectilePool } from "@/game/pools/ProjectilePool";
 import { CombatSystem } from "@/game/systems/CombatSystem";
@@ -106,6 +105,12 @@ export class RunScene extends Phaser.Scene {
   private runGold = 0;
   private runEnded = false;
   private waitingForStart = true;
+  /**
+   * Set to true in create(), false at the top of shutdown().
+   * Guards any post-teardown callbacks (update loop, stale bridge closures)
+   * from accessing already-released state.
+   */
+  private isActive = false;
   private readonly unsubs: Array<() => void> = [];
 
   // Active stage parameters, set via init(data) on scene.restart().
@@ -124,6 +129,7 @@ export class RunScene extends Phaser.Scene {
    * first method called on each (re)boot, before create().
    */
   init(data: RunSceneData = {}): void {
+    console.log("PHASER: RunScene Init", data);
     const incoming: RunSceneData = {
       stageId: data.stageId ?? pendingRunData?.stageId,
       difficulty: data.difficulty ?? pendingRunData?.difficulty,
@@ -143,6 +149,13 @@ export class RunScene extends Phaser.Scene {
   }
 
   create(): void {
+    // Explicitly unfreeze the world in case the previous run left it paused.
+    // Phaser's SceneManager does not automatically resume the physics world or
+    // clock when restarting a scene — these must be set manually.
+    this.physics.world.resume();
+    this.time.paused = false;
+    this.isActive = true;
+
     this.runEnded = false;
     this.runGold = 0;
     this.lastHpEmit = 0;
@@ -161,8 +174,15 @@ export class RunScene extends Phaser.Scene {
 
     const cam = this.cameras.main;
     cam.setBounds(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE);
+    // startFollow must be called after the player container exists.
     cam.startFollow(this.player.container, true, 0.15, 0.15);
     cam.centerOn(0, 0);
+    // Hard-reset the camera's render pipeline state from any previous run.
+    // setBackgroundColor ensures the canvas clears to black before objects
+    // render; fadeIn creates a smooth black→scene transition and confirms
+    // the camera is active (black screen = camera broken, fade = it works).
+    cam.setBackgroundColor(0x000000);
+    cam.fadeIn(250, 0, 0, 0);
 
     this.input$ = new InputAdapter(this);
 
@@ -181,7 +201,7 @@ export class RunScene extends Phaser.Scene {
       bosses: this.bossDir,
     });
 
-    this.levelUpDir = new LevelUpDirector(this, this.player);
+    this.levelUpDir = new LevelUpDirector(this, this.player, this.combat);
     this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY);
 
     this.spawner = new SpawnDirector(this, this.enemies, this.player, {
@@ -217,8 +237,11 @@ export class RunScene extends Phaser.Scene {
     });
     this.unsubs.push(unsubLoot);
 
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
-    this.events.once(Phaser.Scenes.Events.DESTROY, () => this.teardown());
+    // Use .once() with explicit `this` binding — both SHUTDOWN (fires on
+    // scene.start/scene.stop) and DESTROY (fires on game.destroy) trigger
+    // cleanup. The idempotent guard inside shutdown() makes double-calls safe.
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this);
+    this.events.once(Phaser.Scenes.Events.DESTROY, this.shutdown, this);
 
     // If this (re)boot carried stage data, begin the run immediately.
     // Otherwise we're on the initial cold boot and sit idle in the lobby.
@@ -228,6 +251,14 @@ export class RunScene extends Phaser.Scene {
     } else {
       this.waitingForStart = true;
     }
+
+    console.log("PHASER: RunScene Create Finished", {
+      shouldAutoStart: this.shouldAutoStart,
+      waitingForStart: this.waitingForStart,
+      stageId: this.currentStageId,
+      difficulty: this.currentDifficulty,
+      waveCount: this.currentWaveCount,
+    });
   }
 
   /** Transitions from lobby-idle to active gameplay. */
@@ -239,32 +270,25 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Fresh-boot entry point. Stashes the stage payload (so it survives the
-   * brief window while the scene is tearing down and bridge listeners
-   * are unsubscribed) and triggers Phaser's init → create lifecycle.
-   * Resumes first so scene.restart() works even while paused.
+   * Fresh-boot entry point used by cmd:restart-run (replay current stage).
+   * Stashes the payload in the module-level carrier so it survives the window
+   * between SHUTDOWN (bridge unsubs cleared) and the next init() call.
+   *
+   * Explicit stop() before start() ensures the SceneManager fully flushes the
+   * old instance — including any paused physics world state — before creating
+   * the new one.
    */
   private restartWithData(data: RunSceneData): void {
     pendingRunData = data;
-    if (this.scene.isPaused()) this.scene.resume();
-    this.scene.restart(data);
+    this.scene.stop("RunScene");
+    this.scene.start("RunScene", data);
   }
 
   /** Wire all Vue→Phaser command bridge listeners. */
   private wireCommands(): void {
-    // Every cmd:start-run performs a full fresh boot via scene.restart(data)
-    // so pools, directors and the player entity are rebuilt from scratch.
-    // This is the fix for the "frozen scene on new run" bug.
-    const unsubStart = phaserBridge.on("cmd:start-run", (event) => {
-      const stage = getStageById(event.stageId);
-      const data: RunSceneData = {
-        stageId: event.stageId,
-        difficulty: event.difficulty,
-        waveCount: stage?.waveCount,
-      };
-      this.restartWithData(data);
-    });
-    this.unsubs.push(unsubStart);
+    // NOTE: cmd:start-run is intentionally NOT wired here. It lives in
+    // GameRoot.ts where it survives scene shutdown/restart cycles and drives
+    // the SceneManager directly (game.scene.stop + game.scene.start).
 
     const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
       if (!this.currentStageId || this.currentWaveCount === undefined) return;
@@ -328,7 +352,7 @@ export class RunScene extends Phaser.Scene {
    *  10. Check player death → end run.
    */
   update(_time: number, delta: number): void {
-    if (this.waitingForStart || this.runEnded) return;
+    if (!this.isActive || this.waitingForStart || this.runEnded) return;
 
     const vector = this.input$.readVector(this.vectorScratch);
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX);
@@ -373,17 +397,27 @@ export class RunScene extends Phaser.Scene {
       this.projectiles.group,
       this.enemies.group,
       (projSprite, enemySprite) => {
-        const projectile = (projSprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as Projectile | undefined;
-        const enemy = (enemySprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as Enemy | undefined;
+        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite;
+        const arcadeEnemy = enemySprite as Phaser.Physics.Arcade.Sprite;
+        const projectile = arcadeProj.getData("entity") as Projectile | undefined;
+        const enemy = arcadeEnemy.getData("entity") as Enemy | undefined;
         if (!projectile || !enemy) return;
         if (!projectile.alive || !enemy.alive) return;
+        // Prevent the same enemy from being hit twice by a piercing projectile
+        if (projectile.hitSprites.has(arcadeEnemy)) return;
 
+        projectile.hitSprites.add(arcadeEnemy);
         const lethal = enemy.applyDamage(projectile.damage);
-        this.projectiles.release(projectile);
+
+        if (projectile.piercesRemaining === 0) {
+          // Standard — release on first contact
+          this.projectiles.release(projectile);
+        } else if (projectile.piercesRemaining > 0) {
+          // Finite pierce budget — consume one charge
+          projectile.piercesRemaining--;
+        }
+        // piercesRemaining === -1: infinite pierce; never released by hits
+
         if (lethal) this.onEnemyKilled(enemy);
       },
     );
@@ -393,17 +427,23 @@ export class RunScene extends Phaser.Scene {
       this.projectiles.group,
       this.bossDir.bossGroup,
       (projSprite, bossSprite) => {
-        const projectile = (projSprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as Projectile | undefined;
-        const boss = (bossSprite as Phaser.Physics.Arcade.Sprite).getData(
-          "entity",
-        ) as Boss | undefined;
+        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite;
+        const arcadeBoss = bossSprite as Phaser.Physics.Arcade.Sprite;
+        const projectile = arcadeProj.getData("entity") as Projectile | undefined;
+        const boss = arcadeBoss.getData("entity") as Boss | undefined;
         if (!projectile || !boss) return;
         if (!projectile.alive || !boss.alive) return;
+        if (projectile.hitSprites.has(arcadeBoss)) return;
 
+        projectile.hitSprites.add(arcadeBoss);
         const lethal = boss.applyDamage(projectile.damage);
-        this.projectiles.release(projectile);
+
+        if (projectile.piercesRemaining === 0) {
+          this.projectiles.release(projectile);
+        } else if (projectile.piercesRemaining > 0) {
+          projectile.piercesRemaining--;
+        }
+
         if (lethal) this.onBossKilled(boss);
       },
     );
@@ -505,10 +545,13 @@ export class RunScene extends Phaser.Scene {
   private endRun(victory: boolean): void {
     if (this.runEnded) return;
     this.runEnded = true;
+    // Prevent any stale callbacks from accessing systems after this point.
+    this.isActive = false;
 
-    // Halt spawning immediately so nothing new appears between end-of-run
-    // and the scene pausing a frame later.
+    // Halt spawning and pause physics immediately — no more game-state changes
+    // should happen between now and scene teardown.
     this.spawner?.stop();
+    this.physics.world.pause();
 
     const wave = this.spawner.currentWave;
     const gs = useGameState();
@@ -538,10 +581,10 @@ export class RunScene extends Phaser.Scene {
       },
     });
 
-    // Brief delay before pausing so the modal renders against the live frame
-    this.time.delayedCall(80, () => {
-      if (!this.scene.isPaused()) this.scene.pause();
-    });
+    // Queue a scene pause for the next frame. No delayedCall — the queued
+    // pause fires before any restart can process (they're also queued), so
+    // there is no race with the restart path.
+    this.scene.pause();
   }
 
   // ─── Particle / texture builders ──────────────────────────────────────────
@@ -687,28 +730,50 @@ export class RunScene extends Phaser.Scene {
   // ─── Teardown ─────────────────────────────────────────────────────────────
 
   /**
-   * Clears and resets every piece of run-scoped state so the next scene
-   * boot starts from a clean slate:
-   *   - Unsubscribes all bridge listeners
-   *   - Stops the spawn director
-   *   - Releases every object pool (enemies, projectiles, XP gems,
-   *     bosses, chests, gear drops)
-   *   - Disposes the LevelUpDirector
-   *   - Destroys the input adapter
+   * Full scene teardown — called on both SHUTDOWN (scene.start / scene.stop)
+   * and DESTROY events. Idempotent: the `isActive` flag prevents double-runs.
    *
-   * Called on both SHUTDOWN (scene.restart / scene.stop) and DESTROY so
-   * it's safe to call multiple times — each system is null-guarded.
+   * Execution order matters. Phaser's ArcadePhysics and Time plugins register
+   * their own SHUTDOWN listeners during `start()`, which fires BEFORE `create()`
+   * (where we register ours). This means when SHUTDOWN emits:
+   *   1. ArcadePhysics.shutdown() → bodies cleared, colliders removed
+   *   2. Clock.shutdown()         → all time events removed
+   *   3. OUR shutdown()           → pools released, bridge unsubs, input destroyed
+   *
+   * Because physics is already down by the time we run, we skip
+   * `physics.world.pause()` here (done eagerly in endRun() instead).
+   * `time.removeAllEvents()` is belt-and-suspenders; Clock has already run it.
    */
-  private teardown(): void {
+  private shutdown(): void {
+    console.log("PHASER: RunScene Shutdown");
+    // Guard against double-run from SHUTDOWN + DESTROY both firing.
+    if (!this.isActive && this.unsubs.length === 0) return;
+    this.isActive = false;
+
+    // Unsubscribe all bridge listeners first — nothing should respond to
+    // commands while the scene is tearing down.
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
+
+    // Belt-and-suspenders: cancel any pending timer callbacks (e.g., a queued
+    // scene pause) before Phaser's Clock shutdown removes them anyway.
+    this.time?.removeAllEvents();
+
+    // Stop the spawn director so no new enemies queue after teardown.
     this.spawner?.stop();
+
+    // Destroy the input adapter (removes Phaser keyboard/pointer listeners).
     this.input$?.destroy();
+
+    // Release every object pool — returns all active entities to the inactive
+    // state so sprites are hidden and physics bodies are disabled.
     this.enemies?.releaseAll();
     this.projectiles?.releaseAll();
     this.xpSystem?.releaseAll();
-    this.levelUpDir?.destroy();
     this.bossDir?.releaseAll();
     this.gearDrops?.releaseAll();
+
+    // Dispose systems that hold bridge subscriptions of their own.
+    this.levelUpDir?.destroy();
   }
 }

@@ -173,9 +173,11 @@ export class Boss implements Poolable {
     sprite.setVisible(false);
     sprite.clearTint();
     sprite.setScale(BOSS_SCALE);
-    const body = sprite.body as Phaser.Physics.Arcade.Body;
-    body.enable = false;
-    body.setVelocity(0, 0);
+    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined;
+    if (body) {
+      body.enable = false;
+      body.setVelocity(0, 0);
+    }
     this.hp = 0;
     this.maxHp = 0;
     this.hitFlashTimer = 0;

@@ -69,14 +69,22 @@ export const PauseOverlay = defineComponent({
     const handleRestart = (): void => {
       visible.value = false;
       acquiredSkills.value = [];
-      bridge.emit({ type: "cmd:restart-run" });
+      try {
+        bridge.emit({ type: "cmd:restart-run" });
+      } catch (err) {
+        console.error("PauseOverlay: cmd:restart-run handler threw", err);
+      }
     };
 
     const handleSurrender = (): void => {
       visible.value = false;
       acquiredSkills.value = [];
       // cmd:end-run triggers RunScene.endRun() → run:ended → RunResultModal
-      bridge.emit({ type: "cmd:end-run" });
+      try {
+        bridge.emit({ type: "cmd:end-run" });
+      } catch (err) {
+        console.error("PauseOverlay: cmd:end-run handler threw", err);
+      }
     };
 
     return () => {

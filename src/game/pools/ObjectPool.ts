@@ -63,7 +63,14 @@ export class ObjectPool<T extends Poolable> {
 
   releaseAll(): void {
     for (let i = 0; i < this.items.length; i++) {
-      if (this.items[i].alive) this.release(this.items[i]);
+      if (!this.items[i].alive) continue;
+      try {
+        this.release(this.items[i]);
+      } catch (err) {
+        // A partially-destroyed entity (e.g. physics body already torn down
+        // by Phaser's world shutdown) must not abort cleanup for the rest.
+        console.warn("ObjectPool.releaseAll: reset() threw, skipping item", err);
+      }
     }
   }
 }

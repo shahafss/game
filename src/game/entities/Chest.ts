@@ -142,7 +142,7 @@ export class Chest implements Poolable {
     sprite.setAlpha(1);
     sprite.setScale(1);
     sprite.clearTint();
-    const body = sprite.body as Phaser.Physics.Arcade.Body;
-    body.enable = false;
+    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined;
+    if (body) body.enable = false;
   }
 }

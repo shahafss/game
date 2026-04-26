@@ -32,6 +32,16 @@ export interface ProjectileFireOptions {
   damage: number;
   crit: boolean;
   rangeMs: number;
+  /** Visual scale override. Defaults to crit ? 1.35 : 1 when omitted. */
+  scale?: number;
+  /** Phaser tint colour (0xRRGGBB). Omit for the default golden bolt. */
+  tint?: number;
+  /**
+   * How many additional enemies this projectile can pierce after the first hit.
+   *  0 = no pierce (default — releases on first hit).
+   * -1 = unlimited pierce (e.g. Arcane Orb — expires by lifetime only).
+   */
+  piercesRemaining?: number;
 }
 
 /**
@@ -39,15 +49,29 @@ export interface ProjectileFireOptions {
  * tracks its own lifetime and damage so RunScene can resolve overlaps
  * without reaching into physics internals.
  *
- * Render pipeline: Sprite at world coords, depth above ground but
- * below the player container so the fired bolts appear to leave the
- * weapon naturally.
+ * Piercing projectiles track which sprites they have already hit so
+ * the physics overlap (which fires every frame while overlapping) cannot
+ * deal damage repeatedly to the same target.
  */
 export class Projectile implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite;
   alive = false;
   damage = 0;
   crit = false;
+  /**
+   * Remaining pierce budget.
+   *  0  = standard (releases on first hit)
+   * -1  = infinite (Arcane Orb; never released by hits, only by lifetime)
+   *  N  = bounces N more times after first contact
+   */
+  piercesRemaining = 0;
+  /**
+   * Set of sprites already hit this flight. Prevents re-hitting the same
+   * physics body while overlapping (Phaser fires overlap every frame).
+   * Cleared on reset().
+   */
+  readonly hitSprites = new Set<Phaser.Physics.Arcade.Sprite>();
+
   private remainingMs = 0;
 
   constructor(scene: Phaser.Scene) {
@@ -66,29 +90,39 @@ export class Projectile implements Poolable {
   }
 
   /**
-   * Activate and configure this projectile for firing. This method owns
-   * the complete initialization contract — any code calling fire() can
-   * trust that the entity is fully alive and ready, without depending on
-   * ObjectPool internals.
+   * Activate and configure this projectile for firing. Owns the complete
+   * initialization contract — callers can trust the entity is fully alive.
    */
   fire(opts: ProjectileFireOptions): void {
     this.alive = true;
     this.damage = opts.damage;
     this.crit = opts.crit;
     this.remainingMs = opts.rangeMs;
+    this.piercesRemaining = opts.piercesRemaining ?? 0;
+    this.hitSprites.clear();
 
     const sprite = this.sprite;
     sprite.setPosition(opts.x, opts.y);
     sprite.setActive(true);
     sprite.setVisible(true);
     sprite.setRotation(Math.atan2(opts.dirY, opts.dirX));
-    sprite.setScale(opts.crit ? 1.35 : 1);
+    sprite.setScale(opts.scale ?? (opts.crit ? 1.35 : 1));
+
+    if (opts.tint !== undefined) {
+      sprite.setTint(opts.tint);
+    } else {
+      sprite.clearTint();
+    }
 
     const body = sprite.body as Phaser.Physics.Arcade.Body;
     body.enable = true;
     body.setVelocity(opts.dirX * opts.speed, opts.dirY * opts.speed);
   }
 
+  /**
+   * Called by ProjectilePool every frame. Returns false when the lifetime
+   * has expired — the pool then calls reset().
+   */
   update(deltaMs: number): boolean {
     if (!this.alive) return false;
     this.remainingMs -= deltaMs;
@@ -97,12 +131,17 @@ export class Projectile implements Poolable {
 
   reset(): void {
     this.alive = false;
+    this.piercesRemaining = 0;
+    this.hitSprites.clear();
     const sprite = this.sprite;
     sprite.setActive(false);
     sprite.setVisible(false);
-    const body = sprite.body as Phaser.Physics.Arcade.Body;
-    body.enable = false;
-    body.setVelocity(0, 0);
+    sprite.clearTint();
+    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined;
+    if (body) {
+      body.enable = false;
+      body.setVelocity(0, 0);
+    }
     this.remainingMs = 0;
     this.damage = 0;
     this.crit = false;

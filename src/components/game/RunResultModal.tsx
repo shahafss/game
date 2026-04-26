@@ -108,7 +108,17 @@ export const RunResultModal = defineComponent({
     const handleContinue = (): void => {
       visible.value = false;
       newlyUnlockedStages.value = [];
+      // Reset Vue run state first so the UI is already in "lobby" mode before
+      // Phaser's synchronous shutdown cascade runs (prevents stale HUD flicker).
       runSession.endRun();
+      // Signal Phaser to stop the RunScene. This is last so that if the shutdown
+      // throws unexpectedly, the Vue state is already clean and won't be left in
+      // a broken "still in run" state.
+      try {
+        bridge.emit({ type: "cmd:return-to-lobby" });
+      } catch (err) {
+        console.error("RunResultModal: cmd:return-to-lobby handler threw", err);
+      }
     };
 
     const rarityLabel: Record<string, string> = {
