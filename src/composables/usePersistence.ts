@@ -1,6 +1,6 @@
 import { Preferences } from "@capacitor/preferences";
 import type { SaveFile, SaveFileV1 } from "@/types/save";
-import { createEmptySave, isSaveFileV1 } from "@/types/save";
+import { createEmptySave, isSaveFileV1, normalizeSave } from "@/types/save";
 
 const SAVE_KEY = "gem-survivor.save.v1";
 
@@ -53,7 +53,7 @@ export const loadSave = async (): Promise<SaveFileV1> => {
   if (raw === null) return createEmptySave();
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (isSaveFileV1(parsed)) return parsed;
+    if (isSaveFileV1(parsed)) return normalizeSave(parsed);
   } catch {
     // fall through to empty save
   }

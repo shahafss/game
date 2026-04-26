@@ -1,65 +1,57 @@
-import { defineComponent, ref } from "vue";
+import { defineComponent } from "vue";
 import { css } from "@emotion/css";
-import { colors, fontSize, radius, shadow, spacing, zIndex } from "@/styles/tokens";
+import { colors, zIndex } from "@/styles/tokens";
 import { Battlefield } from "@/components/game/Battlefield";
-import { EnhancementView } from "@/components/meta/EnhancementView";
+import { NavigationShell } from "@/components/meta/NavigationShell";
 import { LevelUpModal } from "@/components/game/LevelUpModal";
 import { RunResultModal } from "@/components/game/RunResultModal";
-
-type AppView = "battle" | "blacksmith";
+import { PauseOverlay } from "@/components/game/PauseOverlay";
+import { useRunSession } from "@/composables/useRunSession";
 
 const App = defineComponent({
   name: "App",
   setup() {
-    const view = ref<AppView>("battle");
-
-    const setView = (next: AppView): void => {
-      view.value = next;
-    };
+    const { inRun } = useRunSession();
 
     return () => (
       <div class={rootStyle}>
         {/*
-          The Battlefield stays mounted while we toggle views so Phaser
-          does not tear down between Blacksmith visits.
+          The Battlefield (Phaser + HUD + Joystick) stays mounted at all
+          times so the Phaser game instance is never destroyed between
+          lobby visits. Visibility is toggled via CSS so Phaser keeps
+          its animation loop running without re-init costs.
         */}
-        <div class={layerStyle(view.value === "battle")}>
+        <div class={battlefieldLayerStyle(inRun.value)}>
           <Battlefield />
         </div>
-        {view.value === "blacksmith" && (
-          <div class={overlayStyle}>
-            <EnhancementView />
+
+        {/*
+          NavigationShell holds the 5-tab lobby. It is completely hidden
+          (not just invisible) during a run so touch events cannot leak
+          through to the lobby tabs while the player is fighting.
+        */}
+        {!inRun.value && (
+          <div class={shellLayerStyle}>
+            <NavigationShell />
           </div>
         )}
 
         {/* Level-up modal — always mounted, shows itself on run:levelup-offer */}
         <LevelUpModal />
 
-        {/* Post-run summary — shows itself on run:ended */}
-        <RunResultModal />
+        {/* Pause overlay — always mounted, shows itself on run:paused */}
+        <PauseOverlay />
 
-        <nav class={navStyle}>
-          <button
-            type="button"
-            class={tabStyle(view.value === "battle")}
-            onClick={() => setView("battle")}
-          >
-            Battle
-          </button>
-          <button
-            type="button"
-            class={tabStyle(view.value === "blacksmith")}
-            onClick={() => setView("blacksmith")}
-          >
-            Blacksmith
-          </button>
-        </nav>
+        {/* Post-run summary — shows itself on run:ended, triggers lobby return */}
+        <RunResultModal />
       </div>
     );
   },
 });
 
 export default App;
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
 
 const rootStyle = css({
   position: "fixed",
@@ -69,56 +61,19 @@ const rootStyle = css({
   overflow: "hidden",
 });
 
-const layerStyle = (visible: boolean) =>
+const battlefieldLayerStyle = (visible: boolean) =>
   css({
     position: "absolute",
     inset: 0,
+    zIndex: zIndex.canvas,
     visibility: visible ? "visible" : "hidden",
     opacity: visible ? 1 : 0,
     pointerEvents: visible ? "auto" : "none",
-    transition: "opacity 160ms ease-out",
+    transition: "opacity 200ms ease-out",
   });
 
-const overlayStyle = css({
+const shellLayerStyle = css({
   position: "absolute",
   inset: 0,
-  zIndex: zIndex.modal,
-  background: colors.bg,
-  display: "flex",
+  zIndex: zIndex.hud,
 });
-
-const navStyle = css({
-  position: "fixed",
-  bottom: `calc(env(safe-area-inset-bottom, 0px) + ${spacing.md})`,
-  left: "50%",
-  transform: "translateX(-50%)",
-  display: "flex",
-  gap: spacing.xs,
-  padding: spacing.xs,
-  background: colors.bgPanel,
-  border: `1px solid ${colors.borderStrong}`,
-  borderRadius: radius.pill,
-  boxShadow: shadow.panel,
-  zIndex: zIndex.toast,
-  backdropFilter: "blur(8px)",
-});
-
-const tabStyle = (active: boolean) =>
-  css({
-    padding: `${spacing.sm} ${spacing.lg}`,
-    borderRadius: radius.pill,
-    fontSize: fontSize.sm,
-    fontWeight: 700,
-    letterSpacing: "0.1em",
-    textTransform: "uppercase",
-    cursor: "pointer",
-    transition: "background 120ms ease-out, color 120ms ease-out",
-    background: active
-      ? `linear-gradient(135deg, ${colors.gold}, #a97728)`
-      : "transparent",
-    color: active ? colors.stoneDark : colors.textMuted,
-    boxShadow: active ? shadow.glow(colors.accentSoft) : "none",
-    "&:hover": {
-      color: active ? colors.stoneDark : colors.text,
-    },
-  });

@@ -3,6 +3,7 @@ import { css, keyframes } from "@emotion/css";
 import { useCharacterStats } from "@/composables/useCharacterStats";
 import { useBridge } from "@/composables/useBridge";
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens";
+import type { CharacterStats } from "@/types/character";
 
 interface HpState {
   hp: number;
@@ -33,20 +34,26 @@ const BREAK_BANNER_DURATION_MS = 3_000;
 export const HudLayer = defineComponent({
   name: "HudLayer",
   setup() {
-    const { stats } = useCharacterStats();
+    const { stats: gearStats } = useCharacterStats();
     const bridge = useBridge();
 
-    const live = ref<HpState>({ hp: stats.value.hp, max: stats.value.hp });
+    const live = ref<HpState>({ hp: gearStats.value.hp, max: gearStats.value.hp });
     const xpState = ref<XpState>({ xp: 0, needed: 100, level: 1 });
     const waveNum = ref(1);
     const isBossWave = ref(false);
     const combat = ref<CombatState>({ fps: 0, enemyCount: 0, projectileCount: 0 });
     const breakBanner = ref<string | null>(null);
+    // Live in-run stats (includes run-skill bonuses). Null until run starts.
+    const runStats = ref<CharacterStats | null>(null);
 
     const hpFillRef = ref<HTMLDivElement | null>(null);
     const xpFillRef = ref<HTMLDivElement | null>(null);
 
     let breakTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const handlePause = (): void => {
+      bridge.emit({ type: "cmd:pause" });
+    };
 
     onMounted(() => {
       bridge.on("run:hp-changed", (e) => {
@@ -60,7 +67,6 @@ export const HudLayer = defineComponent({
       bridge.on("run:wave-changed", (e) => {
         waveNum.value = e.wave;
         isBossWave.value = e.isBossWave;
-        // Hide the banner on wave start
         breakBanner.value = null;
       });
 
@@ -76,6 +82,23 @@ export const HudLayer = defineComponent({
 
       bridge.on("run:combat-stats", (e) => {
         combat.value = { fps: e.fps, enemyCount: e.enemyCount, projectileCount: e.projectileCount };
+      });
+
+      // run:stats-changed carries live player stats including all run-skill
+      // bonuses. Formula: FinalStat = (Base + Gear) × (1 + RunSkills%)
+      // The Player entity already applies this math; we just display it.
+      bridge.on("run:stats-changed", (e) => {
+        runStats.value = e.stats;
+      });
+
+      // Reset live stats on run start/end.
+      bridge.on("run:started", () => {
+        xpState.value = { xp: 0, needed: 100, level: 1 };
+        waveNum.value = 1;
+        isBossWave.value = false;
+      });
+      bridge.on("run:ended", () => {
+        runStats.value = null;
       });
     });
 
@@ -103,7 +126,8 @@ export const HudLayer = defineComponent({
     });
 
     return () => {
-      const s = stats.value;
+      // Use live in-run stats when available; fall back to gear-only stats.
+      const s: CharacterStats = runStats.value ?? gearStats.value;
       const xp = xpState.value;
 
       return (
@@ -114,12 +138,23 @@ export const HudLayer = defineComponent({
           )}
 
           <div class={topBlockStyle}>
-            {/* Wave badge */}
+            {/* Wave badge + pause button row */}
             <div class={waveBadgeRowStyle}>
               <span class={waveBadgeStyle(isBossWave.value)}>
                 {isBossWave.value ? "⚠ BOSS WAVE" : `Wave ${waveNum.value}`}
               </span>
               <span class={levelBadgeStyle}>Lv.{xp.level}</span>
+              {/* Spacer */}
+              <div style={{ flex: 1 }} />
+              {/* Pause button — touch-friendly, pointer-events auto */}
+              <button
+                type="button"
+                class={pauseBtnStyle}
+                onClick={handlePause}
+                aria-label="Pause"
+              >
+                ⏸
+              </button>
             </div>
 
             {/* HP bar */}
@@ -144,7 +179,7 @@ export const HudLayer = defineComponent({
               </span>
             </div>
 
-            {/* Stat pills */}
+            {/* Stat pills — show live run stats (gear + skills) */}
             <div class={statsRowStyle}>
               <StatPill label="SPD" value={Math.round(s.moveSpeed)} />
               <StatPill label="ATK" value={Math.round(s.atk)} />
@@ -192,6 +227,24 @@ const rootStyle = css({
   zIndex: zIndex.hud,
   pointerEvents: "none",
   padding: `calc(env(safe-area-inset-top, 0px) + ${spacing.md}) ${spacing.lg} 0`,
+});
+
+const pauseBtnStyle = css({
+  pointerEvents: "auto",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: "32px",
+  height: "32px",
+  background: "rgba(20,14,8,0.82)",
+  border: `1px solid ${colors.borderStrong}`,
+  borderRadius: radius.md,
+  fontSize: "16px",
+  cursor: "pointer",
+  backdropFilter: "blur(6px)",
+  transition: `opacity ${transition.fast}`,
+  "&:hover": { opacity: 0.8 },
+  "&:active": { opacity: 0.6 },
 });
 
 const bannerEntrance = keyframes({

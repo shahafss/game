@@ -44,15 +44,26 @@ const PROJECTILE_POOL_CAPACITY = 1024;
 const GEM_POOL_CAPACITY = 1_000;
 
 /**
- * RunScene — M7 wave loop with Boss/Chest/Loot systems.
+ * Module-level flag so that a cmd:start-run fired while the scene is
+ * restarting (or before create() is called) is not lost.
+ */
+let pendingStart = false;
+
+/**
+ * RunScene — M8 with waiting-for-start state.
  *
- * New in M7:
- *   - BossDirector: spawns crimson bosses on wave % 10, drops chests on kill.
- *   - SpawnDirector: weighted archetype rolls, delegates boss spawns.
- *   - Three new physics overlaps: projectile↔boss, player↔boss, player↔chest.
- *   - Enemy gold is accumulated per kill and flushed at run end.
- *   - Player death triggers endRun() → run:ended bridge event.
- *   - meta:loot-granted bridge events are forwarded to useGameState.grantLoot().
+ * The scene is always loaded when Phaser boots (so the canvas and camera
+ * are ready) but all gameplay systems are frozen until cmd:start-run
+ * arrives. This prevents enemies spawning while the user is in the lobby.
+ *
+ * Control flow:
+ *   lobby:   waitingForStart = true  → update() no-ops
+ *   start:   cmd:start-run → waitingForStart = false → run:started emitted
+ *   in-run:  normal update loop
+ *   pause:   cmd:pause → scene.pause() + run:paused
+ *   resume:  cmd:resume → scene.resume() + run:resumed
+ *   end:     player dies / cmd:end-run → endRun() → run:ended
+ *   restart: cmd:restart-run → pendingStart=true → scene.restart()
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player;
@@ -75,8 +86,9 @@ export class RunScene extends Phaser.Scene {
   private lastCombatEmit = 0;
   private playerHurtCooldownMs = 0;
   private bossHurtCooldownMs = 0;
-  private runGold = 0;       // gold accumulated from enemy kills this run
+  private runGold = 0;
   private runEnded = false;
+  private waitingForStart = true;
   private readonly unsubs: Array<() => void> = [];
 
   constructor() {
@@ -86,6 +98,10 @@ export class RunScene extends Phaser.Scene {
   create(): void {
     this.runEnded = false;
     this.runGold = 0;
+    this.lastHpEmit = 0;
+    this.lastCombatEmit = 0;
+    this.playerHurtCooldownMs = 0;
+    this.bossHurtCooldownMs = 0;
 
     this.buildTileTexture();
     this.buildParticleTexture();
@@ -108,8 +124,6 @@ export class RunScene extends Phaser.Scene {
 
     this.buildDeathEmitter();
 
-    // BossDirector and GearDropSystem must exist before CombatSystem and
-    // SpawnDirector so they can be passed in as dependencies.
     this.bossDir = new BossDirector(this, this.player);
     this.gearDrops = new GearDropSystem(this);
 
@@ -130,12 +144,18 @@ export class RunScene extends Phaser.Scene {
     });
 
     this.wireOverlaps();
+    this.wireCommands();
+    this.wireEscKey();
 
     const gameState = useGameState();
 
-    // Keep player stats in sync with meta-game changes
+    // Keep player stats in sync with meta-game gear changes ONLY while
+    // waiting for start — during a run, gear changes should not reset
+    // run bonuses (addRunBonus/addRunMultiplier are cumulative).
     const unsubState = gameState.subscribe((snapshot) => {
-      this.player.applyStats(snapshot.stats);
+      if (this.waitingForStart) {
+        this.player.applyStats(snapshot.stats);
+      }
       this.player.updateAppearance({
         inventory: snapshot.inventory,
         equipped: snapshot.equipped,
@@ -143,7 +163,6 @@ export class RunScene extends Phaser.Scene {
     });
     this.unsubs.push(unsubState);
 
-    // Bridge: when BossDirector emits meta:loot-granted, persist to state
     const unsubLoot = phaserBridge.on("meta:loot-granted", (event) => {
       gameState.grantLoot(event.items, event.gold, event.diamonds);
     });
@@ -152,8 +171,76 @@ export class RunScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
     this.events.once(Phaser.Scenes.Events.DESTROY, () => this.teardown());
 
-    phaserBridge.emit({ type: "run:started" });
+    // If a start was requested before/during scene restart, begin immediately.
+    if (pendingStart) {
+      pendingStart = false;
+      this.beginRun();
+    } else {
+      this.waitingForStart = true;
+    }
+  }
+
+  /** Transitions from lobby-idle to active gameplay. */
+  private beginRun(): void {
+    this.waitingForStart = false;
     this.emitHpNow();
+    this.emitStatsNow();
+    phaserBridge.emit({ type: "run:started" });
+  }
+
+  /** Wire all Vue→Phaser command bridge listeners. */
+  private wireCommands(): void {
+    const unsubStart = phaserBridge.on("cmd:start-run", () => {
+      if (!this.waitingForStart) {
+        // Already running — ignore duplicate starts.
+        return;
+      }
+      this.beginRun();
+    });
+    this.unsubs.push(unsubStart);
+
+    const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
+      pendingStart = true;
+      this.scene.restart();
+    });
+    this.unsubs.push(unsubRestart);
+
+    const unsubEnd = phaserBridge.on("cmd:end-run", () => {
+      if (!this.waitingForStart && !this.runEnded) {
+        this.endRun();
+      }
+    });
+    this.unsubs.push(unsubEnd);
+
+    const unsubPause = phaserBridge.on("cmd:pause", () => {
+      if (this.waitingForStart || this.runEnded) return;
+      if (!this.scene.isPaused()) {
+        this.scene.pause();
+        phaserBridge.emit({ type: "run:paused" });
+      }
+    });
+    this.unsubs.push(unsubPause);
+
+    const unsubResume = phaserBridge.on("cmd:resume", () => {
+      if (this.scene.isPaused()) {
+        this.scene.resume();
+        phaserBridge.emit({ type: "run:resumed" });
+      }
+    });
+    this.unsubs.push(unsubResume);
+  }
+
+  /** ESC key emits cmd:pause (desktop convenience). */
+  private wireEscKey(): void {
+    const esc = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC);
+    esc?.on("down", () => {
+      if (this.waitingForStart || this.runEnded) return;
+      if (this.scene.isPaused()) {
+        phaserBridge.emit({ type: "cmd:resume" });
+      } else {
+        phaserBridge.emit({ type: "cmd:pause" });
+      }
+    });
   }
 
   /**
@@ -170,7 +257,7 @@ export class RunScene extends Phaser.Scene {
    *  10. Check player death → end run.
    */
   update(_time: number, delta: number): void {
-    if (this.runEnded) return;
+    if (this.waitingForStart || this.runEnded) return;
 
     const vector = this.input$.readVector(this.vectorScratch);
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX);
@@ -412,6 +499,22 @@ export class RunScene extends Phaser.Scene {
       type: "run:hp-changed",
       hp: this.player.hp,
       max: this.player.maxHp,
+    });
+  }
+
+  emitStatsNow(): void {
+    phaserBridge.emit({
+      type: "run:stats-changed",
+      stats: {
+        atk: this.player.atk,
+        hp: this.player.maxHp,
+        def: 0,
+        moveSpeed: this.player.moveSpeed,
+        attackSpeed: this.player.attackSpeed,
+        critChance: this.player.critChance,
+        critDmg: this.player.critDmg,
+        pickupRadius: this.player.pickupRadius,
+      },
     });
   }
 

@@ -1,6 +1,9 @@
 import type { SkillCard } from "@/types/skills";
 import type { Item } from "@/types/item";
 import type { CurrencyDelta } from "@/types/currency";
+import type { StageId } from "@/types/ids";
+import type { Difficulty } from "@/types/stages";
+import type { CharacterStats } from "@/types/character";
 
 export interface RunRewards {
   currency: CurrencyDelta;
@@ -26,13 +29,16 @@ export type BridgeEvent =
   | { type: "run:resumed" }
   | { type: "run:started" }
   | { type: "run:ended"; survivedWaves: number; rewards: RunRewards }
+  | { type: "run:stats-changed"; stats: CharacterStats }
   | { type: "meta:chest-opened"; rewards: RunRewards }
   | { type: "meta:loot-granted"; items: Item[]; gold: number; diamonds: number }
   | { type: "meta:item-upgraded"; itemBaseId: string; newLevel: number; success: boolean }
   | { type: "meta:item-dismantled"; baseId: string; refunded: CurrencyDelta }
   | { type: "cmd:pause" }
   | { type: "cmd:resume" }
-  | { type: "cmd:start-run" }
+  | { type: "cmd:start-run"; stageId: StageId; difficulty: Difficulty }
+  | { type: "cmd:restart-run" }
+  | { type: "cmd:return-to-lobby" }
   | { type: "cmd:end-run" }
   | { type: "cmd:select-levelup-card"; cardKey: string }
   | { type: "cmd:apply-joystick"; x: number; y: number };

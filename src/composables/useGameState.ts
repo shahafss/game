@@ -1,12 +1,13 @@
 import { computed, reactive, readonly, ref, toRaw, watch } from "vue";
 import { nanoid } from "nanoid";
 import type { Item, EquipSlot, Rarity } from "@/types/item";
-import type { ItemId } from "@/types/ids";
+import type { ItemId, StageId } from "@/types/ids";
 import { toItemId } from "@/types/ids";
 import type { CurrencyDelta } from "@/types/currency";
 import type { CharacterStats } from "@/types/character";
 import type { SaveFileV1 } from "@/types/save";
-import { createEmptySave } from "@/types/save";
+import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save";
+import type { Difficulty } from "@/types/stages";
 import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog";
 import { RARITY_CONFIG } from "@/data/rarity.config";
 import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence";
@@ -20,6 +21,9 @@ interface GameStateContainer {
   skillTree: Record<string, number>;
   highestWave: number;
   updatedAt: number;
+  unlockedStages: StageId[];
+  selectedStage: StageId;
+  selectedDifficulty: Difficulty;
 }
 
 interface GameStateSnapshot {
@@ -30,6 +34,9 @@ interface GameStateSnapshot {
   skillTree: Record<string, number>;
   highestWave: number;
   stats: CharacterStats;
+  unlockedStages: StageId[];
+  selectedStage: StageId;
+  selectedDifficulty: Difficulty;
 }
 
 export interface CreateItemOptions {
@@ -43,6 +50,9 @@ type Listener = (snapshot: GameStateSnapshot) => void;
 
 const initial: GameStateContainer = {
   ...createEmptySave(),
+  unlockedStages: [DEFAULT_STAGE_ID],
+  selectedStage: DEFAULT_STAGE_ID,
+  selectedDifficulty: DEFAULT_DIFFICULTY,
 };
 
 const state = reactive<GameStateContainer>(initial);
@@ -95,6 +105,9 @@ const toSnapshot = (): GameStateSnapshot => {
     skillTree: { ...state.skillTree },
     highestWave: state.highestWave,
     stats: computeCharacterStats({ inventory, equipped }),
+    unlockedStages: [...state.unlockedStages],
+    selectedStage: state.selectedStage,
+    selectedDifficulty: state.selectedDifficulty,
   };
 };
 
@@ -110,6 +123,9 @@ const toSaveFile = (): SaveFileV1 => ({
   skillTree: { ...toRaw(state.skillTree) },
   highestWave: state.highestWave,
   updatedAt: Date.now(),
+  unlockedStages: [...toRaw(state.unlockedStages)],
+  selectedStage: state.selectedStage,
+  selectedDifficulty: state.selectedDifficulty,
 });
 
 const notifyListeners = (): void => {
@@ -154,6 +170,9 @@ const hydrate = async (): Promise<void> => {
   state.skillTree = { ...save.skillTree };
   state.highestWave = save.highestWave;
   state.updatedAt = save.updatedAt;
+  state.unlockedStages = save.unlockedStages.length > 0 ? [...save.unlockedStages] : [DEFAULT_STAGE_ID];
+  state.selectedStage = save.selectedStage ?? DEFAULT_STAGE_ID;
+  state.selectedDifficulty = save.selectedDifficulty ?? DEFAULT_DIFFICULTY;
   isReady.value = true;
 };
 
@@ -255,6 +274,20 @@ export const upsertSkillTreeNode = (nodeId: string, level: number): void => {
   state.skillTree[nodeId] = level;
 };
 
+export const setSelectedStage = (stageId: StageId): void => {
+  state.selectedStage = stageId;
+};
+
+export const setSelectedDifficulty = (difficulty: Difficulty): void => {
+  state.selectedDifficulty = difficulty;
+};
+
+export const unlockStage = (stageId: StageId): void => {
+  if (!state.unlockedStages.includes(stageId)) {
+    state.unlockedStages.push(stageId);
+  };
+};
+
 export const resetProgress = async (): Promise<void> => {
   const fresh = createEmptySave();
   state.gold = fresh.gold;
@@ -264,6 +297,9 @@ export const resetProgress = async (): Promise<void> => {
   state.skillTree = {};
   state.highestWave = 0;
   state.updatedAt = Date.now();
+  state.unlockedStages = [DEFAULT_STAGE_ID];
+  state.selectedStage = DEFAULT_STAGE_ID;
+  state.selectedDifficulty = DEFAULT_DIFFICULTY;
   await wipeSave();
 };
 
@@ -301,6 +337,9 @@ export const useGameState = () => ({
   grantLoot,
   recordHighestWave,
   upsertSkillTreeNode,
+  setSelectedStage,
+  setSelectedDifficulty,
+  unlockStage,
   resetProgress,
   flushSave,
   subscribe,

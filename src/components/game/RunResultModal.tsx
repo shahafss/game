@@ -1,6 +1,9 @@
 import { defineComponent, ref, onMounted } from "vue";
 import { css } from "@emotion/css";
 import { useBridge } from "@/composables/useBridge";
+import { useRunSession } from "@/composables/useRunSession";
+import { useStageManager } from "@/composables/useStageManager";
+import { useGameState } from "@/composables/useGameState";
 import {
   colors,
   fontSize,
@@ -34,7 +37,11 @@ export const RunResultModal = defineComponent({
   name: "RunResultModal",
   setup() {
     const bridge = useBridge();
+    const runSession = useRunSession();
+    const stageManager = useStageManager();
+    const game = useGameState();
     const visible = ref(false);
+    const newlyUnlockedStages = ref<string[]>([]);
     const summary = ref<RunSummary>({
       survivedWaves: 0,
       items: [],
@@ -50,12 +57,20 @@ export const RunResultModal = defineComponent({
           gold: (event.rewards.currency?.gold ?? 0),
           diamonds: (event.rewards.currency?.diamonds ?? 0),
         };
+        game.recordHighestWave(event.survivedWaves);
+        const unlocked = stageManager.evaluateUnlocks();
+        newlyUnlockedStages.value = unlocked.map((id) => {
+          const stage = stageManager.getStage(id);
+          return stage?.name ?? id;
+        });
         visible.value = true;
       });
     });
 
     const handleContinue = (): void => {
       visible.value = false;
+      newlyUnlockedStages.value = [];
+      runSession.endRun();
     };
 
     const rarityLabel: Record<string, string> = {
@@ -70,6 +85,7 @@ export const RunResultModal = defineComponent({
       if (!visible.value) return null;
 
       const { survivedWaves, items, gold, diamonds } = summary.value;
+      const unlocked = newlyUnlockedStages.value;
 
       return (
         <div class={overlayStyle}>
@@ -123,6 +139,19 @@ export const RunResultModal = defineComponent({
                 <p class={emptyLootStyle}>No items found — defeat bosses to earn loot!</p>
               )}
             </div>
+
+            {/* ── Newly unlocked stages ── */}
+            {unlocked.length > 0 && (
+              <div class={unlockedSectionStyle}>
+                <h3 class={sectionTitleStyle}>New Stage Unlocked!</h3>
+                {unlocked.map((name) => (
+                  <div key={name} class={unlockedStageStyle}>
+                    <span>⚔</span>
+                    <span>{name}</span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* ── CTA ── */}
             <button
@@ -329,6 +358,27 @@ const emptyLootStyle = css({
   textAlign: "center",
   padding: spacing.lg,
   fontStyle: "italic",
+});
+
+const unlockedSectionStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.sm,
+  width: "100%",
+  padding: spacing.md,
+  background: `rgba(110,167,74,0.1)`,
+  border: `1px solid rgba(110,167,74,0.4)`,
+  borderRadius: radius.lg,
+});
+
+const unlockedStageStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.sm,
+  fontSize: fontSize.sm,
+  fontWeight: 700,
+  color: "#6ea74a",
+  letterSpacing: "0.06em",
 });
 
 const continueButtonStyle = css({

@@ -1,7 +1,12 @@
 import type { Item, EquipSlot } from "@/types/item";
-import type { ItemId } from "@/types/ids";
+import type { ItemId, StageId } from "@/types/ids";
+import type { Difficulty } from "@/types/stages";
+import { toStageId } from "@/types/ids";
 
 export const SAVE_VERSION = 1 as const;
+
+export const DEFAULT_STAGE_ID: StageId = toStageId("stage_1");
+export const DEFAULT_DIFFICULTY: Difficulty = "normal";
 
 export interface SaveFileV1 {
   version: typeof SAVE_VERSION;
@@ -12,6 +17,9 @@ export interface SaveFileV1 {
   skillTree: Record<string, number>;
   highestWave: number;
   updatedAt: number;
+  unlockedStages: StageId[];
+  selectedStage: StageId;
+  selectedDifficulty: Difficulty;
 }
 
 export type SaveFile = SaveFileV1;
@@ -25,6 +33,9 @@ export const createEmptySave = (): SaveFileV1 => ({
   skillTree: {},
   highestWave: 0,
   updatedAt: Date.now(),
+  unlockedStages: [DEFAULT_STAGE_ID],
+  selectedStage: DEFAULT_STAGE_ID,
+  selectedDifficulty: DEFAULT_DIFFICULTY,
 });
 
 export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
@@ -42,3 +53,14 @@ export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
     typeof candidate.highestWave === "number"
   );
 };
+
+/** Fill in defaults for fields added after initial V1 release. */
+export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
+  ...createEmptySave(),
+  ...save,
+  unlockedStages: Array.isArray(save.unlockedStages) && save.unlockedStages.length > 0
+    ? save.unlockedStages
+    : [DEFAULT_STAGE_ID],
+  selectedStage: save.selectedStage ?? DEFAULT_STAGE_ID,
+  selectedDifficulty: save.selectedDifficulty ?? DEFAULT_DIFFICULTY,
+});
