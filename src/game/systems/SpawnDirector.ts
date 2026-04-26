@@ -1,13 +1,25 @@
 import type * as Phaser from "phaser";
 import { phaserBridge } from "@/game/PhaserBridge";
-import { buildWaveDefinition, scaleEnemyStats } from "@/data/waves.config";
+import {
+  buildWaveDefinition,
+  scaleEnemyStats,
+} from "@/data/waves.config";
+import type {
+  EnemyArchetype,
+  WaveComposition,
+} from "@/data/waves.config";
 import type { EnemyPool } from "@/game/pools/EnemyPool";
 import type { Player } from "@/game/entities/Player";
+import type { BossDirector } from "@/game/systems/BossDirector";
 
 const BREAK_DURATION_MS = 3_000;
 const WORLD_PAD = 48;
 const MIN_SPAWN_DIST = 220;
 const MAX_BATCH = 5;
+
+// Elite tint & scale applied after Enemy.spawn()
+const ELITE_TINT = 0xff8030;
+const ELITE_SCALE = 1.5;
 
 /** Phase within a single wave lifecycle. */
 type WavePhase = "spawning" | "waiting" | "break";
@@ -15,20 +27,23 @@ type WavePhase = "spawning" | "waiting" | "break";
 export interface SpawnDirectorOptions {
   worldMin: number;
   worldMax: number;
+  /** Optional BossDirector — wired in RunScene after both are created. */
+  bossDir?: BossDirector;
 }
 
 /**
- * M6 Wave Director.
+ * M7 Wave Director — extended from M6 with weighted archetype selection
+ * and Boss delegation.
  *
- * Lifecycle per wave:
- *   spawning → (all spawned) → waiting → (0 alive) → break (3 s) → next wave
+ * Lifecycle per wave (unchanged):
+ *   spawning → (all spawned) → waiting → (0 alive + 0 bosses) → break → next
  *
- * Enemy stats scale with the formula: Stat_New = Stat_Base × 1.15^(wave-1),
- * as defined by `scaleEnemyStats` in waves.config.ts.
- *
- * Bridge events emitted:
- *   run:wave-changed  — at the start of each new wave
- *   run:wave-break    — when the break period begins
+ * New in M7:
+ *   - `spawnOne()` rolls a weighted archetype from the wave composition.
+ *   - "boss" archetype is forwarded to BossDirector.spawnBoss().
+ *   - "elite" archetype spawns from EnemyPool with elite stats + orange tint.
+ *   - `tickWaiting()` also checks BossDirector.countAlive() so the break
+ *     phase only starts after the boss is defeated.
  */
 export class SpawnDirector {
   private readonly scene: Phaser.Scene;
@@ -36,6 +51,7 @@ export class SpawnDirector {
   private readonly player: Player;
   private readonly worldMin: number;
   private readonly worldMax: number;
+  private readonly bossDir?: BossDirector;
 
   private phase: WavePhase = "spawning";
   private waveNumber = 0;
@@ -44,6 +60,7 @@ export class SpawnDirector {
   private spawnIntervalMs = 200;
   private spawnTimer = 0;
   private breakTimer = 0;
+  private waveComposition: WaveComposition[] = [];
 
   constructor(
     scene: Phaser.Scene,
@@ -56,6 +73,7 @@ export class SpawnDirector {
     this.player = player;
     this.worldMin = opts.worldMin;
     this.worldMax = opts.worldMax;
+    this.bossDir = opts.bossDir;
     this.beginWave(1);
   }
 
@@ -86,7 +104,11 @@ export class SpawnDirector {
     this.spawnIntervalMs = def.spawnIntervalMs;
     this.spawnedThisWave = 0;
     this.spawnTimer = 0;
+    this.waveComposition = def.composition;
     this.phase = "spawning";
+
+    this.bossDir?.setWave(wave);
+
     phaserBridge.emit({
       type: "run:wave-changed",
       wave,
@@ -113,7 +135,9 @@ export class SpawnDirector {
   }
 
   private tickWaiting(): void {
-    if (this.enemies.countAlive() === 0) {
+    const enemiesLeft = this.enemies.countAlive();
+    const bossesLeft = this.bossDir?.countAlive() ?? 0;
+    if (enemiesLeft === 0 && bossesLeft === 0) {
       this.phase = "break";
       this.breakTimer = 0;
       phaserBridge.emit({ type: "run:wave-break", wave: this.waveNumber });
@@ -128,11 +152,40 @@ export class SpawnDirector {
   }
 
   private spawnOne(): void {
+    const { x, y } = this.pickEdgeSpawnPoint();
+    const archetype = this.pickArchetype();
+
+    // Boss waves: delegate entirely to BossDirector
+    if (archetype === "boss") {
+      this.bossDir?.spawnBoss(x, y);
+      return;
+    }
+
     const enemy = this.enemies.acquire();
     if (!enemy) return;
-    const { x, y } = this.pickEdgeSpawnPoint();
-    const stats = scaleEnemyStats("grunt", this.waveNumber);
+
+    const stats = scaleEnemyStats(archetype, this.waveNumber);
     enemy.spawn({ x, y, ...stats });
+
+    // Elite visual distinction: orange tint + 1.5× scale + isElite flag for drop rolls
+    if (archetype === "elite") {
+      enemy.isElite = true;
+      enemy.sprite.setTint(ELITE_TINT);
+      enemy.sprite.setScale(ELITE_SCALE);
+    }
+  }
+
+  /** Weighted random sample from the wave composition. */
+  private pickArchetype(): EnemyArchetype {
+    const comp = this.waveComposition;
+    let total = 0;
+    for (let i = 0; i < comp.length; i++) total += comp[i].weight;
+    let roll = Math.random() * total;
+    for (let i = 0; i < comp.length; i++) {
+      roll -= comp[i].weight;
+      if (roll <= 0) return comp[i].archetype;
+    }
+    return comp[comp.length - 1].archetype;
   }
 
   /**

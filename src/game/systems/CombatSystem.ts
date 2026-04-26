@@ -9,26 +9,44 @@ const PROJECTILE_LIFETIME_MS = 1400;
 const TARGET_RANGE = 520;
 const TARGET_RANGE_SQ = TARGET_RANGE * TARGET_RANGE;
 
+/**
+ * Minimal duck-typed interface satisfied by both Enemy and Boss.
+ * Keeps CombatSystem decoupled from concrete entity types.
+ */
+export interface Targetable {
+  alive: boolean;
+  readonly sprite: { x: number; y: number };
+}
+
 export interface CombatContext {
   player: Player;
   enemies: EnemyPool;
   projectiles: ProjectilePool;
+  /**
+   * Optional boss source. When provided, bosses are prioritised over
+   * regular enemies — if any boss is alive within TARGET_RANGE the
+   * player fires at the nearest boss, otherwise falls back to enemies.
+   */
+  bosses?: { allBosses: readonly Targetable[] };
 }
 
+const isAlive = (e: Targetable): boolean => e.alive;
+const positionOf = (e: Targetable): { x: number; y: number } => e.sprite;
+
+// Enemy satisfies Targetable — the pool stores Enemy[] so we need a typed cast helper
 const isEnemyAlive = (e: Enemy): boolean => e.alive;
 const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite;
 
 /**
  * Auto-fire combat loop.
  *
- * Cooldown derives from `player.attackSpeed` — in the base stat model
- * `attackSpeed` is shots-per-second, so cooldownMs = 1000 / attackSpeed.
- * Every tick past cooldown we scan the alive enemy list, pick the
- * nearest within TARGET_RANGE, and launch a projectile from the pool.
+ * Target priority (M7):
+ *   1. Nearest Boss within TARGET_RANGE (bosses are high-value targets).
+ *   2. Nearest regular Enemy within TARGET_RANGE (fallback).
  *
- * Damage formula (M5 brief):
- *   TotalDmg = PlayerAtk × CriticalMultiplier
- * where CriticalMultiplier = critDmg on crit, otherwise 1.
+ * Cooldown derives from `player.attackSpeed` (shots/second).
+ * Damage formula: TotalDmg = PlayerAtk × CritMultiplier
+ *   where CritMultiplier = critDmg on crit, 1 otherwise.
  */
 export class CombatSystem {
   private readonly ctx: CombatContext;
@@ -39,23 +57,31 @@ export class CombatSystem {
   }
 
   update(deltaMs: number): void {
-    const { player, enemies, projectiles } = this.ctx;
+    const { player, enemies, projectiles, bosses } = this.ctx;
     this.cooldownAccMs += deltaMs;
 
     const cooldownMs = 1000 / Math.max(0.1, player.attackSpeed);
     if (this.cooldownAccMs < cooldownMs) return;
 
     const origin = player.getWorldPosition();
-    const target = nearest(
-      origin,
-      enemies.all,
-      isEnemyAlive,
-      enemyPosition,
-      TARGET_RANGE_SQ,
-    );
+
+    // Boss priority: fire at nearest boss first when one is in range.
+    const bossAll = bosses?.allBosses ?? [];
+    const nearestBoss =
+      bossAll.length > 0
+        ? nearest(origin, bossAll, isAlive, positionOf, TARGET_RANGE_SQ)
+        : null;
+
+    // Fallback: nearest regular enemy.
+    const nearestEnemy = nearestBoss
+      ? null
+      : nearest(origin, enemies.all, isEnemyAlive, enemyPosition, TARGET_RANGE_SQ);
+
+    const target: Targetable | null = nearestBoss ?? nearestEnemy;
     if (!target) return;
 
     this.cooldownAccMs -= cooldownMs;
+    // Cap accumulated cooldown to one period so burst-fire can't happen
     if (this.cooldownAccMs > cooldownMs) {
       this.cooldownAccMs = cooldownMs;
     }

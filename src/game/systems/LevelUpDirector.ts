@@ -6,8 +6,8 @@ import { toSkillCardId } from "@/types/ids";
 import type { Player } from "@/game/entities/Player";
 import type { SkillCard } from "@/types/skills";
 
-/** XP required = XP_BASE × XP_GROWTH^(level-1)  (level 1 → 100 xp) */
-const XP_BASE = 100;
+/** XP required = XP_BASE × XP_GROWTH^(level-1)  (level 1 → 15 xp) */
+const XP_BASE = 15;
 const XP_GROWTH = 1.2;
 
 /** Number of skill cards offered per level-up. */

@@ -4,6 +4,7 @@ import { colors, fontSize, radius, shadow, spacing, zIndex } from "@/styles/toke
 import { Battlefield } from "@/components/game/Battlefield";
 import { EnhancementView } from "@/components/meta/EnhancementView";
 import { LevelUpModal } from "@/components/game/LevelUpModal";
+import { RunResultModal } from "@/components/game/RunResultModal";
 
 type AppView = "battle" | "blacksmith";
 
@@ -33,6 +34,9 @@ const App = defineComponent({
 
         {/* Level-up modal — always mounted, shows itself on run:levelup-offer */}
         <LevelUpModal />
+
+        {/* Post-run summary — shows itself on run:ended */}
+        <RunResultModal />
 
         <nav class={navStyle}>
           <button

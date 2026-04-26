@@ -27,6 +27,7 @@ export type BridgeEvent =
   | { type: "run:started" }
   | { type: "run:ended"; survivedWaves: number; rewards: RunRewards }
   | { type: "meta:chest-opened"; rewards: RunRewards }
+  | { type: "meta:loot-granted"; items: Item[]; gold: number; diamonds: number }
   | { type: "meta:item-upgraded"; itemBaseId: string; newLevel: number; success: boolean }
   | { type: "meta:item-dismantled"; baseId: string; refunded: CurrencyDelta }
   | { type: "cmd:pause" }

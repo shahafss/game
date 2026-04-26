@@ -69,6 +69,9 @@ export class Enemy implements Poolable {
   moveSpeed = 0;
   xpValue = 0;
   goldValue = 0;
+  /** True when this enemy was spawned as an Elite archetype. Used by RunScene
+   *  to determine drop chances on kill. Reset to false in spawn(). */
+  isElite = false;
 
   private hitFlashTimer = 0;
 
@@ -102,6 +105,7 @@ export class Enemy implements Poolable {
     this.moveSpeed = opts.moveSpeed;
     this.xpValue = opts.xpValue;
     this.goldValue = opts.goldValue;
+    this.isElite = false;
     this.hitFlashTimer = 0;
 
     const sprite = this.sprite;

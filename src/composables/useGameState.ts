@@ -238,6 +238,19 @@ export const recordHighestWave = (wave: number): void => {
   if (wave > state.highestWave) state.highestWave = wave;
 };
 
+/**
+ * Apply loot rewards earned during a run directly to persistent state.
+ * Called from RunScene when it receives a `meta:loot-granted` bridge event.
+ * Items are appended to inventory; currency is added (never goes below 0).
+ */
+export const grantLoot = (items: Item[], gold: number, diamonds: number): void => {
+  for (const item of items) {
+    state.inventory.push(item);
+  }
+  state.gold = clampAtZero(state.gold + gold);
+  state.diamonds = clampAtZero(state.diamonds + diamonds);
+};
+
 export const upsertSkillTreeNode = (nodeId: string, level: number): void => {
   state.skillTree[nodeId] = level;
 };
@@ -285,6 +298,7 @@ export const useGameState = () => ({
   updateItem,
   equipItem,
   unequipSlot,
+  grantLoot,
   recordHighestWave,
   upsertSkillTreeNode,
   resetProgress,

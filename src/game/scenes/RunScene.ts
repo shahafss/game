@@ -12,7 +12,13 @@ import { CombatSystem } from "@/game/systems/CombatSystem";
 import { SpawnDirector } from "@/game/systems/SpawnDirector";
 import { XpSystem } from "@/game/systems/XpSystem";
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector";
+import { BossDirector } from "@/game/systems/BossDirector";
+import { GearDropSystem } from "@/game/systems/GearDropSystem";
+import { goldForKill } from "@/game/systems/LootSystem";
 import { Enemy } from "@/game/entities/Enemy";
+import { Boss } from "@/game/entities/Boss";
+import { Chest } from "@/game/entities/Chest";
+import { GearDrop } from "@/game/entities/GearDrop";
 import { Projectile } from "@/game/entities/Projectile";
 
 const WORLD_HALF = 1500;
@@ -27,6 +33,7 @@ const PARTICLE_TEXTURE_KEY = "fx_particle";
 const HP_EMIT_INTERVAL_MS = 100;
 const COMBAT_STATS_EMIT_INTERVAL_MS = 500;
 const PLAYER_HURT_COOLDOWN_MS = 600;
+const BOSS_HURT_COOLDOWN_MS = 400;
 
 const COLOR_BORDER = 0x6b5e4b;
 const COLOR_BORDER_RIM = 0xe0b45a;
@@ -37,12 +44,15 @@ const PROJECTILE_POOL_CAPACITY = 1024;
 const GEM_POOL_CAPACITY = 1_000;
 
 /**
- * RunScene — M6 wave loop.
+ * RunScene — M7 wave loop with Boss/Chest/Loot systems.
  *
- * Owns the paper-doll Player, Enemy/Projectile/XpGem pools, CombatSystem,
- * SpawnDirector (wave-based), XpSystem (magnet + collect), and
- * LevelUpDirector (pause handshake). HP / XP / wave state are pushed to
- * Vue via the PhaserBridge at throttled intervals (≤10 Hz).
+ * New in M7:
+ *   - BossDirector: spawns crimson bosses on wave % 10, drops chests on kill.
+ *   - SpawnDirector: weighted archetype rolls, delegates boss spawns.
+ *   - Three new physics overlaps: projectile↔boss, player↔boss, player↔chest.
+ *   - Enemy gold is accumulated per kill and flushed at run end.
+ *   - Player death triggers endRun() → run:ended bridge event.
+ *   - meta:loot-granted bridge events are forwarded to useGameState.grantLoot().
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player;
@@ -56,12 +66,17 @@ export class RunScene extends Phaser.Scene {
   private spawner!: SpawnDirector;
   private xpSystem!: XpSystem;
   private levelUpDir!: LevelUpDirector;
+  private bossDir!: BossDirector;
+  private gearDrops!: GearDropSystem;
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter;
 
   private readonly vectorScratch = { x: 0, y: 0 };
   private lastHpEmit = 0;
   private lastCombatEmit = 0;
   private playerHurtCooldownMs = 0;
+  private bossHurtCooldownMs = 0;
+  private runGold = 0;       // gold accumulated from enemy kills this run
+  private runEnded = false;
   private readonly unsubs: Array<() => void> = [];
 
   constructor() {
@@ -69,6 +84,9 @@ export class RunScene extends Phaser.Scene {
   }
 
   create(): void {
+    this.runEnded = false;
+    this.runGold = 0;
+
     this.buildTileTexture();
     this.buildParticleTexture();
     this.buildBackground();
@@ -90,24 +108,32 @@ export class RunScene extends Phaser.Scene {
 
     this.buildDeathEmitter();
 
+    // BossDirector and GearDropSystem must exist before CombatSystem and
+    // SpawnDirector so they can be passed in as dependencies.
+    this.bossDir = new BossDirector(this, this.player);
+    this.gearDrops = new GearDropSystem(this);
+
     this.combat = new CombatSystem({
       player: this.player,
       enemies: this.enemies,
       projectiles: this.projectiles,
+      bosses: this.bossDir,
     });
 
-    // LevelUpDirector must exist before XpSystem (it receives collected XP).
     this.levelUpDir = new LevelUpDirector(this, this.player);
     this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY);
 
     this.spawner = new SpawnDirector(this, this.enemies, this.player, {
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
+      bossDir: this.bossDir,
     });
 
     this.wireOverlaps();
 
     const gameState = useGameState();
+
+    // Keep player stats in sync with meta-game changes
     const unsubState = gameState.subscribe((snapshot) => {
       this.player.applyStats(snapshot.stats);
       this.player.updateAppearance({
@@ -116,6 +142,12 @@ export class RunScene extends Phaser.Scene {
       });
     });
     this.unsubs.push(unsubState);
+
+    // Bridge: when BossDirector emits meta:loot-granted, persist to state
+    const unsubLoot = phaserBridge.on("meta:loot-granted", (event) => {
+      gameState.grantLoot(event.items, event.gold, event.diamonds);
+    });
+    this.unsubs.push(unsubLoot);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => this.teardown());
     this.events.once(Phaser.Scenes.Events.DESTROY, () => this.teardown());
@@ -132,10 +164,14 @@ export class RunScene extends Phaser.Scene {
    *   4. Tick combat (auto-fire nearest).
    *   5. Tick XP gem magnet + collect.
    *   6. Tick LevelUpDirector (XP emit throttle).
-   *   7. Tick wave spawner.
-   *   8. Emit throttled UI events.
+   *   7. Tick BossDirector (boss tracking + hit-flash).
+   *   8. Tick wave spawner.
+   *   9. Emit throttled UI events.
+   *  10. Check player death → end run.
    */
   update(_time: number, delta: number): void {
+    if (this.runEnded) return;
+
     const vector = this.input$.readVector(this.vectorScratch);
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX);
 
@@ -144,11 +180,11 @@ export class RunScene extends Phaser.Scene {
     this.projectiles.update(delta);
     this.combat.update(delta);
     this.xpSystem.update(delta);
+    this.bossDir.update(delta);
     this.spawner.update(delta);
 
-    if (this.playerHurtCooldownMs > 0) {
-      this.playerHurtCooldownMs -= delta;
-    }
+    if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= delta;
+    if (this.bossHurtCooldownMs > 0) this.bossHurtCooldownMs -= delta;
 
     this.lastHpEmit += delta;
     if (this.lastHpEmit >= HP_EMIT_INTERVAL_MS) {
@@ -161,13 +197,20 @@ export class RunScene extends Phaser.Scene {
       this.lastCombatEmit = 0;
       this.emitCombatStats();
     }
+
+    if (this.player.hp <= 0) {
+      this.endRun();
+    }
   }
+
+  // ─── Collision wiring ─────────────────────────────────────────────────────
 
   /**
    * One-time collider wiring. Disabled physics bodies are skipped by
    * arcade — we pay zero per-frame cost for dead entities.
    */
   private wireOverlaps(): void {
+    // Projectile → Enemy
     this.physics.add.overlap(
       this.projectiles.group,
       this.enemies.group,
@@ -187,6 +230,27 @@ export class RunScene extends Phaser.Scene {
       },
     );
 
+    // Projectile → Boss
+    this.physics.add.overlap(
+      this.projectiles.group,
+      this.bossDir.bossGroup,
+      (projSprite, bossSprite) => {
+        const projectile = (projSprite as Phaser.Physics.Arcade.Sprite).getData(
+          "entity",
+        ) as Projectile | undefined;
+        const boss = (bossSprite as Phaser.Physics.Arcade.Sprite).getData(
+          "entity",
+        ) as Boss | undefined;
+        if (!projectile || !boss) return;
+        if (!projectile.alive || !boss.alive) return;
+
+        const lethal = boss.applyDamage(projectile.damage);
+        this.projectiles.release(projectile);
+        if (lethal) this.onBossKilled(boss);
+      },
+    );
+
+    // Player → Enemy contact damage
     this.physics.add.overlap(
       this.player.container,
       this.enemies.group,
@@ -202,17 +266,121 @@ export class RunScene extends Phaser.Scene {
         this.emitHpNow();
       },
     );
+
+    // Player → Boss contact damage
+    this.physics.add.overlap(
+      this.player.container,
+      this.bossDir.bossGroup,
+      (_playerObj, bossSprite) => {
+        const boss = (bossSprite as Phaser.Physics.Arcade.Sprite).getData(
+          "entity",
+        ) as Boss | undefined;
+        if (!boss || !boss.alive) return;
+        if (this.bossHurtCooldownMs > 0) return;
+
+        this.player.takeDamage(boss.damage);
+        this.bossHurtCooldownMs = BOSS_HURT_COOLDOWN_MS;
+        this.emitHpNow();
+      },
+    );
+
+    // Player → Chest (open on touch)
+    this.physics.add.overlap(
+      this.player.container,
+      this.bossDir.chestGroup,
+      (_playerObj, chestSprite) => {
+        const chest = (chestSprite as Phaser.Physics.Arcade.Sprite).getData(
+          "entity",
+        ) as Chest | undefined;
+        if (!chest || !chest.alive || chest.isOpen) return;
+        this.bossDir.openChest(chest);
+      },
+    );
+
+    // Player → Ground gear drop (collect on touch)
+    this.physics.add.overlap(
+      this.player.container,
+      this.gearDrops.group,
+      (_playerObj, dropSprite) => {
+        const drop = (dropSprite as Phaser.Physics.Arcade.Sprite).getData(
+          "entity",
+        ) as GearDrop | undefined;
+        if (!drop || !drop.alive || drop.isCollected) return;
+        this.gearDrops.collectDrop(drop);
+      },
+    );
   }
+
+  // ─── Kill / end-run logic ──────────────────────────────────────────────────
 
   private onEnemyKilled(enemy: Enemy): void {
     const x = enemy.sprite.x;
     const y = enemy.sprite.y;
     const xp = enemy.xpValue;
+    const isElite = enemy.isElite;
     this.deathEmitter.explode(6, x, y);
+    this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave);
     this.enemies.release(enemy);
     this.xpSystem.spawnGem(x, y, xp);
+    // Gear drop chance: 1% regular, 5% elite
+    this.gearDrops.tryDropFromEnemy(x, y, isElite);
     phaserBridge.emit({ type: "run:enemy-killed", x, y, xp });
   }
+
+  /**
+   * Called when a projectile kills a boss. Captures stats before releasing
+   * the entity, then delegates visual/chest logic to BossDirector.
+   */
+  private onBossKilled(boss: Boss): void {
+    const x = boss.sprite.x;
+    const y = boss.sprite.y;
+    const xp = boss.xpValue;
+    const goldValue = boss.goldValue;
+    // BossDirector fires the death burst and drops a chest
+    this.bossDir.onBossKilled(boss, x, y);
+    // Spawn XP gems at the boss's death position
+    this.xpSystem.spawnGem(x, y, xp);
+    this.runGold += goldForKill(goldValue, this.spawner.currentWave);
+    phaserBridge.emit({ type: "run:enemy-killed", x, y, xp });
+  }
+
+  private endRun(): void {
+    if (this.runEnded) return;
+    this.runEnded = true;
+
+    const wave = this.spawner.currentWave;
+    const gs = useGameState();
+
+    // Persist enemy kill gold + highest wave to permanent state
+    gs.recordHighestWave(wave);
+    if (this.runGold > 0) {
+      gs.addCurrency({ gold: this.runGold });
+    }
+
+    // Merge loot from all sources: boss chests + ground gear drops
+    const chestLoot = this.bossDir.totalRunLoot;
+    const dropLoot = this.gearDrops.totalRunLoot;
+    const allItems = [...chestLoot.items, ...dropLoot.items];
+    const totalGold = chestLoot.gold + dropLoot.gold + this.runGold;
+    const totalDiamonds = chestLoot.diamonds + dropLoot.diamonds;
+
+    phaserBridge.emit({
+      type: "run:ended",
+      survivedWaves: wave,
+      rewards: {
+        currency: { gold: totalGold, diamonds: totalDiamonds },
+        items: allItems,
+        xp: 0,
+      },
+    });
+
+    // Brief delay before pausing so the modal renders against the live frame
+    this.time.delayedCall(80, () => {
+      if (!this.scene.isPaused()) this.scene.pause();
+    });
+  }
+
+  // ─── Particle / texture builders ──────────────────────────────────────────
 
   private buildDeathEmitter(): void {
     this.deathEmitter = this.add.particles(0, 0, PARTICLE_TEXTURE_KEY, {
@@ -237,6 +405,8 @@ export class RunScene extends Phaser.Scene {
     g.destroy();
   }
 
+  // ─── Bridge helpers ───────────────────────────────────────────────────────
+
   private emitHpNow(): void {
     phaserBridge.emit({
       type: "run:hp-changed",
@@ -254,6 +424,8 @@ export class RunScene extends Phaser.Scene {
     });
   }
 
+  // ─── State helpers ────────────────────────────────────────────────────────
+
   private readLiveStats(): CharacterStats {
     return useGameState().snapshot().stats;
   }
@@ -265,6 +437,8 @@ export class RunScene extends Phaser.Scene {
     const snap = useGameState().snapshot();
     return { inventory: snap.inventory, equipped: snap.equipped };
   }
+
+  // ─── Background / border builders ────────────────────────────────────────
 
   private buildTileTexture(): void {
     if (this.textures.exists(TILE_TEXTURE_KEY)) return;
@@ -330,6 +504,8 @@ export class RunScene extends Phaser.Scene {
     this.worldBorder.strokeRect(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE);
   }
 
+  // ─── Teardown ─────────────────────────────────────────────────────────────
+
   private teardown(): void {
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
@@ -338,5 +514,7 @@ export class RunScene extends Phaser.Scene {
     this.projectiles?.releaseAll();
     this.xpSystem?.releaseAll();
     this.levelUpDir?.destroy();
+    this.bossDir?.releaseAll();
+    this.gearDrops?.releaseAll();
   }
 }

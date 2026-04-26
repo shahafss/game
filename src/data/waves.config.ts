@@ -102,8 +102,8 @@ export const ENEMY_ARCHETYPE_STATS: Record<EnemyArchetype, EnemyArchetypeStats> 
   runner: { hp: 8, damage: 4, moveSpeed: 130, xpValue: 1, goldValue: 1 },
   brute: { hp: 40, damage: 14, moveSpeed: 55, xpValue: 3, goldValue: 4 },
   caster: { hp: 20, damage: 10, moveSpeed: 65, xpValue: 3, goldValue: 4 },
-  elite: { hp: 120, damage: 22, moveSpeed: 75, xpValue: 15, goldValue: 20 },
-  boss: { hp: 1200, damage: 35, moveSpeed: 60, xpValue: 120, goldValue: 200 },
+  elite: { hp: 120, damage: 22, moveSpeed: 75, xpValue: 5, goldValue: 20 },
+  boss: { hp: 1200, damage: 35, moveSpeed: 60, xpValue: 25, goldValue: 200 },
 };
 
 /**
