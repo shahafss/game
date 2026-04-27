@@ -7,7 +7,7 @@ import { ShopView } from "@/components/meta/ShopView"
 import { EnhancementView } from "@/components/meta/EnhancementView"
 import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
-import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
+import { colors, radius, shadow, transition, zIndex } from "@/styles/tokens"
 
 type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
 

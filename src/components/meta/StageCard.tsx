@@ -1,7 +1,7 @@
 import { defineComponent, type PropType } from "vue"
 import { css } from "@emotion/css"
 import type { StageConfig } from "@/types/stages"
-import type { StageId } from "@/types/ids"
+import type { Difficulty } from "@/types/stages"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const StageCard = defineComponent({
@@ -15,19 +15,19 @@ export const StageCard = defineComponent({
       type: Boolean,
       default: false,
     },
-    selected: {
-      type: Boolean,
-      default: false,
+    selectedDifficulty: {
+      type: String as PropType<Difficulty>,
+      default: undefined,
+    },
+    highestWave: {
+      type: Number,
+      default: 0,
     },
   },
   emits: {
-    select: (_id: StageId) => true,
+    difficulty: (_d: Difficulty) => true,
   },
   setup(props, { emit }) {
-    const handleClick = (): void => {
-      if (props.unlocked) emit("select", props.stage.id)
-    }
-
     const unlockHint = (): string => {
       const cond = props.stage.unlockCondition
       if (!cond) return ""
@@ -35,35 +35,52 @@ export const StageCard = defineComponent({
       return "Complete previous stage"
     }
 
+    const handleDifficulty = (d: Difficulty): void => {
+      emit("difficulty", d)
+    }
+
     return () => {
-      const { stage, unlocked, selected } = props
+      const { stage, unlocked, selectedDifficulty, highestWave } = props
       return (
-        <button
-          type="button"
-          class={cardStyle(unlocked, selected)}
-          onClick={handleClick}
-          disabled={!unlocked}
-        >
-          <div class={thumbnailStyle(unlocked)}>
-            {unlocked ? (
-              <span class={thumbnailIconStyle}>⚔</span>
-            ) : (
-              <span class={thumbnailIconStyle}>🔒</span>
-            )}
-          </div>
+        <div class={cardStyle(unlocked)}>
+          <div class={topRowStyle}>
+            <div class={thumbnailStyle(unlocked)}>
+              {unlocked ? (
+                <span class={thumbnailIconStyle}>⚔</span>
+              ) : (
+                <span class={thumbnailIconStyle}>🔒</span>
+              )}
+            </div>
 
-          <div class={infoStyle}>
-            <span class={nameStyle(unlocked)}>{stage.name}</span>
-            <span class={descStyle}>{stage.description}</span>
+            <div class={infoStyle}>
+              <span class={nameStyle(unlocked)}>{stage.name}</span>
+              <span class={descStyle}>{stage.description}</span>
 
-            <div class={metaRowStyle}>
-              <span class={wavePillStyle(unlocked)}>{stage.waveCount} Waves</span>
-              {!unlocked && <span class={lockHintStyle}>{unlockHint()}</span>}
+              <div class={metaRowStyle}>
+                <span class={wavePillStyle(unlocked)}>{stage.waveCount} Waves</span>
+                {!unlocked && <span class={lockHintStyle}>{unlockHint()}</span>}
+                {unlocked && highestWave > 0 && (
+                  <span class={wavePillStyle(true)}>Best: Wave {highestWave}</span>
+                )}
+              </div>
             </div>
           </div>
 
-          {selected && unlocked && <div class={selectedBadgeStyle}>SELECTED</div>}
-        </button>
+          {unlocked && selectedDifficulty !== undefined && (
+            <div class={diffRowStyle}>
+              {(["normal", "hard"] as Difficulty[]).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  class={diffBtnStyle(selectedDifficulty === d, d === "hard")}
+                  onClick={() => handleDifficulty(d)}
+                >
+                  {d === "normal" ? "⚔ Normal" : "💀 Hard"}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
       )
     }
   },
@@ -71,34 +88,28 @@ export const StageCard = defineComponent({
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
-const cardStyle = (unlocked: boolean, selected: boolean) =>
+const cardStyle = (unlocked: boolean) =>
   css({
     display: "flex",
-    alignItems: "center",
-    gap: spacing.md,
+    flexDirection: "column",
+    gap: spacing.sm,
     width: "100%",
     padding: spacing.md,
-    background: selected
-      ? `linear-gradient(135deg, rgba(212,165,72,0.18), rgba(212,165,72,0.06))`
-      : unlocked
-        ? `rgba(36, 25, 15, 0.9)`
-        : `rgba(20, 16, 10, 0.6)`,
-    border: selected ? `1px solid ${colors.borderStrong}` : `1px solid ${colors.border}`,
+    background: unlocked
+      ? `linear-gradient(135deg, rgba(212,165,72,0.12), rgba(212,165,72,0.04))`
+      : `rgba(20, 16, 10, 0.6)`,
+    border: `1px solid ${unlocked ? colors.borderStrong : colors.border}`,
     borderRadius: radius.lg,
-    textAlign: "left",
-    cursor: unlocked ? "pointer" : "not-allowed",
-    opacity: unlocked ? 1 : 0.55,
-    transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
-    boxShadow: selected ? shadow.glow(colors.accentSoft) : "none",
-    position: "relative",
-    "&:hover:not(:disabled)": {
-      transform: "translateY(-2px)",
-      boxShadow: shadow.glow(colors.accentSoft),
-    },
-    "&:active:not(:disabled)": {
-      transform: "translateY(0)",
-    },
+    opacity: unlocked ? 1 : 0.6,
+    boxShadow: unlocked ? shadow.glow(colors.accentSoft) : "none",
+    boxSizing: "border-box",
   })
+
+const topRowStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.md,
+})
 
 const thumbnailStyle = (unlocked: boolean) =>
   css({
@@ -170,15 +181,29 @@ const lockHintStyle = css({
   fontStyle: "italic",
 })
 
-const selectedBadgeStyle = css({
-  position: "absolute",
-  top: spacing.sm,
-  right: spacing.sm,
-  padding: `${spacing.xxs} ${spacing.sm}`,
-  background: `linear-gradient(135deg, ${colors.gold}, #a97728)`,
-  borderRadius: radius.pill,
-  fontSize: "9px",
-  fontWeight: 900,
-  letterSpacing: "0.14em",
-  color: colors.stoneDark,
+const diffRowStyle = css({
+  display: "flex",
+  gap: spacing.xs,
 })
+
+const diffBtnStyle = (active: boolean, isDanger: boolean) =>
+  css({
+    flex: 1,
+    padding: `${spacing.sm} ${spacing.md}`,
+    borderRadius: radius.md,
+    fontSize: fontSize.sm,
+    fontWeight: 700,
+    letterSpacing: "0.06em",
+    cursor: "pointer",
+    transition: `background ${transition.fast}, color ${transition.fast}`,
+    background: active
+      ? isDanger
+        ? `linear-gradient(135deg, #6b0f0f, #a01b1b)`
+        : `linear-gradient(135deg, rgba(212,165,72,0.3), rgba(212,165,72,0.1))`
+      : `rgba(36, 25, 15, 0.6)`,
+    border: active
+      ? `1px solid ${isDanger ? "#a01b1b" : colors.borderStrong}`
+      : `1px solid ${colors.border}`,
+    color: active ? (isDanger ? "#ffaaaa" : colors.text) : colors.textMuted,
+    boxShadow: active && isDanger ? `0 0 12px rgba(160,27,27,0.4)` : "none",
+  })

@@ -14,13 +14,6 @@ type NodeState = "locked" | "available" | "unlocked"
 
 // ─── Sub-component: single passive skill node ────────────────────────────────
 
-interface PassiveNodeProps {
-  node: PassiveSkillNode
-  nodeState: NodeState
-  selected: boolean
-  onSelect: () => void
-}
-
 const PassiveSkillNodeCard = defineComponent({
   name: "PassiveSkillNodeCard",
   props: {

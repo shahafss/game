@@ -15,6 +15,7 @@ import { XpSystem } from "@/game/systems/XpSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
+import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
 import { Enemy } from "@/game/entities/Enemy"
 import { Boss } from "@/game/entities/Boss"
@@ -97,6 +98,7 @@ export class RunScene extends Phaser.Scene {
   private levelUpDir!: LevelUpDirector
   private bossDir!: BossDirector
   private gearDrops!: GearDropSystem
+  private specialSkills!: SpecialSkillSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
   private readonly vectorScratch = { x: 0, y: 0 }
@@ -215,6 +217,14 @@ export class RunScene extends Phaser.Scene {
       onVictory: () => this.endRun(true),
     })
 
+    this.specialSkills = new SpecialSkillSystem(
+      this,
+      this.player,
+      this.enemies,
+      this.projectiles,
+      { onEnemyKilled: (enemy) => this.onEnemyKilled(enemy) }
+    )
+
     this.wireOverlaps()
     this.wireCommands()
     this.wireEscKey()
@@ -295,6 +305,8 @@ export class RunScene extends Phaser.Scene {
     // GameRoot.ts where it survives scene shutdown/restart cycles and drives
     // the SceneManager directly (game.scene.stop + game.scene.start).
 
+    this.unsubs.push(this.specialSkills.wireCommand())
+
     const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
       if (!this.currentStageId || this.currentWaveCount === undefined) return
       this.restartWithData({
@@ -359,16 +371,19 @@ export class RunScene extends Phaser.Scene {
   update(_time: number, delta: number): void {
     if (!this.isActive || this.waitingForStart || this.runEnded) return
 
+    const effectiveDelta = delta * this.specialSkills.timeScale
+
     const vector = this.input$.readVector(this.vectorScratch)
-    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX)
+    this.player.move(vector, effectiveDelta, WORLD_MIN, WORLD_MAX)
 
     const playerPos = this.player.getWorldPosition()
-    this.enemies.update(delta, playerPos.x, playerPos.y)
-    this.projectiles.update(delta)
-    this.combat.update(delta)
-    this.xpSystem.update(delta)
-    this.bossDir.update(delta)
-    this.spawner.update(delta)
+    this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
+    this.projectiles.update(effectiveDelta)
+    this.specialSkills.update()
+    this.combat.update(effectiveDelta)
+    this.xpSystem.update(effectiveDelta)
+    this.bossDir.update(effectiveDelta)
+    this.spawner.update(effectiveDelta)
 
     if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= delta
     if (this.bossHurtCooldownMs > 0) this.bossHurtCooldownMs -= delta
@@ -567,6 +582,10 @@ export class RunScene extends Phaser.Scene {
       gs.addCurrency({ gold: this.runGold })
     }
 
+    // Award hero XP: 50 per wave survived + 500 bonus for victory
+    const heroXp = wave * 50 + (victory ? 500 : 0)
+    gs.addHeroXp(gs.state.selectedHeroId, heroXp)
+
     // Merge loot from all sources: boss chests + ground gear drops
     const chestLoot = this.bossDir.totalRunLoot
     const dropLoot = this.gearDrops.totalRunLoot
@@ -582,7 +601,7 @@ export class RunScene extends Phaser.Scene {
       rewards: {
         currency: { gold: totalGold, diamonds: totalDiamonds },
         items: allItems,
-        xp: 0,
+        xp: heroXp,
       },
     })
 
@@ -807,5 +826,6 @@ export class RunScene extends Phaser.Scene {
 
     // Dispose systems that hold bridge subscriptions of their own.
     this.levelUpDir?.destroy()
+    this.specialSkills?.destroy()
   }
 }
