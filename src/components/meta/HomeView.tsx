@@ -29,10 +29,12 @@ export const HomeView = defineComponent({
 
       return (
         <div class={containerStyle}>
-          <HeroSelectCarousel />
-
-          <StageCarousel />
-
+          <div class={heroSelectCarouselContainerStyle}>
+            <HeroSelectCarousel />
+          </div>
+          <div class={stageCarouselContainerStyle}>
+            <StageCarousel />
+          </div>
           <div class={startWrapStyle}>
             <button
               type="button"
@@ -54,18 +56,28 @@ export const HomeView = defineComponent({
 
 const containerStyle = css({
   display: "flex",
+  alignItems: "center",
   flexDirection: "column",
-  gap: spacing.md,
-  padding: `${spacing.md} ${spacing.md}`,
+  justifyContent: "space-around",
+  padding: `${spacing.xl} ${spacing.md} ${spacing.md}`,
   height: "100%",
   boxSizing: "border-box",
   overflow: "hidden",
 })
 
+const stageCarouselContainerStyle = css({
+  width: "100%",
+  maxWidth: "26rem",
+})
+
+const heroSelectCarouselContainerStyle = css({
+  width: "100%",
+})
+
 const startWrapStyle = css({
   display: "flex",
   justifyContent: "center",
-  marginTop: "auto",
+  width: "100%",
   paddingBottom: spacing.sm,
 })
 

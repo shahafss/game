@@ -2,7 +2,7 @@ import { defineComponent } from "vue"
 import { css, keyframes } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { HERO_CONFIGS } from "@/data/heroes.config"
-import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
+import { colors, radius, spacing, transition } from "@/styles/tokens"
 
 const XP_PER_HERO_LEVEL = 1000
 
@@ -86,7 +86,6 @@ export const HeroSelectCarousel = defineComponent({
 
     return () => (
       <div class={wrapStyle}>
-        <span class={sectionLabelStyle}>HERO</span>
         <div class={rowStyle}>
           {HERO_CONFIGS.map((hero) => {
             const isSelected = game.state.selectedHeroId === hero.id
@@ -164,14 +163,6 @@ const wrapStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
-})
-
-const sectionLabelStyle = css({
-  fontSize: fontSize.xs,
-  fontWeight: 900,
-  color: colors.textMuted,
-  letterSpacing: "0.18em",
-  textTransform: "uppercase",
 })
 
 const rowStyle = css({

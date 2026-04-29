@@ -66,20 +66,19 @@ export const StageCard = defineComponent({
             </div>
           </div>
 
-          {unlocked && selectedDifficulty !== undefined && (
-            <div class={diffRowStyle}>
-              {(["normal", "hard"] as Difficulty[]).map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  class={diffBtnStyle(selectedDifficulty === d, d === "hard")}
-                  onClick={() => handleDifficulty(d)}
-                >
-                  {d === "normal" ? "⚔ Normal" : "💀 Hard"}
-                </button>
-              ))}
-            </div>
-          )}
+          <div class={diffRowStyle(unlocked && selectedDifficulty !== undefined)}>
+            {(["normal", "hard"] as Difficulty[]).map((d) => (
+              <button
+                key={d}
+                type="button"
+                class={diffBtnStyle(selectedDifficulty === d, d === "hard")}
+                disabled={!unlocked}
+                onClick={() => handleDifficulty(d)}
+              >
+                {d === "normal" ? "⚔ Normal" : "💀 Hard"}
+              </button>
+            ))}
+          </div>
         </div>
       )
     }
@@ -181,10 +180,14 @@ const lockHintStyle = css({
   fontStyle: "italic",
 })
 
-const diffRowStyle = css({
-  display: "flex",
-  gap: spacing.xs,
-})
+const diffRowStyle = (visible: boolean) =>
+  css({
+    display: "flex",
+    gap: spacing.xs,
+    opacity: visible ? 1 : 0,
+    pointerEvents: visible ? "auto" : "none",
+    transition: `opacity ${transition.base}`,
+  })
 
 const diffBtnStyle = (active: boolean, isDanger: boolean) =>
   css({
