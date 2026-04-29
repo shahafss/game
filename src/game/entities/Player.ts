@@ -90,7 +90,7 @@ export class Player {
   /** Active pulse tween per slot. Stopped + removed before each re-application. */
   private readonly glowTweens = new Map<GlowSlot, Phaser.Tweens.Tween>()
 
-  constructor(scene: Phaser.Scene, x: number, y: number, stats: CharacterStats) {
+  constructor(scene: Phaser.Scene, x: number, y: number, stats: CharacterStats, heroId = "warrior") {
     this.scene = scene
     this.maxHp = Math.round(stats.hp)
     this.hp = this.maxHp
@@ -102,7 +102,7 @@ export class Player {
     this.critDmg = stats.critDmg
     this.pickupRadius = stats.pickupRadius
 
-    this.layers = buildPlayerLayers(scene)
+    this.layers = buildPlayerLayers(scene, heroId)
     this.animator = new PlayerAnimator(this.layers)
 
     this.container = scene.add.container(

@@ -3,7 +3,6 @@ import { Player } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { useGameState } from "@/composables/useGameState"
-import type { CharacterStats } from "@/types/character"
 import type { EquipSlot, Item } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
@@ -173,8 +172,8 @@ export class RunScene extends Phaser.Scene {
     this.buildBackground()
     this.buildWorldBorder()
 
-    const stats = this.readLiveStats()
-    this.player = new Player(this, 0, 0, stats)
+    const snap = useGameState().snapshot()
+    this.player = new Player(this, 0, 0, snap.stats, snap.selectedHeroId)
     this.player.updateAppearance(this.readEquippedSnapshot())
 
     const cam = this.cameras.main
@@ -701,10 +700,6 @@ export class RunScene extends Phaser.Scene {
   }
 
   // ─── State helpers ────────────────────────────────────────────────────────
-
-  private readLiveStats(): CharacterStats {
-    return useGameState().snapshot().stats
-  }
 
   private readEquippedSnapshot(): {
     inventory: readonly Item[]

@@ -1,17 +1,6 @@
 import * as Phaser from "phaser"
 import type { Rarity } from "@/types/item"
 
-/**
- * Paper-doll layer kit. Each slot owns its own scene GameObjects and
- * exposes a single `applyTransform(local)` so the Player can drive every
- * layer from one animation clock — the guarantee the M5 brief calls for:
- * "Ensure all layers play 'Walk'/'Idle'/'Attack' in perfect sync."
- *
- * We intentionally stay at placeholder primitives (rectangles/polygons)
- * and use rarity-driven tint so a swap to real atlases later means
- * replacing the texture, not the animation contract.
- */
-
 export type LayerKind = "boots" | "armor" | "body" | "head" | "weapon"
 
 export interface LayerLocal {
@@ -22,24 +11,12 @@ export interface LayerLocal {
   scaleY: number
 }
 
-/**
- * Anchor describing where (and how big) an additive glow sprite sits relative
- * to the layer's pivot. Only equipment-bearing layers (armor, weapon) have a
- * non-null anchor — body/boots/head are either always-on or jewelry-driven and
- * therefore explicitly excluded from the enhancement glow system (M14).
- */
 export interface GlowAnchor {
   x: number
   y: number
-  /** Multiplier applied to the 64×64 `glow_mask` texture (≈ visual diameter / 64). */
   baseScale: number
 }
 
-/**
- * Iron/leather fallback palette when a slot is empty. Rarity → color
- * mapping follows the rarity palette; unequipped uses iron grey per the
- * brief ("Grey for Iron").
- */
 const RARITY_TINT: Record<Rarity, number> = {
   common: 0xb5a992,
   uncommon: 0x6ea74a,
@@ -53,29 +30,26 @@ const LEATHER_TINT = 0x5a3a1e
 const FLESH_TINT = 0xd9a47a
 const TUNIC_TINT = 0x8a1c1c
 
+const MAGE_ROBE = 0x3d1a6e
+const MAGE_ACCENT = 0x7b3dbf
+const MAGE_HAT = 0x1a0a38
+const MAGE_ORB = 0x9b59b6
+const STAFF_WOOD = 0x8b6914
+
+const ARCHER_TUNIC = 0x3a2010
+const ARCHER_LEATHER = 0x5c3a1e
+const ARCHER_HOOD = 0x2a4a2a
+const BOW_WOOD = 0x7a4a2a
+
 export const tintForRarity = (rarity: Rarity | null): number =>
   rarity ? RARITY_TINT[rarity] : IRON_TINT
 
-/**
- * A single paper-doll layer: one or more child GameObjects rendered at
- * a fixed rest-pose offset, with the entire subtree nudged by whatever
- * the animation clock hands it each frame.
- *
- * `setVisible(false)` toggles every owned child off — used by the
- * Player to dramatically *hide* an unequipped slot (e.g. no weapon →
- * empty hands), making gear changes unmistakable.
- *
- * `attachGlowSprite(sprite)` registers an externally-owned glow sprite so
- * `applyTransform` keeps it in sync with walk-bob / attack-swing motion.
- * Pass `null` to detach. The Player owns the sprite's lifecycle.
- */
 export interface PlayerLayer {
   readonly kind: LayerKind
   readonly children: Phaser.GameObjects.GameObject[]
   readonly restX: number
   readonly restY: number
   readonly restRotation: number
-  /** Where the additive glow sprite sits relative to the layer pivot, or `null` if this layer never glows. */
   readonly glowAnchor: GlowAnchor | null
   applyTransform(local: LayerLocal): void
   setTint(color: number): void
@@ -106,8 +80,6 @@ const makeLayer = (
   tintTargets: Phaser.GameObjects.GameObject[],
   glowAnchor: GlowAnchor | null
 ): PlayerLayer => {
-  // Captured in the closure so applyTransform can keep the glow sprite
-  // glued to the layer (matters most during the weapon-attack swing).
   let glowSprite: Phaser.GameObjects.Sprite | null = null
 
   return {
@@ -170,19 +142,7 @@ export interface BuiltLayers {
   all: PlayerLayer[]
 }
 
-/**
- * Construct all five paper-doll layers and return them in render order.
- * The caller wraps `all` in a Container so camera/world transforms only
- * have to touch a single parent.
- *
- * Rest-pose coordinates are expressed in local container space: origin
- * sits at the player's pivot (ground contact midpoint).
- *
- * Glow anchors (M14): only `armor` and `weapon` get one. Anchor coords are
- * the geometric center of the equipment cluster; `baseScale` sizes the 64×64
- * glow_mask to wrap the silhouette with a soft bleed.
- */
-export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
+const buildWarriorLayers = (scene: Phaser.Scene): BuiltLayers => {
   const bootsLeft = pinBase(
     scene.add.rectangle(0, 0, 8, 6, IRON_TINT).setStrokeStyle(1, 0x2b2b2b),
     -5,
@@ -259,4 +219,194 @@ export const buildPlayerLayers = (scene: Phaser.Scene): BuiltLayers => {
 
   const all: PlayerLayer[] = [boots, body, armor, head, weapon]
   return { boots, armor, body, head, weapon, all }
+}
+
+const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
+  const mageBootLeft = pinBase(
+    scene.add.rectangle(0, 0, 6, 6, MAGE_ROBE).setStrokeStyle(1, 0x1a0a38),
+    -4,
+    18
+  )
+  const mageBootRight = pinBase(
+    scene.add.rectangle(0, 0, 6, 6, MAGE_ROBE).setStrokeStyle(1, 0x1a0a38),
+    4,
+    18
+  )
+  const boots = makeLayer(
+    "boots",
+    0,
+    0,
+    0,
+    [mageBootLeft, mageBootRight],
+    [mageBootLeft, mageBootRight],
+    null
+  )
+
+  const mageRobe = pinBase(
+    scene.add.rectangle(0, 0, 12, 26, MAGE_ROBE).setStrokeStyle(1, 0x1a0a38),
+    0,
+    2
+  )
+  const mageSash = pinBase(scene.add.rectangle(0, 0, 14, 3, MAGE_ACCENT), 0, 13)
+  const mageFace = pinBase(
+    scene.add.circle(0, 0, 7, FLESH_TINT).setStrokeStyle(1, 0x2b0e0e),
+    0,
+    -14
+  )
+  const body = makeLayer("body", 0, 0, 0, [mageRobe, mageSash, mageFace], [mageRobe], null)
+
+  const mageVestment = pinBase(
+    scene.add.rectangle(0, 0, 10, 12, MAGE_ACCENT).setStrokeStyle(1, 0x3d1a6e),
+    0,
+    -1
+  )
+  const armor = makeLayer(
+    "armor",
+    0,
+    0,
+    0,
+    [mageVestment],
+    [mageVestment],
+    { x: 0, y: -1, baseScale: 0.7 }
+  )
+
+  // Pointed wizard hat: base at y=-10 in container space, tip at y=-34
+  const mageHat = pinBase(
+    scene.add
+      .polygon(0, 0, [-8, 10, 8, 10, 5, 4, 1, -14, -1, -14, -5, 4], MAGE_HAT)
+      .setStrokeStyle(1, 0x0a0320),
+    0,
+    -20
+  )
+  const head = makeLayer("head", 0, 0, 0, [mageHat], [mageHat], null)
+
+  const magePole = pinBase(
+    scene.add.rectangle(0, 0, 2, 30, STAFF_WOOD).setStrokeStyle(1, 0x5a3a06),
+    14,
+    -5
+  )
+  const mageOrb = pinBase(
+    scene.add.circle(0, 0, 6, MAGE_ORB).setStrokeStyle(1, 0x5b2fa8),
+    14,
+    -21
+  )
+  const weapon = makeLayer(
+    "weapon",
+    0,
+    0,
+    0,
+    [magePole, mageOrb],
+    [mageOrb],
+    { x: 14, y: -12, baseScale: 0.75 }
+  )
+
+  const all: PlayerLayer[] = [boots, body, armor, head, weapon]
+  return { boots, armor, body, head, weapon, all }
+}
+
+const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
+  const archerBootLeft = pinBase(
+    scene.add.rectangle(0, 0, 6, 5, ARCHER_LEATHER).setStrokeStyle(1, 0x2a1a08),
+    -4,
+    18
+  )
+  const archerBootRight = pinBase(
+    scene.add.rectangle(0, 0, 6, 5, ARCHER_LEATHER).setStrokeStyle(1, 0x2a1a08),
+    4,
+    18
+  )
+  const boots = makeLayer(
+    "boots",
+    0,
+    0,
+    0,
+    [archerBootLeft, archerBootRight],
+    [archerBootLeft, archerBootRight],
+    null
+  )
+
+  const archerTorso = pinBase(
+    scene.add.rectangle(0, 0, 16, 22, ARCHER_TUNIC).setStrokeStyle(1, 0x1a0e04),
+    0,
+    3
+  )
+  const archerBelt = pinBase(scene.add.rectangle(0, 0, 18, 3, ARCHER_LEATHER), 0, 12)
+  const archerFace = pinBase(
+    scene.add.circle(0, 0, 7, FLESH_TINT).setStrokeStyle(1, 0x2b0e0e),
+    0,
+    -14
+  )
+  const body = makeLayer(
+    "body",
+    0,
+    0,
+    0,
+    [archerTorso, archerBelt, archerFace],
+    [archerTorso],
+    null
+  )
+
+  const archerVest = pinBase(
+    scene.add.rectangle(0, 0, 14, 10, ARCHER_LEATHER).setStrokeStyle(1, 0x2a1a08),
+    0,
+    -1
+  )
+  const archerPad = pinBase(
+    scene.add.rectangle(0, 0, 6, 4, ARCHER_LEATHER).setStrokeStyle(1, 0x2a1a08),
+    -9,
+    -8
+  )
+  const armor = makeLayer(
+    "armor",
+    0,
+    0,
+    0,
+    [archerVest, archerPad],
+    [archerVest, archerPad],
+    { x: 0, y: -2, baseScale: 0.75 }
+  )
+
+  // Rounded ranger hood: base at y=-12, crown at y=-31
+  const archerHood = pinBase(
+    scene.add
+      .polygon(0, 0, [-9, 6, 9, 6, 10, 0, 7, -7, 2, -13, -2, -13, -7, -7, -10, 0], ARCHER_HOOD)
+      .setStrokeStyle(1, 0x0f1f0f),
+    0,
+    -18
+  )
+  const head = makeLayer("head", 0, 0, 0, [archerHood], [archerHood], null)
+
+  // Bow: two angled limbs, string, and nocked arrow
+  const bowUpper = pinBase(
+    scene.add.rectangle(0, 0, 3, 13, BOW_WOOD).setStrokeStyle(1, 0x3a1e0a),
+    14,
+    -8,
+    -0.3
+  )
+  const bowLower = pinBase(
+    scene.add.rectangle(0, 0, 3, 13, BOW_WOOD).setStrokeStyle(1, 0x3a1e0a),
+    14,
+    8,
+    0.3
+  )
+  const bowString = pinBase(scene.add.rectangle(0, 0, 1, 22, 0xf5f0e0), 16, 0)
+  const bowArrow = pinBase(scene.add.rectangle(0, 0, 14, 2, 0x8b6014), 7, 0)
+  const weapon = makeLayer(
+    "weapon",
+    0,
+    0,
+    0,
+    [bowUpper, bowLower, bowString, bowArrow],
+    [bowUpper, bowLower],
+    { x: 14, y: 0, baseScale: 0.75 }
+  )
+
+  const all: PlayerLayer[] = [boots, body, armor, head, weapon]
+  return { boots, armor, body, head, weapon, all }
+}
+
+export const buildPlayerLayers = (scene: Phaser.Scene, heroId = "warrior"): BuiltLayers => {
+  if (heroId === "mage") return buildMageLayers(scene)
+  if (heroId === "archer") return buildArcherLayers(scene)
+  return buildWarriorLayers(scene)
 }
