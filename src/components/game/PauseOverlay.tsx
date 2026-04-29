@@ -155,7 +155,7 @@ const overlayStyle = css({
   alignItems: "center",
   justifyContent: "center",
   background: "rgba(8, 4, 2, 0.88)",
-  backdropFilter: "blur(8px)",
+  backdropFilter: "blur(0.5rem)",
   padding: spacing.lg,
 })
 
@@ -164,10 +164,10 @@ const panelStyle = css({
   flexDirection: "column",
   gap: spacing.xl,
   width: "100%",
-  maxWidth: "420px",
+  maxWidth: "26.25rem",
   padding: spacing.xxl,
   background: colors.bgPanel,
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.xl,
   boxShadow: shadow.floating,
 })
@@ -180,7 +180,7 @@ const headerStyle = css({
 })
 
 const pauseIconStyle = css({
-  fontSize: "28px",
+  fontSize: "1.75rem",
   opacity: 0.8,
 })
 
@@ -190,7 +190,7 @@ const titleStyle = css({
   fontWeight: 900,
   color: colors.parchment,
   letterSpacing: "0.2em",
-  textShadow: `0 2px 16px rgba(212,165,72,0.35)`,
+  textShadow: `0 0.125rem 1rem rgba(212,165,72,0.35)`,
 })
 
 const sectionStyle = css({
@@ -206,7 +206,7 @@ const sectionTitleStyle = css({
   color: colors.textMuted,
   letterSpacing: "0.15em",
   textTransform: "uppercase",
-  borderBottom: `1px solid ${colors.border}`,
+  borderBottom: `0.125rem solid ${colors.border}`,
   paddingBottom: spacing.xs,
 })
 
@@ -222,7 +222,7 @@ const skillsListStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.xs,
-  maxHeight: "240px",
+  maxHeight: "15rem",
   overflowY: "auto",
   paddingRight: spacing.xs,
 })
@@ -234,25 +234,25 @@ const skillRowStyle = (bg: string, glow: string) =>
     gap: spacing.md,
     padding: `${spacing.sm} ${spacing.md}`,
     background: bg,
-    border: `1px solid ${glow}`,
+    border: `0.125rem solid ${glow}`,
     borderRadius: radius.md,
-    boxShadow: `0 0 6px ${glow}`,
+    boxShadow: `0 0 0.375rem ${glow}`,
   })
 
 const skillRarityDotStyle = (color: string) =>
   css({
-    width: "8px",
-    height: "8px",
+    width: "0.5rem",
+    height: "0.5rem",
     borderRadius: "50%",
     background: color,
     flexShrink: 0,
-    boxShadow: `0 0 6px ${color}`,
+    boxShadow: `0 0 0.375rem ${color}`,
   })
 
 const skillTextStyle = css({
   display: "flex",
   flexDirection: "column",
-  gap: "1px",
+  gap: "0.0625rem",
   minWidth: 0,
 })
 
@@ -284,38 +284,38 @@ const baseBtnStyle = css({
   textTransform: "uppercase",
   cursor: "pointer",
   transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
-  "&:hover": { transform: "translateY(-1px)" },
+  "&:hover": { transform: "translateY(-0.125rem)" },
   "&:active": { transform: "translateY(0)" },
 })
 
 const resumeBtnStyle = css(baseBtnStyle, {
   background: `linear-gradient(135deg, #3a6b18, #6aa143)`,
-  border: `1px solid #6aa143`,
+  border: `0.125rem solid #6aa143`,
   color: "#e8f5d8",
-  boxShadow: `0 0 14px rgba(106,161,67,0.35)`,
+  boxShadow: `0 0 0.875rem rgba(106,161,67,0.35)`,
   "&:hover": {
-    transform: "translateY(-1px)",
-    boxShadow: `0 0 22px rgba(106,161,67,0.5)`,
+    transform: "translateY(-0.125rem)",
+    boxShadow: `0 0 1.375rem rgba(106,161,67,0.5)`,
   },
 })
 
 const restartBtnStyle = css(baseBtnStyle, {
   background: `rgba(36,25,15,0.8)`,
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   color: colors.text,
   "&:hover": {
-    transform: "translateY(-1px)",
+    transform: "translateY(-0.125rem)",
     background: `rgba(60,45,25,0.9)`,
   },
 })
 
 const surrenderBtnStyle = css(baseBtnStyle, {
   background: `rgba(60,10,10,0.6)`,
-  border: `1px solid rgba(160,27,27,0.6)`,
+  border: `0.125rem solid rgba(160,27,27,0.6)`,
   color: "#ff9999",
   "&:hover": {
-    transform: "translateY(-1px)",
+    transform: "translateY(-0.125rem)",
     background: `rgba(90,15,15,0.7)`,
-    boxShadow: `0 0 16px rgba(160,27,27,0.4)`,
+    boxShadow: `0 0 1rem rgba(160,27,27,0.4)`,
   },
 })

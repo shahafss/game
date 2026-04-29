@@ -92,7 +92,7 @@ export const CharacterStatsPanel = defineComponent({
 
 const panelStyle = css({
   background: `rgba(20, 16, 10, 0.7)`,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.lg,
   padding: spacing.lg,
   display: "flex",
@@ -104,7 +104,7 @@ const titleRowStyle = css({
   display: "flex",
   alignItems: "center",
   justifyContent: "space-between",
-  borderBottom: `1px solid ${colors.border}`,
+  borderBottom: `0.125rem solid ${colors.border}`,
   paddingBottom: spacing.sm,
 })
 
@@ -123,9 +123,9 @@ const heroBadgeStyle = (accentColor: string) =>
     fontWeight: 700,
     color: accentColor,
     background: `${accentColor}18`,
-    border: `1px solid ${accentColor}44`,
+    border: `0.125rem solid ${accentColor}44`,
     borderRadius: radius.pill,
-    padding: `1px ${spacing.sm}`,
+    padding: `0.125rem ${spacing.sm}`,
     letterSpacing: "0.06em",
     textTransform: "uppercase",
   })
@@ -145,7 +145,7 @@ const rowStyle = css({
 
 const iconStyle = css({
   fontSize: fontSize.sm,
-  width: "20px",
+  width: "1.25rem",
   flexShrink: 0,
   textAlign: "center",
 })

@@ -135,7 +135,7 @@ const overlayStyle = css({
   alignItems: "center",
   justifyContent: "center",
   background: "rgba(8, 5, 2, 0.9)",
-  backdropFilter: "blur(5px)",
+  backdropFilter: "blur(0.375rem)",
   padding: spacing.lg,
 })
 
@@ -145,7 +145,7 @@ const panelStyle = css({
   alignItems: "center",
   gap: spacing.xl,
   width: "100%",
-  maxWidth: "640px",
+  maxWidth: "40rem",
 })
 
 const headerStyle = css({
@@ -164,7 +164,7 @@ const levelBadgeStyle = css({
   fontWeight: 900,
   letterSpacing: "0.25em",
   color: colors.stoneDark,
-  boxShadow: `0 0 20px rgba(212, 165, 72, 0.5)`,
+  boxShadow: `0 0 1.25rem rgba(212, 165, 72, 0.5)`,
   textTransform: "uppercase",
 })
 
@@ -174,7 +174,7 @@ const titleStyle = css({
   fontWeight: 900,
   color: colors.parchment,
   letterSpacing: "0.04em",
-  textShadow: `0 2px 16px rgba(212, 165, 72, 0.45)`,
+  textShadow: `0 0.125rem 1rem rgba(212, 165, 72, 0.45)`,
 })
 
 const subtitleStyle = css({
@@ -193,7 +193,7 @@ const cardsRowStyle = css({
 
 const rarityBadgeStyle = (fg: string) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.625rem",
     fontWeight: 900,
     letterSpacing: "0.18em",
     color: fg,
@@ -211,7 +211,7 @@ const cardDescStyle = css({
 
 const ctaStyle = (glow: string, hovered: boolean) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.625rem",
     letterSpacing: "0.12em",
     textTransform: "uppercase",
     color: hovered ? glow : "transparent",
@@ -228,16 +228,16 @@ const megaBannerStyle = css({
   top: 0,
   left: 0,
   right: 0,
-  padding: "4px 0",
+  padding: "0.25rem 0",
   background: `linear-gradient(90deg, #7b00ff, #ff00cc, #7b00ff)`,
   backgroundSize: "200% 100%",
-  fontSize: "8px",
+  fontSize: "0.625rem",
   fontWeight: 900,
   letterSpacing: "0.22em",
   textTransform: "uppercase",
   color: "#fff",
   textAlign: "center",
-  textShadow: "0 0 8px rgba(255,255,255,0.8)",
+  textShadow: "0 0 0.5rem rgba(255,255,255,0.8)",
   borderRadius: `${radius.lg} ${radius.lg} 0 0`,
   animation: "none",
   zIndex: 1,
@@ -245,49 +245,49 @@ const megaBannerStyle = css({
 
 const levelPipsRowStyle = css({
   display: "flex",
-  gap: "5px",
+  gap: "0.375rem",
   alignItems: "center",
   justifyContent: "center",
 })
 
 const levelPipStyle = (filled: boolean, color: string, isMega: boolean) =>
   css({
-    width: "10px",
-    height: "10px",
+    width: "0.625rem",
+    height: "0.625rem",
     borderRadius: "50%",
     background: filled
       ? isMega
         ? `radial-gradient(circle, #fff 0%, ${color} 60%)`
         : color
       : "rgba(255,255,255,0.1)",
-    border: `1.5px solid ${filled ? color : "rgba(255,255,255,0.2)"}`,
-    boxShadow: filled && isMega ? `0 0 8px ${color}` : "none",
+    border: `0.125rem solid ${filled ? color : "rgba(255,255,255,0.2)"}`,
+    boxShadow: filled && isMega ? `0 0 0.5rem ${color}` : "none",
     transition: `background ${transition.fast}`,
   })
 
 const cardStyle = (bg: string, glow: string, hovered: boolean, isMega = false) =>
   css({
-    flex: "1 1 155px",
-    maxWidth: "185px",
-    minHeight: "220px",
+    flex: "1 1 10rem",
+    maxWidth: "12rem",
+    minHeight: "13.75rem",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
     gap: spacing.sm,
-    padding: isMega ? `28px ${spacing.lg} ${spacing.lg}` : spacing.lg,
+    padding: isMega ? `1.75rem ${spacing.lg} ${spacing.lg}` : spacing.lg,
     background: hovered
       ? `linear-gradient(160deg, ${bg}, rgba(36,25,15,0.95))`
       : `linear-gradient(160deg, ${bg}, rgba(26,16,8,0.98))`,
-    border: `2px solid ${hovered ? glow : `${glow.replace(/[\d.]+\)$/, "0.45)")}`}`,
+    border: `0.125rem solid ${hovered ? glow : `${glow.replace(/[\d.]+\)$/, "0.45)")}`}`,
     borderRadius: radius.lg,
     cursor: "pointer",
     transition: `all ${transition.base}`,
-    transform: hovered ? "translateY(-8px) scale(1.04)" : "none",
+    transform: hovered ? "translateY(-0.5rem) scale(1.04)" : "none",
     boxShadow: isMega
-      ? `0 0 40px rgba(168,0,255,0.6), 0 0 12px ${glow}, 0 12px 36px rgba(0,0,0,0.7)`
+      ? `0 0 2.5rem rgba(168,0,255,0.6), 0 0 0.75rem ${glow}, 0 0.75rem 2.25rem rgba(0,0,0,0.7)`
       : hovered
-        ? `0 0 32px ${glow}, 0 12px 36px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.08)`
-        : `0 0 10px ${glow.replace(/[\d.]+\)$/, "0.3)")}, 0 4px 16px rgba(0,0,0,0.55)`,
+        ? `0 0 2rem ${glow}, 0 0.75rem 2.25rem rgba(0,0,0,0.7), inset 0 0.0625rem 0 rgba(255,255,255,0.08)`
+        : `0 0 0.625rem ${glow.replace(/[\d.]+\)$/, "0.3)")}, 0 0.25rem 1rem rgba(0,0,0,0.55)`,
     position: "relative",
     overflow: "hidden",
     textAlign: "center",
@@ -297,7 +297,7 @@ const cardStyle = (bg: string, glow: string, hovered: boolean, isMega = false) =
       top: 0,
       left: 0,
       right: 0,
-      height: "1px",
+      height: "0.125rem",
       background: `linear-gradient(90deg, transparent 0%, ${glow} 50%, transparent 100%)`,
       opacity: hovered ? 1 : 0.5,
     },
@@ -307,7 +307,7 @@ const cardStyle = (bg: string, glow: string, hovered: boolean, isMega = false) =
       bottom: 0,
       left: 0,
       right: 0,
-      height: "40px",
+      height: "2.5rem",
       background: `linear-gradient(0deg, ${bg.replace(/[\d.]+\)$/, "0.25)")} 0%, transparent 100%)`,
       pointerEvents: "none",
     },
@@ -320,21 +320,21 @@ const cardTitleStyle = (fg: string, isMega = false) =>
     color: fg,
     lineHeight: 1.3,
     margin: 0,
-    textShadow: isMega ? `0 0 10px ${fg}` : "none",
+    textShadow: isMega ? `0 0 0.625rem ${fg}` : "none",
   })
 
 const iconOrbStyle = (glow: string, hovered: boolean, isMega = false) =>
   css({
-    width: isMega ? "60px" : "52px",
-    height: isMega ? "60px" : "52px",
+    width: isMega ? "3.75rem" : "3.25rem",
+    height: isMega ? "3.75rem" : "3.25rem",
     borderRadius: "50%",
     flexShrink: 0,
     background: `radial-gradient(circle at 38% 38%, ${glow.replace(/[\d.]+\)$/, "0.9)")}, ${glow.replace(/[\d.]+\)$/, "0.15)")})`,
-    border: `2px solid ${glow}`,
+    border: `0.125rem solid ${glow}`,
     boxShadow: isMega
-      ? `0 0 28px ${glow}, 0 0 12px rgba(168,0,255,0.6), inset 0 0 10px ${glow.replace(/[\d.]+\)$/, "0.3)")}`
+      ? `0 0 1.75rem ${glow}, 0 0 0.75rem rgba(168,0,255,0.6), inset 0 0 0.625rem ${glow.replace(/[\d.]+\)$/, "0.3)")}`
       : hovered
-        ? `0 0 20px ${glow}, inset 0 0 10px ${glow.replace(/[\d.]+\)$/, "0.3)")}`
-        : `0 0 10px ${glow.replace(/[\d.]+\)$/, "0.4)")}`,
+        ? `0 0 1.25rem ${glow}, inset 0 0 0.625rem ${glow.replace(/[\d.]+\)$/, "0.3)")}`
+        : `0 0 0.625rem ${glow.replace(/[\d.]+\)$/, "0.4)")}`,
     transition: `box-shadow ${transition.fast}`,
   })

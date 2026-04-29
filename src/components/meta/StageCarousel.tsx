@@ -4,7 +4,7 @@ import { useStageManager } from "@/composables/useStageManager"
 import { useGameState } from "@/composables/useGameState"
 import { StageCard } from "@/components/meta/StageCard"
 import type { Difficulty } from "@/types/stages"
-import { colors, radius, spacing, transition } from "@/styles/tokens"
+import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
 
 export const StageCarousel = defineComponent({
   name: "StageCarousel",
@@ -207,18 +207,18 @@ const arrowBtnStyle = (side: "left" | "right", enabled: boolean) =>
     [side]: spacing.xs,
     transform: "translateY(-50%)",
     zIndex: 1,
-    width: "32px",
-    height: "32px",
+    width: spacing.xxl,
+    height: spacing.xxl,
     borderRadius: radius.md,
     background: enabled ? `rgba(20, 14, 8, 0.82)` : `rgba(20, 14, 8, 0.4)`,
-    border: `1px solid ${enabled ? colors.borderStrong : colors.border}`,
+    border: `0.125rem solid ${enabled ? colors.borderStrong : colors.border}`,
     color: enabled ? colors.parchment : colors.textDim,
-    fontSize: "22px",
+    fontSize: fontSize.xl,
     lineHeight: 1,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    backdropFilter: "blur(4px)",
+    backdropFilter: "blur(0.25rem)",
     transition: `background ${transition.fast}, color ${transition.fast}, opacity ${transition.fast}`,
     opacity: enabled ? 1 : 0.35,
     "&:hover:not(:disabled)": {
@@ -238,8 +238,8 @@ const dotsRowStyle = css({
 
 const dotStyle = (active: boolean, unlocked: boolean) =>
   css({
-    width: active ? "16px" : "6px",
-    height: "6px",
+    width: active ? spacing.lg : "0.375rem",
+    height: "0.375rem",
     borderRadius: radius.pill,
     cursor: "pointer",
     background: active

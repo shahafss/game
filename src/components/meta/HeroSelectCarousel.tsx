@@ -18,18 +18,18 @@ interface HeroTheme {
 }
 
 const pulseWarrior = keyframes({
-  "0%,100%": { boxShadow: "0 0 10px rgba(200,110,30,0.45), inset 0 0 6px rgba(200,110,30,0.08)" },
-  "50%": { boxShadow: "0 0 26px rgba(220,130,40,0.8), inset 0 0 12px rgba(220,130,40,0.14)" },
+  "0%,100%": { boxShadow: "0 0 0.625rem rgba(200,110,30,0.45), inset 0 0 0.375rem rgba(200,110,30,0.08)" },
+  "50%": { boxShadow: "0 0 1.625rem rgba(220,130,40,0.8), inset 0 0 0.75rem rgba(220,130,40,0.14)" },
 })
 
 const pulseMage = keyframes({
-  "0%,100%": { boxShadow: "0 0 10px rgba(140,70,230,0.5), inset 0 0 6px rgba(140,70,230,0.08)" },
-  "50%": { boxShadow: "0 0 26px rgba(160,90,255,0.85), inset 0 0 12px rgba(160,90,255,0.16)" },
+  "0%,100%": { boxShadow: "0 0 0.625rem rgba(140,70,230,0.5), inset 0 0 0.375rem rgba(140,70,230,0.08)" },
+  "50%": { boxShadow: "0 0 1.625rem rgba(160,90,255,0.85), inset 0 0 0.75rem rgba(160,90,255,0.16)" },
 })
 
 const pulseArcher = keyframes({
-  "0%,100%": { boxShadow: "0 0 10px rgba(60,175,60,0.45), inset 0 0 6px rgba(60,175,60,0.08)" },
-  "50%": { boxShadow: "0 0 26px rgba(80,200,80,0.8), inset 0 0 12px rgba(80,200,80,0.14)" },
+  "0%,100%": { boxShadow: "0 0 0.625rem rgba(60,175,60,0.45), inset 0 0 0.375rem rgba(60,175,60,0.08)" },
+  "50%": { boxShadow: "0 0 1.625rem rgba(80,200,80,0.8), inset 0 0 0.75rem rgba(80,200,80,0.14)" },
 })
 
 const HERO_THEMES: Record<string, HeroTheme> = {
@@ -179,7 +179,7 @@ const cardStyle = (selected: boolean, theme: HeroTheme) =>
     flexDirection: "column",
     padding: 0,
     borderRadius: radius.lg,
-    border: `1.5px solid ${selected ? theme.borderActive : theme.borderIdle}`,
+    border: `0.1rem solid ${selected ? theme.borderActive : theme.borderIdle}`,
     background: "transparent",
     cursor: "pointer",
     overflow: "hidden",
@@ -193,22 +193,22 @@ const cardStyle = (selected: boolean, theme: HeroTheme) =>
 const portraitStyle = (gradient: string) =>
   css({
     position: "relative",
-    height: "72px",
+    height: "4.5rem",
     background: gradient,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
-    borderBottom: `1px solid rgba(255,255,255,0.05)`,
+    borderBottom: `0.125rem solid rgba(255,255,255,0.05)`,
   })
 
 const portraitIconStyle = (selected: boolean, accentColor: string) =>
   css({
-    fontSize: "32px",
+    fontSize: "2rem",
     lineHeight: 1,
     userSelect: "none",
     color: selected ? accentColor : "rgba(255,255,255,0.7)",
-    textShadow: selected ? `0 0 20px ${accentColor}` : "none",
+    textShadow: selected ? `0 0 1.25rem ${accentColor}` : "none",
     transition: `color ${transition.fast}, text-shadow ${transition.fast}`,
     position: "relative",
     zIndex: 1,
@@ -227,7 +227,7 @@ const bodyStyle = css({
   padding: `${spacing.sm} ${spacing.sm} ${spacing.md}`,
   display: "flex",
   flexDirection: "column",
-  gap: "5px",
+  gap: "0.375rem",
   flex: 1,
   background: "rgba(0,0,0,0.4)",
 })
@@ -241,7 +241,7 @@ const nameRowStyle = css({
 
 const nameStyle = (selected: boolean, accentColor: string) =>
   css({
-    fontSize: "10px",
+    fontSize: "0.625rem",
     fontWeight: 900,
     letterSpacing: "0.08em",
     color: selected ? accentColor : colors.parchment,
@@ -251,20 +251,20 @@ const nameStyle = (selected: boolean, accentColor: string) =>
 
 const levelBadgeStyle = (accentColor: string) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.625rem",
     fontWeight: 700,
     color: accentColor,
     background: `${accentColor}20`,
-    border: `1px solid ${accentColor}50`,
+    border: `0.125rem solid ${accentColor}50`,
     borderRadius: radius.pill,
-    padding: "1px 5px",
+    padding: "0.125rem 0.375rem",
     lineHeight: 1.5,
     whiteSpace: "nowrap",
     flexShrink: 0,
   })
 
 const xpShellStyle = css({
-  height: "3px",
+  height: "0.185rem",
   borderRadius: radius.pill,
   background: "rgba(255,255,255,0.08)",
   overflow: "hidden",
@@ -282,35 +282,35 @@ const xpFillStyle = (ratio: number, accentColor: string) =>
 
 const statRowStyle = css({
   display: "flex",
-  gap: "3px",
+  gap: "0.185rem",
   flexWrap: "wrap",
 })
 
 const statChipStyle = (accentColor: string) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.625rem",
     fontWeight: 700,
     color: accentColor,
     background: `${accentColor}14`,
-    border: `1px solid ${accentColor}30`,
+    border: `0.125rem solid ${accentColor}30`,
     borderRadius: radius.pill,
-    padding: "1px 5px",
+    padding: "0.125rem 0.375rem",
     lineHeight: 1.5,
     letterSpacing: "0.03em",
   })
 
 const skillChipStyle = (selected: boolean, accentColor: string) =>
   css({
-    marginTop: "1px",
-    padding: "3px 6px",
+    marginTop: "0.125rem",
+    padding: "0.185rem 0.375rem",
     background: selected ? `${accentColor}16` : "rgba(255,255,255,0.04)",
-    border: `1px solid ${selected ? accentColor + "40" : "rgba(255,255,255,0.06)"}`,
+    border: `0.125rem solid ${selected ? accentColor + "40" : "rgba(255,255,255,0.06)"}`,
     borderRadius: radius.sm,
     transition: `background ${transition.base}, border-color ${transition.base}`,
   })
 
 const skillLabelStyle = css({
-  fontSize: "9px",
+  fontSize: "0.625rem",
   fontWeight: 700,
   color: colors.textMuted,
   letterSpacing: "0.03em",
@@ -321,16 +321,16 @@ const skillLabelStyle = css({
 const checkBadgeStyle = (accentColor: string) =>
   css({
     position: "absolute",
-    top: "6px",
-    right: "6px",
-    width: "16px",
-    height: "16px",
+    top: "0.375rem",
+    right: "0.375rem",
+    width: spacing.lg,
+    height: spacing.lg,
     borderRadius: "50%",
     background: accentColor,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    fontSize: "9px",
+    fontSize: "0.625rem",
     fontWeight: 900,
     color: "#1a0e05",
     lineHeight: 1,

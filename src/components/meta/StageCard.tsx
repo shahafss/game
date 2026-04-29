@@ -97,7 +97,7 @@ const cardStyle = (unlocked: boolean) =>
     background: unlocked
       ? `linear-gradient(135deg, rgba(212,165,72,0.12), rgba(212,165,72,0.04))`
       : `rgba(20, 16, 10, 0.6)`,
-    border: `1px solid ${unlocked ? colors.borderStrong : colors.border}`,
+    border: `0.125rem solid ${unlocked ? colors.borderStrong : colors.border}`,
     borderRadius: radius.lg,
     opacity: unlocked ? 1 : 0.6,
     boxShadow: unlocked ? shadow.glow(colors.accentSoft) : "none",
@@ -113,8 +113,8 @@ const topRowStyle = css({
 const thumbnailStyle = (unlocked: boolean) =>
   css({
     flexShrink: 0,
-    width: "48px",
-    height: "48px",
+    width: spacing.xxxl,
+    height: spacing.xxxl,
     borderRadius: radius.md,
     background: unlocked
       ? `linear-gradient(135deg, rgba(212,165,72,0.3), rgba(100,70,30,0.4))`
@@ -122,11 +122,11 @@ const thumbnailStyle = (unlocked: boolean) =>
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    border: `1px solid ${unlocked ? colors.borderStrong : colors.border}`,
+    border: `0.125rem solid ${unlocked ? colors.borderStrong : colors.border}`,
   })
 
 const thumbnailIconStyle = css({
-  fontSize: "22px",
+  fontSize: fontSize.xl,
 })
 
 const infoStyle = css({
@@ -166,7 +166,7 @@ const wavePillStyle = (unlocked: boolean) =>
   css({
     padding: `${spacing.xxs} ${spacing.sm}`,
     background: unlocked ? `rgba(212,165,72,0.15)` : `rgba(100,90,70,0.2)`,
-    border: `1px solid ${unlocked ? colors.border : "transparent"}`,
+    border: `0.125rem solid ${unlocked ? colors.border : "transparent"}`,
     borderRadius: radius.pill,
     fontSize: fontSize.xs,
     color: unlocked ? colors.accent : colors.textDim,
@@ -205,8 +205,8 @@ const diffBtnStyle = (active: boolean, isDanger: boolean) =>
         : `linear-gradient(135deg, rgba(212,165,72,0.3), rgba(212,165,72,0.1))`
       : `rgba(36, 25, 15, 0.6)`,
     border: active
-      ? `1px solid ${isDanger ? "#a01b1b" : colors.borderStrong}`
-      : `1px solid ${colors.border}`,
+      ? `0.125rem solid ${isDanger ? "#a01b1b" : colors.borderStrong}`
+      : `0.125rem solid ${colors.border}`,
     color: active ? (isDanger ? "#ffaaaa" : colors.text) : colors.textMuted,
-    boxShadow: active && isDanger ? `0 0 12px rgba(160,27,27,0.4)` : "none",
+    boxShadow: active && isDanger ? "0 0 0.75rem rgba(160,27,27,0.4)" : "none",
   })

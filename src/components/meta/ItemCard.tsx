@@ -188,35 +188,35 @@ const cardStyle = (fg: string, bg: string, glow: string) =>
     gap: spacing.xs,
     padding: spacing.md,
     background: `linear-gradient(180deg, ${bg}, rgba(0,0,0,0.35))`,
-    border: `1px solid ${fg}55`,
+    border: `0.125rem solid ${fg}55`,
     borderRadius: radius.lg,
     color: colors.text,
     textAlign: "left",
-    minHeight: "120px",
+    minHeight: "7.5rem",
     cursor: "pointer",
     overflow: "visible",
     transition: `transform ${transition.fast}, box-shadow ${transition.fast}, border-color ${transition.fast}`,
     boxShadow: `0 0 0 0 ${glow}`,
     "&:hover": {
-      transform: "translateY(-2px)",
-      boxShadow: `0 10px 24px -14px ${glow}`,
+      transform: "translateY(-0.125rem)",
+      boxShadow: `0 0.625rem 1.5rem -0.875rem ${glow}`,
       borderColor: `${fg}aa`,
     },
     "&:focus-visible": {
-      outline: `2px solid ${fg}`,
-      outlineOffset: "2px",
+      outline: `0.125rem solid ${fg}`,
+      outlineOffset: "0.125rem",
     },
   })
 
 const selectedStyle = (fg: string) =>
   css({
     borderColor: fg,
-    boxShadow: `0 0 0 2px ${fg}, 0 12px 32px -12px ${fg}88`,
-    transform: "translateY(-2px)",
+    boxShadow: `0 0 0 0.125rem ${fg}, 0 0.75rem 2rem -0.75rem ${fg}88`,
+    transform: "translateY(-0.125rem)",
   })
 
 const compactStyle = css({
-  minHeight: "72px",
+  minHeight: "4.5rem",
 })
 
 const headerStyle = css({
@@ -232,19 +232,19 @@ const headerRightStyle = css({
 })
 
 const equippedBadgeStyle = css({
-  padding: `1px 6px`,
-  fontSize: "9px",
+  padding: "0.125rem 0.375rem",
+  fontSize: "0.625rem",
   fontWeight: 700,
   letterSpacing: "0.14em",
   color: colors.stoneDark,
   background: `linear-gradient(135deg, ${colors.gold}, #a97728)`,
-  borderRadius: "3px",
-  boxShadow: `0 1px 3px rgba(0,0,0,0.4)`,
+  borderRadius: "0.185rem",
+  boxShadow: "0 0.125rem 0.185rem rgba(0,0,0,0.4)",
 })
 
 const rarityTagStyle = (fg: string, bg: string) =>
   css({
-    padding: `2px ${spacing.sm}`,
+    padding: `${spacing.xxs} ${spacing.sm}`,
     borderRadius: radius.pill,
     fontSize: fontSize.xs,
     fontWeight: 700,
@@ -294,7 +294,7 @@ const statsStyle = css({
   padding: 0,
   display: "flex",
   flexDirection: "column",
-  gap: "2px",
+  gap: spacing.xxs,
   marginTop: spacing.xs,
 })
 
@@ -326,7 +326,7 @@ const footerStyle = css({
   alignItems: "center",
   marginTop: "auto",
   paddingTop: spacing.xs,
-  borderTop: `1px dashed ${colors.border}`,
+  borderTop: `0.125rem dashed ${colors.border}`,
   fontSize: fontSize.xs,
   color: colors.textMuted,
 })
@@ -357,7 +357,7 @@ const equipButtonStyle = css({
   textTransform: "uppercase",
   color: colors.gold,
   background: "rgba(0,0,0,0.5)",
-  border: `1px solid ${colors.gold}`,
+  border: `0.125rem solid ${colors.gold}`,
   borderRadius: radius.md,
   cursor: "pointer",
   position: "relative",

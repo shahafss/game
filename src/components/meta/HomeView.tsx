@@ -89,7 +89,7 @@ const startBtnStyle = (enabled: boolean) =>
     gap: spacing.sm,
     padding: `${spacing.md} ${spacing.xxl}`,
     background: enabled ? `linear-gradient(135deg, #8b4f10, ${colors.gold})` : `rgba(50,40,30,0.4)`,
-    border: `2px solid ${enabled ? colors.gold : colors.border}`,
+    border: `0.125rem solid ${enabled ? colors.gold : colors.border}`,
     borderRadius: radius.xl,
     fontSize: fontSize.md,
     fontWeight: 900,
@@ -99,9 +99,9 @@ const startBtnStyle = (enabled: boolean) =>
     cursor: enabled ? "pointer" : "not-allowed",
     boxShadow: enabled ? shadow.glow("rgba(212,165,72,0.5)") : "none",
     transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
-    minWidth: "200px",
+    minWidth: "12.5rem",
     "&:hover:not(:disabled)": {
-      transform: "translateY(-2px)",
+      transform: "translateY(-0.125rem)",
       boxShadow: shadow.glow("rgba(212,165,72,0.7)"),
     },
     "&:active:not(:disabled)": {

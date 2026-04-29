@@ -100,17 +100,17 @@ export const JoystickOverlay = defineComponent({
 const baseStyle = (pressed: boolean) =>
   css({
     position: "fixed",
-    left: "calc(env(safe-area-inset-left, 0px) + 24px)",
-    bottom: "calc(env(safe-area-inset-bottom, 0px) + 24px)",
+    left: "calc(env(safe-area-inset-left, 0) + 1.5rem)",
+    bottom: "calc(env(safe-area-inset-bottom, 0) + 1.5rem)",
     width: `${BASE_SIZE}px`,
     height: `${BASE_SIZE}px`,
     borderRadius: "50%",
     background: pressed ? "rgba(24, 18, 10, 0.55)" : "rgba(24, 18, 10, 0.35)",
-    border: `2px solid ${colors.borderStrong}`,
+    border: `0.125rem solid ${colors.borderStrong}`,
     boxShadow: pressed
-      ? `0 0 0 4px rgba(242, 194, 75, 0.18), inset 0 0 18px rgba(0,0,0,0.45)`
-      : `inset 0 0 18px rgba(0,0,0,0.45)`,
-    backdropFilter: "blur(4px)",
+      ? "0 0 0 0.25rem rgba(242, 194, 75, 0.18), inset 0 0 1.125rem rgba(0,0,0,0.45)"
+      : "inset 0 0 1.125rem rgba(0,0,0,0.45)",
+    backdropFilter: "blur(0.25rem)",
     zIndex: zIndex.joystick,
     touchAction: "none",
     userSelect: "none",
@@ -120,8 +120,8 @@ const baseStyle = (pressed: boolean) =>
 
 const ringStyle = css({
   position: "absolute",
-  inset: "14px",
-  border: `1px dashed ${colors.borderStrong}`,
+  inset: "0.875rem",
+  border: `0.125rem dashed ${colors.borderStrong}`,
   borderRadius: "50%",
   pointerEvents: "none",
 })
@@ -134,8 +134,8 @@ const thumbStyle = css({
   height: `${THUMB_SIZE}px`,
   borderRadius: "50%",
   background: `radial-gradient(circle at 30% 30%, ${colors.gold}, #8a6322 75%)`,
-  border: `2px solid ${colors.stoneDark}`,
-  boxShadow: `0 6px 18px rgba(0,0,0,0.5), inset 0 0 8px rgba(255,255,255,0.2)`,
+  border: `0.125rem solid ${colors.stoneDark}`,
+  boxShadow: "0 0.375rem 1.125rem rgba(0,0,0,0.5), inset 0 0 0.5rem rgba(255,255,255,0.2)",
   pointerEvents: "none",
   willChange: "transform",
 })

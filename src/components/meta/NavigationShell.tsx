@@ -7,7 +7,7 @@ import { ShopView } from "@/components/meta/ShopView"
 import { EnhancementView } from "@/components/meta/EnhancementView"
 import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
-import { colors, radius, shadow, transition, zIndex } from "@/styles/tokens"
+import { colors, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
 type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
 
@@ -98,9 +98,9 @@ const shellStyle = css({
 
 const currencyBarWrapStyle = css({
   flexShrink: 0,
-  paddingTop: `env(safe-area-inset-top, 0px)`,
+  paddingTop: `env(safe-area-inset-top, 0)`,
   background: `rgba(20,14,8,0.95)`,
-  borderBottom: `1px solid ${colors.border}`,
+  borderBottom: `0.125rem solid ${colors.border}`,
   zIndex: zIndex.hud,
 })
 
@@ -114,11 +114,11 @@ const tabBarStyle = css({
   flexShrink: 0,
   display: "flex",
   alignItems: "stretch",
-  height: `calc(60px + env(safe-area-inset-bottom, 0px))`,
-  paddingBottom: `env(safe-area-inset-bottom, 0px)`,
+  height: `calc(3.75rem + env(safe-area-inset-bottom, 0))`,
+  paddingBottom: `env(safe-area-inset-bottom, 0)`,
   background: `rgba(20,14,8,0.97)`,
-  borderTop: `1px solid ${colors.border}`,
-  backdropFilter: "blur(10px)",
+  borderTop: `0.125rem solid ${colors.border}`,
+  backdropFilter: "blur(0.625rem)",
   zIndex: zIndex.overlay,
 })
 
@@ -129,7 +129,7 @@ const tabItemStyle = (active: boolean) =>
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    gap: "2px",
+    gap: spacing.xxs,
     background: "transparent",
     border: "none",
     cursor: "pointer",
@@ -146,15 +146,15 @@ const tabItemStyle = (active: boolean) =>
 
 const tabIconStyle = (active: boolean) =>
   css({
-    fontSize: "20px",
+    fontSize: "1.25rem",
     lineHeight: 1,
-    filter: active ? `drop-shadow(0 0 6px ${colors.accentSoft})` : "none",
+    filter: active ? `drop-shadow(0 0 0.375rem ${colors.accentSoft})` : "none",
     transition: `filter ${transition.fast}`,
   })
 
 const tabLabelStyle = (active: boolean) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.625rem",
     fontWeight: active ? 700 : 500,
     color: active ? colors.gold : colors.textMuted,
     letterSpacing: "0.06em",
@@ -167,8 +167,8 @@ const activeIndicatorStyle = css({
   top: 0,
   left: "50%",
   transform: "translateX(-50%)",
-  width: "24px",
-  height: "2px",
+  width: spacing.xl,
+  height: "0.125rem",
   background: `linear-gradient(90deg, ${colors.gold}, ${colors.accent})`,
   borderRadius: radius.pill,
   boxShadow: shadow.glow(colors.accentSoft),

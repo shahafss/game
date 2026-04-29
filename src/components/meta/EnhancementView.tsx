@@ -403,16 +403,16 @@ const titleStyle = css({
   WebkitBackgroundClip: "text",
   WebkitTextFillColor: "transparent",
   backgroundClip: "text",
-  textShadow: `0 1px 0 rgba(0,0,0,0.35)`,
+  textShadow: "0 0.125rem 0 rgba(0,0,0,0.35)",
 })
 
 const bodyStyle = css({
   flex: 1,
   display: "grid",
-  gridTemplateColumns: "minmax(0, 2fr) minmax(280px, 1fr)",
+  gridTemplateColumns: "minmax(0, 2fr) minmax(17.5rem, 1fr)",
   gap: spacing.lg,
   minHeight: 0,
-  "@media (max-width: 860px)": {
+  "@media (max-width: 54rem)": {
     gridTemplateColumns: "1fr",
     gridTemplateRows: "1fr auto",
   },
@@ -425,10 +425,10 @@ const inventoryColumnStyle = css({
   minHeight: 0,
   padding: spacing.md,
   background: colors.bgPanel,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.lg,
   boxShadow: shadow.panel,
-  backdropFilter: "blur(6px)",
+  backdropFilter: "blur(0.375rem)",
 })
 
 const anvilColumnStyle = css({
@@ -437,10 +437,10 @@ const anvilColumnStyle = css({
   gap: spacing.md,
   padding: spacing.md,
   background: colors.bgPanel,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.lg,
   boxShadow: shadow.panel,
-  backdropFilter: "blur(6px)",
+  backdropFilter: "blur(0.375rem)",
 })
 
 const panelHeaderStyle = css({
@@ -465,7 +465,7 @@ const inventoryScrollStyle = css({
   overflowY: "auto",
   paddingRight: spacing.xs,
   minHeight: 0,
-  "&::-webkit-scrollbar": { width: "6px" },
+  "&::-webkit-scrollbar": { width: "0.375rem" },
   "&::-webkit-scrollbar-thumb": {
     background: colors.border,
     borderRadius: radius.pill,
@@ -477,12 +477,12 @@ const debugRowStyle = css({
   gap: spacing.sm,
   flexWrap: "wrap",
   paddingTop: spacing.sm,
-  borderTop: `1px dashed ${colors.border}`,
+  borderTop: `0.125rem dashed ${colors.border}`,
 })
 
 const pulseAnim = keyframes({
   "0%": { boxShadow: "0 0 0 0 rgba(242, 194, 75, 0.45)" },
-  "70%": { boxShadow: "0 0 0 14px rgba(242, 194, 75, 0)" },
+  "70%": { boxShadow: "0 0 0 0.875rem rgba(242, 194, 75, 0)" },
   "100%": { boxShadow: "0 0 0 0 rgba(242, 194, 75, 0)" },
 })
 
@@ -494,9 +494,9 @@ const anvilSlotStyle = (rarity: Rarity | null, rolling: boolean) => {
     position: "relative",
     padding: spacing.md,
     borderRadius: radius.lg,
-    border: `1px dashed ${accent}88`,
+    border: `0.125rem dashed ${accent}88`,
     background: `linear-gradient(180deg, ${glow}, transparent)`,
-    minHeight: "140px",
+    minHeight: "8.75rem",
     display: "flex",
     alignItems: "stretch",
     justifyContent: "stretch",
@@ -507,10 +507,10 @@ const anvilSlotStyle = (rarity: Rarity | null, rolling: boolean) => {
 
 const glowBurstAnim = (cssColor: string) =>
   keyframes({
-    "0%": { boxShadow: `0 0  0   0 ${cssColor}` },
-    "25%": { boxShadow: `0 0 28px 10px ${cssColor}` },
-    "70%": { boxShadow: `0 0 14px  4px ${cssColor}` },
-    "100%": { boxShadow: `0 0  0   0 ${cssColor}` },
+    "0%": { boxShadow: `0 0 0 0 ${cssColor}` },
+    "25%": { boxShadow: `0 0 1.75rem 0.625rem ${cssColor}` },
+    "70%": { boxShadow: `0 0 0.875rem 0.25rem ${cssColor}` },
+    "100%": { boxShadow: `0 0 0 0 ${cssColor}` },
   })
 
 const selectedWrapperStyle = (burst: boolean, burstLevel: number) => {
@@ -542,7 +542,7 @@ const previewStyle = css({
   alignItems: "center",
   gap: spacing.md,
   padding: spacing.md,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.md,
   background: "rgba(255,255,255,0.02)",
 })
@@ -628,12 +628,12 @@ const bannerBaseStyle = css({
   transform: "translate(-50%, -50%)",
   padding: `${spacing.lg} ${spacing.xl}`,
   borderRadius: radius.xl,
-  minWidth: "260px",
+  minWidth: "16.25rem",
   textAlign: "center",
   pointerEvents: "none",
   animation: `${bannerDropIn} 320ms cubic-bezier(0.22, 1, 0.36, 1)`,
   zIndex: 40,
-  backdropFilter: "blur(10px)",
+  backdropFilter: "blur(0.625rem)",
 })
 
 const bannerTitleStyle = css({
@@ -654,25 +654,25 @@ const bannerFlavorStyle = (flavor: ResultFlavor) => {
       return css({
         background: `linear-gradient(135deg, ${colors.success}, #2ea670)`,
         color: "#06210e",
-        boxShadow: `0 18px 40px -10px ${colors.success}88`,
+        boxShadow: `0 1.125rem 2.5rem -0.625rem ${colors.success}88`,
       })
     case "failure-demoted":
       return css({
         background: `linear-gradient(135deg, ${colors.danger}, #b8213a)`,
         color: colors.text,
-        boxShadow: `0 18px 40px -10px ${colors.danger}88`,
+        boxShadow: `0 1.125rem 2.5rem -0.625rem ${colors.danger}88`,
       })
     case "failure-held":
       return css({
         background: `linear-gradient(135deg, ${colors.warning}, #b8740f)`,
         color: "#261708",
-        boxShadow: `0 18px 40px -10px ${colors.warning}88`,
+        boxShadow: `0 1.125rem 2.5rem -0.625rem ${colors.warning}88`,
       })
     case "error":
       return css({
         background: colors.bgElevated,
         color: colors.text,
-        border: `1px solid ${colors.borderStrong}`,
+        border: `0.125rem solid ${colors.borderStrong}`,
         boxShadow: shadow.floating,
       })
   }

@@ -45,7 +45,7 @@ const containerStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.lg,
-  padding: `${spacing.lg} ${spacing.lg} calc(env(safe-area-inset-bottom, 0px) + 90px)`,
+  padding: `${spacing.lg} ${spacing.lg} calc(env(safe-area-inset-bottom, 0) + 5.625rem)`,
   overflowY: "auto",
   height: "100%",
   boxSizing: "border-box",
@@ -61,7 +61,7 @@ const titleStyle = css({
   fontWeight: 900,
   color: colors.parchment,
   letterSpacing: "0.04em",
-  textShadow: `0 2px 12px rgba(212,165,72,0.3)`,
+  textShadow: "0 0.125rem 0.75rem rgba(212,165,72,0.3)",
 })
 
 const currencyRowStyle = css({
@@ -75,7 +75,7 @@ const currencyChipStyle = css({
   gap: spacing.xs,
   padding: `${spacing.sm} ${spacing.lg}`,
   background: `rgba(20,16,10,0.7)`,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.pill,
   fontSize: fontSize.md,
 })
@@ -101,13 +101,13 @@ const comingSoonStyle = css({
   flex: 1,
   padding: spacing.xxxl,
   background: `rgba(20,16,10,0.4)`,
-  border: `1px dashed ${colors.border}`,
+  border: `0.0625rem dashed ${colors.border}`,
   borderRadius: radius.xl,
   textAlign: "center",
 })
 
 const comingSoonIconStyle = css({
-  fontSize: "48px",
+  fontSize: "3rem",
   opacity: 0.5,
 })
 
@@ -123,5 +123,5 @@ const comingSoonDescStyle = css({
   fontSize: fontSize.sm,
   color: colors.textDim,
   lineHeight: 1.6,
-  maxWidth: "300px",
+  maxWidth: "18.75rem",
 })

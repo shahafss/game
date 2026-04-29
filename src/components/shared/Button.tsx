@@ -60,7 +60,7 @@ const baseStyle = css({
   alignItems: "center",
   justifyContent: "center",
   gap: spacing.sm,
-  border: "1px solid transparent",
+  border: "0.125rem solid transparent",
   borderRadius: radius.md,
   fontWeight: 600,
   letterSpacing: "0.02em",
@@ -92,7 +92,7 @@ const variantStyle = (variant: ButtonVariant) => {
       return css({
         background: colors.bgElevated,
         color: colors.text,
-        border: `1px solid ${colors.borderStrong}`,
+        border: `0.125rem solid ${colors.borderStrong}`,
         "&:not(:disabled):hover": { background: "#181833" },
       })
     case "danger":
@@ -105,7 +105,7 @@ const variantStyle = (variant: ButtonVariant) => {
       return css({
         background: "transparent",
         color: colors.textMuted,
-        border: `1px solid ${colors.border}`,
+        border: `0.125rem solid ${colors.border}`,
         "&:not(:disabled):hover": { color: colors.text, borderColor: colors.borderStrong },
       })
   }
@@ -117,19 +117,19 @@ const sizeStyle = (size: ButtonSize) => {
       return css({
         padding: `${spacing.xs} ${spacing.md}`,
         fontSize: fontSize.sm,
-        minHeight: "32px",
+        minHeight: "2rem",
       })
     case "md":
       return css({
         padding: `${spacing.sm} ${spacing.lg}`,
         fontSize: fontSize.md,
-        minHeight: "40px",
+        minHeight: "2.5rem",
       })
     case "lg":
       return css({
         padding: `${spacing.md} ${spacing.xl}`,
         fontSize: fontSize.lg,
-        minHeight: "52px",
+        minHeight: "3.25rem",
       })
   }
 }

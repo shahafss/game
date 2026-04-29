@@ -239,7 +239,7 @@ const containerStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.lg,
-  padding: `${spacing.lg} ${spacing.lg} calc(env(safe-area-inset-bottom, 0px) + 90px)`,
+  padding: `${spacing.lg} ${spacing.lg} calc(env(safe-area-inset-bottom, 0) + 5.625rem)`,
   overflowY: "auto",
   height: "100%",
   boxSizing: "border-box",
@@ -259,7 +259,7 @@ const titleStyle = css({
   fontWeight: 900,
   color: colors.parchment,
   letterSpacing: "0.04em",
-  textShadow: `0 2px 12px rgba(212,165,72,0.3)`,
+  textShadow: "0 0.125rem 0.75rem rgba(212,165,72,0.3)",
 })
 
 const subtitleStyle = css({
@@ -276,9 +276,9 @@ const pointsBadgeStyle = css({
   flexShrink: 0,
   padding: `${spacing.sm} ${spacing.lg}`,
   background: `linear-gradient(135deg, rgba(212,165,72,0.2), rgba(212,165,72,0.08))`,
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.lg,
-  boxShadow: `0 0 16px rgba(212,165,72,0.15)`,
+  boxShadow: "0 0 1rem rgba(212,165,72,0.15)",
 })
 
 const pointsIconStyle = css({
@@ -296,12 +296,12 @@ const pointsValueStyle = css({
 })
 
 const pointsLabelStyle = css({
-  fontSize: "9px",
+  fontSize: "0.625rem",
   color: colors.textMuted,
   letterSpacing: "0.12em",
   textTransform: "uppercase" as const,
   fontWeight: 600,
-  marginTop: "2px",
+  marginTop: spacing.xxs,
 })
 
 const scrollAreaStyle = css({
@@ -350,22 +350,22 @@ const nodeCircleStyle = (state: NodeState, selected: boolean) =>
     WebkitTapHighlightColor: "transparent",
     ...(state === "unlocked" && {
       background: `linear-gradient(135deg, rgba(212,165,72,0.35), rgba(212,165,72,0.15))`,
-      border: `2px solid ${colors.gold}`,
+      border: `0.125rem solid ${colors.gold}`,
       boxShadow: selected
-        ? `0 0 0 3px ${colors.gold}, 0 0 24px rgba(212,165,72,0.7)`
-        : `0 0 16px rgba(212,165,72,0.5)`,
+        ? `0 0 0 0.188rem ${colors.gold}, 0 0 1.5rem rgba(212,165,72,0.7)`
+        : "0 0 1rem rgba(212,165,72,0.5)",
     }),
     ...(state === "available" && {
       background: `linear-gradient(135deg, rgba(212,165,72,0.18), rgba(212,165,72,0.06))`,
-      border: `2px solid rgba(212,165,72,0.7)`,
+      border: `0.125rem solid rgba(212,165,72,0.7)`,
       boxShadow: selected
-        ? `0 0 0 3px rgba(212,165,72,0.6), 0 0 18px rgba(212,165,72,0.5)`
-        : `0 0 10px rgba(212,165,72,0.3)`,
+        ? "0 0 0 0.188rem rgba(212,165,72,0.6), 0 0 1.125rem rgba(212,165,72,0.5)"
+        : "0 0 0.625rem rgba(212,165,72,0.3)",
       animation: "pulse-available 2s ease-in-out infinite",
     }),
     ...(state === "locked" && {
       background: `rgba(30, 22, 12, 0.7)`,
-      border: `2px solid rgba(80, 62, 40, 0.4)`,
+      border: `0.125rem solid rgba(80, 62, 40, 0.4)`,
       boxShadow: "none",
       opacity: 0.55,
     }),
@@ -377,16 +377,16 @@ const nodeCircleStyle = (state: NodeState, selected: boolean) =>
 
 const nodeIconStyle = (state: NodeState) =>
   css({
-    fontSize: "18px",
+    fontSize: fontSize.lg,
     lineHeight: 1,
     filter: state === "locked" ? "grayscale(1) brightness(0.5)" : "none",
   })
 
 const checkmarkStyle = css({
   position: "absolute",
-  bottom: "2px",
-  right: "4px",
-  fontSize: "9px",
+  bottom: spacing.xxs,
+  right: spacing.xs,
+  fontSize: "0.625rem",
   fontWeight: 900,
   color: colors.gold,
   lineHeight: 1,
@@ -396,7 +396,7 @@ const detailPanelStyle = (state: NodeState) =>
   css({
     padding: spacing.lg,
     borderRadius: radius.lg,
-    border: `1px solid ${
+    border: `0.125rem solid ${
       state === "unlocked"
         ? colors.borderStrong
         : state === "available"
@@ -412,7 +412,7 @@ const detailPanelStyle = (state: NodeState) =>
     display: "flex",
     flexDirection: "column",
     gap: spacing.md,
-    boxShadow: state === "unlocked" ? `0 0 20px rgba(212,165,72,0.15)` : "none",
+    boxShadow: state === "unlocked" ? "0 0 1.25rem rgba(212,165,72,0.15)" : "none",
   })
 
 const detailHeaderStyle = css({
@@ -422,7 +422,7 @@ const detailHeaderStyle = css({
 })
 
 const detailIconStyle = css({
-  fontSize: "28px",
+  fontSize: fontSize.xxl,
   lineHeight: 1,
   flexShrink: 0,
 })
@@ -437,7 +437,7 @@ const detailNameStyle = css({
 const detailTierStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
-  marginTop: "2px",
+  marginTop: spacing.xxs,
 })
 
 const stateBadgeStyle = (state: NodeState) =>
@@ -445,7 +445,7 @@ const stateBadgeStyle = (state: NodeState) =>
     marginLeft: "auto",
     padding: `${spacing.xxs} ${spacing.sm}`,
     borderRadius: radius.pill,
-    fontSize: "10px",
+    fontSize: "0.625rem",
     fontWeight: 800,
     letterSpacing: "0.12em",
     textTransform: "uppercase" as const,
@@ -453,17 +453,17 @@ const stateBadgeStyle = (state: NodeState) =>
     ...(state === "unlocked" && {
       background: `rgba(212,165,72,0.2)`,
       color: colors.gold,
-      border: `1px solid rgba(212,165,72,0.5)`,
+      border: `0.125rem solid rgba(212,165,72,0.5)`,
     }),
     ...(state === "available" && {
       background: `rgba(110,167,74,0.2)`,
       color: "#6ea74a",
-      border: `1px solid rgba(110,167,74,0.4)`,
+      border: `0.125rem solid rgba(110,167,74,0.4)`,
     }),
     ...(state === "locked" && {
       background: `rgba(80,60,40,0.25)`,
       color: colors.textDim,
-      border: `1px solid rgba(80,60,40,0.3)`,
+      border: `0.125rem solid rgba(80,60,40,0.3)`,
     }),
   })
 
@@ -475,7 +475,7 @@ const detailEffectStyle = css({
   padding: `${spacing.sm} ${spacing.md}`,
   background: `rgba(0,0,0,0.2)`,
   borderRadius: radius.md,
-  borderLeft: `3px solid rgba(212,165,72,0.5)`,
+  borderLeft: "0.185rem solid rgba(212,165,72,0.5)",
 })
 
 const prereqRowStyle = css({
@@ -495,10 +495,10 @@ const prereqLabelStyle = css({
 const prereqChipStyle = (met: boolean) =>
   css({
     fontSize: fontSize.xs,
-    padding: `1px ${spacing.sm}`,
+    padding: `0.125rem ${spacing.sm}`,
     borderRadius: radius.pill,
     background: met ? `rgba(110,167,74,0.2)` : `rgba(80,60,40,0.3)`,
-    border: `1px solid ${met ? "rgba(110,167,74,0.5)" : "rgba(80,60,40,0.3)"}`,
+    border: `0.125rem solid ${met ? "rgba(110,167,74,0.5)" : "rgba(80,60,40,0.3)"}`,
     color: met ? "#6ea74a" : colors.textDim,
     fontWeight: 600,
   })
@@ -514,12 +514,12 @@ const unlockButtonStyle = css({
   color: colors.stoneDark,
   cursor: "pointer",
   border: "none",
-  boxShadow: `0 0 20px rgba(212,165,72,0.35)`,
+  boxShadow: "0 0 1.25rem rgba(212,165,72,0.35)",
   transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
   alignSelf: "center" as const,
   "&:hover": {
-    transform: "translateY(-2px)",
-    boxShadow: `0 0 32px rgba(212,165,72,0.6)`,
+    transform: "translateY(-0.125rem)",
+    boxShadow: "0 0 2rem rgba(212,165,72,0.6)",
   },
   "&:active": { transform: "translateY(0)" },
 })

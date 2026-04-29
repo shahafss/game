@@ -10,21 +10,22 @@ alwaysApply: false
 - Use Emotion (`@emotion/react` or `@emotion/css`) for component styling.
 - Use Emotion object notation; do not use template literal style strings.
 - Do not use inline `style` attributes in JSX/TSX.
+- Do not use px unless you must. Always prefer rem
 
 ```tsx
 // Bad
-<main style={{ maxWidth: 420, margin: "48px auto", fontFamily: "sans-serif" }} />
+<main style={{ maxWidth: 420, margin: "3rem auto", fontFamily: "sans-serif" }} />
 ```
 
 ```tsx
 // Good
-import { css } from "@emotion/react";
+import { css } from "@emotion/react"
 
 const mainClass = css({
   maxWidth: 420,
-  margin: "48px auto",
+  margin: "3rem auto",
   fontFamily: "sans-serif",
-});
+})
 
-<main css={mainClass} />
+;<main css={mainClass} />
 ```

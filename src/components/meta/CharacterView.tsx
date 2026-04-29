@@ -70,7 +70,7 @@ const containerStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.lg,
-  padding: `${spacing.lg} ${spacing.lg} calc(env(safe-area-inset-bottom, 0px) + 90px)`,
+  padding: `${spacing.lg} ${spacing.lg} calc(env(safe-area-inset-bottom, 0) + 5.625rem)`,
   overflowY: "auto",
   height: "100%",
   boxSizing: "border-box",
@@ -86,7 +86,7 @@ const titleStyle = css({
   fontWeight: 900,
   color: colors.parchment,
   letterSpacing: "0.04em",
-  textShadow: `0 2px 12px rgba(212,165,72,0.3)`,
+  textShadow: `0 0.125rem 0.75rem rgba(212,165,72,0.3)`,
 })
 
 const sectionStyle = css({

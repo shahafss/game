@@ -29,7 +29,7 @@ interface PaperSlot {
 
 /** Only wearable slots appear on the silhouette. Jewelry has its own row. */
 const PAPER_SLOTS: PaperSlot[] = [
-  { slot: "armor", label: "Armor", icon: "🛡", top: "28%", left: "calc(50% - 22px)" },
+  { slot: "armor", label: "Armor", icon: "🛡", top: "28%", left: "calc(50% - 1.375rem)" },
   { slot: "weapon", label: "Weapon", icon: "⚔", top: "52%", left: "70%" },
 ]
 
@@ -352,8 +352,8 @@ const dollContainerStyle = css({
 
 const silhouetteWrapStyle = css({
   position: "relative",
-  width: "200px",
-  height: "200px",
+  width: "12.5rem",
+  height: "12.5rem",
   flexShrink: 0,
 })
 
@@ -379,12 +379,12 @@ const slotBtnStyle = (hasItem: boolean, glow: string | null) =>
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
-    gap: "2px",
-    width: "44px",
-    height: "52px",
+    gap: spacing.xxs,
+    width: "2.75rem",
+    height: "3.25rem",
     padding: spacing.xs,
     background: hasItem ? `rgba(36, 25, 15, 0.95)` : `rgba(20, 16, 10, 0.7)`,
-    border: `1.5px ${hasItem ? "solid" : "dashed"} ${glow ?? colors.border}`,
+    border: `0.1rem ${hasItem ? "solid" : "dashed"} ${glow ?? colors.border}`,
     borderRadius: radius.md,
     cursor: "pointer",
     boxShadow: glow && hasItem ? shadow.glow(glow) : "none",
@@ -395,19 +395,19 @@ const slotBtnStyle = (hasItem: boolean, glow: string | null) =>
   })
 
 const slotItemIconStyle = css({
-  fontSize: "18px",
+  fontSize: fontSize.lg,
   lineHeight: 1,
 })
 
 const slotEmptyIconStyle = css({
-  fontSize: "18px",
+  fontSize: fontSize.lg,
   lineHeight: 1,
   opacity: 0.3,
 })
 
 const slotLabelStyle = (hasItem: boolean) =>
   css({
-    fontSize: "8px",
+    fontSize: "0.5rem",
     fontWeight: 700,
     color: hasItem ? colors.textMuted : colors.textDim,
     textTransform: "uppercase",
@@ -419,16 +419,16 @@ const slotLabelStyle = (hasItem: boolean) =>
 const slotLevelBadgeStyle = (fg: string) =>
   css({
     position: "absolute",
-    top: "-4px",
-    right: "-4px",
-    fontSize: "8px",
+    top: "-0.25rem",
+    right: "-0.25rem",
+    fontSize: "0.5rem",
     fontWeight: 900,
     color: fg,
     background: colors.bgPanel,
-    border: `1px solid ${fg}`,
+    border: `0.125rem solid ${fg}`,
     borderRadius: radius.pill,
-    padding: "0 3px",
-    lineHeight: "12px",
+    padding: "0 0.185rem",
+    lineHeight: "0.75rem",
   })
 
 const jewelryRowStyle = css({
@@ -466,19 +466,19 @@ const modalBackdropStyle = css({
 
 const modalSheetStyle = css({
   width: "100%",
-  maxWidth: "480px",
+  maxWidth: "30rem",
   margin: "0 auto",
   background: colors.bgElevated,
-  borderTop: `1px solid ${colors.borderStrong}`,
+  borderTop: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: `${radius.xl} ${radius.xl} 0 0`,
   padding: spacing.lg,
-  paddingBottom: `calc(${spacing.lg} + env(safe-area-inset-bottom, 0px))`,
+  paddingBottom: `calc(${spacing.lg} + env(safe-area-inset-bottom, 0))`,
   display: "flex",
   flexDirection: "column",
   gap: spacing.md,
   maxHeight: "70vh",
   overflowY: "auto",
-  boxShadow: "0 -8px 40px rgba(0,0,0,0.6)",
+  boxShadow: "0 -0.5rem 2.5rem rgba(0,0,0,0.6)",
 })
 
 const modalHeaderStyle = css({
@@ -486,7 +486,7 @@ const modalHeaderStyle = css({
   alignItems: "center",
   justifyContent: "space-between",
   paddingBottom: spacing.sm,
-  borderBottom: `1px solid ${colors.border}`,
+  borderBottom: `0.125rem solid ${colors.border}`,
 })
 
 const modalTitleStyle = css({
@@ -528,21 +528,21 @@ const modalItemRowStyle = (isEquipped: boolean, glow: string) =>
     gap: spacing.md,
     padding: spacing.md,
     background: isEquipped ? `rgba(212, 165, 72, 0.1)` : `rgba(36, 25, 15, 0.8)`,
-    border: `1px solid ${isEquipped ? colors.accent : colors.border}`,
+    border: `0.125rem solid ${isEquipped ? colors.accent : colors.border}`,
     borderRadius: radius.lg,
     cursor: "pointer",
     transition: `all ${transition.fast}`,
-    boxShadow: isEquipped ? `0 0 10px ${glow}` : "none",
+    boxShadow: isEquipped ? `0 0 0.625rem ${glow}` : "none",
     "&:active": { transform: "scale(0.98)" },
   })
 
 const modalItemIconStyle = (bg: string, glow: string, isEquipped: boolean) =>
   css({
-    width: "40px",
-    height: "40px",
+    width: "2.5rem",
+    height: "2.5rem",
     borderRadius: radius.md,
     background: bg,
-    border: `1px solid ${isEquipped ? colors.accent : glow}`,
+    border: `0.125rem solid ${isEquipped ? colors.accent : glow}`,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
@@ -554,7 +554,7 @@ const modalItemInfoStyle = css({
   flex: 1,
   display: "flex",
   flexDirection: "column",
-  gap: "3px",
+  gap: "0.185rem",
 })
 
 const modalItemNameStyle = css({
@@ -572,7 +572,7 @@ const modalItemMetaStyle = css({
 
 const rarityLabelStyle = (fg: string) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.563rem",
     fontWeight: 900,
     color: fg,
     textTransform: "uppercase",
@@ -580,17 +580,17 @@ const rarityLabelStyle = (fg: string) =>
   })
 
 const levelBadgeStyle = css({
-  fontSize: "9px",
+  fontSize: "0.625rem",
   fontWeight: 900,
   color: colors.gold,
   background: "rgba(242, 194, 75, 0.15)",
-  border: `1px solid rgba(242, 194, 75, 0.4)`,
+  border: `0.125rem solid rgba(242, 194, 75, 0.4)`,
   borderRadius: radius.pill,
-  padding: "0 4px",
+  padding: `0 ${spacing.xs}`,
 })
 
 const powerLabelStyle = css({
-  fontSize: "9px",
+  fontSize: "0.625rem",
   color: colors.textDim,
   fontWeight: 600,
 })
@@ -618,7 +618,7 @@ const unequipBtnStyle = css({
   fontWeight: 700,
   color: colors.textDim,
   background: "transparent",
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.lg,
   cursor: "pointer",
   letterSpacing: "0.08em",

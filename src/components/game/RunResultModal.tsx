@@ -231,7 +231,7 @@ const overlayStyle = css({
   alignItems: "center",
   justifyContent: "center",
   background: "rgba(8, 4, 2, 0.93)",
-  backdropFilter: "blur(6px)",
+  backdropFilter: "blur(0.375rem)",
   padding: spacing.lg,
   overflowY: "auto",
 })
@@ -242,10 +242,10 @@ const panelStyle = css({
   alignItems: "center",
   gap: spacing.xl,
   width: "100%",
-  maxWidth: "520px",
+  maxWidth: "32.5rem",
   padding: spacing.xxl,
   background: colors.bgPanel,
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.xl,
   boxShadow: shadow.floating,
 })
@@ -267,7 +267,7 @@ const defeatedBadgeStyle = css({
   fontWeight: 900,
   letterSpacing: "0.25em",
   color: "#ffcccc",
-  boxShadow: `0 0 20px rgba(160, 27, 27, 0.5)`,
+  boxShadow: `0 0 1.25rem rgba(160, 27, 27, 0.5)`,
   textTransform: "uppercase" as const,
 })
 
@@ -279,7 +279,7 @@ const victoryBadgeStyle = css({
   fontWeight: 900,
   letterSpacing: "0.25em",
   color: colors.stoneDark,
-  boxShadow: `0 0 24px rgba(212, 165, 72, 0.6)`,
+  boxShadow: `0 0 1.5rem rgba(212, 165, 72, 0.6)`,
   textTransform: "uppercase" as const,
 })
 
@@ -289,7 +289,7 @@ const titleStyle = css({
   fontWeight: 900,
   color: colors.parchment,
   letterSpacing: "0.04em",
-  textShadow: `0 2px 16px rgba(212, 165, 72, 0.4)`,
+  textShadow: `0 0.125rem 1rem rgba(212, 165, 72, 0.4)`,
 })
 
 const waveBadgeStyle = css({
@@ -299,9 +299,9 @@ const waveBadgeStyle = css({
   gap: spacing.xxs,
   padding: `${spacing.md} ${spacing.xxl}`,
   background: `linear-gradient(135deg, rgba(212,165,72,0.15), rgba(212,165,72,0.05))`,
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.lg,
-  minWidth: "140px",
+  minWidth: "8.75rem",
 })
 
 const waveLabelStyle = css({
@@ -334,7 +334,7 @@ const sectionTitleStyle = css({
   color: colors.textMuted,
   letterSpacing: "0.15em",
   textTransform: "uppercase" as const,
-  borderBottom: `1px solid ${colors.border}`,
+  borderBottom: `0.125rem solid ${colors.border}`,
   paddingBottom: spacing.sm,
 })
 
@@ -351,9 +351,9 @@ const currencyChipStyle = (color: string) =>
     gap: spacing.xs,
     padding: `${spacing.sm} ${spacing.lg}`,
     background: `rgba(0,0,0,0.3)`,
-    border: `1px solid ${color}44`,
+    border: `0.125rem solid ${color}44`,
     borderRadius: radius.pill,
-    minWidth: "110px",
+    minWidth: "6.875rem",
     justifyContent: "center",
   })
 
@@ -376,7 +376,7 @@ const currencyLabelStyle = css({
 
 const itemsGridStyle = css({
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))",
+  gridTemplateColumns: "repeat(auto-fill, minmax(8.75rem, 1fr))",
   gap: spacing.sm,
 })
 
@@ -387,14 +387,14 @@ const itemCardStyle = (bg: string, glow: string) =>
     gap: spacing.xxs,
     padding: spacing.md,
     background: bg,
-    border: `1px solid ${glow}`,
+    border: `0.125rem solid ${glow}`,
     borderRadius: radius.md,
-    boxShadow: `0 0 8px ${glow}`,
+    boxShadow: `0 0 0.5rem ${glow}`,
   })
 
 const itemRarityStyle = (fg: string) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.625rem",
     fontWeight: 900,
     letterSpacing: "0.18em",
     color: fg,
@@ -411,7 +411,7 @@ const itemNameStyle = css({
 })
 
 const itemSlotStyle = css({
-  fontSize: "9px",
+  fontSize: "0.625rem",
   color: colors.textDim,
   textTransform: "uppercase" as const,
   letterSpacing: "0.1em",
@@ -432,7 +432,7 @@ const unlockedSectionStyle = css({
   width: "100%",
   padding: spacing.md,
   background: `rgba(110,167,74,0.1)`,
-  border: `1px solid rgba(110,167,74,0.4)`,
+  border: `0.125rem solid rgba(110,167,74,0.4)`,
   borderRadius: radius.lg,
 })
 
@@ -456,11 +456,11 @@ const continueButtonStyle = css({
   textTransform: "uppercase" as const,
   color: colors.stoneDark,
   cursor: "pointer",
-  boxShadow: `0 0 24px rgba(212, 165, 72, 0.4)`,
+  boxShadow: `0 0 1.5rem rgba(212, 165, 72, 0.4)`,
   transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
   "&:hover": {
-    transform: "translateY(-2px)",
-    boxShadow: `0 0 36px rgba(212, 165, 72, 0.6)`,
+    transform: "translateY(-0.125rem)",
+    boxShadow: `0 0 2.25rem rgba(212, 165, 72, 0.6)`,
   },
   "&:active": {
     transform: "translateY(0)",

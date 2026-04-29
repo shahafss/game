@@ -357,7 +357,7 @@ const StatPill = defineComponent({
   },
 })
 
-/** Compact pill used inside the Dev Stats Panel (10 px font). */
+/** Compact pill used inside the Dev Stats Panel (0.625rem font). */
 const DevPill = defineComponent({
   name: "DevPill",
   props: {
@@ -381,7 +381,7 @@ const rootStyle = css({
   inset: 0,
   zIndex: zIndex.hud,
   pointerEvents: "none",
-  padding: `calc(env(safe-area-inset-top, 0px) + ${spacing.md}) ${spacing.lg} 0`,
+  padding: `calc(env(safe-area-inset-top, 0) + ${spacing.md}) ${spacing.lg} 0`,
 })
 
 const pauseBtnStyle = css({
@@ -389,22 +389,22 @@ const pauseBtnStyle = css({
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  width: "32px",
-  height: "32px",
+  width: spacing.xxl,
+  height: spacing.xxl,
   background: "rgba(20,14,8,0.82)",
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.md,
-  fontSize: "16px",
+  fontSize: fontSize.lg,
   cursor: "pointer",
-  backdropFilter: "blur(6px)",
+  backdropFilter: "blur(0.375rem)",
   transition: `opacity ${transition.fast}`,
   "&:hover": { opacity: 0.8 },
   "&:active": { opacity: 0.6 },
 })
 
 const bannerEntrance = keyframes({
-  from: { opacity: 0, marginTop: "-12px" },
-  to: { opacity: 1, marginTop: "0px" },
+  from: { opacity: 0, marginTop: "-0.75rem" },
+  to: { opacity: 1, marginTop: "0" },
 })
 
 const breakBannerStyle = css({
@@ -414,15 +414,15 @@ const breakBannerStyle = css({
   transform: "translate(-50%, -50%)",
   padding: `${spacing.md} ${spacing.xxl}`,
   background: "rgba(10, 7, 4, 0.88)",
-  border: `2px solid ${colors.gold}`,
+  border: `0.125rem solid ${colors.gold}`,
   borderRadius: radius.lg,
   fontSize: fontSize.lg,
   fontWeight: 900,
   color: colors.gold,
   letterSpacing: "0.08em",
   textAlign: "center",
-  boxShadow: `0 0 32px rgba(212, 165, 72, 0.4), 0 8px 32px rgba(0,0,0,0.7)`,
-  backdropFilter: "blur(6px)",
+  boxShadow: "0 0 2rem rgba(212, 165, 72, 0.4), 0 0.5rem 2rem rgba(0,0,0,0.7)",
+  backdropFilter: "blur(0.375rem)",
   pointerEvents: "none",
   animation: `${bannerEntrance} 250ms ease-out`,
   zIndex: zIndex.overlay,
@@ -433,7 +433,7 @@ const topBlockStyle = css({
   display: "flex",
   flexDirection: "column",
   gap: spacing.sm,
-  maxWidth: "640px",
+  maxWidth: "40rem",
 })
 
 const waveBadgeRowStyle = css({
@@ -444,28 +444,28 @@ const waveBadgeRowStyle = css({
 
 const waveBadgeStyle = (boss: boolean) =>
   css({
-    padding: `2px ${spacing.md}`,
+    padding: `${spacing.xxs} ${spacing.md}`,
     background: boss ? colors.danger : "rgba(36,25,15,0.88)",
-    border: `1px solid ${boss ? colors.danger : colors.borderStrong}`,
+    border: `0.125rem solid ${boss ? colors.danger : colors.borderStrong}`,
     borderRadius: radius.pill,
     fontSize: fontSize.xs,
     fontWeight: 900,
     letterSpacing: "0.1em",
     color: boss ? colors.parchment : colors.gold,
     textTransform: "uppercase",
-    backdropFilter: "blur(6px)",
-    boxShadow: boss ? `0 0 10px ${colors.danger}88` : "none",
+    backdropFilter: "blur(0.375rem)",
+    boxShadow: boss ? `0 0 0.625rem ${colors.danger}88` : "none",
   })
 
 const levelBadgeStyle = css({
-  padding: `2px ${spacing.md}`,
+  padding: `${spacing.xxs} ${spacing.md}`,
   background: "rgba(36,25,15,0.88)",
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.pill,
   fontSize: fontSize.xs,
   fontWeight: 900,
   color: colors.diamond,
-  backdropFilter: "blur(6px)",
+  backdropFilter: "blur(0.375rem)",
   letterSpacing: "0.06em",
 })
 
@@ -475,10 +475,10 @@ const hpRowStyle = css({
   gap: spacing.sm,
   padding: `${spacing.xs} ${spacing.md}`,
   background: colors.bgPanel,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.pill,
-  boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.3)",
-  backdropFilter: "blur(6px)",
+  boxShadow: "inset 0 0 0 0.0625rem rgba(0,0,0,0.3)",
+  backdropFilter: "blur(0.375rem)",
 })
 
 const xpRowStyle = css({
@@ -487,10 +487,10 @@ const xpRowStyle = css({
   gap: spacing.sm,
   padding: `${spacing.xs} ${spacing.md}`,
   background: colors.bgPanel,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.pill,
-  boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.3)",
-  backdropFilter: "blur(6px)",
+  boxShadow: "inset 0 0 0 0.0625rem rgba(0,0,0,0.3)",
+  backdropFilter: "blur(0.375rem)",
 })
 
 const barLabelStyle = css({
@@ -498,29 +498,29 @@ const barLabelStyle = css({
   letterSpacing: "0.12em",
   color: colors.gold,
   fontWeight: 700,
-  width: "24px",
+  width: spacing.xl,
 })
 
 const barShellStyle = css({
   flex: 1,
-  height: "10px",
+  height: "0.625rem",
   borderRadius: radius.pill,
   background: "rgba(0,0,0,0.55)",
-  border: `1px solid ${colors.borderStrong}`,
+  border: `0.125rem solid ${colors.borderStrong}`,
   overflow: "hidden",
 })
 
 const hpFillStyle = css({
   height: "100%",
   background: `linear-gradient(90deg, #6b0f0f, ${colors.hp})`,
-  boxShadow: `0 0 12px ${colors.hp}88`,
+  boxShadow: `0 0 0.75rem ${colors.hp}88`,
   transition: `width ${transition.fast}`,
 })
 
 const xpFillStyle = css({
   height: "100%",
   background: `linear-gradient(90deg, #1a4f7a, ${colors.xp})`,
-  boxShadow: `0 0 10px ${colors.xp}88`,
+  boxShadow: `0 0 0.625rem ${colors.xp}88`,
   transition: `width ${transition.fast}`,
 })
 
@@ -528,7 +528,7 @@ const barValueStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   fontVariantNumeric: "tabular-nums",
-  minWidth: "72px",
+  minWidth: "4.5rem",
   textAlign: "right",
 })
 
@@ -542,12 +542,12 @@ const pillStyle = css({
   display: "inline-flex",
   alignItems: "center",
   gap: spacing.xs,
-  padding: `2px ${spacing.sm}`,
+  padding: `${spacing.xxs} ${spacing.sm}`,
   background: colors.bgPanel,
-  border: `1px solid ${colors.border}`,
+  border: `0.125rem solid ${colors.border}`,
   borderRadius: radius.pill,
   fontSize: fontSize.xs,
-  backdropFilter: "blur(6px)",
+  backdropFilter: "blur(0.375rem)",
 })
 
 const pillLabelStyle = css({
@@ -567,39 +567,39 @@ const pillValueStyle = css({
 const devPanelStyle = css({
   display: "flex",
   flexDirection: "column",
-  gap: "4px",
-  padding: `5px ${spacing.sm}`,
+  gap: spacing.xs,
+  padding: `0.375rem ${spacing.sm}`,
   background: `rgba(59, 47, 34, 0.78)`,
-  border: `1px solid rgba(107, 94, 75, 0.38)`,
+  border: `0.125rem solid rgba(107, 94, 75, 0.38)`,
   borderRadius: radius.md,
-  backdropFilter: "blur(6px)",
+  backdropFilter: "blur(0.375rem)",
 })
 
 const devPanelLabelStyle = css({
-  fontSize: "9px",
+  fontSize: "0.625rem",
   fontWeight: 900,
   letterSpacing: "0.18em",
   color: colors.stone,
   textTransform: "uppercase",
   lineHeight: 1,
-  marginBottom: "2px",
+  marginBottom: spacing.xxs,
 })
 
 const devStatsGridStyle = css({
   display: "flex",
   flexWrap: "wrap",
-  gap: "3px",
+  gap: "0.185rem",
 })
 
 const devPillStyle = css({
   display: "inline-flex",
   alignItems: "center",
-  gap: "3px",
-  padding: `1px 6px`,
+  gap: "0.185rem",
+  padding: "0.125rem 0.375rem",
   background: "rgba(20, 14, 8, 0.55)",
-  border: `1px solid rgba(107, 94, 75, 0.28)`,
+  border: `0.125rem solid rgba(107, 94, 75, 0.28)`,
   borderRadius: radius.pill,
-  fontSize: "10px",
+  fontSize: "0.625rem",
 })
 
 const devPillLabelStyle = css({
@@ -645,21 +645,21 @@ const skillSlotStyle = (isMega: boolean) =>
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
-    gap: "3px",
-    padding: `4px ${spacing.sm}`,
+    gap: "0.185rem",
+    padding: `0.25rem ${spacing.sm}`,
     background: isMega ? "rgba(90,0,140,0.75)" : "rgba(36, 25, 15, 0.88)",
-    border: `1px solid ${isMega ? "rgba(168,0,255,0.7)" : colors.borderStrong}`,
+    border: `0.0625rem solid ${isMega ? "rgba(168,0,255,0.7)" : colors.borderStrong}`,
     borderRadius: radius.md,
-    backdropFilter: "blur(6px)",
-    boxShadow: isMega ? "0 0 14px rgba(168,0,255,0.5)" : "none",
-    minWidth: "52px",
+    backdropFilter: "blur(0.375rem)",
+    boxShadow: isMega ? "0 0 0.875rem rgba(168,0,255,0.5)" : "none",
+    minWidth: "3.25rem",
     position: "relative",
     transition: `box-shadow ${transition.fast}`,
   })
 
 const skillSlotLabelStyle = (isMega: boolean) =>
   css({
-    fontSize: "9px",
+    fontSize: "0.625rem",
     fontWeight: 900,
     letterSpacing: "0.1em",
     color: isMega ? "#d888ff" : colors.gold,
@@ -670,33 +670,33 @@ const skillSlotLabelStyle = (isMega: boolean) =>
 
 const skillPipsRowStyle = css({
   display: "flex",
-  gap: "3px",
+  gap: "0.185rem",
   alignItems: "center",
 })
 
 const skillPipStyle = (filled: boolean, isMega: boolean) =>
   css({
-    width: "7px",
-    height: "7px",
+    width: "0.435rem",
+    height: "0.435rem",
     borderRadius: "50%",
     background: filled
       ? isMega
         ? "radial-gradient(circle, #fff 0%, #d888ff 70%)"
         : colors.gold
       : "rgba(255,255,255,0.12)",
-    border: `1px solid ${filled ? (isMega ? "#d888ff" : colors.gold) : "rgba(255,255,255,0.18)"}`,
-    boxShadow: filled && isMega ? "0 0 6px #d888ff" : "none",
+    border: `0.125rem solid ${filled ? (isMega ? "#d888ff" : colors.gold) : "rgba(255,255,255,0.18)"}`,
+    boxShadow: filled && isMega ? "0 0 0.375rem #d888ff" : "none",
   })
 
 const megaBadgeStyle = css({
-  fontSize: "7px",
+  fontSize: "0.435rem",
   fontWeight: 900,
   letterSpacing: "0.15em",
   color: "#fff",
   textTransform: "uppercase",
   background: "linear-gradient(90deg, #7b00ff, #ff00cc)",
   borderRadius: radius.pill,
-  padding: "1px 5px",
+  padding: "0.125rem 0.375rem",
   lineHeight: 1.4,
 })
 
@@ -704,38 +704,38 @@ const megaBadgeStyle = css({
 
 const specialSkillAreaStyle = css({
   position: "absolute",
-  bottom: `calc(env(safe-area-inset-bottom, 0px) + 100px)`,
+  bottom: `calc(env(safe-area-inset-bottom, 0) + 6.25rem)`,
   right: spacing.xl,
   pointerEvents: "auto",
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  gap: "4px",
+  gap: spacing.xs,
 })
 
 const skillReadyKf = keyframes({
-  "0%,100%": { boxShadow: "0 0 10px rgba(242,194,75,0.5), 0 0 0 2px rgba(242,194,75,0.3)" },
-  "50%": { boxShadow: "0 0 22px rgba(242,194,75,0.9), 0 0 0 4px rgba(242,194,75,0.18)" },
+  "0%,100%": { boxShadow: "0 0 0.625rem rgba(242,194,75,0.5), 0 0 0 0.125rem rgba(242,194,75,0.3)" },
+  "50%": { boxShadow: "0 0 1.375rem rgba(242,194,75,0.9), 0 0 0 0.25rem rgba(242,194,75,0.18)" },
 })
 
 const specialSkillBtnStyle = (ready: boolean) =>
   css({
     position: "relative",
-    width: "64px",
-    height: "64px",
+    width: "4rem",
+    height: "4rem",
     borderRadius: "50%",
     background: ready
       ? `radial-gradient(circle at 35% 35%, #6b4010, #3a200a)`
       : "rgba(20, 14, 8, 0.82)",
-    border: `2px solid ${ready ? colors.gold : colors.borderStrong}`,
+    border: `0.125rem solid ${ready ? colors.gold : colors.borderStrong}`,
     cursor: ready ? "pointer" : "not-allowed",
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    gap: "2px",
+    gap: spacing.xxs,
     overflow: "hidden",
-    backdropFilter: "blur(6px)",
+    backdropFilter: "blur(0.375rem)",
     transition: `background ${transition.fast}, border-color ${transition.fast}`,
     animation: ready ? `${skillReadyKf} 1.8s ease-in-out infinite` : "none",
     "&:active": ready ? { transform: "scale(0.94)" } : {},
@@ -750,14 +750,14 @@ const cooldownOverlayStyle = css({
 })
 
 const specialSkillIconStyle = css({
-  fontSize: "22px",
+  fontSize: fontSize.xl,
   lineHeight: 1,
   position: "relative",
   zIndex: 2,
 })
 
 const specialSkillNameStyle = css({
-  fontSize: "7px",
+  fontSize: "0.435rem",
   fontWeight: 900,
   letterSpacing: "0.08em",
   color: colors.gold,
@@ -765,7 +765,7 @@ const specialSkillNameStyle = css({
   lineHeight: 1,
   position: "relative",
   zIndex: 2,
-  maxWidth: "56px",
+  maxWidth: "3.5rem",
   textAlign: "center",
   overflow: "hidden",
   textOverflow: "ellipsis",
@@ -773,7 +773,7 @@ const specialSkillNameStyle = css({
 })
 
 const cooldownCountStyle = css({
-  fontSize: "9px",
+  fontSize: "0.625rem",
   fontWeight: 900,
   color: colors.textMuted,
   lineHeight: 1,

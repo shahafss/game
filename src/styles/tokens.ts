@@ -61,32 +61,32 @@ export const rarityPalette: Record<Rarity, { fg: string; bg: string; glow: strin
 }
 
 export const spacing = {
-  xxs: "2px",
-  xs: "4px",
-  sm: "8px",
-  md: "12px",
-  lg: "16px",
-  xl: "24px",
-  xxl: "32px",
-  xxxl: "48px",
+  xxs: "0.125rem",
+  xs: "0.25rem",
+  sm: "0.5rem",
+  md: "0.75rem",
+  lg: "1rem",
+  xl: "1.5rem",
+  xxl: "2rem",
+  xxxl: "3rem",
 } as const
 
 export const radius = {
-  sm: "4px",
-  md: "8px",
-  lg: "12px",
-  xl: "16px",
-  pill: "999px",
+  sm: "0.25rem",
+  md: "0.5rem",
+  lg: "0.75rem",
+  xl: "1rem",
+  pill: "62.5rem",
 } as const
 
 export const fontSize = {
-  xs: "11px",
-  sm: "13px",
-  md: "15px",
-  lg: "18px",
-  xl: "22px",
-  xxl: "28px",
-  hero: "36px",
+  xs: "0.75rem",
+  sm: "0.875rem",
+  md: "1rem",
+  lg: "1.125rem",
+  xl: "1.375rem",
+  xxl: "1.75rem",
+  hero: "2.25rem",
 } as const
 
 export const zIndex = {
@@ -99,9 +99,9 @@ export const zIndex = {
 } as const
 
 export const shadow = {
-  panel: "0 10px 30px rgba(0, 0, 0, 0.55)",
-  floating: "0 14px 40px rgba(0, 0, 0, 0.65)",
-  glow: (color: string) => `0 0 18px ${color}`,
+  panel: "0 0.625rem 1.875rem rgba(0, 0, 0, 0.55)",
+  floating: "0 0.875rem 2.5rem rgba(0, 0, 0, 0.65)",
+  glow: (color: string) => `0 0 1.125rem ${color}`,
 } as const
 
 export const transition = {
@@ -183,23 +183,23 @@ export const getGlowConfig = (level: number): GlowTierConfig => GLOW_TIERS[getGl
 // ─── Keyframe animations ──────────────────────────────────────────────────────
 
 const glowPulseBlue = keyframes({
-  "0%, 100%": { boxShadow: "0 0 6px 1px rgba(68, 136, 255, 0.45)" },
-  "50%": { boxShadow: "0 0 18px 5px rgba(68, 136, 255, 0.85)" },
+  "0%, 100%": { boxShadow: "0 0 0.375rem 0.125rem rgba(68, 136, 255, 0.45)" },
+  "50%": { boxShadow: "0 0 1.125rem 0.375rem rgba(68, 136, 255, 0.85)" },
 })
 
 const glowShimmerPurple = keyframes({
-  "0%": { boxShadow: "0 0 10px 2px rgba(170,  85, 255, 0.55)" },
-  "33%": { boxShadow: "0 0 20px 6px rgba(200, 100, 255, 0.80)" },
-  "66%": { boxShadow: "0 0 14px 4px rgba(130,  60, 220, 0.65)" },
-  "100%": { boxShadow: "0 0 10px 2px rgba(170,  85, 255, 0.55)" },
+  "0%": { boxShadow: "0 0 0.625rem 0.125rem rgba(170,  85, 255, 0.55)" },
+  "33%": { boxShadow: "0 0 1.25rem 0.375rem rgba(200, 100, 255, 0.80)" },
+  "66%": { boxShadow: "0 0 0.875rem 0.25rem rgba(130,  60, 220, 0.65)" },
+  "100%": { boxShadow: "0 0 0.625rem 0.125rem rgba(170,  85, 255, 0.55)" },
 })
 
 const glowRadiantGold = keyframes({
   "0%, 100%": {
-    boxShadow: "0 0 20px 6px rgba(255, 204, 34, 0.65), 0 0 42px 12px rgba(255, 200, 30, 0.25)",
+    boxShadow: "0 0 1.25rem 0.375rem rgba(255, 204, 34, 0.65), 0 0 2.625rem 0.75rem rgba(255, 200, 30, 0.25)",
   },
   "50%": {
-    boxShadow: "0 0 34px 10px rgba(255, 220, 60, 0.90), 0 0 66px 18px rgba(255, 200, 30, 0.45)",
+    boxShadow: "0 0 2.125rem 0.625rem rgba(255, 220, 60, 0.90), 0 0 4.125rem 1.125rem rgba(255, 200, 30, 0.45)",
   },
 })
 
@@ -208,23 +208,23 @@ const glowRadiantGold = keyframes({
 const glowNoneClass = css({})
 
 const glowTier1Class = css({
-  boxShadow: "0 0 8px 2px rgba(232, 227, 208, 0.55)",
-  border: "1px solid rgba(232, 227, 208, 0.5) !important",
+  boxShadow: "0 0 0.5rem 0.125rem rgba(232, 227, 208, 0.55)",
+  border: "0.125rem solid rgba(232, 227, 208, 0.5) !important",
 })
 
 const glowTier2Class = css({
   animation: `${glowPulseBlue} 2s ease-in-out infinite`,
-  border: "1px solid rgba(68, 136, 255, 0.6) !important",
+  border: "0.125rem solid rgba(68, 136, 255, 0.6) !important",
 })
 
 const glowTier3Class = css({
   animation: `${glowShimmerPurple} 2.5s ease-in-out infinite`,
-  border: "1px solid rgba(170, 85, 255, 0.7) !important",
+  border: "0.0625rem solid rgba(170, 85, 255, 0.7) !important",
 })
 
 const glowTier4Class = css({
   animation: `${glowRadiantGold} 1.8s ease-in-out infinite`,
-  border: "1px solid rgba(255, 204, 34, 0.85) !important",
+  border: "0.0625rem solid rgba(255, 204, 34, 0.85) !important",
 })
 
 /**
