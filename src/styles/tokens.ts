@@ -208,7 +208,7 @@ const glowRadiantGold = keyframes({
 const glowNoneClass = css({})
 
 const glowTier1Class = css({
-  boxShadow: "0 0 0.5rem 0.125rem rgba(232, 227, 208, 0.55)",
+  boxShadow: "0 0 0.625rem 0.125rem rgba(232, 227, 208, 0.55)",
   border: "0.125rem solid rgba(232, 227, 208, 0.5) !important",
 })
 
@@ -219,12 +219,12 @@ const glowTier2Class = css({
 
 const glowTier3Class = css({
   animation: `${glowShimmerPurple} 2.5s ease-in-out infinite`,
-  border: "0.0625rem solid rgba(170, 85, 255, 0.7) !important",
+  border: "0.125rem solid rgba(170, 85, 255, 0.7) !important",
 })
 
 const glowTier4Class = css({
   animation: `${glowRadiantGold} 1.8s ease-in-out infinite`,
-  border: "0.0625rem solid rgba(255, 204, 34, 0.85) !important",
+  border: "0.125rem solid rgba(255, 204, 34, 0.85) !important",
 })
 
 /**

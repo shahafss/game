@@ -9,14 +9,18 @@ export const CurrencyBar = defineComponent({
     const { state } = useGameState()
     return () => (
       <div class={rootStyle}>
-        <div class={pillStyle(colors.gold)}>
-          <span class={iconStyle}>G</span>
-          <span class={valueStyle}>{formatNumber(state.gold)}</span>
-        </div>
-        <div class={pillStyle(colors.diamond)}>
-          <span class={iconStyle}>D</span>
-          <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
-        </div>
+        {state.gold > 0 && (
+          <>
+          <div class={pillStyle(colors.gold)}>
+            <span class={iconStyle}>G</span>
+            <span class={valueStyle}>{formatNumber(state.gold)}</span>
+          </div>
+          <div class={pillStyle(colors.diamond)}>
+            <span class={iconStyle}>D</span>
+            <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
+          </div>
+        </>
+        )}
       </div>
     )
   },
@@ -29,8 +33,10 @@ const formatNumber = (n: number): string => {
 }
 
 const rootStyle = css({
+  minHeight: "3.125rem",
   display: "flex",
   gap: spacing.sm,
+  padding: spacing.sm,
 })
 
 const pillStyle = (accentColor: string) =>

@@ -1,10 +1,12 @@
-import { defineComponent } from "vue"
-import { css, keyframes } from "@emotion/css"
+import { defineComponent, ref, computed, nextTick, watch } from "vue"
+import { css, cx, keyframes } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { HERO_CONFIGS } from "@/data/heroes.config"
 import { colors, radius, spacing, transition } from "@/styles/tokens"
 
 const XP_PER_HERO_LEVEL = 1000
+const N = HERO_CONFIGS.length
+const TOTAL = N * 3
 
 // ─── Per-hero theme data ──────────────────────────────────────────────────────
 
@@ -14,23 +16,7 @@ interface HeroTheme {
   borderIdle: string
   borderActive: string
   accentColor: string
-  selectedKf: string
 }
-
-const pulseWarrior = keyframes({
-  "0%,100%": { boxShadow: "0 0 0.625rem rgba(200,110,30,0.45), inset 0 0 0.375rem rgba(200,110,30,0.08)" },
-  "50%": { boxShadow: "0 0 1.625rem rgba(220,130,40,0.8), inset 0 0 0.75rem rgba(220,130,40,0.14)" },
-})
-
-const pulseMage = keyframes({
-  "0%,100%": { boxShadow: "0 0 0.625rem rgba(140,70,230,0.5), inset 0 0 0.375rem rgba(140,70,230,0.08)" },
-  "50%": { boxShadow: "0 0 1.625rem rgba(160,90,255,0.85), inset 0 0 0.75rem rgba(160,90,255,0.16)" },
-})
-
-const pulseArcher = keyframes({
-  "0%,100%": { boxShadow: "0 0 0.625rem rgba(60,175,60,0.45), inset 0 0 0.375rem rgba(60,175,60,0.08)" },
-  "50%": { boxShadow: "0 0 1.625rem rgba(80,200,80,0.8), inset 0 0 0.75rem rgba(80,200,80,0.14)" },
-})
 
 const HERO_THEMES: Record<string, HeroTheme> = {
   warrior: {
@@ -39,7 +25,6 @@ const HERO_THEMES: Record<string, HeroTheme> = {
     borderIdle: "rgba(160, 90, 25, 0.3)",
     borderActive: "rgba(210, 130, 40, 0.85)",
     accentColor: "#d4842a",
-    selectedKf: pulseWarrior,
   },
   mage: {
     portrait: "◆",
@@ -47,7 +32,6 @@ const HERO_THEMES: Record<string, HeroTheme> = {
     borderIdle: "rgba(120, 60, 210, 0.3)",
     borderActive: "rgba(160, 90, 255, 0.85)",
     accentColor: "#a560ff",
-    selectedKf: pulseMage,
   },
   archer: {
     portrait: "⟹",
@@ -55,7 +39,6 @@ const HERO_THEMES: Record<string, HeroTheme> = {
     borderIdle: "rgba(50, 160, 50, 0.3)",
     borderActive: "rgba(80, 200, 80, 0.85)",
     accentColor: "#4ec84e",
-    selectedKf: pulseArcher,
   },
 }
 
@@ -77,81 +60,7 @@ const HERO_KEY_STATS: Record<
   ],
 }
 
-// ─── Component ────────────────────────────────────────────────────────────────
-
-export const HeroSelectCarousel = defineComponent({
-  name: "HeroSelectCarousel",
-  setup() {
-    const game = useGameState()
-
-    return () => (
-      <div class={wrapStyle}>
-        <div class={rowStyle}>
-          {HERO_CONFIGS.map((hero) => {
-            const isSelected = game.state.selectedHeroId === hero.id
-            const prog = game.state.heroProgression[hero.id] ?? { xp: 0, level: 0 }
-            const theme = HERO_THEMES[hero.id]
-            const xpRatio = (prog.xp % XP_PER_HERO_LEVEL) / XP_PER_HERO_LEVEL
-            const keyStats = HERO_KEY_STATS[hero.id] ?? []
-            const baseStats = hero.baseStats as Record<string, number>
-
-            return (
-              <button
-                key={hero.id}
-                type="button"
-                class={cardStyle(isSelected, theme)}
-                onClick={() => game.setSelectedHero(hero.id)}
-                aria-pressed={isSelected}
-                aria-label={`Select ${hero.name}`}
-              >
-                {/* Portrait strip */}
-                <div class={portraitStyle(theme.gradient)}>
-                  <span class={portraitIconStyle(isSelected, theme.accentColor)}>
-                    {theme.portrait}
-                  </span>
-                  {isSelected && <div class={shineStyle} />}
-                </div>
-
-                {/* Card body */}
-                <div class={bodyStyle}>
-                  <div class={nameRowStyle}>
-                    <span class={nameStyle(isSelected, theme.accentColor)}>
-                      {hero.name.toUpperCase()}
-                    </span>
-                    <span class={levelBadgeStyle(theme.accentColor)}>Lv.{prog.level}</span>
-                  </div>
-
-                  <div class={xpShellStyle}>
-                    <div class={xpFillStyle(xpRatio, theme.accentColor)} />
-                  </div>
-
-                  <div class={statRowStyle}>
-                    {keyStats.map((s) => (
-                      <span key={s.label} class={statChipStyle(theme.accentColor)}>
-                        {s.label} {s.value(baseStats)}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div class={skillChipStyle(isSelected, theme.accentColor)}>
-                    <span class={skillLabelStyle}>⚡ {hero.specialSkill.name}</span>
-                  </div>
-                </div>
-
-                {/* Selected checkmark */}
-                {isSelected && (
-                  <div class={checkBadgeStyle(theme.accentColor)}>✓</div>
-                )}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-    )
-  },
-})
-
-// ─── Styles ───────────────────────────────────────────────────────────────────
+// ─── Keyframes ────────────────────────────────────────────────────────────────
 
 const shineKf = keyframes({
   "0%": { opacity: 0, transform: "translateX(-100%) rotate(20deg)" },
@@ -159,33 +68,252 @@ const shineKf = keyframes({
   "100%": { opacity: 0, transform: "translateX(220%) rotate(20deg)" },
 })
 
-const wrapStyle = css({
-  display: "flex",
-  flexDirection: "column",
-  gap: spacing.sm,
+// Tight aura: sharp inner ring + short halo, max visual spread ≈ 1rem
+const centerGlowKf = keyframes({
+  "0%, 100%": {
+    boxShadow:
+      "0 0 0.375rem 0.125rem rgba(255, 204, 34, 0.82), 0 0 0.875rem 0 rgba(255, 200, 30, 0.38)",
+  },
+  "50%": {
+    boxShadow:
+      "0 0 0.5rem 0.125rem rgba(255, 220, 60, 0.97), 0 0 1.125rem 0 rgba(255, 200, 30, 0.52)",
+  },
 })
 
-const rowStyle = css({
-  display: "flex",
-  gap: spacing.sm,
+const glowCenterClass = css({
+  animation: `${centerGlowKf} 1.8s ease-in-out infinite`,
+  border: "0.125rem solid rgba(255, 204, 34, 0.85) !important",
 })
 
-const cardStyle = (selected: boolean, theme: HeroTheme) =>
+// ─── Component ────────────────────────────────────────────────────────────────
+
+export const HeroSelectCarousel = defineComponent({
+  name: "HeroSelectCarousel",
+  setup() {
+    const game = useGameState()
+
+    // Tripled list for the infinite-loop illusion
+    const displayItems = [...HERO_CONFIGS, ...HERO_CONFIGS, ...HERO_CONFIGS]
+
+    const initialIdx = Math.max(
+      0,
+      HERO_CONFIGS.findIndex((h) => h.id === game.state.selectedHeroId)
+    )
+
+    // Points into displayItems; kept in the middle copy (N … 2N-1)
+    const currentIndex = ref(N + initialIdx)
+    const isAnimating = ref(false)
+    // withTransition doubles as the "isJumping" inverse:
+    // false → strip AND cards both have transition:none during the silent frame-swap
+    const withTransition = ref(true)
+    const stripRef = ref<HTMLElement | null>(null)
+
+    // translateX as % of strip's own width (300% of container)
+    // Derivation: center index i → translateX = (1 - i) / TOTAL * 100%
+    const translatePct = computed(
+      () => `${((1 - currentIndex.value) / TOTAL) * 100}%`
+    )
+
+    function goToIndex(i: number): void {
+      if (i === currentIndex.value || isAnimating.value) return
+      isAnimating.value = true
+      withTransition.value = true
+      currentIndex.value = i
+      game.setSelectedHero(displayItems[i].id)
+    }
+
+    // When hydration completes, silently jump the strip to the correct hero position.
+    // The sync read usually makes this a no-op; it only fires if async storage
+    // (Capacitor Preferences) had a different hero than localStorage.
+    watch(
+      () => game.isReady.value,
+      (ready) => {
+        if (!ready) return
+        const heroIdx = HERO_CONFIGS.findIndex((h) => h.id === game.state.selectedHeroId)
+        const targetIndex = N + Math.max(0, heroIdx)
+        if (currentIndex.value === targetIndex) return
+        isAnimating.value = false
+        withTransition.value = false
+        currentIndex.value = targetIndex
+        game.setSelectedHero(displayItems[targetIndex].id)
+        nextTick(() => {
+          void stripRef.value?.offsetHeight
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              withTransition.value = true
+            })
+          })
+        })
+      }
+    )
+
+    function onStripTransitionEnd(e: TransitionEvent): void {
+      // Ignore bubbled events from child transitions (scale/opacity on cards)
+      if (e.target !== e.currentTarget) return
+
+      const delta = currentIndex.value < N ? N : currentIndex.value >= N * 2 ? -N : 0
+
+      if (delta === 0) {
+        isAnimating.value = false
+        return
+      }
+
+      // Step 1: freeze all transitions (strip + cards) — Vue schedules DOM update
+      withTransition.value = false
+
+      // Step 2: wait for transition:none to land in the DOM
+      nextTick(() => {
+        // Step 3: force reflow — commits the no-transition style before transform changes
+        void stripRef.value?.offsetHeight
+
+        // Step 4: silent position jump — cards look identical, no animation possible
+        currentIndex.value += delta
+
+        // Step 5: re-enable only after the jump frame is painted (double rAF)
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            withTransition.value = true
+            isAnimating.value = false
+          })
+        })
+      })
+    }
+
+    return () => {
+      const ci = currentIndex.value
+      // When withTransition is false we are mid-jump; freeze card transitions too
+      const freeze = !withTransition.value
+
+      return (
+        <div class={viewportStyle} data-component="hero-select-carousel">
+          <div
+            ref={stripRef}
+            class={stripStyle}
+            data-component="carousel-strip"
+            style={{
+              transform: `translateX(${translatePct.value})`,
+              transition: withTransition.value
+                ? "transform 350ms cubic-bezier(0.25, 0.46, 0.45, 0.94)"
+                : "none",
+            }}
+            onTransitionend={onStripTransitionEnd}
+          >
+            {displayItems.map((hero, i) => {
+              const isCenter = i === ci
+              const prog = game.state.heroProgression[hero.id] ?? { xp: 0, level: 0 }
+              const theme = HERO_THEMES[hero.id]
+              const xpRatio = (prog.xp % XP_PER_HERO_LEVEL) / XP_PER_HERO_LEVEL
+              const keyStats = HERO_KEY_STATS[hero.id] ?? []
+              const baseStats = hero.baseStats as Record<string, number>
+
+              return (
+                <div
+                  key={`${hero.id}-${i}`}
+                  class={itemSlotStyle}
+                  data-component="carousel-item"
+                  data-hero={hero.id}
+                >
+                  <button
+                    type="button"
+                    class={cx(cardStyle(theme, isCenter, freeze), isCenter ? glowCenterClass : "")}
+                    onClick={() => goToIndex(i)}
+                    aria-label={`Select ${hero.name}`}
+                    aria-pressed={isCenter}
+                    tabindex={isCenter ? 0 : -1}
+                  >
+                    <div class={portraitStyle(theme.gradient)}>
+                      <span class={portraitIconStyle(isCenter, theme.accentColor, freeze)}>
+                        {theme.portrait}
+                      </span>
+                      {isCenter && <div class={shineStyle} />}
+                    </div>
+
+                    <div class={bodyStyle}>
+                      <div class={nameRowStyle}>
+                        <span class={nameStyle(isCenter, theme.accentColor, freeze)}>
+                          {hero.name.toUpperCase()}
+                        </span>
+                        <span class={levelBadgeStyle(theme.accentColor)}>Lv.{prog.level}</span>
+                      </div>
+
+                      <div class={xpShellStyle}>
+                        <div class={xpFillStyle(xpRatio, theme.accentColor)} />
+                      </div>
+
+                      <div class={statRowStyle}>
+                        {keyStats.map((s) => (
+                          <span key={s.label} class={statChipStyle(theme.accentColor)}>
+                            {s.label} {s.value(baseStats)}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div class={skillChipStyle(isCenter, theme.accentColor, freeze)}>
+                        <span class={skillLabelStyle}>⚡ {hero.specialSkill.name}</span>
+                      </div>
+                    </div>
+
+                    {isCenter && <div class={checkBadgeStyle(theme.accentColor)}>✓</div>}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )
+    }
+  },
+})
+
+// ─── Styles ───────────────────────────────────────────────────────────────────
+
+// Outer clip + positioning context.
+// 1.5rem vertical padding gives the tight center glow (~1.125rem max spread) room to breathe.
+const viewportStyle = css({
+  position: "relative",
+  overflow: "hidden",
+  width: "100%",
+  padding: "1.5rem 0",
+  boxSizing: "border-box",
+})
+
+// 300% wide → 9 items × (1/3 container) each
+const stripStyle = css({
+  display: "flex",
+  width: "300%",
+  willChange: "transform",
+})
+
+// Each slot = 1/9 of strip = 1/3 of container
+const itemSlotStyle = css({
+  width: "calc(100% / 9)",
+  flexShrink: 0,
+  display: "flex",
+  alignItems: "stretch",
+  padding: `0 ${spacing.xs}`,
+  boxSizing: "border-box",
+})
+
+// freeze=true during the silent index jump → disables scale/opacity transitions
+// so swapped copies are visually identical and static during the frame-swap
+const cardStyle = (theme: HeroTheme, isCenter: boolean, freeze: boolean) =>
   css({
     position: "relative",
-    flex: "1 0 0",
-    minWidth: 0,
+    width: "100%",
     display: "flex",
     flexDirection: "column",
     padding: 0,
     borderRadius: radius.lg,
-    border: `0.1rem solid ${selected ? theme.borderActive : theme.borderIdle}`,
+    border: `0.1rem solid ${isCenter ? theme.borderActive : theme.borderIdle}`,
     background: "transparent",
-    cursor: "pointer",
+    cursor: isCenter ? "default" : "pointer",
     overflow: "hidden",
-    transform: selected ? "scale(1.04)" : "scale(1)",
-    transition: `transform ${transition.fast}, border-color ${transition.base}`,
-    animation: selected ? `${theme.selectedKf} 2.4s ease-in-out infinite` : "none",
+    transform: `scale(${isCenter ? 1 : 0.8})`,
+    transformOrigin: "center center",
+    opacity: isCenter ? 1 : 0.55,
+    transition: freeze
+      ? "none"
+      : "transform 350ms cubic-bezier(0.25, 0.46, 0.45, 0.94), opacity 350ms ease",
     outline: "none",
     textAlign: "left",
   })
@@ -199,17 +327,17 @@ const portraitStyle = (gradient: string) =>
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
-    borderBottom: `0.125rem solid rgba(255,255,255,0.05)`,
+    borderBottom: "0.125rem solid rgba(255,255,255,0.05)",
   })
 
-const portraitIconStyle = (selected: boolean, accentColor: string) =>
+const portraitIconStyle = (isCenter: boolean, accentColor: string, freeze: boolean) =>
   css({
     fontSize: "2rem",
     lineHeight: 1,
     userSelect: "none",
-    color: selected ? accentColor : "rgba(255,255,255,0.7)",
-    textShadow: selected ? `0 0 1.25rem ${accentColor}` : "none",
-    transition: `color ${transition.fast}, text-shadow ${transition.fast}`,
+    color: isCenter ? accentColor : "rgba(255,255,255,0.7)",
+    textShadow: isCenter ? `0 0 1.25rem ${accentColor}` : "none",
+    transition: freeze ? "none" : `color ${transition.fast}, text-shadow ${transition.fast}`,
     position: "relative",
     zIndex: 1,
   })
@@ -239,14 +367,14 @@ const nameRowStyle = css({
   gap: spacing.xxs,
 })
 
-const nameStyle = (selected: boolean, accentColor: string) =>
+const nameStyle = (isCenter: boolean, accentColor: string, freeze: boolean) =>
   css({
     fontSize: "0.625rem",
     fontWeight: 900,
     letterSpacing: "0.08em",
-    color: selected ? accentColor : colors.parchment,
+    color: isCenter ? accentColor : colors.parchment,
     lineHeight: 1,
-    transition: `color ${transition.fast}`,
+    transition: freeze ? "none" : `color ${transition.fast}`,
   })
 
 const levelBadgeStyle = (accentColor: string) =>
@@ -299,14 +427,14 @@ const statChipStyle = (accentColor: string) =>
     letterSpacing: "0.03em",
   })
 
-const skillChipStyle = (selected: boolean, accentColor: string) =>
+const skillChipStyle = (isCenter: boolean, accentColor: string, freeze: boolean) =>
   css({
     marginTop: "0.125rem",
     padding: "0.185rem 0.375rem",
-    background: selected ? `${accentColor}16` : "rgba(255,255,255,0.04)",
-    border: `0.125rem solid ${selected ? accentColor + "40" : "rgba(255,255,255,0.06)"}`,
+    background: isCenter ? `${accentColor}16` : "rgba(255,255,255,0.04)",
+    border: `0.125rem solid ${isCenter ? accentColor + "40" : "rgba(255,255,255,0.06)"}`,
     borderRadius: radius.sm,
-    transition: `background ${transition.base}, border-color ${transition.base}`,
+    transition: freeze ? "none" : `background ${transition.base}, border-color ${transition.base}`,
   })
 
 const skillLabelStyle = css({

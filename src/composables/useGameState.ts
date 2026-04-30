@@ -18,6 +18,24 @@ const XP_PER_HERO_LEVEL = 1000
 
 const computeHeroLevel = (xp: number): number => Math.floor(xp / XP_PER_HERO_LEVEL)
 
+// ─── Hero quick-sync ──────────────────────────────────────────────────────────
+// A dedicated synchronous localStorage key for selectedHeroId only.
+// The full save uses Capacitor Preferences (async), which means components
+// that mount before hydration completes always saw DEFAULT_HERO_ID.
+// This key is written on every hero change and read synchronously at module
+// init, so the initial reactive state is correct before any component mounts.
+
+const HERO_SYNC_KEY = "gem-survivor.hero"
+
+function readHeroSync(): string {
+  if (typeof window === "undefined") return DEFAULT_HERO_ID
+  try {
+    return window.localStorage?.getItem(HERO_SYNC_KEY) ?? DEFAULT_HERO_ID
+  } catch {
+    return DEFAULT_HERO_ID
+  }
+}
+
 interface GameStateContainer {
   gold: number
   diamonds: number
@@ -63,7 +81,7 @@ type Listener = (snapshot: GameStateSnapshot) => void
 const initial: GameStateContainer = {
   ...createEmptySave(),
   passivePoints: 0,
-  selectedHeroId: DEFAULT_HERO_ID,
+  selectedHeroId: readHeroSync(),
   heroProgression: {},
   skillTree: {},
   unlockedStages: [DEFAULT_STAGE_ID],
@@ -188,6 +206,19 @@ watch(
     notifyListeners()
   },
   { deep: true }
+)
+
+// Write hero selection synchronously on every change — no debounce.
+// This ensures the next reload has the correct hero before async hydration resolves.
+watch(
+  () => state.selectedHeroId,
+  (heroId) => {
+    try {
+      window?.localStorage?.setItem(HERO_SYNC_KEY, heroId)
+    } catch {
+      // ignore (SSR or storage quota exceeded)
+    }
+  }
 )
 
 const hydrate = async (): Promise<void> => {

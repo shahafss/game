@@ -7,6 +7,7 @@ import { ShopView } from "@/components/meta/ShopView"
 import { EnhancementView } from "@/components/meta/EnhancementView"
 import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
+import { HeroEnvironment } from "@/components/meta/HeroEnvironment"
 import { colors, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
 type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
@@ -54,6 +55,12 @@ export const NavigationShell = defineComponent({
 
     return () => (
       <div class={shellStyle}>
+        {/* ── Global Hero Background (z=-1) ── */}
+        <HeroEnvironment />
+
+        {/* ── Vignette overlay — fixed, never participates in background transitions ── */}
+        <div class={vignetteStyle} />
+
         {/* ── Currency Bar ── */}
         <div class={currencyBarWrapStyle}>
           <CurrencyBar />
@@ -92,8 +99,8 @@ const shellStyle = css({
   inset: 0,
   display: "flex",
   flexDirection: "column",
-  background: colors.bg,
   overflow: "hidden",
+  isolation: "isolate",
 })
 
 const currencyBarWrapStyle = css({
@@ -108,6 +115,7 @@ const viewportStyle = css({
   flex: 1,
   overflow: "hidden",
   position: "relative",
+  zIndex: 1,
 })
 
 const tabBarStyle = css({
@@ -172,4 +180,13 @@ const activeIndicatorStyle = css({
   background: `linear-gradient(90deg, ${colors.gold}, ${colors.accent})`,
   borderRadius: radius.pill,
   boxShadow: shadow.glow(colors.accentSoft),
+})
+
+const vignetteStyle = css({
+  position: "absolute",
+  inset: 0,
+  background:
+    "radial-gradient(ellipse at 50% 48%, transparent 22%, rgba(0,0,0,0.32) 58%, rgba(0,0,0,0.76) 100%)",
+  zIndex: 0,
+  pointerEvents: "none",
 })
