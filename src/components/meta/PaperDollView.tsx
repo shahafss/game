@@ -1,86 +1,189 @@
 import { defineComponent, ref } from "vue"
-import { css, cx } from "@emotion/css"
+import { css, keyframes } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
+import { ItemTile } from "@/components/meta/ItemTile"
+import { PaperDollPart } from "@/components/meta/PaperDollPart"
 import {
   colors,
   fontSize,
   getGlowStyle,
   radius,
   rarityPalette,
-  shadow,
   spacing,
   transition,
   zIndex,
 } from "@/styles/tokens"
 
-// ─── Slot layout metadata ────────────────────────────────────────────────────
+// ─── Hero stage themes ────────────────────────────────────────────────────────
 
-interface PaperSlot {
-  slot: EquipSlot
-  label: string
-  icon: string
-  /** Position as percentage within the silhouette container. */
-  top: string
-  left: string
+interface HeroStageTheme {
+  readonly accent: string
+  readonly glowRgba: string
+  readonly gradient: string
+  readonly heroName: string
 }
 
-/** Only wearable slots appear on the silhouette. Jewelry has its own row. */
-const PAPER_SLOTS: PaperSlot[] = [
-  { slot: "armor", label: "Armor", icon: "🛡", top: "28%", left: "calc(50% - 1.375rem)" },
-  { slot: "weapon", label: "Weapon", icon: "⚔", top: "52%", left: "70%" },
+const HERO_STAGE_THEMES: Readonly<Record<string, HeroStageTheme>> = {
+  warrior: {
+    accent: "#d4842a",
+    glowRgba: "rgba(212, 132, 42, 0.65)",
+    gradient: "linear-gradient(180deg, #2e1505 0%, #5c2c0e 65%, #7a3d15 100%)",
+    heroName: "Warrior",
+  },
+  mage: {
+    accent: "#a560ff",
+    glowRgba: "rgba(165, 96, 255, 0.65)",
+    gradient: "linear-gradient(180deg, #150830 0%, #321268 65%, #4a1a8c 100%)",
+    heroName: "Mage",
+  },
+  archer: {
+    accent: "#4ec84e",
+    glowRgba: "rgba(78, 200, 78, 0.65)",
+    gradient: "linear-gradient(180deg, #051e06 0%, #0f4a14 65%, #18671d 100%)",
+    heroName: "Archer",
+  },
+}
+
+const DEFAULT_THEME: HeroStageTheme = HERO_STAGE_THEMES.warrior
+
+// ─── Slot layout definitions ──────────────────────────────────────────────────
+
+interface EquipSlotDef {
+  readonly equipSlot: EquipSlot
+  readonly label: string
+  readonly icon: string
+}
+
+interface LockedSlotDef {
+  readonly label: string
+  readonly icon: string
+}
+
+const LEFT_SLOTS: readonly EquipSlotDef[] = [
+  { equipSlot: "weapon", label: "Weapon", icon: "⚔" },
+  { equipSlot: "amulet", label: "Amulet", icon: "🔮" },
 ]
 
-const JEWELRY_SLOTS: PaperSlot[] = [
-  { slot: "amulet", label: "Amulet", icon: "🔮", top: "0", left: "0" },
-  { slot: "ring", label: "Ring", icon: "💍", top: "0", left: "0" },
+const RIGHT_SLOTS: readonly EquipSlotDef[] = [
+  { equipSlot: "armor", label: "Armor", icon: "🛡" },
+  { equipSlot: "ring", label: "Ring", icon: "💍" },
 ]
 
-// ─── Sub-components ──────────────────────────────────────────────────────────
+const LOCKED_LEFT: LockedSlotDef = { label: "Gloves", icon: "🧤" }
+const LOCKED_RIGHT: LockedSlotDef = { label: "Boots", icon: "👢" }
 
-/** Single interactive equipment slot button. */
-const SlotButton = defineComponent({
-  name: "SlotButton",
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+/** Filled: wraps ItemTile; Empty: dimmed placeholder. */
+const EquipSlotCard = defineComponent({
+  name: "EquipSlotCard",
   props: {
-    slot: { type: String as unknown as () => EquipSlot, required: true },
+    equipSlot: { type: String as unknown as () => EquipSlot, required: true },
     label: { type: String, required: true },
     icon: { type: String, required: true },
     item: { type: Object as () => Item | undefined, default: undefined },
-    /** When true the slot is a jewelry slot — glow is suppressed per M14 spec. */
-    isJewelry: { type: Boolean, default: false },
   },
-  emits: { click: () => true },
+  emits: { open: () => true },
   setup(props, { emit }) {
     return () => {
-      const { item, label, icon, isJewelry } = props
-      const pal = item ? rarityPalette[item.rarity] : null
-      const glowClass = !isJewelry && item && item.level > 0 ? getGlowStyle(item.level) : ""
+      const { item, label, icon } = props
 
       return (
-        <button
-          type="button"
-          class={cx(slotBtnStyle(!!item, pal?.glow ?? null), glowClass)}
-          title={label}
-          onClick={() => emit("click")}
-        >
+        <div class={slotCardStyle}>
           {item ? (
-            <>
-              <span class={slotItemIconStyle}>{icon}</span>
-              {item.level > 0 && <span class={slotLevelBadgeStyle(pal!.fg)}>+{item.level}</span>}
-            </>
+            <div class={filledClickAreaStyle} onClick={() => emit("open")}>
+              <ItemTile item={item} equipped={true} />
+            </div>
           ) : (
-            <span class={slotEmptyIconStyle}>{icon}</span>
+            <button
+              type="button"
+              class={emptySlotTileStyle}
+              title={`Equip ${label}`}
+              onClick={() => emit("open")}
+            >
+              <span class={emptySlotIconStyle}>{icon}</span>
+            </button>
           )}
-          <span class={slotLabelStyle(!!item)}>{label}</span>
-        </button>
+          <span class={slotNameStyle}>{label}</span>
+        </div>
       )
     }
   },
 })
 
-/** Slot picker modal overlay — shows all items for a given slot. */
+/** Greyed-out locked slot — visual only, not interactive. */
+const LockedSlotCard = ({ label, icon }: LockedSlotDef) => (
+  <div class={slotCardStyle}>
+    <div class={lockedTileStyle}>
+      <span class={lockedIconStyle}>{icon}</span>
+      <span class={lockBadgeStyle}>🔒</span>
+    </div>
+    <span class={slotNameStyle}>{label}</span>
+  </div>
+)
+
+// ─── Hero composite (layered paper-doll) ─────────────────────────────────────
+
+// Defined here (before compositeStyle) so the const is in scope when used below
+const heroIdleAnimation = keyframes({
+  "0%, 100%": { transform: "translateY(0) scaleY(1)" },
+  "50%":       { transform: "translateY(-0.25rem) scaleY(1.02)" },
+})
+
+/** Stacks body → armor → weapon as absolute layers inside the hero frame. */
+const HeroComposite = defineComponent({
+  name: "HeroComposite",
+  props: {
+    weaponItem: { type: Object as () => Item | undefined, default: undefined },
+    armorItem:  { type: Object as () => Item | undefined, default: undefined },
+    heroAccent: { type: String, required: true },
+  },
+  setup(props) {
+    return () => {
+      const { weaponItem, armorItem, heroAccent } = props
+
+      return (
+        <div class={compositeStyle}>
+          {/* Layer 0: hero body silhouette — always rendered */}
+          <PaperDollPart
+            partType="body"
+            heroAccent={heroAccent}
+          />
+
+          {/* Layer 1: armor chest-plate */}
+          <PaperDollPart
+            partType="armor"
+            rarity={armorItem?.rarity}
+            itemId={armorItem?.baseId}
+          />
+
+          {/* Layer 2: weapon — topmost layer */}
+          <PaperDollPart
+            partType="weapon"
+            rarity={weaponItem?.rarity}
+            itemId={weaponItem?.baseId}
+          />
+        </div>
+      )
+    }
+  },
+})
+
+const compositeStyle = css({
+  position: "relative",
+  width: "100%",
+  flex: 1,
+  // Character floats inside the static frame; willChange promotes to its own GPU layer
+  animation: `${heroIdleAnimation} 3s ease-in-out infinite`,
+  willChange: "transform",
+})
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Bottom sheet for picking a slot's item from inventory. */
 const SlotPickerModal = defineComponent({
   name: "SlotPickerModal",
   props: {
@@ -124,16 +227,15 @@ const SlotPickerModal = defineComponent({
                   const isEquipped = item.id === equippedId
                   const pal = rarityPalette[item.rarity]
                   const power = computeItemPower(item)
-
-                  const isJewelrySlot = props.slot === "amulet" || props.slot === "ring"
+                  const isJewelrySlot = slot === "amulet" || slot === "ring"
 
                   return (
                     <div
                       key={item.id}
-                      class={cx(
+                      class={[
                         modalItemRowStyle(isEquipped, pal.glow),
-                        !isJewelrySlot && item.level > 0 ? getGlowStyle(item.level) : ""
-                      )}
+                        !isJewelrySlot && item.level > 0 ? getGlowStyle(item.level) : "",
+                      ].join(" ")}
                       onClick={() => (isEquipped ? emit("unequip") : emit("equip", item.id))}
                     >
                       <div class={modalItemIconStyle(pal.bg, pal.glow, isEquipped)}>⚙</div>
@@ -203,115 +305,58 @@ export const PaperDollView = defineComponent({
     }
 
     return () => {
-      const { equipped } = game.state
+      const { equipped, selectedHeroId } = game.state
+      const theme = HERO_STAGE_THEMES[selectedHeroId] ?? DEFAULT_THEME
 
       return (
         <div class={containerStyle}>
-          {/* ── Silhouette + wearable slots ── */}
-          <div class={dollContainerStyle}>
-            <div class={silhouetteWrapStyle}>
-              {/* SVG warrior silhouette */}
-              <svg
-                class={silhouetteSvgStyle}
-                viewBox="0 0 100 200"
-                xmlns="http://www.w3.org/2000/svg"
-                aria-hidden="true"
-              >
-                {/* Head */}
-                <circle
-                  cx="50"
-                  cy="20"
-                  r="13"
-                  fill="rgba(90,70,40,0.25)"
-                  stroke="rgba(166,122,66,0.35)"
-                  stroke-width="1.5"
-                />
-                {/* Neck */}
-                <rect x="44" y="32" width="12" height="9" fill="rgba(90,70,40,0.2)" />
-                {/* Torso */}
-                <path
-                  d="M28 41 L72 41 L76 98 L24 98 Z"
-                  fill="rgba(90,70,40,0.22)"
-                  stroke="rgba(166,122,66,0.3)"
-                  stroke-width="1.5"
-                />
-                {/* Left arm */}
-                <path
-                  d="M28 44 L12 56 L10 92 L20 92 L21 60 L32 50 Z"
-                  fill="rgba(90,70,40,0.2)"
-                  stroke="rgba(166,122,66,0.25)"
-                  stroke-width="1.2"
-                />
-                {/* Right arm */}
-                <path
-                  d="M72 44 L88 56 L90 92 L80 92 L79 60 L68 50 Z"
-                  fill="rgba(90,70,40,0.2)"
-                  stroke="rgba(166,122,66,0.25)"
-                  stroke-width="1.2"
-                />
-                {/* Left leg */}
-                <path
-                  d="M30 98 L26 168 L40 168 L43 108 Z"
-                  fill="rgba(90,70,40,0.2)"
-                  stroke="rgba(166,122,66,0.25)"
-                  stroke-width="1.2"
-                />
-                {/* Right leg */}
-                <path
-                  d="M70 98 L74 168 L60 168 L57 108 Z"
-                  fill="rgba(90,70,40,0.2)"
-                  stroke="rgba(166,122,66,0.25)"
-                  stroke-width="1.2"
-                />
-                {/* Belt */}
-                <rect
-                  x="24"
-                  y="90"
-                  width="52"
-                  height="8"
-                  rx="2"
-                  fill="rgba(100,70,30,0.3)"
-                  stroke="rgba(166,122,66,0.3)"
-                  stroke-width="1"
-                />
-              </svg>
+          {/* ── 3-column hero stage ── */}
+          <div class={stageAreaStyle}>
 
-              {/* Equipment slot overlays */}
-              {PAPER_SLOTS.map(({ slot, label, icon, top, left }) => {
-                const item = getEquippedItem(slot)
-                return (
-                  <div key={slot} class={slotOverlayStyle(top, left)}>
-                    <SlotButton
-                      slot={slot}
-                      label={label}
-                      icon={icon}
-                      item={item}
-                      onClick={() => openSlotPicker(slot)}
-                    />
-                  </div>
-                )
-              })}
+            {/* Left column: Weapon, Amulet, Gloves */}
+            <div class={slotColumnStyle}>
+              {LEFT_SLOTS.map(({ equipSlot, label, icon }) => (
+                <EquipSlotCard
+                  key={equipSlot}
+                  equipSlot={equipSlot}
+                  label={label}
+                  icon={icon}
+                  item={getEquippedItem(equipSlot)}
+                  onOpen={() => openSlotPicker(equipSlot)}
+                />
+              ))}
+              <LockedSlotCard {...LOCKED_LEFT} />
             </div>
-          </div>
 
-          {/* ── Jewelry row ── */}
-          <div class={jewelryRowStyle}>
-            <span class={jewelrySectionLabelStyle}>Jewelry</span>
-            <div class={jewelrySlotsStyle}>
-              {JEWELRY_SLOTS.map(({ slot, label, icon }) => {
-                const item = getEquippedItem(slot)
-                return (
-                  <SlotButton
-                    key={slot}
-                    slot={slot}
-                    label={label}
-                    icon={icon}
-                    item={item}
-                    isJewelry={true}
-                    onClick={() => openSlotPicker(slot)}
-                  />
-                )
-              })}
+            {/* Center: layered hero composite + pedestal glow */}
+            <div class={heroCenterStyle}>
+              <div class={heroFrameStyle(theme.gradient, theme.accent)}>
+                <HeroComposite
+                  weaponItem={getEquippedItem("weapon")}
+                  armorItem={getEquippedItem("armor")}
+                  heroAccent={theme.accent}
+                />
+                <div class={heroNameBannerStyle}>
+                  <span class={heroNameTextStyle(theme.accent)}>{theme.heroName}</span>
+                </div>
+                <div class={heroFrameShineStyle(theme.accent)} />
+              </div>
+              <div class={pedestalGlowStyle(theme.glowRgba)} />
+            </div>
+
+            {/* Right column: Armor, Ring, Boots */}
+            <div class={slotColumnStyle}>
+              {RIGHT_SLOTS.map(({ equipSlot, label, icon }) => (
+                <EquipSlotCard
+                  key={equipSlot}
+                  equipSlot={equipSlot}
+                  label={label}
+                  icon={icon}
+                  item={getEquippedItem(equipSlot)}
+                  onOpen={() => openSlotPicker(equipSlot)}
+                />
+              ))}
+              <LockedSlotCard {...LOCKED_RIGHT} />
             </div>
           </div>
 
@@ -339,119 +384,173 @@ export const PaperDollView = defineComponent({
 const containerStyle = css({
   display: "flex",
   flexDirection: "column",
-  alignItems: "center",
-  gap: spacing.lg,
+  gap: spacing.sm,
   position: "relative",
 })
 
-const dollContainerStyle = css({
+const stageAreaStyle = css({
+  display: "grid",
+  gridTemplateColumns: "4.875rem 1fr 4.875rem",
+  gap: spacing.md,
+  width: "100%",
+  // Row height is driven by the heroFrame's minHeight/aspectRatio — no explicit minHeight needed
+})
+
+const slotColumnStyle = css({
   display: "flex",
-  justifyContent: "center",
-  width: "100%",
+  flexDirection: "column",
+  justifyContent: "space-around",
+  alignItems: "center",
 })
 
-const silhouetteWrapStyle = css({
-  position: "relative",
-  width: "12.5rem",
-  height: "12.5rem",
-  flexShrink: 0,
-})
-
-const silhouetteSvgStyle = css({
-  position: "absolute",
-  top: 0,
-  left: "50%",
-  transform: "translateX(-50%)",
-  width: "100%",
-  height: "100%",
-  pointerEvents: "none",
-})
-
-const slotOverlayStyle = (top: string, left: string) =>
-  css({
-    position: "absolute",
-    top,
-    left,
-  })
-
-const slotBtnStyle = (hasItem: boolean, glow: string | null) =>
-  css({
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    gap: spacing.xxs,
-    width: "2.75rem",
-    height: "3.25rem",
-    padding: spacing.xs,
-    background: hasItem ? `rgba(36, 25, 15, 0.95)` : `rgba(20, 16, 10, 0.7)`,
-    border: `0.1rem ${hasItem ? "solid" : "dashed"} ${glow ?? colors.border}`,
-    borderRadius: radius.md,
-    cursor: "pointer",
-    boxShadow: glow && hasItem ? shadow.glow(glow) : "none",
-    transition: `all ${transition.fast}`,
-    "&:active": {
-      transform: "scale(0.94)",
-    },
-  })
-
-const slotItemIconStyle = css({
-  fontSize: fontSize.lg,
-  lineHeight: 1,
-})
-
-const slotEmptyIconStyle = css({
-  fontSize: fontSize.lg,
-  lineHeight: 1,
-  opacity: 0.3,
-})
-
-const slotLabelStyle = (hasItem: boolean) =>
-  css({
-    fontSize: "0.5rem",
-    fontWeight: 700,
-    color: hasItem ? colors.textMuted : colors.textDim,
-    textTransform: "uppercase",
-    letterSpacing: "0.06em",
-    lineHeight: 1,
-    textAlign: "center",
-  })
-
-const slotLevelBadgeStyle = (fg: string) =>
-  css({
-    position: "absolute",
-    top: "-0.25rem",
-    right: "-0.25rem",
-    fontSize: "0.5rem",
-    fontWeight: 900,
-    color: fg,
-    background: colors.bgPanel,
-    border: `0.125rem solid ${fg}`,
-    borderRadius: radius.pill,
-    padding: "0 0.185rem",
-    lineHeight: "0.75rem",
-  })
-
-const jewelryRowStyle = css({
+const slotCardStyle = css({
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
-  gap: spacing.xs,
-  width: "100%",
+  gap: "0.185rem",
 })
 
-const jewelrySectionLabelStyle = css({
-  fontSize: fontSize.xs,
+const filledClickAreaStyle = css({
+  cursor: "pointer",
+  borderRadius: radius.md,
+  transition: `transform ${transition.fast}`,
+  "&:active": { transform: "scale(0.92)" },
+})
+
+const emptySlotTileStyle = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: "4.5rem",
+  height: "4.5rem",
+  background: "rgba(20, 16, 10, 0.55)",
+  border: `0.1rem dashed ${colors.border}`,
+  borderRadius: radius.md,
+  cursor: "pointer",
+  transition: `all ${transition.fast}`,
+  "&:hover": {
+    borderColor: `${colors.accent}66`,
+    background: "rgba(212, 165, 72, 0.05)",
+  },
+  "&:active": { transform: "scale(0.92)" },
+})
+
+const emptySlotIconStyle = css({
+  fontSize: fontSize.xl,
+  opacity: 0.22,
+})
+
+const slotNameStyle = css({
+  fontSize: "0.55rem",
   fontWeight: 700,
   color: colors.textDim,
   textTransform: "uppercase",
-  letterSpacing: "0.15em",
+  letterSpacing: "0.1em",
+  textAlign: "center",
 })
 
-const jewelrySlotsStyle = css({
+const lockedTileStyle = css({
+  position: "relative",
   display: "flex",
-  gap: spacing.md,
+  alignItems: "center",
   justifyContent: "center",
+  width: "4.5rem",
+  height: "4.5rem",
+  background: "rgba(20, 16, 10, 0.3)",
+  border: `0.1rem dashed rgba(166, 122, 66, 0.08)`,
+  borderRadius: radius.md,
+  cursor: "not-allowed",
 })
+
+const lockedIconStyle = css({
+  fontSize: fontSize.xl,
+  opacity: 0.1,
+})
+
+const lockBadgeStyle = css({
+  position: "absolute",
+  bottom: spacing.xxs,
+  right: spacing.xxs,
+  fontSize: "0.55rem",
+  opacity: 0.35,
+  lineHeight: 1,
+})
+
+// ── Hero center ───────────────────────────────────────────────────────────────
+
+
+const heroCenterStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: 0,
+})
+
+const heroFrameStyle = (gradient: string, accent: string) =>
+  css({
+    position: "relative",
+    width: "100%",
+    // Maintain portrait proportion; minHeight ensures 3 slot tiles always fit alongside
+    aspectRatio: "3 / 4",
+    minHeight: "14rem",
+    maxHeight: "20rem",
+    background: gradient,
+    border: `0.125rem solid ${accent}44`,
+    borderRadius: radius.xl,
+    // visible so the composite can float 0.25rem above the frame top without being clipped;
+    // background gradient clips to border-radius regardless of overflow value
+    overflow: "visible",
+    boxShadow: `0 0 1.75rem ${accent}2a, 0 0.5rem 2rem rgba(0,0,0,0.5), inset 0 0 1.25rem rgba(0,0,0,0.35)`,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "stretch",
+    // Buffer so the composite starts 0.5rem below the frame top — the 0.25rem upward
+    // peak of the idle animation still has 0.25rem clearance inside the frame boundary
+    paddingTop: spacing.sm,
+  })
+
+
+const heroNameBannerStyle = css({
+  position: "absolute",
+  bottom: 0,
+  left: 0,
+  right: 0,
+  padding: `${spacing.xs} ${spacing.sm}`,
+  background: "linear-gradient(to top, rgba(0,0,0,0.75) 0%, transparent 100%)",
+  display: "flex",
+  justifyContent: "center",
+  alignItems: "flex-end",
+})
+
+const heroNameTextStyle = (accent: string) =>
+  css({
+    fontSize: fontSize.xs,
+    fontWeight: 900,
+    color: accent,
+    textTransform: "uppercase",
+    letterSpacing: "0.18em",
+    textShadow: `0 0 0.625rem ${accent}`,
+  })
+
+const heroFrameShineStyle = (accent: string) =>
+  css({
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    height: "30%",
+    background: `linear-gradient(to bottom, ${accent}0a 0%, transparent 100%)`,
+    pointerEvents: "none",
+  })
+
+const pedestalGlowStyle = (glowRgba: string) =>
+  css({
+    width: "75%",
+    height: "0.625rem",
+    background: `radial-gradient(ellipse at center, ${glowRgba} 0%, rgba(0,0,0,0) 72%)`,
+    filter: "blur(0.1875rem)",
+    flexShrink: 0,
+  })
 
 // ─── Modal styles ─────────────────────────────────────────────────────────────
 
