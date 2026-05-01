@@ -1,10 +1,17 @@
-import { defineComponent, type PropType } from "vue"
+import { defineComponent, ref, computed, onMounted, onUnmounted, type PropType } from "vue"
 import { css } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
-import { ItemCard } from "@/components/meta/ItemCard"
+import { ItemTile } from "@/components/meta/ItemTile"
+import { ItemTooltip, TOOLTIP_WIDTH_PX } from "@/components/meta/ItemTooltip"
 import { useInventory, type InventoryFilter, type InventorySort } from "@/composables/useInventory"
+import { useGameState } from "@/composables/useGameState"
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+
+const TOOLTIP_GAP = 8 // px — space from anchor edge and from viewport edges
+const TOOLTIP_H_EST = 360 // px — generous height estimate for viewport clamping
 
 const FILTER_OPTIONS: { value: InventoryFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -17,6 +24,33 @@ const SORT_OPTIONS: { value: InventorySort; label: string }[] = [
   { value: "power", label: "By Power" },
   { value: "level", label: "By Level" },
 ]
+
+// Compute fixed pixel positions for one or two side-by-side tooltips.
+const computePositions = (rect: DOMRect, dual: boolean) => {
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const totalW = dual ? TOOLTIP_WIDTH_PX * 2 + TOOLTIP_GAP : TOOLTIP_WIDTH_PX
+
+  let left = rect.right + TOOLTIP_GAP
+  if (left + totalW > vw - TOOLTIP_GAP) {
+    left = rect.left - totalW - TOOLTIP_GAP
+  }
+  left = Math.max(TOOLTIP_GAP, Math.min(left, vw - totalW - TOOLTIP_GAP))
+
+  let top = rect.top
+  if (top + TOOLTIP_H_EST > vh - TOOLTIP_GAP) {
+    top = vh - TOOLTIP_H_EST - TOOLTIP_GAP
+  }
+  top = Math.max(TOOLTIP_GAP, top)
+
+  return {
+    equippedLeft: left,
+    selectedLeft: dual ? left + TOOLTIP_WIDTH_PX + TOOLTIP_GAP : left,
+    top,
+  }
+}
+
+// ─── Component ────────────────────────────────────────────────────────────────
 
 export const InventoryGrid = defineComponent({
   name: "InventoryGrid",
@@ -37,7 +71,6 @@ export const InventoryGrid = defineComponent({
       type: String,
       default: "No items yet — slay enemies to earn loot.",
     },
-    /** When true, renders filter/sort controls and sources items from useInventory. */
     showControls: {
       type: Boolean,
       default: false,
@@ -49,14 +82,76 @@ export const InventoryGrid = defineComponent({
   },
   setup(props, { emit }) {
     const inventory = useInventory()
+    const game = useGameState()
+
+    const rootRef = ref<HTMLElement | null>(null)
+    const tooltipContainerRef = ref<HTMLElement | null>(null)
+    const activeItemId = ref<ItemId | null>(null)
+    const activeAnchorRect = ref<DOMRect | null>(null)
+
+    const displayItems = computed<Item[]>(() =>
+      props.showControls ? inventory.sortedItems.value : props.items
+    )
+
+    const activeItem = computed<Item | undefined>(() =>
+      activeItemId.value
+        ? displayItems.value.find((i) => i.id === activeItemId.value)
+        : undefined
+    )
 
     const isEquipped = (item: Item): boolean => props.equipped[item.slot] === item.id
 
+    // The item currently equipped in the same slot as the active item.
+    // Only defined when the active item is NOT itself equipped (triggers comparison mode).
+    const equippedPeer = computed<Item | undefined>(() => {
+      const active = activeItem.value
+      if (!active || isEquipped(active)) return undefined
+      const equippedId = props.equipped[active.slot]
+      if (!equippedId) return undefined
+      return (game.state.inventory as Item[]).find((i) => i.id === equippedId)
+    })
+
+    const closeTooltip = () => {
+      activeItemId.value = null
+      activeAnchorRect.value = null
+    }
+
+    const handleTileActivate = (item: Item, rect: DOMRect) => {
+      if (activeItemId.value === item.id) {
+        closeTooltip()
+      } else {
+        activeItemId.value = item.id
+        activeAnchorRect.value = rect
+        emit("select", item)
+      }
+    }
+
+    const handleEquipToggle = (item: Item) => {
+      emit("equipToggle", item)
+      closeTooltip()
+    }
+
+    // Close the tooltip when the user clicks outside both the grid and the tooltip panels.
+    // Using mousedown (not click) so it fires before the tile's click handler.
+    const handleDocMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (rootRef.value?.contains(target) || tooltipContainerRef.value?.contains(target)) return
+      closeTooltip()
+    }
+
+    onMounted(() => document.addEventListener("mousedown", handleDocMouseDown))
+    onUnmounted(() => document.removeEventListener("mousedown", handleDocMouseDown))
+
     return () => {
-      const displayItems = props.showControls ? inventory.sortedItems.value : props.items
+      const items = displayItems.value
+      const active = activeItem.value
+      const rect = activeAnchorRect.value
+      const peer = equippedPeer.value
+      const dual = !!(active && peer)
+      const pos = active && rect ? computePositions(rect, dual) : null
 
       return (
-        <div class={wrapperStyle}>
+        <div ref={rootRef} class={wrapperStyle}>
           {props.showControls && (
             <div class={controlsStyle}>
               <div class={filterRowStyle}>
@@ -88,21 +183,44 @@ export const InventoryGrid = defineComponent({
             </div>
           )}
 
-          {displayItems.length === 0 ? (
+          {items.length === 0 ? (
             <div class={emptyStyle}>{props.emptyLabel}</div>
           ) : (
             <div class={gridStyle}>
-              {displayItems.map((item) => (
-                <ItemCard
+              {items.map((item) => (
+                <ItemTile
                   key={item.id}
                   item={item}
-                  selected={item.id === props.selectedItemId}
+                  selected={item.id === activeItemId.value}
                   equipped={isEquipped(item)}
-                  showEquipAction={true}
-                  onSelect={(selected: Item) => emit("select", selected)}
-                  onEquipToggle={(toggled: Item) => emit("equipToggle", toggled)}
+                  onActivate={handleTileActivate}
                 />
               ))}
+            </div>
+          )}
+
+          {active && rect && pos && (
+            <div ref={tooltipContainerRef}>
+              {dual && peer && (
+                <ItemTooltip
+                  item={peer}
+                  left={pos.equippedLeft}
+                  top={pos.top}
+                  equipped={true}
+                  showEquipAction={false}
+                  label="EQUIPPED"
+                />
+              )}
+              <ItemTooltip
+                item={active}
+                left={pos.selectedLeft}
+                top={pos.top}
+                equipped={isEquipped(active)}
+                showEquipAction={true}
+                label={dual ? "SELECTED" : undefined}
+                compareWith={dual ? peer : undefined}
+                onEquipToggle={handleEquipToggle}
+              />
             </div>
           )}
         </div>
@@ -118,6 +236,7 @@ const wrapperStyle = css({
   flexDirection: "column",
   gap: spacing.sm,
   width: "100%",
+  position: "relative",
 })
 
 const controlsStyle = css({
@@ -172,8 +291,8 @@ const sortSelectStyle = css({
 
 const gridStyle = css({
   display: "grid",
-  gridTemplateColumns: "repeat(auto-fill, minmax(10rem, 1fr))",
-  gap: spacing.md,
+  gridTemplateColumns: "repeat(auto-fill, minmax(5rem, 1fr))",
+  gap: spacing.sm,
   width: "100%",
   alignContent: "start",
 })
