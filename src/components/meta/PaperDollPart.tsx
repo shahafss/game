@@ -1,7 +1,8 @@
-import { defineComponent, ref, watch } from "vue"
+import { defineComponent, h, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import type { Rarity } from "@/types/item"
-import { rarityPalette } from "@/styles/tokens"
+import { rarityPalette, transition } from "@/styles/tokens"
+import { ITEM_ICONS } from "@/components/icons/items"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -172,12 +173,17 @@ export const PaperDollPart = defineComponent({
   },
   setup(props) {
     const imgError = ref(false)
+    const imgLoaded = ref(false)
 
     watch(
       () => props.itemId,
-      () => { imgError.value = false }
+      () => {
+        imgError.value = false
+        imgLoaded.value = false
+      }
     )
 
+    const handleImgLoad = () => { imgLoaded.value = true }
     const handleImgError = () => { imgError.value = true }
 
     return () => {
@@ -192,10 +198,10 @@ export const PaperDollPart = defineComponent({
           ? rarityPalette[rarity].fg
           : GHOST_COLOR
 
-      // Image path convention: /assets/doll/{partType}-{baseId}.png
-      // Non-body parts only — body is always the procedural silhouette.
+      // Non-body parts load from /assets/items/{baseId}.png.
+      // Body is always the procedural silhouette.
       const imgSrc = !isBody && itemId != null
-        ? `/assets/doll/${partType}-${itemId}.png`
+        ? `/assets/items/${itemId}.png`
         : null
 
       const showImg = imgSrc !== null && !imgError.value
@@ -205,15 +211,21 @@ export const PaperDollPart = defineComponent({
           {showImg ? (
             <img
               src={imgSrc}
-              class={partImgStyle}
+              class={partImgStyle(imgLoaded.value)}
               alt=""
+              onLoad={handleImgLoad}
               onError={handleImgError}
             />
           ) : (
             <>
-              {partType === "body"   && <BodySvg />}
-              {partType === "armor"  && <ArmorSvg />}
-              {partType === "weapon" && <WeaponSvg />}
+              {partType === "body" && <BodySvg />}
+              {partType !== "body" && (
+                itemId != null && ITEM_ICONS[itemId]
+                  ? h(ITEM_ICONS[itemId])
+                  : partType === "armor"
+                    ? <ArmorSvg />
+                    : <WeaponSvg />
+              )}
             </>
           )}
         </div>
@@ -243,9 +255,13 @@ const partContainerStyle = (type: PartType, color: string, isGhost: boolean) => 
   })
 }
 
-const partImgStyle = css({
-  width: "100%",
-  height: "100%",
-  objectFit: "contain",
-  display: "block",
-})
+const partImgStyle = (loaded: boolean) =>
+  css({
+    width: "100%",
+    height: "100%",
+    maxWidth: "100%",
+    objectFit: "contain",
+    display: "block",
+    opacity: loaded ? 1 : 0,
+    transition: `opacity ${transition.base}`,
+  })

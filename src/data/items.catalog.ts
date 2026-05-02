@@ -1,65 +1,41 @@
 import type { ItemBase } from "@/types/item"
 
 export const ITEM_CATALOG: Readonly<Record<string, ItemBase>> = Object.freeze({
-  starter_blade: {
-    baseId: "starter_blade",
-    displayName: "Starter Blade",
+  dex_sword: {
+    baseId: "dex_sword",
+    displayName: "Sword of Dexterity",
     slot: "weapon",
-    baseStats: { atk: 6, attackSpeed: 0.1 },
+    baseStats: { atk: 12, attackSpeed: 0.25 },
   },
-  iron_dagger: {
-    baseId: "iron_dagger",
-    displayName: "Iron Dagger",
+  dex_bow: {
+    baseId: "dex_bow",
+    displayName: "Bow of Dexterity",
     slot: "weapon",
-    baseStats: { atk: 10, attackSpeed: 0.2, critChance: 0.05 },
+    baseStats: { atk: 12, attackSpeed: 0.25 },
   },
-  gem_wand: {
-    baseId: "gem_wand",
-    displayName: "Gem Wand",
+  dex_staff: {
+    baseId: "dex_staff",
+    displayName: "Staff of Dexterity",
     slot: "weapon",
-    baseStats: { atk: 14, attackSpeed: 0.15 },
+    baseStats: { atk: 12, attackSpeed: 0.25 },
   },
-  cloth_tunic: {
-    baseId: "cloth_tunic",
-    displayName: "Cloth Tunic",
+  dex_vest: {
+    baseId: "dex_vest",
+    displayName: "Vest of Dexterity",
     slot: "armor",
-    baseStats: { hp: 25, def: 2 },
+    baseStats: { hp: 40, def: 4, attackSpeed: 0.1 },
   },
-  scale_vest: {
-    baseId: "scale_vest",
-    displayName: "Scale Vest",
-    slot: "armor",
-    baseStats: { hp: 50, def: 5, moveSpeed: -10 },
-  },
-  runed_plate: {
-    baseId: "runed_plate",
-    displayName: "Runed Plate",
-    slot: "armor",
-    baseStats: { hp: 80, def: 9 },
-  },
-  swift_amulet: {
-    baseId: "swift_amulet",
-    displayName: "Swift Amulet",
+  dex_amulet: {
+    baseId: "dex_amulet",
+    displayName: "Amulet of Dexterity",
     slot: "amulet",
-    baseStats: { moveSpeed: 20, attackSpeed: 0.1 },
+    baseStats: { moveSpeed: 15, attackSpeed: 0.15 },
   },
-  magnet_amulet: {
-    baseId: "magnet_amulet",
-    displayName: "Magnet Amulet",
-    slot: "amulet",
-    baseStats: { pickupRadius: 40 },
-  },
-  crit_ring: {
-    baseId: "crit_ring",
-    displayName: "Critical Ring",
+  dex_ring: {
+    baseId: "dex_ring",
+    displayName: "Ring of Dexterity",
     slot: "ring",
-    baseStats: { critChance: 0.08, critDmg: 0.2 },
-  },
-  vitality_ring: {
-    baseId: "vitality_ring",
-    displayName: "Ring of Vitality",
-    slot: "ring",
-    baseStats: { hp: 30, def: 1 },
+    baseStats: { critChance: 0.1, attackSpeed: 0.1 },
   },
 })
 

@@ -1,4 +1,4 @@
-import { defineComponent, type PropType } from "vue"
+import { defineComponent, h, ref, watch, type PropType } from "vue"
 import { css, cx } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
@@ -10,6 +10,7 @@ import {
   spacing,
   transition,
 } from "@/styles/tokens"
+import { ITEM_ICONS } from "@/components/icons/items"
 
 const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
   const attrs = {
@@ -64,6 +65,17 @@ export const ItemTile = defineComponent({
     activate: (_item: Item, _rect: DOMRect) => true,
   },
   setup(props, { emit }) {
+    const imgError = ref(false)
+    const imgLoaded = ref(false)
+
+    watch(
+      () => props.item.baseId,
+      () => {
+        imgError.value = false
+        imgLoaded.value = false
+      }
+    )
+
     const handleClick = (e: MouseEvent) => {
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
       emit("activate", props.item, rect)
@@ -76,9 +88,13 @@ export const ItemTile = defineComponent({
       emit("activate", props.item, rect)
     }
 
+    const handleImgLoad = () => { imgLoaded.value = true }
+    const handleImgError = () => { imgError.value = true }
+
     return () => {
       const pal = rarityPalette[props.item.rarity]
       const isMax = props.item.level >= MAX_ITEM_LEVEL
+      const imgSrc = `/assets/items/${props.item.baseId}.png`
 
       return (
         <div
@@ -93,12 +109,24 @@ export const ItemTile = defineComponent({
           onKeydown={handleKeyDown}
         >
           {props.equipped && <span class={equippedBadgeStyle}>E</span>}
-
           <span class={gradeBadgeStyle(isMax)}>+{props.item.level}</span>
 
-          <div class={iconWrapStyle(pal.fg)}>
-            <SlotIcon slotType={props.item.slot} />
-          </div>
+          {!imgError.value ? (
+            <img
+              src={imgSrc}
+              class={tileImgStyle(imgLoaded.value)}
+              alt=""
+              onLoad={handleImgLoad}
+              onError={handleImgError}
+            />
+          ) : (
+            <div class={iconWrapStyle(pal.fg)}>
+              {ITEM_ICONS[props.item.baseId]
+                ? h(ITEM_ICONS[props.item.baseId])
+                : <SlotIcon slotType={props.item.slot} />
+              }
+            </div>
+          )}
         </div>
       )
     }
@@ -139,6 +167,18 @@ const tileSelectedStyle = (fg: string) =>
     borderColor: fg,
     boxShadow: `inset 0 0 0.75rem ${fg}44, 0 0 0 0.125rem ${fg}, 0 0.25rem 1rem ${fg}55`,
     transform: "translateY(-0.0625rem)",
+  })
+
+const tileImgStyle = (loaded: boolean) =>
+  css({
+    width: "85%",
+    height: "85%",
+    maxWidth: "100%",
+    objectFit: "contain",
+    filter: "drop-shadow(0 4px 4px rgba(0,0,0,0.5))",
+    display: "block",
+    opacity: loaded ? 1 : 0,
+    transition: `opacity ${transition.base}`,
   })
 
 const equippedBadgeStyle = css({
