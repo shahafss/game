@@ -159,11 +159,13 @@ export const EnhancementView = defineComponent({
     const isSelectedEquipped = computed<boolean>(() => {
       const item = selectedItem.value
       if (!item) return false
-      return gameState.state.equipped[item.slot] === item.id
+      const heroEquipped = gameState.state.heroEquipment[gameState.state.selectedHeroId] ?? {}
+      return heroEquipped[item.slot] === item.id
     })
 
     const toggleEquipFor = (item: Item): void => {
-      const currentlyEquipped = gameState.state.equipped[item.slot] === item.id
+      const heroEquipped = gameState.state.heroEquipment[gameState.state.selectedHeroId] ?? {}
+      const currentlyEquipped = heroEquipped[item.slot] === item.id
       if (currentlyEquipped) {
         gameState.unequipSlot(item.slot)
         showBanner({
@@ -235,7 +237,7 @@ export const EnhancementView = defineComponent({
                 <InventoryGrid
                   showControls={true}
                   selectedItemId={selectedItemId.value}
-                  equipped={gameState.state.equipped}
+                  equipped={gameState.state.heroEquipment[gameState.state.selectedHeroId] ?? {}}
                   onSelect={handleSelect}
                   onEquipToggle={handleCardEquipToggle}
                 />

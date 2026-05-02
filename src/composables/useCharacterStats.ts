@@ -97,10 +97,14 @@ export const useCharacterStats = () => {
     () => (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
   )
 
+  const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
+    () => game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+  )
+
   const stats = computed<CharacterStats>(() =>
     computeCharacterStats({
       inventory: game.state.inventory as readonly Item[],
-      equipped: game.state.equipped,
+      equipped: heroEquipped.value,
       skillTree: heroSkillTree.value,
       heroBaseStats: heroBaseStats.value,
     })
@@ -109,7 +113,7 @@ export const useCharacterStats = () => {
   const breakdown = computed<StatContribution[]>(() =>
     breakdownCharacterStats({
       inventory: game.state.inventory as readonly Item[],
-      equipped: game.state.equipped,
+      equipped: heroEquipped.value,
       skillTree: heroSkillTree.value,
       heroBaseStats: heroBaseStats.value,
     })

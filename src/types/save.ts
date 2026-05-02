@@ -21,7 +21,8 @@ export interface SaveFileV1 {
   /** Points earned from run completions; spent on the passive skill tree. */
   passivePoints: number
   inventory: Item[]
-  equipped: Partial<Record<EquipSlot, ItemId>>
+  /** heroId → slot → itemId. Each hero has its own independent loadout. */
+  heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
   selectedHeroId: string
   /** heroId → { xp, level } */
   heroProgression: Record<string, HeroProgressionEntry>
@@ -42,7 +43,7 @@ export const createEmptySave = (): SaveFileV1 => ({
   diamonds: 0,
   passivePoints: 0,
   inventory: [],
-  equipped: {},
+  heroEquipment: {},
   selectedHeroId: DEFAULT_HERO_ID,
   heroProgression: {},
   skillTree: {},
@@ -61,8 +62,6 @@ export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
     typeof candidate.gold === "number" &&
     typeof candidate.diamonds === "number" &&
     Array.isArray(candidate.inventory) &&
-    typeof candidate.equipped === "object" &&
-    candidate.equipped !== null &&
     typeof candidate.selectedHeroId === "string" &&
     typeof candidate.heroProgression === "object" &&
     candidate.heroProgression !== null &&
@@ -76,6 +75,7 @@ export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
 export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
   ...createEmptySave(),
   ...save,
+  heroEquipment: save.heroEquipment ?? {},
   passivePoints: save.passivePoints ?? 0,
   selectedHeroId: save.selectedHeroId ?? DEFAULT_HERO_ID,
   heroProgression: save.heroProgression ?? {},

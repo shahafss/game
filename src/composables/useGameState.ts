@@ -41,7 +41,8 @@ interface GameStateContainer {
   diamonds: number
   passivePoints: number
   inventory: Item[]
-  equipped: Partial<Record<EquipSlot, ItemId>>
+  /** heroId → slot → itemId. Inventory is global; loadouts are per-hero. */
+  heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
   selectedHeroId: string
   heroProgression: Record<string, HeroProgressionEntry>
   /** heroId → nodeId → unlocked */
@@ -58,7 +59,9 @@ interface GameStateSnapshot {
   diamonds: number
   passivePoints: number
   inventory: Item[]
+  /** Current hero's equipped slots — kept flat for Phaser/bridge consumers. */
   equipped: Partial<Record<EquipSlot, ItemId>>
+  heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
   selectedHeroId: string
   heroProgression: Record<string, HeroProgressionEntry>
   skillTree: Record<string, Record<string, boolean>>
@@ -130,7 +133,7 @@ const toSnapshot = (): GameStateSnapshot => {
     ...item,
     baseStats: { ...item.baseStats },
   }))
-  const equipped = { ...state.equipped }
+  const equipped = { ...(state.heroEquipment[state.selectedHeroId] ?? {}) }
   const heroSkillTree = state.skillTree[state.selectedHeroId] ?? {}
   const heroConfig = getHeroConfig(state.selectedHeroId)
   return {
@@ -139,6 +142,7 @@ const toSnapshot = (): GameStateSnapshot => {
     passivePoints: state.passivePoints,
     inventory,
     equipped,
+    heroEquipment: { ...state.heroEquipment },
     selectedHeroId: state.selectedHeroId,
     heroProgression: { ...state.heroProgression },
     skillTree: { ...state.skillTree },
@@ -164,7 +168,9 @@ const toSaveFile = (): SaveFileV1 => ({
     ...toRaw(item),
     baseStats: { ...toRaw(item.baseStats) },
   })),
-  equipped: { ...toRaw(state.equipped) },
+  heroEquipment: Object.fromEntries(
+    Object.entries(toRaw(state.heroEquipment)).map(([heroId, slots]) => [heroId, { ...slots }])
+  ),
   selectedHeroId: state.selectedHeroId,
   heroProgression: { ...toRaw(state.heroProgression) },
   skillTree: { ...toRaw(state.skillTree) },
@@ -227,7 +233,7 @@ const hydrate = async (): Promise<void> => {
   state.diamonds = save.diamonds
   state.passivePoints = save.passivePoints ?? 0
   state.inventory.splice(0, state.inventory.length, ...save.inventory)
-  state.equipped = { ...save.equipped }
+  state.heroEquipment = { ...save.heroEquipment }
   state.selectedHeroId = save.selectedHeroId ?? DEFAULT_HERO_ID
   state.heroProgression = { ...save.heroProgression }
   state.skillTree = { ...save.skillTree }
@@ -286,9 +292,11 @@ export const addNewItem = (options: CreateItemOptions): Item => {
 export const removeItem = (itemId: ItemId): Item | undefined => {
   const index = state.inventory.findIndex((candidate) => candidate.id === itemId)
   if (index < 0) return undefined
-  for (const slot of Object.keys(state.equipped) as EquipSlot[]) {
-    if (state.equipped[slot] === itemId) {
-      delete state.equipped[slot]
+  for (const heroSlots of Object.values(state.heroEquipment)) {
+    for (const slot of Object.keys(heroSlots) as EquipSlot[]) {
+      if (heroSlots[slot] === itemId) {
+        delete heroSlots[slot]
+      }
     }
   }
   const [removed] = state.inventory.splice(index, 1)
@@ -309,12 +317,19 @@ export const updateItem = (
 export const equipItem = (itemId: ItemId): boolean => {
   const item = findItem(itemId)
   if (!item) return false
-  state.equipped[item.slot] = itemId
+  const heroId = state.selectedHeroId
+  if (!state.heroEquipment[heroId]) {
+    state.heroEquipment[heroId] = {}
+  }
+  state.heroEquipment[heroId][item.slot] = itemId
   return true
 }
 
 export const unequipSlot = (slot: EquipSlot): void => {
-  delete state.equipped[slot]
+  const heroSlots = state.heroEquipment[state.selectedHeroId]
+  if (heroSlots) {
+    delete heroSlots[slot]
+  }
 }
 
 export const recordHighestWave = (wave: number): void => {
@@ -385,7 +400,7 @@ export const resetProgress = async (): Promise<void> => {
   state.diamonds = 0
   state.passivePoints = 0
   state.inventory.splice(0, state.inventory.length)
-  state.equipped = {}
+  state.heroEquipment = {}
   state.selectedHeroId = DEFAULT_HERO_ID
   state.heroProgression = {}
   state.skillTree = {}
@@ -412,11 +427,16 @@ export const subscribe = (listener: Listener): (() => void) => {
 
 const catalogBaseIds = computed(() => Object.keys(ITEM_CATALOG))
 
+const currentHeroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
+  () => state.heroEquipment[state.selectedHeroId] ?? {}
+)
+
 export const useGameState = () => ({
   state: readonly(state),
   isReady,
   snapshot: toSnapshot,
   catalogBaseIds,
+  currentHeroEquipped,
   findItem,
   canAfford,
   addCurrency,

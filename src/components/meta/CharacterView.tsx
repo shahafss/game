@@ -47,7 +47,8 @@ export const CharacterView = defineComponent({
     }
 
     const handleEquipToggle = (item: Item): void => {
-      if (game.state.equipped[item.slot] === item.id) {
+      const heroEquipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+      if (heroEquipped[item.slot] === item.id) {
         game.unequipSlot(item.slot)
       } else {
         game.equipItem(item.id)
@@ -56,7 +57,7 @@ export const CharacterView = defineComponent({
     }
 
     return () => {
-      const { equipped } = game.state
+      const equipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
 
       return (
         <div class={containerStyle}>

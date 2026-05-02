@@ -283,7 +283,8 @@ export const PaperDollView = defineComponent({
     const activeSlot = ref<EquipSlot | null>(null)
 
     const getEquippedItem = (slot: EquipSlot): Item | undefined => {
-      const id = game.state.equipped[slot]
+      const heroEquipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+      const id = heroEquipped[slot]
       if (!id) return undefined
       return (game.state.inventory as Item[]).find((i) => i.id === id)
     }
@@ -305,7 +306,8 @@ export const PaperDollView = defineComponent({
     }
 
     return () => {
-      const { equipped, selectedHeroId } = game.state
+      const { selectedHeroId } = game.state
+      const heroEquipped = game.state.heroEquipment[selectedHeroId] ?? {}
       const theme = HERO_STAGE_THEMES[selectedHeroId] ?? DEFAULT_THEME
 
       return (
@@ -364,7 +366,7 @@ export const PaperDollView = defineComponent({
           {activeSlot.value && (
             <SlotPickerModal
               slot={activeSlot.value}
-              equippedId={equipped[activeSlot.value]}
+              equippedId={heroEquipped[activeSlot.value]}
               slotItems={itemsForSlot(activeSlot.value)}
               onEquip={handleEquip}
               onUnequip={handleUnequip}
