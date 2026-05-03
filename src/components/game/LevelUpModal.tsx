@@ -39,7 +39,7 @@ export const LevelUpModal = defineComponent({
 
     const handlePick = (cardKey: string): void => {
       visible.value = false
-      bridge.emit({ type: "cmd:select-levelup-card", cardKey })
+      bridge.emit("cmd:select-levelup-card", { cardKey })
     }
 
     const rarityLabel: Record<string, string> = {

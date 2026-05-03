@@ -118,8 +118,7 @@ export class BossDirector {
       this.runLoot.diamonds += rewards.diamonds
 
       // Immediately persist loot via the bridge → useGameState.grantLoot()
-      phaserBridge.emit({
-        type: "meta:loot-granted",
+      phaserBridge.emit("meta:loot-granted", {
         items: rewards.items,
         gold: rewards.gold,
         diamonds: rewards.diamonds,

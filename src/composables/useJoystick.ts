@@ -24,7 +24,7 @@ const setVector = (x: number, y: number): void => {
   const cx = clampUnit(x)
   const cy = clampUnit(y)
   vector.value = { x: cx, y: cy }
-  phaserBridge.emit({ type: "cmd:apply-joystick", x: cx, y: cy })
+  phaserBridge.emit("cmd:apply-joystick", { x: cx, y: cy })
 }
 
 const reset = (): void => {

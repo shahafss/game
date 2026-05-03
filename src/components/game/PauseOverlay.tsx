@@ -63,14 +63,14 @@ export const PauseOverlay = defineComponent({
     })
 
     const handleResume = (): void => {
-      bridge.emit({ type: "cmd:resume" })
+      bridge.emit("cmd:resume", {})
     }
 
     const handleRestart = (): void => {
       visible.value = false
       acquiredSkills.value = []
       try {
-        bridge.emit({ type: "cmd:restart-run" })
+        bridge.emit("cmd:restart-run", {})
       } catch (err) {
         console.error("PauseOverlay: cmd:restart-run handler threw", err)
       }
@@ -81,7 +81,7 @@ export const PauseOverlay = defineComponent({
       acquiredSkills.value = []
       // cmd:end-run triggers RunScene.endRun() → run:ended → RunResultModal
       try {
-        bridge.emit({ type: "cmd:end-run" })
+        bridge.emit("cmd:end-run", {})
       } catch (err) {
         console.error("PauseOverlay: cmd:end-run handler threw", err)
       }

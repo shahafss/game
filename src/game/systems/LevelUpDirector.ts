@@ -85,7 +85,7 @@ export class LevelUpDirector {
     this.scene.scene.pause()
 
     const cards = this.pickCards(OFFER_COUNT)
-    phaserBridge.emit({ type: "run:levelup-offer", cards })
+    phaserBridge.emit("run:levelup-offer", { cards })
   }
 
   private onCardSelected(cardKey: string): void {
@@ -98,8 +98,7 @@ export class LevelUpDirector {
     this.xpRequired = this.calcRequired(this.level)
     this.waitingForChoice = false
 
-    phaserBridge.emit({
-      type: "run:stats-changed",
+    phaserBridge.emit("run:stats-changed", {
       stats: {
         atk: this.player.atk,
         hp: this.player.maxHp,
@@ -112,7 +111,7 @@ export class LevelUpDirector {
       },
     })
 
-    phaserBridge.emit({ type: "run:levelup-applied", cardKey })
+    phaserBridge.emit("run:levelup-applied", { cardKey })
     this.emitXpNow()
     this.scene.scene.resume()
   }
@@ -144,7 +143,7 @@ export class LevelUpDirector {
 
         if (nextLevel === def.maxLevel) {
           // Mega Evolution!
-          phaserBridge.emit({ type: "run:skill-mega", weaponId })
+          phaserBridge.emit("run:skill-mega", { weaponId })
         }
       }
 
@@ -183,7 +182,7 @@ export class LevelUpDirector {
       const isMega = !!def && level >= def.maxLevel
       weapons.push({ weaponId, level, isMega })
     }
-    phaserBridge.emit({ type: "run:weapons-changed", weapons })
+    phaserBridge.emit("run:weapons-changed", { weapons })
   }
 
   /**
@@ -261,8 +260,7 @@ export class LevelUpDirector {
   }
 
   private emitXpNow(): void {
-    phaserBridge.emit({
-      type: "run:xp-changed",
+    phaserBridge.emit("run:xp-changed", {
       xp: this.xp,
       needed: this.xpRequired,
       level: this.level,

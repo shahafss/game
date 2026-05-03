@@ -280,7 +280,7 @@ export class RunScene extends Phaser.Scene {
     this.player.updateAppearance(this.readEquippedSnapshot())
     this.emitHpNow()
     this.emitStatsNow()
-    phaserBridge.emit({ type: "run:started" })
+    phaserBridge.emit("run:started", {})
   }
 
   /**
@@ -327,7 +327,7 @@ export class RunScene extends Phaser.Scene {
       if (this.waitingForStart || this.runEnded) return
       if (!this.scene.isPaused()) {
         this.scene.pause()
-        phaserBridge.emit({ type: "run:paused" })
+        phaserBridge.emit("run:paused", {})
       }
     })
     this.unsubs.push(unsubPause)
@@ -335,7 +335,7 @@ export class RunScene extends Phaser.Scene {
     const unsubResume = phaserBridge.on("cmd:resume", () => {
       if (this.scene.isPaused()) {
         this.scene.resume()
-        phaserBridge.emit({ type: "run:resumed" })
+        phaserBridge.emit("run:resumed", {})
       }
     })
     this.unsubs.push(unsubResume)
@@ -347,9 +347,9 @@ export class RunScene extends Phaser.Scene {
     esc?.on("down", () => {
       if (this.waitingForStart || this.runEnded) return
       if (this.scene.isPaused()) {
-        phaserBridge.emit({ type: "cmd:resume" })
+        phaserBridge.emit("cmd:resume", {})
       } else {
-        phaserBridge.emit({ type: "cmd:pause" })
+        phaserBridge.emit("cmd:pause", {})
       }
     })
   }
@@ -541,7 +541,7 @@ export class RunScene extends Phaser.Scene {
     this.xpSystem.spawnGem(x, y, xp)
     // Gear drop chance: 1% regular, 5% elite
     this.gearDrops.tryDropFromEnemy(x, y, isElite)
-    phaserBridge.emit({ type: "run:enemy-killed", x, y, xp })
+    phaserBridge.emit("run:enemy-killed", { x, y, xp })
   }
 
   /**
@@ -558,7 +558,7 @@ export class RunScene extends Phaser.Scene {
     // Spawn XP gems at the boss's death position
     this.xpSystem.spawnGem(x, y, xp)
     this.runGold += goldForKill(goldValue, this.spawner.currentWave)
-    phaserBridge.emit({ type: "run:enemy-killed", x, y, xp })
+    phaserBridge.emit("run:enemy-killed", { x, y, xp })
   }
 
   private endRun(victory: boolean): void {
@@ -592,8 +592,7 @@ export class RunScene extends Phaser.Scene {
     const totalGold = chestLoot.gold + dropLoot.gold + this.runGold
     const totalDiamonds = chestLoot.diamonds + dropLoot.diamonds
 
-    phaserBridge.emit({
-      type: "run:ended",
+    phaserBridge.emit("run:ended", {
       survivedWaves: wave,
       victory,
       stageId: this.currentStageId,
@@ -667,16 +666,14 @@ export class RunScene extends Phaser.Scene {
   // ─── Bridge helpers ───────────────────────────────────────────────────────
 
   private emitHpNow(): void {
-    phaserBridge.emit({
-      type: "run:hp-changed",
+    phaserBridge.emit("run:hp-changed", {
       hp: this.player.hp,
       max: this.player.maxHp,
     })
   }
 
   emitStatsNow(): void {
-    phaserBridge.emit({
-      type: "run:stats-changed",
+    phaserBridge.emit("run:stats-changed", {
       stats: {
         atk: this.player.atk,
         hp: this.player.maxHp,
@@ -691,8 +688,7 @@ export class RunScene extends Phaser.Scene {
   }
 
   private emitCombatStats(): void {
-    phaserBridge.emit({
-      type: "run:combat-stats",
+    phaserBridge.emit("run:combat-stats", {
       fps: Math.round(this.game.loop.actualFps),
       enemyCount: this.enemies.countAlive(),
       projectileCount: this.projectiles.countAlive(),

@@ -119,8 +119,7 @@ export class SpawnDirector {
 
     this.bossDir?.setWave(wave)
 
-    phaserBridge.emit({
-      type: "run:wave-changed",
+    phaserBridge.emit("run:wave-changed", {
       wave,
       isBossWave: def.isBossWave,
     })
@@ -147,7 +146,7 @@ export class SpawnDirector {
     if (enemiesLeft === 0 && bossesLeft === 0) {
       this.phase = "break"
       this.breakTimer = 0
-      phaserBridge.emit({ type: "run:wave-break", wave: this.waveNumber })
+      phaserBridge.emit("run:wave-break", { wave: this.waveNumber })
     }
   }
 

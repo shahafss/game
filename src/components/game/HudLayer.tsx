@@ -73,7 +73,7 @@ export const HudLayer = defineComponent({
     const handleSpecialSkill = (): void => {
       if (cooldownRatio.value < 1) return
       startSpecialCooldown()
-      bridge.emit({ type: "cmd:use-special-skill" })
+      bridge.emit("cmd:use-special-skill", {})
     }
     // ─────────────────────────────────────────────────────────────────────────
 
@@ -96,7 +96,7 @@ export const HudLayer = defineComponent({
     let megaTimer: ReturnType<typeof setTimeout> | null = null
 
     const handlePause = (): void => {
-      bridge.emit({ type: "cmd:pause" })
+      bridge.emit("cmd:pause", {})
     }
 
     onMounted(() => {

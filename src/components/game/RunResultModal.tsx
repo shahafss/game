@@ -115,7 +115,7 @@ export const RunResultModal = defineComponent({
       // throws unexpectedly, the Vue state is already clean and won't be left in
       // a broken "still in run" state.
       try {
-        bridge.emit({ type: "cmd:return-to-lobby" })
+        bridge.emit("cmd:return-to-lobby", {})
       } catch (err) {
         console.error("RunResultModal: cmd:return-to-lobby handler threw", err)
       }

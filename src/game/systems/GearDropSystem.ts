@@ -83,8 +83,7 @@ export class GearDropSystem {
       this.runLoot.items.push(item)
 
       // Persist immediately via bridge
-      phaserBridge.emit({
-        type: "meta:loot-granted",
+      phaserBridge.emit("meta:loot-granted", {
         items: [item],
         gold: 0,
         diamonds: 0,

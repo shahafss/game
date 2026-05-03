@@ -11,52 +11,47 @@ export interface RunRewards {
   xp: number
 }
 
-export type BridgeEvent =
-  | { type: "run:hp-changed"; hp: number; max: number }
-  | { type: "run:xp-changed"; xp: number; needed: number; level: number }
-  | { type: "run:wave-changed"; wave: number; isBossWave: boolean }
-  | { type: "run:wave-break"; wave: number }
-  | {
-      type: "run:combat-stats"
-      fps: number
-      enemyCount: number
-      projectileCount: number
-    }
-  | { type: "run:enemy-killed"; x: number; y: number; xp: number }
-  | { type: "run:levelup-offer"; cards: SkillCard[] }
-  | { type: "run:levelup-applied"; cardKey: string }
-  | { type: "run:paused" }
-  | { type: "run:resumed" }
-  | { type: "run:started" }
-  | {
-      type: "run:ended"
-      survivedWaves: number
-      rewards: RunRewards
-      victory: boolean
-      stageId: StageId | null
-    }
-  | { type: "run:stats-changed"; stats: CharacterStats }
-  | {
-      type: "run:weapons-changed"
-      weapons: ReadonlyArray<{ weaponId: string; level: number; isMega: boolean }>
-    }
-  | { type: "run:skill-mega"; weaponId: string }
-  | { type: "meta:chest-opened"; rewards: RunRewards }
-  | { type: "meta:loot-granted"; items: Item[]; gold: number; diamonds: number }
-  | { type: "meta:item-upgraded"; itemBaseId: string; newLevel: number; success: boolean }
-  | { type: "meta:item-dismantled"; baseId: string; refunded: CurrencyDelta }
-  | { type: "cmd:pause" }
-  | { type: "cmd:resume" }
-  | { type: "cmd:start-run"; stageId: StageId; difficulty: Difficulty }
-  | { type: "cmd:restart-run" }
-  | { type: "cmd:return-to-lobby" }
-  | { type: "cmd:end-run" }
-  | { type: "cmd:select-levelup-card"; cardKey: string }
-  | { type: "cmd:apply-joystick"; x: number; y: number }
-  | { type: "cmd:use-special-skill" }
+/**
+ * Maps every bridge event name to its payload shape.
+ * The payload never includes the event name itself — that lives in the key.
+ */
+export interface BridgeEventMap {
+  "run:hp-changed": { hp: number; max: number }
+  "run:xp-changed": { xp: number; needed: number; level: number }
+  "run:wave-changed": { wave: number; isBossWave: boolean }
+  "run:wave-break": { wave: number }
+  "run:combat-stats": { fps: number; enemyCount: number; projectileCount: number }
+  "run:enemy-killed": { x: number; y: number; xp: number }
+  "run:levelup-offer": { cards: SkillCard[] }
+  "run:levelup-applied": { cardKey: string }
+  "run:paused": Record<string, never>
+  "run:resumed": Record<string, never>
+  "run:started": Record<string, never>
+  "run:ended": {
+    survivedWaves: number
+    rewards: RunRewards
+    victory: boolean
+    stageId: StageId | null
+  }
+  "run:stats-changed": { stats: CharacterStats }
+  "run:weapons-changed": {
+    weapons: ReadonlyArray<{ weaponId: string; level: number; isMega: boolean }>
+  }
+  "run:skill-mega": { weaponId: string }
+  "meta:chest-opened": { rewards: RunRewards }
+  "meta:loot-granted": { items: Item[]; gold: number; diamonds: number }
+  "meta:item-upgraded": { itemBaseId: string; newLevel: number; success: boolean }
+  "meta:item-dismantled": { baseId: string; refunded: CurrencyDelta }
+  "cmd:pause": Record<string, never>
+  "cmd:resume": Record<string, never>
+  "cmd:start-run": { stageId: StageId; difficulty: Difficulty }
+  "cmd:restart-run": Record<string, never>
+  "cmd:return-to-lobby": Record<string, never>
+  "cmd:end-run": Record<string, never>
+  "cmd:select-levelup-card": { cardKey: string }
+  "cmd:apply-joystick": { x: number; y: number }
+  "cmd:use-special-skill": Record<string, never>
+}
 
-export type BridgeEventType = BridgeEvent["type"]
-
-export type BridgeEventOf<T extends BridgeEventType> = Extract<BridgeEvent, { type: T }>
-
-export type BridgeEventHandler<T extends BridgeEventType> = (event: BridgeEventOf<T>) => void
+export type BridgeEventKey = keyof BridgeEventMap
+export type BridgeEventHandler<K extends BridgeEventKey> = (payload: BridgeEventMap[K]) => void

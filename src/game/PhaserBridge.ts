@@ -1,57 +1,53 @@
-import type {
-  BridgeEvent,
-  BridgeEventHandler,
-  BridgeEventOf,
-  BridgeEventType,
-} from "@/types/events"
+import type { BridgeEventMap, BridgeEventKey, BridgeEventHandler } from "@/types/events"
 
-type UnknownHandler = (event: BridgeEvent) => void
+// Internal type used to store handlers in a heterogeneous Map bucket.
+// The cast in on()/off()/emit() is the only place variance is bridged.
+type AnyPayload = BridgeEventMap[BridgeEventKey]
+type AnyHandler = (payload: AnyPayload) => void
 
 /**
- * Typed, Vue/Phaser-agnostic event bus. The ONE allowed channel between the
- * Vue (UI) and Phaser (simulation) halves of the app.
+ * Strictly-typed, Vue/Phaser-agnostic event bus. The ONE allowed channel
+ * between the Vue (UI) and Phaser (simulation) halves of the app.
  *
  * Usage:
- *   phaserBridge.on("cmd:apply-joystick", (e) => moveVector.set(e.x, e.y));
- *   phaserBridge.emit({ type: "run:hp-changed", hp: 50, max: 100 });
+ *   phaserBridge.on("cmd:apply-joystick", (p) => moveVector.set(p.x, p.y));
+ *   phaserBridge.emit("run:hp-changed", { hp: 50, max: 100 });
  */
 class PhaserBridge {
-  private readonly handlers = new Map<BridgeEventType, Set<UnknownHandler>>()
+  private readonly handlers = new Map<BridgeEventKey, Set<AnyHandler>>()
 
-  on<T extends BridgeEventType>(type: T, handler: BridgeEventHandler<T>): () => void {
-    let bucket = this.handlers.get(type)
+  on<K extends BridgeEventKey>(event: K, handler: BridgeEventHandler<K>): () => void {
+    let bucket = this.handlers.get(event)
     if (!bucket) {
       bucket = new Set()
-      this.handlers.set(type, bucket)
+      this.handlers.set(event, bucket)
     }
-    bucket.add(handler as UnknownHandler)
+    bucket.add(handler as AnyHandler)
     return () => {
-      bucket!.delete(handler as UnknownHandler)
+      bucket!.delete(handler as AnyHandler)
     }
   }
 
-  off<T extends BridgeEventType>(type: T, handler: BridgeEventHandler<T>): void {
-    const bucket = this.handlers.get(type)
-    if (!bucket) return
-    bucket.delete(handler as UnknownHandler)
+  off<K extends BridgeEventKey>(event: K, handler: BridgeEventHandler<K>): void {
+    this.handlers.get(event)?.delete(handler as AnyHandler)
   }
 
-  emit<E extends BridgeEvent>(event: E): void {
-    const bucket = this.handlers.get(event.type)
+  emit<K extends BridgeEventKey>(event: K, payload: BridgeEventMap[K]): void {
+    const bucket = this.handlers.get(event)
     if (!bucket || bucket.size === 0) return
-    for (const handler of bucket) handler(event)
+    for (const handler of bucket) handler(payload as AnyPayload)
   }
 
-  once<T extends BridgeEventType>(type: T, handler: BridgeEventHandler<T>): () => void {
-    const unsub = this.on(type, (event) => {
+  once<K extends BridgeEventKey>(event: K, handler: BridgeEventHandler<K>): () => void {
+    const unsub = this.on(event, (payload) => {
       unsub()
-      handler(event as BridgeEventOf<T>)
+      handler(payload)
     })
     return unsub
   }
 
-  clear(type?: BridgeEventType): void {
-    if (type) this.handlers.delete(type)
+  clear(event?: BridgeEventKey): void {
+    if (event) this.handlers.delete(event)
     else this.handlers.clear()
   }
 }

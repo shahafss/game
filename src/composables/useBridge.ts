@@ -1,6 +1,6 @@
 import { onBeforeUnmount } from "vue"
 import { phaserBridge } from "@/game/PhaserBridge"
-import type { BridgeEvent, BridgeEventHandler, BridgeEventType } from "@/types/events"
+import type { BridgeEventMap, BridgeEventHandler, BridgeEventKey } from "@/types/events"
 
 /**
  * Vue-facing thin wrapper around the PhaserBridge singleton.
@@ -9,14 +9,14 @@ import type { BridgeEvent, BridgeEventHandler, BridgeEventType } from "@/types/e
 export const useBridge = () => {
   const unsubs: Array<() => void> = []
 
-  const on = <T extends BridgeEventType>(type: T, handler: BridgeEventHandler<T>): (() => void) => {
-    const unsub = phaserBridge.on(type, handler)
+  const on = <K extends BridgeEventKey>(event: K, handler: BridgeEventHandler<K>): (() => void) => {
+    const unsub = phaserBridge.on(event, handler)
     unsubs.push(unsub)
     return unsub
   }
 
-  const emit = <E extends BridgeEvent>(event: E): void => {
-    phaserBridge.emit(event)
+  const emit = <K extends BridgeEventKey>(event: K, payload: BridgeEventMap[K]): void => {
+    phaserBridge.emit(event, payload)
   }
 
   onBeforeUnmount(() => {

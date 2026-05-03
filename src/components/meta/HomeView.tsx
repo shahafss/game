@@ -17,8 +17,7 @@ export const HomeView = defineComponent({
     const handleStartBattle = (): void => {
       if (!stageManager.canStartRun.value) return
       runSession.startRun()
-      bridge.emit({
-        type: "cmd:start-run",
+      bridge.emit("cmd:start-run", {
         stageId: stageManager.selectedStage.value,
         difficulty: stageManager.selectedDifficulty.value,
       })
