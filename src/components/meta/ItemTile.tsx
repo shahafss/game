@@ -60,6 +60,7 @@ export const ItemTile = defineComponent({
     item: { type: Object as PropType<Item>, required: true },
     selected: { type: Boolean, default: false },
     equipped: { type: Boolean, default: false },
+    equippedByOther: { type: Boolean, default: false },
   },
   emits: {
     activate: (_item: Item, _rect: DOMRect) => true,
@@ -101,26 +102,32 @@ export const ItemTile = defineComponent({
           role="button"
           tabindex={0}
           class={cx(
-            tileStyle(pal.fg, pal.bg, pal.glow),
+            tileStyle(pal.fg, pal.bg, pal.glow, props.equipped),
             props.selected ? tileSelectedStyle(pal.fg) : undefined,
-            getGlowStyle(props.item.level)
+            props.equippedByOther ? tileOtherStyle : undefined,
+            !props.equippedByOther ? getGlowStyle(props.item.level) : undefined
           )}
           onClick={handleClick}
           onKeydown={handleKeyDown}
         >
-          {props.equipped && <span class={equippedBadgeStyle}>E</span>}
+          {props.equipped && <span class={equippedBadgeStyle}>✓</span>}
+          {props.equippedByOther && (
+            <span class={otherBadgeStyle(pal.fg)}>In Use</span>
+          )}
           <span class={gradeBadgeStyle(isMax)}>+{props.item.level}</span>
+
+          {props.equippedByOther && <div class={otherOverlayStyle} />}
 
           {!imgError.value ? (
             <img
               src={imgSrc}
-              class={tileImgStyle(imgLoaded.value)}
+              class={cx(tileImgStyle(imgLoaded.value), props.equippedByOther ? imgGrayscaleStyle : undefined)}
               alt=""
               onLoad={handleImgLoad}
               onError={handleImgError}
             />
           ) : (
-            <div class={iconWrapStyle(pal.fg)}>
+            <div class={cx(iconWrapStyle(pal.fg), props.equippedByOther ? iconGrayscaleStyle : undefined)}>
               {ITEM_ICONS[props.item.baseId]
                 ? h(ITEM_ICONS[props.item.baseId])
                 : <SlotIcon slotType={props.item.slot} />
@@ -135,7 +142,9 @@ export const ItemTile = defineComponent({
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
-const tileStyle = (fg: string, bg: string, glow: string) =>
+const EQUIPPED_RING = "#2DD4BF"
+
+const tileStyle = (fg: string, bg: string, glow: string, equipped: boolean) =>
   css({
     position: "relative",
     display: "flex",
@@ -144,16 +153,20 @@ const tileStyle = (fg: string, bg: string, glow: string) =>
     aspectRatio: "1 / 1",
     minWidth: "4.5rem",
     background: `linear-gradient(135deg, ${bg}, rgba(0,0,0,0.4))`,
-    border: `0.125rem solid ${fg}55`,
+    border: `0.125rem solid ${equipped ? EQUIPPED_RING : `${fg}55`}`,
     borderRadius: radius.md,
     cursor: "pointer",
     userSelect: "none",
     overflow: "visible",
-    boxShadow: `inset 0 0 0.75rem ${glow}33`,
+    boxShadow: equipped
+      ? `inset 0 0 0.75rem ${glow}33, 0 0 0.5rem rgba(45,212,191,0.25)`
+      : `inset 0 0 0.75rem ${glow}33`,
     transition: `border-color ${transition.fast}, box-shadow ${transition.fast}, transform ${transition.fast}`,
     "&:hover": {
-      borderColor: `${fg}99`,
-      boxShadow: `inset 0 0 0.75rem ${glow}44, 0 0.25rem 0.75rem ${glow}33`,
+      borderColor: equipped ? EQUIPPED_RING : `${fg}99`,
+      boxShadow: equipped
+        ? `inset 0 0 0.75rem ${glow}44, 0 0 0.75rem rgba(45,212,191,0.4)`
+        : `inset 0 0 0.75rem ${glow}44, 0 0.25rem 0.75rem ${glow}33`,
       transform: "translateY(-0.0625rem)",
     },
     "&:focus-visible": {
@@ -190,14 +203,14 @@ const equippedBadgeStyle = css({
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  fontSize: "0.6rem",
+  fontSize: "0.65rem",
   fontWeight: 900,
   letterSpacing: "0",
-  color: colors.stoneDark,
-  background: `linear-gradient(135deg, ${colors.gold}, #a97728)`,
+  color: "#0f2622",
+  background: `linear-gradient(135deg, ${EQUIPPED_RING}, #17a897)`,
   borderRadius: radius.sm,
   lineHeight: 1,
-  zIndex: 1,
+  zIndex: 2,
 })
 
 const gradeBadgeStyle = (isMax: boolean) =>
@@ -220,4 +233,45 @@ const iconWrapStyle = (fg: string) =>
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
+  })
+
+const tileOtherStyle = css({
+  opacity: 0.72,
+  cursor: "pointer",
+})
+
+const otherOverlayStyle = css({
+  position: "absolute",
+  inset: 0,
+  background: "rgba(0,0,0,0.35)",
+  borderRadius: "inherit",
+  pointerEvents: "none",
+  zIndex: 1,
+})
+
+const imgGrayscaleStyle = css({
+  filter: "grayscale(0.75) drop-shadow(0 4px 4px rgba(0,0,0,0.5))",
+})
+
+const iconGrayscaleStyle = css({
+  filter: "grayscale(0.75)",
+})
+
+const otherBadgeStyle = (rarityFg: string) =>
+  css({
+    position: "absolute",
+    bottom: spacing.xxs,
+    left: "50%",
+    transform: "translateX(-50%)",
+    fontSize: "0.5rem",
+    fontWeight: 900,
+    letterSpacing: "0.04em",
+    color: rarityFg,
+    opacity: 0.7,
+    background: "rgba(0,0,0,0.6)",
+    borderRadius: radius.sm,
+    padding: `0.0625rem ${spacing.xs}`,
+    whiteSpace: "nowrap",
+    zIndex: 2,
+    pointerEvents: "none",
   })

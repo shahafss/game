@@ -1,9 +1,18 @@
 import { computed, ref } from "vue"
 import type { Item, EquipSlot } from "@/types/item"
+import type { Rarity } from "@/types/item"
 import { useGameState } from "@/composables/useGameState"
 
 export type InventoryFilter = "all" | "weapon" | "armor" | "jewelry"
 export type InventorySort = "power" | "level"
+
+const RARITY_RANK: Record<Rarity, number> = {
+  legendary: 4,
+  epic: 3,
+  rare: 2,
+  uncommon: 1,
+  common: 0,
+}
 
 /**
  * Power score: sum of absolute stat values scaled by enhancement level.
@@ -42,11 +51,26 @@ export const useInventory = () => {
   )
 
   const sortedItems = computed<Item[]>(() => {
-    const items = [...filteredItems.value]
-    if (sort.value === "power") {
-      return items.sort((a, b) => computeItemPower(b) - computeItemPower(a))
-    }
-    return items.sort((a, b) => b.level - a.level)
+    const heroEquipped = state.heroEquipment[state.selectedHeroId] ?? {}
+    const equippedIds = new Set(Object.values(heroEquipped).filter(Boolean))
+
+    // Pre-compute the secondary sort score outside the comparator (O(n) vs O(n log n)).
+    const scored = filteredItems.value.map((item) => ({
+      item,
+      isEquipped: equippedIds.has(item.id),
+      score: sort.value === "power" ? computeItemPower(item) : item.level,
+    }))
+
+    scored.sort((a, b) => {
+      if (a.isEquipped !== b.isEquipped) return a.isEquipped ? -1 : 1
+      const scoreDiff = b.score - a.score
+      if (scoreDiff !== 0) return scoreDiff
+      const rarityDiff = RARITY_RANK[b.item.rarity] - RARITY_RANK[a.item.rarity]
+      if (rarityDiff !== 0) return rarityDiff
+      return a.item.baseId.localeCompare(b.item.baseId)
+    })
+
+    return scored.map((s) => s.item)
   })
 
   /** Returns items belonging to a single EquipSlot, sorted by power desc. */

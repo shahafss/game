@@ -101,6 +101,17 @@ export const InventoryGrid = defineComponent({
 
     const isEquipped = (item: Item): boolean => props.equipped[item.slot] === item.id
 
+    const equippedByOtherIds = computed<Set<ItemId>>(() => {
+      const result = new Set<ItemId>()
+      for (const [heroId, heroSlots] of Object.entries(game.state.heroEquipment)) {
+        if (heroId === game.state.selectedHeroId) continue
+        for (const id of Object.values(heroSlots)) {
+          if (id) result.add(id)
+        }
+      }
+      return result
+    })
+
     // The item currently equipped in the same slot as the active item.
     // Only defined when the active item is NOT itself equipped (triggers comparison mode).
     const equippedPeer = computed<Item | undefined>(() => {
@@ -193,6 +204,7 @@ export const InventoryGrid = defineComponent({
                   item={item}
                   selected={item.id === activeItemId.value}
                   equipped={isEquipped(item)}
+                  equippedByOther={equippedByOtherIds.value.has(item.id)}
                   onActivate={handleTileActivate}
                 />
               ))}

@@ -1,10 +1,12 @@
 import { defineComponent, ref } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
+import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { useCharacterStats } from "@/composables/useCharacterStats"
 import { InventoryGrid } from "@/components/meta/InventoryGrid"
 import { CharacterStatsPanel } from "@/components/meta/CharacterStatsPanel"
 import { PaperDollView } from "@/components/meta/PaperDollView"
+import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
@@ -40,6 +42,7 @@ export const CharacterView = defineComponent({
   name: "CharacterView",
   setup() {
     const game = useGameState()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
     const selectedItemId = ref<ItemId | null>(null)
 
     const handleSelect = (item: Item): void => {
@@ -51,7 +54,7 @@ export const CharacterView = defineComponent({
       if (heroEquipped[item.slot] === item.id) {
         game.unequipSlot(item.slot)
       } else {
-        game.equipItem(item.id)
+        requestEquip(item.id)
       }
       selectedItemId.value = null
     }
@@ -82,6 +85,14 @@ export const CharacterView = defineComponent({
               onEquipToggle={handleEquipToggle}
             />
           </section>
+
+          {pendingTransfer.value && (
+            <TransferConfirmModal
+              ownerId={pendingTransfer.value.ownerId}
+              onConfirm={confirmTransfer}
+              onCancel={cancelTransfer}
+            />
+          )}
         </div>
       )
     }

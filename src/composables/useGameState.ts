@@ -314,15 +314,39 @@ export const updateItem = (
   return item
 }
 
-export const equipItem = (itemId: ItemId): boolean => {
+export type EquipResult =
+  | { success: true }
+  | { success: false; conflict: false }
+  | { success: false; conflict: true; ownerId: string }
+
+export const findItemOwner = (itemId: ItemId): string | null => {
+  for (const [heroId, heroSlots] of Object.entries(state.heroEquipment)) {
+    for (const id of Object.values(heroSlots)) {
+      if (id === itemId) return heroId
+    }
+  }
+  return null
+}
+
+export const equipItem = (itemId: ItemId, force = false): EquipResult => {
   const item = findItem(itemId)
-  if (!item) return false
+  if (!item) return { success: false, conflict: false }
+
+  const ownerId = findItemOwner(itemId)
+  if (ownerId !== null && ownerId !== state.selectedHeroId) {
+    if (!force) return { success: false, conflict: true, ownerId }
+    const ownerSlots = state.heroEquipment[ownerId]
+    if (ownerSlots && ownerSlots[item.slot] === itemId) {
+      delete ownerSlots[item.slot]
+    }
+  }
+
   const heroId = state.selectedHeroId
   if (!state.heroEquipment[heroId]) {
     state.heroEquipment[heroId] = {}
   }
   state.heroEquipment[heroId][item.slot] = itemId
-  return true
+  return { success: true }
 }
 
 export const unequipSlot = (slot: EquipSlot): void => {
@@ -438,6 +462,7 @@ export const useGameState = () => ({
   catalogBaseIds,
   currentHeroEquipped,
   findItem,
+  findItemOwner,
   canAfford,
   addCurrency,
   spendCurrency,

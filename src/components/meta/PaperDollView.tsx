@@ -3,7 +3,9 @@ import { css, keyframes } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
+import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
+import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { ItemTile } from "@/components/meta/ItemTile"
 import { PaperDollPart } from "@/components/meta/PaperDollPart"
 import {
@@ -279,6 +281,7 @@ export const PaperDollView = defineComponent({
   setup() {
     const game = useGameState()
     const { itemsForSlot } = useInventory()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
 
     const activeSlot = ref<EquipSlot | null>(null)
 
@@ -294,7 +297,7 @@ export const PaperDollView = defineComponent({
     }
 
     const handleEquip = (itemId: ItemId): void => {
-      game.equipItem(itemId)
+      requestEquip(itemId)
       activeSlot.value = null
     }
 
@@ -373,6 +376,14 @@ export const PaperDollView = defineComponent({
               onClose={() => {
                 activeSlot.value = null
               }}
+            />
+          )}
+
+          {pendingTransfer.value && (
+            <TransferConfirmModal
+              ownerId={pendingTransfer.value.ownerId}
+              onConfirm={confirmTransfer}
+              onCancel={cancelTransfer}
             />
           )}
         </div>

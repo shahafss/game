@@ -18,9 +18,11 @@ import { CurrencyBar } from "@/components/meta/CurrencyBar"
 import { InventoryGrid } from "@/components/meta/InventoryGrid"
 import { ItemCard } from "@/components/meta/ItemCard"
 import { useGameState } from "@/composables/useGameState"
+import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { useEnhancement } from "@/composables/useEnhancement"
 import type { UpgradeErrorReason, UpgradeResult } from "@/composables/useEnhancement"
 import { listItemBases } from "@/data/items.catalog"
+import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 
 type ResultFlavor = "success" | "failure-demoted" | "failure-held" | "error"
 
@@ -36,6 +38,7 @@ export const EnhancementView = defineComponent({
   setup() {
     const gameState = useGameState()
     const enhancement = useEnhancement()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
 
     const selectedItemId = ref<ItemId | null>(null)
     const resultBanner = ref<ResultBanner | null>(null)
@@ -174,12 +177,14 @@ export const EnhancementView = defineComponent({
           subtitle: `${item.baseId} returned to inventory.`,
         })
       } else {
-        gameState.equipItem(item.id)
-        showBanner({
-          flavor: "success",
-          title: "Equipped",
-          subtitle: `${item.baseId} now in ${item.slot} slot.`,
-        })
+        const equipped = requestEquip(item.id)
+        if (equipped) {
+          showBanner({
+            flavor: "success",
+            title: "Equipped",
+            subtitle: `${item.baseId} now in ${item.slot} slot.`,
+          })
+        }
       }
     }
 
@@ -354,6 +359,25 @@ export const EnhancementView = defineComponent({
               <div class={bannerTitleStyle}>{banner.title}</div>
               <div class={bannerSubtitleStyle}>{banner.subtitle}</div>
             </div>
+          )}
+
+          {pendingTransfer.value && (
+            <TransferConfirmModal
+              ownerId={pendingTransfer.value.ownerId}
+              onConfirm={() => {
+                const transferredItemId = pendingTransfer.value?.itemId
+                confirmTransfer()
+                const item = transferredItemId ? gameState.findItem(transferredItemId) : undefined
+                if (item) {
+                  showBanner({
+                    flavor: "success",
+                    title: "Transferred",
+                    subtitle: `${item.baseId} moved to ${gameState.state.selectedHeroId}.`,
+                  })
+                }
+              }}
+              onCancel={cancelTransfer}
+            />
           )}
         </div>
       )
