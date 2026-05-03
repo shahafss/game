@@ -70,6 +70,12 @@ export class InputAdapter {
     return out
   }
 
+  /** Zeroes the internal joystick vector so stale movement doesn't carry over on resume. */
+  reset(): void {
+    this.joystick.x = 0
+    this.joystick.y = 0
+  }
+
   destroy(): void {
     this.unsubJoystick()
   }

@@ -35,6 +35,7 @@ export class LevelUpDirector {
   private readonly scene: Phaser.Scene
   private readonly player: Player
   private readonly weaponRegistry: WeaponRegistry
+  private readonly onBeforeResume: () => void
 
   private xp = 0
   private level = 1
@@ -48,10 +49,16 @@ export class LevelUpDirector {
 
   private readonly unsubCard: () => void
 
-  constructor(scene: Phaser.Scene, player: Player, weaponRegistry: WeaponRegistry) {
+  constructor(
+    scene: Phaser.Scene,
+    player: Player,
+    weaponRegistry: WeaponRegistry,
+    onBeforeResume: () => void
+  ) {
     this.scene = scene
     this.player = player
     this.weaponRegistry = weaponRegistry
+    this.onBeforeResume = onBeforeResume
     this.xpRequired = this.calcRequired(1)
 
     this.unsubCard = phaserBridge.on("cmd:select-levelup-card", (event) => {
@@ -113,6 +120,7 @@ export class LevelUpDirector {
 
     phaserBridge.emit("run:levelup-applied", { cardKey })
     this.emitXpNow()
+    this.onBeforeResume()
     this.scene.scene.resume()
   }
 

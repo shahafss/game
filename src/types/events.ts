@@ -38,6 +38,7 @@ export interface BridgeEventMap {
     weapons: ReadonlyArray<{ weaponId: string; level: number; isMega: boolean }>
   }
   "run:skill-mega": { weaponId: string }
+  "run:input-reset": Record<string, never>
   "meta:chest-opened": { rewards: RunRewards }
   "meta:loot-granted": { items: Item[]; gold: number; diamonds: number }
   "meta:item-upgraded": { itemBaseId: string; newLevel: number; success: boolean }

@@ -205,7 +205,9 @@ export class RunScene extends Phaser.Scene {
       bosses: this.bossDir,
     })
 
-    this.levelUpDir = new LevelUpDirector(this, this.player, this.combat)
+    this.levelUpDir = new LevelUpDirector(this, this.player, this.combat, () => {
+      this.resetAllInputs()
+    })
     this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
 
     this.spawner = new SpawnDirector(this, this.enemies, this.player, {
@@ -326,6 +328,7 @@ export class RunScene extends Phaser.Scene {
     const unsubPause = phaserBridge.on("cmd:pause", () => {
       if (this.waitingForStart || this.runEnded) return
       if (!this.scene.isPaused()) {
+        this.resetAllInputs()
         this.scene.pause()
         phaserBridge.emit("run:paused", {})
       }
@@ -334,6 +337,7 @@ export class RunScene extends Phaser.Scene {
 
     const unsubResume = phaserBridge.on("cmd:resume", () => {
       if (this.scene.isPaused()) {
+        this.resetAllInputs()
         this.scene.resume()
         phaserBridge.emit("run:resumed", {})
       }
@@ -661,6 +665,23 @@ export class RunScene extends Phaser.Scene {
 
     g.generateTexture(GLOW_TEXTURE_KEY, GLOW_TEXTURE_SIZE, GLOW_TEXTURE_SIZE)
     g.destroy()
+  }
+
+  // ─── Input reset ──────────────────────────────────────────────────────────
+
+  /**
+   * Clears all stuck input state that Phaser misses while the scene is paused.
+   * Must be called before every scene.resume() so the first post-pause frame
+   * starts from a clean slate.
+   *
+   * - keyboard.resetKeys()  → un-sticks physical keys released during pause
+   * - input$.reset()        → zeroes the internal joystick vector
+   * - run:input-reset event → tells JoystickOverlay to cancel any live pointer
+   */
+  resetAllInputs(): void {
+    this.input.keyboard?.resetKeys()
+    this.input$.reset()
+    phaserBridge.emit("run:input-reset", {})
   }
 
   // ─── Bridge helpers ───────────────────────────────────────────────────────

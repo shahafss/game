@@ -1,6 +1,7 @@
-import { defineComponent, onBeforeUnmount, ref, watchEffect } from "vue"
+import { defineComponent, onBeforeUnmount, onMounted, ref, watchEffect } from "vue"
 import { css } from "@emotion/css"
 import { useJoystick } from "@/composables/useJoystick"
+import { useBridge } from "@/composables/useBridge"
 import { colors, zIndex } from "@/styles/tokens"
 
 const BASE_SIZE = 128
@@ -15,6 +16,7 @@ export const JoystickOverlay = defineComponent({
   name: "JoystickOverlay",
   setup() {
     const joystick = useJoystick()
+    const bridge = useBridge()
     const rootRef = ref<HTMLDivElement | null>(null)
     const thumbRef = ref<HTMLDivElement | null>(null)
     const isPressed = ref(false)
@@ -75,6 +77,15 @@ export const JoystickOverlay = defineComponent({
       writeThumbTransform(ox, oy)
       joystick.setVector(ox / MAX_RADIUS, oy / MAX_RADIUS)
     }
+
+    onMounted(() => {
+      bridge.on("run:input-reset", () => {
+        activePointerId = null
+        isPressed.value = false
+        writeThumbTransform(0, 0)
+        joystick.reset()
+      })
+    })
 
     onBeforeUnmount(() => {
       joystick.reset()
