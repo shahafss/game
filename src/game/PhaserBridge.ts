@@ -4,6 +4,7 @@ import { getStageById } from "@/data/stages.config"
 import type { BridgeEventMap, BridgeEventKey, BridgeEventHandler } from "@/types/events"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
+import type { MidRunSnapshot } from "@/types/save"
 
 // Internal type used to store handlers in a heterogeneous Map bucket.
 // The cast in on()/off()/emit() is the only place variance is bridged.
@@ -117,17 +118,18 @@ class PhaserBridge {
   }
 
   /**
-   * Tells the active Phaser instance to start a new run.
-   * Stops any running scene first to flush the old instance completely before
-   * booting the new one.
+   * Tells the active Phaser instance to start a new run, or resume one from
+   * a MidRunSnapshot. Stops any running scene first to flush the old instance
+   * completely before booting the new one.
    */
-  startRun(event: { stageId: StageId; difficulty: Difficulty }): void {
+  startRun(event: { stageId: StageId; difficulty: Difficulty; resumeSnapshot?: MidRunSnapshot }): void {
     if (!this.game) return
     const stage = getStageById(event.stageId)
     const data = {
       stageId: event.stageId,
       difficulty: event.difficulty,
       waveCount: stage?.waveCount,
+      resumeSnapshot: event.resumeSnapshot,
     }
 
     console.log("PHASER: Bridge startRun", {
@@ -135,6 +137,7 @@ class PhaserBridge {
       difficulty: data.difficulty,
       waveCount: data.waveCount,
       stageFound: !!stage,
+      isResume: !!data.resumeSnapshot,
     })
 
     // Stop the old instance first (fires SHUTDOWN → full pool/bridge cleanup

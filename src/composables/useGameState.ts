@@ -5,7 +5,7 @@ import type { ItemId, StageId } from "@/types/ids"
 import { toItemId } from "@/types/ids"
 import type { CurrencyDelta } from "@/types/currency"
 import type { CharacterStats } from "@/types/character"
-import type { SaveFileV1, HeroProgressionEntry } from "@/types/save"
+import type { SaveFileV1, HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { Difficulty } from "@/types/stages"
 import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog"
@@ -52,6 +52,7 @@ interface GameStateContainer {
   unlockedStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
+  activeRun: MidRunSnapshot | null
 }
 
 interface GameStateSnapshot {
@@ -90,6 +91,7 @@ const initial: GameStateContainer = {
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
+  activeRun: null,
 }
 
 const state = reactive<GameStateContainer>(initial)
@@ -179,6 +181,7 @@ const toSaveFile = (): SaveFileV1 => ({
   unlockedStages: [...toRaw(state.unlockedStages)],
   selectedStage: state.selectedStage,
   selectedDifficulty: state.selectedDifficulty,
+  activeRun: state.activeRun ? { ...state.activeRun, heroPosition: { ...state.activeRun.heroPosition } } : null,
 })
 
 const notifyListeners = (): void => {
@@ -243,6 +246,7 @@ const hydrate = async (): Promise<void> => {
     save.unlockedStages.length > 0 ? [...save.unlockedStages] : [DEFAULT_STAGE_ID]
   state.selectedStage = save.selectedStage ?? DEFAULT_STAGE_ID
   state.selectedDifficulty = save.selectedDifficulty ?? DEFAULT_DIFFICULTY
+  state.activeRun = save.activeRun ?? null
   isReady.value = true
 }
 
@@ -433,7 +437,16 @@ export const resetProgress = async (): Promise<void> => {
   state.unlockedStages = [DEFAULT_STAGE_ID]
   state.selectedStage = DEFAULT_STAGE_ID
   state.selectedDifficulty = DEFAULT_DIFFICULTY
+  state.activeRun = null
   await wipeSave()
+}
+
+export const setActiveRun = (snapshot: MidRunSnapshot): void => {
+  state.activeRun = snapshot
+}
+
+export const clearActiveRun = (): void => {
+  state.activeRun = null
 }
 
 export const flushSave = async (): Promise<void> => {
@@ -487,6 +500,8 @@ export const useGameState = () => ({
   flushSave,
   subscribe,
   awaitHydration: ensureHydrated,
+  setActiveRun,
+  clearActiveRun,
 })
 
 export type UseGameStateApi = ReturnType<typeof useGameState>

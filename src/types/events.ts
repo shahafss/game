@@ -4,6 +4,7 @@ import type { CurrencyDelta } from "@/types/currency"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { CharacterStats } from "@/types/character"
+import type { MidRunSnapshot } from "@/types/save"
 
 export interface RunRewards {
   currency: CurrencyDelta
@@ -39,13 +40,14 @@ export interface BridgeEventMap {
   }
   "run:skill-mega": { weaponId: string }
   "run:input-reset": Record<string, never>
+  "run:heartbeat": { snapshot: MidRunSnapshot }
   "meta:chest-opened": { rewards: RunRewards }
   "meta:loot-granted": { items: Item[]; gold: number; diamonds: number }
   "meta:item-upgraded": { itemBaseId: string; newLevel: number; success: boolean }
   "meta:item-dismantled": { baseId: string; refunded: CurrencyDelta }
   "cmd:pause": Record<string, never>
   "cmd:resume": Record<string, never>
-  "cmd:start-run": { stageId: StageId; difficulty: Difficulty }
+  "cmd:start-run": { stageId: StageId; difficulty: Difficulty; resumeSnapshot?: MidRunSnapshot }
   "cmd:restart-run": Record<string, never>
   "cmd:return-to-lobby": Record<string, never>
   "cmd:end-run": Record<string, never>

@@ -79,6 +79,16 @@ export class XpSystem {
     }
   }
 
+  /** Returns a lightweight snapshot of every alive gem for mid-run serialization. */
+  getAliveGems(): ReadonlyArray<{ x: number; y: number; value: number }> {
+    const result: Array<{ x: number; y: number; value: number }> = []
+    for (const gem of this.gems.all) {
+      if (!gem.alive) continue
+      result.push({ x: gem.sprite.x, y: gem.sprite.y, value: gem.value })
+    }
+    return result
+  }
+
   releaseAll(): void {
     this.gems.releaseAll()
   }

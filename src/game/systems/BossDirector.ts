@@ -153,6 +153,23 @@ export class BossDirector {
     return this.runLoot
   }
 
+  /** Returns positions of all chests currently on the ground (for mid-run serialization). */
+  getAliveChests(): ReadonlyArray<{ x: number; y: number }> {
+    const result: Array<{ x: number; y: number }> = []
+    for (const chest of this.chestPool.all) {
+      if (!chest.alive || chest.isOpen) continue
+      result.push({ x: Math.round(chest.sprite.x), y: Math.round(chest.sprite.y) })
+    }
+    return result
+  }
+
+  /** Reconstructs a saved chest at the given position (skips the boss-death pop-in tween). */
+  spawnChest(x: number, y: number): void {
+    const chest = this.chestPool.acquire()
+    if (!chest) return
+    chest.spawn(x, y)
+  }
+
   releaseAll(): void {
     this.bossPool.releaseAll()
     this.chestPool.releaseAll()

@@ -3,8 +3,10 @@ import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { useRunSession } from "@/composables/useRunSession"
 import { useBridge } from "@/composables/useBridge"
+import { useGameState } from "@/composables/useGameState"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { StageCarousel } from "@/components/meta/StageCarousel"
+import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const HomeView = defineComponent({
@@ -13,6 +15,7 @@ export const HomeView = defineComponent({
     const stageManager = useStageManager()
     const runSession = useRunSession()
     const bridge = useBridge()
+    const gameState = useGameState()
 
     const handleStartBattle = (): void => {
       if (!stageManager.canStartRun.value) return
@@ -28,6 +31,8 @@ export const HomeView = defineComponent({
 
       return (
         <div class={containerStyle}>
+          {gameState.state.activeRun !== null && <ResumeRunModal />}
+
           <div class={heroSelectCarouselContainerStyle}>
             <HeroSelectCarousel />
           </div>

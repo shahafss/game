@@ -98,6 +98,21 @@ export class GearDropSystem {
     return this.runLoot
   }
 
+  /** Returns position + item for every drop currently on the ground (for mid-run serialization). */
+  getAliveDrops(): ReadonlyArray<{ item: Item; x: number; y: number }> {
+    const result: Array<{ item: Item; x: number; y: number }> = []
+    for (const drop of this.pool.all) {
+      if (!drop.alive || drop.isCollected || drop.item === null) continue
+      result.push({ item: drop.item, x: Math.round(drop.sprite.x), y: Math.round(drop.sprite.y) })
+    }
+    return result
+  }
+
+  /** Reconstructs a saved drop directly without re-rolling drop chance. */
+  spawnDropFromSave(x: number, y: number, item: Item): void {
+    this.spawnDrop(x, y, item)
+  }
+
   /** Release all active drops (kills tweens, hides sprites). Called on teardown. */
   releaseAll(): void {
     this.pool.releaseAll()

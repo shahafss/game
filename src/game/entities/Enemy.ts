@@ -1,5 +1,6 @@
 import * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
+import type { EnemyArchetype } from "@/data/waves.config"
 
 export const ENEMY_TEXTURE_ORC = "enemy_orc_green"
 const ENEMY_SIZE = 40
@@ -72,6 +73,8 @@ export class Enemy implements Poolable {
   /** True when this enemy was spawned as an Elite archetype. Used by RunScene
    *  to determine drop chances on kill. Reset to false in spawn(). */
   isElite = false
+  /** Set by SpawnDirector after spawn(); null on fresh construction. Used for mid-run serialization. */
+  archetypeId: EnemyArchetype | null = null
 
   private hitFlashTimer = 0
 
@@ -106,6 +109,7 @@ export class Enemy implements Poolable {
     this.xpValue = opts.xpValue
     this.goldValue = opts.goldValue
     this.isElite = false
+    this.archetypeId = null
     this.hitFlashTimer = 0
 
     const sprite = this.sprite
@@ -175,6 +179,7 @@ export class Enemy implements Poolable {
     }
     this.hp = 0
     this.maxHp = 0
+    this.archetypeId = null
     this.hitFlashTimer = 0
   }
 }

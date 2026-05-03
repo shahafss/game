@@ -11,9 +11,9 @@ const WORLD_PAD = 48
 const MIN_SPAWN_DIST = 220
 const MAX_BATCH = 5
 
-// Elite tint & scale applied after Enemy.spawn()
-const ELITE_TINT = 0xff8030
-const ELITE_SCALE = 1.5
+/** Elite visual constants exported so RunScene can re-apply them during entity reconstruction. */
+export const ELITE_TINT = 0xff8030
+export const ELITE_SCALE = 1.5
 
 /** Phase within a single wave lifecycle. */
 type WavePhase = "spawning" | "waiting" | "break"
@@ -31,6 +31,16 @@ export interface SpawnDirectorOptions {
   maxWave?: number
   /** Invoked once when the final wave of the stage has been cleared. */
   onVictory?: () => void
+  /** Wave number to begin at (1 = default). Used for mid-run resume. */
+  initialWave?: number
+  /**
+   * When true the director skips auto-spawning the first wave and jumps
+   * directly to "waiting" phase. Use on mid-run resume when enemies are
+   * reconstructed from the snapshot instead of freshly spawned.
+   */
+  skipInitialSpawn?: boolean
+  /** Fired when all enemies in a wave are cleared, just before the break phase starts. */
+  onWaveCleared?: (wave: number) => void
 }
 
 /**
@@ -56,6 +66,7 @@ export class SpawnDirector {
   private readonly bossDir?: BossDirector
   private readonly maxWave?: number
   private readonly onVictory?: () => void
+  private readonly onWaveCleared?: (wave: number) => void
 
   private phase: WavePhase | "done" = "spawning"
   private waveNumber = 0
@@ -76,7 +87,16 @@ export class SpawnDirector {
     this.bossDir = opts.bossDir
     this.maxWave = opts.maxWave
     this.onVictory = opts.onVictory
-    this.beginWave(1)
+    this.onWaveCleared = opts.onWaveCleared
+    this.beginWave(opts.initialWave ?? 1)
+
+    if (opts.skipInitialSpawn) {
+      // Entities are being reconstructed from a snapshot — mark the wave as
+      // already fully spawned so the director waits for kills instead of
+      // double-spawning on top of the restored enemies.
+      this.spawnedThisWave = this.totalForWave
+      this.phase = "waiting"
+    }
   }
 
   update(deltaMs: number): void {
@@ -144,6 +164,7 @@ export class SpawnDirector {
     const enemiesLeft = this.enemies.countAlive()
     const bossesLeft = this.bossDir?.countAlive() ?? 0
     if (enemiesLeft === 0 && bossesLeft === 0) {
+      this.onWaveCleared?.(this.waveNumber)
       this.phase = "break"
       this.breakTimer = 0
       phaserBridge.emit("run:wave-break", { wave: this.waveNumber })
@@ -185,6 +206,7 @@ export class SpawnDirector {
 
     const stats = scaleEnemyStats(archetype, this.waveNumber)
     enemy.spawn({ x, y, ...stats })
+    enemy.archetypeId = archetype
 
     // Elite visual distinction: orange tint + 1.5× scale + isElite flag for drop rolls
     if (archetype === "elite") {
