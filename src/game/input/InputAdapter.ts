@@ -1,0 +1,82 @@
+import * as Phaser from "phaser"
+import { phaserBridge } from "@/game/PhaserBridge"
+
+export interface InputVector {
+  x: number
+  y: number
+}
+
+/**
+ * Unifies virtual joystick (via bridge) and keyboard (WASD/arrows) into a
+ * single normalized vector read every frame by the scene.
+ */
+export class InputAdapter {
+  private readonly joystick: InputVector = { x: 0, y: 0 }
+  private readonly cursor: Phaser.Types.Input.Keyboard.CursorKeys | null
+  private readonly wasd: {
+    W: Phaser.Input.Keyboard.Key
+    A: Phaser.Input.Keyboard.Key
+    S: Phaser.Input.Keyboard.Key
+    D: Phaser.Input.Keyboard.Key
+  } | null
+  private readonly unsubJoystick: () => void
+
+  constructor(scene: Phaser.Scene) {
+    const keyboard = scene.input.keyboard
+    this.cursor = keyboard ? keyboard.createCursorKeys() : null
+    this.wasd = keyboard
+      ? (keyboard.addKeys({
+          W: Phaser.Input.Keyboard.KeyCodes.W,
+          A: Phaser.Input.Keyboard.KeyCodes.A,
+          S: Phaser.Input.Keyboard.KeyCodes.S,
+          D: Phaser.Input.Keyboard.KeyCodes.D,
+        }) as InputAdapter["wasd"])
+      : null
+
+    this.unsubJoystick = phaserBridge.on("cmd:apply-joystick", (event) => {
+      this.joystick.x = event.x
+      this.joystick.y = event.y
+    })
+  }
+
+  /**
+   * Returns a normalized movement vector in screen space (y down).
+   * Keyboard input additively combines with the joystick vector.
+   */
+  readVector(out: InputVector = { x: 0, y: 0 }): InputVector {
+    let x = this.joystick.x
+    let y = this.joystick.y
+
+    if (this.cursor || this.wasd) {
+      const leftDown = (this.cursor?.left?.isDown ?? false) || (this.wasd?.A.isDown ?? false)
+      const rightDown = (this.cursor?.right?.isDown ?? false) || (this.wasd?.D.isDown ?? false)
+      const upDown = (this.cursor?.up?.isDown ?? false) || (this.wasd?.W.isDown ?? false)
+      const downDown = (this.cursor?.down?.isDown ?? false) || (this.wasd?.S.isDown ?? false)
+
+      if (leftDown) x = -1
+      if (rightDown) x = 1
+      if (upDown) y = -1
+      if (downDown) y = 1
+    }
+
+    const magnitude = Math.hypot(x, y)
+    if (magnitude > 1) {
+      x /= magnitude
+      y /= magnitude
+    }
+
+    out.x = x
+    out.y = y
+    return out
+  }
+
+  /** Zeroes the internal joystick vector so stale movement doesn't carry over on resume. */
+  reset(): void {
+    this.joystick.x = 0
+    this.joystick.y = 0
+  }
+
+  destroy(): void {
+    this.unsubJoystick()
+  }
+}

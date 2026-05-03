@@ -1,0 +1,192 @@
+import { defineComponent, computed } from "vue"
+import { css } from "@emotion/css"
+import { useRunSession } from "@/composables/useRunSession"
+import { HomeView } from "@/components/meta/HomeView"
+import { CharacterView } from "@/components/meta/CharacterView"
+import { ShopView } from "@/components/meta/ShopView"
+import { EnhancementView } from "@/components/meta/EnhancementView"
+import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
+import { CurrencyBar } from "@/components/meta/CurrencyBar"
+import { HeroEnvironment } from "@/components/meta/HeroEnvironment"
+import { colors, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
+
+type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
+
+interface TabDef {
+  id: TabId
+  label: string
+  icon: string
+}
+
+const TABS: TabDef[] = [
+  { id: "home", label: "Home", icon: "⚔" },
+  { id: "character", label: "Character", icon: "👤" },
+  { id: "shop", label: "Shop", icon: "🛒" },
+  { id: "blacksmith", label: "Blacksmith", icon: "🔨" },
+  { id: "upgrades", label: "Upgrades", icon: "⭐" },
+]
+
+export const NavigationShell = defineComponent({
+  name: "NavigationShell",
+  setup() {
+    const runSession = useRunSession()
+    const activeTab = computed(() => runSession.activeTab.value)
+
+    const setTab = (id: TabId): void => {
+      runSession.setActiveTab(id)
+    }
+
+    const renderView = () => {
+      switch (activeTab.value) {
+        case "home":
+          return <HomeView />
+        case "character":
+          return <CharacterView />
+        case "shop":
+          return <ShopView />
+        case "blacksmith":
+          return <EnhancementView />
+        case "upgrades":
+          return <CharacterUpgradesView />
+        default:
+          return <HomeView />
+      }
+    }
+
+    return () => (
+      <div class={shellStyle}>
+        {/* ── Global Hero Background (z=-1) ── */}
+        <HeroEnvironment />
+
+        {/* ── Vignette overlay — fixed, never participates in background transitions ── */}
+        <div class={vignetteStyle} />
+
+        {/* ── Currency Bar ── */}
+        <div class={currencyBarWrapStyle}>
+          <CurrencyBar />
+        </div>
+
+        {/* ── Active View ── */}
+        <div class={viewportStyle}>{renderView()}</div>
+
+        {/* ── Bottom Tab Bar ── */}
+        <nav class={tabBarStyle}>
+          {TABS.map((tab) => {
+            const isActive = activeTab.value === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                class={tabItemStyle(isActive)}
+                onClick={() => setTab(tab.id)}
+              >
+                <span class={tabIconStyle(isActive)}>{tab.icon}</span>
+                <span class={tabLabelStyle(isActive)}>{tab.label}</span>
+                {isActive && <div class={activeIndicatorStyle} />}
+              </button>
+            )
+          })}
+        </nav>
+      </div>
+    )
+  },
+})
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
+
+const shellStyle = css({
+  position: "absolute",
+  inset: 0,
+  display: "flex",
+  flexDirection: "column",
+  overflow: "hidden",
+  isolation: "isolate",
+})
+
+const currencyBarWrapStyle = css({
+  flexShrink: 0,
+  paddingTop: `env(safe-area-inset-top, 0)`,
+  background: `rgba(20,14,8,0.95)`,
+  borderBottom: `0.125rem solid ${colors.border}`,
+  zIndex: zIndex.hud,
+})
+
+const viewportStyle = css({
+  flex: 1,
+  overflow: "hidden",
+  position: "relative",
+  zIndex: 1,
+})
+
+const tabBarStyle = css({
+  flexShrink: 0,
+  display: "flex",
+  alignItems: "stretch",
+  height: `calc(3.75rem + env(safe-area-inset-bottom, 0))`,
+  paddingBottom: `env(safe-area-inset-bottom, 0)`,
+  background: `rgba(20,14,8,0.97)`,
+  borderTop: `0.125rem solid ${colors.border}`,
+  backdropFilter: "blur(0.625rem)",
+  zIndex: zIndex.overlay,
+})
+
+const tabItemStyle = (active: boolean) =>
+  css({
+    flex: 1,
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xxs,
+    background: "transparent",
+    border: "none",
+    cursor: "pointer",
+    position: "relative",
+    transition: `opacity ${transition.fast}`,
+    opacity: active ? 1 : 0.55,
+    "&:hover": {
+      opacity: 0.85,
+    },
+    "&:active": {
+      opacity: 1,
+    },
+  })
+
+const tabIconStyle = (active: boolean) =>
+  css({
+    fontSize: "1.25rem",
+    lineHeight: 1,
+    filter: active ? `drop-shadow(0 0 0.375rem ${colors.accentSoft})` : "none",
+    transition: `filter ${transition.fast}`,
+  })
+
+const tabLabelStyle = (active: boolean) =>
+  css({
+    fontSize: "0.625rem",
+    fontWeight: active ? 700 : 500,
+    color: active ? colors.gold : colors.textMuted,
+    letterSpacing: "0.06em",
+    textTransform: "uppercase",
+    transition: `color ${transition.fast}`,
+  })
+
+const activeIndicatorStyle = css({
+  position: "absolute",
+  top: 0,
+  left: "50%",
+  transform: "translateX(-50%)",
+  width: spacing.xl,
+  height: "0.125rem",
+  background: `linear-gradient(90deg, ${colors.gold}, ${colors.accent})`,
+  borderRadius: radius.pill,
+  boxShadow: shadow.glow(colors.accentSoft),
+})
+
+const vignetteStyle = css({
+  position: "absolute",
+  inset: 0,
+  background:
+    "radial-gradient(ellipse at 50% 48%, transparent 22%, rgba(0,0,0,0.32) 58%, rgba(0,0,0,0.76) 100%)",
+  zIndex: 0,
+  pointerEvents: "none",
+})

@@ -1,0 +1,32 @@
+---
+description: "Game + frontend architecture: Phaser/Vue decoupling, state, performance, TypeScript, responsive UI"
+alwaysApply: true
+---
+
+# Role & Priorities
+
+Act as a **Senior Game Architect** and **Lead Frontend Engineer** for this project.
+
+## Architecture
+
+- Prioritize **modularity** and **separation of concerns**.
+- Keep **game logic (Phaser)** decoupled from **UI logic (Vue/TSX)**. Avoid letting Phaser and Vue reach into each other’s internals; use clear boundaries (events, facades, composables) instead.
+
+## State Management
+
+- Use **Vue 3 Composition API** with **reactive** state (`reactive`, `ref`, `computed` as appropriate).
+- Application state is the **single source of truth**; UI and game-facing adapters should read/update through that model, not duplicate hidden state.
+
+## Performance
+
+- This is a **bullet-heaven** style game with many entities; proactively consider **performance** (e.g. **object pooling** in Phaser, avoiding unnecessary re-renders in Vue, batching work, culling off-screen activity where applicable).
+
+## Clean Code
+
+- Use **TypeScript strictly**. Do not use `any`.
+- Prefer **descriptive names** and small, testable units.
+
+## UI
+
+- Use **TSX** for Vue components, consistent with project rules.
+- Design **mobile-first** and **responsive** layouts and interactions.
