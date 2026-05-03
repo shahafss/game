@@ -1,32 +1,25 @@
-import { defineComponent, onBeforeUnmount, onMounted, ref } from "vue"
+import { defineComponent, onMounted, ref } from "vue"
 import { css } from "@emotion/css"
-import type * as Phaser from "phaser"
-import { createGame, destroyGame } from "@/game/GameRoot"
+import { phaserBridge } from "@/game/PhaserBridge"
 import { zIndex } from "@/styles/tokens"
+
+const PHASER_CONTAINER_ID = "phaser-container"
 
 /**
  * Mount point for the Phaser.Game instance. Vue owns the DOM node; Phaser
- * paints inside it. No game logic lives here.
+ * paints inside it. The engine boots once on mount and is never destroyed —
+ * subsequent runs are driven by phaserBridge.startRun() / endRun().
  */
 export const GameCanvas = defineComponent({
   name: "GameCanvas",
   setup() {
     const host = ref<HTMLDivElement | null>(null)
-    let game: Phaser.Game | null = null
 
     onMounted(() => {
-      if (!host.value) return
-      game = createGame({ parent: host.value })
+      phaserBridge.bootEngine(PHASER_CONTAINER_ID)
     })
 
-    onBeforeUnmount(() => {
-      if (game) {
-        destroyGame(game)
-        game = null
-      }
-    })
-
-    return () => <div ref={host} class={hostStyle} />
+    return () => <div id={PHASER_CONTAINER_ID} ref={host} class={hostStyle} />
   },
 })
 

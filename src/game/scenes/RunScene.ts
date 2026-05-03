@@ -70,7 +70,7 @@ let pendingRunData: RunSceneData | null = null
  *
  * Control flow:
  *   lobby:   waitingForStart = true  → update() no-ops
- *   start:   cmd:start-run → scene.restart(data) → init → create → beginRun
+ *   start:   cmd:start-run → PhaserBridge.startRun() → scene.stop + scene.start → init → create → beginRun
  *   in-run:  normal update loop
  *   pause:   cmd:pause → scene.pause() + run:paused
  *   resume:  cmd:resume → scene.resume() + run:resumed
@@ -78,10 +78,8 @@ let pendingRunData: RunSceneData | null = null
  *   victory: last wave cleared → endRun(true) → run:ended (victory=true)
  *   restart: cmd:restart-run → scene.restart(currentData) → fresh boot
  *
- * Every `cmd:start-run` triggers a full `scene.restart()` so pools,
- * directors and the player entity are created from scratch. This is the
- * fix for the "frozen scene on new run" bug that happened when starting
- * a second run reused the paused, already-ended scene.
+ * Every `cmd:start-run` triggers a full `scene.stop() + scene.start()` so
+ * pools, directors and the player entity are created from scratch.
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player
@@ -303,8 +301,8 @@ export class RunScene extends Phaser.Scene {
   /** Wire all Vue→Phaser command bridge listeners. */
   private wireCommands(): void {
     // NOTE: cmd:start-run is intentionally NOT wired here. It lives in
-    // GameRoot.ts where it survives scene shutdown/restart cycles and drives
-    // the SceneManager directly (game.scene.stop + game.scene.start).
+    // PhaserBridge.bootEngine() where it survives scene shutdown/restart
+    // cycles and drives the SceneManager directly (scene.stop + scene.start).
 
     this.unsubs.push(this.specialSkills.wireCommand())
 
