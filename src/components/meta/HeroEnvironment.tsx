@@ -64,9 +64,9 @@ function buildParticles(heroId: string, count: number): readonly ParticleData[] 
 }
 
 const PARTICLE_DATA: Record<string, readonly ParticleData[]> = {
-  warrior: buildParticles("warrior", 50),
-  mage: buildParticles("mage", 50),
-  archer: buildParticles("archer", 50),
+  warrior: buildParticles("warrior", 25),
+  mage: buildParticles("mage", 25),
+  archer: buildParticles("archer", 25),
 }
 
 // ─── Particle keyframes ───────────────────────────────────────────────────────
@@ -367,7 +367,7 @@ export const HeroEnvironment = defineComponent({
           class={layerStyle(HERO_ENV[layerB.heroId.value].background, layerB.z.value)}
           data-layer="b"
           style={{
-            transform: `translateX(${layerB.x.value}%)`,
+            transform: `translate3d(${layerB.x.value}%, 0, 0)`,
             transition: layerB.withTrans.value
               ? `transform ${TRANSITION_MS}ms cubic-bezier(0.4, 0, 0.2, 1)`
               : layerB.maskTrans.value
@@ -378,7 +378,7 @@ export const HeroEnvironment = defineComponent({
           }}
         >
           <div class={particleContainerStyle} data-component="particles-b">
-            {renderParticles(layerB.heroId.value)}
+            {layerB.z.value >= 1 && renderParticles(layerB.heroId.value)}
           </div>
         </div>
 
@@ -388,7 +388,7 @@ export const HeroEnvironment = defineComponent({
           class={layerStyle(HERO_ENV[layerA.heroId.value].background, layerA.z.value)}
           data-layer="a"
           style={{
-            transform: `translateX(${layerA.x.value}%)`,
+            transform: `translate3d(${layerA.x.value}%, 0, 0)`,
             transition: layerA.withTrans.value
               ? `transform ${TRANSITION_MS}ms cubic-bezier(0.4, 0, 0.2, 1)`
               : layerA.maskTrans.value
@@ -399,7 +399,7 @@ export const HeroEnvironment = defineComponent({
           }}
         >
           <div class={particleContainerStyle} data-component="particles-a">
-            {renderParticles(layerA.heroId.value)}
+            {layerA.z.value >= 1 && renderParticles(layerA.heroId.value)}
           </div>
         </div>
       </div>
@@ -422,6 +422,11 @@ const containerStyle = css({
   overflow: "hidden",
   pointerEvents: "none",
   zIndex: -1,
+  // translateZ(0) forces a compositor layer so the opacity pulse below runs
+  // entirely on the GPU/compositor thread instead of repainting on the CPU
+  // — critical to keep the hero background cool on iOS Safari.
+  transform: "translateZ(0)",
+  willChange: "opacity",
   animation: `${ambientPulseKf} 6s ease-in-out infinite`,
 })
 
@@ -431,12 +436,20 @@ const layerStyle = (bg: string, zIdx: number) =>
     inset: 0,
     background: bg,
     zIndex: zIdx,
+    // translate3d primes the GPU layer for the per-tick translateX inline
+    // style; without this the slide animation can fall back to CPU rasterising
+    // the gradient background each frame on lower-end devices.
+    transform: "translate3d(0, 0, 0)",
     willChange: "transform",
+    backfaceVisibility: "hidden",
   })
 
 const particleContainerStyle = css({
   position: "absolute",
   inset: 0,
+  // Promote the particle container to its own layer so the dozens of child
+  // animations composite together rather than dirtying the parent each frame.
+  transform: "translateZ(0)",
 })
 
 const particleStyle = (

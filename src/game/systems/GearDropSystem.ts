@@ -50,11 +50,15 @@ export class GearDropSystem {
 
   constructor(scene: Phaser.Scene) {
     this.group = scene.physics.add.group()
-    this.pool = new ObjectPool<GearDrop>(() => {
-      const drop = new GearDrop(scene)
-      this.group.add(drop.sprite)
-      return drop
-    }, GEAR_DROP_POOL_CAPACITY)
+    this.pool = new ObjectPool<GearDrop>(
+      () => {
+        const drop = new GearDrop(scene)
+        this.group.add(drop.sprite)
+        return drop
+      },
+      GEAR_DROP_POOL_CAPACITY,
+      "GearDropPool",
+    )
   }
 
   /**
@@ -98,14 +102,27 @@ export class GearDropSystem {
     return this.runLoot
   }
 
-  /** Returns position + item for every drop currently on the ground (for mid-run serialization). */
-  getAliveDrops(): ReadonlyArray<{ item: Item; x: number; y: number }> {
-    const result: Array<{ item: Item; x: number; y: number }> = []
-    for (const drop of this.pool.all) {
+  /**
+   * Allocation-free iterator over uncollected drops on the ground. Used by
+   * RunScene's heartbeat serializer to avoid per-drop result objects every 7 s.
+   */
+  forEachAliveDrop(cb: (item: Item, x: number, y: number) => void): void {
+    const all = this.pool.all
+    for (let i = 0; i < all.length; i++) {
+      const drop = all[i]
       if (!drop.alive || drop.isCollected || drop.item === null) continue
-      result.push({ item: drop.item, x: Math.round(drop.sprite.x), y: Math.round(drop.sprite.y) })
+      cb(drop.item, drop.sprite.x, drop.sprite.y)
     }
-    return result
+  }
+
+  countAlive(): number {
+    let n = 0
+    const all = this.pool.all
+    for (let i = 0; i < all.length; i++) {
+      const drop = all[i]
+      if (drop.alive && !drop.isCollected) n++
+    }
+    return n
   }
 
   /** Reconstructs a saved drop directly without re-rolling drop chance. */

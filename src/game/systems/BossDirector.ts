@@ -39,6 +39,7 @@ export class BossDirector {
   private readonly player: Player
   private currentWave = 1
   private readonly runLoot: ChestRewards = { items: [], gold: 0, diamonds: 0 }
+  private particlesEnabled = true
 
   constructor(scene: Phaser.Scene, player: Player) {
     this.scene = scene
@@ -46,17 +47,25 @@ export class BossDirector {
     this.bossGroup = scene.physics.add.group()
     this.chestGroup = scene.physics.add.group()
 
-    this.bossPool = new ObjectPool<Boss>(() => {
-      const boss = new Boss(scene)
-      this.bossGroup.add(boss.sprite)
-      return boss
-    }, BOSS_POOL_CAPACITY)
+    this.bossPool = new ObjectPool<Boss>(
+      () => {
+        const boss = new Boss(scene)
+        this.bossGroup.add(boss.sprite)
+        return boss
+      },
+      BOSS_POOL_CAPACITY,
+      "BossPool",
+    )
 
-    this.chestPool = new ObjectPool<Chest>(() => {
-      const chest = new Chest(scene)
-      this.chestGroup.add(chest.sprite)
-      return chest
-    }, CHEST_POOL_CAPACITY)
+    this.chestPool = new ObjectPool<Chest>(
+      () => {
+        const chest = new Chest(scene)
+        this.chestGroup.add(chest.sprite)
+        return chest
+      },
+      CHEST_POOL_CAPACITY,
+      "ChestPool",
+    )
 
     // Boss death particle burst — reddish-orange to contrast enemy green bursts
     this.deathEmitter = scene.add.particles(0, 0, FX_PARTICLE_KEY, {
@@ -96,9 +105,15 @@ export class BossDirector {
    * so the boss's values are read before this method resets the entity.
    */
   onBossKilled(boss: Boss, x: number, y: number): void {
-    this.deathEmitter.explode(32, x, y)
+    if (this.particlesEnabled) this.deathEmitter.explode(32, x, y)
     this.bossPool.release(boss)
     this.dropChest(x, y)
+  }
+
+  /** Toggled by RunScene's low-FPS guard to silence the boss death burst. */
+  setParticlesEnabled(enabled: boolean): void {
+    this.particlesEnabled = enabled
+    this.deathEmitter.setVisible(enabled)
   }
 
   /**
@@ -153,14 +168,27 @@ export class BossDirector {
     return this.runLoot
   }
 
-  /** Returns positions of all chests currently on the ground (for mid-run serialization). */
-  getAliveChests(): ReadonlyArray<{ x: number; y: number }> {
-    const result: Array<{ x: number; y: number }> = []
-    for (const chest of this.chestPool.all) {
+  /**
+   * Allocation-free iterator over closed chests on the ground. Used by
+   * RunScene's heartbeat serializer to avoid per-chest result objects every 7 s.
+   */
+  forEachAliveChest(cb: (x: number, y: number) => void): void {
+    const all = this.chestPool.all
+    for (let i = 0; i < all.length; i++) {
+      const chest = all[i]
       if (!chest.alive || chest.isOpen) continue
-      result.push({ x: Math.round(chest.sprite.x), y: Math.round(chest.sprite.y) })
+      cb(chest.sprite.x, chest.sprite.y)
     }
-    return result
+  }
+
+  countAliveChests(): number {
+    let n = 0
+    const all = this.chestPool.all
+    for (let i = 0; i < all.length; i++) {
+      const chest = all[i]
+      if (chest.alive && !chest.isOpen) n++
+    }
+    return n
   }
 
   /** Reconstructs a saved chest at the given position (skips the boss-death pop-in tween). */

@@ -14,11 +14,15 @@ export class EnemyPool {
 
   constructor(scene: Phaser.Scene, capacity = 500) {
     this.group = scene.physics.add.group()
-    this.pool = new ObjectPool<Enemy>((_) => {
-      const enemy = new Enemy(scene)
-      this.group.add(enemy.sprite)
-      return enemy
-    }, capacity)
+    this.pool = new ObjectPool<Enemy>(
+      (_) => {
+        const enemy = new Enemy(scene)
+        this.group.add(enemy.sprite)
+        return enemy
+      },
+      capacity,
+      "EnemyPool",
+    )
   }
 
   acquire(): Enemy | null {

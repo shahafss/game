@@ -16,11 +16,15 @@ export class ProjectilePool {
 
   constructor(scene: Phaser.Scene, capacity = 1024) {
     this.group = scene.physics.add.group()
-    this.pool = new ObjectPool<Projectile>((_) => {
-      const projectile = new Projectile(scene)
-      this.group.add(projectile.sprite)
-      return projectile
-    }, capacity)
+    this.pool = new ObjectPool<Projectile>(
+      (_) => {
+        const projectile = new Projectile(scene)
+        this.group.add(projectile.sprite)
+        return projectile
+      },
+      capacity,
+      "ProjectilePool",
+    )
   }
 
   acquire(): Projectile | null {

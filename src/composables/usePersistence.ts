@@ -70,25 +70,31 @@ export const wipeSave = async (): Promise<void> => {
 }
 
 export interface DebouncedSaver {
-  schedule: (save: SaveFile) => void
+  /**
+   * Stage a save. Accepts a builder thunk so the (potentially expensive)
+   * snapshot is only constructed once at flush time, even when schedule()
+   * is called many times within the debounce window — e.g. during a flurry
+   * of equip/unequip operations.
+   */
+  schedule: (build: () => SaveFile) => void
   flush: () => Promise<void>
   cancel: () => void
 }
 
 export const createDebouncedSaver = (delayMs = 250): DebouncedSaver => {
   let timer: ReturnType<typeof setTimeout> | null = null
-  let pending: SaveFile | null = null
+  let pendingBuild: (() => SaveFile) | null = null
   let flushing: Promise<void> | null = null
 
   const runFlush = async (): Promise<void> => {
-    if (pending === null) return
-    const snapshot = pending
-    pending = null
-    await persistSave(snapshot)
+    if (pendingBuild === null) return
+    const build = pendingBuild
+    pendingBuild = null
+    await persistSave(build())
   }
 
-  const schedule = (save: SaveFile): void => {
-    pending = save
+  const schedule = (build: () => SaveFile): void => {
+    pendingBuild = build
     if (timer !== null) return
     timer = setTimeout(() => {
       timer = null
@@ -110,7 +116,7 @@ export const createDebouncedSaver = (delayMs = 250): DebouncedSaver => {
       clearTimeout(timer)
       timer = null
     }
-    pending = null
+    pendingBuild = null
   }
 
   return { schedule, flush, cancel }

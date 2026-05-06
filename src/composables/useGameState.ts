@@ -207,11 +207,20 @@ const notifyListeners = (): void => {
  * mutation — including a single key on `state.equipped` — triggers the
  * subscriber notification path that drives `Player.updateAppearance()`.
  */
+/**
+ * Single deep-reactive watcher that schedules the save and pings listeners
+ * on any state mutation. We pass a thunk to `saver.schedule()` so the (O(N)
+ * inventory) `toSaveFile()` snapshot is only built once at flush time —
+ * a rapid burst of equip/unequip clicks no longer pays for N copies of the
+ * full save object inside the 250 ms debounce window. notifyListeners()
+ * also short-circuits when the subscriber set is empty (typical in the
+ * lobby tabs while the run scene is torn down).
+ */
 watch(
   state,
   () => {
     if (!isReady.value) return
-    saver.schedule(toSaveFile())
+    saver.schedule(toSaveFile)
     notifyListeners()
   },
   { deep: true }
@@ -349,15 +358,17 @@ export const equipItem = (itemId: ItemId, force = false): EquipResult => {
   if (!state.heroEquipment[heroId]) {
     state.heroEquipment[heroId] = {}
   }
+  // Idempotency guard: skip mutation if already equipped in the same slot.
+  if (state.heroEquipment[heroId][item.slot] === itemId) return { success: true }
   state.heroEquipment[heroId][item.slot] = itemId
   return { success: true }
 }
 
 export const unequipSlot = (slot: EquipSlot): void => {
   const heroSlots = state.heroEquipment[state.selectedHeroId]
-  if (heroSlots) {
-    delete heroSlots[slot]
-  }
+  // Idempotency guard: skip mutation if slot is already empty.
+  if (!heroSlots || heroSlots[slot] === undefined) return
+  delete heroSlots[slot]
 }
 
 export const recordHighestWave = (wave: number): void => {
@@ -454,11 +465,32 @@ export const flushSave = async (): Promise<void> => {
   await persistSave(toSaveFile())
 }
 
+/**
+ * Dev-only subscriber-count probe. If the printed count keeps climbing
+ * without dropping back when the user switches tabs or returns to the
+ * lobby, a caller is leaking a subscription. Each subscribe / unsubscribe
+ * also goes through `console.count` so the cumulative totals are visible
+ * in the same DevTools call group.
+ */
+const logSubscribers = (op: "subscribe" | "unsubscribe"): void => {
+  if (!import.meta.env.DEV) return
+  console.count(`[gameState] ${op}`)
+  console.log(`[gameState] active subscribers:`, listeners.size)
+}
+
+/** Read the current subscriber count — used by dev overlays to confirm stability. */
+export const getSubscriberCount = (): number => listeners.size
+
 export const subscribe = (listener: Listener): (() => void) => {
   listeners.add(listener)
+  logSubscribers("subscribe")
   listener(toSnapshot())
+  let disposed = false
   return () => {
+    if (disposed) return
+    disposed = true
     listeners.delete(listener)
+    logSubscribers("unsubscribe")
   }
 }
 
@@ -499,6 +531,7 @@ export const useGameState = () => ({
   resetProgress,
   flushSave,
   subscribe,
+  getSubscriberCount,
   awaitHydration: ensureHydrated,
   setActiveRun,
   clearActiveRun,

@@ -121,6 +121,12 @@ export const ItemTile = defineComponent({
           {!imgError.value ? (
             <img
               src={imgSrc}
+              // Explicit dimensions prevent the browser from allocating GPU
+              // memory for the full source texture when downsampling to ~68px.
+              width={64}
+              height={64}
+              loading="lazy"
+              decoding="async"
               class={cx(tileImgStyle(imgLoaded.value), props.equippedByOther ? imgGrayscaleStyle : undefined)}
               alt=""
               onLoad={handleImgLoad}

@@ -1,4 +1,4 @@
-import { defineComponent, ref } from "vue"
+import { computed, defineComponent, ref } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
@@ -10,6 +10,8 @@ import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
+
+const EMPTY_EQUIPPED: Partial<Record<EquipSlot, ItemId>> = Object.freeze({})
 
 // ─── Summary stats bar ────────────────────────────────────────────────────────
 
@@ -45,22 +47,38 @@ export const CharacterView = defineComponent({
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
     const selectedItemId = ref<ItemId | null>(null)
 
+    /**
+     * Reference-stable view of the current hero's slot map. The shared
+     * EMPTY_EQUIPPED frozen object substitutes for the missing record when
+     * no equipment has been initialised — keeps the prop identity steady
+     * across renders so InventoryGrid can shortcut Vue's vdom diff for
+     * tiles that haven't actually changed.
+     */
+    const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
+      () => game.state.heroEquipment[game.state.selectedHeroId] ?? EMPTY_EQUIPPED,
+    )
+
     const handleSelect = (item: Item): void => {
       selectedItemId.value = selectedItemId.value === item.id ? null : item.id
     }
 
     const handleEquipToggle = (item: Item): void => {
-      const heroEquipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
-      if (heroEquipped[item.slot] === item.id) {
+      if (import.meta.env.DEV) console.time("EquipAction")
+      // Both branches mutate only heroEquipment[heroId][slot] — the inventory
+      // array is never touched here, so Vue only re-renders tiles that read
+      // that specific slot key. InventoryGrid logs a warning if more than 2
+      // tiles receive new props, which would indicate a broader reactivity leak.
+      if (heroEquipped.value[item.slot] === item.id) {
         game.unequipSlot(item.slot)
       } else {
         requestEquip(item.id)
       }
       selectedItemId.value = null
+      if (import.meta.env.DEV) console.timeEnd("EquipAction")
     }
 
     return () => {
-      const equipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+      const equipped = heroEquipped.value
 
       return (
         <div class={containerStyle}>
@@ -78,7 +96,7 @@ export const CharacterView = defineComponent({
             <h3 class={sectionLabelStyle}>My Equipment</h3>
             <InventoryGrid
               selectedItemId={selectedItemId.value}
-              equipped={equipped as Partial<Record<EquipSlot, ItemId>>}
+              equipped={equipped}
               showControls={true}
               emptyLabel="No items yet — slay enemies and open chests to earn loot."
               onSelect={handleSelect}

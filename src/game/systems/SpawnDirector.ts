@@ -1,15 +1,40 @@
 import type * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { buildWaveDefinition, scaleEnemyStats } from "@/data/waves.config"
-import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
+import type { EnemyArchetype, WaveComposition, WaveDefinition } from "@/data/waves.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
 import type { BossDirector } from "@/game/systems/BossDirector"
+import type { Difficulty } from "@/types/stages"
 
 const BREAK_DURATION_MS = 3_000
 const WORLD_PAD = 48
 const MIN_SPAWN_DIST = 220
 const MAX_BATCH = 5
+
+/**
+ * 'Extreme' Hard-mode tuning constants. Activated only when the run is
+ * launched with difficulty === "hard"; normal runs are unaffected.
+ *
+ *  - SPAWN_RATE_MULT: spawn cadence multiplier (5× faster; interval ÷ 5)
+ *  - MIN_WAVE_DENSITY: floor on the wave number used for sizing/cadence.
+ *    Set to 9 (not 10) to avoid landing on a boss wave, which would pull
+ *    a boss-only composition and spawn 2 boss-typed enemies per wave.
+ *  - QUANTITY_MULT: 4× multiplier on the wave-9 baseline quantity to push
+ *    active count into the 300-400 range needed for serialization stress tests.
+ *  - HARD_MAX_BATCH: per-tick spawn batch override.
+ *  - HARD_MIN_INTERVAL_MS / HARD_MAX_INTERVAL_MS: clamp the spawn interval
+ *    to a 30–50 ms window so the screen crowds quickly.
+ *  - HARD_HP_WAVE: wave number used for HP/damage scaling in hard mode,
+ *    kept at 1 so individual enemies die quickly and the crowd stays mobile.
+ */
+const HARD_SPAWN_RATE_MULT = 5
+const HARD_MIN_WAVE_DENSITY = 9
+const HARD_QUANTITY_MULT = 4
+const HARD_MAX_BATCH = 12
+const HARD_MIN_INTERVAL_MS = 30
+const HARD_MAX_INTERVAL_MS = 50
+const HARD_HP_WAVE = 1
 
 /** Elite visual constants exported so RunScene can re-apply them during entity reconstruction. */
 export const ELITE_TINT = 0xff8030
@@ -41,6 +66,13 @@ export interface SpawnDirectorOptions {
   skipInitialSpawn?: boolean
   /** Fired when all enemies in a wave are cleared, just before the break phase starts. */
   onWaveCleared?: (wave: number) => void
+  /**
+   * Difficulty tier — "hard" enables the Extreme stress-test profile
+   * (5× spawn rate, wave-10 density floor on wave 1, fatter batches).
+   * Boss waves are intentionally untouched so the boss fight still feels
+   * like a single fight.
+   */
+  difficulty?: Difficulty
 }
 
 /**
@@ -67,6 +99,8 @@ export class SpawnDirector {
   private readonly maxWave?: number
   private readonly onVictory?: () => void
   private readonly onWaveCleared?: (wave: number) => void
+  private readonly difficulty: Difficulty
+  private readonly maxBatch: number
 
   private phase: WavePhase | "done" = "spawning"
   private waveNumber = 0
@@ -88,6 +122,8 @@ export class SpawnDirector {
     this.maxWave = opts.maxWave
     this.onVictory = opts.onVictory
     this.onWaveCleared = opts.onWaveCleared
+    this.difficulty = opts.difficulty ?? "normal"
+    this.maxBatch = this.difficulty === "hard" ? HARD_MAX_BATCH : MAX_BATCH
     this.beginWave(opts.initialWave ?? 1)
 
     if (opts.skipInitialSpawn) {
@@ -129,7 +165,7 @@ export class SpawnDirector {
 
   private beginWave(wave: number): void {
     this.waveNumber = wave
-    const def = buildWaveDefinition(wave)
+    const def = this.applyDifficulty(buildWaveDefinition(wave))
     this.totalForWave = def.quantity
     this.spawnIntervalMs = def.spawnIntervalMs
     this.spawnedThisWave = 0
@@ -145,11 +181,38 @@ export class SpawnDirector {
     })
   }
 
+  /**
+   * Hard-mode amplifier. Returns the wave def unchanged for normal runs
+   * and for boss waves; otherwise rebuilds spawn cadence and quantity
+   * around a wave-10 baseline so the player faces wave-10-equivalent
+   * density from the very first wave. Composition is taken from the
+   * stress-floor wave too so the run starts with the full archetype mix.
+   */
+  private applyDifficulty(def: WaveDefinition): WaveDefinition {
+    if (this.difficulty !== "hard" || def.isBossWave) return def
+
+    const stressWave = def.wave < HARD_MIN_WAVE_DENSITY ? HARD_MIN_WAVE_DENSITY : def.wave
+    const stressDef = buildWaveDefinition(stressWave)
+
+    const quantity = Math.round(stressDef.quantity * HARD_QUANTITY_MULT)
+    const spawnIntervalMs = Math.min(
+      HARD_MAX_INTERVAL_MS,
+      Math.max(HARD_MIN_INTERVAL_MS, Math.round(stressDef.spawnIntervalMs / HARD_SPAWN_RATE_MULT)),
+    )
+
+    return {
+      ...def,
+      quantity,
+      spawnIntervalMs,
+      composition: stressDef.composition,
+    }
+  }
+
   private tickSpawning(deltaMs: number): void {
     this.spawnTimer += deltaMs
     if (this.spawnTimer >= this.spawnIntervalMs && this.spawnedThisWave < this.totalForWave) {
       this.spawnTimer = 0
-      const batch = Math.min(MAX_BATCH, this.totalForWave - this.spawnedThisWave)
+      const batch = Math.min(this.maxBatch, this.totalForWave - this.spawnedThisWave)
       for (let i = 0; i < batch; i++) {
         this.spawnOne()
         this.spawnedThisWave++
@@ -204,7 +267,10 @@ export class SpawnDirector {
     const enemy = this.enemies.acquire()
     if (!enemy) return
 
-    const stats = scaleEnemyStats(archetype, this.waveNumber)
+    // In hard mode keep HP/damage at wave-1 level so enemies die quickly
+    // while the screen stays crowded for serialization stress testing.
+    const waveForStats = this.difficulty === "hard" ? HARD_HP_WAVE : this.waveNumber
+    const stats = scaleEnemyStats(archetype, waveForStats)
     enemy.spawn({ x, y, ...stats })
     enemy.archetypeId = archetype
 

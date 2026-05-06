@@ -50,27 +50,23 @@ export const useInventory = () => {
     (state.inventory as Item[]).filter((item) => slotMatchesFilter(item.slot, filter.value))
   )
 
+  // Depends only on filteredItems and sort — NOT on heroEquipment.
+  // Removing the "equipped items float to top" sort criterion was intentional:
+  // that criterion read state.heroEquipment[selectedHeroId] on every evaluation,
+  // which invalidated sortedItems on every equip/unequip action and produced a
+  // new array reference each time. InventoryGrid received a new `items` prop
+  // reference on every equip, causing all 64 tiles to be considered "new" by
+  // Vue's VDOM differ. Equipped status is already visible via the ✓ badge.
   const sortedItems = computed<Item[]>(() => {
-    const heroEquipped = state.heroEquipment[state.selectedHeroId] ?? {}
-    const equippedIds = new Set(Object.values(heroEquipped).filter(Boolean))
-
-    // Pre-compute the secondary sort score outside the comparator (O(n) vs O(n log n)).
-    const scored = filteredItems.value.map((item) => ({
-      item,
-      isEquipped: equippedIds.has(item.id),
-      score: sort.value === "power" ? computeItemPower(item) : item.level,
-    }))
-
-    scored.sort((a, b) => {
-      if (a.isEquipped !== b.isEquipped) return a.isEquipped ? -1 : 1
-      const scoreDiff = b.score - a.score
+    return filteredItems.value.slice().sort((a, b) => {
+      const scoreA = sort.value === "power" ? computeItemPower(a) : a.level
+      const scoreB = sort.value === "power" ? computeItemPower(b) : b.level
+      const scoreDiff = scoreB - scoreA
       if (scoreDiff !== 0) return scoreDiff
-      const rarityDiff = RARITY_RANK[b.item.rarity] - RARITY_RANK[a.item.rarity]
+      const rarityDiff = RARITY_RANK[b.rarity] - RARITY_RANK[a.rarity]
       if (rarityDiff !== 0) return rarityDiff
-      return a.item.baseId.localeCompare(b.item.baseId)
+      return a.baseId.localeCompare(b.baseId)
     })
-
-    return scored.map((s) => s.item)
   })
 
   /** Returns items belonging to a single EquipSlot, sorted by power desc. */

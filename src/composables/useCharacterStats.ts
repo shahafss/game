@@ -101,23 +101,34 @@ export const useCharacterStats = () => {
     () => game.state.heroEquipment[game.state.selectedHeroId] ?? {}
   )
 
-  const stats = computed<CharacterStats>(() =>
-    computeCharacterStats({
+  /**
+   * Single cached computation that derives both stats and breakdown in one
+   * pass: two calls to computeCharacterStats (gear-only + full) instead of
+   * the previous three (stats once + gearOnly + total inside breakdownCharacterStats).
+   * Both stats and breakdown derived below share this cache and only recompute
+   * when inventory, equipped slots, skill tree, or hero changes.
+   */
+  const _combined = computed(() => {
+    const context: StatsContext = {
       inventory: game.state.inventory as readonly Item[],
       equipped: heroEquipped.value,
       skillTree: heroSkillTree.value,
       heroBaseStats: heroBaseStats.value,
-    })
-  )
+    }
+    const total = computeCharacterStats(context)
+    const gearOnly = computeCharacterStats({ ...context, skillTree: undefined })
+    const breakdown: StatContribution[] = STAT_KEYS.map((key) => ({
+      key,
+      base: BASE_CHARACTER_STATS[key],
+      fromGear: gearOnly[key] - BASE_CHARACTER_STATS[key],
+      fromPassiveTree: total[key] - gearOnly[key],
+      total: total[key],
+    }))
+    return { stats: total, breakdown }
+  })
 
-  const breakdown = computed<StatContribution[]>(() =>
-    breakdownCharacterStats({
-      inventory: game.state.inventory as readonly Item[],
-      equipped: heroEquipped.value,
-      skillTree: heroSkillTree.value,
-      heroBaseStats: heroBaseStats.value,
-    })
-  )
+  const stats = computed<CharacterStats>(() => _combined.value.stats)
+  const breakdown = computed<StatContribution[]>(() => _combined.value.breakdown)
 
   return { stats, breakdown }
 }
