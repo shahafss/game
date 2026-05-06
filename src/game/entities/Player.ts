@@ -61,6 +61,8 @@ export interface EquippedSnapshot {
  */
 export class Player {
   readonly container: Phaser.GameObjects.Container
+  /** Hero archetype ("warrior" | "mage" | "archer"). Used for synergy lookups. */
+  readonly heroId: string
   hp: number
   maxHp: number
   def: number
@@ -92,6 +94,7 @@ export class Player {
 
   constructor(scene: Phaser.Scene, x: number, y: number, stats: CharacterStats, heroId = "warrior") {
     this.scene = scene
+    this.heroId = heroId
     this.maxHp = Math.round(stats.hp)
     this.hp = this.maxHp
     this.def = stats.def

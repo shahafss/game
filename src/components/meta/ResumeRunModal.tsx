@@ -3,6 +3,7 @@ import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { useRunSession } from "@/composables/useRunSession"
 import { useBridge } from "@/composables/useBridge"
+import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 import type { MidRunSnapshot } from "@/types/save"
@@ -22,11 +23,14 @@ export const ResumeRunModal = defineComponent({
     const bridge = useBridge()
 
     const handleResume = (snapshot: MidRunSnapshot): void => {
+      const snap = gameState.snapshot()
+      const equippedWeapon = resolveEquippedWeapon(snap.inventory, snap.equipped)
       runSession.startRun()
       bridge.emit("cmd:start-run", {
         stageId: snapshot.stageId,
         difficulty: snapshot.difficulty,
         resumeSnapshot: snapshot,
+        equippedWeapon,
       })
     }
 

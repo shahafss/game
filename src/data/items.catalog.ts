@@ -5,18 +5,21 @@ export const ITEM_CATALOG: Readonly<Record<string, ItemBase>> = Object.freeze({
     baseId: "dex_sword",
     displayName: "Sword of Dexterity",
     slot: "weapon",
+    weaponType: "sword",
     baseStats: { atk: 12, attackSpeed: 0.25 },
   },
   dex_bow: {
     baseId: "dex_bow",
     displayName: "Bow of Dexterity",
     slot: "weapon",
+    weaponType: "bow",
     baseStats: { atk: 12, attackSpeed: 0.25 },
   },
   dex_staff: {
     baseId: "dex_staff",
     displayName: "Staff of Dexterity",
     slot: "weapon",
+    weaponType: "staff",
     baseStats: { atk: 12, attackSpeed: 0.25 },
   },
   dex_vest: {

@@ -278,13 +278,12 @@ export class LevelUpDirector {
 
   /**
    * Emit the current active-weapons list to the HUD.
-   * Uses the registry's live snapshot (includes base_arrow).
+   * The basic attack lives in BasicAttackSystem now and is intentionally
+   * absent from this list — only skill-card-acquired weapons appear.
    */
   private emitWeaponsChanged(): void {
     const weapons: Array<{ weaponId: string; level: number; isMega: boolean }> = []
     for (const [weaponId, level] of this.weaponRegistry.getActiveWeapons()) {
-      // Skip the base arrow — it's always present and not displayed as a skill
-      if (weaponId === "base_arrow") continue
       const def = SKILL_CATALOG.find(
         (c) =>
           (c.effect.kind === "new-weapon" || c.effect.kind === "weapon-upgrade") &&

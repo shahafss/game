@@ -4,6 +4,7 @@ import { useStageManager } from "@/composables/useStageManager"
 import { useRunSession } from "@/composables/useRunSession"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
+import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { StageCarousel } from "@/components/meta/StageCarousel"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
@@ -19,10 +20,13 @@ export const HomeView = defineComponent({
 
     const handleStartBattle = (): void => {
       if (!stageManager.canStartRun.value) return
+      const snap = gameState.snapshot()
+      const equippedWeapon = resolveEquippedWeapon(snap.inventory, snap.equipped)
       runSession.startRun()
       bridge.emit("cmd:start-run", {
         stageId: stageManager.selectedStage.value,
         difficulty: stageManager.selectedDifficulty.value,
+        equippedWeapon,
       })
     }
 

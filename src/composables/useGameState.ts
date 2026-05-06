@@ -127,6 +127,7 @@ export const createItem = ({
     level,
     baseStats: rollRarityStats(rarity, base.baseStats),
     investedDiamonds,
+    weaponType: base.weaponType,
   }
 }
 

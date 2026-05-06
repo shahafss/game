@@ -1,7 +1,12 @@
 import * as Phaser from "phaser"
 import { RunScene } from "@/game/scenes/RunScene"
 import { getStageById } from "@/data/stages.config"
-import type { BridgeEventMap, BridgeEventKey, BridgeEventHandler } from "@/types/events"
+import type {
+  BridgeEventMap,
+  BridgeEventKey,
+  BridgeEventHandler,
+  EquippedWeaponInfo,
+} from "@/types/events"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { MidRunSnapshot } from "@/types/save"
@@ -122,7 +127,12 @@ class PhaserBridge {
    * a MidRunSnapshot. Stops any running scene first to flush the old instance
    * completely before booting the new one.
    */
-  startRun(event: { stageId: StageId; difficulty: Difficulty; resumeSnapshot?: MidRunSnapshot }): void {
+  startRun(event: {
+    stageId: StageId
+    difficulty: Difficulty
+    resumeSnapshot?: MidRunSnapshot
+    equippedWeapon: EquippedWeaponInfo
+  }): void {
     if (!this.game) return
     const stage = getStageById(event.stageId)
     const data = {
@@ -130,6 +140,7 @@ class PhaserBridge {
       difficulty: event.difficulty,
       waveCount: stage?.waveCount,
       resumeSnapshot: event.resumeSnapshot,
+      equippedWeapon: event.equippedWeapon,
     }
 
     console.log("PHASER: Bridge startRun", {

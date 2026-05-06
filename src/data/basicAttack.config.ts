@@ -1,0 +1,76 @@
+import type { WeaponType } from "@/types/item"
+
+/**
+ * Per-weapon-type baseline stats for the modular Basic Attack system.
+ * Shared between Vue (resolves cmd:start-run payload) and Phaser
+ * (BasicAttackSystem reads it as the strategy's starting config).
+ *
+ * Effective values are derived at runtime:
+ *   - Effective cooldown = cooldownMs / player.attackSpeed.
+ *   - Damage             = round(player.atk × damageMultiplier × critMul).
+ *   - count / piercing   = mutated by hero-weapon synergy in BasicAttackSystem.
+ */
+export interface BasicAttackStats {
+  /** Base cooldown in ms, before player.attackSpeed scaling. */
+  cooldownMs: number
+  /** Multiplier applied to player.atk to compute final hit damage. */
+  damageMultiplier: number
+  /** Effective range in pixels for target acquisition / arc / hitscan. */
+  range: number
+  /** Number of projectiles, lightning bolts, or melee sweeps per tick. */
+  count: number
+  /** Bonus pierces (BOW). 0 = no pierce, -1 = infinite. Ignored by SWORD/STAFF. */
+  piercing: number
+  /** Sweep arc in degrees (SWORD/PUNCH). 360 = full circle. Ignored by BOW/STAFF. */
+  arcDeg: number
+  /** Knockback impulse applied to enemies hit by SWORD/PUNCH. Ignored by BOW/STAFF. */
+  knockback: number
+}
+
+/**
+ * Tunable defaults for each weapon archetype. Damage values are intentionally
+ * weighted to make every archetype viable (sword ~ heavy AoE, bow ~ ranged
+ * sustained, staff ~ instant hits with optional chain, none ~ desperate fallback).
+ */
+export const BASIC_ATTACK_CONFIG: Readonly<Record<WeaponType, BasicAttackStats>> = Object.freeze({
+  sword: {
+    cooldownMs: 700,
+    damageMultiplier: 1.5,
+    range: 140,
+    count: 1,
+    piercing: 0,
+    arcDeg: 130,
+    knockback: 320,
+  },
+  bow: {
+    cooldownMs: 1000,
+    damageMultiplier: 1.0,
+    range: 520,
+    count: 1,
+    piercing: 0,
+    arcDeg: 0,
+    knockback: 0,
+  },
+  staff: {
+    cooldownMs: 1100,
+    damageMultiplier: 1.7,
+    range: 480,
+    count: 1,
+    piercing: 0,
+    arcDeg: 0,
+    knockback: 0,
+  },
+  none: {
+    cooldownMs: 600,
+    damageMultiplier: 0.6,
+    range: 70,
+    count: 1,
+    piercing: 0,
+    arcDeg: 90,
+    knockback: 180,
+  },
+})
+
+export const cloneBasicAttackStats = (weaponType: WeaponType): BasicAttackStats => ({
+  ...BASIC_ATTACK_CONFIG[weaponType],
+})

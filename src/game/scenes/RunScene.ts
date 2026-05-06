@@ -16,6 +16,7 @@ import type {
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { CombatSystem } from "@/game/systems/CombatSystem"
+import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { SpawnDirector, ELITE_TINT, ELITE_SCALE } from "@/game/systems/SpawnDirector"
 import { XpSystem } from "@/game/systems/XpSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
@@ -23,6 +24,7 @@ import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
+import type { EquippedWeaponInfo } from "@/types/events"
 import { scaleEnemyStats, isBossWaveNumber } from "@/data/waves.config"
 import type { EnemyArchetype } from "@/data/waves.config"
 import { Enemy } from "@/game/entities/Enemy"
@@ -36,6 +38,7 @@ interface RunSceneData {
   difficulty?: Difficulty
   waveCount?: number
   resumeSnapshot?: MidRunSnapshot
+  equippedWeapon?: EquippedWeaponInfo
 }
 
 interface EnemySerialized {
@@ -142,6 +145,7 @@ export class RunScene extends Phaser.Scene {
   private enemies!: EnemyPool
   private projectiles!: ProjectilePool
   private combat!: CombatSystem
+  private basicAttack!: BasicAttackSystem
   private spawner!: SpawnDirector
   private xpSystem!: XpSystem
   private levelUpDir!: LevelUpDirector
@@ -209,6 +213,7 @@ export class RunScene extends Phaser.Scene {
   private shouldAutoStart = false
   private resumeSnapshot: MidRunSnapshot | null = null
   private needsHudSync = false
+  private currentEquippedWeapon: EquippedWeaponInfo | null = null
 
   constructor() {
     super({ key: "RunScene" })
@@ -226,6 +231,7 @@ export class RunScene extends Phaser.Scene {
       difficulty: data.difficulty ?? pendingRunData?.difficulty,
       waveCount: data.waveCount ?? pendingRunData?.waveCount,
       resumeSnapshot: data.resumeSnapshot ?? pendingRunData?.resumeSnapshot,
+      equippedWeapon: data.equippedWeapon ?? pendingRunData?.equippedWeapon,
     }
     pendingRunData = null
 
@@ -234,10 +240,12 @@ export class RunScene extends Phaser.Scene {
       this.currentDifficulty = incoming.difficulty
       this.currentWaveCount = incoming.waveCount
       this.resumeSnapshot = incoming.resumeSnapshot ?? null
+      this.currentEquippedWeapon = incoming.equippedWeapon ?? null
       this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
       this.resumeSnapshot = null
+      this.currentEquippedWeapon = null
       this.shouldAutoStart = false
     }
   }
@@ -307,6 +315,26 @@ export class RunScene extends Phaser.Scene {
       enemies: this.enemies,
       projectiles: this.projectiles,
       bosses: this.bossDir,
+    })
+
+    // Modular Basic Attack — strategy is selected from the equipped weapon's
+    // WeaponType (passed through cmd:start-run). On a cold boot (no payload),
+    // fall back to the bare-fist "none" archetype so the system is always
+    // ready to fire the moment the run begins.
+    const weaponInfo: EquippedWeaponInfo = this.currentEquippedWeapon ?? {
+      weaponType: "none",
+      damage: 0,
+      cooldown: 600,
+      range: 70,
+    }
+    this.basicAttack = new BasicAttackSystem(weaponInfo, {
+      scene: this,
+      player: this.player,
+      enemies: this.enemies,
+      projectiles: this.projectiles,
+      bosses: this.bossDir,
+      onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+      onBossKilled: (boss) => this.onBossKilled(boss),
     })
 
     const gameState = useGameState()
@@ -728,6 +756,7 @@ export class RunScene extends Phaser.Scene {
         stageId: this.currentStageId,
         difficulty: this.currentDifficulty,
         waveCount: this.currentWaveCount,
+        equippedWeapon: this.currentEquippedWeapon ?? undefined,
       })
     })
     this.unsubs.push(unsubRestart)
@@ -808,6 +837,7 @@ export class RunScene extends Phaser.Scene {
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update()
     this.combat.update(effectiveDelta)
+    this.basicAttack.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
     this.bossDir.update(effectiveDelta)
     this.spawner.update(effectiveDelta)

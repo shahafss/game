@@ -1,10 +1,25 @@
 import type { SkillCard } from "@/types/skills"
-import type { Item } from "@/types/item"
+import type { Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { CharacterStats } from "@/types/character"
 import type { MidRunSnapshot } from "@/types/save"
+
+/**
+ * Resolved equipped-weapon snapshot piped through cmd:start-run.
+ * Vue computes this from the active hero's equipped slot + the per-type
+ * defaults in basicAttack.config; Phaser reads it to seed BasicAttackSystem.
+ */
+export interface EquippedWeaponInfo {
+  weaponType: WeaponType
+  /** Flat base damage from the equipped weapon's baseStats.atk (0 when none). */
+  damage: number
+  /** Base cooldown in ms (per-weapon-type default — modulated by player.attackSpeed at runtime). */
+  cooldown: number
+  /** Attack range in pixels (per-weapon-type default). */
+  range: number
+}
 
 export interface RunRewards {
   currency: CurrencyDelta
@@ -47,7 +62,12 @@ export interface BridgeEventMap {
   "meta:item-dismantled": { baseId: string; refunded: CurrencyDelta }
   "cmd:pause": Record<string, never>
   "cmd:resume": Record<string, never>
-  "cmd:start-run": { stageId: StageId; difficulty: Difficulty; resumeSnapshot?: MidRunSnapshot }
+  "cmd:start-run": {
+    stageId: StageId
+    difficulty: Difficulty
+    resumeSnapshot?: MidRunSnapshot
+    equippedWeapon: EquippedWeaponInfo
+  }
   "cmd:restart-run": Record<string, never>
   "cmd:return-to-lobby": Record<string, never>
   "cmd:end-run": Record<string, never>
