@@ -10,23 +10,22 @@ const MAX_RADIUS = BASE_SIZE / 2 - THUMB_SIZE / 2
 const DEAD_ZONE = 8
 
 /**
- * Floating virtual joystick (Vampire Survivors style).
+ * Floating touch-only joystick (Vampire Survivors style).
  *
- * Renders two fixed elements:
- *  1. A full-screen transparent capture zone (z-index below HUD) that receives
- *     pointer events everywhere the HUD is not.
- *  2. A joystick visual that pops up centered on the first touch point and
- *     tracks the drag. pointer-events:none so it never blocks anything.
+ * Listens at the document level so no overlay div blocks multi-touch.
+ * A second finger on the Special Skill button is entirely unaffected:
+ * the document handler ignores non-joystick pointers, and there is no
+ * full-screen element with touch-action:none to kill click synthesis.
  *
- * HUD buttons sit at zIndex.hud (10) — above the capture zone (5) — so they
- * intercept their own touches before this component ever sees them.
+ * Desktop: completely inert — guards on event.pointerType === "touch".
+ * Mobile:  joystick base appears centered on the first touch; subsequent
+ *          touches (different pointerId) reach their own targets normally.
  */
 export const JoystickOverlay = defineComponent({
   name: "JoystickOverlay",
   setup() {
     const joystick = useJoystick()
     const bridge = useBridge()
-    const captureRef = ref<HTMLDivElement | null>(null)
     const thumbRef = ref<HTMLDivElement | null>(null)
     const isVisible = ref(false)
     const originX = ref(0)
@@ -40,23 +39,12 @@ export const JoystickOverlay = defineComponent({
       el.style.transform = `translate(-50%, -50%) translate(${ox}px, ${oy}px)`
     }
 
+    // Seed transform once thumb element mounts.
     watchEffect(() => {
       if (thumbRef.value) writeThumbTransform(0, 0)
     })
 
-    const onPointerDown = (event: PointerEvent): void => {
-      if (activePointerId !== null) return
-      const capture = captureRef.value
-      if (!capture) return
-      capture.setPointerCapture(event.pointerId)
-      activePointerId = event.pointerId
-      originX.value = event.clientX
-      originY.value = event.clientY
-      isVisible.value = true
-      writeThumbTransform(0, 0)
-    }
-
-    const onPointerMove = (event: PointerEvent): void => {
+    const handleMove = (event: PointerEvent): void => {
       if (event.pointerId !== activePointerId) return
       const dx = event.clientX - originX.value
       const dy = event.clientY - originY.value
@@ -66,26 +54,50 @@ export const JoystickOverlay = defineComponent({
       const ox = dx * ratio
       const oy = dy * ratio
       writeThumbTransform(ox, oy)
-      if (magnitude < DEAD_ZONE) {
-        joystick.setVector(0, 0)
-      } else {
-        joystick.setVector(ox / MAX_RADIUS, oy / MAX_RADIUS)
-      }
+      const normalized = magnitude < DEAD_ZONE ? 0 : 1
+      joystick.setVector((ox / MAX_RADIUS) * normalized, (oy / MAX_RADIUS) * normalized)
     }
 
-    const release = (event: PointerEvent): void => {
+    const handleUp = (event: PointerEvent): void => {
       if (event.pointerId !== activePointerId) return
-      const capture = captureRef.value
-      if (capture?.hasPointerCapture(event.pointerId)) {
-        capture.releasePointerCapture(event.pointerId)
-      }
+      detachMoveListeners()
       activePointerId = null
       isVisible.value = false
       writeThumbTransform(0, 0)
       joystick.reset()
     }
 
+    const attachMoveListeners = (): void => {
+      document.addEventListener("pointermove", handleMove)
+      document.addEventListener("pointerup", handleUp)
+      document.addEventListener("pointercancel", handleUp)
+    }
+
+    const detachMoveListeners = (): void => {
+      document.removeEventListener("pointermove", handleMove)
+      document.removeEventListener("pointerup", handleUp)
+      document.removeEventListener("pointercancel", handleUp)
+    }
+
+    const handleDown = (event: PointerEvent): void => {
+      // Touch-only: mouse clicks on desktop are completely ignored.
+      if (event.pointerType !== "touch") return
+      // Only track one finger for the joystick.
+      if (activePointerId !== null) return
+      // Skip touches that landed on interactive HUD elements.
+      const target = event.target as Element
+      if (target.closest('button, [role="button"], a')) return
+
+      activePointerId = event.pointerId
+      originX.value = event.clientX
+      originY.value = event.clientY
+      isVisible.value = true
+      writeThumbTransform(0, 0)
+      attachMoveListeners()
+    }
+
     const resetAll = (): void => {
+      detachMoveListeners()
       activePointerId = null
       isVisible.value = false
       writeThumbTransform(0, 0)
@@ -93,47 +105,29 @@ export const JoystickOverlay = defineComponent({
     }
 
     onMounted(() => {
+      document.addEventListener("pointerdown", handleDown)
       bridge.on("run:input-reset", resetAll)
     })
 
     onBeforeUnmount(() => {
+      document.removeEventListener("pointerdown", handleDown)
+      detachMoveListeners()
       joystick.reset()
     })
 
-    return () => (
-      <>
+    return () =>
+      isVisible.value ? (
         <div
-          ref={captureRef}
-          class={captureStyle}
-          onPointerdown={onPointerDown}
-          onPointermove={onPointerMove}
-          onPointerup={release}
-          onPointercancel={release}
-        />
-        {isVisible.value && (
-          <div
-            class={baseStyle}
-            style={{ left: `${originX.value}px`, top: `${originY.value}px` }}
-          >
-            <div class={ringStyle} />
-            <div ref={thumbRef} class={thumbStyle} />
-          </div>
-        )}
-      </>
-    )
+          class={baseStyle}
+          style={{ left: `${originX.value}px`, top: `${originY.value}px` }}
+        >
+          <div class={ringStyle} />
+          <div ref={thumbRef} class={thumbStyle} />
+        </div>
+      ) : null
   },
 })
 
-/** Full-screen touch target. Sits below HUD (zIndex.hud = 10) so HUD buttons intercept their own events. */
-const captureStyle = css({
-  position: "fixed",
-  inset: 0,
-  zIndex: zIndex.hud - 5,
-  touchAction: "none",
-  userSelect: "none",
-})
-
-/** Joystick base — centered on the touch origin via translate(-50%, -50%). */
 const baseStyle = css({
   position: "fixed",
   transform: "translate(-50%, -50%)",
