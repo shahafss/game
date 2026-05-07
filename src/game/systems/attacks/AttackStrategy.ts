@@ -27,6 +27,13 @@ export interface AttackContext {
   readonly onEnemyKilled: (enemy: Enemy) => void
   /** Reports a lethal boss hit so RunScene can drop a chest and route loot. */
   readonly onBossKilled: (boss: Boss) => void
+  /**
+   * Called for every damage application so RunScene can spawn a floating
+   * damage number at the struck entity's world position.
+   * Optional — callers that route damage through wireOverlaps (projectile
+   * hits) handle the spawn there instead.
+   */
+  readonly onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
 }
 
 /**

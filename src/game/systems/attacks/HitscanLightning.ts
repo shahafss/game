@@ -1,6 +1,6 @@
 import * as Phaser from "phaser"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
-import type { Enemy } from "@/game/entities/Enemy"
+import { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { Targetable } from "@/game/systems/CombatSystem"
 import type { WeaponType } from "@/types/item"
@@ -30,7 +30,7 @@ export class HitscanLightning implements AttackStrategy {
   readonly weaponType: WeaponType = "staff"
 
   execute(ctx: AttackContext): void {
-    const { scene, player, enemies, bosses, stats, onEnemyKilled, onBossKilled } = ctx
+    const { scene, player, enemies, bosses, stats, onEnemyKilled, onBossKilled, onDamageDealt } = ctx
     const origin = player.getWorldPosition()
     const rangeSq = stats.range * stats.range
 
@@ -65,6 +65,7 @@ export class HitscanLightning implements AttackStrategy {
         const boss = target as Boss
         if (boss.applyDamage(damage)) killedBosses.push(boss)
       }
+      onDamageDealt?.(target.sprite.x, target.sprite.y, damage, crit)
 
       this.playBoltVfx(scene, from.x, from.y, target.sprite.x, target.sprite.y)
 
@@ -109,8 +110,7 @@ export class HitscanLightning implements AttackStrategy {
   }
 }
 
-const isEnemy = (t: Targetable): t is Enemy =>
-  typeof (t as Enemy).archetypeId !== "undefined"
+const isEnemy = (t: Targetable): t is Enemy => t instanceof Enemy
 
 const pickNextChainTarget = (
   from: { x: number; y: number },

@@ -7,23 +7,32 @@ import { colors, zIndex } from "@/styles/tokens"
 const BASE_SIZE = 128
 const THUMB_SIZE = 56
 const MAX_RADIUS = BASE_SIZE / 2 - THUMB_SIZE / 2
+const DEAD_ZONE = 8
 
 /**
- * Pointer-events-based virtual joystick. Works for touch and mouse, fires
- * into useJoystick which bridges to Phaser via cmd:apply-joystick.
+ * Floating virtual joystick (Vampire Survivors style).
+ *
+ * Renders two fixed elements:
+ *  1. A full-screen transparent capture zone (z-index below HUD) that receives
+ *     pointer events everywhere the HUD is not.
+ *  2. A joystick visual that pops up centered on the first touch point and
+ *     tracks the drag. pointer-events:none so it never blocks anything.
+ *
+ * HUD buttons sit at zIndex.hud (10) — above the capture zone (5) — so they
+ * intercept their own touches before this component ever sees them.
  */
 export const JoystickOverlay = defineComponent({
   name: "JoystickOverlay",
   setup() {
     const joystick = useJoystick()
     const bridge = useBridge()
-    const rootRef = ref<HTMLDivElement | null>(null)
+    const captureRef = ref<HTMLDivElement | null>(null)
     const thumbRef = ref<HTMLDivElement | null>(null)
-    const isPressed = ref(false)
+    const isVisible = ref(false)
+    const originX = ref(0)
+    const originY = ref(0)
 
     let activePointerId: number | null = null
-    let originX = 0
-    let originY = 0
 
     const writeThumbTransform = (ox: number, oy: number): void => {
       const el = thumbRef.value
@@ -32,59 +41,59 @@ export const JoystickOverlay = defineComponent({
     }
 
     watchEffect(() => {
-      // Seed initial transform once the thumb mounts.
       if (thumbRef.value) writeThumbTransform(0, 0)
     })
 
     const onPointerDown = (event: PointerEvent): void => {
       if (activePointerId !== null) return
-      const host = rootRef.value
-      if (!host) return
-      host.setPointerCapture(event.pointerId)
+      const capture = captureRef.value
+      if (!capture) return
+      capture.setPointerCapture(event.pointerId)
       activePointerId = event.pointerId
-      isPressed.value = true
-      const rect = host.getBoundingClientRect()
-      originX = rect.left + rect.width / 2
-      originY = rect.top + rect.height / 2
-      updateFromEvent(event)
+      originX.value = event.clientX
+      originY.value = event.clientY
+      isVisible.value = true
+      writeThumbTransform(0, 0)
     }
 
     const onPointerMove = (event: PointerEvent): void => {
       if (event.pointerId !== activePointerId) return
-      updateFromEvent(event)
-    }
-
-    const release = (event: PointerEvent): void => {
-      if (event.pointerId !== activePointerId) return
-      const host = rootRef.value
-      if (host?.hasPointerCapture(event.pointerId)) {
-        host.releasePointerCapture(event.pointerId)
-      }
-      activePointerId = null
-      isPressed.value = false
-      writeThumbTransform(0, 0)
-      joystick.reset()
-    }
-
-    const updateFromEvent = (event: PointerEvent): void => {
-      const dx = event.clientX - originX
-      const dy = event.clientY - originY
+      const dx = event.clientX - originX.value
+      const dy = event.clientY - originY.value
       const magnitude = Math.hypot(dx, dy)
       const clamped = Math.min(magnitude, MAX_RADIUS)
       const ratio = magnitude === 0 ? 0 : clamped / magnitude
       const ox = dx * ratio
       const oy = dy * ratio
       writeThumbTransform(ox, oy)
-      joystick.setVector(ox / MAX_RADIUS, oy / MAX_RADIUS)
+      if (magnitude < DEAD_ZONE) {
+        joystick.setVector(0, 0)
+      } else {
+        joystick.setVector(ox / MAX_RADIUS, oy / MAX_RADIUS)
+      }
+    }
+
+    const release = (event: PointerEvent): void => {
+      if (event.pointerId !== activePointerId) return
+      const capture = captureRef.value
+      if (capture?.hasPointerCapture(event.pointerId)) {
+        capture.releasePointerCapture(event.pointerId)
+      }
+      activePointerId = null
+      isVisible.value = false
+      writeThumbTransform(0, 0)
+      joystick.reset()
+    }
+
+    const resetAll = (): void => {
+      activePointerId = null
+      isVisible.value = false
+      writeThumbTransform(0, 0)
+      joystick.reset()
     }
 
     onMounted(() => {
-      bridge.on("run:input-reset", () => {
-        activePointerId = null
-        isPressed.value = false
-        writeThumbTransform(0, 0)
-        joystick.reset()
-      })
+      bridge.on("run:input-reset", resetAll)
     })
 
     onBeforeUnmount(() => {
@@ -92,42 +101,53 @@ export const JoystickOverlay = defineComponent({
     })
 
     return () => (
-      <div
-        ref={rootRef}
-        class={baseStyle(isPressed.value)}
-        onPointerdown={onPointerDown}
-        onPointermove={onPointerMove}
-        onPointerup={release}
-        onPointercancel={release}
-        onPointerleave={release}
-      >
-        <div class={ringStyle} />
-        <div ref={thumbRef} class={thumbStyle} />
-      </div>
+      <>
+        <div
+          ref={captureRef}
+          class={captureStyle}
+          onPointerdown={onPointerDown}
+          onPointermove={onPointerMove}
+          onPointerup={release}
+          onPointercancel={release}
+        />
+        {isVisible.value && (
+          <div
+            class={baseStyle}
+            style={{ left: `${originX.value}px`, top: `${originY.value}px` }}
+          >
+            <div class={ringStyle} />
+            <div ref={thumbRef} class={thumbStyle} />
+          </div>
+        )}
+      </>
     )
   },
 })
 
-const baseStyle = (pressed: boolean) =>
-  css({
-    position: "fixed",
-    left: "calc(env(safe-area-inset-left, 0) + 1.5rem)",
-    bottom: "calc(env(safe-area-inset-bottom, 0) + 1.5rem)",
-    width: `${BASE_SIZE}px`,
-    height: `${BASE_SIZE}px`,
-    borderRadius: "50%",
-    background: pressed ? "rgba(24, 18, 10, 0.55)" : "rgba(24, 18, 10, 0.35)",
-    border: `0.125rem solid ${colors.borderStrong}`,
-    boxShadow: pressed
-      ? "0 0 0 0.25rem rgba(242, 194, 75, 0.18), inset 0 0 1.125rem rgba(0,0,0,0.45)"
-      : "inset 0 0 1.125rem rgba(0,0,0,0.45)",
-    backdropFilter: "blur(0.25rem)",
-    zIndex: zIndex.joystick,
-    touchAction: "none",
-    userSelect: "none",
-    cursor: pressed ? "grabbing" : "grab",
-    transition: "background 120ms ease-out, box-shadow 120ms ease-out",
-  })
+/** Full-screen touch target. Sits below HUD (zIndex.hud = 10) so HUD buttons intercept their own events. */
+const captureStyle = css({
+  position: "fixed",
+  inset: 0,
+  zIndex: zIndex.hud - 5,
+  touchAction: "none",
+  userSelect: "none",
+})
+
+/** Joystick base — centered on the touch origin via translate(-50%, -50%). */
+const baseStyle = css({
+  position: "fixed",
+  transform: "translate(-50%, -50%)",
+  width: `${BASE_SIZE}px`,
+  height: `${BASE_SIZE}px`,
+  borderRadius: "50%",
+  background: "rgba(24, 18, 10, 0.55)",
+  border: `0.125rem solid ${colors.borderStrong}`,
+  boxShadow: "0 0 0 0.25rem rgba(242, 194, 75, 0.18), inset 0 0 1.125rem rgba(0,0,0,0.45)",
+  backdropFilter: "blur(0.25rem)",
+  zIndex: zIndex.joystick,
+  pointerEvents: "none",
+  willChange: "transform",
+})
 
 const ringStyle = css({
   position: "absolute",

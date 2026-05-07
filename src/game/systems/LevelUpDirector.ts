@@ -72,6 +72,8 @@ export class LevelUpDirector {
     this.onLevelUpTriggered = onLevelUpTriggered
 
     if (initialState) {
+      console.log("[Persistence] Restoring Skills:", initialState.upgrades,
+        `level=${initialState.level} xp=${initialState.xp}`)
       // Restore prior-run progression silently before the first UI emit.
       for (const key of initialState.upgrades) {
         this.applySkill(key, true)
@@ -131,6 +133,7 @@ export class LevelUpDirector {
    * triggering any bridge events or the level-up UI. Called on run resume.
    */
   restoreState(level: number, xp: number, upgrades: ReadonlyArray<string>): void {
+    console.log("[Persistence] Restoring Skills:", upgrades, `level=${level} xp=${xp}`)
     this.pickedSkills.clear()
     for (const key of upgrades) {
       this.applySkill(key, true)

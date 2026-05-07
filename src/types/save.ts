@@ -1,12 +1,14 @@
-import type { Item, EquipSlot, Rarity } from "@/types/item"
+import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
+import type { EquippedWeaponInfo } from "@/types/events"
+import type { EnemyArchetype } from "@/data/waves.config"
 import { toStageId } from "@/types/ids"
 import { DEFAULT_HERO_ID } from "@/data/heroes.config"
 
 export interface EnemySnapshot {
-  id: string
-  type: string
+  archetypeId: EnemyArchetype
+  isElite: boolean
   x: number
   y: number
   hp: number
@@ -21,8 +23,8 @@ export interface XpLootSnapshot {
 
 export interface GearLootSnapshot {
   type: "gear"
-  baseId: string
-  rarity: Rarity
+  /** Full item preserved so restoration is byte-for-byte identical. */
+  item: Item
   x: number
   y: number
 }
@@ -50,6 +52,8 @@ export interface MidRunSnapshot {
   loot: ReadonlyArray<LootSnapshot>
   /** cardKey array for the offer that was on-screen when the snapshot was taken; null otherwise. */
   pendingLevelUpChoices: ReadonlyArray<string> | null
+  /** Weapon equipped at snapshot time — used to restore the BasicAttackSystem on resume. */
+  equippedWeapon?: EquippedWeaponInfo
 }
 
 export const SAVE_VERSION = 1 as const

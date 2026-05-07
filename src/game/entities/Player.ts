@@ -42,7 +42,9 @@ const GLOW_PULSE: Record<
 
 const GLOW_TEXTURE_KEY = "glow_mask"
 
-const BODY_RADIUS = 22
+// Tight torso-only hitbox — the player should not take damage from enemies
+// grazing their visual "edge".  13 px ≈ the warrior's chest/belt region.
+const BODY_RADIUS = 13
 
 /**
  * Maps the WeaponType discriminator to the Phaser texture key loaded in
@@ -106,6 +108,12 @@ export class Player {
   private currentWeaponType: WeaponType | undefined = undefined
   private hurtFlashMs = 0
   private readonly scene: Phaser.Scene
+
+  // ── Hit flash ────────────────────────────────────────────────────────────
+  // Snapshot of each shape's fillColor taken at flash-start so we can
+  // restore it precisely.  Only populated while a flash is in progress.
+  private readonly hitFlashSnapshot = new Map<Phaser.GameObjects.GameObject, number>()
+  private hitFlashTimer: Phaser.Time.TimerEvent | null = null
 
   /**
    * The actual paper-doll weapon visual (sword/bow/staff PNG). Sits on top of
@@ -241,6 +249,7 @@ export class Player {
     this.hurtFlashMs = 90
     this.container.alpha = 0.55
     this.scene.cameras.main.shake(60, 0.002)
+    this.triggerHitFlash()
   }
 
   /**
@@ -475,7 +484,61 @@ export class Player {
     return { x: this.container.x, y: this.container.y }
   }
 
+  // ── Hit flash ──────────────────────────────────────────────────────────────
+
+  /**
+   * Flashes the entire player solid white for `duration` ms to signal
+   * incoming damage.  Overlapping hits reset the timer so the flash always
+   * stays up for the full duration of the most recent hit.
+   *
+   * Strategy:
+   *   - Layer children are Phaser shape objects (Rectangle / Circle / Polygon).
+   *     Their color lives in `fillColor`, NOT in Phaser's tint pipeline.
+   *     We snapshot each shape's `fillColor`, overwrite with white, then
+   *     restore precisely from the snapshot on clear.
+   *   - weaponSprite is a true Phaser.GameObjects.Sprite and supports the
+   *     native setTintFill / clearTint API directly.
+   */
+  private triggerHitFlash(duration = 100): void {
+    if (this.hitFlashTimer === null) {
+      // Not currently flashing — capture current fill colors and go white.
+      for (const layer of this.layers.all) {
+        for (const child of layer.children) {
+          const shape = child as unknown as { fillColor?: number }
+          if (typeof shape.fillColor === "number") {
+            this.hitFlashSnapshot.set(child, shape.fillColor)
+            shape.fillColor = 0xffffff
+          }
+        }
+      }
+      this.weaponSprite.setTint(0xffffff).setTintFill()
+    }
+    // Already white — just extend the timer below; no re-snapshot needed.
+
+    this.hitFlashTimer?.remove()
+    this.hitFlashTimer = this.scene.time.delayedCall(duration, () => {
+      this.clearHitFlash()
+    })
+  }
+
+  /** Restores all layer shapes and the weapon sprite to their pre-flash colours. */
+  private clearHitFlash(): void {
+    for (const [child, color] of this.hitFlashSnapshot) {
+      const shape = child as unknown as { fillColor: number }
+      shape.fillColor = color
+    }
+    this.hitFlashSnapshot.clear()
+    this.weaponSprite.clearTint()
+    this.hitFlashTimer = null
+  }
+
   destroy(): void {
+    // Cancel any pending flash timer and restore colours before teardown so
+    // pooled/restarted scenes never inherit a white-tinted player.
+    if (this.hitFlashTimer) {
+      this.hitFlashTimer.remove()
+      this.clearHitFlash()
+    }
     this.animator.destroy()
 
     // Stop the weapon sway tween before the container destroys the sprite —

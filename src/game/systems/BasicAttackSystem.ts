@@ -23,6 +23,8 @@ export interface BasicAttackContext {
   bosses?: { allBosses: readonly Targetable[] }
   onEnemyKilled: (enemy: Enemy) => void
   onBossKilled: (boss: Boss) => void
+  /** Forwarded to strategies that resolve damage directly (melee, hitscan). */
+  onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
 }
 
 /**
@@ -89,6 +91,7 @@ export class BasicAttackSystem {
       stats: this.stats,
       onEnemyKilled: this.ctx.onEnemyKilled,
       onBossKilled: this.ctx.onBossKilled,
+      onDamageDealt: this.ctx.onDamageDealt,
     }
     this.strategy.execute(attackCtx)
   }

@@ -42,7 +42,20 @@ export interface BridgeEventMap {
   "run:levelup-applied": { cardKey: string }
   "run:paused": Record<string, never>
   "run:resumed": Record<string, never>
-  "run:started": Record<string, never>
+  /**
+   * Emitted once when the run becomes active.
+   * `isResume: true` means the player is continuing a saved run — HUD consumers
+   * should skip their default-value resets so the pre-populated state (wave,
+   * level, weapons) is preserved without a visual jump.
+   */
+  "run:started": { isResume?: boolean }
+  /**
+   * Emitted after run:started when resuming a saved run.
+   * Carries the flat list of acquired skill cardKeys (duplicated for multi-level
+   * picks, matching the getActiveUpgradesSnapshot() format) so the PauseOverlay
+   * can rebuild its skill list without replaying individual levelup events.
+   */
+  "run:skills-restored": { cardKeys: ReadonlyArray<string> }
   "run:ended": {
     survivedWaves: number
     rewards: RunRewards
