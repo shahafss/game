@@ -14,15 +14,11 @@ export class EnemyPool {
 
   constructor(scene: Phaser.Scene, capacity = 500) {
     this.group = scene.physics.add.group()
-    this.pool = new ObjectPool<Enemy>(
-      (_) => {
-        const enemy = new Enemy(scene)
-        this.group.add(enemy.sprite)
-        return enemy
-      },
-      capacity,
-      "EnemyPool",
-    )
+    this.pool = new ObjectPool<Enemy>((_) => {
+      const enemy = new Enemy(scene)
+      this.group.add(enemy.sprite)
+      return enemy
+    }, capacity)
   }
 
   acquire(): Enemy | null {
@@ -30,6 +26,14 @@ export class EnemyPool {
   }
 
   release(enemy: Enemy): void {
+    if (enemy.isDying) {
+      // Enemy.die() already set alive=false, so ObjectPool.release() would bail
+      // on its !alive guard without ever calling reset(). Call reset() directly
+      // instead — it clears isDying, cancels the anim listener, and hides the
+      // sprite so the instance is visually gone and available for re-acquire.
+      enemy.reset()
+      return
+    }
     this.pool.release(enemy)
   }
 
@@ -41,10 +45,10 @@ export class EnemyPool {
   update(deltaMs: number, targetX: number, targetY: number): void {
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
-      const e = all[i]
-      if (!e.alive) continue
-      e.trackTarget(targetX, targetY)
-      e.update(deltaMs)
+      const enemy = all[i]
+      if (!enemy.alive && !enemy.isDying) continue
+      if (enemy.alive) enemy.trackTarget(targetX, targetY)
+      enemy.update(deltaMs)
     }
   }
 
@@ -53,6 +57,13 @@ export class EnemyPool {
   }
 
   releaseAll(): void {
+    // ObjectPool.releaseAll() skips items where alive=false, which includes
+    // dying enemies. Flush them first so their deathCleanup listeners and
+    // visible sprites are properly cleared before scene teardown.
+    const all = this.pool.all
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].isDying) all[i].reset()
+    }
     this.pool.releaseAll()
   }
 

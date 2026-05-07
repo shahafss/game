@@ -3,6 +3,7 @@ import { css } from "@emotion/css"
 import type { Rarity } from "@/types/item"
 import { rarityPalette, transition } from "@/styles/tokens"
 import { ITEM_ICONS } from "@/components/icons/items"
+import { ITEM_IMAGES } from "@/assets/items"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -198,10 +199,10 @@ export const PaperDollPart = defineComponent({
           ? rarityPalette[rarity].fg
           : GHOST_COLOR
 
-      // Non-body parts load from /assets/items/{baseId}.png.
+      // Non-body parts load from src/assets/items via Vite import.
       // Body is always the procedural silhouette.
       const imgSrc = !isBody && itemId != null
-        ? `/assets/items/${itemId}.png`
+        ? (ITEM_IMAGES[itemId] ?? null)
         : null
 
       const showImg = imgSrc !== null && !imgError.value

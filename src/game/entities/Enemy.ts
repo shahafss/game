@@ -1,49 +1,36 @@
 import * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
-import type { EnemyArchetype } from "@/data/waves.config"
 
-export const ENEMY_TEXTURE_ORC = "enemy_orc_green"
 const ENEMY_SIZE = 40
 const ENEMY_RADIUS = ENEMY_SIZE / 2
+const ORC_FRAME_SIZE = 480
+const ORC_SCALE = ENEMY_SIZE / ORC_FRAME_SIZE
 
-/**
- * Paints the Green Orc placeholder texture once. We deliberately bake
- * the silhouette into a texture rather than using a per-entity Container
- * so 300+ enemies only pay a single-draw-call cost via physics groups.
- *
- * The shape reads as: head (flesh green) + tusked body + leather belt,
- * enough to distinguish from the player warrior at a glance.
- */
-export const ensureOrcTexture = (scene: Phaser.Scene): void => {
-  if (scene.textures.exists(ENEMY_TEXTURE_ORC)) return
-  const g = scene.make.graphics({ x: 0, y: 0 }, false)
+// Physics circle expressed in pre-scale (480 px frame) coordinates.
+// World radius = PHYSICS_RADIUS * ORC_SCALE = ENEMY_RADIUS - 2 = 18 px.
+const PHYSICS_RADIUS = (ENEMY_RADIUS - 2) * (ORC_FRAME_SIZE / ENEMY_SIZE)
 
-  const cx = ENEMY_RADIUS
+// Offset is in world pixels — Phaser Arcade adds it after scaling the sprite.
+const PHYSICS_OFFSET = 2
 
-  g.fillStyle(0x3e5a25, 1)
-  g.fillCircle(cx, 24, 14)
+// Distance² threshold below which the enemy switches to its attack animation.
+const ATTACK_RANGE_SQ = (ENEMY_SIZE * 2) ** 2
 
-  g.fillStyle(0x4e6b2c, 1)
-  g.fillCircle(cx, 12, 9)
-
-  g.fillStyle(0x1a2210, 1)
-  g.fillCircle(cx - 3, 11, 1.6)
-  g.fillCircle(cx + 3, 11, 1.6)
-
-  g.fillStyle(0xe8dfbc, 1)
-  g.fillRect(cx - 3, 15, 1.5, 2.5)
-  g.fillRect(cx + 1.5, 15, 1.5, 2.5)
-
-  g.fillStyle(0x2a1a0c, 1)
-  g.fillRect(cx - 12, 23, 24, 3)
-
-  g.lineStyle(1, 0x0f1707, 0.9)
-  g.strokeCircle(cx, 24, 14)
-  g.strokeCircle(cx, 12, 9)
-
-  g.generateTexture(ENEMY_TEXTURE_ORC, ENEMY_SIZE, ENEMY_SIZE)
-  g.destroy()
-}
+// ─── Texture / animation keys ─────────────────────────────────────────────────
+// Exported so RunScene can reference the same keys when loading spritesheets and
+// registering animations. Adding a new enemy type is as simple as providing a
+// parallel set of keys with a different prefix.
+export const ORC_TEXTURES = {
+  walkFront: "orc_walk_front",
+  walkBack: "orc_walk_back",
+  walkLeft: "orc_walk_left",
+  walkRight: "orc_walk_right",
+  attackFront: "orc_attack_front",
+  attackBack: "orc_attack_back",
+  attackLeft: "orc_attack_left",
+  attackRight: "orc_attack_right",
+  death: "orc_death",
+} as const
 
 export interface EnemySpawnOptions {
   x: number
@@ -56,52 +43,60 @@ export interface EnemySpawnOptions {
 }
 
 /**
- * A pooled Green Orc. The Sprite's arcade body chases the player via
- * `trackTarget()` invoked by the scene's update loop. Damage application
- * flashes red via tint. Death returns the instance to the pool and
- * leaves particle burst-ing to the scene.
+ * A pooled Orc entity driven by Phaser sprite-sheet animations.
+ *
+ * Direction is determined each frame inside `trackTarget()` and the animation
+ * key is only changed when direction or combat-state changes — never per-frame.
+ *
+ * On lethal damage the scene calls `die()`. The physics body is disabled
+ * immediately so the entity stops blocking projectiles and player, but the
+ * sprite stays visible and plays `orc_death`. The provided callback fires after
+ * the animation completes, at which point the scene releases to the pool.
  */
 export class Enemy implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
+  /** True while the death animation is playing (alive is already false). */
+  isDying = false
   hp = 0
   maxHp = 0
   damage = 0
   moveSpeed = 0
   xpValue = 0
   goldValue = 0
-  /** True when this enemy was spawned as an Elite archetype. Used by RunScene
-   *  to determine drop chances on kill. Reset to false in spawn(). */
   isElite = false
-  /** Set by SpawnDirector after spawn(); null on fresh construction. Used for mid-run serialization. */
-  archetypeId: EnemyArchetype | null = null
 
   private hitFlashTimer = 0
+  private currentAnimKey: string | null = null
+  private deathCleanup: (() => void) | null = null
 
   constructor(scene: Phaser.Scene) {
-    ensureOrcTexture(scene)
-    const sprite = scene.physics.add.sprite(0, 0, ENEMY_TEXTURE_ORC)
+    // Frame 0 is explicit so Phaser uses the first spritesheet cell immediately,
+    // never flashing the full 480 px source image while scale is applied.
+    const sprite = scene.physics.add.sprite(0, 0, ORC_TEXTURES.walkFront, 0)
+    sprite.setScale(ORC_SCALE)
     sprite.setDepth(6)
     sprite.setActive(false)
     sprite.setVisible(false)
+
     const body = sprite.body as Phaser.Physics.Arcade.Body
-    body.setCircle(ENEMY_RADIUS - 2, 2, 2)
+    body.setCircle(PHYSICS_RADIUS, PHYSICS_OFFSET, PHYSICS_OFFSET)
     body.setAllowGravity(false)
     body.setCollideWorldBounds(false)
     body.enable = false
+
     sprite.setDataEnabled()
     sprite.setData("entity", this)
     this.sprite = sprite
   }
 
   /**
-   * Activate and configure this Orc for combat. This method owns the
-   * complete initialization contract — any code calling spawn() can
-   * trust that the entity is fully alive and ready, without depending on
-   * ObjectPool internals.
+   * Activate and configure this Orc for combat. Owns the complete
+   * initialisation contract — callers can trust the entity is fully ready.
    */
   spawn(opts: EnemySpawnOptions): void {
     this.alive = true
+    this.isDying = false
     this.hp = opts.hp
     this.maxHp = opts.hp
     this.damage = opts.damage
@@ -109,24 +104,27 @@ export class Enemy implements Poolable {
     this.xpValue = opts.xpValue
     this.goldValue = opts.goldValue
     this.isElite = false
-    this.archetypeId = null
     this.hitFlashTimer = 0
+    this.currentAnimKey = ORC_TEXTURES.walkFront
 
     const sprite = this.sprite
     sprite.setPosition(opts.x, opts.y)
     sprite.setActive(true)
     sprite.setVisible(true)
+    // Always restore the base scale — elite/boss paths may have overridden it.
+    sprite.setScale(ORC_SCALE)
     sprite.clearTint()
-    sprite.setScale(1)
+    sprite.setAlpha(1)
+    sprite.play(ORC_TEXTURES.walkFront)
 
     const body = sprite.body as Phaser.Physics.Arcade.Body
     body.enable = true
   }
 
   /**
-   * Accelerate directly toward the target (no pathfinding — intentional
-   * for bullet-heaven feel). The squared-distance check cheaply avoids a
-   * sqrt when the target is right on top of the enemy.
+   * Accelerate toward the target and update the directional walk/attack
+   * animation. Animation is only changed when the key differs from the last
+   * frame — never called on dying or dead entities.
    */
   trackTarget(targetX: number, targetY: number): void {
     if (!this.alive) return
@@ -141,12 +139,27 @@ export class Enemy implements Poolable {
     }
     const invLen = 1 / Math.sqrt(distSq)
     body.setVelocity(dx * invLen * this.moveSpeed, dy * invLen * this.moveSpeed)
+
+    const dir =
+      Math.abs(dx) > Math.abs(dy)
+        ? dx > 0
+          ? "right"
+          : "left"
+        : dy > 0
+          ? "front"
+          : "back"
+    const state = distSq <= ATTACK_RANGE_SQ ? "attack" : "walk"
+    const animKey = `orc_${state}_${dir}`
+
+    if (animKey !== this.currentAnimKey) {
+      this.currentAnimKey = animKey
+      sprite.play(animKey, true)
+    }
   }
 
   /**
-   * Applies incoming damage and turns on a brief red tint. Returns true
-   * when the hit is lethal so the scene can trigger particle burst +
-   * pool release without re-checking hp externally.
+   * Apply incoming damage. Returns true when hit is lethal so the scene can
+   * call `die()` without re-checking hp externally.
    */
   applyDamage(amount: number): boolean {
     if (!this.alive) return false
@@ -156,8 +169,36 @@ export class Enemy implements Poolable {
     return this.hp <= 0
   }
 
+  /**
+   * Transition to the dying state. The physics body is disabled immediately
+   * so the entity no longer participates in combat. The death animation plays
+   * to completion, then `onComplete` is invoked so the scene can release this
+   * instance back to the pool.
+   */
+  die(onComplete: () => void): void {
+    this.alive = false
+    this.isDying = true
+
+    const body = this.sprite.body as Phaser.Physics.Arcade.Body | undefined
+    if (body) {
+      body.enable = false
+      body.setVelocity(0, 0)
+    }
+
+    this.currentAnimKey = ORC_TEXTURES.death
+    this.sprite.play(ORC_TEXTURES.death)
+
+    const handler = (anim: Phaser.Animations.Animation) => {
+      if (anim.key !== ORC_TEXTURES.death) return
+      this.deathCleanup = null
+      onComplete()
+    }
+    this.deathCleanup = () => this.sprite.off("animationcomplete", handler)
+    this.sprite.once("animationcomplete", handler)
+  }
+
   update(deltaMs: number): void {
-    if (!this.alive) return
+    if (!this.alive && !this.isDying) return
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer -= deltaMs
       if (this.hitFlashTimer <= 0) this.sprite.clearTint()
@@ -166,12 +207,19 @@ export class Enemy implements Poolable {
 
   reset(): void {
     this.alive = false
+    this.isDying = false
+    this.deathCleanup?.()
+    this.deathCleanup = null
+    this.currentAnimKey = null
+
     const sprite = this.sprite
+    sprite.anims.stop()
+    sprite.setScale(ORC_SCALE)
     sprite.setActive(false)
     sprite.setVisible(false)
     sprite.clearTint()
-    // Physics world may already be shut down (Phaser tears down bodies before
-    // our shutdown() callback runs), so guard before touching the body.
+    sprite.setAlpha(1)
+
     const body = sprite.body as Phaser.Physics.Arcade.Body | undefined
     if (body) {
       body.enable = false
@@ -179,7 +227,6 @@ export class Enemy implements Poolable {
     }
     this.hp = 0
     this.maxHp = 0
-    this.archetypeId = null
     this.hitFlashTimer = 0
   }
 }
