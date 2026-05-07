@@ -70,7 +70,10 @@ export const HudLayer = defineComponent({
       }, 50)
     }
 
-    const handleSpecialSkill = (): void => {
+    const handleSpecialSkill = (event: PointerEvent): void => {
+      // pointerdown instead of click: bypasses browser tap-synthesis which can
+      // be suppressed by touch-action:none on the Phaser canvas / parent layers.
+      if (event.pointerType === "mouse" && event.button !== 0) return
       if (cooldownRatio.value < 1) return
       startSpecialCooldown()
       bridge.emit("cmd:use-special-skill", {})
@@ -318,7 +321,7 @@ export const HudLayer = defineComponent({
               <button
                 type="button"
                 class={specialSkillBtnStyle(isReady)}
-                onClick={handleSpecialSkill}
+                onPointerdown={handleSpecialSkill}
                 aria-label={`${skillName} (special skill)`}
               >
                 {/* Cooldown pie overlay */}
