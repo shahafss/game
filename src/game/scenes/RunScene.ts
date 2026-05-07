@@ -15,12 +15,19 @@ import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
+import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
+import type { EquippedWeaponInfo } from "@/types/events"
 import { Enemy, ORC_TEXTURES } from "@/game/entities/Enemy"
 import { Boss } from "@/game/entities/Boss"
 import { Chest } from "@/game/entities/Chest"
 import { GearDrop } from "@/game/entities/GearDrop"
 import { Projectile } from "@/game/entities/Projectile"
+
+// ─── Weapon PNG textures (resolved by Vite at build time) ────────────────────
+import wpnSword from "@/assets/items/dex_sword.png"
+import wpnBow from "@/assets/items/dex_bow.png"
+import wpnStaff from "@/assets/items/dex_staff.png"
 
 // ─── Orc sprite-sheet URLs (resolved by Vite at build time) ──────────────────
 import orcWalkFront from "@/assets/enemies/orc/Front - Walking.png"
@@ -37,6 +44,7 @@ interface RunSceneData {
   stageId?: StageId
   difficulty?: Difficulty
   waveCount?: number
+  equippedWeapon?: EquippedWeaponInfo
 }
 
 const WORLD_HALF = 1500
@@ -109,6 +117,7 @@ export class RunScene extends Phaser.Scene {
   private bossDir!: BossDirector
   private gearDrops!: GearDropSystem
   private specialSkills!: SpecialSkillSystem
+  private basicAttack: BasicAttackSystem | null = null
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
   private readonly vectorScratch = { x: 0, y: 0 }
@@ -131,6 +140,7 @@ export class RunScene extends Phaser.Scene {
   private currentStageId: StageId | null = null
   private currentDifficulty: Difficulty = "normal"
   private currentWaveCount: number | undefined = undefined
+  private currentWeaponInfo: EquippedWeaponInfo | null = null
   private shouldAutoStart = false
 
   constructor() {
@@ -144,6 +154,12 @@ export class RunScene extends Phaser.Scene {
    * repeated scene restarts do not re-download assets.
    */
   preload(): void {
+    // Weapon PNG textures — keyed to match WEAPON_TYPE_TEXTURE in Player.ts.
+    // Phaser skips keys already in the texture cache, so restarts are free.
+    if (!this.textures.exists("wpn_sword"))  this.load.image("wpn_sword", wpnSword)
+    if (!this.textures.exists("wpn_bow"))    this.load.image("wpn_bow",   wpnBow)
+    if (!this.textures.exists("wpn_staff"))  this.load.image("wpn_staff", wpnStaff)
+
     const SHEET = { frameWidth: 480, frameHeight: 480 }
     this.load.spritesheet(ORC_TEXTURES.walkFront,   orcWalkFront,   SHEET)
     this.load.spritesheet(ORC_TEXTURES.walkBack,    orcWalkBack,    SHEET)
@@ -167,6 +183,7 @@ export class RunScene extends Phaser.Scene {
       stageId: data.stageId ?? pendingRunData?.stageId,
       difficulty: data.difficulty ?? pendingRunData?.difficulty,
       waveCount: data.waveCount ?? pendingRunData?.waveCount,
+      equippedWeapon: data.equippedWeapon ?? pendingRunData?.equippedWeapon,
     }
     pendingRunData = null
 
@@ -174,6 +191,7 @@ export class RunScene extends Phaser.Scene {
       this.currentStageId = incoming.stageId
       this.currentDifficulty = incoming.difficulty
       this.currentWaveCount = incoming.waveCount
+      this.currentWeaponInfo = incoming.equippedWeapon ?? null
       this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
@@ -315,6 +333,26 @@ export class RunScene extends Phaser.Scene {
   /** Transitions from lobby-idle to active gameplay. */
   private beginRun(): void {
     this.waitingForStart = false
+
+    // Seed the modular basic attack from the equipped weapon resolved by Vue.
+    // Falls back to weaponType "none" (fist cleave) when the player starts
+    // bare-handed so the hero always attacks something.
+    const weaponInfo: EquippedWeaponInfo = this.currentWeaponInfo ?? {
+      weaponType: "none",
+      damage: 0,
+      cooldown: 1000,
+      range: 260,
+    }
+    this.basicAttack = new BasicAttackSystem(weaponInfo, {
+      scene: this,
+      player: this.player,
+      enemies: this.enemies,
+      projectiles: this.projectiles,
+      bosses: this.bossDir,
+      onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+      onBossKilled: (boss) => this.onBossKilled(boss),
+    })
+
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
     this.player.updateAppearance(this.readEquippedSnapshot())
     this.emitHpNow()
@@ -420,6 +458,7 @@ export class RunScene extends Phaser.Scene {
     this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update()
+    this.basicAttack?.update(effectiveDelta)
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
     this.bossDir.update(effectiveDelta)

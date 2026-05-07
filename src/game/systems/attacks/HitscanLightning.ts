@@ -1,6 +1,6 @@
 import * as Phaser from "phaser"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
-import type { Enemy } from "@/game/entities/Enemy"
+import { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { Targetable } from "@/game/systems/CombatSystem"
 import type { WeaponType } from "@/types/item"
@@ -109,8 +109,7 @@ export class HitscanLightning implements AttackStrategy {
   }
 }
 
-const isEnemy = (t: Targetable): t is Enemy =>
-  typeof (t as Enemy).archetypeId !== "undefined"
+const isEnemy = (t: Targetable): t is Enemy => t instanceof Enemy
 
 const pickNextChainTarget = (
   from: { x: number; y: number },
