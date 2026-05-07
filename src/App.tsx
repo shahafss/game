@@ -6,6 +6,7 @@ import { NavigationShell } from "@/components/meta/NavigationShell"
 import { LevelUpModal } from "@/components/game/LevelUpModal"
 import { RunResultModal } from "@/components/game/RunResultModal"
 import { PauseOverlay } from "@/components/game/PauseOverlay"
+import { PerformanceOverlay } from "@/components/game/PerformanceOverlay"
 import { useRunSession } from "@/composables/useRunSession"
 
 const App = defineComponent({
@@ -44,6 +45,10 @@ const App = defineComponent({
 
         {/* Post-run summary — shows itself on run:ended, triggers lobby return */}
         <RunResultModal />
+
+        {/* Dev-only overlay — mounted above all layers so the Stats toggle
+            works whether the user is fighting, in the lobby, or in any tab. */}
+        <PerformanceOverlay />
       </div>
     )
   },

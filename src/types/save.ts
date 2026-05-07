@@ -1,8 +1,56 @@
-import type { Item, EquipSlot } from "@/types/item"
+import type { Item, EquipSlot, Rarity } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { toStageId } from "@/types/ids"
 import { DEFAULT_HERO_ID } from "@/data/heroes.config"
+
+export interface EnemySnapshot {
+  id: string
+  type: string
+  x: number
+  y: number
+  hp: number
+}
+
+export interface XpLootSnapshot {
+  type: "xp"
+  value: number
+  x: number
+  y: number
+}
+
+export interface GearLootSnapshot {
+  type: "gear"
+  baseId: string
+  rarity: Rarity
+  x: number
+  y: number
+}
+
+export interface ChestLootSnapshot {
+  type: "chest"
+  x: number
+  y: number
+}
+
+export type LootSnapshot = XpLootSnapshot | GearLootSnapshot | ChestLootSnapshot
+
+export interface MidRunSnapshot {
+  stageId: StageId
+  difficulty: Difficulty
+  elapsedTime: number
+  heroPosition: { x: number; y: number }
+  currentHp: number
+  currentXp: number
+  currentLevel: number
+  collectedGold: number
+  activeUpgrades: ReadonlyArray<string>
+  currentWave: number
+  enemies: ReadonlyArray<EnemySnapshot>
+  loot: ReadonlyArray<LootSnapshot>
+  /** cardKey array for the offer that was on-screen when the snapshot was taken; null otherwise. */
+  pendingLevelUpChoices: ReadonlyArray<string> | null
+}
 
 export const SAVE_VERSION = 1 as const
 
@@ -33,6 +81,8 @@ export interface SaveFileV1 {
   unlockedStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
+  /** Persisted mid-run state. Non-null while a run is in progress. */
+  activeRun: MidRunSnapshot | null
 }
 
 export type SaveFile = SaveFileV1
@@ -52,6 +102,7 @@ export const createEmptySave = (): SaveFileV1 => ({
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
+  activeRun: null,
 })
 
 export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
@@ -89,4 +140,12 @@ export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
       : [DEFAULT_STAGE_ID],
   selectedStage: save.selectedStage ?? DEFAULT_STAGE_ID,
   selectedDifficulty: save.selectedDifficulty ?? DEFAULT_DIFFICULTY,
+  activeRun: save.activeRun
+    ? {
+        ...save.activeRun,
+        enemies: save.activeRun.enemies ?? [],
+        loot: save.activeRun.loot ?? [],
+        pendingLevelUpChoices: save.activeRun.pendingLevelUpChoices ?? null,
+      }
+    : null,
 })

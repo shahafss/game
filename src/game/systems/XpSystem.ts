@@ -79,6 +79,29 @@ export class XpSystem {
     }
   }
 
+  /**
+   * Allocation-free iterator over alive gems. Used by RunScene's heartbeat
+   * serializer so it can route every alive gem through its scratch buffer
+   * without spawning per-gem result objects every 7 s.
+   */
+  forEachAliveGem(cb: (x: number, y: number, value: number) => void): void {
+    const all = this.gems.all
+    for (let i = 0; i < all.length; i++) {
+      const gem = all[i]
+      if (!gem.alive) continue
+      cb(gem.sprite.x, gem.sprite.y, gem.value)
+    }
+  }
+
+  countAlive(): number {
+    let n = 0
+    const all = this.gems.all
+    for (let i = 0; i < all.length; i++) {
+      if (all[i].alive) n++
+    }
+    return n
+  }
+
   releaseAll(): void {
     this.gems.releaseAll()
   }

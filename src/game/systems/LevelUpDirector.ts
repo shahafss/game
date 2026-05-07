@@ -36,11 +36,14 @@ export class LevelUpDirector {
   private readonly player: Player
   private readonly weaponRegistry: WeaponRegistry
   private readonly onBeforeResume: () => void
+  private readonly onLevelUpTriggered?: () => void
 
   private xp = 0
   private level = 1
   private xpRequired: number
   private waitingForChoice = false
+  /** cardKeys for the currently displayed offer; non-null while modal is open. */
+  private pendingChoiceKeys: string[] | null = null
 
   /**
    * cardKey → current level (1..maxLevel) for all skills picked this run.
@@ -53,13 +56,39 @@ export class LevelUpDirector {
     scene: Phaser.Scene,
     player: Player,
     weaponRegistry: WeaponRegistry,
-    onBeforeResume: () => void
+    onBeforeResume: () => void,
+    initialState?: {
+      level: number
+      xp: number
+      upgrades: ReadonlyArray<string>
+      pendingChoiceKeys?: ReadonlyArray<string> | null
+    },
+    onLevelUpTriggered?: () => void
   ) {
     this.scene = scene
     this.player = player
     this.weaponRegistry = weaponRegistry
     this.onBeforeResume = onBeforeResume
-    this.xpRequired = this.calcRequired(1)
+    this.onLevelUpTriggered = onLevelUpTriggered
+
+    if (initialState) {
+      // Restore prior-run progression silently before the first UI emit.
+      for (const key of initialState.upgrades) {
+        this.applySkill(key, true)
+      }
+      this.level = initialState.level
+      this.xp = initialState.xp
+      this.xpRequired = this.calcRequired(initialState.level)
+      // Restore a pending level-up offer so the modal re-appears on resume.
+      if (initialState.pendingChoiceKeys && initialState.pendingChoiceKeys.length > 0) {
+        this.pendingChoiceKeys = [...initialState.pendingChoiceKeys]
+        this.waitingForChoice = true
+      }
+      // Broadcast restored weapon loadout so the HUD is accurate from frame 1.
+      this.emitWeaponsChanged()
+    } else {
+      this.xpRequired = this.calcRequired(1)
+    }
 
     this.unsubCard = phaserBridge.on("cmd:select-levelup-card", (event) => {
       this.onCardSelected(event.cardKey)
@@ -78,6 +107,75 @@ export class LevelUpDirector {
     }
   }
 
+  getCurrentXp(): number {
+    return this.xp
+  }
+
+  getCurrentLevel(): number {
+    return this.level
+  }
+
+  /** Returns a flat ordered list of cardKeys picked this run (multi-level picks repeat the key). */
+  getActiveUpgradesSnapshot(): string[] {
+    const result: string[] = []
+    for (const [key, count] of this.pickedSkills) {
+      for (let i = 0; i < count; i++) {
+        result.push(key)
+      }
+    }
+    return result
+  }
+
+  /**
+   * Silently re-applies a set of upgrades from a persisted snapshot without
+   * triggering any bridge events or the level-up UI. Called on run resume.
+   */
+  restoreState(level: number, xp: number, upgrades: ReadonlyArray<string>): void {
+    this.pickedSkills.clear()
+    for (const key of upgrades) {
+      this.applySkill(key, true)
+    }
+    this.level = level
+    this.xp = xp
+    this.xpRequired = this.calcRequired(level)
+  }
+
+  /** Re-broadcasts current XP and active weapons to the HUD without changing any state. */
+  forceEmitCurrentState(): void {
+    this.emitXpNow()
+    this.emitWeaponsChanged()
+  }
+
+  getPendingChoiceKeys(): string[] | null {
+    return this.pendingChoiceKeys
+  }
+
+  /**
+   * Re-shows the level-up offer that was active when the run was saved.
+   * Called from syncHudState() on the first update tick after a resume so
+   * Vue components are mounted before the modal fires.
+   * No-op when no pending offer exists.
+   */
+  restoreOffer(): void {
+    if (!this.pendingChoiceKeys || this.pendingChoiceKeys.length === 0) return
+
+    const cards: SkillCard[] = []
+    for (const cardKey of this.pendingChoiceKeys) {
+      const card = this.buildCard(cardKey)
+      if (card) cards.push(card)
+    }
+
+    if (cards.length === 0) {
+      // Keys from old save are no longer valid — discard and let run continue.
+      this.pendingChoiceKeys = null
+      this.waitingForChoice = false
+      return
+    }
+
+    this.scene.scene.pause()
+    phaserBridge.emit("run:levelup-offer", { cards })
+  }
+
   destroy(): void {
     this.unsubCard()
   }
@@ -89,9 +187,13 @@ export class LevelUpDirector {
     this.xp = this.xpRequired - 1
     this.emitXpNow()
 
-    this.scene.scene.pause()
-
     const cards = this.pickCards(OFFER_COUNT)
+    this.pendingChoiceKeys = cards.map((c) => c.cardKey)
+    // Save a snapshot while the scene is still running so the pending offer
+    // is persisted atomically with the correct game state.
+    this.onLevelUpTriggered?.()
+
+    this.scene.scene.pause()
     phaserBridge.emit("run:levelup-offer", { cards })
   }
 
@@ -99,6 +201,7 @@ export class LevelUpDirector {
     if (!this.waitingForChoice) return
 
     this.applySkill(cardKey)
+    this.pendingChoiceKeys = null
 
     this.level++
     this.xp = 0
@@ -124,7 +227,7 @@ export class LevelUpDirector {
     this.scene.scene.resume()
   }
 
-  private applySkill(cardKey: string): void {
+  private applySkill(cardKey: string, silent = false): void {
     const def = SKILL_CATALOG.find((c) => c.cardKey === cardKey)
     if (!def) return
 
@@ -149,13 +252,14 @@ export class LevelUpDirector {
         // Upgrade — level it up in the combat system
         this.weaponRegistry.upgradeWeapon(weaponId)
 
-        if (nextLevel === def.maxLevel) {
-          // Mega Evolution!
+        if (nextLevel === def.maxLevel && !silent) {
           phaserBridge.emit("run:skill-mega", { weaponId })
         }
       }
 
-      this.emitWeaponsChanged()
+      if (!silent) {
+        this.emitWeaponsChanged()
+      }
       return
     }
 
@@ -174,13 +278,12 @@ export class LevelUpDirector {
 
   /**
    * Emit the current active-weapons list to the HUD.
-   * Uses the registry's live snapshot (includes base_arrow).
+   * The basic attack lives in BasicAttackSystem now and is intentionally
+   * absent from this list — only skill-card-acquired weapons appear.
    */
   private emitWeaponsChanged(): void {
     const weapons: Array<{ weaponId: string; level: number; isMega: boolean }> = []
     for (const [weaponId, level] of this.weaponRegistry.getActiveWeapons()) {
-      // Skip the base arrow — it's always present and not displayed as a skill
-      if (weaponId === "base_arrow") continue
       const def = SKILL_CATALOG.find(
         (c) =>
           (c.effect.kind === "new-weapon" || c.effect.kind === "weapon-upgrade") &&
@@ -191,6 +294,50 @@ export class LevelUpDirector {
       weapons.push({ weaponId, level, isMega })
     }
     phaserBridge.emit("run:weapons-changed", { weapons })
+  }
+
+  /**
+   * Builds a SkillCard for a given cardKey at the next level determined by
+   * the current pickedSkills map. Used by both pickCards() and restoreOffer().
+   */
+  private buildCard(cardKey: string): SkillCard | null {
+    const def = SKILL_CATALOG.find((c) => c.cardKey === cardKey)
+    if (!def) return null
+
+    const currentLevel = this.pickedSkills.get(cardKey) ?? 0
+    const nextLevel = currentLevel + 1
+    const isMega = nextLevel === def.maxLevel && nextLevel === 4
+
+    let title = def.title
+    const description =
+      def.levelDescriptions[nextLevel - 1] ??
+      def.levelDescriptions[def.levelDescriptions.length - 1] ??
+      def.description
+    let effect = def.effect
+
+    if (def.effect.kind === "new-weapon" && nextLevel > 1) {
+      effect = {
+        kind: "weapon-upgrade",
+        weaponId: def.effect.weaponId,
+        nextLevel,
+      }
+      title = isMega ? `✦ MEGA — ${def.title}` : `${def.title} Lv.${nextLevel}`
+    } else if (nextLevel > 1 && def.effect.kind !== "new-weapon") {
+      title = `${def.title} Lv.${nextLevel}`
+    }
+
+    return {
+      id: toSkillCardId(nanoid(8)),
+      cardKey: def.cardKey,
+      title,
+      description,
+      rarity: isMega ? "legendary" : def.rarity,
+      effect,
+      weight: def.weight,
+      level: nextLevel,
+      maxLevel: def.maxLevel,
+      isMega,
+    }
   }
 
   /**
@@ -219,42 +366,8 @@ export class LevelUpDirector {
         roll -= pool[j].weight
         if (roll <= 0) {
           const def = pool.splice(j, 1)[0]
-          const currentLevel = this.pickedSkills.get(def.cardKey) ?? 0
-          const nextLevel = currentLevel + 1
-          const isMega = nextLevel === def.maxLevel && nextLevel === 4
-
-          // Derive the display title, description, and effect for this level
-          let title = def.title
-          let description =
-            def.levelDescriptions[nextLevel - 1] ??
-            def.levelDescriptions[def.levelDescriptions.length - 1] ??
-            def.description
-          let effect = def.effect
-
-          if (def.effect.kind === "new-weapon" && nextLevel > 1) {
-            // Re-present a weapon upgrade card
-            effect = {
-              kind: "weapon-upgrade",
-              weaponId: def.effect.weaponId,
-              nextLevel,
-            }
-            title = isMega ? `✦ MEGA — ${def.title}` : `${def.title} Lv.${nextLevel}`
-          } else if (nextLevel > 1 && def.effect.kind !== "new-weapon") {
-            title = `${def.title} Lv.${nextLevel}`
-          }
-
-          result.push({
-            id: toSkillCardId(nanoid(8)),
-            cardKey: def.cardKey,
-            title,
-            description,
-            rarity: isMega ? "legendary" : def.rarity,
-            effect,
-            weight: def.weight,
-            level: nextLevel,
-            maxLevel: def.maxLevel,
-            isMega,
-          })
+          const card = this.buildCard(def.cardKey)
+          if (card) result.push(card)
           break
         }
       }

@@ -6,6 +6,8 @@ import { JoystickOverlay } from "@/components/game/JoystickOverlay"
 
 /**
  * First-playable container: Vue HUD chrome + Phaser canvas + virtual joystick.
+ * PerformanceOverlay is mounted globally in App.tsx so it is visible across
+ * all views — Battlefield, Character tab, Main Menu.
  */
 export const Battlefield = defineComponent({
   name: "Battlefield",

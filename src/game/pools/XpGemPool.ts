@@ -11,7 +11,7 @@ export class XpGemPool {
   readonly pool: ObjectPool<XpGem>
 
   constructor(scene: Phaser.Scene, capacity = 1_000) {
-    this.pool = new ObjectPool<XpGem>(() => new XpGem(scene), capacity)
+    this.pool = new ObjectPool<XpGem>(() => new XpGem(scene), capacity, "XpGemPool")
   }
 
   acquire(): XpGem | null {

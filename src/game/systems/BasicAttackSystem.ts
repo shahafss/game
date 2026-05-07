@@ -1,0 +1,116 @@
+import type * as Phaser from "phaser"
+import type { Player } from "@/game/entities/Player"
+import type { EnemyPool } from "@/game/pools/EnemyPool"
+import type { ProjectilePool } from "@/game/pools/ProjectilePool"
+import type { Enemy } from "@/game/entities/Enemy"
+import type { Boss } from "@/game/entities/Boss"
+import type { Targetable } from "@/game/systems/CombatSystem"
+import type { WeaponType } from "@/types/item"
+import type { EquippedWeaponInfo } from "@/types/events"
+import type { BasicAttackStats } from "@/data/basicAttack.config"
+import { cloneBasicAttackStats } from "@/data/basicAttack.config"
+import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
+import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
+import { MeleeCleave } from "@/game/systems/attacks/MeleeCleave"
+import { HitscanLightning } from "@/game/systems/attacks/HitscanLightning"
+import { applyHeroWeaponSynergy } from "@/game/systems/HeroWeaponSynergy"
+
+export interface BasicAttackContext {
+  scene: Phaser.Scene
+  player: Player
+  enemies: EnemyPool
+  projectiles: ProjectilePool
+  bosses?: { allBosses: readonly Targetable[] }
+  onEnemyKilled: (enemy: Enemy) => void
+  onBossKilled: (boss: Boss) => void
+}
+
+/**
+ * Owns the player's modular Basic Attack — the always-on, weapon-driven
+ * auto-attack that replaces the legacy hard-coded "base_arrow" emitter.
+ *
+ * Lifecycle:
+ *   1. RunScene constructs an instance with the cmd:start-run weapon info
+ *      (the seed comes from useGameState's `equipped.weapon` slot).
+ *   2. Hero-weapon synergy is applied once — modifies the BasicAttackStats
+ *      block (pierce, count) and/or player.attackSpeed directly.
+ *   3. RunScene calls `update(deltaMs)` every frame; the system gates on
+ *      cooldown and delegates to the resolved {@link AttackStrategy}.
+ *
+ * Cooldown scaling mirrors CombatSystem: effective = baseCooldown / attackSpeed.
+ */
+export class BasicAttackSystem {
+  private readonly ctx: BasicAttackContext
+  private readonly strategy: AttackStrategy
+  private readonly stats: BasicAttackStats
+  private readonly weaponType: WeaponType
+  private cooldownAccMs = 0
+
+  constructor(weaponInfo: EquippedWeaponInfo, ctx: BasicAttackContext) {
+    this.ctx = ctx
+    this.weaponType = weaponInfo.weaponType
+    this.stats = cloneBasicAttackStats(this.weaponType)
+    // Honour the bridge-supplied cooldown/range overrides so a future update
+    // (e.g. modifier rolls on the equipped weapon) flows through without
+    // touching this file.
+    this.stats.cooldownMs = weaponInfo.cooldown
+    this.stats.range = weaponInfo.range
+    this.strategy = makeStrategy(this.weaponType)
+
+    const synergyLabel = applyHeroWeaponSynergy(
+      ctx.player.heroId,
+      this.weaponType,
+      this.stats,
+      ctx.player,
+    )
+    if (synergyLabel !== null) {
+      console.log(`[BasicAttack] Synergy active — ${synergyLabel}`)
+    }
+  }
+
+  update(deltaMs: number): void {
+    const { player } = this.ctx
+    this.cooldownAccMs += deltaMs
+    const effective = this.stats.cooldownMs / Math.max(0.1, player.attackSpeed)
+    if (this.cooldownAccMs < effective) return
+
+    this.cooldownAccMs -= effective
+    if (this.cooldownAccMs > effective) {
+      // Cap the carry-over so a long pause/teardown can't fire a burst.
+      this.cooldownAccMs = effective
+    }
+
+    const attackCtx: AttackContext = {
+      scene: this.ctx.scene,
+      player: this.ctx.player,
+      enemies: this.ctx.enemies,
+      projectiles: this.ctx.projectiles,
+      bosses: this.ctx.bosses,
+      stats: this.stats,
+      onEnemyKilled: this.ctx.onEnemyKilled,
+      onBossKilled: this.ctx.onBossKilled,
+    }
+    this.strategy.execute(attackCtx)
+  }
+
+  reset(): void {
+    this.cooldownAccMs = 0
+  }
+
+  getWeaponType(): WeaponType {
+    return this.weaponType
+  }
+}
+
+const makeStrategy = (weaponType: WeaponType): AttackStrategy => {
+  switch (weaponType) {
+    case "bow":
+      return new ProjectileAttack()
+    case "staff":
+      return new HitscanLightning()
+    case "sword":
+      return new MeleeCleave("sword")
+    case "none":
+      return new MeleeCleave("none")
+  }
+}

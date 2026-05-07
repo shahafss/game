@@ -303,12 +303,6 @@ export const HudLayer = defineComponent({
               </div>
             )}
 
-            {/* Combat debug row */}
-            <div class={statsRowStyle}>
-              <StatPill label="FPS" value={combat.value.fps} />
-              <StatPill label="ORCS" value={combat.value.enemyCount} />
-              <StatPill label="SHOTS" value={combat.value.projectileCount} />
-            </div>
           </div>
 
           {/* ── Special Skill Button ── */}
@@ -336,24 +330,6 @@ export const HudLayer = defineComponent({
         </div>
       )
     }
-  },
-})
-
-// ─── Sub-components ───────────────────────────────────────────────────────────
-
-const StatPill = defineComponent({
-  name: "StatPill",
-  props: {
-    label: { type: String, required: true },
-    value: { type: [String, Number], required: true },
-  },
-  setup(props) {
-    return () => (
-      <div class={pillStyle}>
-        <span class={pillLabelStyle}>{props.label}</span>
-        <span class={pillValueStyle}>{props.value}</span>
-      </div>
-    )
   },
 })
 
@@ -530,36 +506,6 @@ const barValueStyle = css({
   fontVariantNumeric: "tabular-nums",
   minWidth: "4.5rem",
   textAlign: "right",
-})
-
-const statsRowStyle = css({
-  display: "flex",
-  gap: spacing.xs,
-  flexWrap: "wrap",
-})
-
-const pillStyle = css({
-  display: "inline-flex",
-  alignItems: "center",
-  gap: spacing.xs,
-  padding: `${spacing.xxs} ${spacing.sm}`,
-  background: colors.bgPanel,
-  border: `0.125rem solid ${colors.border}`,
-  borderRadius: radius.pill,
-  fontSize: fontSize.xs,
-  backdropFilter: "blur(0.375rem)",
-})
-
-const pillLabelStyle = css({
-  color: colors.textDim,
-  letterSpacing: "0.1em",
-  fontWeight: 700,
-})
-
-const pillValueStyle = css({
-  color: colors.gold,
-  fontWeight: 700,
-  fontVariantNumeric: "tabular-nums",
 })
 
 // ─── Dev Stats Panel ──────────────────────────────────────────────────────────

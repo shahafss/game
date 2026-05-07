@@ -1,21 +1,35 @@
 import * as Phaser from "phaser"
+import wpnSwordUrl from "@/assets/items/dex_sword.png"
+import wpnBowUrl from "@/assets/items/dex_bow.png"
+import wpnStaffUrl from "@/assets/items/dex_staff.png"
 import { Player } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { useGameState } from "@/composables/useGameState"
-import type { EquipSlot, Item } from "@/types/item"
+import { useGameState, createItem } from "@/composables/useGameState"
+import type { EquipSlot, Item, Rarity } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
+import type {
+  MidRunSnapshot,
+  LootSnapshot,
+  XpLootSnapshot,
+  GearLootSnapshot,
+  ChestLootSnapshot,
+} from "@/types/save"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { CombatSystem } from "@/game/systems/CombatSystem"
-import { SpawnDirector } from "@/game/systems/SpawnDirector"
+import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
+import { SpawnDirector, ELITE_TINT, ELITE_SCALE } from "@/game/systems/SpawnDirector"
 import { XpSystem } from "@/game/systems/XpSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
+import type { EquippedWeaponInfo } from "@/types/events"
+import { scaleEnemyStats, isBossWaveNumber } from "@/data/waves.config"
+import type { EnemyArchetype } from "@/data/waves.config"
 import { Enemy } from "@/game/entities/Enemy"
 import { Boss } from "@/game/entities/Boss"
 import { Chest } from "@/game/entities/Chest"
@@ -26,7 +40,44 @@ interface RunSceneData {
   stageId?: StageId
   difficulty?: Difficulty
   waveCount?: number
+  resumeSnapshot?: MidRunSnapshot
+  equippedWeapon?: EquippedWeaponInfo
 }
+
+interface EnemySerialized {
+  id: string
+  type: string
+  x: number
+  y: number
+  hp: number
+}
+
+/**
+ * Scratch entry for the loot serializer. Carries every field any LootSnapshot
+ * variant needs, so a single reusable object can describe an xp gem, a gear
+ * drop or a chest. Unused fields stay at their default — they're never
+ * serialized because the result snapshot is always built from a discriminator-
+ * matched factory.
+ */
+interface LootScratchEntry {
+  d: number
+  type: "xp" | "gear" | "chest"
+  x: number
+  y: number
+  value: number
+  baseId: string
+  rarity: Rarity
+}
+
+const HEARTBEAT_INTERVAL_MS = 7_000
+
+/** Distance-based serialization caps — bounds the JSON written to localStorage. */
+const SERIALIZE_ENEMY_CAP = 40
+const SERIALIZE_LOOT_CAP = 60
+
+/** Low-FPS guard: when actualFps stays below this for LOW_FPS_DWELL_MS, drop non-essential FX. */
+const LOW_FPS_THRESHOLD = 40
+const LOW_FPS_DWELL_MS = 3_000
 
 const WORLD_HALF = 1500
 const WORLD_MIN = -WORLD_HALF
@@ -53,6 +104,13 @@ const PROJECTILE_POOL_CAPACITY = 1024
 const GEM_POOL_CAPACITY = 1_000
 
 /**
+ * Stable comparator reused by both serializer scratch arrays. Module-scope
+ * so the same function instance is recycled across heartbeats — sort()
+ * calls won't allocate a fresh closure each time.
+ */
+const sortByDistance = (a: { d: number }, b: { d: number }): number => a.d - b.d
+
+/**
  * Module-level carrier for stage data across a scene.restart() boundary.
  * `scene.restart(data)` in Phaser 4 passes the payload straight into
  * `init(data)` — but we also stash it here as a safety net in case a
@@ -70,7 +128,7 @@ let pendingRunData: RunSceneData | null = null
  *
  * Control flow:
  *   lobby:   waitingForStart = true  → update() no-ops
- *   start:   cmd:start-run → scene.restart(data) → init → create → beginRun
+ *   start:   cmd:start-run → PhaserBridge.startRun() → scene.stop + scene.start → init → create → beginRun
  *   in-run:  normal update loop
  *   pause:   cmd:pause → scene.pause() + run:paused
  *   resume:  cmd:resume → scene.resume() + run:resumed
@@ -78,10 +136,8 @@ let pendingRunData: RunSceneData | null = null
  *   victory: last wave cleared → endRun(true) → run:ended (victory=true)
  *   restart: cmd:restart-run → scene.restart(currentData) → fresh boot
  *
- * Every `cmd:start-run` triggers a full `scene.restart()` so pools,
- * directors and the player entity are created from scratch. This is the
- * fix for the "frozen scene on new run" bug that happened when starting
- * a second run reused the paused, already-ended scene.
+ * Every `cmd:start-run` triggers a full `scene.stop() + scene.start()` so
+ * pools, directors and the player entity are created from scratch.
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player
@@ -92,6 +148,7 @@ export class RunScene extends Phaser.Scene {
   private enemies!: EnemyPool
   private projectiles!: ProjectilePool
   private combat!: CombatSystem
+  private basicAttack!: BasicAttackSystem
   private spawner!: SpawnDirector
   private xpSystem!: XpSystem
   private levelUpDir!: LevelUpDirector
@@ -106,8 +163,44 @@ export class RunScene extends Phaser.Scene {
   private playerHurtCooldownMs = 0
   private bossHurtCooldownMs = 0
   private runGold = 0
+  private runElapsedMs = 0
+  private heartbeatTimer: Phaser.Time.TimerEvent | null = null
   private runEnded = false
   private waitingForStart = true
+
+  /**
+   * Scratch buffers for the heartbeat serializer. Reused across heartbeats
+   * to keep the GC quiet — the serializer mutates entries in place rather
+   * than allocating fresh objects every 7 s. Safe because the JSON save is
+   * debounced to 250 ms (well before the next heartbeat fires).
+   */
+  private readonly enemySortScratch: Array<{ d: number; e: Enemy }> = []
+  private readonly enemyResultScratch: Array<EnemySerialized> = []
+  private readonly lootSortScratch: Array<LootScratchEntry> = []
+  private readonly lootResultScratch: Array<LootSnapshot> = []
+  /**
+   * Per-variant pools of result snapshots. The serializer mutates a slot
+   * from one of these pools and parks the reference into lootResultScratch
+   * — so even the per-entry result objects survive across heartbeats.
+   */
+  private readonly xpResultPool: XpLootSnapshot[] = []
+  private readonly gearResultPool: GearLootSnapshot[] = []
+  private readonly chestResultPool: ChestLootSnapshot[] = []
+  private xpPoolNext = 0
+  private gearPoolNext = 0
+  private chestPoolNext = 0
+
+  /** Last-emitted values, used to suppress redundant bridge events when nothing changed. */
+  private lastEmittedHp = -1
+  private lastEmittedHpMax = -1
+  private lastEmittedFps = -1
+  private lastEmittedEnemyCount = -1
+  private lastEmittedProjectileCount = -1
+
+  /** Low-FPS guard state — see tickLowFpsGuard(). */
+  private lowFpsDwellMs = 0
+  private recoveryDwellMs = 0
+  private particlesSuppressed = false
   /**
    * Set to true in create(), false at the top of shutdown().
    * Guards any post-teardown callbacks (update loop, stale bridge closures)
@@ -121,9 +214,27 @@ export class RunScene extends Phaser.Scene {
   private currentDifficulty: Difficulty = "normal"
   private currentWaveCount: number | undefined = undefined
   private shouldAutoStart = false
+  private resumeSnapshot: MidRunSnapshot | null = null
+  private needsHudSync = false
+  private currentEquippedWeapon: EquippedWeaponInfo | null = null
 
   constructor() {
     super({ key: "RunScene" })
+  }
+
+  /**
+   * Loads the equipped-weapon paper-doll textures. Phaser's loader dedupes
+   * by key, so re-running on each scene start is harmless.
+   */
+  preload(): void {
+    this.load.on("loaderror", (file: { src: string; key: string }) => {
+      console.error(`[RunScene] Asset load failed — key="${file.key}" src="${file.src}"`)
+    })
+    // Use Vite-resolved module URLs so the bundler guarantees the file exists
+    // and handles cache-busting in production builds.
+    if (!this.textures.exists("wpn_sword")) this.load.image("wpn_sword", wpnSwordUrl)
+    if (!this.textures.exists("wpn_bow")) this.load.image("wpn_bow", wpnBowUrl)
+    if (!this.textures.exists("wpn_staff")) this.load.image("wpn_staff", wpnStaffUrl)
   }
 
   /**
@@ -137,6 +248,8 @@ export class RunScene extends Phaser.Scene {
       stageId: data.stageId ?? pendingRunData?.stageId,
       difficulty: data.difficulty ?? pendingRunData?.difficulty,
       waveCount: data.waveCount ?? pendingRunData?.waveCount,
+      resumeSnapshot: data.resumeSnapshot ?? pendingRunData?.resumeSnapshot,
+      equippedWeapon: data.equippedWeapon ?? pendingRunData?.equippedWeapon,
     }
     pendingRunData = null
 
@@ -144,9 +257,13 @@ export class RunScene extends Phaser.Scene {
       this.currentStageId = incoming.stageId
       this.currentDifficulty = incoming.difficulty
       this.currentWaveCount = incoming.waveCount
+      this.resumeSnapshot = incoming.resumeSnapshot ?? null
+      this.currentEquippedWeapon = incoming.equippedWeapon ?? null
       this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
+      this.resumeSnapshot = null
+      this.currentEquippedWeapon = null
       this.shouldAutoStart = false
     }
   }
@@ -160,11 +277,24 @@ export class RunScene extends Phaser.Scene {
     this.isActive = true
 
     this.runEnded = false
-    this.runGold = 0
+    // Seed gold/elapsed from snapshot immediately so the first heartbeat is accurate.
+    this.runGold = this.resumeSnapshot?.collectedGold ?? 0
+    this.runElapsedMs = this.resumeSnapshot?.elapsedTime ?? 0
+    this.heartbeatTimer = null
     this.lastHpEmit = 0
     this.lastCombatEmit = 0
     this.playerHurtCooldownMs = 0
     this.bossHurtCooldownMs = 0
+    // Reset redundant-emit guards so the first frame of a run always pushes
+    // current values to the HUD instead of being suppressed by stale memos.
+    this.lastEmittedHp = -1
+    this.lastEmittedHpMax = -1
+    this.lastEmittedFps = -1
+    this.lastEmittedEnemyCount = -1
+    this.lastEmittedProjectileCount = -1
+    this.lowFpsDwellMs = 0
+    this.recoveryDwellMs = 0
+    this.particlesSuppressed = false
 
     this.buildTileTexture()
     this.buildParticleTexture()
@@ -205,36 +335,32 @@ export class RunScene extends Phaser.Scene {
       bosses: this.bossDir,
     })
 
-    this.levelUpDir = new LevelUpDirector(this, this.player, this.combat, () => {
-      this.resetAllInputs()
+    // Modular Basic Attack — strategy is selected from the equipped weapon's
+    // WeaponType (passed through cmd:start-run). On a cold boot (no payload),
+    // fall back to the bare-fist "none" archetype so the system is always
+    // ready to fire the moment the run begins.
+    const weaponInfo: EquippedWeaponInfo = this.currentEquippedWeapon ?? {
+      weaponType: "none",
+      damage: 0,
+      cooldown: 600,
+      range: 70,
+    }
+    this.basicAttack = new BasicAttackSystem(weaponInfo, {
+      scene: this,
+      player: this.player,
+      enemies: this.enemies,
+      projectiles: this.projectiles,
+      bosses: this.bossDir,
+      onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+      onBossKilled: (boss) => this.onBossKilled(boss),
     })
-    this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
-
-    this.spawner = new SpawnDirector(this, this.enemies, this.player, {
-      worldMin: WORLD_MIN,
-      worldMax: WORLD_MAX,
-      bossDir: this.bossDir,
-      maxWave: this.currentWaveCount,
-      onVictory: () => this.endRun(true),
-    })
-
-    this.specialSkills = new SpecialSkillSystem(
-      this,
-      this.player,
-      this.enemies,
-      this.projectiles,
-      { onEnemyKilled: (enemy) => this.onEnemyKilled(enemy) }
-    )
-
-    this.wireOverlaps()
-    this.wireCommands()
-    this.wireEscKey()
 
     const gameState = useGameState()
 
-    // Keep player stats in sync with meta-game gear changes ONLY while
-    // waiting for start — during a run, gear changes should not reset
-    // run bonuses (addRunBonus/addRunMultiplier are cumulative).
+    // Subscribe BEFORE LevelUpDirector so the immediate callback applies
+    // base stats first; LevelUpDirector then stacks run bonuses on top.
+    // Without this ordering, the immediate subscribe call would overwrite
+    // run bonuses that LevelUpDirector had just applied from the snapshot.
     const unsubState = gameState.subscribe((snapshot) => {
       if (this.waitingForStart) {
         this.player.applyStats(snapshot.stats)
@@ -251,11 +377,68 @@ export class RunScene extends Phaser.Scene {
     })
     this.unsubs.push(unsubLoot)
 
+    this.levelUpDir = new LevelUpDirector(
+      this,
+      this.player,
+      this.combat,
+      () => {
+        this.resetAllInputs()
+        // Milestone save: capture state right after each level-up card is applied.
+        this.emitHeartbeat()
+      },
+      this.resumeSnapshot
+        ? {
+            level: this.resumeSnapshot.currentLevel,
+            xp: this.resumeSnapshot.currentXp,
+            upgrades: this.resumeSnapshot.activeUpgrades,
+            pendingChoiceKeys: this.resumeSnapshot.pendingLevelUpChoices,
+          }
+        : undefined,
+      // Milestone save when a level-up fires: persists the pending card keys
+      // so a refresh during the modal restores the same offer, not a re-roll.
+      () => this.emitHeartbeat()
+    )
+    this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
+
+    this.spawner = new SpawnDirector(this, this.enemies, this.player, {
+      worldMin: WORLD_MIN,
+      worldMax: WORLD_MAX,
+      bossDir: this.bossDir,
+      maxWave: this.currentWaveCount,
+      onVictory: () => this.endRun(true),
+      initialWave: this.resumeSnapshot?.currentWave,
+      // When resuming, enemies come from the snapshot — skip the auto-spawn.
+      skipInitialSpawn: this.resumeSnapshot !== null,
+      // Milestone save: capture state at each wave clear.
+      onWaveCleared: () => this.emitHeartbeat(),
+      // Forward selected difficulty so SpawnDirector can flip into Extreme
+      // mode for "hard" runs (5× spawn rate, wave-10 density floor).
+      difficulty: this.currentDifficulty,
+    })
+
+    this.specialSkills = new SpecialSkillSystem(
+      this,
+      this.player,
+      this.enemies,
+      this.projectiles,
+      { onEnemyKilled: (enemy) => this.onEnemyKilled(enemy) }
+    )
+
+    this.wireOverlaps()
+    this.wireCommands()
+    this.wireEscKey()
+
     // Use .once() with explicit `this` binding — both SHUTDOWN (fires on
     // scene.start/scene.stop) and DESTROY (fires on game.destroy) trigger
     // cleanup. The idempotent guard inside shutdown() makes double-calls safe.
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this)
     this.events.once(Phaser.Scenes.Events.DESTROY, this.shutdown, this)
+
+    // Reconstruct persisted entities before gameplay begins so enemy/loot
+    // pools are populated from the snapshot instead of starting empty.
+    if (this.resumeSnapshot) {
+      this.reconstructEntities(this.resumeSnapshot)
+    }
 
     // If this (re)boot carried stage data, begin the run immediately.
     // Otherwise we're on the initial cold boot and sit idle in the lobby.
@@ -278,11 +461,288 @@ export class RunScene extends Phaser.Scene {
   /** Transitions from lobby-idle to active gameplay. */
   private beginRun(): void {
     this.waitingForStart = false
+
+    // Hero position and HP are the only things left to apply at this point.
+    // Gold, elapsed time, level/XP and upgrades are all seeded earlier in create().
+    if (this.resumeSnapshot) {
+      this.player.container.setPosition(
+        this.resumeSnapshot.heroPosition.x,
+        this.resumeSnapshot.heroPosition.y
+      )
+      this.player.hp = Math.min(this.resumeSnapshot.currentHp, this.player.maxHp)
+      this.resumeSnapshot = null
+    }
+
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
     this.player.updateAppearance(this.readEquippedSnapshot())
     this.emitHpNow()
     this.emitStatsNow()
+
+    this.heartbeatTimer = this.time.addEvent({
+      delay: HEARTBEAT_INTERVAL_MS,
+      loop: true,
+      callback: this.emitHeartbeat,
+      callbackScope: this,
+    })
+
     phaserBridge.emit("run:started", {})
+    // Defer HUD state sync to the first update() tick so Vue components have
+    // had time to mount their bridge listeners before the events fire.
+    this.needsHudSync = true
+  }
+
+  /**
+   * Re-broadcasts all HUD-relevant state on the first update() tick after
+   * beginRun(). This ensures Vue components have finished mounting their
+   * bridge listeners before they receive wave/XP/weapon/HP events.
+   * Without this, a resumed run would show stale values until the next
+   * periodic emit.
+   */
+  private syncHudState(): void {
+    const wave = this.spawner.currentWave
+    phaserBridge.emit("run:wave-changed", { wave, isBossWave: isBossWaveNumber(wave) })
+    this.levelUpDir.forceEmitCurrentState()
+    this.emitHpNow()
+    this.emitStatsNow()
+    // Replay each picked upgrade so PauseOverlay skill chips appear.
+    for (const cardKey of this.levelUpDir.getActiveUpgradesSnapshot()) {
+      phaserBridge.emit("run:levelup-applied", { cardKey })
+    }
+    // If the snapshot had a level-up modal open, re-show it with the same
+    // fixed card set so the player cannot re-roll by refreshing.
+    this.levelUpDir.restoreOffer()
+  }
+
+  /** Compiles and persists the current run state as a MidRunSnapshot. */
+  private emitHeartbeat(): void {
+    if (!this.isActive || this.waitingForStart || this.runEnded) return
+    if (!this.currentStageId) return
+
+    const enemies = this.serializeEnemies()
+    const loot = this.serializeLoot()
+
+    const snapshot: MidRunSnapshot = {
+      stageId: this.currentStageId,
+      difficulty: this.currentDifficulty,
+      elapsedTime: this.runElapsedMs,
+      heroPosition: { x: this.player.container.x, y: this.player.container.y },
+      currentHp: this.player.hp,
+      currentXp: this.levelUpDir.getCurrentXp(),
+      currentLevel: this.levelUpDir.getCurrentLevel(),
+      collectedGold: this.runGold,
+      activeUpgrades: this.levelUpDir.getActiveUpgradesSnapshot(),
+      currentWave: this.spawner.currentWave,
+      enemies,
+      loot,
+      pendingLevelUpChoices: this.levelUpDir.getPendingChoiceKeys(),
+    }
+
+    phaserBridge.emit("run:heartbeat", { snapshot })
+    useGameState().setActiveRun(snapshot)
+  }
+
+  /**
+   * Walks every alive enemy, ranks by squared distance to the player,
+   * keeps the closest SERIALIZE_ENEMY_CAP, and writes them into a reused
+   * scratch result array with rounded x/y/hp. Zero per-call object
+   * allocations once the scratch has warmed up.
+   */
+  private serializeEnemies(): ReadonlyArray<EnemySerialized> {
+    const px = this.player.container.x
+    const py = this.player.container.y
+
+    const sortScratch = this.enemySortScratch
+    let count = 0
+
+    const all = this.enemies.all
+    for (let i = 0; i < all.length; i++) {
+      const enemy = all[i]
+      if (!enemy.alive || enemy.archetypeId === null) continue
+      const dx = enemy.sprite.x - px
+      const dy = enemy.sprite.y - py
+      const d = dx * dx + dy * dy
+      if (count < sortScratch.length) {
+        const slot = sortScratch[count]
+        slot.d = d
+        slot.e = enemy
+      } else {
+        sortScratch.push({ d, e: enemy })
+      }
+      count++
+    }
+    sortScratch.length = count
+    sortScratch.sort(sortByDistance)
+
+    const limit = count < SERIALIZE_ENEMY_CAP ? count : SERIALIZE_ENEMY_CAP
+    const result = this.enemyResultScratch
+    for (let i = 0; i < limit; i++) {
+      const enemy = sortScratch[i].e
+      let slot = result[i]
+      if (slot === undefined) {
+        slot = { id: "", type: "", x: 0, y: 0, hp: 0 }
+        result.push(slot)
+      }
+      slot.id = String(i)
+      // archetypeId is non-null by the alive-filter above; coalesce satisfies the type checker.
+      slot.type = enemy.archetypeId ?? "regular"
+      slot.x = Math.round(enemy.sprite.x)
+      slot.y = Math.round(enemy.sprite.y)
+      slot.hp = Math.round(enemy.hp)
+    }
+    result.length = limit
+    return result
+  }
+
+  /**
+   * Same scratch+cap pattern as serializeEnemies, but unioned across
+   * xp gems, gear drops and chests — all measured against the player and
+   * truncated to SERIALIZE_LOOT_CAP closest entries.
+   */
+  private serializeLoot(): ReadonlyArray<LootSnapshot> {
+    const px = this.player.container.x
+    const py = this.player.container.y
+
+    const sortScratch = this.lootSortScratch
+    let count = 0
+
+    const writeEntry = (
+      type: "xp" | "gear" | "chest",
+      x: number,
+      y: number,
+      value: number,
+      baseId: string,
+      rarity: Rarity,
+    ): void => {
+      const dx = x - px
+      const dy = y - py
+      const d = dx * dx + dy * dy
+      if (count < sortScratch.length) {
+        const slot = sortScratch[count]
+        slot.d = d
+        slot.type = type
+        slot.x = x
+        slot.y = y
+        slot.value = value
+        slot.baseId = baseId
+        slot.rarity = rarity
+      } else {
+        sortScratch.push({ d, type, x, y, value, baseId, rarity })
+      }
+      count++
+    }
+
+    this.xpSystem.forEachAliveGem((x, y, value) => {
+      writeEntry("xp", x, y, value, "", "common")
+    })
+    this.gearDrops.forEachAliveDrop((item, x, y) => {
+      writeEntry("gear", x, y, 0, item.baseId, item.rarity)
+    })
+    this.bossDir.forEachAliveChest((x, y) => {
+      writeEntry("chest", x, y, 0, "", "common")
+    })
+
+    sortScratch.length = count
+    sortScratch.sort(sortByDistance)
+
+    const limit = count < SERIALIZE_LOOT_CAP ? count : SERIALIZE_LOOT_CAP
+    const result = this.lootResultScratch
+    // Reset per-variant pool cursors — every heartbeat replays from index 0.
+    this.xpPoolNext = 0
+    this.gearPoolNext = 0
+    this.chestPoolNext = 0
+    for (let i = 0; i < limit; i++) {
+      const e = sortScratch[i]
+      const x = Math.round(e.x)
+      const y = Math.round(e.y)
+      // Variant-specific result pools keep the discriminated union honest:
+      // each slot in a pool always has the same `type` literal, so mutation
+      // can't corrupt the narrow that consumers downstream rely on.
+      if (e.type === "xp") {
+        result[i] = this.acquireXpResult(x, y, e.value)
+      } else if (e.type === "gear") {
+        result[i] = this.acquireGearResult(x, y, e.baseId, e.rarity)
+      } else {
+        result[i] = this.acquireChestResult(x, y)
+      }
+    }
+    result.length = limit
+    return result
+  }
+
+  private acquireXpResult(x: number, y: number, value: number): XpLootSnapshot {
+    const idx = this.xpPoolNext++
+    let slot = this.xpResultPool[idx]
+    if (slot === undefined) {
+      slot = { type: "xp", value, x, y }
+      this.xpResultPool.push(slot)
+      return slot
+    }
+    slot.value = value
+    slot.x = x
+    slot.y = y
+    return slot
+  }
+
+  private acquireGearResult(x: number, y: number, baseId: string, rarity: Rarity): GearLootSnapshot {
+    const idx = this.gearPoolNext++
+    let slot = this.gearResultPool[idx]
+    if (slot === undefined) {
+      slot = { type: "gear", baseId, rarity, x, y }
+      this.gearResultPool.push(slot)
+      return slot
+    }
+    slot.baseId = baseId
+    slot.rarity = rarity
+    slot.x = x
+    slot.y = y
+    return slot
+  }
+
+  private acquireChestResult(x: number, y: number): ChestLootSnapshot {
+    const idx = this.chestPoolNext++
+    let slot = this.chestResultPool[idx]
+    if (slot === undefined) {
+      slot = { type: "chest", x, y }
+      this.chestResultPool.push(slot)
+      return slot
+    }
+    slot.x = x
+    slot.y = y
+    return slot
+  }
+
+  /**
+   * Re-populates enemy and loot pools from a persisted snapshot.
+   * Called during create(), before beginRun(), so entities are ready from frame 1.
+   * SpawnDirector is set to skipInitialSpawn, so these are the only enemies for
+   * this wave — no double-spawn occurs.
+   */
+  private reconstructEntities(snapshot: MidRunSnapshot): void {
+    for (const saved of snapshot.enemies) {
+      const enemy = this.enemies.acquire()
+      if (!enemy) break
+      const archetype = saved.type as EnemyArchetype
+      const stats = scaleEnemyStats(archetype, snapshot.currentWave)
+      // Use wave-scaled stats but restore exact surviving HP from the snapshot.
+      enemy.spawn({ x: saved.x, y: saved.y, ...stats, hp: saved.hp })
+      enemy.archetypeId = archetype
+      if (archetype === "elite") {
+        enemy.isElite = true
+        enemy.sprite.setTint(ELITE_TINT)
+        enemy.sprite.setScale(ELITE_SCALE)
+      }
+    }
+
+    for (const saved of snapshot.loot) {
+      if (saved.type === "xp") {
+        this.xpSystem.spawnGem(saved.x, saved.y, saved.value)
+      } else if (saved.type === "gear") {
+        const item = createItem({ baseId: saved.baseId, rarity: saved.rarity })
+        this.gearDrops.spawnDropFromSave(saved.x, saved.y, item)
+      } else if (saved.type === "chest") {
+        this.bossDir.spawnChest(saved.x, saved.y)
+      }
+    }
   }
 
   /**
@@ -303,8 +763,8 @@ export class RunScene extends Phaser.Scene {
   /** Wire all Vue→Phaser command bridge listeners. */
   private wireCommands(): void {
     // NOTE: cmd:start-run is intentionally NOT wired here. It lives in
-    // GameRoot.ts where it survives scene shutdown/restart cycles and drives
-    // the SceneManager directly (game.scene.stop + game.scene.start).
+    // PhaserBridge.bootEngine() where it survives scene shutdown/restart
+    // cycles and drives the SceneManager directly (scene.stop + scene.start).
 
     this.unsubs.push(this.specialSkills.wireCommand())
 
@@ -314,6 +774,7 @@ export class RunScene extends Phaser.Scene {
         stageId: this.currentStageId,
         difficulty: this.currentDifficulty,
         waveCount: this.currentWaveCount,
+        equippedWeapon: this.currentEquippedWeapon ?? undefined,
       })
     })
     this.unsubs.push(unsubRestart)
@@ -329,6 +790,9 @@ export class RunScene extends Phaser.Scene {
       if (this.waitingForStart || this.runEnded) return
       if (!this.scene.isPaused()) {
         this.resetAllInputs()
+        // Save a snapshot before pausing so if the user closes the app
+        // while paused, we have the latest state.
+        this.emitHeartbeat()
         this.scene.pause()
         phaserBridge.emit("run:paused", {})
       }
@@ -374,6 +838,13 @@ export class RunScene extends Phaser.Scene {
   update(_time: number, delta: number): void {
     if (!this.isActive || this.waitingForStart || this.runEnded) return
 
+    if (this.needsHudSync) {
+      this.needsHudSync = false
+      this.syncHudState()
+    }
+
+    this.runElapsedMs += delta
+
     const effectiveDelta = delta * this.specialSkills.timeScale
 
     const vector = this.input$.readVector(this.vectorScratch)
@@ -384,6 +855,7 @@ export class RunScene extends Phaser.Scene {
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update()
     this.combat.update(effectiveDelta)
+    this.basicAttack.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
     this.bossDir.update(effectiveDelta)
     this.spawner.update(effectiveDelta)
@@ -403,8 +875,44 @@ export class RunScene extends Phaser.Scene {
       this.emitCombatStats()
     }
 
+    this.tickLowFpsGuard(delta)
+
     if (this.player.hp <= 0) {
       this.endRun(false)
+    }
+  }
+
+  /**
+   * Mobile thermal-throttling shield. Independent dwell counters so the
+   * "drop FX" and "restore FX" transitions both require LOW_FPS_DWELL_MS
+   * of consistent FPS — hysteresis stops borderline devices from flipping
+   * particle visibility every other second.
+   */
+  private tickLowFpsGuard(delta: number): void {
+    const fps = this.game.loop.actualFps
+    const isLow = fps < LOW_FPS_THRESHOLD
+    if (isLow) {
+      this.recoveryDwellMs = 0
+      if (!this.particlesSuppressed) {
+        this.lowFpsDwellMs += delta
+        if (this.lowFpsDwellMs >= LOW_FPS_DWELL_MS) {
+          this.particlesSuppressed = true
+          this.deathEmitter.setVisible(false)
+          this.bossDir.setParticlesEnabled(false)
+          console.warn(`[perf] Low FPS dwell — suppressing non-essential FX (fps=${Math.round(fps)})`)
+        }
+      }
+    } else {
+      this.lowFpsDwellMs = 0
+      if (this.particlesSuppressed) {
+        this.recoveryDwellMs += delta
+        if (this.recoveryDwellMs >= LOW_FPS_DWELL_MS) {
+          this.particlesSuppressed = false
+          this.deathEmitter.setVisible(true)
+          this.bossDir.setParticlesEnabled(true)
+          this.recoveryDwellMs = 0
+        }
+      }
     }
   }
 
@@ -539,7 +1047,7 @@ export class RunScene extends Phaser.Scene {
     const y = enemy.sprite.y
     const xp = enemy.xpValue
     const isElite = enemy.isElite
-    this.deathEmitter.explode(6, x, y)
+    if (!this.particlesSuppressed) this.deathEmitter.explode(6, x, y)
     this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave)
     this.enemies.release(enemy)
     this.xpSystem.spawnGem(x, y, xp)
@@ -570,6 +1078,15 @@ export class RunScene extends Phaser.Scene {
     this.runEnded = true
     // Prevent any stale callbacks from accessing systems after this point.
     this.isActive = false
+
+    // Stop the heartbeat — the run is over, no more snapshots needed.
+    if (this.heartbeatTimer) {
+      this.heartbeatTimer.destroy()
+      this.heartbeatTimer = null
+    }
+
+    // Clear the persisted mid-run snapshot now that the run has ended normally.
+    useGameState().clearActiveRun()
 
     // Halt spawning and pause physics immediately — no more game-state changes
     // should happen between now and scene teardown.
@@ -687,10 +1204,14 @@ export class RunScene extends Phaser.Scene {
   // ─── Bridge helpers ───────────────────────────────────────────────────────
 
   private emitHpNow(): void {
-    phaserBridge.emit("run:hp-changed", {
-      hp: this.player.hp,
-      max: this.player.maxHp,
-    })
+    const hp = this.player.hp
+    const max = this.player.maxHp
+    // Suppress redundant ticks when neither value moved — the HUD HP bar
+    // and HpFill width derive entirely from these two numbers.
+    if (hp === this.lastEmittedHp && max === this.lastEmittedHpMax) return
+    this.lastEmittedHp = hp
+    this.lastEmittedHpMax = max
+    phaserBridge.emit("run:hp-changed", { hp, max })
   }
 
   emitStatsNow(): void {
@@ -709,11 +1230,20 @@ export class RunScene extends Phaser.Scene {
   }
 
   private emitCombatStats(): void {
-    phaserBridge.emit("run:combat-stats", {
-      fps: Math.round(this.game.loop.actualFps),
-      enemyCount: this.enemies.countAlive(),
-      projectileCount: this.projectiles.countAlive(),
-    })
+    const fps = Math.round(this.game.loop.actualFps)
+    const enemyCount = this.enemies.countAlive()
+    const projectileCount = this.projectiles.countAlive()
+    if (
+      fps === this.lastEmittedFps &&
+      enemyCount === this.lastEmittedEnemyCount &&
+      projectileCount === this.lastEmittedProjectileCount
+    ) {
+      return
+    }
+    this.lastEmittedFps = fps
+    this.lastEmittedEnemyCount = enemyCount
+    this.lastEmittedProjectileCount = projectileCount
+    phaserBridge.emit("run:combat-stats", { fps, enemyCount, projectileCount })
   }
 
   // ─── State helpers ────────────────────────────────────────────────────────
@@ -817,6 +1347,10 @@ export class RunScene extends Phaser.Scene {
     // commands while the scene is tearing down.
     for (const unsub of this.unsubs) unsub()
     this.unsubs.length = 0
+
+    // Nullify heartbeat reference — Phaser's Clock.shutdown() will destroy
+    // all timer events, but clearing the reference prevents any stale access.
+    this.heartbeatTimer = null
 
     // Belt-and-suspenders: cancel any pending timer callbacks (e.g., a queued
     // scene pause) before Phaser's Clock shutdown removes them anyway.

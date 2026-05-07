@@ -1,6 +1,6 @@
 import * as Phaser from "phaser"
 import type { CharacterStats, StatBlock } from "@/types/character"
-import type { EquipSlot, Item } from "@/types/item"
+import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import {
   buildPlayerLayers,
@@ -14,8 +14,10 @@ import { getGlowConfig, getGlowTierKey, type GlowTierKey } from "@/styles/tokens
 /**
  * Slot whose enhancement level participates in the glow system.
  * Jewelry (ring, amulet) is intentionally excluded — see `updateAppearance`.
+ * Weapon slot was removed along with the procedural weapon layer; the PNG
+ * sprite handles its own visual, so only armor participates here.
  */
-type GlowSlot = "weapon" | "armor"
+type GlowSlot = "armor"
 
 /**
  * Per-tier pulse ranges for the additive aura sprite.
@@ -42,6 +44,31 @@ const GLOW_TEXTURE_KEY = "glow_mask"
 
 const BODY_RADIUS = 22
 
+/**
+ * Maps the WeaponType discriminator to the Phaser texture key loaded in
+ * RunScene.preload. Unmapped types ("none") render no sprite — the slot is
+ * either empty or a fallback fist attack.
+ */
+const WEAPON_TYPE_TEXTURE: Partial<Record<WeaponType, string>> = {
+  sword: "wpn_sword",
+  bow: "wpn_bow",
+  staff: "wpn_staff",
+}
+
+/** Local-container offset placing the weapon at the warrior's right-hand grip. */
+const WEAPON_HAND_X = 16
+const WEAPON_HAND_Y = -6
+/**
+ * PNGs are 256×256 icon assets. 0.3 → ~77px which is ~1.75× the player body
+ * height (44px), giving a clearly visible held-weapon silhouette without
+ * dwarfing the character. Tune downward if it feels too large in practice.
+ */
+const WEAPON_SPRITE_SCALE = 0.3
+/** Subtle breathing range — keeps the weapon "alive" without distracting from combat. */
+const WEAPON_SWAY_Y_DELTA = 1.6
+const WEAPON_SWAY_ROT = 0.07
+const WEAPON_SWAY_DURATION_MS = 1400
+
 export interface EquippedSnapshot {
   inventory: readonly Item[]
   equipped: Partial<Record<EquipSlot, ItemId>>
@@ -61,6 +88,8 @@ export interface EquippedSnapshot {
  */
 export class Player {
   readonly container: Phaser.GameObjects.Container
+  /** Hero archetype ("warrior" | "mage" | "archer"). Used for synergy lookups. */
+  readonly heroId: string
   hp: number
   maxHp: number
   def: number
@@ -74,8 +103,19 @@ export class Player {
   private readonly layers: BuiltLayers
   private readonly animator: PlayerAnimator
   private facingX = 1
+  private currentWeaponType: WeaponType | undefined = undefined
   private hurtFlashMs = 0
   private readonly scene: Phaser.Scene
+
+  /**
+   * The actual paper-doll weapon visual (sword/bow/staff PNG). Sits on top of
+   * the rarity-tinted weapon primitives so the player can immediately read
+   * which weapon archetype they're holding. Hidden when no weapon is equipped.
+   */
+  readonly weaponSprite: Phaser.GameObjects.Sprite
+  private weaponSwayTween: Phaser.Tweens.Tween | null = null
+  /** Cached to avoid redundant setTexture calls when state pings without a real change. */
+  private currentWeaponTextureKey: string | null = null
 
   /**
    * Dirty-check key: encodes equipped weapon + armor IDs and their levels.
@@ -92,6 +132,7 @@ export class Player {
 
   constructor(scene: Phaser.Scene, x: number, y: number, stats: CharacterStats, heroId = "warrior") {
     this.scene = scene
+    this.heroId = heroId
     this.maxHp = Math.round(stats.hp)
     this.hp = this.maxHp
     this.def = stats.def
@@ -103,7 +144,7 @@ export class Player {
     this.pickupRadius = stats.pickupRadius
 
     this.layers = buildPlayerLayers(scene, heroId)
-    this.animator = new PlayerAnimator(this.layers)
+    this.animator = new PlayerAnimator(scene, this.layers)
 
     this.container = scene.add.container(
       x,
@@ -119,6 +160,35 @@ export class Player {
     body.setCircle(BODY_RADIUS, -BODY_RADIUS, -BODY_RADIUS)
     body.setAllowGravity(false)
     body.setImmovable(true)
+
+    // Equipped-weapon paper-doll sprite. Appended LAST so it renders above
+    // the body/armor/head primitives but below any HUD (HUD lives outside
+    // this container). Container.scaleX flips it for free when facing left.
+    this.weaponSprite = scene.add.sprite(WEAPON_HAND_X, WEAPON_HAND_Y, "wpn_sword")
+    this.weaponSprite.setScale(WEAPON_SPRITE_SCALE)
+    this.weaponSprite.setVisible(false)
+    this.container.add(this.weaponSprite)
+
+    // Subtle perpetual sway/breathing — sells the weapon as a held object
+    // rather than a static decal. Tween targets the sprite's local x/y/rot
+    // so it composes with container.scaleX flip without extra work.
+    this.weaponSwayTween = scene.tweens.add({
+      targets: this.weaponSprite,
+      y: { from: WEAPON_HAND_Y, to: WEAPON_HAND_Y - WEAPON_SWAY_Y_DELTA },
+      rotation: { from: -WEAPON_SWAY_ROT * 0.5, to: WEAPON_SWAY_ROT },
+      duration: WEAPON_SWAY_DURATION_MS,
+      ease: "Sine.InOut",
+      yoyo: true,
+      repeat: -1,
+    })
+
+    this.animator.initWeaponSprite(
+      this.weaponSprite,
+      this.weaponSwayTween,
+      WEAPON_HAND_X,
+      WEAPON_HAND_Y,
+      WEAPON_SPRITE_SCALE
+    )
 
     this.animator.update(0, false)
   }
@@ -161,13 +231,9 @@ export class Player {
     }
   }
 
-  /**
-   * Trigger the one-shot attack clip. We feed the world-space direction
-   * so the weapon swings toward the target even when the player is
-   * facing the opposite way.
-   */
-  playAttack(dirX: number): void {
-    this.animator.triggerAttack(this.facingX === 1 ? dirX : -dirX)
+  /** Trigger the one-shot attack clip with weapon-type-specific animation. */
+  playAttack(): void {
+    this.animator.triggerAttack(this.currentWeaponType)
   }
 
   takeDamage(amount: number): void {
@@ -225,20 +291,19 @@ export class Player {
     const ringItem = lookupEquipped(inv, snapshot.equipped.ring)
 
     // ── Visibility + tint (cheap property writes — always run) ───────────
-    this.applyLayer(weaponItem, this.layers.weapon)
     this.applyLayer(armorItem, this.layers.armor)
     this.applyLayer(amuletItem, this.layers.boots)
     this.applyLayer(ringItem, this.layers.head)
 
-    // ── Dirty check (sprite/tween churn — only when equipment/levels change) ─
-    // Key encodes weapon + armor IDs and levels; ring/amulet are excluded
-    // because jewelry never receives a glow regardless of their enhancement level.
-    const glowKey = buildGlowKey(weaponItem, armorItem)
+    // Resolve equipped weapon → PNG sprite. Weapon layer is gone; the sprite
+    // is the sole weapon visual. Body/armor/head primitives are unaffected.
+    this.applyWeaponSprite(weaponItem)
+
+    // ── Dirty check — only armor participates in the glow system now ─────
+    const glowKey = buildGlowKey(armorItem)
     if (glowKey === this.lastGlowKey) return
     this.lastGlowKey = glowKey
 
-    // ── Apply pulsing additive aura to weapon + armor only ───────────────
-    this.applyGlowWithPulse("weapon", this.layers.weapon, weaponItem)
     this.applyGlowWithPulse("armor", this.layers.armor, armorItem)
   }
 
@@ -330,6 +395,32 @@ export class Player {
     }
   }
 
+  /**
+   * Resolves the equipped weapon's WeaponType → texture key and shows/hides
+   * the PNG sprite. Weapon primitives no longer exist — this sprite is the
+   * only weapon visual.
+   */
+  private applyWeaponSprite(item: Item | null): void {
+    const textureKey = item?.weaponType
+      ? WEAPON_TYPE_TEXTURE[item.weaponType] ?? null
+      : null
+
+    if (textureKey === null) {
+      this.weaponSprite.setVisible(false)
+      this.currentWeaponTextureKey = null
+      this.currentWeaponType = undefined
+      return
+    }
+
+    if (this.currentWeaponTextureKey !== textureKey) {
+      this.weaponSprite.setTexture(textureKey)
+      this.currentWeaponTextureKey = textureKey
+      this.currentWeaponType = item?.weaponType
+      console.log(`[PaperDoll] hero=${this.heroId} texture=${textureKey}`)
+    }
+    this.weaponSprite.setAlpha(1).setVisible(true)
+  }
+
   private applyLayer(
     item: Item | null,
     layer: { setVisible(v: boolean): void; setTint(c: number): void }
@@ -385,6 +476,16 @@ export class Player {
   }
 
   destroy(): void {
+    this.animator.destroy()
+
+    // Stop the weapon sway tween before the container destroys the sprite —
+    // a live tween targeting a released GameObject keeps ticking and throws.
+    if (this.weaponSwayTween) {
+      this.weaponSwayTween.stop()
+      this.weaponSwayTween.remove()
+      this.weaponSwayTween = null
+    }
+
     // Stop all glow tweens + destroy aura sprites before container teardown
     // to prevent dangling tween updates against released GameObjects.
     for (const tw of this.glowTweens.values()) {
@@ -411,15 +512,8 @@ const lookupEquipped = (inventory: readonly Item[], id: ItemId | undefined): Ite
 }
 
 /**
- * Builds a compact string key that uniquely encodes the weapon + armor
- * equipment state (IDs + levels). Used by the dirty-check in
- * `updateAppearance` to skip redundant sprite/tween churn.
- * Ring and amulet are intentionally excluded — they never contribute glows.
- *
- * Format: `w:<id>:<level>|a:<id>:<level>` (e.g. `w:sword_1:10|a:plate_1:8`).
+ * Builds a compact string key for the armor glow dirty-check.
+ * Weapon glow was removed along with the procedural weapon layer.
  */
-const buildGlowKey = (weapon: Item | null, armor: Item | null): string => {
-  const w = weapon ? `w:${weapon.id}:${weapon.level}` : "w:-"
-  const a = armor ? `a:${armor.id}:${armor.level}` : "a:-"
-  return `${w}|${a}`
-}
+const buildGlowKey = (armor: Item | null): string =>
+  armor ? `a:${armor.id}:${armor.level}` : "a:-"

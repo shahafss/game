@@ -1,4 +1,13 @@
-import { defineComponent, ref, computed, onMounted, onUnmounted, type PropType } from "vue"
+import {
+  defineComponent,
+  ref,
+  shallowRef,
+  computed,
+  watchEffect,
+  onMounted,
+  onUnmounted,
+  type PropType,
+} from "vue"
 import { css } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
@@ -8,10 +17,13 @@ import { ItemTooltip, TOOLTIP_WIDTH_PX } from "@/components/meta/ItemTooltip"
 import { useInventory, type InventoryFilter, type InventorySort } from "@/composables/useInventory"
 import { useGameState } from "@/composables/useGameState"
 
-// ─── Constants ────────────────────────────────────────────────────────────────
+// Maximum visible height for the inventory scroll area (px)
+const GRID_MAX_HEIGHT_PX = 312
 
-const TOOLTIP_GAP = 8 // px — space from anchor edge and from viewport edges
-const TOOLTIP_H_EST = 360 // px — generous height estimate for viewport clamping
+// ─── Tooltip helpers ──────────────────────────────────────────────────────────
+
+const TOOLTIP_GAP = 8
+const TOOLTIP_H_EST = 360
 
 const FILTER_OPTIONS: { value: InventoryFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -25,7 +37,6 @@ const SORT_OPTIONS: { value: InventorySort; label: string }[] = [
   { value: "level", label: "By Level" },
 ]
 
-// Compute fixed pixel positions for one or two side-by-side tooltips.
 const computePositions = (rect: DOMRect, dual: boolean) => {
   const vw = window.innerWidth
   const vh = window.innerHeight
@@ -84,36 +95,56 @@ export const InventoryGrid = defineComponent({
     const inventory = useInventory()
     const game = useGameState()
 
+    // ── Tooltip state ────────────────────────────────────────────────────────
     const rootRef = ref<HTMLElement | null>(null)
     const tooltipContainerRef = ref<HTMLElement | null>(null)
     const activeItemId = ref<ItemId | null>(null)
     const activeAnchorRect = ref<DOMRect | null>(null)
 
+    // ── Derived item list ────────────────────────────────────────────────────
     const displayItems = computed<Item[]>(() =>
       props.showControls ? inventory.sortedItems.value : props.items
     )
 
+    // Tracks the previous [sel, eq, eqOther] tuple per item so the render
+    // function can count how many tiles actually receive changed props.
+    // Only allocated and read in DEV mode.
+    const prevTileProps = import.meta.env.DEV
+      ? new Map<ItemId, [boolean, boolean, boolean]>()
+      : null
+
+    // ── Tooltip helpers ──────────────────────────────────────────────────────
     const activeItem = computed<Item | undefined>(() =>
       activeItemId.value
         ? displayItems.value.find((i) => i.id === activeItemId.value)
-        : undefined
+        : undefined,
     )
 
     const isEquipped = (item: Item): boolean => props.equipped[item.slot] === item.id
 
-    const equippedByOtherIds = computed<Set<ItemId>>(() => {
-      const result = new Set<ItemId>()
+    // A plain computed here creates a new Set on every heroEquipment mutation —
+    // including the selected hero's own equip actions, even though those cannot
+    // change which items OTHER heroes have equipped. The new Set reference alone
+    // marks InventoryGrid's render as stale and contributes to the render storm.
+    //
+    // Fix: watchEffect builds the candidate Set, then only writes to the
+    // shallowRef when the SET CONTENTS actually differ. The shallowRef's value
+    // stays reference-stable across selected-hero equip actions, so InventoryGrid
+    // is not scheduled for an extra render from this dep alone.
+    const equippedByOtherIds = shallowRef(new Set<ItemId>())
+    watchEffect(() => {
+      const next = new Set<ItemId>()
       for (const [heroId, heroSlots] of Object.entries(game.state.heroEquipment)) {
         if (heroId === game.state.selectedHeroId) continue
         for (const id of Object.values(heroSlots)) {
-          if (id) result.add(id)
+          if (id) next.add(id as ItemId)
         }
       }
-      return result
+      const cur = equippedByOtherIds.value
+      const changed = next.size !== cur.size || [...next].some((id) => !cur.has(id))
+      if (changed) equippedByOtherIds.value = next
     })
 
-    // The item currently equipped in the same slot as the active item.
-    // Only defined when the active item is NOT itself equipped (triggers comparison mode).
     const equippedPeer = computed<Item | undefined>(() => {
       const active = activeItem.value
       if (!active || isEquipped(active)) return undefined
@@ -122,6 +153,7 @@ export const InventoryGrid = defineComponent({
       return (game.state.inventory as Item[]).find((i) => i.id === equippedId)
     })
 
+    // ── Event handlers ───────────────────────────────────────────────────────
     const closeTooltip = () => {
       activeItemId.value = null
       activeAnchorRect.value = null
@@ -142,18 +174,29 @@ export const InventoryGrid = defineComponent({
       closeTooltip()
     }
 
-    // Close the tooltip when the user clicks outside both the grid and the tooltip panels.
-    // Using mousedown (not click) so it fires before the tile's click handler.
     const handleDocMouseDown = (e: MouseEvent) => {
       const target = e.target as Node
-      if (rootRef.value?.contains(target) || tooltipContainerRef.value?.contains(target)) return
+      if (
+        rootRef.value?.contains(target) ||
+        tooltipContainerRef.value?.contains(target)
+      ) return
       closeTooltip()
     }
 
-    onMounted(() => document.addEventListener("mousedown", handleDocMouseDown))
-    onUnmounted(() => document.removeEventListener("mousedown", handleDocMouseDown))
+    // ── Lifecycle ────────────────────────────────────────────────────────────
+    onMounted(() => {
+      document.addEventListener("mousedown", handleDocMouseDown)
+    })
 
+    onUnmounted(() => {
+      document.removeEventListener("mousedown", handleDocMouseDown)
+    })
+
+    // ── Render ───────────────────────────────────────────────────────────────
     return () => {
+      const devT = import.meta.env.DEV ? performance.now() : 0
+      let changedTileCount = 0
+
       const items = displayItems.value
       const active = activeItem.value
       const rect = activeAnchorRect.value
@@ -161,7 +204,7 @@ export const InventoryGrid = defineComponent({
       const dual = !!(active && peer)
       const pos = active && rect ? computePositions(rect, dual) : null
 
-      return (
+      const result = (
         <div ref={rootRef} class={wrapperStyle}>
           {props.showControls && (
             <div class={controlsStyle}>
@@ -182,7 +225,9 @@ export const InventoryGrid = defineComponent({
                 class={sortSelectStyle}
                 value={inventory.sort.value}
                 onChange={(e) =>
-                  inventory.setSort((e.target as HTMLSelectElement).value as InventorySort)
+                  inventory.setSort(
+                    (e.target as HTMLSelectElement).value as InventorySort,
+                  )
                 }
               >
                 {SORT_OPTIONS.map((opt) => (
@@ -197,17 +242,33 @@ export const InventoryGrid = defineComponent({
           {items.length === 0 ? (
             <div class={emptyStyle}>{props.emptyLabel}</div>
           ) : (
-            <div class={gridStyle}>
-              {items.map((item) => (
-                <ItemTile
-                  key={item.id}
-                  item={item}
-                  selected={item.id === activeItemId.value}
-                  equipped={isEquipped(item)}
-                  equippedByOther={equippedByOtherIds.value.has(item.id)}
-                  onActivate={handleTileActivate}
-                />
-              ))}
+            <div class={gridScrollContainerStyle}>
+              <div class={gridStyle}>
+                {items.map((item) => {
+                  const sel = item.id === activeItemId.value
+                  const eq = isEquipped(item)
+                  const eqOther = equippedByOtherIds.value.has(item.id)
+
+                  if (prevTileProps) {
+                    const prev = prevTileProps.get(item.id)
+                    if (!prev || prev[0] !== sel || prev[1] !== eq || prev[2] !== eqOther) {
+                      changedTileCount++
+                      prevTileProps.set(item.id, [sel, eq, eqOther])
+                    }
+                  }
+
+                  return (
+                    <ItemTile
+                      key={item.id}
+                      item={item}
+                      selected={sel}
+                      equipped={eq}
+                      equippedByOther={eqOther}
+                      onActivate={handleTileActivate}
+                    />
+                  )
+                })}
+              </div>
             </div>
           )}
 
@@ -237,6 +298,20 @@ export const InventoryGrid = defineComponent({
           )}
         </div>
       )
+
+      if (import.meta.env.DEV) {
+        const elapsed = performance.now() - devT
+        console.log(
+          `[InventoryGrid] render — ${elapsed.toFixed(2)}ms | ${items.length} items | ${changedTileCount} tiles changed`,
+        )
+        if (changedTileCount > 2) {
+          console.warn(
+            `[InventoryGrid] reactivity scope: ${changedTileCount} tiles received new props (expected ≤ 2 per equip)`,
+          )
+        }
+      }
+
+      return result
     }
   },
 })
@@ -299,6 +374,14 @@ const sortSelectStyle = css({
   backgroundPosition: "right 0.5rem center",
   paddingRight: spacing.xl,
   minWidth: "6.25rem",
+})
+
+const gridScrollContainerStyle = css({
+  maxHeight: `${GRID_MAX_HEIGHT_PX}px`,
+  overflowY: "auto",
+  position: "relative",
+  // Rounded bottom to visually contain the grid within the panel.
+  borderRadius: radius.md,
 })
 
 const gridStyle = css({

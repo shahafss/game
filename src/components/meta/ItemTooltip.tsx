@@ -76,7 +76,10 @@ export const ItemTooltip = defineComponent({
       const isMax = props.item.level >= MAX_ITEM_LEVEL
 
       return (
-        <div class={tooltipStyle(props.left, props.top, pal.fg)}>
+        <div
+          class={tooltipStyle(pal.fg)}
+          style={{ left: `${props.left}px`, top: `${props.top}px` }}
+        >
           {props.label && (
             <div class={labelBadgeStyle(props.label === "EQUIPPED")}>{props.label}</div>
           )}
@@ -168,11 +171,9 @@ const formatDeltaAbs = (key: string, abs: number): string => {
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
-const tooltipStyle = (left: number, top: number, fg: string) =>
+const tooltipStyle = (fg: string) =>
   css({
     position: "fixed",
-    left: `${left}px`,
-    top: `${top}px`,
     width: `${TOOLTIP_WIDTH_PX}px`,
     maxHeight: "82vh",
     overflowY: "auto",

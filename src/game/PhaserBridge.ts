@@ -1,4 +1,15 @@
-import type { BridgeEventMap, BridgeEventKey, BridgeEventHandler } from "@/types/events"
+import * as Phaser from "phaser"
+import { RunScene } from "@/game/scenes/RunScene"
+import { getStageById } from "@/data/stages.config"
+import type {
+  BridgeEventMap,
+  BridgeEventKey,
+  BridgeEventHandler,
+  EquippedWeaponInfo,
+} from "@/types/events"
+import type { StageId } from "@/types/ids"
+import type { Difficulty } from "@/types/stages"
+import type { MidRunSnapshot } from "@/types/save"
 
 // Internal type used to store handlers in a heterogeneous Map bucket.
 // The cast in on()/off()/emit() is the only place variance is bridged.
@@ -6,15 +17,23 @@ type AnyPayload = BridgeEventMap[BridgeEventKey]
 type AnyHandler = (payload: AnyPayload) => void
 
 /**
- * Strictly-typed, Vue/Phaser-agnostic event bus. The ONE allowed channel
- * between the Vue (UI) and Phaser (simulation) halves of the app.
+ * Strictly-typed, Vue/Phaser-agnostic event bus AND persistent engine host.
+ *
+ * The ONE allowed channel between the Vue (UI) and Phaser (simulation) halves
+ * of the app. Also owns the single Phaser.Game instance, which is booted once
+ * via bootEngine() and never destroyed — runs are started/stopped by driving
+ * the SceneManager directly.
  *
  * Usage:
- *   phaserBridge.on("cmd:apply-joystick", (p) => moveVector.set(p.x, p.y));
- *   phaserBridge.emit("run:hp-changed", { hp: 50, max: 100 });
+ *   phaserBridge.bootEngine('phaser-container')   // call once on mount
+ *   phaserBridge.on("run:hp-changed", (p) => ...)
+ *   phaserBridge.emit("cmd:pause", {})
  */
 class PhaserBridge {
   private readonly handlers = new Map<BridgeEventKey, Set<AnyHandler>>()
+  private game: Phaser.Game | null = null
+
+  // ─── Event bus ───────────────────────────────────────────────────────────
 
   on<K extends BridgeEventKey>(event: K, handler: BridgeEventHandler<K>): () => void {
     let bucket = this.handlers.get(event)
@@ -49,6 +68,103 @@ class PhaserBridge {
   clear(event?: BridgeEventKey): void {
     if (event) this.handlers.delete(event)
     else this.handlers.clear()
+  }
+
+  // ─── Engine lifecycle ─────────────────────────────────────────────────────
+
+  /**
+   * Boots the Phaser engine exactly once. Safe to call multiple times —
+   * subsequent calls are no-ops when the game is already running.
+   *
+   * Wires the persistent cmd:start-run and cmd:return-to-lobby listeners here
+   * so they survive scene shutdown/restart cycles and are never accidentally
+   * removed when RunScene tears down.
+   */
+  bootEngine(containerId: string): void {
+    if (this.game) return
+
+    const config: Phaser.Types.Core.GameConfig = {
+      // WebGL is required for per-object filter effects (Glow). Canvas has no `filters` pipeline.
+      type: Phaser.WEBGL,
+      parent: containerId,
+      backgroundColor: "#14100a",
+      scale: {
+        mode: Phaser.Scale.RESIZE,
+        autoCenter: Phaser.Scale.CENTER_BOTH,
+      },
+      physics: {
+        default: "arcade",
+        arcade: { debug: false, gravity: { x: 0, y: 0 } },
+      },
+      render: {
+        pixelArt: false,
+        antialias: true,
+        roundPixels: false,
+      },
+      fps: { target: 120, forceSetTimeOut: false },
+      scene: [RunScene],
+    }
+
+    this.game = new Phaser.Game(config)
+
+    // Eagerly stop RunScene when the user returns to the lobby so the
+    // subsequent startRun() always starts from a clean STOPPED state instead
+    // of a PAUSED one (which caused a black-canvas bug in a prior version).
+    this.on("cmd:return-to-lobby", () => {
+      console.log("PHASER: Bridge received cmd:return-to-lobby — stopping RunScene")
+      this.endRun()
+    })
+
+    // Drives the SceneManager directly — must outlive RunScene instances so it
+    // is never removed when a scene tears down.
+    this.on("cmd:start-run", (event) => {
+      this.startRun(event)
+    })
+  }
+
+  /**
+   * Tells the active Phaser instance to start a new run, or resume one from
+   * a MidRunSnapshot. Stops any running scene first to flush the old instance
+   * completely before booting the new one.
+   */
+  startRun(event: {
+    stageId: StageId
+    difficulty: Difficulty
+    resumeSnapshot?: MidRunSnapshot
+    equippedWeapon: EquippedWeaponInfo
+  }): void {
+    if (!this.game) return
+    const stage = getStageById(event.stageId)
+    const data = {
+      stageId: event.stageId,
+      difficulty: event.difficulty,
+      waveCount: stage?.waveCount,
+      resumeSnapshot: event.resumeSnapshot,
+      equippedWeapon: event.equippedWeapon,
+    }
+
+    console.log("PHASER: Bridge startRun", {
+      stageId: data.stageId,
+      difficulty: data.difficulty,
+      waveCount: data.waveCount,
+      stageFound: !!stage,
+      isResume: !!data.resumeSnapshot,
+    })
+
+    // Stop the old instance first (fires SHUTDOWN → full pool/bridge cleanup
+    // inside RunScene.shutdown()), then start fresh.
+    // If cmd:return-to-lobby already stopped it, this is a safe no-op.
+    this.game.scene.stop("RunScene")
+    this.game.scene.start("RunScene", data)
+  }
+
+  /**
+   * Stops the active RunScene. The Phaser.Game instance stays alive so the
+   * next startRun() call can boot immediately without re-initialising WebGL.
+   */
+  endRun(): void {
+    if (!this.game) return
+    this.game.scene.stop("RunScene")
   }
 }
 

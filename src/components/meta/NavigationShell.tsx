@@ -1,4 +1,4 @@
-import { defineComponent, computed } from "vue"
+import { defineComponent } from "vue"
 import { css } from "@emotion/css"
 import { useRunSession } from "@/composables/useRunSession"
 import { HomeView } from "@/components/meta/HomeView"
@@ -30,65 +30,68 @@ export const NavigationShell = defineComponent({
   name: "NavigationShell",
   setup() {
     const runSession = useRunSession()
-    const activeTab = computed(() => runSession.activeTab.value)
 
     const setTab = (id: TabId): void => {
       runSession.setActiveTab(id)
     }
 
-    const renderView = () => {
-      switch (activeTab.value) {
-        case "home":
-          return <HomeView />
-        case "character":
-          return <CharacterView />
-        case "shop":
-          return <ShopView />
-        case "blacksmith":
-          return <EnhancementView />
-        case "upgrades":
-          return <CharacterUpgradesView />
-        default:
-          return <HomeView />
+    const renderView = (tab: TabId) => {
+      switch (tab) {
+        case "home":        return <HomeView />
+        case "character":   return <CharacterView />
+        case "shop":        return <ShopView />
+        case "blacksmith":  return <EnhancementView />
+        case "upgrades":    return <CharacterUpgradesView />
+        default:            return <HomeView />
       }
     }
 
-    return () => (
-      <div class={shellStyle}>
-        {/* ── Global Hero Background (z=-1) ── */}
-        <HeroEnvironment />
+    return () => {
+      // Read the source ref directly — the previous redundant computed() wrapper
+      // added an extra reactive layer between the source and the render function.
+      // That extra hop meant NavigationShell's render was scheduled twice in some
+      // flush cycles: once when the source ref changed and once when the computed
+      // was re-evaluated. Reading the ref value directly here collapses those into
+      // a single dependency and a single scheduled render.
+      const tab = runSession.activeTab.value
 
-        {/* ── Vignette overlay — fixed, never participates in background transitions ── */}
-        <div class={vignetteStyle} />
+      return (
+        <div class={shellStyle}>
+          {/* ── Global Hero Background (z=-1) ── */}
+          <HeroEnvironment />
 
-        {/* ── Currency Bar ── */}
-        <div class={currencyBarWrapStyle}>
-          <CurrencyBar />
+          {/* ── Vignette overlay — fixed, never participates in background transitions ── */}
+          <div class={vignetteStyle} />
+
+          {/* ── Currency Bar ── */}
+          <div class={currencyBarWrapStyle}>
+            <CurrencyBar />
+          </div>
+
+          {/* ── Active View ── */}
+          <div class={viewportStyle}>{renderView(tab)}</div>
+
+          {/* ── Bottom Tab Bar ── */}
+          <nav class={tabBarStyle}>
+            {TABS.map((t) => {
+              const isActive = tab === t.id
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  class={tabItemStyle(isActive)}
+                  onClick={() => setTab(t.id)}
+                >
+                  <span class={tabIconStyle(isActive)}>{t.icon}</span>
+                  <span class={tabLabelStyle(isActive)}>{t.label}</span>
+                  {isActive && <div class={activeIndicatorStyle} />}
+                </button>
+              )
+            })}
+          </nav>
         </div>
-
-        {/* ── Active View ── */}
-        <div class={viewportStyle}>{renderView()}</div>
-
-        {/* ── Bottom Tab Bar ── */}
-        <nav class={tabBarStyle}>
-          {TABS.map((tab) => {
-            const isActive = activeTab.value === tab.id
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                class={tabItemStyle(isActive)}
-                onClick={() => setTab(tab.id)}
-              >
-                <span class={tabIconStyle(isActive)}>{tab.icon}</span>
-                <span class={tabLabelStyle(isActive)}>{tab.label}</span>
-                {isActive && <div class={activeIndicatorStyle} />}
-              </button>
-            )
-          })}
-        </nav>
-      </div>
-    )
+      )
+    }
   },
 })
 

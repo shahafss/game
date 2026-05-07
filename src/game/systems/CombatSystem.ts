@@ -14,23 +14,13 @@ const TARGET_RANGE_SQ = TARGET_RANGE * TARGET_RANGE
  * Per-weapon, per-level mechanical configs.
  * baseCooldownMs is the cooldown at attackSpeed === 1.
  * The effective cooldown = baseCooldownMs / player.attackSpeed.
+ *
+ * Note: the always-on basic attack is no longer registered here. It moved to
+ * {@link BasicAttackSystem}, which interprets the equipped weapon's WeaponType
+ * to pick a Strategy (Projectile / MeleeCleave / HitscanLightning). Only
+ * skill-card weapons live in this catalog now.
  */
 const WEAPON_LEVELS: Readonly<Record<string, WeaponLevelConfig[]>> = {
-  base_arrow: [
-    {
-      baseCooldownMs: 1000,
-      damageMultiplier: 1.0,
-      count: 1,
-      spreadDeg: 0,
-      speed: 520,
-      scale: 1.0,
-      rangeMs: 1400,
-      piercesRemaining: 0,
-      tint: 0xffffff,
-      isMega: false,
-    },
-  ],
-
   twin_fang: [
     // Lv1 — 3-dagger fan burst
     {
@@ -247,15 +237,14 @@ const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite
 // ─── CombatSystem ─────────────────────────────────────────────────────────────
 
 /**
- * Multi-weapon auto-fire system.
+ * Multi-weapon auto-fire system for skill-card-acquired weapons (twin_fang,
+ * arcane_orb, shuriken, …). The always-on basic attack is no longer owned
+ * here — see {@link BasicAttackSystem} for the modular weapon-driven version.
  *
- * The base arrow is registered on construction and is always active.
- * Additional weapons are registered via registerWeapon() when the player
- * picks a `new-weapon` skill card. Each weapon ticks its own cooldown
- * independently and fires at the nearest prioritised target.
- *
- * Cooldown scaling: effectiveCooldownMs = baseCooldownMs / player.attackSpeed
- * so higher attack speed uniformly accelerates every weapon.
+ * Each weapon ticks its own cooldown independently and fires at the nearest
+ * prioritised target. Cooldown scaling: effectiveCooldownMs = baseCooldownMs
+ * / player.attackSpeed, so higher attack speed uniformly accelerates every
+ * weapon registered through skill cards.
  *
  * Implements WeaponRegistry so LevelUpDirector can register / upgrade
  * weapons without importing Phaser types.
@@ -266,8 +255,6 @@ export class CombatSystem implements WeaponRegistry {
 
   constructor(ctx: CombatContext) {
     this.ctx = ctx
-    // Base arrow is always active from the start
-    this.weapons.set("base_arrow", { level: 1, cooldownAccMs: 0 })
   }
 
   // ─── WeaponRegistry ─────────────────────────────────────────────────────
@@ -322,11 +309,6 @@ export class CombatSystem implements WeaponRegistry {
       if (!target) continue
 
       this.fireWeapon(cfg, origin, target, player, projectiles)
-
-      if (weaponId === "base_arrow") {
-        const dx = target.sprite.x - origin.x
-        player.playAttack(dx >= 0 ? 1 : -1)
-      }
     }
   }
 
