@@ -11,9 +11,10 @@ const WORLD_PAD = 48
 const MIN_SPAWN_DIST = 220
 const MAX_BATCH = 5
 
-// Elite tint & scale applied after Enemy.spawn()
+// Elite tint & scale multiplier applied after Enemy.spawn().
+// spawn() always resets to ORC_SCALE first, so multiplying scaleX here is safe.
 const ELITE_TINT = 0xff8030
-const ELITE_SCALE = 1.5
+const ELITE_SCALE_MULTIPLIER = 1.5
 
 /** Phase within a single wave lifecycle. */
 type WavePhase = "spawning" | "waiting" | "break"
@@ -186,11 +187,12 @@ export class SpawnDirector {
     const stats = scaleEnemyStats(archetype, this.waveNumber)
     enemy.spawn({ x, y, ...stats })
 
-    // Elite visual distinction: orange tint + 1.5× scale + isElite flag for drop rolls
+    // Elite visual distinction: orange tint + 1.5× scale + isElite flag for drop rolls.
+    // spawn() already reset scale to ORC_SCALE, so multiply to keep the ratio correct.
     if (archetype === "elite") {
       enemy.isElite = true
       enemy.sprite.setTint(ELITE_TINT)
-      enemy.sprite.setScale(ELITE_SCALE)
+      enemy.sprite.setScale(enemy.sprite.scaleX * ELITE_SCALE_MULTIPLIER)
     }
   }
 

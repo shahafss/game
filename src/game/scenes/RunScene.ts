@@ -16,11 +16,22 @@ import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
-import { Enemy } from "@/game/entities/Enemy"
+import { Enemy, ORC_TEXTURES } from "@/game/entities/Enemy"
 import { Boss } from "@/game/entities/Boss"
 import { Chest } from "@/game/entities/Chest"
 import { GearDrop } from "@/game/entities/GearDrop"
 import { Projectile } from "@/game/entities/Projectile"
+
+// ─── Orc sprite-sheet URLs (resolved by Vite at build time) ──────────────────
+import orcWalkFront from "@/assets/enemies/orc/Front - Walking.png"
+import orcWalkBack from "@/assets/enemies/orc/Back - Walking.png"
+import orcWalkLeft from "@/assets/enemies/orc/Left - Walking.png"
+import orcWalkRight from "@/assets/enemies/orc/Right - Walking.png"
+import orcAttackFront from "@/assets/enemies/orc/Front - Attacking.png"
+import orcAttackBack from "@/assets/enemies/orc/Back - Attacking.png"
+import orcAttackLeft from "@/assets/enemies/orc/Left - Attacking.png"
+import orcAttackRight from "@/assets/enemies/orc/Right - Attacking.png"
+import orcDeath from "@/assets/enemies/orc/Dying.png"
 
 interface RunSceneData {
   stageId?: StageId
@@ -127,6 +138,25 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
+   * Phaser lifecycle hook — runs before create(). Loads orc sprite-sheets via
+   * Vite-resolved URLs so assets are hash-fingerprinted in production builds.
+   * Phaser's loader skips keys that are already in the texture cache, so
+   * repeated scene restarts do not re-download assets.
+   */
+  preload(): void {
+    const SHEET = { frameWidth: 480, frameHeight: 480 }
+    this.load.spritesheet(ORC_TEXTURES.walkFront,   orcWalkFront,   SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkBack,    orcWalkBack,    SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkLeft,    orcWalkLeft,    SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkRight,   orcWalkRight,   SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackFront, orcAttackFront, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackBack,  orcAttackBack,  SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackLeft,  orcAttackLeft,  SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackRight, orcAttackRight, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.death,       orcDeath,       SHEET)
+  }
+
+  /**
    * Phaser lifecycle hook — receives the data payload passed to
    * `scene.restart(data)` / `scene.start("RunScene", data)`. This is the
    * first method called on each (re)boot, before create().
@@ -159,6 +189,12 @@ export class RunScene extends Phaser.Scene {
     this.time.paused = false
     this.isActive = true
 
+    // Diagnostic guard: the procedural orc texture must never exist in this build.
+    // If this throws, old ensureOrcTexture() code is still running somewhere.
+    if (this.textures.exists("enemy_orc_green")) {
+      throw new Error("OLD ORC TEXTURE STILL EXISTS — ensureOrcTexture() is still being called!")
+    }
+
     this.runEnded = false
     this.runGold = 0
     this.lastHpEmit = 0
@@ -169,6 +205,7 @@ export class RunScene extends Phaser.Scene {
     this.buildTileTexture()
     this.buildParticleTexture()
     this.buildGlowMaskTexture()
+    this.registerOrcAnimations()
     this.buildBackground()
     this.buildWorldBorder()
 
@@ -541,11 +578,15 @@ export class RunScene extends Phaser.Scene {
     const isElite = enemy.isElite
     this.deathEmitter.explode(6, x, y)
     this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave)
-    this.enemies.release(enemy)
     this.xpSystem.spawnGem(x, y, xp)
     // Gear drop chance: 1% regular, 5% elite
     this.gearDrops.tryDropFromEnemy(x, y, isElite)
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
+    // Physics body is disabled immediately inside die(); pool release is deferred
+    // until the death animation completes so the sprite finishes playing.
+    enemy.die(() => {
+      if (this.isActive) this.enemies.release(enemy)
+    })
   }
 
   /**
@@ -611,6 +652,61 @@ export class RunScene extends Phaser.Scene {
     // pause fires before any restart can process (they're also queued), so
     // there is no race with the restart path.
     this.scene.pause()
+  }
+
+  // ─── Enemy animation registration ────────────────────────────────────────
+
+  /**
+   * Registers all orc animations in the global AnimationManager. Guarded by a
+   * key-existence check so repeated scene restarts are a no-op. Frame counts
+   * are derived from the actual sprite-sheet dimensions:
+   *   Walk      (1920 × 2400) → 4 cols × 5 rows = 20 frames
+   *   Attack    (2400 × 960)  → 5 cols × 2 rows = 10 frames
+   *   Death     (2400 × 960)  → 5 cols × 2 rows = 10 frames
+   */
+  private registerOrcAnimations(): void {
+    if (this.anims.exists(ORC_TEXTURES.walkFront)) return
+
+    const WALK_FRAMES = 20
+    const ACTION_FRAMES = 10
+    const FRAME_RATE = 10
+
+    const walkDirs: [string, string][] = [
+      [ORC_TEXTURES.walkFront, ORC_TEXTURES.walkFront],
+      [ORC_TEXTURES.walkBack,  ORC_TEXTURES.walkBack],
+      [ORC_TEXTURES.walkLeft,  ORC_TEXTURES.walkLeft],
+      [ORC_TEXTURES.walkRight, ORC_TEXTURES.walkRight],
+    ]
+    for (const [key, tex] of walkDirs) {
+      this.anims.create({
+        key,
+        frames: this.anims.generateFrameNumbers(tex, { start: 0, end: WALK_FRAMES - 1 }),
+        frameRate: FRAME_RATE,
+        repeat: -1,
+      })
+    }
+
+    const attackDirs: [string, string][] = [
+      [ORC_TEXTURES.attackFront, ORC_TEXTURES.attackFront],
+      [ORC_TEXTURES.attackBack,  ORC_TEXTURES.attackBack],
+      [ORC_TEXTURES.attackLeft,  ORC_TEXTURES.attackLeft],
+      [ORC_TEXTURES.attackRight, ORC_TEXTURES.attackRight],
+    ]
+    for (const [key, tex] of attackDirs) {
+      this.anims.create({
+        key,
+        frames: this.anims.generateFrameNumbers(tex, { start: 0, end: ACTION_FRAMES - 1 }),
+        frameRate: FRAME_RATE,
+        repeat: -1,
+      })
+    }
+
+    this.anims.create({
+      key: ORC_TEXTURES.death,
+      frames: this.anims.generateFrameNumbers(ORC_TEXTURES.death, { start: 0, end: ACTION_FRAMES - 1 }),
+      frameRate: FRAME_RATE,
+      repeat: 0,
+    })
   }
 
   // ─── Particle / texture builders ──────────────────────────────────────────

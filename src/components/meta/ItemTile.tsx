@@ -11,6 +11,7 @@ import {
   transition,
 } from "@/styles/tokens"
 import { ITEM_ICONS } from "@/components/icons/items"
+import { ITEM_IMAGES } from "@/assets/items"
 
 const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
   const attrs = {
@@ -95,7 +96,7 @@ export const ItemTile = defineComponent({
     return () => {
       const pal = rarityPalette[props.item.rarity]
       const isMax = props.item.level >= MAX_ITEM_LEVEL
-      const imgSrc = `/assets/items/${props.item.baseId}.png`
+      const imgSrc = ITEM_IMAGES[props.item.baseId]
 
       return (
         <div
@@ -118,7 +119,7 @@ export const ItemTile = defineComponent({
 
           {props.equippedByOther && <div class={otherOverlayStyle} />}
 
-          {!imgError.value ? (
+          {imgSrc !== undefined && !imgError.value ? (
             <img
               src={imgSrc}
               class={cx(tileImgStyle(imgLoaded.value), props.equippedByOther ? imgGrayscaleStyle : undefined)}
