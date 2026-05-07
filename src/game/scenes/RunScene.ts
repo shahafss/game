@@ -16,6 +16,7 @@ import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
+import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
 import type { EquippedWeaponInfo } from "@/types/events"
 import { Enemy, ORC_TEXTURES } from "@/game/entities/Enemy"
@@ -60,7 +61,11 @@ const GLOW_TEXTURE_SIZE = 64
 
 const HP_EMIT_INTERVAL_MS = 100
 const COMBAT_STATS_EMIT_INTERVAL_MS = 500
-const PLAYER_HURT_COOLDOWN_MS = 600
+// Short global cooldown — only prevents the camera-shake from firing on every
+// physics frame when several orcs connect simultaneously.  Actual per-hit
+// gating is done by Enemy.hasDealtDamageThisCycle so all surrounding orcs
+// can still deal damage independently within their own animation cycles.
+const PLAYER_HURT_COOLDOWN_MS = 50
 const BOSS_HURT_COOLDOWN_MS = 400
 
 const COLOR_BORDER = 0x6b5e4b
@@ -118,6 +123,7 @@ export class RunScene extends Phaser.Scene {
   private gearDrops!: GearDropSystem
   private specialSkills!: SpecialSkillSystem
   private basicAttack: BasicAttackSystem | null = null
+  private damageNumbers!: DamageNumberSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
   private readonly vectorScratch = { x: 0, y: 0 }
@@ -247,6 +253,7 @@ export class RunScene extends Phaser.Scene {
 
     this.enemies = new EnemyPool(this, ENEMY_POOL_CAPACITY)
     this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY)
+    this.damageNumbers = new DamageNumberSystem(this)
 
     this.buildDeathEmitter()
 
@@ -268,6 +275,7 @@ export class RunScene extends Phaser.Scene {
     this.spawner = new SpawnDirector(this, this.enemies, this.player, {
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
+      difficulty: this.currentDifficulty,
       bossDir: this.bossDir,
       maxWave: this.currentWaveCount,
       onVictory: () => this.endRun(true),
@@ -351,6 +359,7 @@ export class RunScene extends Phaser.Scene {
       bosses: this.bossDir,
       onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
       onBossKilled: (boss) => this.onBossKilled(boss),
+      onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
     })
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
@@ -507,6 +516,7 @@ export class RunScene extends Phaser.Scene {
 
         projectile.hitSprites.add(arcadeEnemy)
         const lethal = enemy.applyDamage(projectile.damage)
+        this.damageNumbers.spawn(enemy.sprite.x, enemy.sprite.y, projectile.damage, projectile.crit)
 
         if (projectile.piercesRemaining === 0) {
           // Standard — release on first contact
@@ -536,6 +546,7 @@ export class RunScene extends Phaser.Scene {
 
         projectile.hitSprites.add(arcadeBoss)
         const lethal = boss.applyDamage(projectile.damage)
+        this.damageNumbers.spawn(boss.sprite.x, boss.sprite.y, projectile.damage, projectile.crit)
 
         if (projectile.piercesRemaining === 0) {
           this.projectiles.release(projectile)
@@ -547,7 +558,12 @@ export class RunScene extends Phaser.Scene {
       }
     )
 
-    // Player → Enemy contact damage
+    // Player → Enemy attack damage (axe-frame-gated).
+    // Passive body-contact damage is removed in favour of animation-driven
+    // precision: the orc only hurts the player during the specific frames
+    // where the axe is extended AND the player's torso falls inside the
+    // axe hit circle.  This removes the "invisible wall of death" from
+    // touching an orc's visual edge during idle or walk states.
     this.physics.add.overlap(
       this.player.container,
       this.enemies.group,
@@ -558,6 +574,11 @@ export class RunScene extends Phaser.Scene {
         if (!enemy || !enemy.alive) return
         if (this.playerHurtCooldownMs > 0) return
 
+        const playerPos = this.player.getWorldPosition()
+        if (!enemy.isPlayerInAxeRange(playerPos.x, playerPos.y)) return
+        if (enemy.hasDealtDamageThisCycle) return
+
+        enemy.hasDealtDamageThisCycle = true
         this.player.takeDamage(enemy.damage)
         this.playerHurtCooldownMs = PLAYER_HURT_COOLDOWN_MS
         this.emitHpNow()
@@ -974,5 +995,6 @@ export class RunScene extends Phaser.Scene {
     // Dispose systems that hold bridge subscriptions of their own.
     this.levelUpDir?.destroy()
     this.specialSkills?.destroy()
+    this.damageNumbers?.destroy()
   }
 }

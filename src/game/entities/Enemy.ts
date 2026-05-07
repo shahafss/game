@@ -7,19 +7,35 @@ const ORC_FRAME_SIZE = 480
 const ORC_SCALE = ENEMY_SIZE / ORC_FRAME_SIZE
 
 // Physics circle expressed in pre-scale (480 px frame) coordinates.
-// World radius = PHYSICS_RADIUS * ORC_SCALE = ENEMY_RADIUS - 2 = 18 px.
+// World radius = PHYSICS_RADIUS * ORC_SCALE ≈ 18 px.
 const PHYSICS_RADIUS = (ENEMY_RADIUS - 2) * (ORC_FRAME_SIZE / ENEMY_SIZE)
-
-// Offset is in world pixels — Phaser Arcade adds it after scaling the sprite.
 const PHYSICS_OFFSET = 2
 
-// Distance² threshold below which the enemy switches to its attack animation.
-const ATTACK_RANGE_SQ = (ENEMY_SIZE * 2) ** 2
+// ─── Movement / combat thresholds ────────────────────────────────────────────
+
+/**
+ * World-pixel distance at which the orc stops walking and starts swinging.
+ * Must be less than AXE_REACH_PX + AXE_HIT_RADIUS (= 42 px) so the axe
+ * hit zone can still reach the player's torso (BODY_RADIUS 13 px) when the
+ * orc is stationary at this distance.
+ */
+const STOP_DISTANCE = 38
+const STOP_DISTANCE_SQ = STOP_DISTANCE * STOP_DISTANCE
+
+// ─── Attack hit zone ─────────────────────────────────────────────────────────
+
+// Attack animation frames (0-indexed) during which the orc's axe is extended.
+// 10-frame clip at 10 fps = 1 s/cycle. Frames 3-6 cover the swing arc.
+const ATTACK_DAMAGE_FRAME_MIN = 3
+const ATTACK_DAMAGE_FRAME_MAX = 6
+
+// World-space axe hit zone: center is AXE_REACH_PX ahead of the orc in the
+// locked attack direction; any player point within AXE_HIT_RADIUS counts.
+const AXE_REACH_PX = 24
+const AXE_HIT_RADIUS = 18
+const AXE_HIT_RADIUS_SQ = AXE_HIT_RADIUS * AXE_HIT_RADIUS
 
 // ─── Texture / animation keys ─────────────────────────────────────────────────
-// Exported so RunScene can reference the same keys when loading spritesheets and
-// registering animations. Adding a new enemy type is as simple as providing a
-// parallel set of keys with a different prefix.
 export const ORC_TEXTURES = {
   walkFront: "orc_walk_front",
   walkBack: "orc_walk_back",
@@ -32,6 +48,8 @@ export const ORC_TEXTURES = {
   death: "orc_death",
 } as const
 
+type OrcDir = "front" | "back" | "left" | "right"
+
 export interface EnemySpawnOptions {
   x: number
   y: number
@@ -43,20 +61,34 @@ export interface EnemySpawnOptions {
 }
 
 /**
- * A pooled Orc entity driven by Phaser sprite-sheet animations.
+ * A pooled Orc enemy driven by directional sprite-sheet animations.
  *
- * Direction is determined each frame inside `trackTarget()` and the animation
- * key is only changed when direction or combat-state changes — never per-frame.
+ * ## Movement & attack state machine
  *
- * On lethal damage the scene calls `die()`. The physics body is disabled
- * immediately so the entity stops blocking projectiles and player, but the
- * sprite stays visible and plays `orc_death`. The provided callback fires after
- * the animation completes, at which point the scene releases to the pool.
+ * `trackTarget()` is called every frame by EnemyPool.  It drives two states:
+ *
+ *   WALK  (dist > STOP_DISTANCE):
+ *     – Full velocity toward the player.
+ *     – Directional walk animation.
+ *
+ *   ATTACK  (dist <= STOP_DISTANCE):
+ *     – Velocity zeroed — the orc stands its ground.
+ *     – Directional attack animation (loops indefinitely via repeat: -1).
+ *     – Attack direction is LOCKED for the entire animation cycle so the axe
+ *       zone stays stable during a swing.  The orc re-aims at the BEGINNING
+ *       of each new cycle via the `animationrepeat` event.
+ *
+ * ## Axe hit zone
+ *
+ * `attackDamageActive` is set by the `animationupdate` listener to true only
+ * during frames 3–6.  `isPlayerInAxeRange()` combines that flag with a
+ * geometry check against a circle (radius AXE_HIT_RADIUS) positioned
+ * AXE_REACH_PX ahead of the orc in `attackDir`.  RunScene reads this in the
+ * Player→Enemy overlap callback.
  */
 export class Enemy implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
-  /** True while the death animation is playing (alive is already false). */
   isDying = false
   hp = 0
   maxHp = 0
@@ -66,13 +98,42 @@ export class Enemy implements Poolable {
   goldValue = 0
   isElite = false
 
+  /** True only during animation frames 3–6 of the attack clip. */
+  attackDamageActive = false
+
+  /**
+   * True after this orc has successfully landed a hit during the current
+   * attack animation cycle.  Reset to false at the start of each new cycle
+   * (animationrepeat) and on attack-state entry.
+   *
+   * RunScene reads this so each orc can only hurt the player ONCE per swing,
+   * while multiple orcs can still all connect independently.
+   */
+  hasDealtDamageThisCycle = false
+
   private hitFlashTimer = 0
   private currentAnimKey: string | null = null
   private deathCleanup: (() => void) | null = null
 
+  // Direction the orc was facing when it entered the attack state (normalized).
+  // Frozen for the entire animation cycle so the axe zone doesn't drift.
+  private attackDirX = 0
+  private attackDirY = 1
+
+  // Last valid 4-way cardinal direction.  Used as a fallback when the orc
+  // is standing exactly on top of the player (distSq ≈ 0).
+  private lastDir: OrcDir = "front"
+
+  // True when the orc is in the ATTACK state (dist <= STOP_DISTANCE).
+  // Tracked separately from currentAnimKey so re-aim logic can inspect it
+  // without string parsing.
+  private isInAttackState = false
+
+  // Pending re-aim: set by animationrepeat so that the direction update
+  // happens at the animation boundary rather than mid-swing.
+  private pendingReAim = false
+
   constructor(scene: Phaser.Scene) {
-    // Frame 0 is explicit so Phaser uses the first spritesheet cell immediately,
-    // never flashing the full 480 px source image while scale is applied.
     const sprite = scene.physics.add.sprite(0, 0, ORC_TEXTURES.walkFront, 0)
     sprite.setScale(ORC_SCALE)
     sprite.setDepth(6)
@@ -88,12 +149,31 @@ export class Enemy implements Poolable {
     sprite.setDataEnabled()
     sprite.setData("entity", this)
     this.sprite = sprite
+
+    // ── animationupdate: gate the axe damage window ───────────────────────
+    sprite.on(
+      "animationupdate",
+      (_anim: Phaser.Animations.Animation, frame: Phaser.Animations.AnimationFrame) => {
+        if (!this.alive) return
+        const key = this.sprite.anims.currentAnim?.key ?? ""
+        this.attackDamageActive =
+          key.startsWith("orc_attack") &&
+          frame.index >= ATTACK_DAMAGE_FRAME_MIN &&
+          frame.index <= ATTACK_DAMAGE_FRAME_MAX
+      },
+    )
+
+    // ── animationrepeat: re-aim at the start of each attack cycle ─────────
+    // The attack animation repeats indefinitely.  At each loop boundary the
+    // orc is allowed to update its facing direction so it tracks the player
+    // between swings without whipping around mid-swing.
+    sprite.on("animationrepeat", () => {
+      if (!this.alive || !this.isInAttackState) return
+      this.pendingReAim = true
+      this.hasDealtDamageThisCycle = false
+    })
   }
 
-  /**
-   * Activate and configure this Orc for combat. Owns the complete
-   * initialisation contract — callers can trust the entity is fully ready.
-   */
   spawn(opts: EnemySpawnOptions): void {
     this.alive = true
     this.isDying = false
@@ -105,13 +185,17 @@ export class Enemy implements Poolable {
     this.goldValue = opts.goldValue
     this.isElite = false
     this.hitFlashTimer = 0
+    this.attackDamageActive = false
+    this.hasDealtDamageThisCycle = false
+    this.isInAttackState = false
+    this.pendingReAim = false
+    this.lastDir = "front"
     this.currentAnimKey = ORC_TEXTURES.walkFront
 
     const sprite = this.sprite
     sprite.setPosition(opts.x, opts.y)
     sprite.setActive(true)
     sprite.setVisible(true)
-    // Always restore the base scale — elite/boss paths may have overridden it.
     sprite.setScale(ORC_SCALE)
     sprite.clearTint()
     sprite.setAlpha(1)
@@ -122,45 +206,89 @@ export class Enemy implements Poolable {
   }
 
   /**
-   * Accelerate toward the target and update the directional walk/attack
-   * animation. Animation is only changed when the key differs from the last
-   * frame — never called on dying or dead entities.
+   * Called every frame by EnemyPool.  Drives the WALK / ATTACK state machine.
+   *
+   * WALK  (dist > STOP_DISTANCE): move + directional walk anim.
+   * ATTACK (dist <= STOP_DISTANCE): stop + directional attack anim, with the
+   *   facing direction locked per-cycle and refreshed at each animation repeat.
    */
   trackTarget(targetX: number, targetY: number): void {
     if (!this.alive) return
+
     const sprite = this.sprite
     const dx = targetX - sprite.x
     const dy = targetY - sprite.y
     const distSq = dx * dx + dy * dy
     const body = sprite.body as Phaser.Physics.Arcade.Body
-    if (distSq < 1) {
+
+    // Resolve the 4-way cardinal direction.  When the orc is standing exactly
+    // on the player (distSq ≈ 0) the vector is meaningless — fall back to the
+    // last valid direction so the animation stays coherent.
+    const dir = this.resolveDir(dx, dy, distSq)
+
+    if (distSq <= STOP_DISTANCE_SQ) {
+      // ── ATTACK state ────────────────────────────────────────────────────
       body.setVelocity(0, 0)
-      return
-    }
-    const invLen = 1 / Math.sqrt(distSq)
-    body.setVelocity(dx * invLen * this.moveSpeed, dy * invLen * this.moveSpeed)
 
-    const dir =
-      Math.abs(dx) > Math.abs(dy)
-        ? dx > 0
-          ? "right"
-          : "left"
-        : dy > 0
-          ? "front"
-          : "back"
-    const state = distSq <= ATTACK_RANGE_SQ ? "attack" : "walk"
-    const animKey = `orc_${state}_${dir}`
+      const attackKey = `orc_attack_${dir}`
+      const justEntered = !this.isInAttackState
+      const reAimDue = this.pendingReAim
+      this.pendingReAim = false
 
-    if (animKey !== this.currentAnimKey) {
-      this.currentAnimKey = animKey
-      sprite.play(animKey, true)
+      if (justEntered) {
+        // Entering attack state: lock direction and start animation.
+        this.isInAttackState = true
+        this.hasDealtDamageThisCycle = false
+        this.lockAttackDir(dx, dy, distSq)
+        this.currentAnimKey = attackKey
+        sprite.play(attackKey, true)
+      } else if (reAimDue) {
+        // Each animation cycle boundary: re-evaluate direction.
+        // If the player moved to a different cardinal quadrant, pivot.
+        if (attackKey !== this.currentAnimKey) {
+          this.lockAttackDir(dx, dy, distSq)
+          this.currentAnimKey = attackKey
+          sprite.play(attackKey, true)
+        } else {
+          // Same quadrant — just refresh the exact angle.
+          this.lockAttackDir(dx, dy, distSq)
+        }
+      }
+      // No else: mid-swing, let the animation run without interruption.
+    } else {
+      // ── WALK state ──────────────────────────────────────────────────────
+      if (this.isInAttackState) {
+        // Leaving attack state — clear all attack flags immediately.
+        this.isInAttackState = false
+        this.attackDamageActive = false
+        this.pendingReAim = false
+        this.hasDealtDamageThisCycle = false
+      }
+
+      const invLen = 1 / Math.sqrt(distSq)
+      body.setVelocity(dx * invLen * this.moveSpeed, dy * invLen * this.moveSpeed)
+
+      const walkKey = `orc_walk_${dir}`
+      if (walkKey !== this.currentAnimKey) {
+        this.currentAnimKey = walkKey
+        sprite.play(walkKey, true)
+      }
     }
   }
 
   /**
-   * Apply incoming damage. Returns true when hit is lethal so the scene can
-   * call `die()` without re-checking hp externally.
+   * Returns true when the player's world position falls inside the axe hit
+   * circle AND the attack damage window (frames 3–6) is active.
    */
+  isPlayerInAxeRange(playerX: number, playerY: number): boolean {
+    if (!this.attackDamageActive) return false
+    const axeCX = this.sprite.x + this.attackDirX * AXE_REACH_PX
+    const axeCY = this.sprite.y + this.attackDirY * AXE_REACH_PX
+    const dx = playerX - axeCX
+    const dy = playerY - axeCY
+    return dx * dx + dy * dy <= AXE_HIT_RADIUS_SQ
+  }
+
   applyDamage(amount: number): boolean {
     if (!this.alive) return false
     this.hp -= amount
@@ -169,15 +297,11 @@ export class Enemy implements Poolable {
     return this.hp <= 0
   }
 
-  /**
-   * Transition to the dying state. The physics body is disabled immediately
-   * so the entity no longer participates in combat. The death animation plays
-   * to completion, then `onComplete` is invoked so the scene can release this
-   * instance back to the pool.
-   */
   die(onComplete: () => void): void {
     this.alive = false
     this.isDying = true
+    this.attackDamageActive = false
+    this.isInAttackState = false
 
     const body = this.sprite.body as Phaser.Physics.Arcade.Body | undefined
     if (body) {
@@ -208,12 +332,21 @@ export class Enemy implements Poolable {
   reset(): void {
     this.alive = false
     this.isDying = false
+    this.attackDamageActive = false
+    this.hasDealtDamageThisCycle = false
+    this.isInAttackState = false
+    this.pendingReAim = false
+    this.attackDirX = 0
+    this.attackDirY = 1
+    this.lastDir = "front"
     this.deathCleanup?.()
     this.deathCleanup = null
     this.currentAnimKey = null
 
     const sprite = this.sprite
-    sprite.anims.stop()
+    // anims may be undefined when reset() is called during scene shutdown
+    // after Phaser has already torn down the animation system.
+    if (sprite.anims?.isPlaying) sprite.anims.stop()
     sprite.setScale(ORC_SCALE)
     sprite.setActive(false)
     sprite.setVisible(false)
@@ -228,5 +361,37 @@ export class Enemy implements Poolable {
     this.hp = 0
     this.maxHp = 0
     this.hitFlashTimer = 0
+  }
+
+  // ─── Private helpers ──────────────────────────────────────────────────────
+
+  /**
+   * Resolves the delta vector to one of four cardinal directions.
+   * Falls back to `lastDir` when the distance is negligible so animations
+   * stay coherent when the orc is standing exactly on the player.
+   */
+  private resolveDir(dx: number, dy: number, distSq: number): OrcDir {
+    if (distSq < 1) return this.lastDir
+    const dir: OrcDir =
+      Math.abs(dx) > Math.abs(dy)
+        ? dx > 0
+          ? "right"
+          : "left"
+        : dy > 0
+          ? "front"
+          : "back"
+    this.lastDir = dir
+    return dir
+  }
+
+  /**
+   * Records the normalised direction to the player as the axe aim vector.
+   * Called on attack-state entry and at each animation-cycle re-aim.
+   */
+  private lockAttackDir(dx: number, dy: number, distSq: number): void {
+    if (distSq < 1) return // keep previous dir when standing on top
+    const len = Math.sqrt(distSq)
+    this.attackDirX = dx / len
+    this.attackDirY = dy / len
   }
 }

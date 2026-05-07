@@ -5,11 +5,17 @@ import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
 import type { BossDirector } from "@/game/systems/BossDirector"
+import type { Difficulty } from "@/types/stages"
 
 const BREAK_DURATION_MS = 3_000
 const WORLD_PAD = 48
 const MIN_SPAWN_DIST = 220
 const MAX_BATCH = 5
+
+// Hard difficulty multipliers applied on top of the base wave definition.
+const HARD_QUANTITY_MULTIPLIER = 5
+const HARD_INTERVAL_MULTIPLIER = 0.4   // faster spawning (60 % reduction)
+const HARD_INTERVAL_MIN_MS = 60
 
 // Elite tint & scale multiplier applied after Enemy.spawn().
 // spawn() always resets to ORC_SCALE first, so multiplying scaleX here is safe.
@@ -22,6 +28,7 @@ type WavePhase = "spawning" | "waiting" | "break"
 export interface SpawnDirectorOptions {
   worldMin: number
   worldMax: number
+  difficulty?: Difficulty
   /** Optional BossDirector — wired in RunScene after both are created. */
   bossDir?: BossDirector
   /**
@@ -54,6 +61,7 @@ export class SpawnDirector {
   private readonly player: Player
   private readonly worldMin: number
   private readonly worldMax: number
+  private readonly difficulty: Difficulty
   private readonly bossDir?: BossDirector
   private readonly maxWave?: number
   private readonly onVictory?: () => void
@@ -74,6 +82,7 @@ export class SpawnDirector {
     this.player = player
     this.worldMin = opts.worldMin
     this.worldMax = opts.worldMax
+    this.difficulty = opts.difficulty ?? "normal"
     this.bossDir = opts.bossDir
     this.maxWave = opts.maxWave
     this.onVictory = opts.onVictory
@@ -111,6 +120,15 @@ export class SpawnDirector {
   private beginWave(wave: number): void {
     this.waveNumber = wave
     const def = buildWaveDefinition(wave)
+
+    if (this.difficulty === "hard") {
+      def.quantity = def.quantity * HARD_QUANTITY_MULTIPLIER
+      def.spawnIntervalMs = Math.max(
+        HARD_INTERVAL_MIN_MS,
+        Math.round(def.spawnIntervalMs * HARD_INTERVAL_MULTIPLIER),
+      )
+    }
+
     this.totalForWave = def.quantity
     this.spawnIntervalMs = def.spawnIntervalMs
     this.spawnedThisWave = 0

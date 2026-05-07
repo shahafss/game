@@ -30,7 +30,7 @@ export class HitscanLightning implements AttackStrategy {
   readonly weaponType: WeaponType = "staff"
 
   execute(ctx: AttackContext): void {
-    const { scene, player, enemies, bosses, stats, onEnemyKilled, onBossKilled } = ctx
+    const { scene, player, enemies, bosses, stats, onEnemyKilled, onBossKilled, onDamageDealt } = ctx
     const origin = player.getWorldPosition()
     const rangeSq = stats.range * stats.range
 
@@ -65,6 +65,7 @@ export class HitscanLightning implements AttackStrategy {
         const boss = target as Boss
         if (boss.applyDamage(damage)) killedBosses.push(boss)
       }
+      onDamageDealt?.(target.sprite.x, target.sprite.y, damage, crit)
 
       this.playBoltVfx(scene, from.x, from.y, target.sprite.x, target.sprite.y)
 

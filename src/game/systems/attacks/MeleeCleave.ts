@@ -32,7 +32,7 @@ export class MeleeCleave implements AttackStrategy {
   }
 
   execute(ctx: AttackContext): void {
-    const { player, enemies, bosses, stats, scene, onEnemyKilled, onBossKilled } = ctx
+    const { player, enemies, bosses, stats, scene, onEnemyKilled, onBossKilled, onDamageDealt } = ctx
     const origin = player.getWorldPosition()
     const facingX = player.container.scaleX >= 0 ? 1 : -1
     const baseAngle = facingX === 1 ? 0 : Math.PI
@@ -62,6 +62,7 @@ export class MeleeCleave implements AttackStrategy {
       if (distSq > rangeSq) continue
       if (distSq < 1) {
         if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
+        onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
         applyKnockback(enemy, dx, dy, stats.knockback)
         continue
       }
@@ -75,6 +76,7 @@ export class MeleeCleave implements AttackStrategy {
 
       applyKnockback(enemy, dx, dy, stats.knockback)
       if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
+      onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
     }
 
     // Bosses pass through the same wedge filter — they have larger bodies but
@@ -95,6 +97,7 @@ export class MeleeCleave implements AttackStrategy {
           if (dot < cosHalf) continue
         }
         if (boss.applyDamage(damage)) killedBosses.push(boss)
+        onDamageDealt?.(boss.sprite.x, boss.sprite.y, damage, crit)
       }
     }
 
