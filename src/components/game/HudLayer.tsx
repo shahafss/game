@@ -162,15 +162,22 @@ export const HudLayer = defineComponent({
       })
 
       // Reset live stats on run start/end.
-      bridge.on("run:started", () => {
+      // On resume (isResume=true) we skip the data resets — the LevelUpDirector
+      // constructor and SpawnDirector restoreMode already set correct values
+      // before this event fires, and forceEmitCurrentState() re-confirms them
+      // immediately after.  Only the UI-effect fields (megaFlash, cooldown) are
+      // always reset regardless.
+      bridge.on("run:started", (e) => {
         isRunActive.value = true
-        xpState.value = { xp: 0, needed: 100, level: 1 }
-        waveNum.value = 1
-        isBossWave.value = false
-        activeWeapons.value = []
         megaFlash.value = false
         cooldownRatio.value = 1
         if (cooldownTimer !== null) { clearInterval(cooldownTimer); cooldownTimer = null }
+        if (!e.isResume) {
+          xpState.value = { xp: 0, needed: 100, level: 1 }
+          waveNum.value = 1
+          isBossWave.value = false
+          activeWeapons.value = []
+        }
       })
       bridge.on("run:ended", () => {
         isRunActive.value = false

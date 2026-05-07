@@ -39,6 +39,17 @@ export interface SpawnDirectorOptions {
   maxWave?: number
   /** Invoked once when the final wave of the stage has been cleared. */
   onVictory?: () => void
+  /**
+   * Wave to start at. Defaults to 1.
+   * Used when resuming a saved run so the director knows which wave it's on.
+   */
+  initialWave?: number
+  /**
+   * When true the director starts in "waiting" phase at `initialWave` instead
+   * of spawning a fresh batch. The saved enemies have already been restored by
+   * RunScene — the director just watches for them to die, then proceeds normally.
+   */
+  restoreMode?: boolean
 }
 
 /**
@@ -86,7 +97,18 @@ export class SpawnDirector {
     this.bossDir = opts.bossDir
     this.maxWave = opts.maxWave
     this.onVictory = opts.onVictory
-    this.beginWave(1)
+
+    if (opts.restoreMode && opts.initialWave) {
+      // Resume path: place the director at the saved wave in waiting phase.
+      // RunScene will have already restored the saved enemies; we just watch
+      // for them to die and then proceed to the break → next-wave flow.
+      this.waveNumber = opts.initialWave
+      this.phase = "waiting"
+      this.bossDir?.setWave(opts.initialWave)
+      phaserBridge.emit("run:wave-changed", { wave: opts.initialWave, isBossWave: false })
+    } else {
+      this.beginWave(opts.initialWave ?? 1)
+    }
   }
 
   update(deltaMs: number): void {
@@ -203,7 +225,7 @@ export class SpawnDirector {
     if (!enemy) return
 
     const stats = scaleEnemyStats(archetype, this.waveNumber)
-    enemy.spawn({ x, y, ...stats })
+    enemy.spawn({ archetypeId: archetype, x, y, ...stats })
 
     // Elite visual distinction: orange tint + 1.5× scale + isElite flag for drop rolls.
     // spawn() already reset scale to ORC_SCALE, so multiply to keep the ratio correct.

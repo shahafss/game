@@ -40,12 +40,36 @@ export const PauseOverlay = defineComponent({
       })
 
       // Reset skill list when a fresh run starts.
-      bridge.on("run:started", () => {
-        acquiredSkills.value = []
+      // On resume, skip the clear so the list isn't blanked before
+      // run:skills-restored arrives to repopulate it.
+      bridge.on("run:started", (e) => {
         visible.value = false
+        if (!e.isResume) {
+          acquiredSkills.value = []
+        }
       })
 
-      // Track every skill card the player picks.
+      // Repopulate the skill list when resuming a saved run.
+      // cardKeys is a flat array where multi-level picks repeat the key;
+      // we deduplicate so the pause screen shows one chip per unique skill.
+      bridge.on("run:skills-restored", (e) => {
+        const seen = new Set<string>()
+        acquiredSkills.value = []
+        for (const key of e.cardKeys) {
+          if (seen.has(key)) continue
+          seen.add(key)
+          const def = getSkillDefinition(key)
+          if (!def) continue
+          acquiredSkills.value.push({
+            cardKey: def.cardKey,
+            title: def.title,
+            description: def.description,
+            rarity: def.rarity,
+          })
+        }
+      })
+
+      // Track every skill card the player picks during the live run.
       bridge.on("run:levelup-applied", (e) => {
         const def = getSkillDefinition(e.cardKey)
         if (!def) return

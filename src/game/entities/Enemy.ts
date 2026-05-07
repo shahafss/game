@@ -1,5 +1,6 @@
 import * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
+import type { EnemyArchetype } from "@/data/waves.config"
 
 const ENEMY_SIZE = 40
 const ENEMY_RADIUS = ENEMY_SIZE / 2
@@ -51,6 +52,7 @@ export const ORC_TEXTURES = {
 type OrcDir = "front" | "back" | "left" | "right"
 
 export interface EnemySpawnOptions {
+  archetypeId: EnemyArchetype
   x: number
   y: number
   hp: number
@@ -90,6 +92,7 @@ export class Enemy implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
   isDying = false
+  archetypeId: EnemyArchetype = "grunt"
   hp = 0
   maxHp = 0
   damage = 0
@@ -177,6 +180,7 @@ export class Enemy implements Poolable {
   spawn(opts: EnemySpawnOptions): void {
     this.alive = true
     this.isDying = false
+    this.archetypeId = opts.archetypeId
     this.hp = opts.hp
     this.maxHp = opts.hp
     this.damage = opts.damage
@@ -332,6 +336,7 @@ export class Enemy implements Poolable {
   reset(): void {
     this.alive = false
     this.isDying = false
+    this.archetypeId = "grunt"
     this.attackDamageActive = false
     this.hasDealtDamageThisCycle = false
     this.isInAttackState = false
