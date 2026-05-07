@@ -99,7 +99,7 @@ export class MeleeCleave implements AttackStrategy {
     }
 
     this.playSweepVfx(scene, origin.x, origin.y, baseAngle, stats.range, halfArcRad)
-    player.playAttack(facingX)
+    player.playAttack()
 
     // Process kills after the iteration so we don't mutate pools mid-loop.
     for (const e of killedEnemies) onEnemyKilled(e)

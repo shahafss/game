@@ -83,6 +83,6 @@ export class ProjectileAttack implements AttackStrategy {
 
     // Trigger the player's attack swing facing the target — same hook the
     // legacy base_arrow used so the warrior animator stays in sync.
-    player.playAttack(dx >= 0 ? 1 : -1)
+    player.playAttack()
   }
 }

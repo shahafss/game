@@ -1,4 +1,7 @@
 import * as Phaser from "phaser"
+import wpnSwordUrl from "@/assets/items/dex_sword.png"
+import wpnBowUrl from "@/assets/items/dex_bow.png"
+import wpnStaffUrl from "@/assets/items/dex_staff.png"
 import { Player } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
@@ -217,6 +220,21 @@ export class RunScene extends Phaser.Scene {
 
   constructor() {
     super({ key: "RunScene" })
+  }
+
+  /**
+   * Loads the equipped-weapon paper-doll textures. Phaser's loader dedupes
+   * by key, so re-running on each scene start is harmless.
+   */
+  preload(): void {
+    this.load.on("loaderror", (file: { src: string; key: string }) => {
+      console.error(`[RunScene] Asset load failed — key="${file.key}" src="${file.src}"`)
+    })
+    // Use Vite-resolved module URLs so the bundler guarantees the file exists
+    // and handles cache-busting in production builds.
+    if (!this.textures.exists("wpn_sword")) this.load.image("wpn_sword", wpnSwordUrl)
+    if (!this.textures.exists("wpn_bow")) this.load.image("wpn_bow", wpnBowUrl)
+    if (!this.textures.exists("wpn_staff")) this.load.image("wpn_staff", wpnStaffUrl)
   }
 
   /**

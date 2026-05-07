@@ -1,3 +1,5 @@
+import * as Phaser from "phaser"
+import type { WeaponType } from "@/types/item"
 import type { BuiltLayers, LayerLocal, PlayerLayer } from "./PlayerLayers"
 
 export type AnimState = "idle" | "walk" | "attack"
@@ -8,6 +10,19 @@ const IDLE_FREQ_HZ = 1.1
 const IDLE_BOB_PX = 0.6
 const ATTACK_DURATION_MS = 220
 
+// Weapon-specific attack tween magnitudes
+const SWORD_WINDUP_ROT = -0.3   // slight wind-up counter-clockwise
+const SWORD_SLASH_ROT = 1.1     // ~63° forward slash
+const SWORD_LUNGE_X = 6         // forward hand offset during slash
+
+const BOW_KICK_X = -9           // backward recoil on release
+const BOW_KICK_ROT = 0.2        // slight tip-up during recoil
+
+const STAFF_THRUST_X = 10       // forward jab
+const STAFF_SCALE_MUL = 1.3     // brief scale pulse for magical pop
+
+const PUNCH_LUNGE_X = 4         // fist/no-weapon forward bump
+
 /**
  * Deterministic, frame-free animation for the paper-doll. Every layer
  * is fed from the same `phaseMs` counter so "Walk"/"Idle"/"Attack" stay
@@ -15,16 +30,47 @@ const ATTACK_DURATION_MS = 220
  *
  * Attack is a one-shot state: the scene calls `triggerAttack()` and the
  * animator auto-returns to `Walk`/`Idle` when the attack phase expires.
+ *
+ * Weapon-type attack animations run as Phaser Tweens directly on the
+ * `weaponSprite`. The sway tween is paused for the attack duration so the
+ * two don't conflict, then resumed from its paused progress when done.
+ * Container.scaleX handles directionality — no per-attack flip logic needed.
  */
 export class PlayerAnimator {
+  private readonly scene: Phaser.Scene
   private readonly layers: BuiltLayers
   private state: AnimState = "idle"
   private phaseMs = 0
   private attackElapsedMs = 0
-  private attackDirX = 1
 
-  constructor(layers: BuiltLayers) {
+  private weaponSprite: Phaser.GameObjects.Sprite | null = null
+  private swayTween: Phaser.Tweens.Tween | null = null
+  private attackTween: Phaser.Tweens.Tween | null = null
+  private handX = 0
+  private handY = 0
+  private baseScale = 1
+
+  constructor(scene: Phaser.Scene, layers: BuiltLayers) {
+    this.scene = scene
     this.layers = layers
+  }
+
+  /**
+   * Wire up the weapon sprite and its idle sway tween so attack animations
+   * can override and restore them. Called once after both are created.
+   */
+  initWeaponSprite(
+    sprite: Phaser.GameObjects.Sprite,
+    swayTween: Phaser.Tweens.Tween,
+    handX: number,
+    handY: number,
+    baseScale: number
+  ): void {
+    this.weaponSprite = sprite
+    this.swayTween = swayTween
+    this.handX = handX
+    this.handY = handY
+    this.baseScale = baseScale
   }
 
   setMovement(isMoving: boolean): void {
@@ -32,10 +78,84 @@ export class PlayerAnimator {
     this.state = isMoving ? "walk" : "idle"
   }
 
-  triggerAttack(dirX: number): void {
+  triggerAttack(weaponType: WeaponType | undefined): void {
     this.state = "attack"
     this.attackElapsedMs = 0
-    this.attackDirX = dirX >= 0 ? 1 : -1
+    this.playWeaponAttack(weaponType)
+  }
+
+  private playWeaponAttack(weaponType: WeaponType | undefined): void {
+    if (!this.weaponSprite) return
+
+    this.swayTween?.pause()
+    this.stopAttackTween()
+
+    // Snap to a clean rest pose so every attack starts from a known position
+    this.weaponSprite.setPosition(this.handX, this.handY)
+    this.weaponSprite.setRotation(0)
+    this.weaponSprite.setScale(this.baseScale)
+
+    const halfMs = ATTACK_DURATION_MS / 2
+
+    const onComplete = (): void => {
+      this.attackTween = null
+      if (this.weaponSprite) {
+        this.weaponSprite.setPosition(this.handX, this.handY)
+        this.weaponSprite.setRotation(0)
+        this.weaponSprite.setScale(this.baseScale)
+      }
+      this.swayTween?.resume()
+    }
+
+    if (weaponType === "sword") {
+      this.attackTween = this.scene.tweens.add({
+        targets: this.weaponSprite,
+        x: { from: this.handX - 2, to: this.handX + SWORD_LUNGE_X },
+        rotation: { from: SWORD_WINDUP_ROT, to: SWORD_SLASH_ROT },
+        duration: halfMs,
+        ease: "Quad.Out",
+        yoyo: true,
+        onComplete,
+      })
+    } else if (weaponType === "bow") {
+      this.attackTween = this.scene.tweens.add({
+        targets: this.weaponSprite,
+        x: { from: this.handX, to: this.handX + BOW_KICK_X },
+        rotation: { from: 0, to: BOW_KICK_ROT },
+        duration: halfMs,
+        ease: "Quad.Out",
+        yoyo: true,
+        onComplete,
+      })
+    } else if (weaponType === "staff") {
+      this.attackTween = this.scene.tweens.add({
+        targets: this.weaponSprite,
+        x: { from: this.handX, to: this.handX + STAFF_THRUST_X },
+        scaleX: { from: this.baseScale, to: this.baseScale * STAFF_SCALE_MUL },
+        scaleY: { from: this.baseScale, to: this.baseScale * STAFF_SCALE_MUL },
+        duration: halfMs,
+        ease: "Quad.Out",
+        yoyo: true,
+        onComplete,
+      })
+    } else {
+      this.attackTween = this.scene.tweens.add({
+        targets: this.weaponSprite,
+        x: { from: this.handX, to: this.handX + PUNCH_LUNGE_X },
+        duration: halfMs,
+        ease: "Quad.Out",
+        yoyo: true,
+        onComplete,
+      })
+    }
+  }
+
+  private stopAttackTween(): void {
+    if (this.attackTween) {
+      this.attackTween.stop()
+      this.attackTween.remove()
+      this.attackTween = null
+    }
   }
 
   update(deltaMs: number, isMoving: boolean): void {
@@ -69,28 +189,14 @@ export class PlayerAnimator {
     for (const layer of this.layers.all) {
       applyStandardLocal(layer, bobY, sway)
     }
-
-    if (this.state === "attack") {
-      this.applyAttackToWeapon()
-    } else {
-      resetLayerLocal(weaponLocal)
-      this.layers.weapon.applyTransform(weaponLocal)
-    }
-  }
-
-  private applyAttackToWeapon(): void {
-    const p = Math.min(1, this.attackElapsedMs / ATTACK_DURATION_MS)
-    const swing = Math.sin(p * Math.PI)
-    weaponLocal.x = swing * 10 * this.attackDirX
-    weaponLocal.y = -swing * 4
-    weaponLocal.rotation = -swing * 1.1 * this.attackDirX
-    weaponLocal.scaleX = 1
-    weaponLocal.scaleY = 1
-    this.layers.weapon.applyTransform(weaponLocal)
   }
 
   getState(): AnimState {
     return this.state
+  }
+
+  destroy(): void {
+    this.stopAttackTween()
   }
 }
 
@@ -103,23 +209,7 @@ const applyStandardLocal = (layer: PlayerLayer, bobY: number, sway: number): voi
   layer.applyTransform(standardLocal)
 }
 
-const resetLayerLocal = (local: LayerLocal): void => {
-  local.x = 0
-  local.y = 0
-  local.rotation = 0
-  local.scaleX = 1
-  local.scaleY = 1
-}
-
 const standardLocal: LayerLocal = {
-  x: 0,
-  y: 0,
-  rotation: 0,
-  scaleX: 1,
-  scaleY: 1,
-}
-
-const weaponLocal: LayerLocal = {
   x: 0,
   y: 0,
   rotation: 0,

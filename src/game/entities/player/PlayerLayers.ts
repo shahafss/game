@@ -1,7 +1,7 @@
 import * as Phaser from "phaser"
 import type { Rarity } from "@/types/item"
 
-export type LayerKind = "boots" | "armor" | "body" | "head" | "weapon"
+export type LayerKind = "boots" | "armor" | "body" | "head"
 
 export interface LayerLocal {
   x: number
@@ -33,13 +33,10 @@ const TUNIC_TINT = 0x8a1c1c
 const MAGE_ROBE = 0x3d1a6e
 const MAGE_ACCENT = 0x7b3dbf
 const MAGE_HAT = 0x1a0a38
-const MAGE_ORB = 0x9b59b6
-const STAFF_WOOD = 0x8b6914
 
 const ARCHER_TUNIC = 0x3a2010
 const ARCHER_LEATHER = 0x5c3a1e
 const ARCHER_HOOD = 0x2a4a2a
-const BOW_WOOD = 0x7a4a2a
 
 export const tintForRarity = (rarity: Rarity | null): number =>
   rarity ? RARITY_TINT[rarity] : IRON_TINT
@@ -138,7 +135,6 @@ export interface BuiltLayers {
   armor: PlayerLayer
   body: PlayerLayer
   head: PlayerLayer
-  weapon: PlayerLayer
   all: PlayerLayer[]
 }
 
@@ -200,25 +196,8 @@ const buildWarriorLayers = (scene: Phaser.Scene): BuiltLayers => {
   )
   const head = makeLayer("head", 0, 0, 0, [headHelm], [headHelm], null)
 
-  const weaponHilt = pinBase(scene.add.rectangle(0, 0, 3, 8, LEATHER_TINT), 14, 4)
-  const weaponGuard = pinBase(scene.add.rectangle(0, 0, 10, 2, 0xe8dfbc), 14, 0)
-  const weaponBlade = pinBase(
-    scene.add.rectangle(0, 0, 3, 20, IRON_TINT).setStrokeStyle(1, 0xf5f0e0),
-    14,
-    -10
-  )
-  const weapon = makeLayer(
-    "weapon",
-    0,
-    0,
-    0,
-    [weaponHilt, weaponGuard, weaponBlade],
-    [weaponBlade],
-    { x: 14, y: -6, baseScale: 0.75 }
-  )
-
-  const all: PlayerLayer[] = [boots, body, armor, head, weapon]
-  return { boots, armor, body, head, weapon, all }
+  const all: PlayerLayer[] = [boots, body, armor, head]
+  return { boots, armor, body, head, all }
 }
 
 const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
@@ -270,7 +249,6 @@ const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
     { x: 0, y: -1, baseScale: 0.7 }
   )
 
-  // Pointed wizard hat: base at y=-10 in container space, tip at y=-34
   const mageHat = pinBase(
     scene.add
       .polygon(0, 0, [-8, 10, 8, 10, 5, 4, 1, -14, -1, -14, -5, 4], MAGE_HAT)
@@ -280,28 +258,8 @@ const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
   )
   const head = makeLayer("head", 0, 0, 0, [mageHat], [mageHat], null)
 
-  const magePole = pinBase(
-    scene.add.rectangle(0, 0, 2, 30, STAFF_WOOD).setStrokeStyle(1, 0x5a3a06),
-    14,
-    -5
-  )
-  const mageOrb = pinBase(
-    scene.add.circle(0, 0, 6, MAGE_ORB).setStrokeStyle(1, 0x5b2fa8),
-    14,
-    -21
-  )
-  const weapon = makeLayer(
-    "weapon",
-    0,
-    0,
-    0,
-    [magePole, mageOrb],
-    [mageOrb],
-    { x: 14, y: -12, baseScale: 0.75 }
-  )
-
-  const all: PlayerLayer[] = [boots, body, armor, head, weapon]
-  return { boots, armor, body, head, weapon, all }
+  const all: PlayerLayer[] = [boots, body, armor, head]
+  return { boots, armor, body, head, all }
 }
 
 const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
@@ -366,7 +324,6 @@ const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
     { x: 0, y: -2, baseScale: 0.75 }
   )
 
-  // Rounded ranger hood: base at y=-12, crown at y=-31
   const archerHood = pinBase(
     scene.add
       .polygon(0, 0, [-9, 6, 9, 6, 10, 0, 7, -7, 2, -13, -2, -13, -7, -7, -10, 0], ARCHER_HOOD)
@@ -376,33 +333,8 @@ const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
   )
   const head = makeLayer("head", 0, 0, 0, [archerHood], [archerHood], null)
 
-  // Bow: two angled limbs, string, and nocked arrow
-  const bowUpper = pinBase(
-    scene.add.rectangle(0, 0, 3, 13, BOW_WOOD).setStrokeStyle(1, 0x3a1e0a),
-    14,
-    -8,
-    -0.3
-  )
-  const bowLower = pinBase(
-    scene.add.rectangle(0, 0, 3, 13, BOW_WOOD).setStrokeStyle(1, 0x3a1e0a),
-    14,
-    8,
-    0.3
-  )
-  const bowString = pinBase(scene.add.rectangle(0, 0, 1, 22, 0xf5f0e0), 16, 0)
-  const bowArrow = pinBase(scene.add.rectangle(0, 0, 14, 2, 0x8b6014), 7, 0)
-  const weapon = makeLayer(
-    "weapon",
-    0,
-    0,
-    0,
-    [bowUpper, bowLower, bowString, bowArrow],
-    [bowUpper, bowLower],
-    { x: 14, y: 0, baseScale: 0.75 }
-  )
-
-  const all: PlayerLayer[] = [boots, body, armor, head, weapon]
-  return { boots, armor, body, head, weapon, all }
+  const all: PlayerLayer[] = [boots, body, armor, head]
+  return { boots, armor, body, head, all }
 }
 
 export const buildPlayerLayers = (scene: Phaser.Scene, heroId = "warrior"): BuiltLayers => {

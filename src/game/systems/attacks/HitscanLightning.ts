@@ -73,7 +73,7 @@ export class HitscanLightning implements AttackStrategy {
       target = pickNextChainTarget(from, enemies.all, hitSet, chainReachSq)
     }
 
-    player.playAttack(firstTarget.sprite.x >= origin.x ? 1 : -1)
+    player.playAttack()
 
     for (const e of killedEnemies) onEnemyKilled(e)
     for (const b of killedBosses) onBossKilled(b)
