@@ -57,7 +57,7 @@ export class GearDropSystem {
         return drop
       },
       GEAR_DROP_POOL_CAPACITY,
-      "GearDropPool",
+      "GearDropPool"
     )
   }
 

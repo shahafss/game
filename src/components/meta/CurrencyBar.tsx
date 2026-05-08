@@ -11,15 +11,15 @@ export const CurrencyBar = defineComponent({
       <div class={rootStyle}>
         {state.gold > 0 && (
           <>
-          <div class={pillStyle(colors.gold)}>
-            <span class={iconStyle}>G</span>
-            <span class={valueStyle}>{formatNumber(state.gold)}</span>
-          </div>
-          <div class={pillStyle(colors.diamond)}>
-            <span class={iconStyle}>D</span>
-            <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
-          </div>
-        </>
+            <div class={pillStyle(colors.gold)}>
+              <span class={iconStyle}>G</span>
+              <span class={valueStyle}>{formatNumber(state.gold)}</span>
+            </div>
+            <div class={pillStyle(colors.diamond)}>
+              <span class={iconStyle}>D</span>
+              <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
+            </div>
+          </>
         )}
       </div>
     )

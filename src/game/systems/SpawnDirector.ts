@@ -14,7 +14,7 @@ const MAX_BATCH = 5
 
 // Hard difficulty multipliers applied on top of the base wave definition.
 const HARD_QUANTITY_MULTIPLIER = 5
-const HARD_INTERVAL_MULTIPLIER = 0.4   // faster spawning (60 % reduction)
+const HARD_INTERVAL_MULTIPLIER = 0.4 // faster spawning (60 % reduction)
 const HARD_INTERVAL_MIN_MS = 60
 
 // Elite tint & scale multiplier applied after Enemy.spawn().
@@ -147,7 +147,7 @@ export class SpawnDirector {
       def.quantity = def.quantity * HARD_QUANTITY_MULTIPLIER
       def.spawnIntervalMs = Math.max(
         HARD_INTERVAL_MIN_MS,
-        Math.round(def.spawnIntervalMs * HARD_INTERVAL_MULTIPLIER),
+        Math.round(def.spawnIntervalMs * HARD_INTERVAL_MULTIPLIER)
       )
     }
 

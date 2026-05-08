@@ -150,7 +150,12 @@ export const PauseOverlay = defineComponent({
 
             {/* ── Actions ── */}
             <div class={actionsStyle}>
-              <button type="button" class={resumeBtnStyle} onClick={handleResume}>
+              <button
+                type="button"
+                class={resumeBtnStyle}
+                onClick={handleResume}
+                data-testid="pause-resume"
+              >
                 ▶ Resume
               </button>
 
@@ -158,7 +163,12 @@ export const PauseOverlay = defineComponent({
                 ↺ Restart
               </button>
 
-              <button type="button" class={surrenderBtnStyle} onClick={handleSurrender}>
+              <button
+                type="button"
+                class={surrenderBtnStyle}
+                onClick={handleSurrender}
+                data-testid="pause-surrender"
+              >
                 🏳 Surrender
               </button>
             </div>

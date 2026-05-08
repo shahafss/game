@@ -54,7 +54,7 @@ export const LevelUpModal = defineComponent({
       if (!visible.value) return null
 
       return (
-        <div class={overlayStyle}>
+        <div class={overlayStyle} data-testid="levelup-modal">
           <div class={panelStyle}>
             {/* Header */}
             <div class={headerStyle}>
@@ -82,6 +82,7 @@ export const LevelUpModal = defineComponent({
                       hoveredKey.value = null
                     }}
                     onClick={() => handlePick(card.cardKey)}
+                    data-testid={`levelup-card-${card.cardKey}`}
                   >
                     {/* Mega Evolution banner */}
                     {card.isMega && <div class={megaBannerStyle}>✦ MEGA EVOLUTION</div>}

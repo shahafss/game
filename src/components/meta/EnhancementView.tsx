@@ -38,7 +38,8 @@ export const EnhancementView = defineComponent({
   setup() {
     const gameState = useGameState()
     const enhancement = useEnhancement()
-    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
+      useEquipWithTransfer()
 
     const selectedItemId = ref<ItemId | null>(null)
     const resultBanner = ref<ResultBanner | null>(null)

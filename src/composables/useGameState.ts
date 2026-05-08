@@ -182,7 +182,9 @@ const toSaveFile = (): SaveFileV1 => ({
   unlockedStages: [...toRaw(state.unlockedStages)],
   selectedStage: state.selectedStage,
   selectedDifficulty: state.selectedDifficulty,
-  activeRun: state.activeRun ? { ...state.activeRun, heroPosition: { ...state.activeRun.heroPosition } } : null,
+  activeRun: state.activeRun
+    ? { ...state.activeRun, heroPosition: { ...state.activeRun.heroPosition } }
+    : null,
 })
 
 const notifyListeners = (): void => {

@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 
 export const XP_GEM_TEXTURE = "xp_gem"

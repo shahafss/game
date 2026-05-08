@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Projectile } from "@/game/entities/Projectile"
 
@@ -23,7 +23,7 @@ export class ProjectilePool {
         return projectile
       },
       capacity,
-      "ProjectilePool",
+      "ProjectilePool"
     )
   }
 

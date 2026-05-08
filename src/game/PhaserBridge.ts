@@ -42,8 +42,9 @@ class PhaserBridge {
       this.handlers.set(event, bucket)
     }
     bucket.add(handler as AnyHandler)
+    const captured = bucket
     return () => {
-      bucket!.delete(handler as AnyHandler)
+      captured.delete(handler as AnyHandler)
     }
   }
 
@@ -170,3 +171,9 @@ class PhaserBridge {
 
 export const phaserBridge = new PhaserBridge()
 export type PhaserBridgeApi = PhaserBridge
+
+// Expose the bridge on window in dev/test so Cypress custom commands can
+// drive bridge events without playing the game through to completion.
+if (import.meta.env.DEV || import.meta.env.MODE === "test") {
+  ;(window as unknown as { __bridge__: PhaserBridge }).__bridge__ = phaserBridge
+}

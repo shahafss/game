@@ -12,6 +12,12 @@ dist
 dist-ssr
 *.local
 
+# Test artifacts
+cypress/screenshots
+cypress/videos
+coverage/
+.vitest-cache/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

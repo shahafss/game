@@ -110,9 +110,7 @@ export const HeroSelectCarousel = defineComponent({
 
     // translateX as % of strip's own width (300% of container)
     // Derivation: center index i → translateX = (1 - i) / TOTAL * 100%
-    const translatePct = computed(
-      () => `${((1 - currentIndex.value) / TOTAL) * 100}%`
-    )
+    const translatePct = computed(() => `${((1 - currentIndex.value) / TOTAL) * 100}%`)
 
     function goToIndex(i: number): void {
       if (i === currentIndex.value || isAnimating.value) return
@@ -220,6 +218,7 @@ export const HeroSelectCarousel = defineComponent({
                     aria-label={`Select ${hero.name}`}
                     aria-pressed={isCenter}
                     tabindex={isCenter ? 0 : -1}
+                    data-testid={`hero-card-${hero.id}`}
                   >
                     <div class={portraitStyle(theme.gradient)}>
                       <span class={portraitIconStyle(isCenter, theme.accentColor, freeze)}>

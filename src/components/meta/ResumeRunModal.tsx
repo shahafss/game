@@ -50,7 +50,7 @@ export const ResumeRunModal = defineComponent({
         .filter((def): def is NonNullable<typeof def> => def !== undefined)
 
       return (
-        <div class={overlayStyle}>
+        <div class={overlayStyle} data-testid="resume-run-modal">
           <div class={panelStyle}>
             <div class={headerStyle}>
               <span class={iconStyle}>⚔</span>
@@ -100,6 +100,7 @@ export const ResumeRunModal = defineComponent({
                 type="button"
                 class={resumeBtnStyle}
                 onClick={() => handleResume(activeRun)}
+                data-testid="resume-run-confirm"
               >
                 ▶ Resume Run
               </button>

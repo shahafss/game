@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { Item, Rarity } from "@/types/item"
 

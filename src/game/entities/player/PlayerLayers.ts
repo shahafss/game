@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import type { Rarity } from "@/types/item"
 
 export type LayerKind = "boots" | "armor" | "body" | "head"
@@ -239,15 +239,11 @@ const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     -1
   )
-  const armor = makeLayer(
-    "armor",
-    0,
-    0,
-    0,
-    [mageVestment],
-    [mageVestment],
-    { x: 0, y: -1, baseScale: 0.7 }
-  )
+  const armor = makeLayer("armor", 0, 0, 0, [mageVestment], [mageVestment], {
+    x: 0,
+    y: -1,
+    baseScale: 0.7,
+  })
 
   const mageHat = pinBase(
     scene.add
@@ -314,15 +310,11 @@ const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
     -9,
     -8
   )
-  const armor = makeLayer(
-    "armor",
-    0,
-    0,
-    0,
-    [archerVest, archerPad],
-    [archerVest, archerPad],
-    { x: 0, y: -2, baseScale: 0.75 }
-  )
+  const armor = makeLayer("armor", 0, 0, 0, [archerVest, archerPad], [archerVest, archerPad], {
+    x: 0,
+    y: -2,
+    baseScale: 0.75,
+  })
 
   const archerHood = pinBase(
     scene.add

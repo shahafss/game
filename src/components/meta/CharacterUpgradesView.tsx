@@ -113,7 +113,6 @@ export const CharacterUpgradesView = defineComponent({
       const svgW = TREE_CANVAS.width
       const svgH = TREE_CANVAS.height + CANVAS_PAD_BOTTOM
       const node = selectedNode.value
-      const nodeState = node ? getState(node.id) : null
 
       return (
         <div class={containerStyle}>
@@ -172,51 +171,55 @@ export const CharacterUpgradesView = defineComponent({
           </div>
 
           {/* ── Node detail panel ─────────────────────────────────────── */}
-          {node && (
-            <div class={detailPanelStyle(nodeState!)}>
-              <div class={detailHeaderStyle}>
-                <span class={detailIconStyle}>{node.icon}</span>
-                <div>
-                  <div class={detailNameStyle}>{node.name}</div>
-                  <div class={detailTierStyle}>
-                    Tier {node.tier} · {node.cost} {node.cost === 1 ? "point" : "points"}
+          {node &&
+            (() => {
+              const state = getState(node.id)
+              return (
+                <div class={detailPanelStyle(state)}>
+                  <div class={detailHeaderStyle}>
+                    <span class={detailIconStyle}>{node.icon}</span>
+                    <div>
+                      <div class={detailNameStyle}>{node.name}</div>
+                      <div class={detailTierStyle}>
+                        Tier {node.tier} · {node.cost} {node.cost === 1 ? "point" : "points"}
+                      </div>
+                    </div>
+                    <span class={stateBadgeStyle(state)}>{stateLabel[state]}</span>
                   </div>
+
+                  <div class={detailEffectStyle}>{formatEffect(node)}</div>
+
+                  {node.prerequisites.length > 0 && (
+                    <div class={prereqRowStyle}>
+                      <span class={prereqLabelStyle}>Requires: </span>
+                      {node.prerequisites.map((prereqId) => {
+                        const prereqNode = PASSIVE_SKILL_NODES.find((n) => n.id === prereqId)
+                        const met = tree.isUnlocked(prereqId)
+                        return (
+                          <span key={prereqId} class={prereqChipStyle(met)}>
+                            {prereqNode?.icon ?? "?"} {prereqNode?.name ?? prereqId}
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {state === "available" && (
+                    <button type="button" class={unlockButtonStyle} onClick={handleUnlock}>
+                      Unlock — {node.cost} {node.cost === 1 ? "point" : "points"}
+                    </button>
+                  )}
+
+                  {state === "locked" && (
+                    <p class={lockedReasonStyle}>
+                      {tree.passivePoints.value < node.cost
+                        ? `Need ${node.cost - tree.passivePoints.value} more point${node.cost - tree.passivePoints.value === 1 ? "" : "s"}`
+                        : "Unlock prerequisites first"}
+                    </p>
+                  )}
                 </div>
-                <span class={stateBadgeStyle(nodeState!)}>{stateLabel[nodeState!]}</span>
-              </div>
-
-              <div class={detailEffectStyle}>{formatEffect(node)}</div>
-
-              {node.prerequisites.length > 0 && (
-                <div class={prereqRowStyle}>
-                  <span class={prereqLabelStyle}>Requires: </span>
-                  {node.prerequisites.map((prereqId) => {
-                    const prereqNode = PASSIVE_SKILL_NODES.find((n) => n.id === prereqId)
-                    const met = tree.isUnlocked(prereqId)
-                    return (
-                      <span key={prereqId} class={prereqChipStyle(met)}>
-                        {prereqNode?.icon ?? "?"} {prereqNode?.name ?? prereqId}
-                      </span>
-                    )
-                  })}
-                </div>
-              )}
-
-              {nodeState === "available" && (
-                <button type="button" class={unlockButtonStyle} onClick={handleUnlock}>
-                  Unlock — {node.cost} {node.cost === 1 ? "point" : "points"}
-                </button>
-              )}
-
-              {nodeState === "locked" && (
-                <p class={lockedReasonStyle}>
-                  {tree.passivePoints.value < node.cost
-                    ? `Need ${node.cost - tree.passivePoints.value} more point${node.cost - tree.passivePoints.value === 1 ? "" : "s"}`
-                    : "Unlock prerequisites first"}
-                </p>
-              )}
-            </div>
-          )}
+              )
+            })()}
 
           {!node && <p class={hintStyle}>Tap a node to inspect it.</p>}
         </div>

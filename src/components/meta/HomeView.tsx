@@ -34,7 +34,7 @@ export const HomeView = defineComponent({
       const { canStartRun } = stageManager
 
       return (
-        <div class={containerStyle}>
+        <div class={containerStyle} data-testid="home-root">
           {gameState.state.activeRun !== null && <ResumeRunModal />}
 
           <div class={heroSelectCarouselContainerStyle}>
@@ -49,6 +49,7 @@ export const HomeView = defineComponent({
               class={startBtnStyle(canStartRun.value)}
               disabled={!canStartRun.value}
               onClick={handleStartBattle}
+              data-testid="start-battle"
             >
               <span class={startBtnIconStyle}>⚔</span>
               START BATTLE

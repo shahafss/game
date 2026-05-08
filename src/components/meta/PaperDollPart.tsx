@@ -36,13 +36,25 @@ interface PartAnchor {
 
 const PART_ANCHORS: Record<PartType, PartAnchor> = {
   body: {
-    top: "0", left: "0", width: "100%", height: "100%", zIndex: 1,
+    top: "0",
+    left: "0",
+    width: "100%",
+    height: "100%",
+    zIndex: 1,
   },
   armor: {
-    top: "18%", left: "14%", width: "72%", height: "33%", zIndex: 2,
+    top: "18%",
+    left: "14%",
+    width: "72%",
+    height: "33%",
+    zIndex: 2,
   },
   weapon: {
-    top: "12%", left: "5%", width: "32%", height: "50%", zIndex: 3,
+    top: "12%",
+    left: "5%",
+    width: "32%",
+    height: "50%",
+    zIndex: 3,
     transform: "rotate(-15deg)",
     transformOrigin: "50% 67%",
   },
@@ -70,7 +82,11 @@ const BodySvg = () => (
     {/* Neck */}
     <rect x="44" y="32" width="12" height="8" rx="2" fill="currentColor" opacity="0.8" />
     {/* Torso */}
-    <path d="M26 40 Q35 37 50 37 Q65 37 74 40 L79 97 Q50 102 21 97 Z" fill="currentColor" opacity="0.85" />
+    <path
+      d="M26 40 Q35 37 50 37 Q65 37 74 40 L79 97 Q50 102 21 97 Z"
+      fill="currentColor"
+      opacity="0.85"
+    />
     {/* Left arm */}
     <path d="M26 43 L9 56 L7 91 L18 91 L20 59 L31 48 Z" fill="currentColor" opacity="0.72" />
     {/* Right arm */}
@@ -165,12 +181,12 @@ const WeaponSvg = () => (
 export const PaperDollPart = defineComponent({
   name: "PaperDollPart",
   props: {
-    partType:    { type: String as unknown as () => PartType, required: true },
-    rarity:      { type: String as unknown as () => Rarity | undefined, default: undefined },
+    partType: { type: String as unknown as () => PartType, required: true },
+    rarity: { type: String as unknown as () => Rarity | undefined, default: undefined },
     /** item.baseId — used to construct the image asset path. */
-    itemId:      { type: String, default: undefined },
+    itemId: { type: String, default: undefined },
     /** Drives the body silhouette color; ignored for armor/weapon. */
-    heroAccent:  { type: String, default: undefined },
+    heroAccent: { type: String, default: undefined },
   },
   setup(props) {
     const imgError = ref(false)
@@ -184,8 +200,12 @@ export const PaperDollPart = defineComponent({
       }
     )
 
-    const handleImgLoad = () => { imgLoaded.value = true }
-    const handleImgError = () => { imgError.value = true }
+    const handleImgLoad = () => {
+      imgLoaded.value = true
+    }
+    const handleImgError = () => {
+      imgError.value = true
+    }
 
     return () => {
       const { partType, rarity, itemId, heroAccent } = props
@@ -201,9 +221,7 @@ export const PaperDollPart = defineComponent({
 
       // Non-body parts load from src/assets/items via Vite import.
       // Body is always the procedural silhouette.
-      const imgSrc = !isBody && itemId != null
-        ? (ITEM_IMAGES[itemId] ?? null)
-        : null
+      const imgSrc = !isBody && itemId != null ? (ITEM_IMAGES[itemId] ?? null) : null
 
       const showImg = imgSrc !== null && !imgError.value
 
@@ -220,13 +238,14 @@ export const PaperDollPart = defineComponent({
           ) : (
             <>
               {partType === "body" && <BodySvg />}
-              {partType !== "body" && (
-                itemId != null && ITEM_ICONS[itemId]
-                  ? h(ITEM_ICONS[itemId])
-                  : partType === "armor"
-                    ? <ArmorSvg />
-                    : <WeaponSvg />
-              )}
+              {partType !== "body" &&
+                (itemId != null && ITEM_ICONS[itemId] ? (
+                  h(ITEM_ICONS[itemId])
+                ) : partType === "armor" ? (
+                  <ArmorSvg />
+                ) : (
+                  <WeaponSvg />
+                ))}
             </>
           )}
         </div>
@@ -241,15 +260,15 @@ const partContainerStyle = (type: PartType, color: string, isGhost: boolean) => 
   const anchor = PART_ANCHORS[type]
   return css({
     position: "absolute",
-    top:             anchor.top,
-    left:            anchor.left,
-    width:           anchor.width,
-    height:          anchor.height,
-    zIndex:          anchor.zIndex,
-    transform:       anchor.transform,
+    top: anchor.top,
+    left: anchor.left,
+    width: anchor.width,
+    height: anchor.height,
+    zIndex: anchor.zIndex,
+    transform: anchor.transform,
     transformOrigin: anchor.transformOrigin,
-    color:           color,
-    opacity:         isGhost ? 0.14 : 1,
+    color: color,
+    opacity: isGhost ? 0.14 : 1,
     // Smooth rarity colour swap and equip/unequip fade — transform intentionally excluded
     transition: "color 300ms ease-out, opacity 300ms ease-out",
     pointerEvents: "none",

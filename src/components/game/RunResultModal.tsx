@@ -136,7 +136,7 @@ export const RunResultModal = defineComponent({
       const unlocked = newlyUnlockedStages.value
 
       return (
-        <div class={overlayStyle}>
+        <div class={overlayStyle} data-testid="run-result-modal">
           <div class={panelStyle}>
             {/* ── Header ── */}
             <div class={headerStyle}>
@@ -211,7 +211,12 @@ export const RunResultModal = defineComponent({
             )}
 
             {/* ── CTA ── */}
-            <button type="button" class={continueButtonStyle} onClick={handleContinue}>
+            <button
+              type="button"
+              class={continueButtonStyle}
+              onClick={handleContinue}
+              data-testid="run-result-return"
+            >
               Return to Camp
             </button>
           </div>

@@ -60,14 +60,15 @@ export const HudLayer = defineComponent({
       cooldownRatio.value = 0
       const start = Date.now()
       if (cooldownTimer !== null) clearInterval(cooldownTimer)
-      cooldownTimer = setInterval(() => {
+      const timer = setInterval(() => {
         const ratio = Math.min(1, (Date.now() - start) / SPECIAL_SKILL_COOLDOWN_MS)
         cooldownRatio.value = ratio
         if (ratio >= 1) {
-          clearInterval(cooldownTimer!)
+          clearInterval(timer)
           cooldownTimer = null
         }
       }, 50)
+      cooldownTimer = timer
     }
 
     const handleSpecialSkill = (event: PointerEvent): void => {
@@ -174,7 +175,10 @@ export const HudLayer = defineComponent({
         isRunActive.value = true
         megaFlash.value = false
         cooldownRatio.value = 1
-        if (cooldownTimer !== null) { clearInterval(cooldownTimer); cooldownTimer = null }
+        if (cooldownTimer !== null) {
+          clearInterval(cooldownTimer)
+          cooldownTimer = null
+        }
         if (!e.isResume) {
           xpState.value = { xp: 0, needed: 100, level: 1 }
           waveNum.value = 1
@@ -187,7 +191,10 @@ export const HudLayer = defineComponent({
         runStats.value = null
         activeWeapons.value = []
         cooldownRatio.value = 1
-        if (cooldownTimer !== null) { clearInterval(cooldownTimer); cooldownTimer = null }
+        if (cooldownTimer !== null) {
+          clearInterval(cooldownTimer)
+          cooldownTimer = null
+        }
       })
     })
 
@@ -254,13 +261,19 @@ export const HudLayer = defineComponent({
               {/* Spacer */}
               <div style={{ flex: 1 }} />
               {/* Pause button — touch-friendly, pointer-events auto */}
-              <button type="button" class={pauseBtnStyle} onClick={handlePause} aria-label="Pause">
+              <button
+                type="button"
+                class={pauseBtnStyle}
+                onClick={handlePause}
+                aria-label="Pause"
+                data-testid="hud-pause"
+              >
                 ⏸
               </button>
             </div>
 
             {/* HP bar */}
-            <div class={hpRowStyle}>
+            <div class={hpRowStyle} data-testid="hud-hp">
               <span class={barLabelStyle}>HP</span>
               <div class={barShellStyle}>
                 <div ref={hpFillRef} class={hpFillStyle} />
@@ -312,7 +325,6 @@ export const HudLayer = defineComponent({
                 ))}
               </div>
             )}
-
           </div>
 
           {/* ── Special Skill Button ── */}
@@ -323,12 +335,15 @@ export const HudLayer = defineComponent({
                 class={specialSkillBtnStyle(isReady)}
                 onPointerdown={handleSpecialSkill}
                 aria-label={`${skillName} (special skill)`}
+                data-testid="hud-special"
               >
                 {/* Cooldown pie overlay */}
                 {!isReady && (
                   <div
                     class={cooldownOverlayStyle}
-                    style={{ backgroundImage: `conic-gradient(from -90deg at center, rgba(0,0,0,0.75) ${overlayDeg}deg, transparent ${overlayDeg}deg)` }}
+                    style={{
+                      backgroundImage: `conic-gradient(from -90deg at center, rgba(0,0,0,0.75) ${overlayDeg}deg, transparent ${overlayDeg}deg)`,
+                    }}
                   />
                 )}
                 <span class={specialSkillIconStyle}>⚡</span>
@@ -670,7 +685,9 @@ const specialSkillAreaStyle = css({
 })
 
 const skillReadyKf = keyframes({
-  "0%,100%": { boxShadow: "0 0 0.625rem rgba(242,194,75,0.5), 0 0 0 0.125rem rgba(242,194,75,0.3)" },
+  "0%,100%": {
+    boxShadow: "0 0 0.625rem rgba(242,194,75,0.5), 0 0 0 0.125rem rgba(242,194,75,0.3)",
+  },
   "50%": { boxShadow: "0 0 1.375rem rgba(242,194,75,0.9), 0 0 0 0.25rem rgba(242,194,75,0.18)" },
 })
 

@@ -46,7 +46,7 @@ export class ObjectPool<T extends Poolable> {
         ) {
           this.warnedOversize = true
           console.warn(
-            `[perf] ${this.label} active count exceeded ${POOL_WARN_THRESHOLD}; investigate release/leak.`,
+            `[perf] ${this.label} active count exceeded ${POOL_WARN_THRESHOLD}; investigate release/leak.`
           )
         }
         return item

@@ -55,7 +55,7 @@ export const applyHeroWeaponSynergy = (
   heroId: string,
   weaponType: WeaponType,
   stats: BasicAttackStats,
-  player: Player,
+  player: Player
 ): string | null => {
   const hit = SYNERGY_TABLE.find(
     (entry) => entry.heroId === heroId && entry.weaponType === weaponType

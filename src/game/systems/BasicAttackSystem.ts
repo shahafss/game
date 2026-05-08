@@ -63,7 +63,7 @@ export class BasicAttackSystem {
       ctx.player.heroId,
       this.weaponType,
       this.stats,
-      ctx.player,
+      ctx.player
     )
     if (synergyLabel !== null) {
       console.log(`[BasicAttack] Synergy active — ${synergyLabel}`)

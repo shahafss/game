@@ -36,7 +36,8 @@ export const HERO_CONFIGS: readonly HeroConfig[] = [
   {
     id: "mage",
     name: "Mage",
-    description: "A glass cannon who tears through enemies with raw arcane power and critical strikes.",
+    description:
+      "A glass cannon who tears through enemies with raw arcane power and critical strikes.",
     baseStats: { atk: 10, critChance: 0.1, critDmg: 0.5 },
     startingWeaponId: "arcane_orb",
     portrait: "portrait_mage",

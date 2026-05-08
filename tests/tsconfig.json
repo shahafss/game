@@ -1,0 +1,8 @@
+{
+  // IDE-facing TypeScript config for the tests/ directory.
+  // The CLI uses ../tsconfig.test.json directly (npx tsc -p tsconfig.test.json).
+  // This file makes VS Code pick up the same settings (paths, types, options)
+  // for every file under tests/ without needing project-references on the root.
+  "extends": "../tsconfig.test.json",
+  "include": ["**/*.ts"]
+}

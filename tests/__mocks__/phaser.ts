@@ -1,0 +1,96 @@
+/* eslint-disable @typescript-eslint/no-namespace, @typescript-eslint/no-empty-object-type */
+/**
+ * Phaser module mock for Vitest unit tests.
+ *
+ * Unit tests never boot a real Phaser.Game — they test pure logic (systems,
+ * composables, utilities) using stub objects defined in phaserStub.ts.
+ * This mock prevents Phaser's module-level canvas detection code from running
+ * in happy-dom and throwing due to missing WebGL/2D context support.
+ *
+ * Every export is a no-op stub or empty class. If a test imports a symbol
+ * that isn't mocked here, TypeScript will error at compile time, which is
+ * intentional — add the stub rather than importing real Phaser.
+ */
+export default {}
+
+export const WEBGL = 1
+export const CANVAS = 0
+export const AUTO = 2
+
+export class Game {
+  scene = {
+    start: () => {},
+    stop: () => {},
+    pause: () => {},
+    resume: () => {},
+    isActive: () => false,
+  }
+  destroy(_removeCanvas: boolean) {}
+}
+
+export class Scene {
+  scene = {
+    pause: () => {},
+    resume: () => {},
+    restart: () => {},
+    isActive: () => true,
+  }
+  time = { addEvent: () => ({ remove: () => {} }) }
+  tweens = { add: () => {} }
+  physics = { add: { group: () => ({ getChildren: () => [] }) } }
+  events = { on: () => {}, off: () => {}, emit: () => {} }
+  add = { container: () => ({}), graphics: () => ({}), sprite: () => ({}), text: () => ({}) }
+  cameras = { main: { width: 800, height: 600 } }
+  sys = { game: { renderer: { type: 1 } } }
+}
+
+export const Scale = { RESIZE: 0, CENTER_BOTH: 0 }
+
+export namespace Physics {
+  export namespace Arcade {
+    export class Sprite {}
+    export class Group {}
+    export class Body {}
+  }
+}
+
+export namespace GameObjects {
+  export class Container {
+    scaleX = 1
+    add() {}
+    setPosition() {}
+    setVisible() {}
+    destroy() {}
+  }
+  export class Sprite {
+    x = 0
+    y = 0
+    setActive() { return this }
+    setVisible() { return this }
+    destroy() {}
+  }
+  export class Graphics {
+    fillStyle() { return this }
+    fillCircle() { return this }
+    fillRect() { return this }
+    strokeCircle() { return this }
+    strokeRect() { return this }
+    lineStyle() { return this }
+    lineBetween() { return this }
+    clear() { return this }
+    destroy() {}
+    setDepth() { return this }
+    setAlpha() { return this }
+  }
+  export class Text {
+    setText() {}
+    setVisible() {}
+    destroy() {}
+  }
+}
+
+export namespace Types {
+  export namespace Core {
+    export interface GameConfig {}
+  }
+}

@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { EnemyArchetype } from "@/data/waves.config"
 
@@ -163,7 +163,7 @@ export class Enemy implements Poolable {
           key.startsWith("orc_attack") &&
           frame.index >= ATTACK_DAMAGE_FRAME_MIN &&
           frame.index <= ATTACK_DAMAGE_FRAME_MAX
-      },
+      }
     )
 
     // ── animationrepeat: re-aim at the start of each attack cycle ─────────
@@ -378,13 +378,7 @@ export class Enemy implements Poolable {
   private resolveDir(dx: number, dy: number, distSq: number): OrcDir {
     if (distSq < 1) return this.lastDir
     const dir: OrcDir =
-      Math.abs(dx) > Math.abs(dy)
-        ? dx > 0
-          ? "right"
-          : "left"
-        : dy > 0
-          ? "front"
-          : "back"
+      Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "front" : "back"
     this.lastDir = dir
     return dir
   }

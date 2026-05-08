@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
@@ -30,7 +30,8 @@ export class HitscanLightning implements AttackStrategy {
   readonly weaponType: WeaponType = "staff"
 
   execute(ctx: AttackContext): void {
-    const { scene, player, enemies, bosses, stats, onEnemyKilled, onBossKilled, onDamageDealt } = ctx
+    const { scene, player, enemies, bosses, stats, onEnemyKilled, onBossKilled, onDamageDealt } =
+      ctx
     const origin = player.getWorldPosition()
     const rangeSq = stats.range * stats.range
 
@@ -52,7 +53,7 @@ export class HitscanLightning implements AttackStrategy {
     const hitSet = new Set<Targetable>()
     let from = origin
     let target: Targetable | null = firstTarget
-    const chainReachSq = (stats.range * 0.7) * (stats.range * 0.7)
+    const chainReachSq = stats.range * 0.7 * (stats.range * 0.7)
 
     const totalBolts = Math.max(1, stats.count)
     for (let i = 0; i < totalBolts; i++) {
@@ -80,13 +81,7 @@ export class HitscanLightning implements AttackStrategy {
     for (const b of killedBosses) onBossKilled(b)
   }
 
-  private playBoltVfx(
-    scene: Phaser.Scene,
-    x1: number,
-    y1: number,
-    x2: number,
-    y2: number,
-  ): void {
+  private playBoltVfx(scene: Phaser.Scene, x1: number, y1: number, x2: number, y2: number): void {
     const g = scene.add.graphics()
     g.setDepth(BOLT_DEPTH)
 
@@ -116,7 +111,7 @@ const pickNextChainTarget = (
   from: { x: number; y: number },
   candidates: readonly Enemy[],
   exclude: ReadonlySet<Targetable>,
-  maxRangeSq: number,
+  maxRangeSq: number
 ): Enemy | null => {
   let best: Enemy | null = null
   let bestDistSq = maxRangeSq

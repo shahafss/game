@@ -14,8 +14,7 @@ export const usePassiveSkillTree = () => {
   const game = useGameState()
 
   const currentHeroTree = computed(
-    () =>
-      (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
+    () => (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
   )
 
   /** Whether a specific node is already unlocked for the current hero. */

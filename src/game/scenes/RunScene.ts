@@ -20,12 +20,14 @@ import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { MidRunSnapshot, EnemySnapshot, LootSnapshot } from "@/types/save"
+import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
 import { scaleEnemyStats } from "@/data/waves.config"
-import { Enemy, ORC_TEXTURES } from "@/game/entities/Enemy"
-import { Boss } from "@/game/entities/Boss"
-import { Chest } from "@/game/entities/Chest"
-import { GearDrop } from "@/game/entities/GearDrop"
-import { Projectile } from "@/game/entities/Projectile"
+import type { Enemy } from "@/game/entities/Enemy"
+import { ORC_TEXTURES } from "@/game/entities/Enemy"
+import type { Boss } from "@/game/entities/Boss"
+import type { Chest } from "@/game/entities/Chest"
+import type { GearDrop } from "@/game/entities/GearDrop"
+import type { Projectile } from "@/game/entities/Projectile"
 
 // ─── Weapon PNG textures (resolved by Vite at build time) ────────────────────
 import wpnSword from "@/assets/items/dex_sword.png"
@@ -170,20 +172,20 @@ export class RunScene extends Phaser.Scene {
   preload(): void {
     // Weapon PNG textures — keyed to match WEAPON_TYPE_TEXTURE in Player.ts.
     // Phaser skips keys already in the texture cache, so restarts are free.
-    if (!this.textures.exists("wpn_sword"))  this.load.image("wpn_sword", wpnSword)
-    if (!this.textures.exists("wpn_bow"))    this.load.image("wpn_bow",   wpnBow)
-    if (!this.textures.exists("wpn_staff"))  this.load.image("wpn_staff", wpnStaff)
+    if (!this.textures.exists("wpn_sword")) this.load.image("wpn_sword", wpnSword)
+    if (!this.textures.exists("wpn_bow")) this.load.image("wpn_bow", wpnBow)
+    if (!this.textures.exists("wpn_staff")) this.load.image("wpn_staff", wpnStaff)
 
     const SHEET = { frameWidth: 480, frameHeight: 480 }
-    this.load.spritesheet(ORC_TEXTURES.walkFront,   orcWalkFront,   SHEET)
-    this.load.spritesheet(ORC_TEXTURES.walkBack,    orcWalkBack,    SHEET)
-    this.load.spritesheet(ORC_TEXTURES.walkLeft,    orcWalkLeft,    SHEET)
-    this.load.spritesheet(ORC_TEXTURES.walkRight,   orcWalkRight,   SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkFront, orcWalkFront, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkBack, orcWalkBack, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkLeft, orcWalkLeft, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkRight, orcWalkRight, SHEET)
     this.load.spritesheet(ORC_TEXTURES.attackFront, orcAttackFront, SHEET)
-    this.load.spritesheet(ORC_TEXTURES.attackBack,  orcAttackBack,  SHEET)
-    this.load.spritesheet(ORC_TEXTURES.attackLeft,  orcAttackLeft,  SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackBack, orcAttackBack, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackLeft, orcAttackLeft, SHEET)
     this.load.spritesheet(ORC_TEXTURES.attackRight, orcAttackRight, SHEET)
-    this.load.spritesheet(ORC_TEXTURES.death,       orcDeath,       SHEET)
+    this.load.spritesheet(ORC_TEXTURES.death, orcDeath, SHEET)
   }
 
   /**
@@ -294,11 +296,15 @@ export class RunScene extends Phaser.Scene {
       this,
       this.player,
       this.combat,
-      () => { this.resetAllInputs() },
+      () => {
+        this.resetAllInputs()
+      },
       resumeInitState,
       // Snapshot immediately whenever a level-up triggers so the pending offer
       // is persisted before the scene pauses for the card selection UI.
-      () => { this.saveHeartbeatSnapshot() },
+      () => {
+        this.saveHeartbeatSnapshot()
+      }
     )
     this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
 
@@ -313,13 +319,9 @@ export class RunScene extends Phaser.Scene {
       restoreMode: !!this.currentResumeSnapshot,
     })
 
-    this.specialSkills = new SpecialSkillSystem(
-      this,
-      this.player,
-      this.enemies,
-      this.projectiles,
-      { onEnemyKilled: (enemy) => this.onEnemyKilled(enemy) }
-    )
+    this.specialSkills = new SpecialSkillSystem(this, this.player, this.enemies, this.projectiles, {
+      onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+    })
 
     this.wireOverlaps()
     this.wireCommands()
@@ -530,50 +532,25 @@ export class RunScene extends Phaser.Scene {
     if (!this.isActive || this.waitingForStart || this.runEnded) return
     if (!this.currentStageId) return
 
-    // Serialize alive enemies.
-    const enemies: EnemySnapshot[] = []
-    const allEnemies = this.enemies.all
-    for (let i = 0; i < allEnemies.length; i++) {
-      const enemy = allEnemies[i]
-      if (!enemy.alive) continue
-      enemies.push({
-        archetypeId: enemy.archetypeId,
-        isElite: enemy.isElite,
-        x: enemy.sprite.x,
-        y: enemy.sprite.y,
-        hp: enemy.hp,
-      })
-    }
-
-    // Serialize alive XP gems and uncollected gear drops.
-    const loot: LootSnapshot[] = []
-    this.xpSystem.forEachAliveGem((x, y, value) => {
-      loot.push({ type: "xp", value, x, y })
-    })
-    this.gearDrops.forEachAliveDrop((item, x, y) => {
-      loot.push({ type: "gear", item, x, y })
-    })
-
-    const playerPos = this.player.getWorldPosition()
-    const snapshot: MidRunSnapshot = {
+    const snapshot = buildHeartbeatSnapshot({
       stageId: this.currentStageId,
       difficulty: this.currentDifficulty,
       elapsedTime: this.runElapsedMs,
-      heroPosition: { x: playerPos.x, y: playerPos.y },
-      currentHp: this.player.hp,
-      currentXp: this.levelUpDir.getCurrentXp(),
-      currentLevel: this.levelUpDir.getCurrentLevel(),
-      collectedGold: this.runGold,
-      activeUpgrades: this.levelUpDir.getActiveUpgradesSnapshot(),
-      currentWave: this.spawner.currentWave,
-      enemies,
-      loot,
-      pendingLevelUpChoices: this.levelUpDir.getPendingChoiceKeys(),
-      equippedWeapon: this.currentWeaponInfo ?? undefined,
-    }
+      runGold: this.runGold,
+      currentWeaponInfo: this.currentWeaponInfo,
+      player: this.player,
+      levelUpDir: this.levelUpDir,
+      spawner: this.spawner,
+      enemies: this.enemies,
+      xpSystem: this.xpSystem,
+      gearDrops: this.gearDrops,
+    })
 
-    console.log("[Persistence] Saving heartbeat snapshot at:", Date.now(),
-      `| wave=${snapshot.currentWave} enemies=${enemies.length} loot=${loot.length}`)
+    console.log(
+      "[Persistence] Saving heartbeat snapshot at:",
+      Date.now(),
+      `| wave=${snapshot.currentWave} enemies=${snapshot.enemies.length} loot=${snapshot.loot.length}`
+    )
     useGameState().setActiveRun(snapshot)
   }
 
@@ -950,8 +927,8 @@ export class RunScene extends Phaser.Scene {
 
     const walkDirs: [string, string][] = [
       [ORC_TEXTURES.walkFront, ORC_TEXTURES.walkFront],
-      [ORC_TEXTURES.walkBack,  ORC_TEXTURES.walkBack],
-      [ORC_TEXTURES.walkLeft,  ORC_TEXTURES.walkLeft],
+      [ORC_TEXTURES.walkBack, ORC_TEXTURES.walkBack],
+      [ORC_TEXTURES.walkLeft, ORC_TEXTURES.walkLeft],
       [ORC_TEXTURES.walkRight, ORC_TEXTURES.walkRight],
     ]
     for (const [key, tex] of walkDirs) {
@@ -965,8 +942,8 @@ export class RunScene extends Phaser.Scene {
 
     const attackDirs: [string, string][] = [
       [ORC_TEXTURES.attackFront, ORC_TEXTURES.attackFront],
-      [ORC_TEXTURES.attackBack,  ORC_TEXTURES.attackBack],
-      [ORC_TEXTURES.attackLeft,  ORC_TEXTURES.attackLeft],
+      [ORC_TEXTURES.attackBack, ORC_TEXTURES.attackBack],
+      [ORC_TEXTURES.attackLeft, ORC_TEXTURES.attackLeft],
       [ORC_TEXTURES.attackRight, ORC_TEXTURES.attackRight],
     ]
     for (const [key, tex] of attackDirs) {
@@ -980,7 +957,10 @@ export class RunScene extends Phaser.Scene {
 
     this.anims.create({
       key: ORC_TEXTURES.death,
-      frames: this.anims.generateFrameNumbers(ORC_TEXTURES.death, { start: 0, end: ACTION_FRAMES - 1 }),
+      frames: this.anims.generateFrameNumbers(ORC_TEXTURES.death, {
+        start: 0,
+        end: ACTION_FRAMES - 1,
+      }),
       frameRate: FRAME_RATE,
       repeat: 0,
     })

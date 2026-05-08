@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Boss } from "@/game/entities/Boss"
 import { Chest } from "@/game/entities/Chest"
@@ -54,7 +54,7 @@ export class BossDirector {
         return boss
       },
       BOSS_POOL_CAPACITY,
-      "BossPool",
+      "BossPool"
     )
 
     this.chestPool = new ObjectPool<Chest>(
@@ -64,7 +64,7 @@ export class BossDirector {
         return chest
       },
       CHEST_POOL_CAPACITY,
-      "ChestPool",
+      "ChestPool"
     )
 
     // Boss death particle burst — reddish-orange to contrast enemy green bursts

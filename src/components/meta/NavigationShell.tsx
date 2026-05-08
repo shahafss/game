@@ -37,12 +37,18 @@ export const NavigationShell = defineComponent({
 
     const renderView = (tab: TabId) => {
       switch (tab) {
-        case "home":        return <HomeView />
-        case "character":   return <CharacterView />
-        case "shop":        return <ShopView />
-        case "blacksmith":  return <EnhancementView />
-        case "upgrades":    return <CharacterUpgradesView />
-        default:            return <HomeView />
+        case "home":
+          return <HomeView />
+        case "character":
+          return <CharacterView />
+        case "shop":
+          return <ShopView />
+        case "blacksmith":
+          return <EnhancementView />
+        case "upgrades":
+          return <CharacterUpgradesView />
+        default:
+          return <HomeView />
       }
     }
 
