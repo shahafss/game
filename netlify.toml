@@ -1,0 +1,8 @@
+# Production build settings for https://gem-survivor.netlify.app/.
+# The Node.js version comes from .nvmrc (shared with CI), so it is not set here.
+# The production branch (master) and the deploy contexts are set in the Netlify UI and are
+# intentionally not overridden here. This file overrides the UI for the keys it sets.
+# Docs: README.md#continuous-integration
+[build]
+  command = "npm run build"
+  publish = "dist"

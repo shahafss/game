@@ -8,6 +8,8 @@
 - **Unit tests:** `npm test` (Vitest, `tests/unit/**/*.spec.ts`); coverage: `npm run test:coverage`
 - **E2E tests:** `npm run test:e2e:ci` (Cypress, headless; needs the binary: `npx cypress install`)
 - **Verification (must pass before a task is done):** `npm run lint && npm run build && npm test`
+- **Type checks:** `npm run typecheck:tests` (`tests/`), `npm run typecheck:cypress` (`cypress/`)
+- **CI:** Pull requests into `dev` and `master` run CI (lint, build, unit tests, both type checks, E2E); merge only when `ci-ok` is green. See README.md#continuous-integration.
 
 ## Spec Kit
 
