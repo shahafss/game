@@ -1,0 +1,87 @@
+// Save storage helpers for E2E specs (research R7b).
+// On the web, @capacitor/preferences stores keys under a "CapacitorStorage." prefix,
+// so the app's real save lives under SAVE_STORAGE_KEY. Only `import type` from src/ is
+// allowed here: the Cypress bundler does not resolve the "@/" alias at run time.
+import type { SaveFileV1, MidRunSnapshot } from "../../src/types/save"
+import type { Item } from "../../src/types/item"
+import type { ItemId, StageId } from "../../src/types/ids"
+
+export const SAVE_STORAGE_KEY = "CapacitorStorage.gem-survivor.save.v1"
+
+const SEED_STAGE_ID = "stage_1" as StageId
+
+/** Reads and parses the persisted save, or null when absent or unparsable. */
+export const readSave = (win: Window): SaveFileV1 | null => {
+  const raw = win.localStorage.getItem(SAVE_STORAGE_KEY)
+  if (raw === null) return null
+  try {
+    return JSON.parse(raw) as SaveFileV1
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Returns an `onBeforeLoad` callback that writes the save before the app boots.
+ * Always seed this way: writing after cy.visit races the app's debounced save.
+ * Contains no `cy` calls, so it is safe inside `cy.visit(..., { onBeforeLoad })`.
+ */
+export const seedSave =
+  (save: SaveFileV1): ((win: Window) => void) =>
+  (win: Window): void => {
+    win.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(save))
+  }
+
+/** Builds a valid V1 save literal (no runtime import from src/), merged with overrides. */
+export const buildSeedSave = (overrides: Partial<SaveFileV1> = {}): SaveFileV1 => ({
+  version: 1,
+  gold: 0,
+  diamonds: 0,
+  passivePoints: 0,
+  inventory: [],
+  heroEquipment: {},
+  selectedHeroId: "warrior",
+  heroProgression: {},
+  skillTree: {},
+  highestWave: 0,
+  updatedAt: Date.now(),
+  unlockedStages: [SEED_STAGE_ID],
+  selectedStage: SEED_STAGE_ID,
+  selectedDifficulty: "normal",
+  activeRun: null,
+  ...overrides,
+})
+
+/** Builds a minimal mid-run snapshot literal, merged with overrides. */
+export const buildSeedRunSnapshot = (overrides: Partial<MidRunSnapshot> = {}): MidRunSnapshot => ({
+  stageId: SEED_STAGE_ID,
+  difficulty: "normal",
+  elapsedTime: 60000,
+  heroPosition: { x: 400, y: 300 },
+  currentHp: 70,
+  currentXp: 50,
+  currentLevel: 2,
+  collectedGold: 100,
+  activeUpgrades: ["sharper_strikes"],
+  currentWave: 2,
+  enemies: [],
+  loot: [],
+  pendingLevelUpChoices: null,
+  ...overrides,
+})
+
+/** Builds a full weapon item literal; `baseId` is `dex_<weaponType>`. */
+export const buildWeaponItem = (
+  weaponType: "sword" | "bow" | "staff",
+  overrides: Partial<Item> = {},
+): Item => ({
+  id: `test-${weaponType}` as ItemId,
+  baseId: `dex_${weaponType}`,
+  slot: "weapon",
+  rarity: "common",
+  level: 1,
+  baseStats: { atk: 12, attackSpeed: 0.25 },
+  investedDiamonds: 0,
+  weaponType,
+  ...overrides,
+})

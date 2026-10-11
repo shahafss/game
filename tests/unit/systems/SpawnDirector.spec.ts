@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
+import { describe, it, expect, vi } from "vitest"
 import { SpawnDirector } from "@/game/systems/SpawnDirector"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { createSceneStub } from "tests/helpers/phaserStub"

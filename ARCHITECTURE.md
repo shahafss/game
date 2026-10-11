@@ -1,0 +1,150 @@
+# Project Architecture & Game Vision
+
+## Overview
+
+This document outlines the core architecture, directory structure, and state lifecycles for the Gem Survivor project. It serves as the primary context map for understanding how the Vue 3 (TSX) UI layer interacts with the Phaser 4 game engine.
+
+---
+
+## 1. Directory Structure (`src/`)
+
+```text
+src/
+├── assets/                          # Game assets (images, audio)
+├── components/
+│   ├── game/                        # In-run UI components (ephemeral)
+│   │   ├── Battlefield.tsx
+│   │   ├── GameCanvas.tsx
+│   │   ├── HudLayer.tsx
+│   │   ├── JoystickOverlay.tsx
+│   │   ├── LevelUpModal.tsx         # Skill selection during runs
+│   │   ├── PauseOverlay.tsx         # PAUSE STATE
+│   │   └── RunResultModal.tsx       # End-of-run summary
+│   ├── meta/                        # Lobby UI components (persistent)
+│   │   ├── HomeView.tsx             # Start screen
+│   │   ├── NavigationShell.tsx
+│   │   ├── StageCarousel.tsx
+│   │   ├── HeroSelectCarousel.tsx
+│   │   ├── CharacterView.tsx        # Hero stats and inventory grid
+│   │   ├── ShopView.tsx
+│   │   └── EnhancementView.tsx
+│   ├── icons/                       # Item/skill SVG icons
+│   └── shared/                      # Reusable UI components
+├── composables/                     # Vue reactive state & logic
+│   ├── useGameState.ts              # Persistent meta-game state
+│   ├── useRunSession.ts             # Run/lobby state tracking
+│   ├── useBridge.ts                 # PhaserBridge event bus wrapper
+│   └── useStageManager.ts
+├── game/                            # Phaser Engine Core
+│   ├── PhaserBridge.ts              # Vue ↔ Phaser event/control bus
+│   ├── scenes/
+│   │   └── RunScene.ts              # Main gameplay loop & systems
+│   ├── entities/                    # Player, enemies, bosses
+│   ├── systems/                     # Combat, spawn director, loot drops
+│   ├── pools/                       # Object pools (enemies, projectiles)
+│   ├── input/                       # Joystick and keyboard logic
+│   └── util/
+├── types/                           # Strict TypeScript Definitions
+│   ├── save.ts                      # SaveFileV1 (persistence schema)
+│   ├── events.ts                    # BridgeEventMap
+│   ├── item.ts
+│   └── character.ts
+├── data/                            # Static Game Data
+│   ├── skills.catalog.ts
+│   ├── items.catalog.ts
+│   └── stages.config.ts
+└── styles/
+    └── tokens.ts                    # Design system constants
+```
+
+---
+
+## 2. Core Files Deep Dive
+
+### `SaveFileV1` Interface (`src/types/save.ts`)
+
+The single source of truth for meta-game progression.
+
+- **Currencies:** `gold`, `diamonds`, `passivePoints`
+- **Items & Gear:** `inventory: Item[]`, `heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>`
+- **Progression:** `heroProgression: Record<string, { xp, level }>`, `skillTree: Record<string, Record<string, boolean>>`
+- **Stage Data:** `highestWave`, `selectedStage`, `selectedDifficulty`, `unlockedStages`
+- _Note:_ Uses `SAVE_VERSION = 1` with a `normalizeSave()` helper for backward compatibility.
+
+### `BridgeEventMap` (`src/types/events.ts`)
+
+Categorizes communication across the `PhaserBridge`:
+
+- **`run:*` (Phaser → Vue):** State updates (`hp-changed`, `xp-changed`, `wave-changed`, `enemy-killed`), lifecycle (`started`, `paused`, `resumed`, `ended`), and logic (`levelup-offer`).
+  - **`run:heartbeat`:** `{ snapshot: MidRunSnapshot }`, emitted by `RunScene.saveHeartbeatSnapshot()` on every mid-run save, carrying the exact snapshot handed to `setActiveRun()`.
+  - **`run:special-cooldown`:** `{ remainingMs, cooldownMs }`, the special-skill cooldown progress emitted by `SpecialSkillSystem` (on activation, at most every 100 ms while cooling, once at 0, and once at run start). The HUD displays it; the game owns the cooldown. It is not emitted while paused or during the Mage's Void Blink hold, where the cooldown stays full. The hold lasts at most 2 s of play time (FR-020): without a tap the Mage blinks on their own and the cooldown then starts.
+- **`cmd:*` (Vue → Phaser):** Player commands (`pause`, `resume`, `start-run`, `restart-run`, `end-run`, `return-to-lobby`, `select-levelup-card`).
+  - **`cmd:use-special-skill`:** Activates the hero's special skill (ignored unless the skill is ready: run active, no Void Blink targeting open, cooldown at 0).
+  - **Dev-only commands**, registered by `RunScene.wireCommands()` only when `import.meta.env.DEV` is true, so they do not exist in production builds:
+    - **`cmd:debug-grant-xp`:** `{ amount?: number }`. Grants XP through `LevelUpDirector.grantXp()` (no amount grants exactly the XP needed for the next level). Used by E2E tests to force a level-up.
+    - **`cmd:debug-emit-cooldown`:** Makes `SpecialSkillSystem` emit one `run:special-cooldown` with the current state, even while paused. Used by E2E tests to read the cooldown on request. Changes no state.
+- **`meta:*` (System):** Persistence events (`chest-opened`, `loot-granted`, `item-upgraded`).
+
+### `PhaserBridge` (`src/game/PhaserBridge.ts`)
+
+The Singleton event bus connecting the DOM and the Canvas.
+
+- `bootEngine(containerId)`: Initializes one persistent `Phaser.Game` instance. Persistent listeners (`cmd:start-run`, `cmd:return-to-lobby`) are attached here to survive scene teardowns.
+- `startRun(event)`: Executes `scene.stop()` followed by `scene.start("RunScene", data)` for a clean boot.
+- `endRun()`: Executes `scene.stop("RunScene")`, keeping the Game instance alive for the next run.
+
+### `RunScene` (`src/game/scenes/RunScene.ts`)
+
+The main gameplay environment.
+
+- **Lifecycle:**
+  1.  `init(data)`: Receives parameters (`stageId`, `difficulty`, `waveCount`).
+  2.  `create()`: Builds world, systems, and pools. Sets `waitingForStart = true` if no data is provided.
+  3.  `beginRun()`: Transitions from lobby to gameplay (`waitingForStart = false`).
+  4.  `update(delta)`: Main loop (input → physics → combat → spawning).
+  5.  `shutdown()`: Full teardown with an idempotent guard (`isActive`).
+- **Key State:** `runEnded` (freezes gameplay when true), `runGold` (accumulated drops).
+
+### `useGameState` (`src/composables/useGameState.ts`)
+
+The Vue reactive store for meta-game elements.
+
+- Handles persistence via `loadSave()` and debounced autosaves.
+- Manages inventory (`addItem`, `equipItem`, `unequipSlot`) and currencies (`addCurrency`, `spendCurrency`).
+- _Note:_ Uses a synchronous `localStorage` mirror for rapid hero selection re-hydration.
+
+---
+
+## 3. The Run Lifecycle
+
+1.  **Lobby (`HomeView`)**: User clicks START BATTLE → `bridge.emit("cmd:start-run", { stageId, difficulty })`.
+2.  **`PhaserBridge`**: Catches command → stops active scenes → starts `RunScene` with payload.
+3.  **`RunScene` Initialization**:
+    - `init()` / `create()` / `beginRun()` are executed.
+    - Emits `run:started`.
+    - `update()` loop takes over physics and spawning.
+4.  **Game Over Condition**: Player HP reaches 0 OR final wave is cleared.
+    - Calls `endRun(victory)`.
+    - Pauses physics, halts spawning.
+    - Persists rewards (gold, items, XP) to `gameState`.
+    - Emits `run:ended` with summary payload.
+5.  **Results (`RunResultModal`)**: Catches `run:ended` → User clicks "Return to Camp" → emits `cmd:return-to-lobby` → PhaserBridge completely stops the scene.
+
+---
+
+## 4. Pause & Resume System
+
+Managed primarily by the `PauseOverlay` component and the Bridge.
+
+- **Pause:** UI emits `cmd:pause` → `RunScene` calls `scene.pause()` → emits `run:paused`. UI shows menu.
+- **Resume:** UI emits `cmd:resume` → `RunScene` calls `resetAllInputs()` and `scene.resume()` → emits `run:resumed`.
+- **Restart:** UI emits `cmd:restart-run` → `RunScene` calls `restartWithData()` for a fresh scene boot (progress lost, meta-rewards kept).
+- **Surrender:** UI emits `cmd:end-run` → triggers Game Over flow (`endRun(false)`).
+
+---
+
+## 5. Core Architecture Rules
+
+- **Event-Driven Separation:** The Vue UI and Phaser Engine must never directly import each other's logic. All communication flows entirely through the `PhaserBridge`.
+- **State Ownership:** The Meta-game (Gold, Inventory, Unlocks) is strictly owned by Vue (`useGameState`). The Ephemeral game state (HP, Current Wave, Enemy positions) is strictly owned by Phaser.
+- **Idempotency:** Scene shutdowns and UI cleanups must safely handle duplicate calls without memory leaks.

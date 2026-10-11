@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
+import { describe, it, expect, vi } from "vitest"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
@@ -192,7 +192,8 @@ describe("LevelUpDirector — stat skill application", () => {
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "swift_feet" })
 
     expect(player.addRunBonus).toHaveBeenCalledWith(
-      expect.objectContaining({ moveSpeed: 150 })
+      // Values per FR-016 rebalance (specs/001-rebaseline-bugfixes)
+      expect.objectContaining({ moveSpeed: 45 })
     )
   })
 
@@ -203,7 +204,8 @@ describe("LevelUpDirector — stat skill application", () => {
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" })
 
     expect(player.addRunBonus).toHaveBeenCalledWith(
-      expect.objectContaining({ atk: 150 })
+      // Values per FR-016 rebalance (specs/001-rebaseline-bugfixes)
+      expect.objectContaining({ atk: 3 })
     )
   })
 
@@ -214,7 +216,8 @@ describe("LevelUpDirector — stat skill application", () => {
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "rapid_fire" })
 
     expect(player.addRunMultiplier).toHaveBeenCalledWith(
-      expect.objectContaining({ attackSpeed: 2 })
+      // Values per FR-016 rebalance (specs/001-rebaseline-bugfixes)
+      expect.objectContaining({ attackSpeed: 0.25 })
     )
   })
 
@@ -225,6 +228,27 @@ describe("LevelUpDirector — stat skill application", () => {
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
 
     expect(weaponRegistry.registerWeapon).toHaveBeenCalledWith("twin_fang")
+  })
+})
+
+describe("LevelUpDirector — resumed run applies rebalanced cards (FR-018)", () => {
+  it("re-applies current catalog values for saved cards without offering a level-up", () => {
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    const { player } = makeDirector({
+      initialState: {
+        level: 3,
+        xp: 0,
+        upgrades: ["sharper_strikes", "sharper_strikes", "rapid_fire"],
+      },
+    })
+
+    expect(player.addRunBonus).toHaveBeenCalledTimes(2)
+    expect(player.addRunBonus).toHaveBeenNthCalledWith(1, { atk: 3 })
+    expect(player.addRunBonus).toHaveBeenNthCalledWith(2, { atk: 3 })
+    expect(player.addRunMultiplier).toHaveBeenCalledTimes(1)
+    expect(player.addRunMultiplier).toHaveBeenCalledWith({ attackSpeed: 0.25 })
+    expect(offerSpy).not.toHaveBeenCalled()
   })
 })
 
@@ -373,5 +397,77 @@ describe("LevelUpDirector — destroy", () => {
 
     // After destroy, the handler should not resume the scene
     expect(scene.scene.resume).not.toHaveBeenCalled()
+  })
+})
+
+describe("LevelUpDirector — grantXp", () => {
+  it("grantXp() with no amount emits exactly one offer with 3 cards and pauses the scene", () => {
+    const { director, scene } = makeDirector()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp()
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(offerSpy.mock.calls[0][0].cards.length).toBe(3)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("applies the first offered card after grantXp() and resumes the scene", () => {
+    const { director, scene } = makeDirector()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+
+    director.grantXp()
+    const firstOfferedKey = offerSpy.mock.calls[0][0].cards[0].cardKey
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: firstOfferedKey })
+
+    expect(appliedSpy).toHaveBeenCalledWith({ cardKey: firstOfferedKey })
+    expect(director.getActiveUpgradesSnapshot()).toContain(firstOfferedKey)
+    expect(scene.scene.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it("grantXp(3) below the threshold raises XP without an offer", () => {
+    const { director } = makeDirector()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp(3)
+
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.getCurrentXp()).toBe(3)
+  })
+
+  it("grantXp() is ignored while an offer is pending", () => {
+    const { director } = makeDirector()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp()
+    const xpWhilePending = director.getCurrentXp()
+    offerSpy.mockClear()
+
+    director.grantXp()
+
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.getCurrentXp()).toBe(xpWhilePending)
+  })
+
+  it("grantXp(0) and grantXp(-5) change nothing", () => {
+    const { director } = makeDirector()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp(0)
+    director.grantXp(-5)
+
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.getCurrentXp()).toBe(0)
+  })
+
+  it.each([NaN, Infinity, -Infinity])("grantXp(%s) changes nothing", (nonFiniteAmount) => {
+    const { director } = makeDirector()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp(nonFiniteAmount)
+
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.getCurrentXp()).toBe(0)
   })
 })

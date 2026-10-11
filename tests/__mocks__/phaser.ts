@@ -46,6 +46,12 @@ export class Scene {
 
 export const Scale = { RESIZE: 0, CENTER_BOTH: 0 }
 
+// Named `Math` to mirror `Phaser.Math`; use `globalThis.Math` inside to avoid shadowing.
+export const Math = {
+  Clamp: (value: number, min: number, max: number): number =>
+    globalThis.Math.min(globalThis.Math.max(value, min), max),
+}
+
 export namespace Physics {
   export namespace Arcade {
     export class Sprite {}

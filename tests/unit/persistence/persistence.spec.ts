@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence"
 import { createEmptySave, isSaveFileV1, SAVE_VERSION } from "@/types/save"
 
@@ -110,6 +110,13 @@ describe("wipeSave", () => {
 describe("createDebouncedSaver", () => {
   beforeEach(() => {
     vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    // Drop timers left pending by a test and restore real timers so fake-timer
+    // state never leaks into the next test or the rest of the worker.
+    vi.clearAllTimers()
+    vi.useRealTimers()
   })
 
   it("batches multiple schedule() calls into a single persistSave after the delay", async () => {

@@ -159,7 +159,12 @@ export const PauseOverlay = defineComponent({
                 ▶ Resume
               </button>
 
-              <button type="button" class={restartBtnStyle} onClick={handleRestart}>
+              <button
+                type="button"
+                class={restartBtnStyle}
+                onClick={handleRestart}
+                data-testid="pause-restart"
+              >
                 ↺ Restart
               </button>
 

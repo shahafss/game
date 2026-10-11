@@ -21,6 +21,7 @@ import { goldForKill } from "@/game/systems/LootSystem"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { MidRunSnapshot, EnemySnapshot, LootSnapshot } from "@/types/save"
 import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
+import { buildRestartRunData } from "@/game/util/buildRestartRunData"
 import { scaleEnemyStats } from "@/data/waves.config"
 import type { Enemy } from "@/game/entities/Enemy"
 import { ORC_TEXTURES } from "@/game/entities/Enemy"
@@ -437,6 +438,8 @@ export class RunScene extends Phaser.Scene {
     // constructor (XP, weapons) and the SpawnDirector restoreMode (wave) are
     // preserved without a 0→N visual jump.
     phaserBridge.emit("run:started", { isResume: !!resume })
+    // A new, restarted or resumed run always starts with the special skill ready (FR-013).
+    this.specialSkills.emitCooldownNow()
 
     if (resume) {
       // Re-broadcast correct state AFTER run:started so any consumer that does
@@ -552,6 +555,7 @@ export class RunScene extends Phaser.Scene {
       `| wave=${snapshot.currentWave} enemies=${snapshot.enemies.length} loot=${snapshot.loot.length}`
     )
     useGameState().setActiveRun(snapshot)
+    phaserBridge.emit("run:heartbeat", { snapshot })
   }
 
   /**
@@ -571,19 +575,21 @@ export class RunScene extends Phaser.Scene {
 
   /** Wire all Vue→Phaser command bridge listeners. */
   private wireCommands(): void {
-    // NOTE: cmd:start-run is intentionally NOT wired here. It lives in
-    // GameRoot.ts where it survives scene shutdown/restart cycles and drives
+    // NOTE: cmd:start-run is intentionally NOT wired here. The persistent listener lives in
+    // PhaserBridge.bootEngine(), where it survives scene shutdown/restart cycles and drives
     // the SceneManager directly (game.scene.stop + game.scene.start).
 
     this.unsubs.push(this.specialSkills.wireCommand())
 
     const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
-      if (!this.currentStageId || this.currentWaveCount === undefined) return
-      this.restartWithData({
+      const restartData = buildRestartRunData({
         stageId: this.currentStageId,
         difficulty: this.currentDifficulty,
         waveCount: this.currentWaveCount,
+        weapon: this.currentWeaponInfo,
       })
+      if (restartData === null) return
+      this.restartWithData(restartData)
     })
     this.unsubs.push(unsubRestart)
 
@@ -612,6 +618,22 @@ export class RunScene extends Phaser.Scene {
       }
     })
     this.unsubs.push(unsubResume)
+
+    // Dev-only test hooks. Vite removes this block from production builds.
+    if (import.meta.env.DEV) {
+      const unsubDebugGrantXp = phaserBridge.on("cmd:debug-grant-xp", (event) => {
+        if (this.waitingForStart || this.runEnded || this.scene.isPaused()) return
+        this.levelUpDir.grantXp(event.amount)
+      })
+      this.unsubs.push(unsubDebugGrantXp)
+
+      // Reports the cooldown state on request, also while paused (the update loop is not running).
+      const unsubDebugEmitCooldown = phaserBridge.on("cmd:debug-emit-cooldown", () => {
+        if (this.waitingForStart) return
+        this.specialSkills.emitCooldownNow()
+      })
+      this.unsubs.push(unsubDebugEmitCooldown)
+    }
   }
 
   /** ESC key emits cmd:pause (desktop convenience). */
@@ -652,7 +674,7 @@ export class RunScene extends Phaser.Scene {
     const playerPos = this.player.getWorldPosition()
     this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
     this.projectiles.update(effectiveDelta)
-    this.specialSkills.update()
+    this.specialSkills.update(delta)
     this.basicAttack?.update(effectiveDelta)
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
@@ -901,6 +923,9 @@ export class RunScene extends Phaser.Scene {
         xp: heroXp,
       },
     })
+
+    // Commands that arrive before the queued pause takes effect must be rejected.
+    this.specialSkills.disable()
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
