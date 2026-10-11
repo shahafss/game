@@ -211,3 +211,15 @@ US2: T007 (README.md) and T009 (CLAUDE.md) together, after T006 is seen failing;
   - Do not change any existing test or timeout.
 
 **Checkpoint**: the user pushes. The `e2e` job log on GitHub shows the `[game-clock]` line, which decides Phase 8 (load reduction).
+
+---
+
+## Phase 8: Remove the CI game clock diagnostic (user decision, 2026-10-11)
+
+**Purpose**: The second CI run passed every check, and the diagnostic line did not appear in the job log. The user treats the first failures as flaky and asked to remove everything Phase 7 added.
+
+- [X] T016 Remove the Phase 7 diagnostic:
+  - delete `cypress/e2e/ci-game-clock.cy.ts`;
+  - restore `cypress.config.ts` to its state before T013, by removing the `setupNodeEvents` block and the `log` task (`git diff cypress.config.ts` must show no changes afterwards).
+  
+  Then run `npm run typecheck:cypress`, the verification command, and `npx vitest run tests/unit/ci`. No E2E run is needed, since nothing it uses changed apart from the removed spec. Change nothing else.
