@@ -119,3 +119,11 @@ All items below were open in the Technical Context and are now resolved. Facts a
 
   `CLAUDE.md` gets the two new scripts in "Commands" and one line pointing to the README section.
 - **Rationale**: FR-008, FR-012, SC-006. The README is where a contributor looks first. A separate `docs/` folder would be a new layer for one page.
+
+## R13. Game clock speed on CI runners (after the first CI run, 2026-10-11)
+
+- **Finding**: on the first pull request run, every check passed except `e2e`, which failed 3 tests in `special-cooldown.cy.ts`. All three wait for a span of game time against a wall-clock timeout: the 3 s heartbeat timer (`cy.waitForHeartbeat`, 10 s) and the 2 s Void Blink window (15 s). The other 13 tests wait only for instant events or short spans of game time. The likely cause is a very low frame rate on GitHub's GPU-less runner (software WebGL, plus the dev server and `vite-plugin-checker`), with Phaser capping the game time a single frame can advance, so game time falls far behind wall time (estimated under about 13% of real speed). This is inferred, not yet measured.
+- **Decision (user, 2026-10-11)**: measure first, then reduce load.
+  1. **Diagnostic**: a new E2E spec `cypress/e2e/ci-game-clock.cy.ts` starts a run, waits for 7 `run:combat-stats` events (emitted every 500 ms of game time, `RunScene.ts:692-696`, carrying `game.loop.actualFps`) and prints one line to the terminal log: the game-time/wall-time ratio over 3 s of game time and the min/avg/max FPS. Printing uses a `log` task in `cypress.config.ts` (`setupNodeEvents`), so the line appears in the GitHub job log. It waits only on bridge events (no `cy.wait`), runs locally too (for a baseline), and stays as a permanent CI health signal.
+  2. **Load reduction**: after the measurement, turn off `vite-plugin-checker` for the E2E dev server (lint and type errors are already separate CI checks), keeping local and CI identical through the npm script, and possibly try Chrome. Defined as tasks once the numbers are in.
+- **Rejected for now**: longer wall-clock timeouts (slower CI, breaks again on slower runners), a dev-only game-time fast-forward command (E2E would no longer test real timing), paid larger runners (still no GPU).

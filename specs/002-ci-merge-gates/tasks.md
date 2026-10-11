@@ -182,3 +182,32 @@ US2: T007 (README.md) and T009 (CLAUDE.md) together, after T006 is seen failing;
 - **MVP**: Setup + US1. Every pull request into `dev`/`master` shows the six checks. That alone catches broken changes.
 - **Next**: US2 adds the single overall result `ci-ok` and the written rule. US3 versions the Netlify build.
 - **User validation** (not agent tasks): quickstart Scenarios 3–6 on GitHub and Netlify after the user pushes the branch.
+
+---
+
+## Phase 7: CI game clock diagnostic (after the first CI run, added 2026-10-11)
+
+**Purpose**: The first PR run failed 3 `special-cooldown.cy.ts` tests that wait for seconds of game time. Measure how fast the game clock and frame rate run on GitHub's runner before changing anything (research R13, user decision 2026-10-11). This is instrumentation only: no game code, no existing test and no threshold changes.
+
+- [X] T013 [US1] In `cypress.config.ts`, add `setupNodeEvents(on)` under `e2e` that registers a task `log(message: string)`, which prints the message with `console.log` and returns `null`. Change nothing else in the config. `npm run typecheck:cypress` must pass.
+- [X] T014 [US1] Create `cypress/e2e/ci-game-clock.cy.ts` (depends on T013), following the anti-flake rules in `cypress/support/commands.ts` (listener registered before the action, no `cy.*` inside a Promise executor or bridge callback, no numeric `cy.wait`).
+  - `beforeEach`: `cy.clearLocalStorage()`, `cy.visit("/")`, wait for `[data-testid="home-root"]` to be visible (as in `special-cooldown.cy.ts`).
+  - One test, "measures the game clock speed against wall time (diagnostic)":
+    - `cy.startRun()`;
+    - in `cy.window().then`, register a `run:combat-stats` listener via `getBridge(win)` that records `{ wallMs: Date.now(), fps }` per event and resolves a promise once 7 samples are collected (then unsubscribes);
+    - `cy.wrap(promise, { timeout: 120000 })`.
+  - From the samples, compute:
+    - `gameMs = 6 * 500` (6 intervals of `COMBAT_STATS_EMIT_INTERVAL_MS`; name it in a constant with a comment pointing at `RunScene.ts`);
+    - `wallMs = last.wallMs - first.wallMs`;
+    - `speed = gameMs / wallMs`;
+    - FPS min, average and max.
+  - Print one line with `cy.task("log", …)` and also `cy.log`, in this format: `[game-clock] speed=0.42 (3000 ms game in 7143 ms wall) fps min=3 avg=5.1 max=9`.
+  - The only assertions: 7 samples arrived, and `wallMs > 0`. No speed threshold (it is a diagnostic).
+  - English comments explaining why the spec exists (research R13).
+- [X] T015 Run locally:
+  - (1) `npx cypress run --spec cypress/e2e/ci-game-clock.cy.ts` with a dev server running, or the full `npm run test:e2e:ci` once. Report the local `[game-clock]` line as the baseline.
+  - (2) The verification command, `npm run typecheck:cypress`, and `npx vitest run tests/unit/ci`. The contract test must still pass unchanged: `test:e2e:ci` and the workflow are unchanged.
+  - Leave no background processes and no `cypress/screenshots`.
+  - Do not change any existing test or timeout.
+
+**Checkpoint**: the user pushes. The `e2e` job log on GitHub shows the `[game-clock]` line, which decides Phase 8 (load reduction).

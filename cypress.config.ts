@@ -13,5 +13,14 @@ export default defineConfig({
     defaultCommandTimeout: 8000,
     // Give Phaser WebGL time to boot
     pageLoadTimeout: 30000,
+    setupNodeEvents(on) {
+      on("task", {
+        // Prints a diagnostic line to the terminal (and the CI job log) from a spec.
+        log(message: string) {
+          console.log(message)
+          return null
+        },
+      })
+    },
   },
 })
