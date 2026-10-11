@@ -1,6 +1,7 @@
 import * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { useGameState } from "@/composables/useGameState"
+import { getHeroConfig } from "@/data/heroes.config"
+import { SkillCooldown } from "@/game/systems/SkillCooldown"
 import type { Player } from "@/game/entities/Player"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
@@ -32,6 +33,11 @@ const BLINK_AURA_TINT = 0xa560ff
 const BLINK_AURA_RADIUS = 52
 const WORLD_CLAMP = 1450
 
+// ── Cooldown ──────────────────────────────────────────────────────────────────
+const DEFAULT_COOLDOWN_MS = 5_000
+/** Minimum cooldown progress between two `run:special-cooldown` progress events. */
+const COOLDOWN_EMIT_INTERVAL_MS = 100
+
 interface RunCallbacks {
   onEnemyKilled: (enemy: Enemy) => void
 }
@@ -42,6 +48,12 @@ export class SpecialSkillSystem {
   private readonly enemies: EnemyPool
   private readonly projectiles: ProjectilePool
   private readonly callbacks: RunCallbacks
+  private readonly cooldown: SkillCooldown
+
+  /** Set by disable(): every later command is rejected (the run has ended). */
+  private disabled = false
+  /** Cooldown progress accumulated since the last `run:special-cooldown` emit. */
+  private progressSinceEmitMs = 0
 
   /**
    * Applied to the delta passed into all RunScene systems.
@@ -67,22 +79,58 @@ export class SpecialSkillSystem {
     this.enemies = enemies
     this.projectiles = projectiles
     this.callbacks = callbacks
+    this.cooldown = new SkillCooldown(
+      getHeroConfig(player.heroId)?.specialSkill.cooldownMs ?? DEFAULT_COOLDOWN_MS
+    )
   }
 
-  /** Register the bridge listener. Returns the unsub fn for RunScene.unsubs. */
+  /**
+   * Register the bridge listener. Returns the unsub fn for RunScene.unsubs.
+   * The game is the authority: a request is rejected (no state change, no event) when the
+   * system is disabled, the scene is not active, Void Blink targeting is open, or the
+   * cooldown is running or held.
+   */
   wireCommand(): () => void {
     return phaserBridge.on("cmd:use-special-skill", () => {
+      if (this.disabled) return
       if (!this.scene.scene.isActive()) return
-      const heroId = useGameState().state.selectedHeroId
+      if (this.blinkActive) return
+      if (!this.cooldown.tryActivate()) return
+
+      const heroId = this.player.heroId
       if (heroId === "warrior") this.titansCleave()
       else if (heroId === "archer") this.arrowStorm()
-      else if (heroId === "mage") this.voidBlink()
+      else if (heroId === "mage") {
+        // The Mage's cooldown stays full until the blink fires (hold, then count).
+        this.cooldown.hold()
+        this.voidBlink()
+      }
+      this.progressSinceEmitMs = 0
+      this.emitCooldownNow()
+    })
+  }
+
+  /** Rejects every later command. Called by RunScene.endRun() before the queued scene pause. */
+  disable(): void {
+    this.disabled = true
+  }
+
+  /** Emits `run:special-cooldown` with the current state (one small payload per emit, <= 10 Hz). */
+  emitCooldownNow(): void {
+    phaserBridge.emit("run:special-cooldown", {
+      remainingMs: this.cooldown.remainingMs,
+      cooldownMs: this.cooldown.cooldownMs,
     })
   }
 
   /**
-   * Called every active frame from RunScene.update() — AFTER enemies.update()
-   * and projectiles.update() so our velocity override wins for this tick.
+   * Called every active frame from RunScene.update() with the RAW frame delta (play time, not
+   * the slowed Void Blink delta) — AFTER enemies.update() and projectiles.update() so our
+   * velocity override wins for this tick.
+   *
+   * Advances the cooldown and emits `run:special-cooldown` at most once per
+   * COOLDOWN_EMIT_INTERVAL_MS of cooldown progress, and exactly once on reaching 0.
+   * Allocation-free except for the payload of an emit.
    *
    * During Void Blink:
    *   - Keeps the aura ring glued to the player (even as they drift slowly).
@@ -92,7 +140,8 @@ export class SpecialSkillSystem {
    *     gives 20% movement distance for the actual frame delta.
    *   - Same treatment for in-flight projectile bodies.
    */
-  update(): void {
+  update(deltaMs: number): void {
+    this.advanceCooldown(deltaMs)
     if (!this.blinkActive) return
 
     if (this.blinkAura) {
@@ -111,6 +160,17 @@ export class SpecialSkillSystem {
       if (!p.alive) continue
       const body = p.sprite.body as Phaser.Physics.Arcade.Body
       body.setVelocity(body.velocity.x * BLINK_TIME_SCALE, body.velocity.y * BLINK_TIME_SCALE)
+    }
+  }
+
+  private advanceCooldown(deltaMs: number): void {
+    if (this.cooldown.isReady || this.cooldown.isHeld || !(deltaMs > 0)) return
+
+    this.cooldown.update(deltaMs)
+    this.progressSinceEmitMs += deltaMs
+    if (this.cooldown.isReady || this.progressSinceEmitMs >= COOLDOWN_EMIT_INTERVAL_MS) {
+      this.progressSinceEmitMs = 0
+      this.emitCooldownNow()
     }
   }
 
@@ -299,13 +359,15 @@ export class SpecialSkillSystem {
 
     for (const e of killed) this.callbacks.onEnemyKilled(e)
 
-    // ── 6. Restore time ───────────────────────────────────────────────────
+    // ── 6. Restore time and resume the cooldown (tearDownBlink releases it) ─
     this.tearDownBlink()
   }
 
   private tearDownBlink(): void {
     this.blinkActive = false
     this.timeScale = 1
+    // Also reached from destroy(): never leave the cooldown held.
+    this.cooldown.release()
 
     if (this.blinkAuraTween) {
       this.blinkAuraTween.stop()

@@ -68,7 +68,21 @@ export interface BridgeEventMap {
   }
   "run:skill-mega": { weaponId: string }
   "run:input-reset": Record<string, never>
+  /**
+   * Emitted by RunScene.saveHeartbeatSnapshot() after every save, carrying the
+   * exact MidRunSnapshot that was handed to setActiveRun().
+   */
   "run:heartbeat": { snapshot: MidRunSnapshot }
+  /**
+   * Special skill cooldown progress, emitted by SpecialSkillSystem: on activation
+   * (remainingMs === cooldownMs), at most every 100 ms while cooling, once when it
+   * reaches 0, and on cmd:debug-emit-cooldown. The start-of-run emit (remainingMs 0) is
+   * triggered by RunScene.beginRun() via specialSkills.emitCooldownNow(), right after
+   * run:started. No progress events are emitted during the Mage Void Blink hold (the
+   * cooldown stays full) or while paused, except on request via cmd:debug-emit-cooldown.
+   * Invariants: 0 <= remainingMs <= cooldownMs and cooldownMs > 0.
+   */
+  "run:special-cooldown": { remainingMs: number; cooldownMs: number }
   "meta:chest-opened": { rewards: RunRewards }
   "meta:loot-granted": { items: Item[]; gold: number; diamonds: number }
   "meta:item-upgraded": { itemBaseId: string; newLevel: number; success: boolean }
@@ -87,6 +101,20 @@ export interface BridgeEventMap {
   "cmd:select-levelup-card": { cardKey: string }
   "cmd:apply-joystick": { x: number; y: number }
   "cmd:use-special-skill": Record<string, never>
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Grants XP through LevelUpDirector.grantXp(): amount omitted grants exactly the XP
+   * missing for the next level. A given amount must be finite and > 0 and acts like
+   * collecting that much XP; non-finite, zero and negative amounts are ignored. Also ignored
+   * while waiting for start, after the run ended, while paused, or during a pending level-up.
+   */
+  "cmd:debug-grant-xp": { amount?: number }
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Makes SpecialSkillSystem.emitCooldownNow() emit one run:special-cooldown with the
+   * current state, even while paused. Ignored while waiting for start. Changes no state.
+   */
+  "cmd:debug-emit-cooldown": Record<string, never>
 }
 
 export type BridgeEventKey = keyof BridgeEventMap

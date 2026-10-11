@@ -4,18 +4,22 @@
  *
  * Anti-flake rules enforced here:
  *   - All waits use bridge events or testid visibility (never cy.wait(ms) for game logic)
- *   - beforeEach wipes localStorage so runs are isolated
+ *   - The save is seeded BEFORE the app boots (onBeforeLoad), never after cy.visit
  *   - Bridge event listeners are registered BEFORE the action that triggers them
  *   - Mobile viewport (390×844) is set in cypress.config.ts — all assertions are
  *     touch-friendly (no hover-only interactions)
  */
 
 import type { MidRunSnapshot } from "../../src/types/save"
+import { getBridge } from "../support/bridge"
+import { buildSeedSave, buildWeaponItem, readSave, seedSave } from "../support/storage"
 
-const SAVE_KEY = "gem-survivor.save.v1"
+const KILL_TIMEOUT_MS = 20000
 
-// Real skill cardKeys from SKILL_CATALOG (stable — fail loud if they're removed)
-const TEST_CARD_KEYS = ["sharper_strikes", "swift_feet", "rapid_fire"]
+// Strong loadout so Act 3 gets a real kill quickly and deterministically: a bow with huge
+// damage (resolveEquippedWeapon reads it from baseStats.atk) and 520 px range, which reaches
+// enemies early. No change to src/ is needed for this.
+const STRONG_BOW = buildWeaponItem("bow", { baseStats: { atk: 9999, attackSpeed: 2 } })
 
 describe("Happy Path — Boot to Resume", () => {
   beforeEach(() => {
@@ -23,17 +27,41 @@ describe("Happy Path — Boot to Resume", () => {
   })
 
   it("completes the full happy path in one continuous flow", () => {
-    // ── Act 1: Boot ──────────────────────────────────────────────────────────
-    cy.visit("/")
+    // ── Act 1: Boot (seeded save with the strong bow equipped on the warrior) ─
+    const seededSave = buildSeedSave({
+      inventory: [STRONG_BOW],
+      heroEquipment: { warrior: { weapon: STRONG_BOW.id } },
+    })
+    cy.visit("/", { onBeforeLoad: seedSave(seededSave) })
     cy.get('[data-testid="home-root"]').should("be.visible")
 
     // Bridge test hook must be exposed (PhaserBridge exposes it in DEV mode)
     cy.window().its("__bridge__").should("exist")
 
     // ── Act 2: Run Start ─────────────────────────────────────────────────────
+    // cmd:debug-grant-xp must be ignored before a run starts. Bridge emits are synchronous,
+    // so the flag is final in the same callback.
+    cy.window().then((win) => {
+      let offerSeen = false
+      const stop = getBridge(win).on("run:levelup-offer", () => {
+        offerSeen = true
+      })
+      getBridge(win).emit("cmd:debug-grant-xp", {})
+      stop()
+      expect(offerSeen, "level-up offer before the run started").to.equal(false)
+    })
+
     // cy.startRun registers run:started BEFORE clicking start-battle so we
     // never miss the event even on fast hardware.
     cy.startRun({ heroId: "warrior" })
+
+    // The first heartbeat of the run (saved by beginRun before run:started) is a fresh start.
+    cy.get("@startSnapshot").then((snapshotRaw) => {
+      const snapshot = snapshotRaw as unknown as MidRunSnapshot | null
+      expect(snapshot, "first heartbeat snapshot").to.not.equal(null)
+      expect(snapshot?.currentLevel).to.equal(1)
+      expect(snapshot?.currentXp).to.equal(0)
+    })
 
     // Canvas is rendered with non-zero dimensions (Phaser actually painted)
     cy.get('[data-testid="game-canvas"] canvas').should(($c) => {
@@ -43,66 +71,50 @@ describe("Happy Path — Boot to Resume", () => {
     })
 
     // ── Act 3: Enemy Kill ────────────────────────────────────────────────────
-    // Emit synthetic kills — confirms the bridge channel is wired to Vue HUD.
-    cy.killEnemyViaBridge({ x: 300, y: 200, xp: 5 })
-    cy.killEnemyViaBridge({ x: 310, y: 210, xp: 5 })
-
-    // Wait for the real Phaser update loop to prove the scene is ticking.
-    // run:heartbeat fires every 3 s (first fires immediately on beginRun).
-    cy.waitForHeartbeat()
+    // A real kill emitted by the game (the stationary hero's strong bow fires at range).
+    cy.waitForEnemyKill({ timeout: KILL_TIMEOUT_MS })
 
     // ── Act 4: Level Up ──────────────────────────────────────────────────────
-    // cy.forceLevelUp emits run:levelup-offer with properly-shaped SkillCards.
-    // We do NOT register run:resumed inside the same Promise — that would
-    // deadlock because the click that resolves it is enqueued after the Promise.
-    cy.forceLevelUp(TEST_CARD_KEYS)
+    // cy.forceLevelUp uses an already-open natural offer, or emits the dev-only
+    // cmd:debug-grant-xp, and yields the offered card keys.
+    cy.forceLevelUp().then((offeredKeys) => {
+      const pickedKey = offeredKeys[0]
+      expect(pickedKey, "first offered card key").to.be.a("string").and.not.be.empty
 
-    // Modal must be visible before we click (Cypress retries until timeout)
-    cy.get('[data-testid="levelup-modal"]').should("be.visible")
+      // Modal must be visible before we click (Cypress retries until timeout)
+      cy.get('[data-testid="levelup-modal"]').should("be.visible")
+      cy.get(`[data-testid="levelup-card-${pickedKey}"]`).click()
 
-    // Click the first offered card
-    cy.get(`[data-testid="levelup-card-${TEST_CARD_KEYS[0]}"]`).click()
+      // After pick: modal gone, game running (canvas still visible)
+      cy.get('[data-testid="levelup-modal"]').should("not.exist")
+      cy.get('[data-testid="game-canvas"]').should("be.visible")
 
-    // After pick: modal gone, game running (canvas still visible)
-    cy.get('[data-testid="levelup-modal"]').should("not.exist")
-    cy.get('[data-testid="game-canvas"]').should("be.visible")
+      // ── Act 5: Heartbeat Save ──────────────────────────────────────────────
+      // The next heartbeat must carry the upgrade we just picked.
+      cy.waitForHeartbeat()
+      cy.get("@heartbeat").then((snapshotRaw) => {
+        const snapshot = snapshotRaw as unknown as MidRunSnapshot
+        expect(snapshot.activeUpgrades).to.include(pickedKey)
+      })
 
-    // ── Act 5: Heartbeat Save ────────────────────────────────────────────────
-    // Wait for the next heartbeat; it must carry the upgrade we just picked.
-    cy.waitForHeartbeat()
+      // The save must land in storage too (retries: the write is debounced by 250 ms).
+      cy.window().should((win) => {
+        expect(readSave(win)?.activeRun?.activeUpgrades).to.include(pickedKey)
+      })
 
-    cy.get("@heartbeat").then((snapshotRaw) => {
-      const snapshot = snapshotRaw as unknown as MidRunSnapshot
-      expect(snapshot).to.not.be.null
-      expect(snapshot.activeUpgrades).to.include(TEST_CARD_KEYS[0])
-    })
+      // ── Act 6: Reload & Resume ─────────────────────────────────────────────
+      cy.reloadAndResume()
 
-    // Verify the full save also landed in localStorage
-    cy.window().then((win) => {
-      const raw = win.localStorage.getItem(SAVE_KEY)
-      expect(raw).to.not.be.null
-      const save = JSON.parse(raw!)
-      expect(save.activeRun).to.not.be.null
-      expect(save.activeRun.activeUpgrades).to.include(TEST_CARD_KEYS[0])
-    })
+      // Game must be up again and the resume modal gone
+      cy.get('[data-testid="game-canvas"]').should("be.visible")
+      cy.get('[data-testid="resume-run-modal"]').should("not.exist")
 
-    // ── Act 6: Reload & Resume ───────────────────────────────────────────────
-    // cy.reloadAndResume reloads, waits for the ResumeRunModal, clicks confirm,
-    // and waits for run:started with isResume=true.
-    cy.reloadAndResume()
-
-    // Game must be up again with the same upgrade still present
-    cy.get('[data-testid="game-canvas"]').should("be.visible")
-    cy.get('[data-testid="resume-run-modal"]').should("not.exist")
-
-    // Confirm the run:started payload included a resumeSnapshot
-    cy.window().then((win) => {
-      const raw = win.localStorage.getItem(SAVE_KEY)
-      expect(raw).to.not.be.null
-      const save = JSON.parse(raw!)
-      // After resume, the run should be active in the persisted save
-      // (heartbeat may not have re-fired yet, but activeRun was there before reload)
-      expect(save).to.not.be.null
+      // The resumed run's first heartbeat still carries the picked upgrade
+      cy.get("@startSnapshot").then((snapshotRaw) => {
+        const snapshot = snapshotRaw as unknown as MidRunSnapshot | null
+        expect(snapshot, "resumed run's first heartbeat").to.not.equal(null)
+        expect(snapshot?.activeUpgrades).to.include(pickedKey)
+      })
     })
   })
 })

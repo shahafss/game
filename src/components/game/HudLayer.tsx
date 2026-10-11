@@ -25,6 +25,11 @@ interface CombatState {
   projectileCount: number
 }
 
+interface SpecialCooldownState {
+  remainingMs: number
+  cooldownMs: number
+}
+
 interface ActiveWeaponSlot {
   weaponId: string
   level: number
@@ -34,7 +39,9 @@ interface ActiveWeaponSlot {
 
 const BREAK_BANNER_DURATION_MS = 3_000
 const MEGA_FLASH_DURATION_MS = 1_800
-const SPECIAL_SKILL_COOLDOWN_MS = 5_000
+
+/** Special skill ready state; `cooldownMs` stays > 0 so the ratio is never NaN. */
+const SPECIAL_SKILL_READY: SpecialCooldownState = { remainingMs: 0, cooldownMs: 1 }
 
 /**
  * Vue DOM HUD. Subscribes to bridge events for live HP, XP, wave and
@@ -51,32 +58,17 @@ export const HudLayer = defineComponent({
     const game = useGameState()
 
     // ── Special skill cooldown ────────────────────────────────────────────────
-    // cooldownRatio: 0 = just fired (fully blocked), 1 = ready
+    // The game owns the cooldown and reports it through `run:special-cooldown`. The HUD only
+    // displays the last reported state and keeps no timer of its own.
     const isRunActive = ref(false)
-    const cooldownRatio = ref(1)
-    let cooldownTimer: ReturnType<typeof setInterval> | null = null
-
-    const startSpecialCooldown = (): void => {
-      cooldownRatio.value = 0
-      const start = Date.now()
-      if (cooldownTimer !== null) clearInterval(cooldownTimer)
-      const timer = setInterval(() => {
-        const ratio = Math.min(1, (Date.now() - start) / SPECIAL_SKILL_COOLDOWN_MS)
-        cooldownRatio.value = ratio
-        if (ratio >= 1) {
-          clearInterval(timer)
-          cooldownTimer = null
-        }
-      }, 50)
-      cooldownTimer = timer
-    }
+    const specialCooldown = ref<SpecialCooldownState>(SPECIAL_SKILL_READY)
 
     const handleSpecialSkill = (event: PointerEvent): void => {
       // pointerdown instead of click: bypasses browser tap-synthesis which can
       // be suppressed by touch-action:none on the Phaser canvas / parent layers.
       if (event.pointerType === "mouse" && event.button !== 0) return
-      if (cooldownRatio.value < 1) return
-      startSpecialCooldown()
+      // Only avoids pointless commands; the game rejects a request while cooling down.
+      if (specialCooldown.value.remainingMs !== 0) return
       bridge.emit("cmd:use-special-skill", {})
     }
     // ─────────────────────────────────────────────────────────────────────────
@@ -156,6 +148,12 @@ export const HudLayer = defineComponent({
         })
       })
 
+      bridge.on("run:special-cooldown", (e) => {
+        const current = specialCooldown.value
+        if (current.remainingMs === e.remainingMs && current.cooldownMs === e.cooldownMs) return
+        specialCooldown.value = { remainingMs: e.remainingMs, cooldownMs: e.cooldownMs }
+      })
+
       bridge.on("run:skill-mega", () => {
         megaFlash.value = true
         if (megaTimer !== null) clearTimeout(megaTimer)
@@ -174,11 +172,7 @@ export const HudLayer = defineComponent({
       bridge.on("run:started", (e) => {
         isRunActive.value = true
         megaFlash.value = false
-        cooldownRatio.value = 1
-        if (cooldownTimer !== null) {
-          clearInterval(cooldownTimer)
-          cooldownTimer = null
-        }
+        specialCooldown.value = SPECIAL_SKILL_READY
         if (!e.isResume) {
           xpState.value = { xp: 0, needed: 100, level: 1 }
           waveNum.value = 1
@@ -190,11 +184,7 @@ export const HudLayer = defineComponent({
         isRunActive.value = false
         runStats.value = null
         activeWeapons.value = []
-        cooldownRatio.value = 1
-        if (cooldownTimer !== null) {
-          clearInterval(cooldownTimer)
-          cooldownTimer = null
-        }
+        specialCooldown.value = SPECIAL_SKILL_READY
       })
     })
 
@@ -206,10 +196,6 @@ export const HudLayer = defineComponent({
       if (megaTimer !== null) {
         clearTimeout(megaTimer)
         megaTimer = null
-      }
-      if (cooldownTimer !== null) {
-        clearInterval(cooldownTimer)
-        cooldownTimer = null
       }
     })
 
@@ -234,14 +220,14 @@ export const HudLayer = defineComponent({
     })
 
     return () => {
-      // Use live in-run stats when available; fall back to gear-only stats.
-      const s: CharacterStats = runStats.value ?? gearStats.value
       const xp = xpState.value
       const heroConfig = getHeroConfig(game.state.selectedHeroId)
       const skillName = heroConfig?.specialSkill.name ?? "Special"
-      const isReady = cooldownRatio.value >= 1
-      const overlayDeg = Math.round((1 - cooldownRatio.value) * 360)
-      const secondsLeft = Math.ceil(((1 - cooldownRatio.value) * SPECIAL_SKILL_COOLDOWN_MS) / 1000)
+      const { remainingMs, cooldownMs } = specialCooldown.value
+      const isReady = remainingMs === 0
+      const cooldownRatio = cooldownMs > 0 ? 1 - remainingMs / cooldownMs : 1
+      const overlayDeg = Math.round((1 - cooldownRatio) * 360)
+      const secondsLeft = Math.ceil(remainingMs / 1000)
 
       return (
         <div class={rootStyle}>
@@ -295,19 +281,27 @@ export const HudLayer = defineComponent({
             </div>
 
             {/* Dev Stats Panel — base + gear + passive tree + in-run modifiers */}
-            <div class={devPanelStyle}>
-              <span class={devPanelLabelStyle}>DEV STATS</span>
-              <div class={devStatsGridStyle}>
-                <DevPill label="ATK" value={Math.round(s.atk)} />
-                <DevPill label="HP" value={Math.round(s.hp)} />
-                <DevPill label="DEF" value={Math.round(s.def)} />
-                <DevPill label="ASPD" value={s.attackSpeed.toFixed(2)} />
-                <DevPill label="SPD" value={Math.round(s.moveSpeed)} />
-                <DevPill label="CRIT" value={`${Math.round(s.critChance * 100)}%`} />
-                <DevPill label="CRIT×" value={`${s.critDmg.toFixed(1)}×`} />
-                <DevPill label="PICK" value={Math.round(s.pickupRadius)} />
-              </div>
-            </div>
+            {import.meta.env.DEV &&
+              (() => {
+                // Read inside the DEV branch so production never tracks these stats.
+                // Use live in-run stats when available; fall back to gear-only stats.
+                const devStats: CharacterStats = runStats.value ?? gearStats.value
+                return (
+                  <div class={devPanelStyle}>
+                    <span class={devPanelLabelStyle}>DEV STATS</span>
+                    <div class={devStatsGridStyle}>
+                      <DevPill label="ATK" value={Math.round(devStats.atk)} />
+                      <DevPill label="HP" value={Math.round(devStats.hp)} />
+                      <DevPill label="DEF" value={Math.round(devStats.def)} />
+                      <DevPill label="ASPD" value={devStats.attackSpeed.toFixed(2)} />
+                      <DevPill label="SPD" value={Math.round(devStats.moveSpeed)} />
+                      <DevPill label="CRIT" value={`${Math.round(devStats.critChance * 100)}%`} />
+                      <DevPill label="CRIT×" value={`${devStats.critDmg.toFixed(1)}×`} />
+                      <DevPill label="PICK" value={Math.round(devStats.pickupRadius)} />
+                    </div>
+                  </div>
+                )
+              })()}
 
             {/* Skill Bar — active weapons with levels */}
             {activeWeapons.value.length > 0 && (

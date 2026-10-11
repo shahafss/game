@@ -112,6 +112,17 @@ export class LevelUpDirector {
     }
   }
 
+  /**
+   * Grants XP through the normal `addXp` flow so the usual level-up offer and the
+   * pending-choice guard apply. Backs the dev-only `cmd:debug-grant-xp` command.
+   * With no amount it grants exactly the XP missing for the next level. Non-finite values and values <= 0 are ignored.
+   */
+  grantXp(amount?: number): void {
+    const grantedAmount = amount ?? this.xpRequired - this.xp
+    if (!Number.isFinite(grantedAmount) || grantedAmount <= 0) return
+    this.addXp(grantedAmount)
+  }
+
   getCurrentXp(): number {
     return this.xp
   }

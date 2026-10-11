@@ -248,17 +248,19 @@ export const EnhancementView = defineComponent({
                   onEquipToggle={handleCardEquipToggle}
                 />
               </div>
-              <div class={debugRowStyle}>
-                <Button variant="ghost" size="sm" onClick={grantDebugItem}>
-                  + Random Item
-                </Button>
-                <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
-                  + 25 Diamonds
-                </Button>
-                <Button variant="ghost" size="sm" onClick={grantDebugGold}>
-                  + 500 Gold
-                </Button>
-              </div>
+              {import.meta.env.DEV && (
+                <div class={debugRowStyle}>
+                  <Button variant="ghost" size="sm" onClick={grantDebugItem}>
+                    + Random Item
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
+                    + 25 Diamonds
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugGold}>
+                    + 500 Gold
+                  </Button>
+                </div>
+              )}
             </div>
 
             <aside class={anvilColumnStyle}>
