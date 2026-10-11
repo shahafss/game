@@ -1,4 +1,4 @@
-import { defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "vue"
+import { computed, defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "vue"
 import { css, keyframes } from "@emotion/css"
 import { useCharacterStats } from "@/composables/useCharacterStats"
 import { useBridge } from "@/composables/useBridge"
@@ -81,6 +81,9 @@ export const HudLayer = defineComponent({
     const breakBanner = ref<string | null>(null)
     // Live in-run stats (includes run-skill bonuses). Null until run starts.
     const runStats = ref<CharacterStats | null>(null)
+    // Stats shown in the DEV STATS panel: live in-run stats when available, else gear-only stats.
+    // A computed is lazy, so production (where the panel is not rendered) never evaluates it.
+    const devStats = computed<CharacterStats>(() => runStats.value ?? gearStats.value)
 
     const activeWeapons = ref<ActiveWeaponSlot[]>([])
     const megaFlash = ref(false)
@@ -281,27 +284,21 @@ export const HudLayer = defineComponent({
             </div>
 
             {/* Dev Stats Panel — base + gear + passive tree + in-run modifiers */}
-            {import.meta.env.DEV &&
-              (() => {
-                // Read inside the DEV branch so production never tracks these stats.
-                // Use live in-run stats when available; fall back to gear-only stats.
-                const devStats: CharacterStats = runStats.value ?? gearStats.value
-                return (
-                  <div class={devPanelStyle}>
-                    <span class={devPanelLabelStyle}>DEV STATS</span>
-                    <div class={devStatsGridStyle}>
-                      <DevPill label="ATK" value={Math.round(devStats.atk)} />
-                      <DevPill label="HP" value={Math.round(devStats.hp)} />
-                      <DevPill label="DEF" value={Math.round(devStats.def)} />
-                      <DevPill label="ASPD" value={devStats.attackSpeed.toFixed(2)} />
-                      <DevPill label="SPD" value={Math.round(devStats.moveSpeed)} />
-                      <DevPill label="CRIT" value={`${Math.round(devStats.critChance * 100)}%`} />
-                      <DevPill label="CRIT×" value={`${devStats.critDmg.toFixed(1)}×`} />
-                      <DevPill label="PICK" value={Math.round(devStats.pickupRadius)} />
-                    </div>
-                  </div>
-                )
-              })()}
+            {import.meta.env.DEV && (
+              <div class={devPanelStyle}>
+                <span class={devPanelLabelStyle}>DEV STATS</span>
+                <div class={devStatsGridStyle}>
+                  <DevPill label="ATK" value={Math.round(devStats.value.atk)} />
+                  <DevPill label="HP" value={Math.round(devStats.value.hp)} />
+                  <DevPill label="DEF" value={Math.round(devStats.value.def)} />
+                  <DevPill label="ASPD" value={devStats.value.attackSpeed.toFixed(2)} />
+                  <DevPill label="SPD" value={Math.round(devStats.value.moveSpeed)} />
+                  <DevPill label="CRIT" value={`${Math.round(devStats.value.critChance * 100)}%`} />
+                  <DevPill label="CRIT×" value={`${devStats.value.critDmg.toFixed(1)}×`} />
+                  <DevPill label="PICK" value={Math.round(devStats.value.pickupRadius)} />
+                </div>
+              </div>
+            )}
 
             {/* Skill Bar — active weapons with levels */}
             {activeWeapons.value.length > 0 && (

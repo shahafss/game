@@ -77,9 +77,9 @@ Categorizes communication across the `PhaserBridge`:
 
 - **`run:*` (Phaser → Vue):** State updates (`hp-changed`, `xp-changed`, `wave-changed`, `enemy-killed`), lifecycle (`started`, `paused`, `resumed`, `ended`), and logic (`levelup-offer`).
   - **`run:heartbeat`:** `{ snapshot: MidRunSnapshot }`, emitted by `RunScene.saveHeartbeatSnapshot()` on every mid-run save, carrying the exact snapshot handed to `setActiveRun()`.
-  - **`run:special-cooldown`:** `{ remainingMs, cooldownMs }`, the special-skill cooldown progress emitted by `SpecialSkillSystem` (on activation, at most every 100 ms while cooling, once at 0, and once at run start). The HUD displays it; the game owns the cooldown. It is not emitted while paused or during the Mage's Void Blink hold, where the cooldown stays full.
+  - **`run:special-cooldown`:** `{ remainingMs, cooldownMs }`, the special-skill cooldown progress emitted by `SpecialSkillSystem` (on activation, at most every 100 ms while cooling, once at 0, and once at run start). The HUD displays it; the game owns the cooldown. It is not emitted while paused or during the Mage's Void Blink hold, where the cooldown stays full. The hold lasts at most 2 s of play time (FR-020): without a tap the Mage blinks on their own and the cooldown then starts.
 - **`cmd:*` (Vue → Phaser):** Player commands (`pause`, `resume`, `start-run`, `restart-run`, `end-run`, `return-to-lobby`, `select-levelup-card`).
-  - **`cmd:use-special-skill`:** Activates the hero's special skill (ignored while on cooldown).
+  - **`cmd:use-special-skill`:** Activates the hero's special skill (ignored unless the skill is ready: run active, no Void Blink targeting open, cooldown at 0).
   - **Dev-only commands**, registered by `RunScene.wireCommands()` only when `import.meta.env.DEV` is true, so they do not exist in production builds:
     - **`cmd:debug-grant-xp`:** `{ amount?: number }`. Grants XP through `LevelUpDirector.grantXp()` (no amount grants exactly the XP needed for the next level). Used by E2E tests to force a level-up.
     - **`cmd:debug-emit-cooldown`:** Makes `SpecialSkillSystem` emit one `run:special-cooldown` with the current state, even while paused. Used by E2E tests to read the cooldown on request. Changes no state.

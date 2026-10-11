@@ -5,6 +5,7 @@ import { nextTick } from "vue"
 import { HudLayer } from "@/components/game/HudLayer"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
+import { BASE_CHARACTER_STATS } from "@/types/character"
 
 const SPECIAL_BUTTON_SELECTOR = '[data-testid="hud-special"]'
 const COOLDOWN_MS = 5000
@@ -105,5 +106,31 @@ describe("HudLayer developer stats panel", () => {
     const wrapper = await mountRunningHud()
 
     expect(wrapper.text()).toContain("DEV STATS")
+  })
+
+  it("shows live run stats over gear stats and falls back to gear stats after the run", async () => {
+    vi.stubEnv("DEV", true)
+    const wrapper = await mountRunningHud()
+    const readAtkPill = (): string => {
+      const label = wrapper.findAll("span").find((span) => span.text() === "ATK")
+      return label?.element.nextElementSibling?.textContent ?? ""
+    }
+
+    const gearOnlyAtk = readAtkPill()
+    expect(gearOnlyAtk).not.toBe("")
+    expect(gearOnlyAtk).not.toBe("987")
+
+    phaserBridge.emit("run:stats-changed", { stats: { ...BASE_CHARACTER_STATS, atk: 987 } })
+    await nextTick()
+    expect(readAtkPill()).toBe("987")
+
+    phaserBridge.emit("run:ended", {
+      survivedWaves: 1,
+      rewards: { currency: {}, items: [], xp: 0 },
+      victory: false,
+      stageId: null,
+    })
+    await nextTick()
+    expect(readAtkPill()).toBe(gearOnlyAtk)
   })
 })

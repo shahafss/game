@@ -234,7 +234,7 @@ All decisions below were made by reading the current code (2026-10-10). There we
 
 - **Decision**:
   - `SpecialSkillSystem` counts targeting time in `update(deltaMs)` using the **raw** frame delta it already receives. That is real time while the game runs, and it freezes automatically while the scene is paused (pause menu, level-up offer), because `RunScene.update()` does not run then.
-  - When 3000 ms have passed with no tap, it removes the one-shot pointer handler (`scene.input.off("pointerdown", handler)`), picks a destination, calls the existing `executeVoidBlink(x, y)`, and returns from `update()` for that frame, so the blink velocity scaling does not run after the blink has ended. The blast, teleport, `tearDownBlink()` and cooldown release are therefore identical to a tapped blink. A tap before the limit clears the timer, because `tearDownBlink()` resets the targeting state.
+  - When 2000 ms have passed with no tap, it removes the one-shot pointer handler (`scene.input.off("pointerdown", handler)`), picks a destination, calls the existing `executeVoidBlink(x, y)`, and returns from `update()` for that frame, so the blink velocity scaling does not run after the blink has ended. The blast, teleport, `tearDownBlink()` and cooldown release are therefore identical to a tapped blink. A tap before the limit clears the timer, because `tearDownBlink()` resets the targeting state.
   - The destination comes from a new pure helper `pickAutoBlinkTarget()` in `src/game/util/pickAutoBlinkTarget.ts`. Its inputs are:
     - the camera's `worldView` as `{ left, right, top, bottom }`, the shape the codebase already reads (`SpawnDirector.ts:259-262`) and the shared test stub provides;
     - a margin to inset it by, so the landing is visible;
@@ -246,9 +246,9 @@ All decisions below were made by reading the current code (2026-10-10). There we
   - If no candidate qualifies (tiny view, or hero near the world edge), the helper returns the last sampled candidate: a random spot inside the rectangle, even if it is closer than 200 px (user decision 2026-10-11). HUD-covered areas are not excluded (user decision 2026-10-11). If the inset rectangle is empty, it falls back to the un-inset view intersected with the clamp. If that is also empty, it returns the hero position clamped to ±1450.
   - On a 390×844 phone view centred on the hero, about 60% of the rectangle qualifies, so 16 attempts practically always succeed.
   - The aura ring shrinks steadily: `setScale(0.25 + 0.75 * (1 - elapsed / limit))` each frame, from 1 at the start to 0.25 at the auto-blink (user decision 2026-10-11). That is scalar work, allocation-free.
-  - The constants `BLINK_TARGETING_LIMIT_MS = 3000`, `BLINK_AUTO_MIN_DISTANCE = 200`, `BLINK_AUTO_VIEW_MARGIN = 24` and `BLINK_AURA_MIN_SCALE = 0.25` sit next to the existing `BLINK_*` constants in `SpecialSkillSystem.ts`, matching the surrounding code.
+  - The constants `BLINK_TARGETING_LIMIT_MS = 2000` (first 3000; shortened to 2000 on 2026-10-11 after user testing), `BLINK_AUTO_MIN_DISTANCE = 200`, `BLINK_AUTO_VIEW_MARGIN = 24` and `BLINK_AURA_MIN_SCALE = 0.25` sit next to the existing `BLINK_*` constants in `SpecialSkillSystem.ts`, matching the surrounding code.
 - **Rationale**: Reusing the scene's update loop gives "freeze while paused" for free, as for the cooldown (R4). A pure helper keeps the geometry unit-testable with a seeded `random`. Sampling points rather than rays is correct wherever the hero stands.
 - **Alternatives considered**:
-  - `scene.time.delayedCall(3000)` (rejected): harder to unit test and to drive the ring shrink from.
+  - `scene.time.delayedCall(2000)` (rejected): harder to unit test and to drive the ring shrink from.
   - Casting rays from the hero (rejected in plan review): wrong when the hero is outside the allowed rectangle.
   - A countdown on the HUD button (rejected by the user in favour of the ring).

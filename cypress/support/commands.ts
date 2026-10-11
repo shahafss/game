@@ -106,10 +106,11 @@ Cypress.Commands.add("startRun", ({ heroId = "warrior" } = {}) => {
  * Yields the restarted run's first heartbeat snapshot (saved by beginRun before run:started)
  * and asserts it belongs to a fresh run. The wave alone cannot tell a stale heartbeat of the
  * old run from a fresh one, because the old run is also at wave 1. `beginRun()` resets
- * `runElapsedMs` to 0 and saves before any `update()`, while a timer heartbeat of the old run
- * has `elapsedTime` of about 3000 ms (always > 0, since Phaser fires timer events before
- * `RunScene.update()` adds that frame's delta), so `elapsedTime === 0` proves the snapshot is
- * the restarted run's own. Needs the `pause-restart` test id on the PauseOverlay Restart button.
+ * `runElapsedMs` to 0 and saves before any `update()`, so it is the only save with
+ * `elapsedTime === 0`. Any heartbeat saved after the first frame, timer or level-up has
+ * `elapsedTime > 0` (for example a timer heartbeat of the old run at about 3000 ms), so
+ * `elapsedTime === 0` proves the snapshot is the restarted run's own. Needs the `pause-restart`
+ * test id on the PauseOverlay Restart button.
  */
 Cypress.Commands.add("restartRun", () => {
   let started: Promise<BridgeEventMap["run:started"]>

@@ -4,7 +4,7 @@
 
 **Created**: 2026-10-10
 
-**Status**: Approved (amended 2026-10-11: FR-020)
+**Status**: Approved (amended 2026-10-11: FR-020; FR-020 window shortened to 2 s on 2026-10-11)
 
 **Input**: User description: "Re-baseline and bug-fix pass for Gem Survivor after a 5-month pause, so the project is green and its known gameplay bugs are fixed before new features. Scope: (1) quality gate green; (2) end-to-end happy path able to pass, with observable heartbeat saves and a dev/test-only real level-up trigger; (3) restart keeps the equipped weapon; (4) special-skill cooldown enforced by the game, frozen while paused, mirrored by the HUD; (5) debug-only UI hidden from players; (6) rebalance in-run skill card values. Out of scope: boss/chest resume, removing Phaser→composable imports, Shop, M15 hero leveling, cloud sync, mobile packaging, git housekeeping."
 
@@ -59,8 +59,8 @@ As a player, my hero's special skill can only be used once per cooldown, the coo
 3. **Given** the skill is cooling down, **When** the player looks at the skill button, **Then** it shows the remaining fraction reported by the game, and becomes ready at the same moment the game allows the next use.
 4. **Given** a new or restarted run, **When** it starts, **Then** the special skill is ready immediately.
 5. **Given** the Mage opens Void Blink targeting, **When** targeting is open, **Then** the button shows the full cooldown (not ready) and the countdown starts only when the blink fires.
-6. **Given** the Mage opens Void Blink targeting, **When** the player does not pick a destination within 3 seconds of play, **Then** the Mage blinks automatically to a random spot inside the visible view at least 200 px away from where they stand, the blast lands there, and the cooldown starts.
-7. **Given** Void Blink targeting is open, **When** the player looks at the hero, **Then** the aura ring around the hero shrinks as the 3-second targeting window runs out.
+6. **Given** the Mage opens Void Blink targeting, **When** the player does not pick a destination within 2 seconds of play, **Then** the Mage blinks automatically to a random spot inside the visible view at least 200 px away from where they stand, the blast lands there, and the cooldown starts.
+7. **Given** Void Blink targeting is open, **When** the player looks at the hero, **Then** the aura ring around the hero shrinks as the 2-second targeting window runs out.
 
 ---
 
@@ -101,7 +101,7 @@ As a player picking skill cards during a run, each stat card gives a meaningful 
 - Restart when the saved loadout differs from the run's weapon (for example, a resumed run whose weapon came from the save): the weapon the run is currently using is the reference, not the lobby loadout.
 - Special skill requested during the Mage's targeting mode, or while the hero is dead or the run has ended: no second activation, no cooldown change.
 - Saved run resumed after a reload: the special skill starts ready (cooldown is not persisted).
-- Game paused (pause menu or level-up offer) while Void Blink targeting is open: the 3-second targeting window freezes and continues when play resumes.
+- Game paused (pause menu or level-up offer) while Void Blink targeting is open: the 2-second targeting window freezes and continues when play resumes.
 - Hero near the edge of the world, or a view too small to fit a spot 200 px away: the automatic blink still lands at a random spot inside the visible view and the world bounds, even if it is closer than 200 px.
 - HUD elements (top bar, skill and pause buttons) are not excluded: the automatic blink may land under them.
 - Test-only level-up requested while an offer is already open, while paused, or before a run starts: ignored without errors.
@@ -136,7 +136,7 @@ As a player picking skill cards during a run, each stat card gives a meaningful 
 - **FR-012**: The game MUST report the special skill's cooldown state (ready, or remaining fraction) to the HUD, and the HUD MUST display that state rather than keeping its own timer.
 - **FR-013**: Every new, restarted or resumed run MUST begin with the special skill ready.
 - **FR-019**: In development and automated-test builds, the game MUST offer a way for automated tests to request the current special-skill cooldown state at any time, including while paused. It MUST NOT be reachable in production builds.
-- **FR-020**: Void Blink targeting MUST last at most 3 seconds of play time (real time while the game runs; frozen while it is paused). If the player has not picked a destination by then, the Mage MUST blink to a random spot inside the visible view, at least 200 px from the hero's position (or, when no such spot can be found inside the view and world bounds, any random spot inside them, even if it is closer than 200 px), and the blast and cooldown proceed exactly as for a chosen destination. While targeting is open, the aura ring around the hero MUST shrink steadily over the whole window, from full size to 25% of its size at the moment of the automatic blink.
+- **FR-020**: Void Blink targeting MUST last at most 2 seconds of play time (real time while the game runs; frozen while it is paused). If the player has not picked a destination by then, the Mage MUST blink to a random spot inside the visible view, at least 200 px from the hero's position (or, when no such spot can be found inside the view and world bounds, any random spot inside them, even if it is closer than 200 px), and the blast and cooldown proceed exactly as for a chosen destination. While targeting is open, the aura ring around the hero MUST shrink steadily over the whole window, from full size to 25% of its size at the moment of the automatic blink.
 
 **Developer-only UI**
 
@@ -177,7 +177,7 @@ As a player picking skill cards during a run, each stat card gives a meaningful 
 - **SC-004**: Repeated special-skill requests during cooldown produce 0 extra activations, and after a pause of any length the remaining cooldown is unchanged (within one frame).
 - **SC-005**: A production build exposes 0 developer grant controls, 0 developer stat panels, 0 test-only level-up triggers, and 0 test-only cooldown hooks.
 - **SC-006**: Every stat-boost card applies exactly the FR-016 table values, and 100% of card descriptions match the applied values.
-- **SC-007**: Void Blink targeting never stays open longer than 3 seconds of play time (within one frame), and every automatic blink lands at least 200 px from the hero whenever the visible view allows it.
+- **SC-007**: Void Blink targeting never stays open longer than 2 seconds of play time (within one frame), and every automatic blink lands at least 200 px from the hero whenever the visible view allows it.
 
 ## Clarifications
 
@@ -190,13 +190,13 @@ As a player picking skill cards during a run, each stat card gives a meaningful 
 ### Session 2026-10-11
 
 - Q: (From the user's manual testing) Void Blink targeting can stay open forever, so the player can keep the world in slow motion and reposition freely. What should happen? → A: Targeting gets a time limit; if no destination is picked in time, the Mage blinks automatically to a random spot in the visible view that is not too close to the hero (FR-020, US3-6, US3-7).
-- Q: How long is the targeting window? → A: 3 seconds.
+- Q: How long is the targeting window? → A: 2 seconds (first set to 3 seconds; shortened to 2 seconds after the user's manual testing on 2026-10-11, because the user found 3 seconds too long).
 - Q: Real time or slowed game time? → A: Real time while the game runs; it freezes while the game is paused.
 - Q: Minimum distance of the random spot? → A: At least 200 px, always inside the visible view.
 - Q: Should the player see the time left? → A: Yes, the aura ring around the Mage shrinks as time runs out.
 - Q: Should the landing spot avoid screen areas covered by the HUD? → A: No, the whole visible view is fine.
 - Q: When no spot 200 px away can be found (hero at the world edge, tiny window), where should the Mage land? → A: At a random spot inside the view and world bounds, ignoring the 200 px rule.
-- Q: How should the ring shrink? → A: Steadily over the full 3 seconds, from full size to 25% at the moment of the automatic blink (no pause in the shrink).
+- Q: How should the ring shrink? → A: Steadily over the full targeting window (2 seconds), from full size to 25% at the moment of the automatic blink (no pause in the shrink).
 
 ## Assumptions
 

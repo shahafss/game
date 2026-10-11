@@ -187,7 +187,7 @@ description: "Task list for 001-rebaseline-bugfixes"
   - (b) A second command before any `update` emits nothing.
   - (c) `update(50)` twice emits exactly one progress event (100 ms throttle).
   - (d) `update(3000)` emits `{ remainingMs: 0 }` once, after which the next command is accepted.
-  - (e) Mage: the first command enters targeting. `update(2000)` (below the FR-020 3 s targeting limit) emits no progress and the cooldown stays full (held). A second command is rejected and emits nothing. Invoking the captured `input.once` pointer handler (the blink) releases the hold; a following `update(100)` emits a progress event with `remainingMs < cooldownMs`.
+  - (e) Mage: the first command enters targeting. `update(1500)` (below the FR-020 2 s targeting limit; was `update(2000)` under the original 3 s limit) emits no progress and the cooldown stays full (held). A second command is rejected and emits nothing. Invoking the captured `input.once` pointer handler (the blink) releases the hold; a following `update(100)` emits a progress event with `remainingMs < cooldownMs`.
   - (f) `disable()` makes later commands emit nothing.
   - (g) `emitCooldownNow()` emits the current state.
   - (h) The hero comes from `player.heroId`, not `useGameState`: with `player.heroId = "archer"`, the command uses Arrow Storm (`projectiles` pool `acquire` is called).
@@ -345,7 +345,7 @@ Cleanups: T039, T040 (independent); T041 (after T038) → T042
 
 ### Tests for FR-020
 
-- [ ] T034 [P] [US3] Create `tests/unit/util/pickAutoBlinkTarget.spec.ts` against `pickAutoBlinkTarget` from `@/game/util/pickAutoBlinkTarget`, which does not exist yet (data-model.md "Void Blink auto-target", research R12). Use a seeded deterministic `random` (for example a small LCG or a fixed array of values); do not use `Math.random`. Views use `{ left, right, top, bottom }`, where "top" is the smaller y (Phaser's y axis points down). Unless a case says otherwise, clamp is 1450 and minDistance is 200. Cases:
+- [X] T034 [P] [US3] Create `tests/unit/util/pickAutoBlinkTarget.spec.ts` against `pickAutoBlinkTarget` from `@/game/util/pickAutoBlinkTarget`, which does not exist yet (data-model.md "Void Blink auto-target", research R12). Use a seeded deterministic `random` (for example a small LCG or a fixed array of values); do not use `Math.random`. Views use `{ left, right, top, bottom }`, where "top" is the smaller y (Phaser's y axis points down). Unless a case says otherwise, clamp is 1450 and minDistance is 200. Cases:
   - (a) Phone view 390×844 centred on the hero at (0, 0), margin 24, clamp 1450, minDistance 200. For 50 different seeds, every result lies inside the view inset by the margin and is at least 200 px from the hero.
   - (b) Same inputs and seed → same result (deterministic).
   - (c) Hero **outside** the allowed rectangle: hero at (1480, 0), view `{ left: 1110, right: 1500, top: -422, bottom: 422 }` (camera pinned at the world edge), margin 24, clamp 1450. For 50 seeds every result has x in [1134, 1450], y in [-398, 398], and is at least 200 px from the hero.
@@ -354,7 +354,7 @@ Cleanups: T039, T040 (independent); T041 (after T038) → T042
   - (f) A `random` that always returns 0.5 on the phone view centred on the hero, so every candidate is the hero's own position: the helper stops after 16 samples (no infinite loop; `random` called exactly 32 times) and returns the view centre (0, 0).
   - (g) Last fallback: a view entirely outside the clamp (for example `{ left: 1460, right: 1500, top: 0, bottom: 40 }`): the result is the hero position clamped to ±1450.
   Confirm it fails because the module is missing.
-- [ ] T035 [US3] Update `tests/unit/systems/SpecialSkillSystem.spec.ts` for FR-020.
+- [X] T035 [US3] Update `tests/unit/systems/SpecialSkillSystem.spec.ts` for FR-020.
   - **Shared setup:** first extend `makeSystem` itself, because existing tests now call `update()` during targeting. Give the aura graphics stub a `setScale` spy, and give the scene `cameras.main.worldView` as `{ left: -195, right: 195, top: -422, bottom: 422 }` around the player. Restore any `Math.random` spy in `afterEach` (`vi.restoreAllMocks()`); `vitest.config.ts` has no `restoreMocks`.
   - **Existing test (e)** now stays below the limit (`update(2000)` instead of `update(10000)`), so it still proves that a second command is rejected *while targeting is open*. Add the comment "FR-020: targeting is capped at 3 s (specs/001-rebaseline-bugfixes)" as the stated reason (Constitution III). The T015(e) text above is already updated.
   - **New `describe("Void Blink time limit")` block**, using `vi.spyOn(Math, "random")` for determinism:
@@ -365,7 +365,7 @@ Cleanups: T039, T040 (independent); T041 (after T038) → T042
     - (f) The auto-blink blast lands at the target (US3-6): an enemy stub with an `applyDamage` spy placed at the auto-target point is damaged when the auto-blink fires.
     - (e) (lock) Only `update` deltas count, not wall-clock time (the paused scene does not call `update`). Use `vi.useFakeTimers()`: activation, `update(2000)`, then `vi.setSystemTime(Date.now() + 10_000)`, then `update(999)` → still no teleport. Restore real timers afterwards.
   Cases (a), (c) and (e) lock behaviour that already holds and pass immediately; they guard against a wrong implementation of T038. Confirm that (b) and (d) fail for the right reason (no auto-blink and no `setScale` today).
-- [ ] T036 [US3] Add two Mage cases to `cypress/e2e/special-cooldown.cy.ts` (FR-020, SC-007). Neither uses a numeric `cy.wait` except the documented `PAUSED_REAL_TIME_MS` stimulus.
+- [X] T036 [US3] Add two Mage cases to `cypress/e2e/special-cooldown.cy.ts` (FR-020, SC-007). Neither uses a numeric `cy.wait` except the documented `PAUSED_REAL_TIME_MS` stimulus.
   - **Auto-blink:**
     1. `cy.startRun({ heroId: "mage" })`, and record `@startSnapshot.heroPosition`.
     2. Register one listener before emitting. It records `Date.now()` *inside* the listener for the first `run:special-cooldown` with `0 < remainingMs < cooldownMs`, and sets a failure flag if a `run:levelup-offer` arrives during the window (a natural level-up pauses the scene).
@@ -382,8 +382,8 @@ Cleanups: T039, T040 (independent); T041 (after T038) → T042
 
 ### Implementation for FR-020
 
-- [ ] T037 [US3] Create `src/game/util/pickAutoBlinkTarget.ts`, a pure function exactly per data-model.md and research R12: 16 candidate samples, the last-candidate fallback, and the empty-rectangle fallbacks. Use type-only imports, no Phaser or Vue imports, and an English doc comment. T034 must pass.
-- [ ] T038 [US3] Update `src/game/systems/SpecialSkillSystem.ts` (depends on T037). Add `BLINK_TARGETING_LIMIT_MS = 3000`, `BLINK_AUTO_MIN_DISTANCE = 200`, `BLINK_AUTO_VIEW_MARGIN = 24` and `BLINK_AURA_MIN_SCALE = 0.25` next to the other `BLINK_*` constants.
+- [X] T037 [US3] Create `src/game/util/pickAutoBlinkTarget.ts`, a pure function exactly per data-model.md and research R12: 16 candidate samples, the last-candidate fallback, and the empty-rectangle fallbacks. Use type-only imports, no Phaser or Vue imports, and an English doc comment. T034 must pass.
+- [X] T038 [US3] Update `src/game/systems/SpecialSkillSystem.ts` (depends on T037). Add `BLINK_TARGETING_LIMIT_MS = 3000`, `BLINK_AUTO_MIN_DISTANCE = 200`, `BLINK_AUTO_VIEW_MARGIN = 24` and `BLINK_AURA_MIN_SCALE = 0.25` next to the other `BLINK_*` constants.
   - In `update(deltaMs)`, after `advanceCooldown` and while `blinkActive`, advance a scalar targeting-time field by the raw delta. Set the aura scale to `BLINK_AURA_MIN_SCALE + (1 - BLINK_AURA_MIN_SCALE) * (1 - elapsed / limit)`, clamped to at least `BLINK_AURA_MIN_SCALE`.
   - When the time reaches the limit:
     - remove the pointer handler (`scene.input.off("pointerdown", handler)`);
@@ -399,7 +399,25 @@ Cleanups: T039, T040 (independent); T041 (after T038) → T042
 
 ## Phase 10: Review cleanups (from the B7/B8 review, added 2026-10-11)
 
-- [ ] T039 [P] In `src/components/game/HudLayer.tsx`, replace the inline IIFE in the DEV STATS branch with a `computed<CharacterStats>(() => runStats.value ?? gearStats.value)` declared in `setup()`. Read it as `devStats.value` inside the `import.meta.env.DEV && (…)` branch (Constitution IV prefers `computed()`). The production build must still not track or evaluate it, which holds because a computed is lazy. `HudLayer.spec.ts` must pass, and the quickstart §4 grep must stay clean.
-- [ ] T040 [P] In `cypress/support/commands.ts`, reword the `restartRun` doc comment: any heartbeat saved after the first frame, timer or level-up, has `elapsedTime > 0`, while only `beginRun()` saves at 0. Comment only.
-- [ ] T041 In `ARCHITECTURE.md` §2, reword the `cmd:use-special-skill` line to "ignored unless the skill is ready (run active, no Void Blink targeting open, cooldown at 0)". Also add to the `run:special-cooldown` line that the Mage hold lasts at most 3 s of play time (FR-020). Documentation only. Depends on T038 for the FR-020 wording.
-- [ ] T042 Re-run the Polish checks: the verification command, both `tsc` checks, the quickstart §4 production grep, and `npm run test:e2e:ci` **3 times** (SC-001: 3 of 3 must pass, since FR-020 adds timing-sensitive Cypress cases). Also re-run `grep -n "cy.wait(" cypress/e2e/*.cy.ts` (FR-004: only the documented paused-time stimulus is allowed) and report the happy-path duration (SC-002). Report the results and durations.
+- [X] T039 [P] In `src/components/game/HudLayer.tsx`, replace the inline IIFE in the DEV STATS branch with a `computed<CharacterStats>(() => runStats.value ?? gearStats.value)` declared in `setup()`. Read it as `devStats.value` inside the `import.meta.env.DEV && (…)` branch (Constitution IV prefers `computed()`). The production build must still not track or evaluate it, which holds because a computed is lazy. `HudLayer.spec.ts` must pass, and the quickstart §4 grep must stay clean.
+- [X] T040 [P] In `cypress/support/commands.ts`, reword the `restartRun` doc comment: any heartbeat saved after the first frame, timer or level-up, has `elapsedTime > 0`, while only `beginRun()` saves at 0. Comment only.
+- [X] T041 In `ARCHITECTURE.md` §2, reword the `cmd:use-special-skill` line to "ignored unless the skill is ready (run active, no Void Blink targeting open, cooldown at 0)". Also add to the `run:special-cooldown` line that the Mage hold lasts at most 3 s of play time (FR-020). Documentation only. Depends on T038 for the FR-020 wording.
+- [X] T042 Re-run the Polish checks: the verification command, both `tsc` checks, the quickstart §4 production grep, and `npm run test:e2e:ci` **3 times** (SC-001: 3 of 3 must pass, since FR-020 adds timing-sensitive Cypress cases). Also re-run `grep -n "cy.wait(" cypress/e2e/*.cy.ts` (FR-004: only the documented paused-time stimulus is allowed) and report the happy-path duration (SC-002). Report the results and durations.
+
+---
+
+## Phase 11: Shorter Void Blink window and HUD test gap (from user testing, added 2026-10-11)
+
+**Goal**: After manual testing, the user shortened the Void Blink targeting window from 3 s to 2 s (FR-020, SC-007, US3-6 now say 2 seconds). This supersedes the 3 s / 3000 ms values in the Phase 9–10 task text above. It also closes the test gap found in the B10 review: the DEV STATS panel's live-run-stats-over-gear-stats priority is not tested.
+
+- [X] T043 [US3] Update the FR-020 tests for the 2 s window, test-first, before T044.
+  - `tests/unit/systems/SpecialSkillSystem.spec.ts`:
+    - Existing test (e) (second command rejected while targeting is open): use `update(1500)` instead of `update(2000)` so it stays below the limit, and change its comment to "FR-020: targeting is capped at 2 s (specs/001-rebaseline-bugfixes)".
+    - `describe("Void Blink time limit")`: (a) `update(1999)` in pieces (for example 1000 + 999) → no teleport, cooldown still held, no progress event; (b) one more `update(1)` → the auto-blink fires (same assertions as before); (d) the last `setScale` after a total of `update(1000)` is 0.625 and after `update(1999)` is `toBeCloseTo(0.250375)`, never below 0.25; (e) fake timers: `update(1500)`, `vi.setSystemTime(Date.now() + 10_000)`, `update(499)` → still no teleport. Update the test names from 3000 ms to 2000 ms. (c) and (f) need no change unless their deltas cross the new limit by accident.
+  - `cypress/e2e/special-cooldown.cy.ts`: `MIN_TARGETING_ELAPSED_MS = 1900`, and the comment and test title say 2 s. The pause case's bound stays `MIN_TARGETING_ELAPSED_MS + PAUSED_REAL_TIME_MS - 100`.
+  - Confirm that the updated (b) and (d) fail against the current 3000 ms constant for the right reason. The Cypress change cannot fail first, because the E2E has no upper bound (the exact limit is proven by the unit tests), so it is a (lock).
+- [X] T044 [US3] In `src/game/systems/SpecialSkillSystem.ts`, set `BLINK_TARGETING_LIMIT_MS = 2_000` (depends on T043). Change nothing else in its logic. In `ARCHITECTURE.md` §2, change "at most 3 s of play time" to "at most 2 s of play time" on the `run:special-cooldown` line. T043 must pass, along with all existing Void Blink tests.
+- [X] T045 [P] (lock) In `tests/unit/components/HudLayer.spec.ts`, `describe("HudLayer developer stats panel")`, add a case with `vi.stubEnv("DEV", true)`: the ATK pill shows the gear-only value before any `run:stats-changed`. After `phaserBridge.emit("run:stats-changed", …)` with a full `CharacterStats` whose `atk` is a distinctive value (for example 987), the ATK pill shows 987. After `run:ended`, it falls back to the gear-only value. Find the ATK pill by its label text; do not add a test id to production code. It passes immediately because it locks existing behaviour. To prove it guards the priority, temporarily swap the operands of the `??` in `devStats` (`HudLayer.tsx`), confirm the new case fails, then restore the original line exactly.
+- [X] T046 Re-run the Polish checks, as in T042: the verification command, both `tsc` checks, the quickstart §4 production grep, `grep -n "cy.wait(" cypress/e2e/*.cy.ts`, and `npm run test:e2e:ci` **3 times** (SC-001: 3 of 3 must pass). Report the results and durations, including the happy-path duration (SC-002).
+
+**Checkpoint**: The verification command passes, plus 3 of 3 E2E runs.

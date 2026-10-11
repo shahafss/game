@@ -55,7 +55,7 @@ Output: `{ x, y }`, always inside the allowed rectangle (or its fallbacks below)
 - **Empty allowed rectangle** (view narrower than 2 × margin): use the un-inset view intersected with the clamp. If that is also empty, return `hero` clamped to ±`worldClamp`.
 - **Determinism:** the result is deterministic for a given `random` sequence.
 
-Targeting timing (in `SpecialSkillSystem`): the limit is `BLINK_TARGETING_LIMIT_MS = 3000`, accumulated from the raw `update(deltaMs)` deltas. The aura scale is `0.25 + 0.75 * (1 - elapsed / limit)`: 1 at the start, 0.625 at 1500 ms, 0.25 at the limit.
+Targeting timing (in `SpecialSkillSystem`): the limit is `BLINK_TARGETING_LIMIT_MS = 2000`, accumulated from the raw `update(deltaMs)` deltas. The aura scale is `0.25 + 0.75 * (1 - elapsed / limit)`: 1 at the start, 0.625 at 1000 ms, 0.25 at the limit.
 
 ## Stat-boost skill cards (changed values)
 

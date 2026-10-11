@@ -50,7 +50,7 @@ through `PhaserBridge` (Constitution Principle I).
      paused.
 - **Mage hold**: while Void Blink targeting is open the cooldown is held at full
   (`remainingMs === cooldownMs`), so no progress events are emitted. Progress resumes after the
-  blink fires. Targeting lasts at most 3000 ms of play time (FR-020). If the player picks no destination, the blink fires automatically,
+  blink fires. Targeting lasts at most 2000 ms of play time (FR-020). If the player picks no destination, the blink fires automatically,
   so the hold is never longer than that (plus any time the game spends paused).
 - **Never emitted by the update loop** while the scene is paused or after the run ended, because
   that loop is not running then. Only rule 5 can emit while paused.

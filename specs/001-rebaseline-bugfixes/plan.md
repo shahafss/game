@@ -11,7 +11,7 @@ happy path becomes passable through two game-side hooks: heartbeat saves are ann
 bridge (`run:heartbeat`), and a dev-only `cmd:debug-grant-xp` drives a real level-up.
 Restart carries the run's weapon through a pure `buildRestartRunData` helper. The special-skill
 cooldown moves into the game, in a pure `SkillCooldown` class driven by the scene's update loop
-and mirrored to the HUD via `run:special-cooldown`. The Mage's Void Blink holds the cooldown at full until the blink fires. Targeting is capped at 3 s of play time, after which the Mage auto-blinks to a random on-screen spot at least 200 px away, chosen by a pure `pickAutoBlinkTarget` helper (FR-020, added 2026-10-11), and a dev-only `cmd:debug-emit-cooldown` lets E2E tests read the cooldown state across pauses. The Blacksmith grant buttons and the HUD
+and mirrored to the HUD via `run:special-cooldown`. The Mage's Void Blink holds the cooldown at full until the blink fires. Targeting is capped at 2 s of play time, after which the Mage auto-blinks to a random on-screen spot at least 200 px away, chosen by a pure `pickAutoBlinkTarget` helper (FR-020, added 2026-10-11), and a dev-only `cmd:debug-emit-cooldown` lets E2E tests read the cooldown state across pauses. The Blacksmith grant buttons and the HUD
 DEV STATS panel render only in dev builds. Stat-boost skill cards are rebalanced to the FR-016
 table. See [research.md](research.md) for each decision.
 

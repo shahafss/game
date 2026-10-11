@@ -2,6 +2,7 @@ import * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { getHeroConfig } from "@/data/heroes.config"
 import { SkillCooldown } from "@/game/systems/SkillCooldown"
+import { pickAutoBlinkTarget } from "@/game/util/pickAutoBlinkTarget"
 import type { Player } from "@/game/entities/Player"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
@@ -32,6 +33,14 @@ const BLINK_DAMAGE_MULT = 4.0
 const BLINK_AURA_TINT = 0xa560ff
 const BLINK_AURA_RADIUS = 52
 const WORLD_CLAMP = 1450
+/** FR-020: targeting lasts at most this much play time, then the Mage blinks automatically. */
+const BLINK_TARGETING_LIMIT_MS = 2_000
+/** FR-020: the automatic blink lands at least this far from the hero (when the view allows it). */
+const BLINK_AUTO_MIN_DISTANCE = 200
+/** FR-020: the automatic blink stays this far inside the visible view. */
+const BLINK_AUTO_VIEW_MARGIN = 24
+/** FR-020: the aura ring shrinks from 1 to this scale over the targeting window. */
+const BLINK_AURA_MIN_SCALE = 0.25
 
 // ── Cooldown ──────────────────────────────────────────────────────────────────
 const DEFAULT_COOLDOWN_MS = 5_000
@@ -63,6 +72,8 @@ export class SpecialSkillSystem {
 
   // ── Void Blink state ────────────────────────────────────────────────────────
   private blinkActive = false
+  /** Play time (sum of raw update deltas) since targeting opened; reset by tearDownBlink(). */
+  private blinkTargetingMs = 0
   private blinkAura: Phaser.GameObjects.Graphics | null = null
   private blinkAuraTween: Phaser.Tweens.Tween | null = null
   private blinkPointerHandler: ((ptr: Phaser.Input.Pointer) => void) | null = null
@@ -130,10 +141,14 @@ export class SpecialSkillSystem {
    *
    * Advances the cooldown and emits `run:special-cooldown` at most once per
    * COOLDOWN_EMIT_INTERVAL_MS of cooldown progress, and exactly once on reaching 0.
-   * Allocation-free except for the payload of an emit.
+   * Allocation-free except for the payload of an emit and the one-off automatic blink.
    *
    * During Void Blink:
-   *   - Keeps the aura ring glued to the player (even as they drift slowly).
+   *   - Counts the targeting time. At BLINK_TARGETING_LIMIT_MS without a tap, the Mage blinks
+   *     automatically (FR-020) and this method returns, so the velocity scaling below does not
+   *     run on a frame after the blink has ended.
+   *   - Keeps the aura ring glued to the player (even as they drift slowly) and shrinks it
+   *     steadily from scale 1 to BLINK_AURA_MIN_SCALE as the time runs out.
    *   - Applies BLINK_TIME_SCALE multiplier to every live enemy body velocity.
    *     enemies.update() calls body.setVelocity(full) each frame via trackTarget;
    *     we immediately scale it back to 20% so Phaser's physics integration
@@ -144,8 +159,21 @@ export class SpecialSkillSystem {
     this.advanceCooldown(deltaMs)
     if (!this.blinkActive) return
 
+    if (deltaMs > 0) this.blinkTargetingMs += deltaMs
+    if (this.blinkTargetingMs >= BLINK_TARGETING_LIMIT_MS) {
+      this.autoBlink()
+      return
+    }
+
     if (this.blinkAura) {
       this.blinkAura.setPosition(this.player.container.x, this.player.container.y)
+      const remainingFraction = 1 - this.blinkTargetingMs / BLINK_TARGETING_LIMIT_MS
+      this.blinkAura.setScale(
+        Math.max(
+          BLINK_AURA_MIN_SCALE,
+          BLINK_AURA_MIN_SCALE + (1 - BLINK_AURA_MIN_SCALE) * remainingFraction
+        )
+      )
     }
 
     for (const enemy of this.enemies.all) {
@@ -294,7 +322,8 @@ export class SpecialSkillSystem {
    * frame-by-frame in update().
    *
    * A one-shot `scene.input.once('pointerdown', ...)` handler awaits the
-   * player's tap/click to select a destination, then fires Phase 2.
+   * player's tap/click to select a destination, then fires Phase 2. If no tap comes within
+   * BLINK_TARGETING_LIMIT_MS of play time, update() fires Phase 2 at a random spot (FR-020).
    */
   private enterBlinkTargetingMode(): void {
     this.blinkAura = this.scene.add.graphics()
@@ -315,6 +344,24 @@ export class SpecialSkillSystem {
       this.executeVoidBlink(pointer.worldX, pointer.worldY)
     }
     this.scene.input.once("pointerdown", this.blinkPointerHandler)
+  }
+
+  /**
+   * The targeting window ran out without a tap (FR-020): blink to a random spot inside the
+   * visible view, at least BLINK_AUTO_MIN_DISTANCE from the hero where the view allows it.
+   * The blast, teleport and cooldown release are identical to a tapped blink. The pointer
+   * handler is removed by tearDownBlink() at the end of executeVoidBlink().
+   */
+  private autoBlink(): void {
+    const target = pickAutoBlinkTarget({
+      view: this.scene.cameras.main.worldView,
+      margin: BLINK_AUTO_VIEW_MARGIN,
+      worldClamp: WORLD_CLAMP,
+      hero: this.player.container,
+      minDistance: BLINK_AUTO_MIN_DISTANCE,
+      random: Math.random,
+    })
+    this.executeVoidBlink(target.x, target.y)
   }
 
   /**
@@ -365,6 +412,7 @@ export class SpecialSkillSystem {
 
   private tearDownBlink(): void {
     this.blinkActive = false
+    this.blinkTargetingMs = 0
     this.timeScale = 1
     // Also reached from destroy(): never leave the cooldown held.
     this.cooldown.release()

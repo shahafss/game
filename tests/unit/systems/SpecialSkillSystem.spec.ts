@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { getHeroConfig } from "@/data/heroes.config"
+import type { EnemyStub } from "tests/helpers/phaserStub"
 import {
   createSceneStub,
   createPlayerStub,
@@ -32,14 +33,41 @@ afterEach(() => {
   if (warriorSkillConfig && originalWarriorCooldownMs !== undefined) {
     warriorSkillConfig.cooldownMs = originalWarriorCooldownMs
   }
+  // vitest.config.ts has no restoreMocks: undo Math.random spies and fake timers explicitly.
+  vi.restoreAllMocks()
+  vi.useRealTimers()
 })
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const makeSystem = (heroId = "warrior") => {
+type SpyFn = ReturnType<typeof vi.fn>
+
+/** An enemy stub with the physics body and damage hook the Void Blink code touches. */
+interface BlinkEnemyStub extends EnemyStub {
+  sprite: { x: number; y: number; body: { velocity: { x: number; y: number }; setVelocity: SpyFn } }
+  applyDamage: SpyFn
+}
+
+/** The visible world area around the player: a 390x844 phone view centred on (0, 0). */
+const WORLD_VIEW = { left: -195, right: 195, top: -422, bottom: 422 }
+
+const makeSystem = (heroId = "warrior", enemies: BlinkEnemyStub[] = []) => {
   const sceneBase = createSceneStub()
+  // Every graphics object the system creates; the Void Blink aura is the first one after
+  // activation. setScale is a spy so the aura shrink can be asserted.
+  const graphicsStubs: Array<{ setScale: SpyFn }> = []
   const scene = {
     ...sceneBase,
+    add: {
+      ...sceneBase.add,
+      graphics: vi.fn(() => {
+        const baseGraphics = (sceneBase.add.graphics as () => object)()
+        const graphicsStub = { ...baseGraphics, setScale: vi.fn().mockReturnThis() }
+        graphicsStubs.push(graphicsStub)
+        return graphicsStub
+      }),
+    },
+    cameras: { main: { ...sceneBase.cameras.main, worldView: { ...WORLD_VIEW } } },
     // tearDownBlink stops and removes the aura tween; VFX tweens complete immediately.
     tweens: {
       add: vi.fn((config?: { onComplete?: () => void }) => {
@@ -63,7 +91,7 @@ const makeSystem = (heroId = "warrior") => {
       body: { setVelocity: vi.fn() },
     },
   }
-  const enemyPool = createEnemyPoolStub()
+  const enemyPool = createEnemyPoolStub(enemies)
   const projectilePool = { ...createProjectilePoolStub(), pool: { all: [] } }
   const onEnemyKilled = vi.fn()
 
@@ -79,7 +107,7 @@ const makeSystem = (heroId = "warrior") => {
 
   const useSkill = (): void => phaserBridge.emit("cmd:use-special-skill", {})
 
-  return { system, scene, player, projectilePool, cooldownSpy, useSkill }
+  return { system, scene, player, projectilePool, cooldownSpy, useSkill, graphicsStubs }
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -154,7 +182,10 @@ describe("SpecialSkillSystem cooldown", () => {
     })
     cooldownSpy.mockClear()
 
-    system.update(10_000)
+    // FR-020: targeting is capped at 2 s (specs/001-rebaseline-bugfixes). The previous
+    // update(10_000) would now trigger the automatic blink, so stay below the limit to keep
+    // proving that a second command is rejected while targeting is open.
+    system.update(1500)
     expect(cooldownSpy).not.toHaveBeenCalled()
 
     // A second command while targeting is open is rejected.
@@ -235,5 +266,118 @@ describe("SpecialSkillSystem cooldown", () => {
     scene.scene.isActive.mockReturnValue(false)
     useSkill()
     expect(cooldownSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe("Void Blink time limit", () => {
+  const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
+    scene.input.once.mock.calls[0][1] as (pointer: { worldX: number; worldY: number }) => void
+
+  it("(a) does not blink before 2000 ms of play time have passed", () => {
+    const { system, scene, player, useSkill, cooldownSpy } = makeSystem("mage")
+    useSkill()
+    cooldownSpy.mockClear()
+
+    system.update(1000)
+    system.update(999)
+
+    expect(player.container.setPosition).not.toHaveBeenCalled()
+    expect(cooldownSpy).not.toHaveBeenCalled()
+    expect(scene.input.off).not.toHaveBeenCalled()
+    // The cooldown is still held at its full length.
+    system.emitCooldownNow()
+    expect(cooldownSpy).toHaveBeenCalledWith({
+      remainingMs: MAGE_COOLDOWN_MS,
+      cooldownMs: MAGE_COOLDOWN_MS,
+    })
+  })
+
+  it("(b) auto-blinks at 2000 ms, at least 200 px away and inside the view, then counts down", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.9)
+    const { system, scene, player, useSkill, cooldownSpy } = makeSystem("mage")
+    useSkill()
+    const pointerHandler = getPointerHandler(scene)
+    system.update(1000)
+    system.update(999)
+    expect(player.container.setPosition).not.toHaveBeenCalled()
+
+    system.update(1)
+
+    expect(player.container.setPosition).toHaveBeenCalledTimes(1)
+    const [targetX, targetY] = player.container.setPosition.mock.calls[0] as [number, number]
+    expect(Math.hypot(targetX - 0, targetY - 0)).toBeGreaterThanOrEqual(200)
+    expect(targetX).toBeGreaterThanOrEqual(WORLD_VIEW.left)
+    expect(targetX).toBeLessThanOrEqual(WORLD_VIEW.right)
+    expect(targetY).toBeGreaterThanOrEqual(WORLD_VIEW.top)
+    expect(targetY).toBeLessThanOrEqual(WORLD_VIEW.bottom)
+    expect(scene.input.off).toHaveBeenCalledWith("pointerdown", pointerHandler)
+
+    cooldownSpy.mockClear()
+    system.update(100)
+    expect(cooldownSpy).toHaveBeenCalledTimes(1)
+    expect(cooldownSpy.mock.calls[0][0].remainingMs).toBeLessThan(MAGE_COOLDOWN_MS)
+  })
+
+  it("(c) a tap before the limit blinks to the tapped point and cancels the auto-blink", () => {
+    const { system, scene, player, useSkill } = makeSystem("mage")
+    useSkill()
+
+    system.update(1000)
+    getPointerHandler(scene)({ worldX: 10, worldY: 20 })
+    expect(player.container.setPosition).toHaveBeenCalledTimes(1)
+    expect(player.container.setPosition).toHaveBeenCalledWith(10, 20)
+
+    system.update(5000)
+    expect(player.container.setPosition).toHaveBeenCalledTimes(1)
+  })
+
+  it("(d) shrinks the aura steadily from 1 to 0.25 over the targeting window", () => {
+    const { system, useSkill, graphicsStubs } = makeSystem("mage")
+    // The aura is the first graphics object created by the activation.
+    const auraIndex = graphicsStubs.length
+    useSkill()
+    const aura = graphicsStubs[auraIndex]
+
+    system.update(1000)
+    expect(aura.setScale.mock.calls[aura.setScale.mock.calls.length - 1][0]).toBeCloseTo(0.625)
+
+    system.update(999)
+    expect(aura.setScale.mock.calls[aura.setScale.mock.calls.length - 1][0]).toBeCloseTo(0.250375)
+
+    for (const [scale] of aura.setScale.mock.calls as number[][]) {
+      expect(scale).toBeGreaterThanOrEqual(0.25)
+    }
+  })
+
+  it("(e) counts update deltas only, not wall-clock time", () => {
+    vi.useFakeTimers()
+    const { system, player, useSkill } = makeSystem("mage")
+    useSkill()
+
+    system.update(1500)
+    vi.setSystemTime(Date.now() + 10_000)
+    system.update(499)
+
+    expect(player.container.setPosition).not.toHaveBeenCalled()
+  })
+
+  it("(f) the auto-blink blast lands at the auto-target point", () => {
+    // Candidate 1 is the middle of the top edge of the allowed area: (0, -398).
+    vi.spyOn(Math, "random").mockReturnValueOnce(0.5).mockReturnValueOnce(0)
+    const enemy: BlinkEnemyStub = {
+      alive: true,
+      hp: 50,
+      takeDamage: vi.fn(() => false),
+      sprite: { x: 0, y: -398, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
+      applyDamage: vi.fn(() => false),
+    }
+    const { system, useSkill } = makeSystem("mage", [enemy])
+    useSkill()
+
+    system.update(1999)
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    system.update(1)
+
+    expect(enemy.applyDamage).toHaveBeenCalledTimes(1)
   })
 })

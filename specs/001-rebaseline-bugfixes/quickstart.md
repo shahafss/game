@@ -45,8 +45,8 @@ Note: on the web, the save is stored under `CapacitorStorage.gem-survivor.save.v
 | Restart after resume (FR-009) | Start a run with a bow; reload the page; Resume; pause → Restart | Still a bow. |
 | Cooldown gate (FR-010, SC-004) | In a run, tap the special skill, then tap it again repeatedly | Fires once; the button shows the countdown; further taps do nothing until ready. |
 | Cooldown freezes (FR-011) | Use the skill, pause immediately, wait 10 s, resume | The countdown continues from where it was paused, not ready. The same happens while a level-up offer is open. |
-| Void Blink hold (FR-011) | As the Mage, tap the skill, then tap a destination within 3 s | The button stays "not ready" with a full cooldown until the blink; the countdown starts only after it. |
-| Void Blink time limit (FR-020) | As the Mage, tap the skill and do not tap a destination | The aura ring shrinks; after about 3 s the Mage blinks on their own to a spot on screen clearly away from where they stood, the blast lands, and the cooldown starts. Pause during targeting: the ring stops shrinking until you resume. |
+| Void Blink hold (FR-011) | As the Mage, tap the skill, then tap a destination within 2 s | The button stays "not ready" with a full cooldown until the blink; the countdown starts only after it. |
+| Void Blink time limit (FR-020) | As the Mage, tap the skill and do not tap a destination | The aura ring shrinks; after about 2 s the Mage blinks on their own to a spot on screen clearly away from where they stood, the blast lands, and the cooldown starts. Pause during targeting: the ring stops shrinking until you resume. |
 | Fresh/resumed run ready (FR-013) | Use the skill, surrender, start a new run; also reload mid-cooldown and resume | Skill ready at run start in both cases. |
 | Balance (FR-016, FR-017) | Pick Sharper Strikes three times; watch DEV STATS ATK | +3 per pick (+9 total); card text matches. |
 

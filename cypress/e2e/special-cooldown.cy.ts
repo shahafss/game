@@ -11,6 +11,7 @@
  */
 
 import type { BridgeEventMap } from "../../src/types/events"
+import type { MidRunSnapshot } from "../../src/types/save"
 import { getBridge } from "../support/bridge"
 import { readSave } from "../support/storage"
 
@@ -22,6 +23,12 @@ const MAX_PAUSED_DRIFT_MS = 34
 const PAUSED_REAL_TIME_MS = 1500
 const NEXT_EVENT_TIMEOUT_MS = 5000
 const RUN_START_TIMEOUT_MS = 15000
+/** Void Blink targeting lasts 2 s of play time (FR-020); the E2E lower bound allows jitter. */
+const MIN_TARGETING_ELAPSED_MS = 1900
+/** Phaser game time can run slower than wall time, so the wait for the auto-blink is generous. */
+const AUTO_BLINK_TIMEOUT_MS = 15000
+/** The idle hero can be nudged by enemy contact, so the landing distance bound is loose. */
+const MIN_AUTO_BLINK_DISTANCE_PX = 150
 
 interface CooldownRecorder {
   events: CooldownPayload[]
@@ -94,6 +101,64 @@ const assertCooldownFrozen = (): Cypress.Chainable<CooldownPayload> => {
     })
   })
 }
+
+interface AutoBlinkWatcher {
+  /** Wall-clock time (taken inside the listener) of the first progress event, or null. */
+  autoBlinkedAt: number | null
+  /**
+   * Resolves with `autoBlinkedAt`. Rejects at once when a level-up offer arrives while
+   * targeting is still open: a natural level-up pauses the scene and ruins the timing.
+   */
+  whenBlinked: Promise<number>
+}
+
+/**
+ * Watches for the automatic Void Blink: the Mage's cooldown is held at its full length while
+ * targeting is open, so the first event with 0 < remainingMs < cooldownMs is the first
+ * progress event after the blink fired. Both listeners are removed once the promise settles.
+ */
+const watchAutoBlink = (win: Window): AutoBlinkWatcher => {
+  const bridge = getBridge(win)
+  let stopListening = (): void => undefined
+  const watcher: AutoBlinkWatcher = {
+    autoBlinkedAt: null,
+    whenBlinked: Promise.resolve(0),
+  }
+  watcher.whenBlinked = new Promise<number>((resolve, reject) => {
+    const stopCooldown = bridge.on("run:special-cooldown", (payload) => {
+      if (
+        watcher.autoBlinkedAt === null &&
+        payload.remainingMs > 0 &&
+        payload.remainingMs < payload.cooldownMs
+      ) {
+        watcher.autoBlinkedAt = Date.now()
+        resolve(watcher.autoBlinkedAt)
+      }
+    })
+    const stopLevelUp = bridge.on("run:levelup-offer", () => {
+      // A level-up after the blink is harmless: only targeting must stay uninterrupted.
+      if (watcher.autoBlinkedAt === null) reject(new Error("level-up during targeting"))
+    })
+    stopListening = () => {
+      stopCooldown()
+      stopLevelUp()
+    }
+  })
+  // Unsubscribe once settled, and mark a rejection as handled so it cannot surface as an
+  // unhandled rejection before the test awaits it.
+  watcher.whenBlinked.then(stopListening, stopListening)
+  return watcher
+}
+
+/**
+ * Waits for the automatic blink and yields its wall-clock time. No upper bound beyond the
+ * timeout: game time can run slower than wall time, and the exact limit is proven by the
+ * unit tests. A level-up during targeting fails the test at once.
+ */
+const waitForAutoBlink = (getWatcher: () => AutoBlinkWatcher): Cypress.Chainable<number> =>
+  cy.then(() =>
+    cy.wrap<Promise<number>, number>(getWatcher().whenBlinked, { timeout: AUTO_BLINK_TIMEOUT_MS })
+  )
 
 describe("Special skill cooldown", () => {
   beforeEach(() => {
@@ -240,6 +305,81 @@ describe("Special skill cooldown", () => {
         firstEventAfterLatestStart(recorder),
         "first cooldown event of the resumed run"
       ).to.deep.include({ remainingMs: 0 })
+    })
+  })
+
+  it("auto-blinks the Mage when the 2 s targeting window runs out (FR-020, SC-007)", () => {
+    cy.startRun({ heroId: "mage" })
+    let startPosition: MidRunSnapshot["heroPosition"]
+    cy.get<MidRunSnapshot>("@startSnapshot").then((snapshot) => {
+      startPosition = snapshot.heroPosition
+    })
+
+    // The listener is registered before the command, so it cannot miss the blink.
+    let watcher: AutoBlinkWatcher
+    let activatedAt = 0
+    cy.window().then((win) => {
+      watcher = watchAutoBlink(win)
+      activatedAt = Date.now()
+      getBridge(win).emit("cmd:use-special-skill", {})
+    })
+
+    // No upper bound: game time can run slower than wall time; T035 proves the exact limit.
+    waitForAutoBlink(() => watcher).then((blinkedAt) => {
+      expect(
+        blinkedAt - activatedAt,
+        "time between activation and the automatic blink"
+      ).to.be.at.least(MIN_TARGETING_ELAPSED_MS)
+    })
+
+    // The next heartbeat is saved after the blink, so it reports the landing position.
+    cy.waitForHeartbeat()
+    cy.get<MidRunSnapshot>("@heartbeat").then((snapshot) => {
+      const distance = Math.hypot(
+        snapshot.heroPosition.x - startPosition.x,
+        snapshot.heroPosition.y - startPosition.y
+      )
+      expect(distance, "distance from the start position after the auto-blink").to.be.at.least(
+        MIN_AUTO_BLINK_DISTANCE_PX
+      )
+    })
+  })
+
+  it("does not count paused time against the Void Blink targeting window (FR-020)", () => {
+    cy.startRun({ heroId: "mage" })
+
+    let watcher: AutoBlinkWatcher
+    let activatedAt = 0
+    cy.window().then((win) => {
+      watcher = watchAutoBlink(win)
+      activatedAt = Date.now()
+      getBridge(win).emit("cmd:use-special-skill", {})
+    })
+
+    // Pause straight away; Phaser queues the pause, so wait for two animation frames.
+    cy.bridgeEmit("cmd:pause", {})
+    waitForTwoFrames()
+    cy.requestCooldown().then((held) => {
+      expect(held.remainingMs, "cooldown held while targeting is open").to.equal(held.cooldownMs)
+    })
+
+    // The passage of real time is the FR-020 stimulus here, not a wait for game logic.
+    cy.wait(PAUSED_REAL_TIME_MS)
+    cy.requestCooldown().then((held) => {
+      expect(held.remainingMs, "cooldown still held after real time passed").to.equal(
+        held.cooldownMs
+      )
+    })
+    cy.then(() => {
+      expect(watcher.autoBlinkedAt, "auto-blink while paused").to.equal(null)
+    })
+
+    cy.bridgeEmit("cmd:resume", {})
+    waitForAutoBlink(() => watcher).then((blinkedAt) => {
+      expect(
+        blinkedAt - activatedAt,
+        "time between activation and the automatic blink, including the paused time"
+      ).to.be.at.least(MIN_TARGETING_ELAPSED_MS + PAUSED_REAL_TIME_MS - 100)
     })
   })
 })
