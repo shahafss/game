@@ -5,7 +5,7 @@ import { EQUIP_SLOTS } from "@/types/item"
 import type { CharacterStats, StatBlock, StatKey } from "@/types/character"
 import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock, addStatBlocks } from "@/types/character"
 import { PASSIVE_SKILL_NODES } from "@/data/passiveSkills.config"
-import { getHeroConfig } from "@/data/heroes.config"
+import { getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
 
 /**
@@ -30,6 +30,8 @@ export interface StatsContext {
   equipped: Partial<Record<EquipSlot, ItemId>>
   skillTree?: Record<string, boolean>
   heroBaseStats?: StatBlock
+  /** Stat gain from the hero's level, merged between the archetype bonus and gear. */
+  heroLevelBonus?: StatBlock
 }
 
 const findItemById = (inventory: readonly Item[], id: ItemId | undefined): Item | undefined => {
@@ -60,30 +62,54 @@ export const computeCharacterStats = (context: StatsContext): CharacterStats => 
   }
 
   const heroBonus: StatBlock = context.heroBaseStats ?? {}
+  const heroLevelBonus: StatBlock = context.heroLevelBonus ?? {}
   const passiveBonus = context.skillTree ? computePassiveBonus(context.skillTree) : {}
 
-  return applyStatBlock(BASE_CHARACTER_STATS, heroBonus, ...gearMods, passiveBonus)
+  return applyStatBlock(BASE_CHARACTER_STATS, heroBonus, heroLevelBonus, ...gearMods, passiveBonus)
 }
 
 export interface StatContribution {
   key: StatKey
   base: number
+  /** Archetype bonus plus equipped gear (without the hero level bonus and the passive tree). */
   fromGear: number
+  /** Stat gain from the hero's level. */
+  fromLevel: number
   fromPassiveTree: number
   total: number
 }
 
-export const breakdownCharacterStats = (context: StatsContext): StatContribution[] => {
-  const gearOnly = computeCharacterStats({ ...context, skillTree: undefined })
+/**
+ * Splits the stats into base, gear, level and passive tree contributions with three
+ * computeCharacterStats calls: (a) without the level bonus and the tree, (b) with the level
+ * bonus and without the tree, (c) the full total. Differences between consecutive steps keep
+ * the tree contribution exactly 0 when no passive node is unlocked ((b) and (c) are then the
+ * same sum), which `total - gearOnly - fromLevel` would not (float leftovers).
+ */
+const buildBreakdown = (
+  context: StatsContext
+): { stats: CharacterStats; breakdown: StatContribution[] } => {
+  const withoutLevelAndTree = computeCharacterStats({
+    ...context,
+    skillTree: undefined,
+    heroLevelBonus: undefined,
+  })
+  const withoutTree = computeCharacterStats({ ...context, skillTree: undefined })
   const total = computeCharacterStats(context)
 
-  return STAT_KEYS.map((key) => {
-    const base = BASE_CHARACTER_STATS[key]
-    const fromGear = gearOnly[key] - base
-    const fromPassiveTree = total[key] - gearOnly[key]
-    return { key, base, fromGear, fromPassiveTree, total: total[key] }
-  })
+  const breakdown = STAT_KEYS.map((key) => ({
+    key,
+    base: BASE_CHARACTER_STATS[key],
+    fromGear: withoutLevelAndTree[key] - BASE_CHARACTER_STATS[key],
+    fromLevel: withoutTree[key] - withoutLevelAndTree[key],
+    fromPassiveTree: total[key] - withoutTree[key],
+    total: total[key],
+  }))
+  return { stats: total, breakdown }
 }
+
+export const breakdownCharacterStats = (context: StatsContext): StatContribution[] =>
+  buildBreakdown(context).breakdown
 
 export const useCharacterStats = () => {
   const game = useGameState()
@@ -97,16 +123,22 @@ export const useCharacterStats = () => {
     () => (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
   )
 
+  const heroLevelBonus = computed(() =>
+    heroLevelBonusFromXp(
+      game.state.selectedHeroId,
+      game.state.heroProgression[game.state.selectedHeroId]?.xp ?? 0
+    )
+  )
+
   const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
     () => game.state.heroEquipment[game.state.selectedHeroId] ?? {}
   )
 
   /**
-   * Single cached computation that derives both stats and breakdown in one
-   * pass: two calls to computeCharacterStats (gear-only + full) instead of
-   * the previous three (stats once + gearOnly + total inside breakdownCharacterStats).
-   * Both stats and breakdown derived below share this cache and only recompute
-   * when inventory, equipped slots, skill tree, or hero changes.
+   * Single cached computation that derives both stats and breakdown: three calls to
+   * computeCharacterStats (see buildBreakdown) instead of separate calls for the stats and the
+   * breakdown. Both `stats` and `breakdown` below share this cache and only recompute when the
+   * inventory, equipped slots, skill tree, selected hero, or the selected hero's XP changes.
    */
   const _combined = computed(() => {
     const context: StatsContext = {
@@ -114,17 +146,9 @@ export const useCharacterStats = () => {
       equipped: heroEquipped.value,
       skillTree: heroSkillTree.value,
       heroBaseStats: heroBaseStats.value,
+      heroLevelBonus: heroLevelBonus.value,
     }
-    const total = computeCharacterStats(context)
-    const gearOnly = computeCharacterStats({ ...context, skillTree: undefined })
-    const breakdown: StatContribution[] = STAT_KEYS.map((key) => ({
-      key,
-      base: BASE_CHARACTER_STATS[key],
-      fromGear: gearOnly[key] - BASE_CHARACTER_STATS[key],
-      fromPassiveTree: total[key] - gearOnly[key],
-      total: total[key],
-    }))
-    return { stats: total, breakdown }
+    return buildBreakdown(context)
   })
 
   const stats = computed<CharacterStats>(() => _combined.value.stats)

@@ -37,12 +37,12 @@ isProject: false
 ### 15.2 State & Progression
 
 - **Isolated Skill Trees:** Tracked per-hero in `SaveFileV1`.
-- **Hero XP:** Earned per run; level up increments base stats.
-- **Shared Inventory:** Gear is global; `useCharacterStats` merges Hero Base + Gear + Skill Tree.
+- **Hero XP:** Earned per run (1,000 XP per level, levels 1-50); each level above 1 adds the hero's `levelGrowth` stat gains.
+- **Shared Inventory:** Gear is global; `useCharacterStats` merges Hero Base + Hero Level + Gear + Skill Tree.
 
 ### 15.3 UI Integration
 
-- **HeroSelectCarousel:** Compact selection in HomeView with level/stats display.
+- **HeroSelectCarousel:** Compact selection in HomeView with level and XP display; stats (including the level contribution) are shown in the Character tab.
 - **HudLayer:** Special Skill button with 5s cooldown and visual sweep.
 
 ## 16. M16 — Cloud Sync & Authentication

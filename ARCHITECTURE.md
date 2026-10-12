@@ -67,7 +67,7 @@ The single source of truth for meta-game progression.
 
 - **Currencies:** `gold`, `diamonds`, `passivePoints`
 - **Items & Gear:** `inventory: Item[]`, `heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>`
-- **Progression:** `heroProgression: Record<string, { xp, level }>`, `skillTree: Record<string, Record<string, boolean>>`
+- **Progression:** `heroProgression: Record<string, { xp, level }>` (`level` is 1-based, 1-50, and always derived from `xp` on load and on award; level tuning lives in `src/data/heroes.config.ts`), `skillTree: Record<string, Record<string, boolean>>`
 - **Stage Data:** `highestWave`, `selectedStage`, `selectedDifficulty`, `unlockedStages`
 - _Note:_ Uses `SAVE_VERSION = 1` with a `normalizeSave()` helper for backward compatibility.
 

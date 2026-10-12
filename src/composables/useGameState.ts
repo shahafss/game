@@ -10,13 +10,14 @@ import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/s
 import type { Difficulty } from "@/types/stages"
 import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog"
 import { RARITY_CONFIG } from "@/data/rarity.config"
-import { getHeroConfig, DEFAULT_HERO_ID } from "@/data/heroes.config"
+import {
+  getHeroConfig,
+  heroLevelFromXp,
+  heroLevelBonusFromXp,
+  DEFAULT_HERO_ID,
+} from "@/data/heroes.config"
 import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence"
 import { computeCharacterStats } from "@/composables/useCharacterStats"
-
-const XP_PER_HERO_LEVEL = 1000
-
-const computeHeroLevel = (xp: number): number => Math.floor(xp / XP_PER_HERO_LEVEL)
 
 // ─── Hero quick-sync ──────────────────────────────────────────────────────────
 // A dedicated synchronous localStorage key for selectedHeroId only.
@@ -155,6 +156,10 @@ const toSnapshot = (): GameStateSnapshot => {
       equipped,
       skillTree: heroSkillTree,
       heroBaseStats: heroConfig?.baseStats,
+      heroLevelBonus: heroLevelBonusFromXp(
+        state.selectedHeroId,
+        state.heroProgression[state.selectedHeroId]?.xp ?? 0
+      ),
     }),
     unlockedStages: [...state.unlockedStages],
     selectedStage: state.selectedStage,
@@ -414,12 +419,12 @@ export const setSelectedHero = (heroId: string): void => {
 }
 
 export const addHeroXp = (heroId: string, amount: number): void => {
-  if (amount <= 0) return
-  const current = state.heroProgression[heroId] ?? { xp: 0, level: 0 }
+  if (!Number.isFinite(amount) || amount <= 0) return
+  const current = state.heroProgression[heroId] ?? { xp: 0, level: 1 }
   const newXp = current.xp + amount
   state.heroProgression[heroId] = {
     xp: newXp,
-    level: computeHeroLevel(newXp),
+    level: heroLevelFromXp(newXp),
   }
 }
 

@@ -16,7 +16,7 @@ interface StatRow {
 const STAT_ROWS: StatRow[] = [
   { key: "atk", label: "Attack", icon: "⚔", format: (v) => v.toFixed(0) },
   { key: "hp", label: "HP", icon: "❤", format: (v) => v.toFixed(0) },
-  { key: "def", label: "Defense", icon: "🛡", format: (v) => v.toFixed(0) },
+  { key: "def", label: "Defense", icon: "🛡", format: (v) => String(Number(v.toFixed(1))) },
   { key: "moveSpeed", label: "Speed", icon: "💨", format: (v) => v.toFixed(0) },
   { key: "attackSpeed", label: "Atk Speed", icon: "⚡", format: (v) => `${v.toFixed(2)}x` },
   {
@@ -57,6 +57,7 @@ export const CharacterStatsPanel = defineComponent({
               const contrib = breakdown.value.find((b) => b.key === row.key)
               const total = stats.value[row.key]
               const fromGear = contrib ? contrib.fromGear : 0
+              const fromLevel = contrib ? contrib.fromLevel : 0
               const fromTree = contrib ? contrib.fromPassiveTree : 0
 
               return (
@@ -64,15 +65,27 @@ export const CharacterStatsPanel = defineComponent({
                   <span class={iconStyle}>{row.icon}</span>
                   <span class={labelStyle}>{row.label}</span>
                   <span class={valueStyle}>
-                    {row.format(total)}
+                    <span data-testid={`stat-total-${row.key}`}>{row.format(total)}</span>
                     {fromGear !== 0 && (
                       <span class={bonusStyle(fromGear > 0, "gear")}>
                         {fromGear > 0 ? "+" : ""}
                         {row.format(fromGear)}
                       </span>
                     )}
+                    {fromLevel !== 0 && (
+                      <span
+                        class={bonusStyle(fromLevel > 0, "level")}
+                        data-testid={`stat-level-${row.key}`}
+                      >
+                        {fromLevel > 0 ? "+" : ""}
+                        {row.format(fromLevel)} Lv
+                      </span>
+                    )}
                     {fromTree !== 0 && (
-                      <span class={bonusStyle(fromTree > 0, "tree")}>
+                      <span
+                        class={bonusStyle(fromTree > 0, "tree")}
+                        data-testid={`stat-tree-${row.key}`}
+                      >
                         {fromTree > 0 ? "+" : ""}
                         {row.format(fromTree)}✦
                       </span>
@@ -166,16 +179,15 @@ const valueStyle = css({
   color: colors.text,
 })
 
-const bonusStyle = (positive: boolean, source: "gear" | "tree") =>
+const BONUS_COLORS: Record<"gear" | "level" | "tree", string> = {
+  gear: "#6ea74a",
+  level: "#5aa9d6",
+  tree: "#d4a548",
+}
+
+const bonusStyle = (positive: boolean, source: "gear" | "level" | "tree") =>
   css({
     fontSize: fontSize.xs,
-    color:
-      source === "tree"
-        ? positive
-          ? "#d4a548"
-          : colors.danger
-        : positive
-          ? "#6ea74a"
-          : colors.danger,
+    color: positive ? BONUS_COLORS[source] : colors.danger,
     fontWeight: 600,
   })
