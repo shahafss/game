@@ -3,6 +3,7 @@ import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { useRunSession } from "@/composables/useRunSession"
 import { useBridge } from "@/composables/useBridge"
+import { applySurrender } from "@/composables/useGameplaySync"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
@@ -35,10 +36,7 @@ export const ResumeRunModal = defineComponent({
     }
 
     const handleSurrender = (snapshot: MidRunSnapshot): void => {
-      const heroXp = snapshot.currentWave * 50
-      gameState.addCurrency({ gold: snapshot.collectedGold })
-      gameState.addHeroXp(gameState.state.selectedHeroId, heroXp)
-      gameState.clearActiveRun()
+      applySurrender(snapshot)
     }
 
     return () => {
@@ -108,6 +106,7 @@ export const ResumeRunModal = defineComponent({
                 type="button"
                 class={surrenderBtnStyle}
                 onClick={() => handleSurrender(activeRun)}
+                data-testid="resume-run-surrender"
               >
                 🏳 Surrender & Collect
               </button>

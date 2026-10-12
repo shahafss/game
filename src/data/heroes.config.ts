@@ -25,6 +25,10 @@ export const DEFAULT_HERO_ID = "warrior"
 export const XP_PER_HERO_LEVEL = 1000
 /** Highest reachable hero level; XP keeps accumulating past it. */
 export const MAX_HERO_LEVEL = 50
+/** Hero XP awarded for every wave survived in a run. */
+export const HERO_XP_PER_WAVE = 50
+/** Extra hero XP awarded for winning a run. */
+export const HERO_XP_VICTORY_BONUS = 500
 
 export const HERO_CONFIGS: readonly HeroConfig[] = [
   {
@@ -116,3 +120,7 @@ export const computeHeroLevelBonus = (heroId: string, level: number): StatBlock 
 /** Level bonus from raw XP; the single entry point for both stat context builders. */
 export const heroLevelBonusFromXp = (heroId: string, xp: number): StatBlock =>
   computeHeroLevelBonus(heroId, heroLevelFromXp(xp))
+
+/** Hero XP awarded for a run; the surrender path passes victory = false. */
+export const heroXpForRun = (wavesSurvived: number, victory: boolean): number =>
+  wavesSurvived * HERO_XP_PER_WAVE + (victory ? HERO_XP_VICTORY_BONUS : 0)

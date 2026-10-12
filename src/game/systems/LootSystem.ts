@@ -1,4 +1,4 @@
-import { createItem } from "@/composables/useGameState"
+import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import type { Item, Rarity } from "@/types/item"
 
@@ -75,8 +75,8 @@ export const rollChestLoot = (wave: number, isBoss = false): ChestRewards => {
 }
 
 /**
- * Tiny gold drop per enemy kill — accumulated in RunScene and flushed at
- * run end rather than calling grantLoot() on every kill.
+ * Tiny gold drop per enemy kill — accumulated in RunScene and reported once in
+ * `run:ended` (`killGold`) rather than granted on every kill.
  */
 export const goldForKill = (goldValue: number, wave: number): number =>
   Math.round(goldValue * Math.pow(1.08, wave - 1))

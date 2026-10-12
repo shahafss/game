@@ -2,9 +2,7 @@ import * as Phaser from "phaser"
 import { Player } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { useGameState } from "@/composables/useGameState"
-import type { EquipSlot, Item } from "@/types/item"
-import type { ItemId, StageId } from "@/types/ids"
+import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
@@ -18,11 +16,13 @@ import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
-import type { EquippedWeaponInfo } from "@/types/events"
+import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type { MidRunSnapshot, EnemySnapshot, LootSnapshot } from "@/types/save"
 import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
 import { buildRestartRunData } from "@/game/util/buildRestartRunData"
 import { scaleEnemyStats } from "@/data/waves.config"
+import { DEFAULT_HERO_ID, heroXpForRun } from "@/data/heroes.config"
+import { BASE_CHARACTER_STATS } from "@/types/character"
 import type { Enemy } from "@/game/entities/Enemy"
 import { ORC_TEXTURES } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
@@ -112,6 +112,10 @@ let pendingRunData: RunSceneData | null = null
  * directors and the player entity are created from scratch. This is the
  * fix for the "frozen scene on new run" bug that happened when starting
  * a second run reused the paused, already-ended scene.
+ *
+ * The scene owns ephemeral run state only. It reports loot (`meta:loot-granted`), heartbeat
+ * snapshots (`run:heartbeat`) and the outcome (`run:ended`) over the bridge; the Vue gameplay
+ * sync (`useGameplaySync`) applies every persistent write.
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player
@@ -247,9 +251,9 @@ export class RunScene extends Phaser.Scene {
     this.buildBackground()
     this.buildWorldBorder()
 
-    const snap = useGameState().snapshot()
-    this.player = new Player(this, 0, 0, snap.stats, snap.selectedHeroId)
-    this.player.updateAppearance(this.readEquippedSnapshot())
+    const loadout = this.readLoadout()
+    this.player = new Player(this, 0, 0, loadout.stats, loadout.heroId)
+    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
 
     const cam = this.cameras.main
     cam.setBounds(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE)
@@ -328,26 +332,19 @@ export class RunScene extends Phaser.Scene {
     this.wireCommands()
     this.wireEscKey()
 
-    const gameState = useGameState()
-
-    // Keep player stats in sync with meta-game gear changes ONLY while
-    // waiting for start — during a run, gear changes should not reset
-    // run bonuses (addRunBonus/addRunMultiplier are cumulative).
-    const unsubState = gameState.subscribe((snapshot) => {
+    // Apply the loadout's stats ONLY while waiting for start. Gear cannot change during a run,
+    // but Vue re-sends the loadout after every mid-run save and loot grant, and re-applying the
+    // stats then would reset the run bonuses (addRunBonus/addRunMultiplier are cumulative).
+    const unsubLoadout = phaserBridge.on("cmd:sync-loadout", (updatedLoadout) => {
       if (this.waitingForStart && !this.currentResumeSnapshot) {
-        this.player.applyStats(snapshot.stats)
+        this.player.applyStats(updatedLoadout.stats)
       }
       this.player.updateAppearance({
-        inventory: snapshot.inventory,
-        equipped: snapshot.equipped,
+        inventory: updatedLoadout.inventory,
+        equipped: updatedLoadout.equipped,
       })
     })
-    this.unsubs.push(unsubState)
-
-    const unsubLoot = phaserBridge.on("meta:loot-granted", (event) => {
-      gameState.grantLoot(event.items, event.gold, event.diamonds)
-    })
-    this.unsubs.push(unsubLoot)
+    this.unsubs.push(unsubLoadout)
 
     // Use .once() with explicit `this` binding — both SHUTDOWN (fires on
     // scene.start/scene.stop) and DESTROY (fires on game.destroy) trigger
@@ -420,7 +417,8 @@ export class RunScene extends Phaser.Scene {
     })
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
-    this.player.updateAppearance(this.readEquippedSnapshot())
+    const loadout = this.readLoadout()
+    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
     this.emitHpNow()
     this.emitStatsNow()
 
@@ -518,9 +516,9 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Builds and persists a complete MidRunSnapshot to the active-run slot.
-   * Called immediately on run start and then every 3 seconds by the heartbeat
-   * timer, ensuring a page reload is transparent to the player.
+   * Builds a complete MidRunSnapshot and emits it as `run:heartbeat`; the Vue gameplay sync
+   * stores it in the active-run slot. Called immediately on run start and then every 3 seconds
+   * by the heartbeat timer, ensuring a page reload is transparent to the player.
    *
    * Serialization coverage:
    *   - Player: hp, level, xp, gold, position, equipped weapon
@@ -554,7 +552,6 @@ export class RunScene extends Phaser.Scene {
       Date.now(),
       `| wave=${snapshot.currentWave} enemies=${snapshot.enemies.length} loot=${snapshot.loot.length}`
     )
-    useGameState().setActiveRun(snapshot)
     phaserBridge.emit("run:heartbeat", { snapshot })
   }
 
@@ -880,13 +877,13 @@ export class RunScene extends Phaser.Scene {
     // Prevent any stale callbacks from accessing systems after this point.
     this.isActive = false
 
-    // Stop the heartbeat before clearing the active run so no partial snapshot
-    // overwrites the cleared state between these two lines.
+    // Stop the heartbeat BEFORE emitting run:ended. The bridge is synchronous, so this ordering
+    // is what keeps a late heartbeat from re-saving the run the Vue sync clears on run:ended
+    // (research R7).
     if (this.heartbeatTimer) {
       this.heartbeatTimer.destroy()
       this.heartbeatTimer = null
     }
-    useGameState().clearActiveRun()
 
     // Halt spawning and pause physics immediately — no more game-state changes
     // should happen between now and scene teardown.
@@ -894,17 +891,10 @@ export class RunScene extends Phaser.Scene {
     this.physics.world.pause()
 
     const wave = this.spawner.currentWave
-    const gs = useGameState()
 
-    // Persist enemy kill gold + highest wave to permanent state
-    gs.recordHighestWave(wave)
-    if (this.runGold > 0) {
-      gs.addCurrency({ gold: this.runGold })
-    }
-
-    // Award hero XP: 50 per wave survived + 500 bonus for victory
-    const heroXp = wave * 50 + (victory ? 500 : 0)
-    gs.addHeroXp(gs.state.selectedHeroId, heroXp)
+    // Hero XP for the run (50 per wave survived + 500 bonus for victory). Only reported here:
+    // the Vue gameplay sync applies it, together with the kill gold, on run:ended.
+    const heroXp = heroXpForRun(wave, victory)
 
     // Merge loot from all sources: boss chests + ground gear drops
     const chestLoot = this.bossDir.totalRunLoot
@@ -917,6 +907,7 @@ export class RunScene extends Phaser.Scene {
       survivedWaves: wave,
       victory,
       stageId: this.currentStageId,
+      killGold: this.runGold,
       rewards: {
         currency: { gold: totalGold, diamonds: totalDiamonds },
         items: allItems,
@@ -1096,12 +1087,20 @@ export class RunScene extends Phaser.Scene {
 
   // ─── State helpers ────────────────────────────────────────────────────────
 
-  private readEquippedSnapshot(): {
-    inventory: readonly Item[]
-    equipped: Partial<Record<EquipSlot, ItemId>>
-  } {
-    const snap = useGameState().snapshot()
-    return { inventory: snap.inventory, equipped: snap.equipped }
+  /**
+   * The hero data Vue pushed over the bridge. The fallback is only reachable when the engine
+   * boots without the Vue gameplay sync (some tests); the app installs the sync first.
+   */
+  private readLoadout(): HeroLoadout {
+    const loadout = phaserBridge.getLoadout()
+    if (loadout) return loadout
+    console.warn("RunScene: no hero loadout received; using defaults")
+    return {
+      heroId: DEFAULT_HERO_ID,
+      stats: BASE_CHARACTER_STATS,
+      inventory: [],
+      equipped: {},
+    }
   }
 
   // ─── Background / border builders ────────────────────────────────────────

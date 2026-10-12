@@ -3,11 +3,14 @@ import {
   HERO_CONFIGS,
   MAX_HERO_LEVEL,
   XP_PER_HERO_LEVEL,
+  HERO_XP_PER_WAVE,
+  HERO_XP_VICTORY_BONUS,
   computeHeroLevelBonus,
   getHeroConfig,
   heroLevelBonusFromXp,
   heroLevelFromXp,
   heroLevelProgress,
+  heroXpForRun,
 } from "@/data/heroes.config"
 import type { StatBlock } from "@/types/character"
 
@@ -134,5 +137,25 @@ describe("heroLevelBonusFromXp", () => {
 
   it("is empty with no XP", () => {
     expect(heroLevelBonusFromXp("warrior", 0)).toEqual({})
+  })
+})
+
+describe("heroXpForRun", () => {
+  it("locks the XP constants", () => {
+    expect(HERO_XP_PER_WAVE).toBe(50)
+    expect(HERO_XP_VICTORY_BONUS).toBe(500)
+  })
+
+  it("awards nothing for zero waves without a victory", () => {
+    expect(heroXpForRun(0, false)).toBe(0)
+  })
+
+  it("awards 50 XP per wave survived", () => {
+    expect(heroXpForRun(3, false)).toBe(150)
+  })
+
+  it("adds the victory bonus", () => {
+    expect(heroXpForRun(3, true)).toBe(650)
+    expect(heroXpForRun(20, true)).toBe(1500)
   })
 })

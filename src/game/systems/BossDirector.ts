@@ -132,7 +132,7 @@ export class BossDirector {
       this.runLoot.gold += rewards.gold
       this.runLoot.diamonds += rewards.diamonds
 
-      // Immediately persist loot via the bridge → useGameState.grantLoot()
+      // Immediately hand the loot to the Vue side via the bridge (applied by useGameplaySync)
       phaserBridge.emit("meta:loot-granted", {
         items: rewards.items,
         gold: rewards.gold,

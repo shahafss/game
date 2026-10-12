@@ -1,15 +1,13 @@
 import { computed, reactive, readonly, ref, toRaw, watch } from "vue"
-import { nanoid } from "nanoid"
-import type { Item, EquipSlot, Rarity } from "@/types/item"
+import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
-import { toItemId } from "@/types/ids"
 import type { CurrencyDelta } from "@/types/currency"
 import type { CharacterStats } from "@/types/character"
 import type { SaveFileV1, HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { Difficulty } from "@/types/stages"
-import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog"
-import { RARITY_CONFIG } from "@/data/rarity.config"
+import { ITEM_CATALOG } from "@/data/items.catalog"
+import { createItem, type CreateItemOptions } from "@/data/itemFactory"
 import {
   getHeroConfig,
   heroLevelFromXp,
@@ -74,13 +72,6 @@ interface GameStateSnapshot {
   selectedDifficulty: Difficulty
 }
 
-export interface CreateItemOptions {
-  baseId: string
-  rarity: Rarity
-  level?: number
-  investedDiamonds?: number
-}
-
 type Listener = (snapshot: GameStateSnapshot) => void
 
 const initial: GameStateContainer = {
@@ -99,38 +90,6 @@ const state = reactive<GameStateContainer>(initial)
 const isReady = ref(false)
 const listeners = new Set<Listener>()
 const saver = createDebouncedSaver(250)
-
-const rollRarityStats = (rarity: Rarity, baseStats: Item["baseStats"]): Item["baseStats"] => {
-  const multiplier = RARITY_CONFIG[rarity].statMultiplier
-  const scaled: Item["baseStats"] = {}
-  for (const [key, value] of Object.entries(baseStats)) {
-    if (typeof value !== "number") continue
-    scaled[key as keyof Item["baseStats"]] = Math.round(value * multiplier * 100) / 100
-  }
-  return scaled
-}
-
-export const createItem = ({
-  baseId,
-  rarity,
-  level = 0,
-  investedDiamonds = 0,
-}: CreateItemOptions): Item => {
-  const base = getItemBase(baseId)
-  if (!base) {
-    throw new Error(`Unknown item baseId: ${baseId}`)
-  }
-  return {
-    id: toItemId(nanoid(10)),
-    baseId: base.baseId,
-    slot: base.slot,
-    rarity,
-    level,
-    baseStats: rollRarityStats(rarity, base.baseStats),
-    investedDiamonds,
-    weaponType: base.weaponType,
-  }
-}
 
 const toSnapshot = (): GameStateSnapshot => {
   const inventory = state.inventory.map((item) => ({
@@ -221,8 +180,11 @@ const notifyListeners = (): void => {
  * inventory) `toSaveFile()` snapshot is only built once at flush time —
  * a rapid burst of equip/unequip clicks no longer pays for N copies of the
  * full save object inside the 250 ms debounce window. notifyListeners()
- * also short-circuits when the subscriber set is empty (typical in the
- * lobby tabs while the run scene is torn down).
+ * short-circuits when the subscriber set is empty, but that no longer
+ * happens in the app: useGameplaySync subscribes for the app's lifetime to
+ * push the hero loadout to Phaser, so there is always at least one subscriber.
+ * The dev PerformanceOverlay "SUB" counter therefore rests at 1 in the lobby;
+ * that is the sync, not a leak.
  */
 watch(
   state,
@@ -385,7 +347,7 @@ export const recordHighestWave = (wave: number): void => {
 
 /**
  * Apply loot rewards earned during a run directly to persistent state.
- * Called from RunScene when it receives a `meta:loot-granted` bridge event.
+ * Applied by useGameplaySync when it receives a `meta:loot-granted` bridge event.
  * Items are appended to inventory; currency is added (never goes below 0).
  */
 export const grantLoot = (items: Item[], gold: number, diamonds: number): void => {
@@ -521,7 +483,6 @@ export const useGameState = () => ({
   spendCurrency,
   addItem,
   addNewItem,
-  createItem,
   removeItem,
   updateItem,
   equipItem,

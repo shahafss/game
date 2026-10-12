@@ -1,7 +1,7 @@
 import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { GearDrop } from "@/game/entities/GearDrop"
-import { createItem } from "@/composables/useGameState"
+import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import { phaserBridge } from "@/game/PhaserBridge"
 import type { Item, Rarity } from "@/types/item"
@@ -32,8 +32,8 @@ const rollEliteRarity = (): Rarity => (Math.random() < 0.6 ? "uncommon" : "rare"
  *
  * Pickup flow: player walks over GearDrop sprite → RunScene fires the
  * player↔gearDropGroup overlap → `collectDrop()` → collect tween →
- * `meta:loot-granted` bridge event → useGameState.grantLoot() (wired in
- * RunScene). Items are persisted immediately, just like chest loot.
+ * `meta:loot-granted` bridge event → applied to the persistent state by
+ * useGameplaySync on the Vue side. Items are persisted immediately, just like chest loot.
  *
  * Cleanup: `releaseAll()` is called in RunScene.teardown() to reset every
  * drop (kills tweens, hides sprites, returns instances to the pool).
@@ -77,7 +77,7 @@ export class GearDropSystem {
   /**
    * Triggered by RunScene when the player overlaps this system's group.
    * Plays the collect animation, accumulates loot, and emits the bridge
-   * event that RunScene uses to persist to useGameState.
+   * event that useGameplaySync applies to the persistent state.
    */
   collectDrop(drop: GearDrop): void {
     if (drop.isCollected || !drop.item) return
