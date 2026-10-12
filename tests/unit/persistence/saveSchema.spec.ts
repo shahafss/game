@@ -147,7 +147,10 @@ describe("normalizeSave — full populated save round-trip", () => {
     expect(restored.passivePoints).toBe(original.passivePoints)
     expect(restored.inventory).toHaveLength(3)
     expect(restored.heroEquipment.warrior?.weapon).toBe("item-1")
-    expect(restored.heroProgression.warrior?.level).toBe(5)
+    // Level is now derived from XP on load (feature 003, FR-010); the fixture's stored level 5
+    // was inconsistent with 800 XP.
+    expect(restored.heroProgression.warrior?.level).toBe(1)
+    expect(restored.heroProgression.warrior?.xp).toBe(800)
     expect(restored.skillTree.warrior?.["node_hp_1"]).toBe(true)
     expect(restored.highestWave).toBe(12)
     expect(restored.unlockedStages).toHaveLength(2)
@@ -169,6 +172,90 @@ describe("normalizeSave — full populated save round-trip", () => {
     expect(snap.loot).toHaveLength(1)
     expect(snap.equippedWeapon?.weaponType).toBe("bow")
     expect(snap.pendingLevelUpChoices).toBeNull()
+  })
+})
+
+describe("normalizeSave — hero progression (feature 003)", () => {
+  const normalizeJson = (json: string): SaveFileV1 =>
+    normalizeSave(JSON.parse(json) as Partial<SaveFileV1>)
+
+  it("re-derives a 1-based level from XP for an old 0-based entry", () => {
+    const restored = normalizeJson('{"heroProgression":{"warrior":{"xp":2400,"level":2}}}')
+    expect(restored.heroProgression.warrior).toEqual({ xp: 2400, level: 3 })
+  })
+
+  it("replaces a mismatched stored level with the derived one", () => {
+    const restored = normalizeJson('{"heroProgression":{"warrior":{"xp":0,"level":7}}}')
+    expect(restored.heroProgression.warrior).toEqual({ xp: 0, level: 1 })
+  })
+
+  it("resets negative XP to 0", () => {
+    const restored = normalizeJson('{"heroProgression":{"warrior":{"xp":-50,"level":1}}}')
+    expect(restored.heroProgression.warrior).toEqual({ xp: 0, level: 1 })
+  })
+
+  it("loads corrupt entries as XP 0 without throwing and keeps the rest of the save", () => {
+    const json = `{
+      "gold": 321,
+      "inventory": [
+        {
+          "id": "item-kept",
+          "baseId": "iron_sword",
+          "slot": "weapon",
+          "rarity": "common",
+          "level": 1,
+          "baseStats": { "atk": 10 },
+          "investedDiamonds": 0,
+          "weaponType": "sword"
+        }
+      ],
+      "heroProgression": {
+        "warrior": null,
+        "mage": {},
+        "rogue": { "xp": null },
+        "knight": { "xp": "2400" },
+        "archer": { "xp": 1500, "level": 1 }
+      }
+    }`
+    const parsed = JSON.parse(json) as Partial<SaveFileV1>
+    expect(() => normalizeSave(parsed)).not.toThrow()
+    const restored = normalizeSave(parsed)
+    expect(restored.gold).toBe(321)
+    expect(restored.inventory).toHaveLength(1)
+    expect(restored.inventory[0].id).toBe("item-kept")
+    expect(restored.heroProgression.warrior).toEqual({ xp: 0, level: 1 })
+    expect(restored.heroProgression.mage).toEqual({ xp: 0, level: 1 })
+    expect(restored.heroProgression.rogue).toEqual({ xp: 0, level: 1 })
+    // A numeric string deliberately resets to 0: the app never writes strings.
+    expect(restored.heroProgression.knight).toEqual({ xp: 0, level: 1 })
+    expect(restored.heroProgression.archer).toEqual({ xp: 1500, level: 2 })
+  })
+
+  it("keeps XP past the cap and clamps the level to 50", () => {
+    const restored = normalizeJson('{"heroProgression":{"mage":{"xp":60000,"level":0}}}')
+    expect(restored.heroProgression.mage).toEqual({ xp: 60000, level: 50 })
+  })
+
+  it("derives the level for an entry with valid XP and no level", () => {
+    const restored = normalizeJson('{"heroProgression":{"warrior":{"xp":2400}}}')
+    expect(restored.heroProgression.warrior).toEqual({ xp: 2400, level: 3 })
+  })
+
+  it.each(["null", "[]", "5", '"abc"'])(
+    "treats a heroProgression of %s as empty without throwing",
+    (rawValue) => {
+      const restored = normalizeJson(`{"gold":77,"heroProgression":${rawValue}}`)
+      expect(restored.heroProgression).toEqual({})
+      expect(restored.gold).toBe(77)
+    }
+  )
+
+  it("keeps every hero's XP across a JSON round trip of a full save", () => {
+    const original = makeFullSave()
+    const restored = normalizeSave(JSON.parse(JSON.stringify(original)) as Partial<SaveFileV1>)
+    expect(restored.heroProgression.warrior?.xp).toBe(800)
+    expect(restored.heroProgression.archer?.xp).toBe(200)
+    expect(restored.heroProgression.mage?.xp).toBe(0)
   })
 })
 

@@ -5,6 +5,7 @@ import { useRunSession } from "@/composables/useRunSession"
 import { useStageManager } from "@/composables/useStageManager"
 import { useGameState } from "@/composables/useGameState"
 import type { Difficulty } from "@/types/stages"
+import { heroLevelFromXp } from "@/data/heroes.config"
 import {
   colors,
   fontSize,
@@ -24,6 +25,8 @@ interface RunSummary {
   diamonds: number
   passivePointsEarned: number
   victory: boolean
+  /** The hero's new level when this run raised it, otherwise null. */
+  levelUpTo: number | null
 }
 
 /**
@@ -65,6 +68,7 @@ export const RunResultModal = defineComponent({
       diamonds: 0,
       passivePointsEarned: 0,
       victory: false,
+      levelUpTo: null,
     })
 
     onMounted(() => {
@@ -74,6 +78,13 @@ export const RunResultModal = defineComponent({
           game.state.selectedDifficulty
         )
 
+        // Relies on RunScene.endRun() calling addHeroXp() before it emits run:ended, so the
+        // hero's saved XP already includes this run's reward; the level before the run is
+        // derived by subtracting that reward again.
+        const xpAfter = game.state.heroProgression[game.state.selectedHeroId]?.xp ?? 0
+        const levelAfter = heroLevelFromXp(xpAfter)
+        const levelBefore = heroLevelFromXp(Math.max(0, xpAfter - event.rewards.xp))
+
         summary.value = {
           survivedWaves: event.survivedWaves,
           items: event.rewards.items ?? [],
@@ -81,6 +92,7 @@ export const RunResultModal = defineComponent({
           diamonds: event.rewards.currency?.diamonds ?? 0,
           passivePointsEarned,
           victory: event.victory,
+          levelUpTo: levelAfter > levelBefore ? levelAfter : null,
         }
 
         game.recordHighestWave(event.survivedWaves)
@@ -132,7 +144,8 @@ export const RunResultModal = defineComponent({
     return () => {
       if (!visible.value) return null
 
-      const { survivedWaves, items, gold, diamonds, passivePointsEarned, victory } = summary.value
+      const { survivedWaves, items, gold, diamonds, passivePointsEarned, victory, levelUpTo } =
+        summary.value
       const unlocked = newlyUnlockedStages.value
 
       return (
@@ -152,6 +165,16 @@ export const RunResultModal = defineComponent({
                 <span class={waveCountStyle}>{survivedWaves}</span>
               </div>
             </div>
+
+            {/* ── Level up ── */}
+            {levelUpTo !== null && (
+              <div class={levelUpSectionStyle} data-testid="run-result-level-up">
+                <span class={levelUpLabelStyle}>Level up!</span>
+                <span class={levelUpValueStyle} data-testid="run-result-new-level">
+                  Lv.{levelUpTo}
+                </span>
+              </div>
+            )}
 
             {/* ── Loot summary ── */}
             <div class={sectionStyle}>
@@ -323,6 +346,32 @@ const waveCountStyle = css({
   color: colors.gold,
   lineHeight: 1,
   textShadow: shadow.glow(colors.accentSoft),
+})
+
+const levelUpSectionStyle = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: spacing.md,
+  width: "100%",
+  padding: `${spacing.md} ${spacing.lg}`,
+  background: `linear-gradient(135deg, rgba(110,167,74,0.2), rgba(110,167,74,0.06))`,
+  border: `0.125rem solid rgba(110,167,74,0.5)`,
+  borderRadius: radius.lg,
+})
+
+const levelUpLabelStyle = css({
+  fontSize: fontSize.sm,
+  fontWeight: 900,
+  letterSpacing: "0.15em",
+  textTransform: "uppercase" as const,
+  color: "#8fd35f",
+})
+
+const levelUpValueStyle = css({
+  fontSize: fontSize.lg,
+  fontWeight: 900,
+  color: colors.text,
 })
 
 const sectionStyle = css({

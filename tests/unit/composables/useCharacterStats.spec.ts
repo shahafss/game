@@ -8,6 +8,7 @@ import {
   type StatsContext,
 } from "@/composables/useCharacterStats"
 import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
+import { HERO_CONFIGS, computeHeroLevelBonus } from "@/data/heroes.config"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
 
@@ -144,6 +145,50 @@ describe("computeCharacterStats", () => {
   })
 })
 
+describe("computeCharacterStats — hero level bonus", () => {
+  it("adds the level bonus on top of base, hero base stats, gear and the passive tree", () => {
+    const weapon = makeWeapon(0) // atk +10
+    const armor = makeArmor(0) // hp +20, def +5
+    const withoutLevel: StatsContext = {
+      inventory: [weapon, armor],
+      equipped: { weapon: weapon.id, armor: armor.id },
+      heroBaseStats: { hp: 60, def: 5 },
+      skillTree: { vitality_1: true }, // hp +10
+    }
+    const before = computeCharacterStats(withoutLevel)
+    const after = computeCharacterStats({ ...withoutLevel, heroLevelBonus: { hp: 24, def: 1.5 } })
+
+    expect(after.hp).toBe(before.hp + 24)
+    expect(after.def).toBeCloseTo(before.def + 1.5, 6)
+    expect(after.atk).toBe(before.atk)
+    expect(after.moveSpeed).toBe(before.moveSpeed)
+    expect(after.attackSpeed).toBe(before.attackSpeed)
+    expect(after.critChance).toBe(before.critChance)
+    expect(after.critDmg).toBe(before.critDmg)
+    expect(after.pickupRadius).toBe(before.pickupRadius)
+    // Spot-check the absolute value: base + hero + gear + passive node + level bonus.
+    expect(after.hp).toBe(BASE_CHARACTER_STATS.hp + 60 + 20 + 10 + 24)
+  })
+
+  it("is identical to today without a level bonus or with an empty one (lock)", () => {
+    const weapon = makeWeapon(2)
+    const context: StatsContext = {
+      inventory: [weapon],
+      equipped: { weapon: weapon.id },
+      heroBaseStats: { atk: 10, critChance: 0.1 },
+      skillTree: { vitality_1: true },
+    }
+    const today = computeCharacterStats(context)
+    // Exact expected values, so this lock can fail on its own: base + hero bonus + the level-2
+    // weapon (atk 10 scaled by 1.2 = 12) + the vitality_1 node (+10 hp).
+    expect(today.atk).toBe(BASE_CHARACTER_STATS.atk + 10 + 12)
+    expect(today.hp).toBe(BASE_CHARACTER_STATS.hp + 10)
+    expect(today.critChance).toBeCloseTo(BASE_CHARACTER_STATS.critChance + 0.1, 6)
+    expect(computeCharacterStats({ ...context, heroLevelBonus: undefined })).toEqual(today)
+    expect(computeCharacterStats({ ...context, heroLevelBonus: {} })).toEqual(today)
+  })
+})
+
 // ─── breakdownCharacterStats ──────────────────────────────────────────────────
 
 describe("breakdownCharacterStats — invariant: sum(contributions) = total", () => {
@@ -170,6 +215,92 @@ describe("breakdownCharacterStats — invariant: sum(contributions) = total", ()
     const breakdown = breakdownCharacterStats(ctx)
     for (const contrib of breakdown) {
       expect(contrib.total).toBeCloseTo(contrib.base + contrib.fromGear + contrib.fromPassiveTree, 5)
+    }
+  })
+})
+
+describe("breakdownCharacterStats — hero level contribution", () => {
+  const weapon = makeWeapon(3)
+  const armor = makeArmor(2)
+  const warriorLevelFiveContext: StatsContext = {
+    inventory: [weapon, armor],
+    equipped: { weapon: weapon.id, armor: armor.id },
+    heroBaseStats: { hp: 60, def: 5 },
+    heroLevelBonus: { hp: 32, def: 2 },
+    skillTree: { vitality_1: true },
+  }
+
+  it("reports the level bonus as fromLevel for the stats it grows and 0 elsewhere", () => {
+    const breakdown = breakdownCharacterStats(warriorLevelFiveContext)
+
+    for (const contrib of breakdown) {
+      if (contrib.key === "hp") expect(contrib.fromLevel).toBeCloseTo(32, 6)
+      else if (contrib.key === "def") expect(contrib.fromLevel).toBeCloseTo(2, 6)
+      else expect(contrib.fromLevel).toBe(0)
+    }
+  })
+
+  it("keeps the level bonus out of fromGear", () => {
+    const withLevel = breakdownCharacterStats(warriorLevelFiveContext)
+    const withoutLevel = breakdownCharacterStats({
+      ...warriorLevelFiveContext,
+      heroLevelBonus: undefined,
+    })
+
+    for (const key of STAT_KEYS) {
+      const gearWith = withLevel.find((contrib) => contrib.key === key)?.fromGear
+      const gearWithout = withoutLevel.find((contrib) => contrib.key === key)?.fromGear
+      expect(gearWith, `fromGear of ${key}`).toBeCloseTo(gearWithout ?? Number.NaN, 6)
+    }
+  })
+
+  it("holds base + fromGear + fromLevel + fromPassiveTree = total for every key", () => {
+    const breakdown = breakdownCharacterStats(warriorLevelFiveContext)
+
+    for (const contrib of breakdown) {
+      expect(contrib.total).toBeCloseTo(
+        contrib.base + contrib.fromGear + contrib.fromLevel + contrib.fromPassiveTree,
+        6
+      )
+    }
+  })
+
+  it("reports fromLevel 0 for every key without a level bonus", () => {
+    const breakdown = breakdownCharacterStats({
+      ...warriorLevelFiveContext,
+      heroLevelBonus: undefined,
+    })
+
+    for (const contrib of breakdown) {
+      expect(contrib.fromLevel).toBe(0)
+    }
+  })
+
+  it("attributes only the passive node to the tree contribution", () => {
+    const breakdown = breakdownCharacterStats(warriorLevelFiveContext)
+    const hp = breakdown.find((contrib) => contrib.key === "hp")
+
+    expect(hp?.fromPassiveTree).toBeCloseTo(10, 6)
+  })
+
+  it("leaves fromPassiveTree exactly 0 with no passive nodes, for every hero and early level (plan review C1)", () => {
+    const levelsToCheck: Record<string, number[]> = {
+      warrior: [2, 3, 4, 5],
+      archer: [2, 3, 4],
+      mage: [2, 3],
+    }
+    for (const hero of HERO_CONFIGS) {
+      for (const level of levelsToCheck[hero.id] ?? []) {
+        const breakdown = breakdownCharacterStats({
+          ...emptyContext(),
+          heroBaseStats: hero.baseStats,
+          heroLevelBonus: computeHeroLevelBonus(hero.id, level),
+          skillTree: {},
+        })
+        for (const contrib of breakdown) {
+          expect(contrib.fromPassiveTree, `${hero.id} level ${level} ${contrib.key}`).toBe(0)
+        }
+      }
     }
   })
 })

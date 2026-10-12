@@ -4,7 +4,7 @@ import type { Difficulty } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { EnemyArchetype } from "@/data/waves.config"
 import { toStageId } from "@/types/ids"
-import { DEFAULT_HERO_ID } from "@/data/heroes.config"
+import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
 
 export interface EnemySnapshot {
   archetypeId: EnemyArchetype
@@ -126,6 +126,24 @@ export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
   )
 }
 
+/**
+ * Rebuild every hero progression entry from its XP: the stored level is never trusted and is
+ * re-derived (1-based). Corrupt data loads as XP 0 and never throws, because a throw would make
+ * loadSave fall back to an empty save and the next save would wipe the player's progress.
+ */
+const normalizeHeroProgression = (raw: unknown): Record<string, HeroProgressionEntry> => {
+  const normalized: Record<string, HeroProgressionEntry> = {}
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return normalized
+  for (const [heroId, entry] of Object.entries(raw)) {
+    const storedXp =
+      typeof entry === "object" && entry !== null ? (entry as { xp?: unknown }).xp : undefined
+    const xp =
+      typeof storedXp === "number" && Number.isFinite(storedXp) && storedXp >= 0 ? storedXp : 0
+    normalized[heroId] = { xp, level: heroLevelFromXp(xp) }
+  }
+  return normalized
+}
+
 /** Fill in defaults for fields added after initial V1 release. */
 export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
   ...createEmptySave(),
@@ -133,7 +151,7 @@ export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
   heroEquipment: save.heroEquipment ?? {},
   passivePoints: save.passivePoints ?? 0,
   selectedHeroId: save.selectedHeroId ?? DEFAULT_HERO_ID,
-  heroProgression: save.heroProgression ?? {},
+  heroProgression: normalizeHeroProgression(save.heroProgression),
   skillTree:
     typeof save.skillTree === "object" && save.skillTree !== null
       ? (save.skillTree as Record<string, Record<string, boolean>>)
