@@ -20,6 +20,7 @@ import {
   setSelectedHero,
   useGameState,
 } from "@/composables/useGameState"
+import { Preferences } from "@capacitor/preferences"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { STAGES } from "@/data/stages.config"
 import { toItemId, toStageId } from "@/types/ids"
@@ -85,20 +86,76 @@ beforeEach(async () => {
 
 afterEach(() => {
   dispose()
+  // Drop timers left pending by a fake-timer test and restore real timers.
+  vi.clearAllTimers()
+  vi.useRealTimers()
 })
 
 // ─── Loot and heartbeat ───────────────────────────────────────────────────────
 
 describe("installGameplaySync: loot and heartbeat", () => {
-  it("grants loot synchronously on meta:loot-granted", () => {
+  it("grants loot and stores the event's snapshot synchronously on run:loot-collected", () => {
     const game = useGameState()
     const item = makeItem("loot-1")
+    const seededSnapshot = makeSnapshot()
+    const eventSnapshot: MidRunSnapshot = { ...makeSnapshot(), elapsedTime: 99000, currentWave: 5 }
+    setActiveRun(seededSnapshot)
 
-    phaserBridge.emit("meta:loot-granted", { items: [item], gold: 30, diamonds: 2 })
+    phaserBridge.emit("run:loot-collected", {
+      items: [item],
+      gold: 30,
+      diamonds: 2,
+      snapshot: eventSnapshot,
+    })
 
     expect(game.state.inventory.map((owned) => owned.id)).toContain(item.id)
     expect(game.state.gold).toBe(30)
     expect(game.state.diamonds).toBe(2)
+    expect(game.state.activeRun).toEqual(eventSnapshot)
+    expect(game.state.activeRun).not.toEqual(seededSnapshot)
+  })
+
+  it("saves the grant and the run snapshot in one write (contract I1)", async () => {
+    const game = useGameState()
+    const item = makeItem("loot-atomic")
+    await game.awaitHydration()
+    await game.flushSave()
+    vi.useFakeTimers()
+    vi.mocked(Preferences.set).mockClear()
+    setActiveRun(makeSnapshot())
+    const eventSnapshot: MidRunSnapshot = { ...makeSnapshot(), elapsedTime: 77000 }
+
+    phaserBridge.emit("run:loot-collected", {
+      items: [item],
+      gold: 30,
+      diamonds: 2,
+      snapshot: eventSnapshot,
+    })
+    await vi.advanceTimersByTimeAsync(300)
+
+    expect(vi.mocked(Preferences.set)).toHaveBeenCalledTimes(1)
+    const { value } = vi.mocked(Preferences.set).mock.calls[0][0]
+    const stored = JSON.parse(value) as { inventory: Item[]; activeRun: MidRunSnapshot | null }
+    expect(stored.inventory.map((owned) => owned.id)).toContain(item.id)
+    expect(stored.activeRun?.elapsedTime).toBe(77000)
+  })
+
+  it("grants late loot but does not resurrect a finished run", () => {
+    const game = useGameState()
+    const item = makeItem("loot-late")
+    phaserBridge.emit("run:heartbeat", { snapshot: makeSnapshot() })
+    phaserBridge.emit("run:ended", makeRunEnded())
+    expect(game.state.activeRun).toBeNull()
+
+    phaserBridge.emit("run:loot-collected", {
+      items: [item],
+      gold: 10,
+      diamonds: 0,
+      snapshot: makeSnapshot(),
+    })
+
+    expect(game.state.inventory.map((owned) => owned.id)).toContain(item.id)
+    expect(game.state.activeRun).toBeNull()
   })
 
   it("stores the heartbeat snapshot as the active run", () => {
@@ -240,7 +297,13 @@ describe("installGameplaySync: run:ended", () => {
   })
 
   it("counts loot gold and kill gold together when they arrive in the same frame", () => {
-    phaserBridge.emit("meta:loot-granted", { items: [], gold: 50, diamonds: 0 })
+    setActiveRun(makeSnapshot())
+    phaserBridge.emit("run:loot-collected", {
+      items: [],
+      gold: 50,
+      diamonds: 0,
+      snapshot: makeSnapshot(),
+    })
 
     phaserBridge.emit(
       "run:ended",
@@ -259,7 +322,12 @@ describe("installGameplaySync: dispose", () => {
     const seqBefore = currentSeq()
 
     dispose()
-    phaserBridge.emit("meta:loot-granted", { items: [makeItem("late")], gold: 30, diamonds: 2 })
+    phaserBridge.emit("run:loot-collected", {
+      items: [makeItem("late")],
+      gold: 30,
+      diamonds: 2,
+      snapshot: makeSnapshot(),
+    })
     phaserBridge.emit("run:heartbeat", { snapshot: makeSnapshot() })
     phaserBridge.emit(
       "run:ended",

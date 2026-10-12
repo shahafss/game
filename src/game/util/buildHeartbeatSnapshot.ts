@@ -1,4 +1,4 @@
-import type { MidRunSnapshot, EnemySnapshot, LootSnapshot } from "@/types/save"
+import type { MidRunSnapshot, EnemySnapshot, LootSnapshot, RunLootSnapshot } from "@/types/save"
 import type { EnemyArchetype } from "@/data/waves.config"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
@@ -50,6 +50,14 @@ export interface HeartbeatSnapshotContext {
   gearDrops: {
     forEachAliveDrop(cb: (item: Item, x: number, y: number) => void): void
   }
+
+  bossDir: {
+    forEachAliveChest(cb: (x: number, y: number) => void): void
+  }
+
+  ledger: {
+    toSnapshot(): RunLootSnapshot
+  }
 }
 
 /**
@@ -79,6 +87,9 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
   ctx.gearDrops.forEachAliveDrop((item, x, y) => {
     loot.push({ type: "gear", item, x, y })
   })
+  ctx.bossDir.forEachAliveChest((x, y) => {
+    loot.push({ type: "chest", x, y })
+  })
 
   const playerPos = ctx.player.getWorldPosition()
 
@@ -97,5 +108,6 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
     loot,
     pendingLevelUpChoices: ctx.levelUpDir.getPendingChoiceKeys(),
     equippedWeapon: ctx.currentWeaponInfo ?? undefined,
+    collectedLoot: ctx.ledger.toSnapshot(),
   }
 }

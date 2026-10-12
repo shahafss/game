@@ -347,7 +347,8 @@ export const recordHighestWave = (wave: number): void => {
 
 /**
  * Apply loot rewards earned during a run directly to persistent state.
- * Applied by useGameplaySync when it receives a `meta:loot-granted` bridge event.
+ * Applied by useGameplaySync when it receives a `run:loot-collected` bridge event, in the same
+ * synchronous handler that stores the run snapshot.
  * Items are appended to inventory; currency is added (never goes below 0).
  */
 export const grantLoot = (items: Item[], gold: number, diamonds: number): void => {
@@ -436,6 +437,29 @@ export const flushSave = async (): Promise<void> => {
 }
 
 /**
+ * Flush the pending save when the page is hidden or closed (FR-025). Does nothing
+ * before hydration so a not-yet-loaded save is never overwritten with defaults.
+ * Returns a disposer that removes both listeners.
+ */
+export const installSaveOnHide = (target: Window = window): (() => void) => {
+  const handlePageHide = (): void => {
+    if (!isReady.value) return
+    void flushSave()
+  }
+  const handleVisibilityChange = (): void => {
+    if (target.document.visibilityState !== "hidden") return
+    if (!isReady.value) return
+    void flushSave()
+  }
+  target.addEventListener("pagehide", handlePageHide)
+  target.addEventListener("visibilitychange", handleVisibilityChange)
+  return () => {
+    target.removeEventListener("pagehide", handlePageHide)
+    target.removeEventListener("visibilitychange", handleVisibilityChange)
+  }
+}
+
+/**
  * Dev-only subscriber-count probe. If the printed count keeps climbing
  * without dropping back when the user switches tabs or returns to the
  * lobby, a caller is leaking a subscription. Each subscribe / unsubscribe
@@ -499,6 +523,7 @@ export const useGameState = () => ({
   unlockStage,
   resetProgress,
   flushSave,
+  installSaveOnHide,
   subscribe,
   getSubscriberCount,
   awaitHydration: ensureHydrated,

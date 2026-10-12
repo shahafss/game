@@ -3,10 +3,17 @@ import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Boss } from "@/game/entities/Boss"
 import { Chest } from "@/game/entities/Chest"
 import { rollChestLoot } from "@/game/systems/LootSystem"
-import { phaserBridge } from "@/game/PhaserBridge"
 import { scaleEnemyStats } from "@/data/waves.config"
 import type { Player } from "@/game/entities/Player"
-import type { ChestRewards } from "@/game/systems/LootSystem"
+import type { Item } from "@/types/item"
+import type { LootCollectedCallback } from "@/types/save"
+
+export interface BossDirectorOptions {
+  /** Called after a chest finished opening and was released; reports gold, diamonds and any item that was not spilled. */
+  onLootCollected: LootCollectedCallback
+  /** Spawns a chest item as a ground drop at (x, y); false when the drop pool is full. */
+  spawnSpilled: (x: number, y: number, item: Item) => boolean
+}
 
 const BOSS_POOL_CAPACITY = 5
 const CHEST_POOL_CAPACITY = 10
@@ -19,17 +26,15 @@ const FX_PARTICLE_KEY = "fx_particle"
  *   - Spawn bosses on command from SpawnDirector (wave % 10)
  *   - Track boss movement toward the player each frame
  *   - On boss death: fire a death burst, drop a chest
- *   - On player touching a chest: play open animation, roll and emit loot
- *   - Accumulate total run loot for the end-of-run summary
+ *   - Each frame, open chests whose position is within the hero's pickup radius: play the open
+ *     animation in place, roll loot, spill the items, report the rest via onLootCollected
  *
  * RunScene wires:
  *   projectiles.group  ↔  bossGroup   (damage boss)
  *   player.container   ↔  bossGroup   (boss hurts player)
- *   player.container   ↔  chestGroup  (open chest)
  */
 export class BossDirector {
   readonly bossGroup: Phaser.Physics.Arcade.Group
-  readonly chestGroup: Phaser.Physics.Arcade.Group
 
   private readonly bossPool: ObjectPool<Boss>
   private readonly chestPool: ObjectPool<Chest>
@@ -38,14 +43,14 @@ export class BossDirector {
   private readonly scene: Phaser.Scene
   private readonly player: Player
   private currentWave = 1
-  private readonly runLoot: ChestRewards = { items: [], gold: 0, diamonds: 0 }
+  private readonly options: BossDirectorOptions
   private particlesEnabled = true
 
-  constructor(scene: Phaser.Scene, player: Player) {
+  constructor(scene: Phaser.Scene, player: Player, options: BossDirectorOptions) {
+    this.options = options
     this.scene = scene
     this.player = player
     this.bossGroup = scene.physics.add.group()
-    this.chestGroup = scene.physics.add.group()
 
     this.bossPool = new ObjectPool<Boss>(
       () => {
@@ -58,11 +63,7 @@ export class BossDirector {
     )
 
     this.chestPool = new ObjectPool<Chest>(
-      () => {
-        const chest = new Chest(scene)
-        this.chestGroup.add(chest.sprite)
-        return chest
-      },
+      () => new Chest(scene),
       CHEST_POOL_CAPACITY,
       "ChestPool"
     )
@@ -116,34 +117,7 @@ export class BossDirector {
     this.deathEmitter.setVisible(enabled)
   }
 
-  /**
-   * Called by RunScene when the player overlaps a chest.
-   * Triggers the open animation, rolls loot, emits `meta:loot-granted`,
-   * and accumulates loot in the run total.
-   */
-  openChest(chest: Chest): void {
-    if (chest.isOpen) return
-    const wave = this.currentWave
-    chest.open(() => {
-      const rewards = rollChestLoot(wave, true)
-
-      // Accumulate for post-run summary
-      this.runLoot.items.push(...rewards.items)
-      this.runLoot.gold += rewards.gold
-      this.runLoot.diamonds += rewards.diamonds
-
-      // Immediately hand the loot to the Vue side via the bridge (applied by useGameplaySync)
-      phaserBridge.emit("meta:loot-granted", {
-        items: rewards.items,
-        gold: rewards.gold,
-        diamonds: rewards.diamonds,
-      })
-
-      this.chestPool.release(chest)
-    })
-  }
-
-  /** Per-frame: move all live bosses toward the player. */
+  /** Per-frame: move all live bosses toward the player, then open chests in pickup range. */
   update(deltaMs: number): void {
     const all = this.bossPool.all
     const pos = this.player.getWorldPosition()
@@ -152,6 +126,18 @@ export class BossDirector {
       if (!boss.alive) continue
       boss.trackTarget(pos.x, pos.y)
       boss.update(deltaMs)
+    }
+
+    const heroX = this.player.container.x
+    const heroY = this.player.container.y
+    const pickupRadiusSq = this.player.pickupRadius * this.player.pickupRadius
+    const chests = this.chestPool.all
+    for (let i = 0; i < chests.length; i++) {
+      const chest = chests[i]
+      if (!chest.alive || chest.isOpen) continue
+      const dx = heroX - chest.sprite.x
+      const dy = heroY - chest.sprite.y
+      if (dx * dx + dy * dy <= pickupRadiusSq) this.openChest(chest)
     }
   }
 
@@ -164,20 +150,42 @@ export class BossDirector {
     return this.bossPool.all
   }
 
-  get totalRunLoot(): Readonly<ChestRewards> {
-    return this.runLoot
-  }
-
   /**
-   * Allocation-free iterator over closed chests on the ground. Used by
+   * Allocation-free iterator over chests on the ground, including one whose open animation is
+   * playing. Used by
    * RunScene's heartbeat serializer to avoid per-chest result objects every 7 s.
    */
   forEachAliveChest(cb: (x: number, y: number) => void): void {
     const all = this.chestPool.all
     for (let i = 0; i < all.length; i++) {
       const chest = all[i]
-      if (!chest.alive || chest.isOpen) continue
+      // alive = rewards not granted yet; an opening chest is restored closed (research R5).
+      if (!chest.alive) continue
       cb(chest.sprite.x, chest.sprite.y)
+    }
+  }
+
+  /** Victory collect: starts opening every closed chest, whatever its distance to the hero. */
+  openAllChests(): void {
+    const chests = this.chestPool.all
+    for (let i = 0; i < chests.length; i++) {
+      const chest = chests[i]
+      if (chest.alive && !chest.isOpen) this.openChest(chest)
+    }
+  }
+
+  /**
+   * Victory cap: finishes every alive chest immediately. A chest whose open animation is playing
+   * has that animation cancelled; either way its rewards are granted exactly once, now.
+   */
+  completeOpeningNow(): void {
+    const chests = this.chestPool.all
+    for (let i = 0; i < chests.length; i++) {
+      const chest = chests[i]
+      if (!chest.alive) continue
+      this.scene.tweens.killTweensOf(chest.sprite)
+      chest.isOpen = true
+      this.grantChestRewards(chest)
     }
   }
 
@@ -186,7 +194,7 @@ export class BossDirector {
     const all = this.chestPool.all
     for (let i = 0; i < all.length; i++) {
       const chest = all[i]
-      if (chest.alive && !chest.isOpen) n++
+      if (chest.alive) n++
     }
     return n
   }
@@ -198,12 +206,50 @@ export class BossDirector {
     chest.spawn(x, y)
   }
 
+  /** Releases every alive boss (chests stay). Dev hook for cmd:debug-trigger-victory. */
+  releaseBosses(): void {
+    this.bossPool.releaseAll()
+  }
+
   releaseAll(): void {
     this.bossPool.releaseAll()
     this.chestPool.releaseAll()
   }
 
   // ─── Private ─────────────────────────────────────────────────────────────
+
+  /** Starts the open animation of a closed chest; the rewards are granted when it ends. */
+  private openChest(chest: Chest): void {
+    if (chest.isOpen) return
+    // A chest from a boss death may still be playing its pop-in tween.
+    this.scene.tweens.killTweensOf(chest.sprite)
+    chest.open(() => this.grantChestRewards(chest))
+  }
+
+  /**
+   * Rolls loot, releases the chest, spills each item and reports the loot through
+   * `onLootCollected` (items that `spawnSpilled` refused are granted at once). Runs at most once
+   * per chest: a chest that was already finished is no longer alive.
+   */
+  private grantChestRewards(chest: Chest): void {
+    if (!chest.alive) return
+    const rewards = rollChestLoot(this.currentWave, true)
+    const chestX = chest.sprite.x
+    const chestY = chest.sprite.y
+
+    // Release first: the report snapshots the pools, which must no longer hold this chest.
+    this.chestPool.release(chest)
+
+    const refusedItems: Item[] = []
+    for (const item of rewards.items) {
+      if (!this.options.spawnSpilled(chestX, chestY, item)) refusedItems.push(item)
+    }
+    this.options.onLootCollected({
+      items: refusedItems,
+      gold: rewards.gold,
+      diamonds: rewards.diamonds,
+    })
+  }
 
   private dropChest(x: number, y: number): void {
     const chest = this.chestPool.acquire()

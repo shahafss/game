@@ -18,7 +18,8 @@ src/
 │   │   ├── HudLayer.tsx
 │   │   ├── JoystickOverlay.tsx
 │   │   ├── LevelUpModal.tsx         # Skill selection during runs
-│   │   ├── PauseOverlay.tsx         # PAUSE STATE
+│   │   ├── PauseOverlay.tsx         # PAUSE STATE (lists the run's collected items)
+│   │   ├── RunItemsList.tsx         # Item rows with rarity colour (pause overlay, resume-run modal)
 │   │   └── RunResultModal.tsx       # End-of-run summary
 │   ├── meta/                        # Lobby UI components (persistent)
 │   │   ├── HomeView.tsx             # Start screen
@@ -52,6 +53,7 @@ src/
 │   └── character.ts
 ├── data/                            # Static Game Data
 │   ├── skills.catalog.ts
+│   ├── loot.config.ts               # Pickup magnet, chest spill and victory-collect tuning
 │   ├── items.catalog.ts
 │   ├── itemFactory.ts               # createItem(): builds item instances (shared by both sides)
 │   └── stages.config.ts
@@ -71,6 +73,7 @@ The single source of truth for meta-game progression.
 - **Items & Gear:** `inventory: Item[]`, `heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>`
 - **Progression:** `heroProgression: Record<string, { xp, level }>` (`level` is 1-based, 1-50, and always derived from `xp` on load and on award; level tuning lives in `src/data/heroes.config.ts`), `skillTree: Record<string, Record<string, boolean>>`
 - **Stage Data:** `highestWave`, `selectedStage`, `selectedDifficulty`, `unlockedStages`
+- **Active run:** `activeRun?: MidRunSnapshot` (the mid-run save). It carries `heroPosition` (restored on resume, clamped to the world by `resolveResumePosition`), the uncollected `loot` (gear drops and chests still on the ground) and `collectedLoot` (the `RunLootLedger` record: items, gold and diamonds already granted this run).
 - _Note:_ Uses `SAVE_VERSION = 1` with a `normalizeSave()` helper for backward compatibility.
 
 ### `BridgeEventMap` (`src/types/events.ts`)
@@ -86,7 +89,9 @@ Categorizes communication across the `PhaserBridge`:
   - **Dev-only commands**, registered by `RunScene.wireCommands()` only when `import.meta.env.DEV` is true, so they do not exist in production builds:
     - **`cmd:debug-grant-xp`:** `{ amount?: number }`. Grants XP through `LevelUpDirector.grantXp()` (no amount grants exactly the XP needed for the next level). Used by E2E tests to force a level-up.
     - **`cmd:debug-emit-cooldown`:** Makes `SpecialSkillSystem` emit one `run:special-cooldown` with the current state, even while paused. Used by E2E tests to read the cooldown on request. Changes no state.
-- **`meta:*` (System):** Persistence events (`chest-opened`, `loot-granted`, `item-upgraded`). Phaser only reports them; `useGameplaySync` applies them to `useGameState`.
+  - **`run:loot-collected`:** `{ items, gold, diamonds, snapshot }`, emitted when loot is granted mid-run: a gear drop reaches the hero, a chest opens (items `[]`, plus any spilled items that did not fit in the drop pool), or the victory collector force-credits what is left. It replaces the two earlier `meta:*` loot and chest events. `snapshot` is taken after the grant, so `collectedLoot` includes it and `loot` no longer holds it. `useGameplaySync` applies the grant and stores the snapshot as the active run in one synchronous handler, so both land in the same persisted write and a reload can neither lose nor duplicate the loot.
+  - **Dev-only commands (continued):** `cmd:debug-spawn-loot` (`{ kind: "gear" | "chest", dx, dy, item? }`) places a gear drop or chest relative to the hero, and `cmd:debug-trigger-victory` starts the victory collect phase at once. Both exist only when `import.meta.env.DEV` is true and are used by E2E tests.
+- **`meta:*` (System):** `item-upgraded` and `item-dismantled`. Phaser only reports them; `useGameplaySync` applies them to `useGameState`.
 
 ### `PhaserBridge` (`src/game/PhaserBridge.ts`)
 
@@ -107,13 +112,19 @@ The main gameplay environment.
   3.  `beginRun()`: Transitions from lobby to gameplay (`waitingForStart = false`).
   4.  `update(delta)`: Main loop (input → physics → combat → spawning).
   5.  `shutdown()`: Full teardown with an idempotent guard (`isActive`).
+- **Loot:**
+  - `RunLootLedger` (`src/game/systems/RunLootLedger.ts`, pure) records everything granted this run. `RunScene` saves it as `collectedLoot` in every heartbeat, seeds it from the snapshot on resume, and reads it in `endRun()` to build the run result (`buildRunRewards`). Ground loot (gems, drops, chests) is rebuilt on resume by `hydrateRunLoot`; the ledger is seeded from `collectedLoot` by `RunLootLedger.seed`.
+  - Chests open in place: `BossDirector` opens a chest when the hero comes within the pickup radius (no collision needed). Opening grants gold and diamonds and spills its gear items around the chest (`CHEST_SPILL_*` in `loot.config.ts`).
+  - Pickup magnet: `GearDropSystem` pulls every grounded drop within `player.pickupRadius` toward the hero at `LOOT_MAGNET_SPEED`; a drop that gets within `LOOT_COLLECT_RADIUS` is collected. `XpSystem` still homes every gem unconditionally.
+  - `createLootCollectedHandler` builds the `run:loot-collected` emit from the ledger and a fresh snapshot.
+- **Victory collect phase:** when the last wave is cleared `handleVictory()` hands over to `VictoryCollector`. It clears XP gems (no XP granted), opens every chest and pulls every gear drop to the hero, and calls `endRun(true)` once nothing is left. At `VICTORY_COLLECT_MAX_MS` it finishes any unopened chests (one `run:loot-collected` each) and force-credits all remaining drops in one `run:loot-collected`, so loot is never lost. During the phase, pause, ESC and `cmd:end-run` are ignored, and the level-up pause does not advance its timer.
 - **Key State:** `runEnded` (freezes gameplay when true), `runGold` (kill gold this run, reported as `run:ended.killGold` and applied by `useGameplaySync`; also saved in the heartbeat snapshot as `collectedGold`, applied by `applySurrender` when a saved run is surrendered).
 
 ### `useGameState` (`src/composables/useGameState.ts`)
 
 The Vue reactive store for meta-game elements.
 
-- Handles persistence via `loadSave()` and debounced autosaves.
+- Handles persistence via `loadSave()` and debounced autosaves. `installSaveOnHide()` (called from `App.tsx`) flushes the pending save on `pagehide` and when the page becomes hidden, once the save has hydrated.
 - Manages inventory (`addItem`, `equipItem`, `unequipSlot`) and currencies (`addCurrency`, `spendCurrency`).
 - _Note:_ Uses a synchronous `localStorage` mirror for rapid hero selection re-hydration.
 
@@ -121,7 +132,7 @@ The Vue reactive store for meta-game elements.
 
 ## 3. The Run Lifecycle
 
-1.  **Lobby (`HomeView`)**: User clicks START BATTLE → `bridge.emit("cmd:start-run", { stageId, difficulty })`.
+1.  **Lobby (`HomeView`)**: User clicks START BATTLE → `bridge.emit("cmd:start-run", { stageId, difficulty })`. START follows the stage currently viewed in the carousel and is disabled while that stage is locked (there is no separate `canStartRun`; the button reads the viewed stage's unlock state).
 2.  **`PhaserBridge`**: Catches command → stops active scenes → starts `RunScene` with payload.
 3.  **`RunScene` Initialization**:
     - `init()` / `create()` / `beginRun()` are executed.
@@ -130,7 +141,7 @@ The Vue reactive store for meta-game elements.
 4.  **Game Over Condition**: Player HP reaches 0 OR final wave is cleared.
     - Calls `endRun(victory)`.
     - Pauses physics, halts spawning.
-    - Emits `run:ended` with the summary payload. Phaser persists nothing: it reports through `run:ended`, `meta:loot-granted` and `run:heartbeat`, and `useGameplaySync` (Vue) persists the rewards (gold, items, XP), the best wave and the mid-run snapshot.
+    - Emits `run:ended` with the summary payload. Phaser persists nothing: it reports through `run:ended`, `run:loot-collected` and `run:heartbeat`, and `useGameplaySync` (Vue) persists the rewards (gold, items, XP), the best wave and the mid-run snapshot.
 5.  **Results (`RunResultModal`)**: Displays the `lastRunResult` that `useGameplaySync` publishes after applying `run:ended` → User clicks "Return to Camp" → emits `cmd:return-to-lobby` → PhaserBridge completely stops the scene.
 
 ---
@@ -140,6 +151,7 @@ The Vue reactive store for meta-game elements.
 Managed primarily by the `PauseOverlay` component and the Bridge.
 
 - **Pause:** UI emits `cmd:pause` → `RunScene` calls `scene.pause()` → emits `run:paused`. UI shows menu.
+- **Resume of a saved run:** `cmd:start-run` carries `resumeSnapshot`; the hero is restored at the saved `heroPosition`, and loot on the ground and the `collectedLoot` record are restored from the snapshot.
 - **Resume:** UI emits `cmd:resume` → `RunScene` calls `resetAllInputs()` and `scene.resume()` → emits `run:resumed`.
 - **Restart:** UI emits `cmd:restart-run` → `RunScene` calls `restartWithData()` for a fresh scene boot (progress lost, meta-rewards kept).
 - **Surrender:** UI emits `cmd:end-run` → triggers Game Over flow (`endRun(false)`).

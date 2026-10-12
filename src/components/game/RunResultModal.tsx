@@ -130,7 +130,7 @@ export const RunResultModal = defineComponent({
 
               {/* Items */}
               {items.length > 0 ? (
-                <div class={itemsGridStyle}>
+                <div class={itemsGridStyle} data-testid="run-result-items">
                   {items.map((item, i) => {
                     const pal = rarityPalette[item.rarity]
                     return (
@@ -183,7 +183,6 @@ const overlayStyle = css({
   inset: 0,
   zIndex: zIndex.modal,
   display: "flex",
-  alignItems: "center",
   justifyContent: "center",
   background: "rgba(8, 4, 2, 0.93)",
   backdropFilter: "blur(0.375rem)",
@@ -198,6 +197,9 @@ const panelStyle = css({
   gap: spacing.xl,
   width: "100%",
   maxWidth: "32.5rem",
+  // Auto margins centre the panel but never push a tall panel's top above the overlay (unlike
+  // alignItems: center), so the title stays reachable and the overlay scrolls instead.
+  margin: "auto",
   padding: spacing.xxl,
   background: colors.bgPanel,
   border: `0.125rem solid ${colors.borderStrong}`,
@@ -359,6 +361,10 @@ const itemsGridStyle = css({
   display: "grid",
   gridTemplateColumns: "repeat(auto-fill, minmax(8.75rem, 1fr))",
   gap: spacing.sm,
+  // A long list scrolls inside the section instead of growing the whole modal past the screen.
+  maxHeight: "min(18rem, 40vh)",
+  overflowY: "auto",
+  overscrollBehavior: "contain",
 })
 
 const itemCardStyle = (bg: string, glow: string) =>

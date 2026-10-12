@@ -18,8 +18,6 @@ export const useStageManager = () => {
 
   const isStageUnlocked = (stageId: StageId): boolean => game.state.unlockedStages.includes(stageId)
 
-  const canStartRun = computed(() => isStageUnlocked(selectedStage.value))
-
   const selectStage = (stageId: StageId): void => {
     if (isStageUnlocked(stageId)) {
       game.setSelectedStage(stageId)
@@ -77,7 +75,6 @@ export const useStageManager = () => {
     unlockedStages,
     selectedStage,
     selectedDifficulty,
-    canStartRun,
     isStageUnlocked,
     selectStage,
     selectDifficulty,

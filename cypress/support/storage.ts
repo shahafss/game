@@ -73,7 +73,7 @@ export const buildSeedRunSnapshot = (overrides: Partial<MidRunSnapshot> = {}): M
 /** Builds a full weapon item literal; `baseId` is `dex_<weaponType>`. */
 export const buildWeaponItem = (
   weaponType: "sword" | "bow" | "staff",
-  overrides: Partial<Item> = {},
+  overrides: Partial<Item> = {}
 ): Item => ({
   id: `test-${weaponType}` as ItemId,
   baseId: `dex_${weaponType}`,
@@ -85,3 +85,47 @@ export const buildWeaponItem = (
   weaponType,
   ...overrides,
 })
+
+/** Catalog entries mirrored as literals (no runtime import from src/); one per distinct name. */
+const GEAR_TEMPLATES: ReadonlyArray<Pick<Item, "baseId" | "slot" | "baseStats" | "weaponType">> = [
+  {
+    baseId: "dex_sword",
+    slot: "weapon",
+    baseStats: { atk: 12, attackSpeed: 0.25 },
+    weaponType: "sword",
+  },
+  { baseId: "dex_vest", slot: "armor", baseStats: { hp: 40, def: 4, attackSpeed: 0.1 } },
+  { baseId: "dex_amulet", slot: "amulet", baseStats: { moveSpeed: 15, attackSpeed: 0.15 } },
+  { baseId: "dex_ring", slot: "ring", baseStats: { critChance: 0.1, attackSpeed: 0.1 } },
+  {
+    baseId: "dex_bow",
+    slot: "weapon",
+    baseStats: { atk: 12, attackSpeed: 0.25 },
+    weaponType: "bow",
+  },
+  {
+    baseId: "dex_staff",
+    slot: "weapon",
+    baseStats: { atk: 12, attackSpeed: 0.25 },
+    weaponType: "staff",
+  },
+]
+
+const gearTemplateIndexById = new Map<string, number>()
+
+/**
+ * Builds a common gear item with the given id. Each new id (in order of first use) gets the next
+ * catalog base, so up to six ids show different names on screen; match items by `id`, not by name.
+ */
+export const buildGearItem = (id: string): Item => {
+  const knownIndex = gearTemplateIndexById.get(id)
+  const templateIndex = knownIndex ?? gearTemplateIndexById.size % GEAR_TEMPLATES.length
+  if (knownIndex === undefined) gearTemplateIndexById.set(id, templateIndex)
+  return {
+    id: id as ItemId,
+    rarity: "common",
+    level: 1,
+    investedDiamonds: 0,
+    ...GEAR_TEMPLATES[templateIndex],
+  }
+}

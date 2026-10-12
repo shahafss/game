@@ -32,6 +32,8 @@ type AnyHandler = (payload: AnyPayload) => void
  */
 class PhaserBridge {
   private readonly handlers = new Map<BridgeEventKey, Set<AnyHandler>>()
+  // Private, but cypress/e2e/run-loot.cy.ts (camera on resume) reads it at runtime through the
+  // dev-exposed window.__bridge__; keep the field name in sync with that spec.
   private game: Phaser.Game | null = null
   private latestLoadout: HeroLoadout | null = null
 

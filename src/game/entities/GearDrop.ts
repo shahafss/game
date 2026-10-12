@@ -1,6 +1,7 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { Item, Rarity } from "@/types/item"
+import { LOOT_MAGNET_SPEED } from "@/data/loot.config"
 
 export const GEAR_DROP_TEXTURE = "gear_drop_gem"
 const GEM_SIZE = 14
@@ -47,42 +48,49 @@ export const RARITY_TINT: Record<Rarity, number> = {
   legendary: 0xe8a23a,
 }
 
+/** Lifecycle state of a ground drop (data-model "GearDrop state"). */
+export type GearDropState = "spilling" | "grounded" | "pulled" | "victoryPulled" | "collected"
+
 /**
- * A ground-placed gear item pickup. Uses an arcade physics body so the
- * player-overlap collider can detect it cheaply.
+ * A ground-placed gear item pickup. A plain sprite (no physics body): GearDropSystem decides
+ * by distance to the hero when it is pulled and collected.
  *
  * Lifecycle:
- *   spawn(x, y, item)  →  player walks over  →  collect(onComplete)  →  pool.release()
+ *   spawn(x, y, item)  →  hero within pickup radius  →  startPull()  →  collect(onComplete)  →  pool.release()
+ *   spawn + startSpill(...)  →  lands  →  grounded (same as above)
  */
 export class GearDrop implements Poolable {
-  readonly sprite: Phaser.Physics.Arcade.Sprite
+  readonly sprite: Phaser.GameObjects.Sprite
   alive = false
-  isCollected = false
+  state: GearDropState = "grounded"
   item: Item | null = null
+  /** Homing speed in px/s while pulled. */
+  pullSpeed = LOOT_MAGNET_SPEED
+  /** Where a spilling drop will land; read by the snapshot iterator while it flies. */
+  landingX = 0
+  landingY = 0
 
   constructor(scene: Phaser.Scene) {
     ensureGearDropTexture(scene)
 
-    const sprite = scene.physics.add.sprite(0, 0, GEAR_DROP_TEXTURE)
+    const sprite = scene.add.sprite(0, 0, GEAR_DROP_TEXTURE)
     sprite.setDepth(4)
     sprite.setActive(false)
     sprite.setVisible(false)
-
-    const body = sprite.body as Phaser.Physics.Arcade.Body
-    body.setSize(GEM_SIZE, GEM_SIZE)
-    body.setAllowGravity(false)
-    body.setImmovable(true)
-    body.enable = false
-
-    sprite.setDataEnabled()
-    sprite.setData("entity", this)
     this.sprite = sprite
+  }
+
+  get isCollected(): boolean {
+    return this.state === "collected"
   }
 
   spawn(x: number, y: number, item: Item): void {
     this.alive = true
-    this.isCollected = false
+    this.state = "grounded"
     this.item = item
+    this.pullSpeed = LOOT_MAGNET_SPEED
+    this.landingX = x
+    this.landingY = y
 
     const sprite = this.sprite
     sprite.setPosition(x, y)
@@ -92,31 +100,53 @@ export class GearDrop implements Poolable {
     sprite.setScale(1)
     sprite.setTint(RARITY_TINT[item.rarity])
 
-    const body = sprite.body as Phaser.Physics.Arcade.Body
-    body.enable = true
-
-    // Float/bob tween loop
-    sprite.scene.tweens.add({
-      targets: sprite,
-      y: y - 5,
-      duration: 900,
-      ease: "Sine.InOut",
-      yoyo: true,
-      repeat: -1,
-    })
+    this.startBob()
   }
 
   /**
-   * Plays a collect flash, disables the body, then calls `onComplete` when
-   * the tween finishes. The caller should emit loot and release the entity.
+   * Flies a freshly spawned drop from (fromX, fromY) to (toX, toY). It cannot be pulled until it
+   * lands (GearDropSystem then sees it as grounded).
+   */
+  startSpill(fromX: number, fromY: number, toX: number, toY: number, durationMs: number): void {
+    this.state = "spilling"
+    this.landingX = toX
+    this.landingY = toY
+
+    const sprite = this.sprite
+    sprite.scene.tweens.killTweensOf(sprite)
+    sprite.setPosition(fromX, fromY)
+    sprite.scene.tweens.add({
+      targets: sprite,
+      x: toX,
+      y: toY,
+      duration: durationMs,
+      ease: "Quad.Out",
+      onComplete: () => {
+        this.state = "grounded"
+        this.startBob()
+      },
+    })
+  }
+
+  /** Switches to homing on the hero (stops the bob). */
+  startPull(): void {
+    this.state = "pulled"
+    this.pullSpeed = LOOT_MAGNET_SPEED
+    this.sprite.scene.tweens.killTweensOf(this.sprite)
+  }
+
+  /** Switches to homing on the hero at `speed` px/s regardless of distance (victory collect). */
+  startVictoryPull(speed: number): void {
+    this.state = "victoryPulled"
+    this.pullSpeed = speed
+    this.sprite.scene.tweens.killTweensOf(this.sprite)
+  }
+
+  /**
+   * Plays the collect flash, then calls `onComplete`. The caller marks the drop `collected`
+   * and reports the loot first; `onComplete` only releases the entity.
    */
   collect(onComplete: () => void): void {
-    if (this.isCollected) return
-    this.isCollected = true
-
-    const body = this.sprite.body as Phaser.Physics.Arcade.Body
-    body.enable = false
-
     this.sprite.scene.tweens.killTweensOf(this.sprite)
     this.sprite.scene.tweens.add({
       targets: this.sprite,
@@ -131,8 +161,9 @@ export class GearDrop implements Poolable {
 
   reset(): void {
     this.alive = false
-    this.isCollected = false
+    this.state = "grounded"
     this.item = null
+    this.pullSpeed = LOOT_MAGNET_SPEED
 
     const sprite = this.sprite
     sprite.scene?.tweens?.killTweensOf(sprite)
@@ -141,8 +172,18 @@ export class GearDrop implements Poolable {
     sprite.setAlpha(1)
     sprite.setScale(1)
     sprite.clearTint()
+  }
 
-    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined
-    if (body) body.enable = false
+  // Float/bob tween loop around the current position
+  private startBob(): void {
+    const sprite = this.sprite
+    sprite.scene.tweens.add({
+      targets: sprite,
+      y: sprite.y - 5,
+      duration: 900,
+      ease: "Sine.InOut",
+      yoyo: true,
+      repeat: -1,
+    })
   }
 }

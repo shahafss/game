@@ -10,6 +10,10 @@ import {
 } from "@/composables/useGameState"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { toStageId } from "@/types/ids"
+import { createItem } from "@/data/itemFactory"
+import { ITEM_CATALOG } from "@/data/items.catalog"
+import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { normalizeSave } from "@/types/save"
 import type { MidRunSnapshot } from "@/types/save"
 
 const makeSnapshot = (): MidRunSnapshot => ({
@@ -59,5 +63,42 @@ describe("ResumeRunModal surrender", () => {
     expect(game.state.activeRun).toBeNull()
     expect(game.state.highestWave).toBe(7)
     expect(startRunListener).not.toHaveBeenCalled()
+  })
+})
+
+describe("ResumeRunModal items and skills", () => {
+  const EMPTY_TEXT = "No items yet — keep exploring!"
+  const buildItem = (catalogIndex: number) =>
+    createItem({ baseId: Object.keys(ITEM_CATALOG)[catalogIndex], rarity: "common" })
+
+  it("lists the items of the saved ledger", () => {
+    const first = buildItem(0)
+    const second = buildItem(1)
+    setActiveRun({
+      ...makeSnapshot(),
+      collectedLoot: { items: [first, second], gold: 0, diamonds: 0 },
+    })
+    mountedWrapper = mount(ResumeRunModal)
+
+    const rows = mountedWrapper.findAll('[data-testid="run-item"]')
+    expect(rows.map((row) => row.attributes("data-item-id"))).toEqual([first.id, second.id])
+  })
+
+  it("shows the empty text for a pre-005 snapshot without a ledger", () => {
+    const normalized = normalizeSave({ activeRun: makeSnapshot() })
+    if (normalized.activeRun === null) throw new Error("activeRun was dropped")
+    setActiveRun(normalized.activeRun)
+    mountedWrapper = mount(ResumeRunModal)
+
+    expect(mountedWrapper.findAll('[data-testid="run-item"]')).toHaveLength(0)
+    expect(mountedWrapper.text()).toContain(EMPTY_TEXT)
+  })
+
+  it("still renders the skill chips from the saved upgrades", () => {
+    setActiveRun({ ...makeSnapshot(), activeUpgrades: [SKILL_CATALOG[0].cardKey] })
+    mountedWrapper = mount(ResumeRunModal)
+
+    expect(mountedWrapper.text()).toContain("Skills Acquired")
+    expect(mountedWrapper.text()).toContain(SKILL_CATALOG[0].title)
   })
 })

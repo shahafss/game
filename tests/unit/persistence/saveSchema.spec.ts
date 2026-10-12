@@ -377,3 +377,57 @@ describe("MidRunSnapshot — pendingLevelUpChoices", () => {
     expect(result.activeRun.pendingLevelUpChoices).toBeNull()
   })
 })
+
+describe("normalizeSave — collectedLoot (feature 005)", () => {
+  const emptyLoot = { items: [], gold: 0, diamonds: 0 }
+
+  it("defaults a missing collectedLoot to an empty record", () => {
+    const result = normalizeSave({ ...makeFullSave(), activeRun: makeSnapshot() })
+    expect(result.activeRun?.collectedLoot).toEqual(emptyLoot)
+  })
+
+  it("defaults a missing items array to []", () => {
+    const malformed = { gold: 5, diamonds: 1 } as unknown as MidRunSnapshot["collectedLoot"]
+    const result = normalizeSave({
+      ...makeFullSave(),
+      activeRun: makeSnapshot({ collectedLoot: malformed }),
+    })
+    expect(result.activeRun?.collectedLoot).toEqual({ items: [], gold: 5, diamonds: 1 })
+  })
+
+  it.each([
+    { label: "NaN", value: Number.NaN },
+    { label: "Infinity", value: Number.POSITIVE_INFINITY },
+    { label: "negative", value: -4 },
+  ])("turns a $label gold or diamonds value into 0", ({ value }) => {
+    const result = normalizeSave({
+      ...makeFullSave(),
+      activeRun: makeSnapshot({ collectedLoot: { items: [], gold: value, diamonds: value } }),
+    })
+    expect(result.activeRun?.collectedLoot).toEqual(emptyLoot)
+  })
+
+  it("round-trips chest loot and collectedLoot through JSON unchanged", () => {
+    const snapshot = makeSnapshot({
+      loot: [{ type: "chest", x: 10, y: 20 }],
+      collectedLoot: { items: [makeItem({ id: toItemId("got-1") })], gold: 50, diamonds: 2 },
+    })
+    const save = { ...makeFullSave(), activeRun: snapshot }
+    const parsed: unknown = JSON.parse(JSON.stringify(save))
+    const restored = normalizeSave(parsed as Partial<SaveFileV1>)
+    expect(restored.activeRun).toEqual(snapshot)
+  })
+
+  it("keeps activeRun null when there is no run", () => {
+    const result = normalizeSave({ ...makeFullSave(), activeRun: null })
+    expect(result.activeRun).toBeNull()
+  })
+
+  it("leaves every other field of a pre-005 save unchanged (lock)", () => {
+    const base = makeSnapshot()
+    const result = normalizeSave({ ...makeFullSave(), activeRun: base })
+    expect(result.activeRun).toEqual({ ...base, collectedLoot: emptyLoot })
+    expect(result.gold).toBe(250)
+    expect(result.inventory).toHaveLength(3)
+  })
+})

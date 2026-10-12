@@ -63,35 +63,23 @@ export const ensureChestTexture = (scene: Phaser.Scene): void => {
 }
 
 /**
- * A pooled Chest that sits at its spawn position until the player walks
- * into it. On `open()` a brief scale-flash-fade tween plays, then the
- * completion callback fires so the caller can roll loot and release
+ * A pooled Chest that sits at its spawn position (a plain sprite, no physics body) until
+ * BossDirector finds the hero within the pickup radius. On `open()` a brief scale-flash-fade
+ * tween plays, then the completion callback fires so the caller can roll loot and release
  * the entity back to the pool.
- *
- * Physics body is immovable and immediately disabled in `open()` so the
- * overlap fires at most once.
  */
 export class Chest implements Poolable {
-  readonly sprite: Phaser.Physics.Arcade.Sprite
+  readonly sprite: Phaser.GameObjects.Sprite
   alive = false
   isOpen = false
 
   constructor(scene: Phaser.Scene) {
     ensureChestTexture(scene)
 
-    const sprite = scene.physics.add.sprite(0, 0, CHEST_TEXTURE)
+    const sprite = scene.add.sprite(0, 0, CHEST_TEXTURE)
     sprite.setDepth(5)
     sprite.setActive(false)
     sprite.setVisible(false)
-
-    const body = sprite.body as Phaser.Physics.Arcade.Body
-    body.setSize(CHEST_W - 4, CHEST_H - 4)
-    body.setAllowGravity(false)
-    body.setImmovable(true)
-    body.enable = false
-
-    sprite.setDataEnabled()
-    sprite.setData("entity", this)
     this.sprite = sprite
   }
 
@@ -105,22 +93,15 @@ export class Chest implements Poolable {
     sprite.setAlpha(1)
     sprite.setScale(1)
     sprite.clearTint()
-
-    const body = sprite.body as Phaser.Physics.Arcade.Body
-    body.enable = true
   }
 
   /**
-   * Plays the open animation, disables the physics body so the overlap
-   * can't fire again, then calls `onComplete` after the tween finishes.
-   * Callers should roll loot and release the chest inside `onComplete`.
+   * Plays the open animation, then calls `onComplete` after the tween finishes. `isOpen`
+   * blocks a second open. Callers should roll loot and release the chest inside `onComplete`.
    */
   open(onComplete: () => void): void {
     if (this.isOpen) return
     this.isOpen = true
-
-    const body = this.sprite.body as Phaser.Physics.Arcade.Body
-    body.enable = false
 
     this.sprite.scene.tweens.add({
       targets: this.sprite,
@@ -142,7 +123,5 @@ export class Chest implements Poolable {
     sprite.setAlpha(1)
     sprite.setScale(1)
     sprite.clearTint()
-    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined
-    if (body) body.enable = false
   }
 }
