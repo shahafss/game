@@ -1,7 +1,7 @@
 import type { SkillCard } from "@/types/skills"
-import type { Item, WeaponType } from "@/types/item"
+import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
-import type { StageId } from "@/types/ids"
+import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { CharacterStats } from "@/types/character"
 import type { MidRunSnapshot } from "@/types/save"
@@ -25,6 +25,17 @@ export interface RunRewards {
   currency: CurrencyDelta
   items: Item[]
   xp: number
+}
+
+/**
+ * Hero data Phaser needs, sent by Vue on cmd:sync-loadout (Constitution I: Phaser never reads
+ * useGameState).
+ */
+export interface HeroLoadout {
+  heroId: string
+  stats: CharacterStats
+  inventory: readonly Item[]
+  equipped: Partial<Record<EquipSlot, ItemId>>
 }
 
 /**
@@ -61,6 +72,12 @@ export interface BridgeEventMap {
     rewards: RunRewards
     victory: boolean
     stageId: StageId | null
+    /**
+     * Gold from enemy kills this run (incl. a resumed snapshot's collectedGold). Applied by Vue
+     * at run end; chest and drop gold were already granted mid-run via meta:loot-granted, so
+     * rewards.currency.gold is display-only.
+     */
+    killGold: number
   }
   "run:stats-changed": { stats: CharacterStats }
   "run:weapons-changed": {
@@ -69,8 +86,8 @@ export interface BridgeEventMap {
   "run:skill-mega": { weaponId: string }
   "run:input-reset": Record<string, never>
   /**
-   * Emitted by RunScene.saveHeartbeatSnapshot() after every save, carrying the
-   * exact MidRunSnapshot that was handed to setActiveRun().
+   * Emitted by RunScene.saveHeartbeatSnapshot() on every mid-run save, carrying the
+   * MidRunSnapshot that useGameplaySync saves with setActiveRun().
    */
   "run:heartbeat": { snapshot: MidRunSnapshot }
   /**
@@ -95,6 +112,7 @@ export interface BridgeEventMap {
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
   }
+  "cmd:sync-loadout": HeroLoadout
   "cmd:restart-run": Record<string, never>
   "cmd:return-to-lobby": Record<string, never>
   "cmd:end-run": Record<string, never>

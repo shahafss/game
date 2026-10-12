@@ -1,4 +1,4 @@
-import { defineComponent } from "vue"
+import { defineComponent, onUnmounted } from "vue"
 import { css } from "@emotion/css"
 import { colors, zIndex } from "@/styles/tokens"
 import { Battlefield } from "@/components/game/Battlefield"
@@ -8,10 +8,15 @@ import { RunResultModal } from "@/components/game/RunResultModal"
 import { PauseOverlay } from "@/components/game/PauseOverlay"
 import { PerformanceOverlay } from "@/components/game/PerformanceOverlay"
 import { useRunSession } from "@/composables/useRunSession"
+import { installGameplaySync } from "@/composables/useGameplaySync"
 
 const App = defineComponent({
   name: "App",
   setup() {
+    // Single owner of every persistent write a run causes (Constitution I/II)
+    const disposeGameplaySync = installGameplaySync()
+    onUnmounted(disposeGameplaySync)
+
     const { inRun } = useRunSession()
 
     return () => (
@@ -43,7 +48,7 @@ const App = defineComponent({
         {/* Pause overlay — always mounted, shows itself on run:paused */}
         <PauseOverlay />
 
-        {/* Post-run summary — shows itself on run:ended, triggers lobby return */}
+        {/* Post-run summary — shows the result the gameplay sync publishes, triggers lobby return */}
         <RunResultModal />
 
         {/* Dev-only overlay — mounted above all layers so the Stats toggle

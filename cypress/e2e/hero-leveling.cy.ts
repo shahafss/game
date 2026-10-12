@@ -7,12 +7,14 @@
  *    app derives level 4 from XP);
  *  - the lobby card shows the derived level and no stat chips (removed 2026-10-12);
  *  - a real run that crosses a level boundary shows "Level up!" on the results screen
- *    (RunScene awards the XP before it emits `run:ended`), updates the lobby card without a
+ *    (the Vue gameplay sync awards the XP on `run:ended`), updates the lobby card without a
  *    reload, and saves the new level.
  */
 
 import type { BridgeEventMap } from "../../src/types/events"
 import { getBridge } from "../support/bridge"
+import type { Item } from "../../src/types/item"
+import type { ItemId } from "../../src/types/ids"
 import { buildSeedRunSnapshot, buildSeedSave, readSave, seedSave } from "../support/storage"
 
 const RUN_START_TIMEOUT_MS = 15000
@@ -24,6 +26,25 @@ type HpChangedPayload = BridgeEventMap["run:hp-changed"]
 type RunEndedPayload = BridgeEventMap["run:ended"]
 
 const levelFourWarriorProgression = { warrior: { xp: 3000, level: 3 } }
+
+/** A level 4 Mage: 100 base HP + 3 * 2 level HP (the Mage has no archetype HP bonus). */
+const LEVEL_FOUR_MAGE_MAX_HP = 106
+const BASE_MAX_HP = 100
+
+/**
+ * Catalog base `dex_vest` (armor) at level 0 and common rarity. `baseStats` are the catalog
+ * stats times the common multiplier of 1.0, so they equal the catalog values.
+ */
+const VEST_HP = 40
+const vestItem: Item = {
+  id: "test-vest" as ItemId,
+  baseId: "dex_vest",
+  slot: "armor",
+  rarity: "common",
+  level: 0,
+  baseStats: { hp: VEST_HP, def: 4, attackSpeed: 0.1 },
+  investedDiamonds: 0,
+}
 
 /**
  * Resolves with the next `run:hp-changed` payload. The first emit happens in
@@ -141,5 +162,55 @@ describe("Hero leveling", () => {
       const save = readSave(win)
       expect(save?.heroProgression.warrior?.level, "saved Warrior level").to.equal(2)
     })
+  })
+
+  // The engine booted with the Warrior selected, so these cases change the hero after
+  // RunScene.create() ran and prove the live cmd:sync-loadout path (US3-1, US3-2).
+  it("a hero selected in the lobby starts the run with its own stats", () => {
+    cy.visit("/", {
+      onBeforeLoad: seedSave(
+        buildSeedSave({ heroProgression: { mage: { xp: 3000, level: 4 } } })
+      ),
+    })
+    cy.get('[data-testid="home-root"]').should("be.visible")
+
+    let firstHp: Promise<HpChangedPayload>
+    cy.window().then((win) => {
+      firstHp = nextHpChanged(win)
+    })
+    cy.startRun({ heroId: "mage" })
+
+    cy.then(() => cy.wrap<Promise<HpChangedPayload>, HpChangedPayload>(firstHp)).then(
+      (payload) => {
+        // Warrior stats would give 184 and a missing loadout would give 100.
+        expect(payload.max, "max HP of the first run:hp-changed").to.equal(LEVEL_FOUR_MAGE_MAX_HP)
+      }
+    )
+  })
+
+  it("gear equipped on the hero chosen in the lobby is in the run", () => {
+    cy.visit("/", {
+      onBeforeLoad: seedSave(
+        buildSeedSave({
+          inventory: [vestItem],
+          heroEquipment: { mage: { armor: vestItem.id } },
+        })
+      ),
+    })
+    cy.get('[data-testid="home-root"]').should("be.visible")
+
+    let firstHp: Promise<HpChangedPayload>
+    cy.window().then((win) => {
+      firstHp = nextHpChanged(win)
+    })
+    cy.startRun({ heroId: "mage" })
+
+    cy.then(() => cy.wrap<Promise<HpChangedPayload>, HpChangedPayload>(firstHp)).then(
+      (payload) => {
+        expect(payload.max, "max HP of the first run:hp-changed").to.equal(
+          BASE_MAX_HP + VEST_HP
+        )
+      }
+    )
   })
 })

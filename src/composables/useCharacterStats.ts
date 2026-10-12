@@ -3,8 +3,8 @@ import type { ItemId } from "@/types/ids"
 import type { Item, EquipSlot } from "@/types/item"
 import { EQUIP_SLOTS } from "@/types/item"
 import type { CharacterStats, StatBlock, StatKey } from "@/types/character"
-import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock, addStatBlocks } from "@/types/character"
-import { PASSIVE_SKILL_NODES } from "@/data/passiveSkills.config"
+import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock } from "@/types/character"
+import { computePassiveBonus } from "@/data/passiveSkills.config"
 import { getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
 
@@ -40,17 +40,6 @@ const findItemById = (inventory: readonly Item[], id: ItemId | undefined): Item 
     if (item.id === id) return item
   }
   return undefined
-}
-
-/** Sum the effect StatBlocks of all unlocked passive nodes. */
-export const computePassiveBonus = (skillTree: Record<string, boolean>): StatBlock => {
-  const mods: StatBlock[] = []
-  for (const node of PASSIVE_SKILL_NODES) {
-    if (skillTree[node.id]) {
-      mods.push(node.effect)
-    }
-  }
-  return addStatBlocks(...mods)
 }
 
 export const computeCharacterStats = (context: StatsContext): CharacterStats => {

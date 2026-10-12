@@ -103,7 +103,8 @@ export const PauseOverlay = defineComponent({
     const handleSurrender = (): void => {
       visible.value = false
       acquiredSkills.value = []
-      // cmd:end-run triggers RunScene.endRun() → run:ended → RunResultModal
+      // cmd:end-run triggers RunScene.endRun() → run:ended → useGameplaySync applies the outcome
+      // → RunResultModal displays it
       try {
         bridge.emit("cmd:end-run", {})
       } catch (err) {

@@ -1,15 +1,16 @@
 <!--
 Sync Impact Report
-- Version change: template (unversioned) → 1.0.0
-- Principles defined (new):
-  I. Bridge-Only Boundary (NON-NEGOTIABLE)
-  II. State Ownership & Save Integrity
-  III. Test-First & Regression Safety (NON-NEGOTIABLE)
-  IV. Strict TypeScript & House Style
-  V. Mobile-First Performance
-  VI. Simplicity & Small Systems
-- Added sections: Technology & Platform Constraints; Development Workflow & Quality Gates; Governance
-- Removed sections: none (initial ratification)
+- Version change: 1.0.0 → 1.1.0 (MINOR: materially changed guidance — the legacy exemption is
+  gone and the boundary is now enforced automatically)
+- Modified principles:
+  I. Bridge-Only Boundary (NON-NEGOTIABLE): "Legacy debt" bullet removed (feature 004
+  cleared every violation; SkillTreeSystem was deleted as dead code); the import rule now
+  matches the enforced lint rule (Vue code may import nothing under src/game/ except
+  PhaserBridge; src/game/ may not import vue or @vue/*); shared modules src/data/ and src/types/
+  MUST stay free of vue, phaser and either side's code; enforcement by eslint.config.js +
+  boundaryGuard.spec.ts added.
+- Added sections: none
+- Removed sections: none
 - Templates: plan-template.md, spec-template.md, tasks-template.md read the constitution at
   runtime; no template edits required (✅ compatible)
 - Deferred TODOs: none
@@ -24,15 +25,15 @@ Sync Impact Report
 - Vue (UI and meta game) and Phaser (gameplay) MUST communicate only through
   `src/game/PhaserBridge.ts`. Vue emits `cmd:*`; Phaser emits `run:*` and `meta:*`. Every event
   and payload MUST be declared in `BridgeEventMap` (`src/types/events.ts`).
-- Code under `src/game/` MUST NOT import from `src/components/` or `src/composables/`. Code under
-  `src/components/` and `src/composables/` MUST NOT import scenes, systems, entities, or pools;
-  the only allowed Vue-side import from `src/game/` is `PhaserBridge`.
+- Code under `src/game/` MUST NOT import from `src/components/`, `src/composables/`, `src/App`,
+  or `vue` (including `@vue/*`). Vue code (`src/components/`, `src/composables/`, `src/App.tsx`,
+  `src/main.ts`) MUST NOT import anything under `src/game/` except `PhaserBridge`.
 - Shared pure modules (`src/types/`, `src/data/`, and pure helpers with no Vue or Phaser
-  dependency) MAY be imported by both sides.
-- Legacy debt: `RunScene`, `SpecialSkillSystem`, `GearDropSystem`, `LootSystem`, and
-  `SkillTreeSystem` currently import composables. New work MUST NOT add violations, and a
-  feature that modifies one of these files SHOULD remove its violation or record why not in
-  the plan's Complexity Tracking.
+  dependency, such as `src/styles/tokens`) MAY be imported by both sides. `src/data/` and
+  `src/types/` MUST NOT import `vue` (including `@vue/*`), `phaser`, or either side's code.
+- Enforced by the `no-restricted-imports` rules in `eslint.config.js` (all three directions) and
+  `tests/unit/ci/boundaryGuard.spec.ts`; there are no exemptions (the rule's known blind spots,
+  such as dynamic `import()`, are listed in `eslint.config.js`).
 
 Rationale: a single typed seam keeps the engine replaceable and testable, and it is the
 prerequisite for cloud sync, where every persistent write needs one path.
@@ -132,4 +133,4 @@ Rationale: a solo project stays maintainable only if every file earns its place.
   version: MAJOR for removed or redefined principles, MINOR for new principles or materially
   expanded guidance, PATCH for clarifications.
 
-**Version**: 1.0.0 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-10-10
+**Version**: 1.1.0 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-10-12

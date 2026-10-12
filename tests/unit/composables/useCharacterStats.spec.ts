@@ -1,12 +1,12 @@
 import { describe, it, expect } from "vitest"
 import {
   scaleItemStats,
-  computePassiveBonus,
   computeCharacterStats,
   breakdownCharacterStats,
   LEVEL_SCALE_PER_LEVEL,
   type StatsContext,
 } from "@/composables/useCharacterStats"
+import { computePassiveBonus } from "@/data/passiveSkills.config"
 import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
 import { HERO_CONFIGS, computeHeroLevelBonus } from "@/data/heroes.config"
 import { toItemId } from "@/types/ids"

@@ -1,10 +1,16 @@
+// Every installGameplaySync() in this file MUST be disposed in afterEach: tests/setup.ts's
+// phaserBridge.clear() removes the bridge handlers but not the module's install state, so a
+// missing dispose makes the next test's install a silent no-op.
+
 import { describe, it, expect, beforeEach, afterEach } from "vitest"
 import { nextTick } from "vue"
 import { mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { RunResultModal } from "@/components/game/RunResultModal"
+import { installGameplaySync } from "@/composables/useGameplaySync"
 import { addHeroXp, resetProgress, useGameState } from "@/composables/useGameState"
 import { phaserBridge } from "@/game/PhaserBridge"
+import type { BridgeEventMap } from "@/types/events"
 
 let mountedWrapper: VueWrapper | null = null
 
@@ -17,25 +23,42 @@ afterEach(() => {
   mountedWrapper = null
 })
 
-/**
- * Mounts the modal, then emulates `RunScene.endRun()`: the XP is awarded to the selected hero
- * first, and only then `run:ended` is emitted with the same amount in `rewards.xp`.
- */
-const endRunWithXp = async (startingXp: number, awardedXp: number): Promise<VueWrapper> => {
-  addHeroXp(useGameState().state.selectedHeroId, startingXp)
-  mountedWrapper = mount(RunResultModal)
-  addHeroXp(useGameState().state.selectedHeroId, awardedXp)
-  phaserBridge.emit("run:ended", {
-    survivedWaves: 3,
-    victory: false,
-    stageId: null,
-    rewards: { currency: {}, items: [], xp: awardedXp },
-  })
-  await nextTick()
-  return mountedWrapper
-}
+const makeRunEnded = (
+  awardedXp: number,
+  overrides: Partial<BridgeEventMap["run:ended"]> = {}
+): BridgeEventMap["run:ended"] => ({
+  survivedWaves: 3,
+  victory: false,
+  stageId: null,
+  killGold: 0,
+  rewards: { currency: {}, items: [], xp: awardedXp },
+  ...overrides,
+})
 
 describe("RunResultModal level-up", () => {
+  let disposeSync: () => void = () => {}
+
+  beforeEach(() => {
+    disposeSync = installGameplaySync()
+  })
+
+  afterEach(() => {
+    disposeSync()
+  })
+
+  /**
+   * Sets the starting XP, mounts the modal and emits only `run:ended`. The award now comes from
+   * useGameplaySync, so the test no longer pre-applies XP (feature 004: the old ordering
+   * dependency is gone).
+   */
+  const endRunWithXp = async (startingXp: number, awardedXp: number): Promise<VueWrapper> => {
+    addHeroXp(useGameState().state.selectedHeroId, startingXp)
+    mountedWrapper = mount(RunResultModal)
+    phaserBridge.emit("run:ended", makeRunEnded(awardedXp))
+    await nextTick()
+    return mountedWrapper
+  }
+
   it("shows Level up! with the new level when a run raises the level", async () => {
     const wrapper = await endRunWithXp(1900, 200)
 
@@ -62,5 +85,36 @@ describe("RunResultModal level-up", () => {
 
     expect(wrapper.find('[data-testid="run-result-modal"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-result-level-up"]').exists()).toBe(false)
+  })
+
+  it("shows when lastRunResult changes", async () => {
+    mountedWrapper = mount(RunResultModal)
+
+    phaserBridge.emit("run:ended", makeRunEnded(50))
+    await nextTick()
+    expect(mountedWrapper.find('[data-testid="run-result-modal"]').exists()).toBe(true)
+
+    await mountedWrapper.get('[data-testid="run-result-return"]').trigger("click")
+    expect(mountedWrapper.find('[data-testid="run-result-modal"]').exists()).toBe(false)
+
+    phaserBridge.emit("run:ended", makeRunEnded(50))
+    await nextTick()
+    expect(mountedWrapper.find('[data-testid="run-result-modal"]').exists()).toBe(true)
+  })
+})
+
+describe("RunResultModal is display-only", () => {
+  it("writes nothing and stays hidden on run:ended when no sync is installed", async () => {
+    const game = useGameState()
+    const xpBefore = game.state.heroProgression[game.state.selectedHeroId]?.xp ?? 0
+    mountedWrapper = mount(RunResultModal)
+
+    phaserBridge.emit("run:ended", makeRunEnded(200, { survivedWaves: 6 }))
+    await nextTick()
+
+    expect(game.state.heroProgression[game.state.selectedHeroId]?.xp ?? 0).toBe(xpBefore)
+    expect(game.state.highestWave).toBe(0)
+    expect(game.state.passivePoints).toBe(0)
+    expect(mountedWrapper.find('[data-testid="run-result-modal"]').exists()).toBe(false)
   })
 })

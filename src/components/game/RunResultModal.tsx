@@ -1,11 +1,8 @@
-import { defineComponent, ref, onMounted } from "vue"
+import { defineComponent, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
-import { useStageManager } from "@/composables/useStageManager"
-import { useGameState } from "@/composables/useGameState"
-import type { Difficulty } from "@/types/stages"
-import { heroLevelFromXp } from "@/data/heroes.config"
+import { useRunResult } from "@/composables/useGameplaySync"
 import {
   colors,
   fontSize,
@@ -16,110 +13,32 @@ import {
   zIndex,
   rarityPalette,
 } from "@/styles/tokens"
-import type { Item } from "@/types/item"
-
-interface RunSummary {
-  survivedWaves: number
-  items: Item[]
-  gold: number
-  diamonds: number
-  passivePointsEarned: number
-  victory: boolean
-  /** The hero's new level when this run raised it, otherwise null. */
-  levelUpTo: number | null
-}
-
-/**
- * Passive points awarded at the end of a run, scaled by waves survived
- * and a hard-mode bonus. Min: 1 point for any completion.
- */
-const computePassivePointsReward = (survivedWaves: number, difficulty: Difficulty): number => {
-  let points = survivedWaves >= 1 ? 1 : 0
-  if (survivedWaves >= 5) points += 1
-  if (survivedWaves >= 10) points += 1
-  if (survivedWaves >= 20) points += 1
-  if (difficulty === "hard") points += 1
-  return points
-}
 
 /**
  * RunResultModal — full-screen post-run summary.
  *
- * Appears when `run:ended` fires. Displays:
+ * Shows itself when `useGameplaySync` publishes a new `lastRunResult`. Displays:
  *   - Waves survived badge
  *   - List of items collected from chests (rarity-coloured)
  *   - Gold and Diamond totals
- * All loot has already been persisted to useGameState by this point.
- * The modal is purely informational — no user action grants currency.
+ * The modal is display-only: every persistent write for the run was already applied by
+ * useGameplaySync, and no user action here grants currency.
  */
 export const RunResultModal = defineComponent({
   name: "RunResultModal",
   setup() {
     const bridge = useBridge()
     const runSession = useRunSession()
-    const stageManager = useStageManager()
-    const game = useGameState()
+    const { lastRunResult } = useRunResult()
     const visible = ref(false)
-    const newlyUnlockedStages = ref<string[]>([])
-    const summary = ref<RunSummary>({
-      survivedWaves: 0,
-      items: [],
-      gold: 0,
-      diamonds: 0,
-      passivePointsEarned: 0,
-      victory: false,
-      levelUpTo: null,
-    })
 
-    onMounted(() => {
-      bridge.on("run:ended", (event) => {
-        const passivePointsEarned = computePassivePointsReward(
-          event.survivedWaves,
-          game.state.selectedDifficulty
-        )
-
-        // Relies on RunScene.endRun() calling addHeroXp() before it emits run:ended, so the
-        // hero's saved XP already includes this run's reward; the level before the run is
-        // derived by subtracting that reward again.
-        const xpAfter = game.state.heroProgression[game.state.selectedHeroId]?.xp ?? 0
-        const levelAfter = heroLevelFromXp(xpAfter)
-        const levelBefore = heroLevelFromXp(Math.max(0, xpAfter - event.rewards.xp))
-
-        summary.value = {
-          survivedWaves: event.survivedWaves,
-          items: event.rewards.items ?? [],
-          gold: event.rewards.currency?.gold ?? 0,
-          diamonds: event.rewards.currency?.diamonds ?? 0,
-          passivePointsEarned,
-          victory: event.victory,
-          levelUpTo: levelAfter > levelBefore ? levelAfter : null,
-        }
-
-        game.recordHighestWave(event.survivedWaves)
-        game.grantPassivePoints(passivePointsEarned)
-
-        // Unlock the next stage explicitly on victory (regardless of
-        // highestWave thresholds) then evaluate any condition-based
-        // unlocks on top.
-        const newlyUnlockedIds = new Set<string>()
-        if (event.victory && event.stageId) {
-          const next = stageManager.markStageCompleted(event.stageId)
-          if (next) newlyUnlockedIds.add(next)
-        }
-        for (const id of stageManager.evaluateUnlocks()) {
-          newlyUnlockedIds.add(id)
-        }
-        newlyUnlockedStages.value = Array.from(newlyUnlockedIds).map((id) => {
-          const stage = stageManager.getStage(id)
-          return stage?.name ?? id
-        })
-        visible.value = true
-      })
+    watch(lastRunResult, (result, previous) => {
+      if (result === null || result.seq === previous?.seq) return
+      visible.value = true
     })
 
     const handleContinue = (): void => {
       visible.value = false
-      newlyUnlockedStages.value = []
       // Reset Vue run state first so the UI is already in "lobby" mode before
       // Phaser's synchronous shutdown cascade runs (prevents stale HUD flicker).
       runSession.endRun()
@@ -142,11 +61,19 @@ export const RunResultModal = defineComponent({
     }
 
     return () => {
-      if (!visible.value) return null
+      const result = lastRunResult.value
+      if (!visible.value || result === null) return null
 
-      const { survivedWaves, items, gold, diamonds, passivePointsEarned, victory, levelUpTo } =
-        summary.value
-      const unlocked = newlyUnlockedStages.value
+      const {
+        survivedWaves,
+        items,
+        gold,
+        diamonds,
+        passivePointsEarned,
+        victory,
+        levelUpTo,
+        newlyUnlockedStageNames: unlocked,
+      } = result
 
       return (
         <div class={overlayStyle} data-testid="run-result-modal">

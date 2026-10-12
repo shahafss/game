@@ -129,6 +129,7 @@ describe("HudLayer developer stats panel", () => {
       rewards: { currency: {}, items: [], xp: 0 },
       victory: false,
       stageId: null,
+      killGold: 0,
     })
     await nextTick()
     expect(readAtkPill()).toBe(gearOnlyAtk)
