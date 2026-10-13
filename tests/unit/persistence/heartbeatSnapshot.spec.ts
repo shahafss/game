@@ -62,6 +62,7 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
 
   bossDir: {
     forEachAliveChest: vi.fn(),
+    forEachAliveBoss: vi.fn(),
   },
 
   ledger: {
@@ -116,6 +117,7 @@ describe("buildHeartbeatSnapshot", () => {
             cb(500, 600)
             cb(-40, 70)
           }),
+          forEachAliveBoss: vi.fn(),
         },
       })
     )
@@ -124,6 +126,21 @@ describe("buildHeartbeatSnapshot", () => {
       { type: "chest", x: 500, y: 600 },
       { type: "chest", x: -40, y: 70 },
     ])
+  })
+
+  it("writes every alive boss into enemies after the regular enemies", () => {
+    const snap = buildHeartbeatSnapshot(
+      makeContext({
+        bossDir: {
+          forEachAliveChest: vi.fn(),
+          forEachAliveBoss: vi.fn((cb: (x: number, y: number, hp: number) => void) => {
+            cb(640, -120, 450)
+          }),
+        },
+      })
+    )
+    expect(snap.enemies).toHaveLength(3)
+    expect(snap.enemies[2]).toEqual({ archetypeId: "boss", isElite: false, x: 640, y: -120, hp: 450 })
   })
 
   it("copies the ledger snapshot into collectedLoot", () => {
@@ -184,7 +201,7 @@ describe("buildHeartbeatSnapshot", () => {
       enemies: { all: [] },
       xpSystem: { forEachAliveGem: vi.fn() },
       gearDrops: { forEachAliveDrop: vi.fn() },
-      bossDir: { forEachAliveChest: vi.fn() },
+      bossDir: { forEachAliveChest: vi.fn(), forEachAliveBoss: vi.fn() },
     }))
     expect(snap.enemies).toHaveLength(0)
     expect(snap.loot).toHaveLength(0)
