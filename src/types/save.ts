@@ -37,6 +37,17 @@ export interface ChestLootSnapshot {
 
 export type LootSnapshot = XpLootSnapshot | GearLootSnapshot | ChestLootSnapshot
 
+/** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
+export interface RunLootSnapshot {
+  /** ReadonlyArray like the other snapshot arrays: the saved run is read through a readonly state. */
+  items: ReadonlyArray<Item>
+  gold: number
+  diamonds: number
+}
+
+/** Reports loot that was just granted; the payload has the ledger's shape. */
+export type LootCollectedCallback = (loot: RunLootSnapshot) => void
+
 export interface MidRunSnapshot {
   stageId: StageId
   difficulty: Difficulty
@@ -54,6 +65,8 @@ export interface MidRunSnapshot {
   pendingLevelUpChoices: ReadonlyArray<string> | null
   /** Weapon equipped at snapshot time — used to restore the BasicAttackSystem on resume. */
   equippedWeapon?: EquippedWeaponInfo
+  /** Whole-run record of loot granted mid-run. Missing in pre-005 saves (normalized). */
+  collectedLoot?: RunLootSnapshot
 }
 
 export const SAVE_VERSION = 1 as const
@@ -144,6 +157,22 @@ const normalizeHeroProgression = (raw: unknown): Record<string, HeroProgressionE
   return normalized
 }
 
+const toNonNegativeNumber = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0
+
+/** A missing or malformed record becomes empty; bad numbers become 0. Never throws. */
+const normalizeCollectedLoot = (raw: unknown): RunLootSnapshot => {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return { items: [], gold: 0, diamonds: 0 }
+  }
+  const candidate = raw as { items?: unknown; gold?: unknown; diamonds?: unknown }
+  return {
+    items: Array.isArray(candidate.items) ? (candidate.items as Item[]) : [],
+    gold: toNonNegativeNumber(candidate.gold),
+    diamonds: toNonNegativeNumber(candidate.diamonds),
+  }
+}
+
 /** Fill in defaults for fields added after initial V1 release. */
 export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
   ...createEmptySave(),
@@ -168,6 +197,7 @@ export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
         enemies: save.activeRun.enemies ?? [],
         loot: save.activeRun.loot ?? [],
         pendingLevelUpChoices: save.activeRun.pendingLevelUpChoices ?? null,
+        collectedLoot: normalizeCollectedLoot(save.activeRun.collectedLoot),
       }
     : null,
 })

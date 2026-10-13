@@ -9,6 +9,7 @@ import { PauseOverlay } from "@/components/game/PauseOverlay"
 import { PerformanceOverlay } from "@/components/game/PerformanceOverlay"
 import { useRunSession } from "@/composables/useRunSession"
 import { installGameplaySync } from "@/composables/useGameplaySync"
+import { installSaveOnHide } from "@/composables/useGameState"
 
 const App = defineComponent({
   name: "App",
@@ -16,6 +17,8 @@ const App = defineComponent({
     // Single owner of every persistent write a run causes (Constitution I/II)
     const disposeGameplaySync = installGameplaySync()
     onUnmounted(disposeGameplaySync)
+    const disposeSaveOnHide = installSaveOnHide()
+    onUnmounted(disposeSaveOnHide)
 
     const { inRun } = useRunSession()
 

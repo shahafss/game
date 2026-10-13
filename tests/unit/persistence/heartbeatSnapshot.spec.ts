@@ -60,6 +60,14 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
     }),
   },
 
+  bossDir: {
+    forEachAliveChest: vi.fn(),
+  },
+
+  ledger: {
+    toSnapshot: vi.fn(() => ({ items: [], gold: 0, diamonds: 0 })),
+  },
+
   ...overrides,
 })
 
@@ -98,6 +106,42 @@ describe("buildHeartbeatSnapshot", () => {
     expect(snap.loot[0]).toEqual({ type: "xp", value: 5, x: 100, y: 200 })
     expect(snap.loot[1]).toEqual({ type: "xp", value: 10, x: 120, y: 210 })
     expect(snap.loot[2]).toMatchObject({ type: "gear", x: 300, y: 180 })
+  })
+
+  it("writes every alive chest into loot", () => {
+    const snap = buildHeartbeatSnapshot(
+      makeContext({
+        bossDir: {
+          forEachAliveChest: vi.fn((cb: (x: number, y: number) => void) => {
+            cb(500, 600)
+            cb(-40, 70)
+          }),
+        },
+      })
+    )
+    const chests = snap.loot.filter((entry) => entry.type === "chest")
+    expect(chests).toEqual([
+      { type: "chest", x: 500, y: 600 },
+      { type: "chest", x: -40, y: 70 },
+    ])
+  })
+
+  it("copies the ledger snapshot into collectedLoot", () => {
+    const item: Item = {
+      id: "item-got-1" as ItemId,
+      baseId: "iron_sword",
+      slot: "weapon",
+      rarity: "common",
+      level: 1,
+      baseStats: { atk: 5 },
+      investedDiamonds: 0,
+      weaponType: "sword",
+    }
+    const collected = { items: [item], gold: 40, diamonds: 3 }
+    const snap = buildHeartbeatSnapshot(
+      makeContext({ ledger: { toSnapshot: vi.fn(() => collected) } })
+    )
+    expect(snap.collectedLoot).toEqual(collected)
   })
 
   it("preserves equippedWeapon from context", () => {
@@ -140,6 +184,7 @@ describe("buildHeartbeatSnapshot", () => {
       enemies: { all: [] },
       xpSystem: { forEachAliveGem: vi.fn() },
       gearDrops: { forEachAliveDrop: vi.fn() },
+      bossDir: { forEachAliveChest: vi.fn() },
     }))
     expect(snap.enemies).toHaveLength(0)
     expect(snap.loot).toHaveLength(0)

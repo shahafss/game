@@ -74,7 +74,7 @@ export interface BridgeEventMap {
     stageId: StageId | null
     /**
      * Gold from enemy kills this run (incl. a resumed snapshot's collectedGold). Applied by Vue
-     * at run end; chest and drop gold were already granted mid-run via meta:loot-granted, so
+     * at run end; chest and drop gold were already granted mid-run via run:loot-collected, so
      * rewards.currency.gold is display-only.
      */
     killGold: number
@@ -100,8 +100,17 @@ export interface BridgeEventMap {
    * Invariants: 0 <= remainingMs <= cooldownMs and cooldownMs > 0.
    */
   "run:special-cooldown": { remainingMs: number; cooldownMs: number }
-  "meta:chest-opened": { rewards: RunRewards }
-  "meta:loot-granted": { items: Item[]; gold: number; diamonds: number }
+  /**
+   * Loot just granted mid-run (a gear drop picked up, a chest opened, or a victory force-credit).
+   * `items` is [] for a chest opening. `snapshot` is taken AFTER the scene applied this
+   * collection, so `snapshot.collectedLoot` includes it and `snapshot.loot` no longer holds the
+   * collected drop or opened chest.
+   * Invariants: (I1) the Vue sync applies the grant and stores `snapshot` as the active run in one
+   * synchronous handler, so both land in the same persisted write; (I2) spilled chest items that
+   * did not fit in the drop pool are in `items` of the same event; (I3) never emitted before
+   * run:started or after run:ended for the same run.
+   */
+  "run:loot-collected": { items: Item[]; gold: number; diamonds: number; snapshot: MidRunSnapshot }
   "meta:item-upgraded": { itemBaseId: string; newLevel: number; success: boolean }
   "meta:item-dismantled": { baseId: string; refunded: CurrencyDelta }
   "cmd:pause": Record<string, never>
@@ -127,6 +136,19 @@ export interface BridgeEventMap {
    * while waiting for start, after the run ended, while paused, or during a pending level-up.
    */
   "cmd:debug-grant-xp": { amount?: number }
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Spawns a gear drop (the given `item`, or a random common one) or a closed chest at the hero
+   * position plus (dx, dy), with no random scatter. Ignored while waiting for start, after the
+   * run ended, or while paused.
+   */
+  "cmd:debug-spawn-loot": { kind: "gear" | "chest"; dx: number; dy: number; item?: Item }
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Releases every enemy and boss, then runs the same path as SpawnDirector's onVictory.
+   * Ignored while waiting for start, after the run ended, or while paused.
+   */
+  "cmd:debug-trigger-victory": Record<string, never>
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
    * Makes SpecialSkillSystem.emitCooldownNow() emit one run:special-cooldown with the

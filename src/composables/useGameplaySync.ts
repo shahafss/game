@@ -141,8 +141,13 @@ export const installGameplaySync = (): (() => void) => {
         equipped: snapshot.equipped,
       })
     }),
-    phaserBridge.on("meta:loot-granted", ({ items, gold, diamonds }) => {
+    // The grant and the run snapshot are written in the same synchronous handler, so one
+    // debounced save holds both: a reload can never see the reward without the run that
+    // already counts it (and so cannot collect it twice).
+    phaserBridge.on("run:loot-collected", ({ items, gold, diamonds, snapshot }) => {
       grantLoot(items, gold, diamonds)
+      // Never resurrect a run that already ended or was surrendered.
+      if (useGameState().state.activeRun !== null) setActiveRun(snapshot)
     }),
     phaserBridge.on("run:heartbeat", ({ snapshot }) => {
       setActiveRun(snapshot)

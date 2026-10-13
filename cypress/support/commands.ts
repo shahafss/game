@@ -1,6 +1,7 @@
 /// <reference types="cypress" />
 import type { BridgeEventKey, BridgeEventMap } from "../../src/types/events"
 import type { MidRunSnapshot } from "../../src/types/save"
+import type { Item } from "../../src/types/item"
 import { getBridge } from "./bridge"
 
 // Rules for every helper below (research R7):
@@ -16,6 +17,9 @@ const COOLDOWN_TIMEOUT_MS = 5000
 
 const LEVEL_UP_MODAL_SELECTOR = '[data-testid="levelup-modal"]'
 const LEVEL_UP_CARD_PREFIX = "levelup-card-"
+
+/** Allowed distance between a spawned chest and the position it was asked for. */
+const CHEST_POSITION_TOLERANCE_PX = 1
 
 /** Resolves with the payload of the next `event`. Registers the listener immediately. */
 const nextBridgeEvent = <K extends BridgeEventKey>(
@@ -42,6 +46,24 @@ const captureFirstHeartbeat = (win: Window): SnapshotHolder => {
     if (holder.snapshot === null) holder.snapshot = snapshot
   })
   return holder
+}
+
+/**
+ * If a level-up offer is open, clicks its first card and resolves once the pick is applied
+ * (the scene resumes in the same synchronous step as `run:levelup-applied`); otherwise resolves
+ * at once. The listener is registered before the click. Runs inside one `cy.window().then`
+ * callback together with the caller's emit, so no game frame can open a new offer in between.
+ */
+const answerOpenOffer = (win: Window): Promise<unknown> => {
+  const firstCard = win.document.querySelector<HTMLElement>(
+    `[data-testid^="${LEVEL_UP_CARD_PREFIX}"]`
+  )
+  if (win.document.querySelector(LEVEL_UP_MODAL_SELECTOR) === null || firstCard === null) {
+    return Promise.resolve()
+  }
+  const applied = nextBridgeEvent(win, "run:levelup-applied")
+  firstCard.click()
+  return applied
 }
 
 // ─── Bridge helpers (window.__bridge__ is exposed by PhaserBridge in dev/test) ──
@@ -222,6 +244,92 @@ Cypress.Commands.add("waitForEnemyKill", ({ timeout }: { timeout: number }) => {
   return cy.then(() => cy.wrap(kill, { timeout }))
 })
 
+/**
+ * Answer an open level-up offer (first card) and wait until the modal is gone; do nothing when
+ * no offer is open. Picking a card emits `run:levelup-applied`, never `run:resumed`.
+ */
+Cypress.Commands.add("answerLevelUpIfOpen", () => {
+  const pending: { applied: Promise<unknown> | null } = { applied: null }
+  cy.window().then((win) => {
+    if (win.document.querySelector(LEVEL_UP_MODAL_SELECTOR) === null) return
+    // Registered before the click below.
+    pending.applied = nextBridgeEvent(win, "run:levelup-applied")
+  })
+  cy.then(() => {
+    if (pending.applied === null) return
+    cy.get(`[data-testid^="${LEVEL_UP_CARD_PREFIX}"]`).first().click()
+    cy.then(() => cy.wrap(pending.applied, { timeout: LEVEL_UP_TIMEOUT_MS }))
+    cy.get(LEVEL_UP_MODAL_SELECTOR).should("not.exist")
+  })
+})
+
+/**
+ * Emit the dev-only `cmd:debug-spawn-loot` (offset from the hero), then wait for the next
+ * `run:heartbeat` and assert the spawned entry is in it: gear by `item.id`, a chest by position
+ * (+-1 px of the hero position plus the offset). Skipped when a `run:loot-collected` took it
+ * first (gear: the given item; chest: any chest gold). An open level-up offer is answered first,
+ * and the check and the emit run in one callback.
+ */
+Cypress.Commands.add("spawnLoot", (kind: "gear" | "chest", dx: number, dy: number, item?: Item) => {
+  return cy.window().then({ timeout: HEARTBEAT_TIMEOUT_MS + LEVEL_UP_TIMEOUT_MS }, (win) =>
+    answerOpenOffer(win).then(() => {
+      const bridge = getBridge(win)
+      let collected = false
+      const stopCollected = bridge.on("run:loot-collected", (event) => {
+        if (kind === "gear") {
+          if (
+            item !== undefined &&
+            event.items.some((collectedItem) => collectedItem.id === item.id)
+          ) {
+            collected = true
+          }
+        } else if (event.gold > 0) {
+          collected = true
+        }
+      })
+      const nextHeartbeat = nextBridgeEvent(win, "run:heartbeat")
+      bridge.emit(
+        "cmd:debug-spawn-loot",
+        item === undefined ? { kind, dx, dy } : { kind, dx, dy, item }
+      )
+      return nextHeartbeat.then(({ snapshot }) => {
+        stopCollected()
+        if (collected) return
+        if (kind === "gear") {
+          if (item === undefined) return
+          const found = snapshot.loot.some(
+            (entry) => entry.type === "gear" && entry.item.id === item.id
+          )
+          expect(found, `spawned gear ${item.id} in the next heartbeat`).to.equal(true)
+          return
+        }
+        const expectedX = snapshot.heroPosition.x + dx
+        const expectedY = snapshot.heroPosition.y + dy
+        const found = snapshot.loot.some(
+          (entry) =>
+            entry.type === "chest" &&
+            Math.abs(entry.x - expectedX) <= CHEST_POSITION_TOLERANCE_PX &&
+            Math.abs(entry.y - expectedY) <= CHEST_POSITION_TOLERANCE_PX
+        )
+        expect(found, "spawned chest in the next heartbeat").to.equal(true)
+      })
+    })
+  )
+})
+
+/**
+ * Emit the dev-only `cmd:debug-trigger-victory`: every enemy and boss is released, then the
+ * victory path runs. An open level-up offer is answered first; the check and the emit run in
+ * one callback.
+ */
+Cypress.Commands.add("triggerVictory", () => {
+  return cy.window().then({ timeout: LEVEL_UP_TIMEOUT_MS }, (win) =>
+    answerOpenOffer(win).then(() => {
+      getBridge(win).emit("cmd:debug-trigger-victory", {})
+    })
+  )
+})
+
 // ─── TypeScript declarations ──────────────────────────────────────────────────
 declare global {
   namespace Cypress {
@@ -234,6 +342,9 @@ declare global {
       forceLevelUp(): Chainable<string[]>
       waitForHeartbeat(): Chainable<MidRunSnapshot>
       reloadAndResume(): void
+      answerLevelUpIfOpen(): void
+      spawnLoot(kind: "gear" | "chest", dx: number, dy: number, item?: Item): void
+      triggerVictory(): void
       requestCooldown(): Chainable<BridgeEventMap["run:special-cooldown"]>
       waitForEnemyKill(opts: { timeout: number }): Chainable<BridgeEventMap["run:enemy-killed"]>
     }

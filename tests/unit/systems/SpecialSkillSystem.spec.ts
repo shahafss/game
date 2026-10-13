@@ -261,6 +261,22 @@ describe("SpecialSkillSystem cooldown", () => {
     expect(cooldownSpy).toHaveBeenCalledWith({ remainingMs: 5000, cooldownMs: 5000 })
   })
 
+  it("does not fire queued Arrow Storm volleys once the system is disabled", () => {
+    const { system, scene, useSkill, projectilePool } = makeSystem("archer")
+    const queuedVolleys: Array<() => void> = []
+    scene.time.delayedCall.mockImplementation((_delayMs: number, callback: () => void) => {
+      queuedVolleys.push(callback)
+    })
+    useSkill()
+    expect(queuedVolleys.length).toBeGreaterThan(0)
+    projectilePool.acquire.mockClear()
+
+    system.disable()
+    queuedVolleys.forEach((volley) => volley())
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
   it("rejects commands while the scene is not active", () => {
     const { scene, useSkill, cooldownSpy } = makeSystem("warrior")
     scene.scene.isActive.mockReturnValue(false)

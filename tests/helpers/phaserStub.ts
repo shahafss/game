@@ -15,6 +15,17 @@ export interface TimerStub {
   fire: () => void
 }
 
+export interface TweenConfigStub {
+  targets?: unknown
+  onComplete?: () => void
+  [key: string]: unknown
+}
+
+export interface SceneStubOptions {
+  /** When true, tweens are stored in `tweens.__held` and never complete on their own. */
+  holdTweens?: boolean
+}
+
 export interface SceneStub {
   scene: {
     pause: ReturnType<typeof vi.fn>
@@ -30,12 +41,24 @@ export interface SceneStub {
     /** Fire all looping timers once, regardless of elapsed time. */
     __fireAll: () => void
   }
+  textures: {
+    exists: ReturnType<typeof vi.fn>
+  }
+  make: {
+    graphics: ReturnType<typeof vi.fn>
+  }
   tweens: {
     add: ReturnType<typeof vi.fn>
+    killTweensOf: ReturnType<typeof vi.fn>
+    /** Tween configs captured while `holdTweens` is on. */
+    __held: TweenConfigStub[]
+    /** Runs `onComplete` of every held tween (in order) and clears the list. */
+    __completeHeld: () => void
   }
   physics: {
     add: {
       group: ReturnType<typeof vi.fn>
+      sprite: ReturnType<typeof vi.fn>
     }
   }
   events: {
@@ -46,6 +69,7 @@ export interface SceneStub {
   add: {
     container: ReturnType<typeof vi.fn>
     graphics: ReturnType<typeof vi.fn>
+    particles: ReturnType<typeof vi.fn>
     sprite: ReturnType<typeof vi.fn>
     text: ReturnType<typeof vi.fn>
   }
@@ -61,8 +85,36 @@ export interface SceneStub {
   }
 }
 
-export const createSceneStub = (): SceneStub => {
+const createGraphicsStub = () => ({
+  fillStyle: vi.fn().mockReturnThis(),
+  fillCircle: vi.fn().mockReturnThis(),
+  fillRect: vi.fn().mockReturnThis(),
+  fillRoundedRect: vi.fn().mockReturnThis(),
+  fillPath: vi.fn().mockReturnThis(),
+  fillTriangle: vi.fn().mockReturnThis(),
+  strokeCircle: vi.fn().mockReturnThis(),
+  strokeRect: vi.fn().mockReturnThis(),
+  strokeRoundedRect: vi.fn().mockReturnThis(),
+  strokePath: vi.fn().mockReturnThis(),
+  lineStyle: vi.fn().mockReturnThis(),
+  lineBetween: vi.fn().mockReturnThis(),
+  slice: vi.fn().mockReturnThis(),
+  arc: vi.fn().mockReturnThis(),
+  beginPath: vi.fn().mockReturnThis(),
+  closePath: vi.fn().mockReturnThis(),
+  moveTo: vi.fn().mockReturnThis(),
+  lineTo: vi.fn().mockReturnThis(),
+  clear: vi.fn().mockReturnThis(),
+  generateTexture: vi.fn().mockReturnThis(),
+  setDepth: vi.fn().mockReturnThis(),
+  setAlpha: vi.fn().mockReturnThis(),
+  setPosition: vi.fn().mockReturnThis(),
+  destroy: vi.fn(),
+})
+
+export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
   const timers: TimerStub[] = []
+  const heldTweens: TweenConfigStub[] = []
 
   const timeStub = {
     addEvent: vi.fn((cfg: {
@@ -91,7 +143,7 @@ export const createSceneStub = (): SceneStub => {
     },
   }
 
-  return {
+  const stub: SceneStub = {
     scene: {
       pause: vi.fn(),
       resume: vi.fn(),
@@ -99,16 +151,34 @@ export const createSceneStub = (): SceneStub => {
       isActive: vi.fn(() => true),
     },
     time: timeStub,
+    textures: {
+      exists: vi.fn(() => true),
+    },
+    make: {
+      graphics: vi.fn(() => createGraphicsStub()),
+    },
     tweens: {
-      // Immediately invoke onComplete so animations don't block tests.
-      add: vi.fn((cfg?: { onComplete?: () => void }) => {
-        cfg?.onComplete?.()
+      // Default: immediately invoke onComplete so animations don't block tests.
+      // With holdTweens the config is stored until __completeHeld() runs.
+      add: vi.fn((cfg?: TweenConfigStub) => {
+        if (options.holdTweens) {
+          if (cfg) heldTweens.push(cfg)
+        } else {
+          cfg?.onComplete?.()
+        }
         return { remove: vi.fn() }
       }),
+      killTweensOf: vi.fn(),
+      __held: heldTweens,
+      __completeHeld: () => {
+        const pending = heldTweens.splice(0)
+        pending.forEach((tween) => tween.onComplete?.())
+      },
     },
     physics: {
       add: {
         group: vi.fn(() => createGroupStub()),
+        sprite: vi.fn(() => createSpriteStub(0, 0, stub)),
       },
     },
     events: {
@@ -118,29 +188,14 @@ export const createSceneStub = (): SceneStub => {
     },
     add: {
       container: vi.fn(() => ({ add: vi.fn(), setVisible: vi.fn(), destroy: vi.fn() })),
-      graphics: vi.fn(() => ({
-        fillStyle: vi.fn().mockReturnThis(),
-        fillCircle: vi.fn().mockReturnThis(),
-        fillRect: vi.fn().mockReturnThis(),
-        fillPath: vi.fn().mockReturnThis(),
-        strokeCircle: vi.fn().mockReturnThis(),
-        strokeRect: vi.fn().mockReturnThis(),
-        strokePath: vi.fn().mockReturnThis(),
-        lineStyle: vi.fn().mockReturnThis(),
-        lineBetween: vi.fn().mockReturnThis(),
-        slice: vi.fn().mockReturnThis(),
-        arc: vi.fn().mockReturnThis(),
-        beginPath: vi.fn().mockReturnThis(),
-        closePath: vi.fn().mockReturnThis(),
-        moveTo: vi.fn().mockReturnThis(),
-        lineTo: vi.fn().mockReturnThis(),
-        clear: vi.fn().mockReturnThis(),
+      graphics: vi.fn(() => createGraphicsStub()),
+      particles: vi.fn(() => ({
+        explode: vi.fn(),
         setDepth: vi.fn().mockReturnThis(),
-        setAlpha: vi.fn().mockReturnThis(),
-        setPosition: vi.fn().mockReturnThis(),
+        setVisible: vi.fn().mockReturnThis(),
         destroy: vi.fn(),
       })),
-      sprite: vi.fn(() => createSpriteStub()),
+      sprite: vi.fn(() => createSpriteStub(0, 0, stub)),
       text: vi.fn(() => ({ setText: vi.fn(), destroy: vi.fn(), setVisible: vi.fn() })),
     },
     cameras: {
@@ -154,6 +209,7 @@ export const createSceneStub = (): SceneStub => {
       game: { renderer: { type: 2 /* WebGL */ } },
     },
   }
+  return stub
 }
 
 // ─── Physics group stub ───────────────────────────────────────────────────────
@@ -180,11 +236,14 @@ export const createGroupStub = (): GroupStub => {
 }
 
 // ─── Sprite stub ─────────────────────────────────────────────────────────────
-export const createSpriteStub = (x = 0, y = 0) => ({
+export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
   x,
   y,
+  scaleX: 1,
+  scaleY: 1,
   active: true,
   visible: true,
+  scene,
   setActive: vi.fn(function (this: { active: boolean }, val: boolean) {
     this.active = val
     return this
@@ -198,15 +257,30 @@ export const createSpriteStub = (x = 0, y = 0) => ({
     this.y = ny
     return this
   }),
+  setScale: vi.fn(function (this: { scaleX: number; scaleY: number }, sx: number, sy?: number) {
+    this.scaleX = sx
+    this.scaleY = sy ?? sx
+    return this
+  }),
+  setDepth: vi.fn().mockReturnThis(),
+  setTint: vi.fn().mockReturnThis(),
+  clearTint: vi.fn().mockReturnThis(),
+  setAlpha: vi.fn().mockReturnThis(),
   setVelocity: vi.fn().mockReturnThis(),
+  setDataEnabled: vi.fn().mockReturnThis(),
   setData: vi.fn().mockReturnThis(),
   getData: vi.fn(() => undefined),
   destroy: vi.fn(),
   body: {
     enable: true,
     velocity: { x: 0, y: 0 },
-    setVelocity: vi.fn(),
+    setVelocity: vi.fn().mockReturnThis(),
     setEnable: vi.fn(),
+    setSize: vi.fn().mockReturnThis(),
+    setCircle: vi.fn().mockReturnThis(),
+    setAllowGravity: vi.fn().mockReturnThis(),
+    setImmovable: vi.fn().mockReturnThis(),
+    setCollideWorldBounds: vi.fn().mockReturnThis(),
   },
   anims: {
     play: vi.fn().mockReturnThis(),
@@ -229,6 +303,8 @@ export interface PlayerStub {
   critDmg: number
   heroId: string
   sprite: { x: number; y: number }
+  pickupRadius: number
+  container: { x: number; y: number }
   getWorldPosition: ReturnType<typeof vi.fn>
   playAttack: ReturnType<typeof vi.fn>
   takeDamage: ReturnType<typeof vi.fn>
@@ -248,6 +324,8 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     critDmg: 2,
     heroId: "warrior",
     sprite: { x: 0, y: 0 },
+    pickupRadius: 80,
+    container: { x: 0, y: 0 },
     getWorldPosition: vi.fn(() => ({ x: 0, y: 0 })),
     playAttack: vi.fn(),
     takeDamage: vi.fn(),

@@ -1,9 +1,10 @@
-import { defineComponent } from "vue"
+import { computed, defineComponent, ref } from "vue"
 import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { useRunSession } from "@/composables/useRunSession"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
+import type { StageId } from "@/types/ids"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { StageCarousel } from "@/components/meta/StageCarousel"
@@ -18,21 +19,31 @@ export const HomeView = defineComponent({
     const bridge = useBridge()
     const gameState = useGameState()
 
+    // The stage shown in the carousel, locked or not. START follows it (research R7).
+    const viewedStageId = ref<StageId | null>(null)
+    const canStart = computed(
+      () => viewedStageId.value !== null && stageManager.isStageUnlocked(viewedStageId.value)
+    )
+
+    const handleViewedStageChange = (stageId: StageId): void => {
+      if (viewedStageId.value === stageId) return
+      viewedStageId.value = stageId
+    }
+
     const handleStartBattle = (): void => {
-      if (!stageManager.canStartRun.value) return
+      const stageId = viewedStageId.value
+      if (!canStart.value || stageId === null) return
       const snap = gameState.snapshot()
       const equippedWeapon = resolveEquippedWeapon(snap.inventory, snap.equipped)
       runSession.startRun()
       bridge.emit("cmd:start-run", {
-        stageId: stageManager.selectedStage.value,
+        stageId,
         difficulty: stageManager.selectedDifficulty.value,
         equippedWeapon,
       })
     }
 
     return () => {
-      const { canStartRun } = stageManager
-
       return (
         <div class={containerStyle} data-testid="home-root">
           {gameState.state.activeRun !== null && <ResumeRunModal />}
@@ -41,13 +52,13 @@ export const HomeView = defineComponent({
             <HeroSelectCarousel />
           </div>
           <div class={stageCarouselContainerStyle}>
-            <StageCarousel />
+            <StageCarousel onViewedStageChange={handleViewedStageChange} />
           </div>
           <div class={startWrapStyle}>
             <button
               type="button"
-              class={startBtnStyle(canStartRun.value)}
-              disabled={!canStartRun.value}
+              class={startBtnStyle(canStart.value)}
+              disabled={!canStart.value}
               onClick={handleStartBattle}
               data-testid="start-battle"
             >

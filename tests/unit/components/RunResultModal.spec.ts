@@ -9,6 +9,8 @@ import type { VueWrapper } from "@vue/test-utils"
 import { RunResultModal } from "@/components/game/RunResultModal"
 import { installGameplaySync } from "@/composables/useGameplaySync"
 import { addHeroXp, resetProgress, useGameState } from "@/composables/useGameState"
+import { ITEM_CATALOG } from "@/data/items.catalog"
+import { createItem } from "@/data/itemFactory"
 import { phaserBridge } from "@/game/PhaserBridge"
 import type { BridgeEventMap } from "@/types/events"
 
@@ -116,5 +118,54 @@ describe("RunResultModal is display-only", () => {
     expect(game.state.highestWave).toBe(0)
     expect(game.state.passivePoints).toBe(0)
     expect(mountedWrapper.find('[data-testid="run-result-modal"]').exists()).toBe(false)
+  })
+})
+
+describe("RunResultModal keeps a long loot list on screen", () => {
+  const MANY_ITEMS = 20
+  let disposeSync: () => void = () => {}
+
+  beforeEach(() => {
+    disposeSync = installGameplaySync()
+  })
+
+  afterEach(() => {
+    disposeSync()
+  })
+
+  const endRunWithManyItems = async (): Promise<VueWrapper> => {
+    const items = Array.from({ length: MANY_ITEMS }, (_, index) =>
+      createItem({
+        baseId: Object.keys(ITEM_CATALOG)[index % Object.keys(ITEM_CATALOG).length],
+        rarity: "common",
+      })
+    )
+    mountedWrapper = mount(RunResultModal, { attachTo: document.body })
+    phaserBridge.emit(
+      "run:ended",
+      makeRunEnded(0, { victory: true, rewards: { currency: {}, items, xp: 0 } })
+    )
+    await nextTick()
+    return mountedWrapper
+  }
+
+  it("scrolls the items grid inside a capped height", async () => {
+    const wrapper = await endRunWithManyItems()
+    const itemsGrid = wrapper.get('[data-testid="run-result-items"]').element
+    const gridStyle = window.getComputedStyle(itemsGrid)
+
+    expect(itemsGrid.children).toHaveLength(MANY_ITEMS)
+    expect(gridStyle.overflowY).toBe("auto")
+    expect(gridStyle.maxHeight).not.toBe("")
+    expect(gridStyle.maxHeight).not.toBe("none")
+  })
+
+  it("lets the panel scroll instead of overflowing above the overlay", async () => {
+    const wrapper = await endRunWithManyItems()
+    const panelStyle = window.getComputedStyle(
+      wrapper.get('[data-testid="run-result-modal"]').element.firstElementChild as Element
+    )
+
+    expect(panelStyle.margin).toBe("auto")
   })
 })

@@ -276,7 +276,8 @@ export class SpecialSkillSystem {
       const angleOffset = wave % 2 === 1 ? Math.PI / STORM_ARROWS_PER_WAVE : 0
 
       this.scene.time.delayedCall(wave * STORM_WAVE_DELAY_MS, () => {
-        if (!this.scene.scene.isActive()) return
+        // A volley that was still queued when the run was won must not fire (and fly forever).
+        if (this.disabled || !this.scene.scene.isActive()) return
         for (let i = 0; i < STORM_ARROWS_PER_WAVE; i++) {
           const angle = angleOffset + (i / STORM_ARROWS_PER_WAVE) * Math.PI * 2
           const proj = this.projectiles.acquire()

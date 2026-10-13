@@ -2,6 +2,7 @@ import { defineComponent } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { useRunSession } from "@/composables/useRunSession"
+import { RunItemsList } from "@/components/game/RunItemsList"
 import { useBridge } from "@/composables/useBridge"
 import { applySurrender } from "@/composables/useGameplaySync"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
@@ -93,6 +94,14 @@ export const ResumeRunModal = defineComponent({
               </div>
             )}
 
+            <div class={skillsSectionStyle}>
+              <h3 class={sectionTitleStyle}>Items Collected</h3>
+              <RunItemsList
+                items={activeRun.collectedLoot?.items ?? []}
+                emptyText="No items yet — keep exploring!"
+              />
+            </div>
+
             <div class={actionsStyle}>
               <button
                 type="button"
@@ -138,6 +147,8 @@ const panelStyle = css({
   gap: spacing.lg,
   width: "100%",
   maxWidth: "26.25rem",
+  maxHeight: "100%",
+  overflowY: "auto",
   padding: spacing.xxl,
   background: colors.bgPanel,
   border: `0.125rem solid ${colors.borderStrong}`,
