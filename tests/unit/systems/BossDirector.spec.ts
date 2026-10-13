@@ -5,6 +5,7 @@ import type { rollChestLoot as rollChestLootType } from "@/game/systems/LootSyst
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
+import { scaleEnemyStats } from "@/data/waves.config"
 
 vi.mock("@/game/systems/LootSystem", () => ({ rollChestLoot: vi.fn() }))
 
@@ -50,6 +51,47 @@ describe("BossDirector chests", () => {
 
     expect(collectChests(director)).toEqual([{ x: 120, y: -45 }])
     expect(director.countAliveChests()).toBe(1)
+  })
+})
+
+const BOSS_WAVE = 10
+
+const collectBosses = (director: BossDirectorType): Array<{ x: number; y: number; hp: number }> => {
+  const found: Array<{ x: number; y: number; hp: number }> = []
+  director.forEachAliveBoss((x, y, hp) => found.push({ x, y, hp }))
+  return found
+}
+
+describe("BossDirector restoreBoss", () => {
+  it("spawns a live boss at the saved position with the saved hp and the wave's maxHp", () => {
+    const { director } = createDirector()
+    director.setWave(BOSS_WAVE)
+    const waveMaxHp = scaleEnemyStats("boss", BOSS_WAVE).hp
+
+    director.restoreBoss(300, -50, 500)
+
+    expect(director.countAlive()).toBe(1)
+    expect(collectBosses(director)).toEqual([{ x: 300, y: -50, hp: 500 }])
+    expect(director.allBosses.filter((boss) => boss.alive)[0].maxHp).toBe(waveMaxHp)
+  })
+
+  it("clamps a saved hp above maxHp", () => {
+    const { director } = createDirector()
+    director.setWave(BOSS_WAVE)
+    const waveMaxHp = scaleEnemyStats("boss", BOSS_WAVE).hp
+
+    director.restoreBoss(0, 0, waveMaxHp * 10)
+
+    expect(collectBosses(director)[0].hp).toBe(waveMaxHp)
+  })
+
+  it.each([0, -5, Number.NaN, Number.POSITIVE_INFINITY])("ignores a saved hp of %s", (badHp) => {
+    const { director } = createDirector()
+    director.setWave(BOSS_WAVE)
+
+    director.restoreBoss(0, 0, badHp)
+
+    expect(director.countAlive()).toBe(0)
   })
 })
 

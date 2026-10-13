@@ -5,6 +5,7 @@ import { createSceneStub } from "tests/helpers/phaserStub"
 import { buildWaveDefinition } from "@/data/waves.config"
 import type * as Phaser from "phaser"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
+import type { BossDirector } from "@/game/systems/BossDirector"
 import type { Player } from "@/game/entities/Player"
 import type { SpawnDirectorOptions } from "@/game/systems/SpawnDirector"
 
@@ -51,6 +52,7 @@ const makeSceneWithWorldView = () => {
 
 interface MakeSpawnDirectorOpts extends Partial<SpawnDirectorOptions> {
   countAliveRef?: { current: number }
+  bossCountRef?: { current: number }
 }
 
 const makeSpawnDirector = (opts: MakeSpawnDirectorOpts = {}) => {
@@ -59,6 +61,10 @@ const makeSpawnDirector = (opts: MakeSpawnDirectorOpts = {}) => {
   const enemyPool = createSpawnEnemyPool(countAliveRef)
   const player = createSpawnPlayerStub()
   const onVictory = opts.onVictory ?? vi.fn()
+  const bossCountRef = opts.bossCountRef
+  const bossDir = bossCountRef
+    ? { setWave: vi.fn(), countAlive: vi.fn(() => bossCountRef.current) }
+    : undefined
 
   const director = new SpawnDirector(
     scene as unknown as Phaser.Scene,
@@ -70,6 +76,7 @@ const makeSpawnDirector = (opts: MakeSpawnDirectorOpts = {}) => {
       difficulty: opts.difficulty ?? "normal",
       maxWave: opts.maxWave,
       onVictory,
+      bossDir: bossDir as unknown as BossDirector | undefined,
       initialWave: opts.initialWave,
       restoreMode: opts.restoreMode ?? false,
     }
@@ -106,6 +113,22 @@ describe("SpawnDirector — construction", () => {
     )
   })
 
+  it("restoreMode on a boss wave emits isBossWave true", () => {
+    const waveChangedSpy = spyOnBridge("run:wave-changed")
+
+    makeSpawnDirector({ initialWave: 10, restoreMode: true })
+
+    expect(waveChangedSpy).toHaveBeenCalledWith({ wave: 10, isBossWave: true })
+  })
+
+  it("restoreMode on a normal wave emits isBossWave false", () => {
+    const waveChangedSpy = spyOnBridge("run:wave-changed")
+
+    makeSpawnDirector({ initialWave: 9, restoreMode: true })
+
+    expect(waveChangedSpy).toHaveBeenCalledWith({ wave: 9, isBossWave: false })
+  })
+
   it("restoreMode=false begins fresh spawning (acquire called after spawnIntervalMs)", () => {
     const wave1Def = buildWaveDefinition(1)
     const { director, enemyPool } = makeSpawnDirector({ restoreMode: false })
@@ -113,6 +136,21 @@ describe("SpawnDirector — construction", () => {
     director.update(wave1Def.spawnIntervalMs)
 
     expect(enemyPool.acquire).toHaveBeenCalled()
+  })
+})
+
+describe("SpawnDirector — restored boss", () => {
+  it("keeps the wave open until the restored boss is dead", () => {
+    const waveBreakSpy = spyOnBridge("run:wave-break")
+    const bossCountRef = { current: 1 }
+    const { director } = makeSpawnDirector({ initialWave: 10, restoreMode: true, bossCountRef })
+
+    director.update(16)
+    expect(waveBreakSpy).not.toHaveBeenCalled()
+
+    bossCountRef.current = 0
+    director.update(16)
+    expect(waveBreakSpy).toHaveBeenCalledWith({ wave: 10 })
   })
 })
 

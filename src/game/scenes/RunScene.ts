@@ -32,7 +32,7 @@ import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandl
 import { VictoryCollector } from "@/game/systems/VictoryCollector"
 import { hydrateRunLoot } from "@/game/util/hydrateRunLoot"
 import { resolveResumePosition } from "@/game/util/resolveResumePosition"
-import { scaleEnemyStats } from "@/data/waves.config"
+import { isBossWaveNumber, scaleEnemyStats } from "@/data/waves.config"
 import { DEFAULT_HERO_ID, heroXpForRun } from "@/data/heroes.config"
 import { BASE_CHARACTER_STATS } from "@/types/character"
 import type { Enemy } from "@/game/entities/Enemy"
@@ -500,7 +500,7 @@ export class RunScene extends Phaser.Scene {
       this.levelUpDir.forceEmitCurrentState()
       phaserBridge.emit("run:wave-changed", {
         wave: this.spawner.currentWave,
-        isBossWave: false,
+        isBossWave: isBossWaveNumber(this.spawner.currentWave),
       })
       this.emitHpNow()
       this.emitStatsNow()
@@ -527,15 +527,18 @@ export class RunScene extends Phaser.Scene {
    * Each entry carries the archetype so we can recover the wave-scaled stats
    * (damage, moveSpeed, xpValue, goldValue) and then override HP with the
    * exact saved value so damaged enemies are not fully healed on resume.
-   * Boss enemies are skipped — they are handled by BossDirector and would
-   * require their own snapshot path to restore correctly.
+   * "boss" entries are routed to BossDirector, which owns the boss pool. The director's wave
+   * is already set: SpawnDirector's restoreMode constructor (run in create()) calls setWave.
    */
   private hydrateEnemies(saved: ReadonlyArray<EnemySnapshot>, wave: number): void {
     for (const snap of saved) {
-      if (snap.archetypeId === "boss") continue
+      if (snap.archetypeId === "boss") {
+        this.bossDir.restoreBoss(snap.x, snap.y, snap.hp)
+        continue
+      }
 
       const enemy = this.enemies.acquire()
-      if (!enemy) break
+      if (!enemy) continue
 
       const stats = scaleEnemyStats(snap.archetypeId, wave)
       enemy.spawn({ archetypeId: snap.archetypeId, x: snap.x, y: snap.y, ...stats })
@@ -561,7 +564,7 @@ export class RunScene extends Phaser.Scene {
    * Serialization coverage:
    *   - Player: hp, level, xp, gold, position, equipped weapon
    *   - Skills: full LevelUpDirector state (picked keys + pending offer)
-   *   - Enemies: all alive pool entries with archetype, elite flag, current hp, position
+   *   - Enemies: all alive pool entries (bosses included) with archetype, elite flag, current hp, position
    *   - XP gems: every alive gem with position and value
    *   - Gear drops: every uncollected drop with position and full Item
    *   - Chests: every alive chest with position

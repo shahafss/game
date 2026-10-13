@@ -151,7 +151,7 @@ The Vue reactive store for meta-game elements.
 Managed primarily by the `PauseOverlay` component and the Bridge.
 
 - **Pause:** UI emits `cmd:pause` → `RunScene` calls `scene.pause()` → emits `run:paused`. UI shows menu.
-- **Resume of a saved run:** `cmd:start-run` carries `resumeSnapshot`; the hero is restored at the saved `heroPosition`, and loot on the ground and the `collectedLoot` record are restored from the snapshot.
+- **Resume of a saved run:** `cmd:start-run` carries `resumeSnapshot`; the hero is restored at the saved `heroPosition`, and loot on the ground and the `collectedLoot` record are restored from the snapshot. Live enemies are restored too: regular enemies by `RunScene.hydrateEnemies`, and bosses (saved in `enemies` with `archetypeId: "boss"`) by `BossDirector.restoreBoss`, with their saved HP, so a boss wave stays active until the boss dies.
 - **Resume:** UI emits `cmd:resume` → `RunScene` calls `resetAllInputs()` and `scene.resume()` → emits `run:resumed`.
 - **Restart:** UI emits `cmd:restart-run` → `RunScene` calls `restartWithData()` for a fresh scene boot (progress lost, meta-rewards kept).
 - **Surrender:** UI emits `cmd:end-run` → triggers Game Over flow (`endRun(false)`).

@@ -53,6 +53,7 @@ export interface HeartbeatSnapshotContext {
 
   bossDir: {
     forEachAliveChest(cb: (x: number, y: number) => void): void
+    forEachAliveBoss(cb: (x: number, y: number, hp: number) => void): void
   }
 
   ledger: {
@@ -64,6 +65,8 @@ export interface HeartbeatSnapshotContext {
  * Pure function that builds a MidRunSnapshot from a snapshot context.
  * Extracted from RunScene.saveHeartbeatSnapshot so it can be unit-tested
  * in isolation without booting a real Phaser scene.
+ * Bosses live in BossDirector's own pool, so they are appended to `enemies` (archetype "boss")
+ * after the regular enemies.
  */
 export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSnapshot => {
   const enemies: EnemySnapshot[] = []
@@ -79,6 +82,10 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
       hp: enemy.hp,
     })
   }
+
+  ctx.bossDir.forEachAliveBoss((x, y, hp) => {
+    enemies.push({ archetypeId: "boss", isElite: false, x, y, hp })
+  })
 
   const loot: LootSnapshot[] = []
   ctx.xpSystem.forEachAliveGem((x, y, value) => {

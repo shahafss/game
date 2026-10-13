@@ -97,6 +97,20 @@ export class BossDirector {
   }
 
   /**
+   * Resume path: recreates a saved boss at (x, y). Stats come from the current wave (as in
+   * spawnBoss); only hp is overridden with the saved value, clamped to the wave's maxHp.
+   * A non-finite or non-positive hp is ignored (corrupt save entry).
+   */
+  restoreBoss(x: number, y: number, hp: number): void {
+    if (!Number.isFinite(hp) || hp <= 0) return
+    const boss = this.bossPool.acquire()
+    if (!boss) return
+    const stats = scaleEnemyStats("boss", this.currentWave)
+    boss.spawn({ x, y, ...stats })
+    boss.hp = Math.min(hp, boss.maxHp)
+  }
+
+  /**
    * Called by RunScene when a projectile kills a boss. Releases boss,
    * fires the death burst, and drops a chest at the boss position.
    */
@@ -162,6 +176,19 @@ export class BossDirector {
       // alive = rewards not granted yet; an opening chest is restored closed (research R5).
       if (!chest.alive) continue
       cb(chest.sprite.x, chest.sprite.y)
+    }
+  }
+
+  /**
+   * Allocation-free iterator over live bosses with their position and current hp. Used by
+   * RunScene's heartbeat serializer so a boss survives a reload.
+   */
+  forEachAliveBoss(cb: (x: number, y: number, hp: number) => void): void {
+    const all = this.bossPool.all
+    for (let i = 0; i < all.length; i++) {
+      const boss = all[i]
+      if (!boss.alive) continue
+      cb(boss.sprite.x, boss.sprite.y, boss.hp)
     }
   }
 

@@ -1,6 +1,6 @@
 import type * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { buildWaveDefinition, scaleEnemyStats } from "@/data/waves.config"
+import { buildWaveDefinition, isBossWaveNumber, scaleEnemyStats } from "@/data/waves.config"
 import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
@@ -105,7 +105,7 @@ export class SpawnDirector {
       this.waveNumber = opts.initialWave
       this.phase = "waiting"
       this.bossDir?.setWave(opts.initialWave)
-      phaserBridge.emit("run:wave-changed", { wave: opts.initialWave, isBossWave: false })
+      phaserBridge.emit("run:wave-changed", { wave: opts.initialWave, isBossWave: isBossWaveNumber(opts.initialWave) })
     } else {
       this.beginWave(opts.initialWave ?? 1)
     }
