@@ -2,7 +2,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { defineComponent, nextTick, type PropType } from "vue"
 import { mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { resetProgress, unlockStage } from "@/composables/useGameState"
+import { resetProgress, setActiveRun, unlockStage } from "@/composables/useGameState"
+import { authMock, resetAuthMock } from "../../helpers/authStateMock"
+import { toStageId } from "@/types/ids"
+import type { MidRunSnapshot } from "@/types/save"
 import { STAGES } from "@/data/stages.config"
 import { spyOnBridge } from "../../helpers/bridgeHelpers"
 import type { StageId } from "@/types/ids"
@@ -13,6 +16,10 @@ type ViewedHandler = (stageId: StageId) => void
 const captured: { onViewedStageChange: ViewedHandler | undefined } = {
   onViewedStageChange: undefined,
 }
+
+vi.mock("@/composables/useAuth", async () =>
+  (await import("../../helpers/authStateMock")).authModuleMock()
+)
 
 vi.mock("@/components/meta/StageCarousel", () => ({
   StageCarousel: defineComponent({
@@ -46,6 +53,7 @@ let mountedWrapper: VueWrapper | null = null
 
 beforeEach(async () => {
   await resetProgress()
+  resetAuthMock()
   captured.onViewedStageChange = undefined
 })
 
@@ -108,5 +116,56 @@ describe("HomeView START button", () => {
 
     expect(startRunSpy).toHaveBeenCalledTimes(1)
     expect(startRunSpy.mock.calls[0][0].stageId).toBe(LOCKED_STAGE_ID)
+  })
+})
+
+const savedRun: MidRunSnapshot = {
+  stageId: toStageId("stage_1"),
+  difficulty: "normal",
+  elapsedTime: 1000,
+  heroPosition: { x: 0, y: 0 },
+  currentHp: 50,
+  currentXp: 0,
+  currentLevel: 1,
+  collectedGold: 0,
+  activeUpgrades: [],
+  currentWave: 1,
+  enemies: [],
+  loot: [],
+  pendingLevelUpChoices: null,
+}
+
+describe("HomeView resume offer and account button", () => {
+  it("holds the resume modal back until the welcome screen is dismissed", async () => {
+    setActiveRun(savedRun)
+    authMock.welcomeSeen.value = false
+    mountedWrapper = mount(HomeView)
+    expect(mountedWrapper.find('[data-testid="resume-run-modal"]').exists()).toBe(false)
+
+    await authMock.dismissWelcome()
+    await nextTick()
+
+    expect(mountedWrapper.find('[data-testid="resume-run-modal"]').exists()).toBe(true)
+  })
+
+  it("holds the resume modal back until auth is ready", async () => {
+    setActiveRun(savedRun)
+    authMock.welcomeSeen.value = true
+    authMock.ready.value = false
+    mountedWrapper = mount(HomeView)
+    expect(mountedWrapper.find('[data-testid="resume-run-modal"]').exists()).toBe(false)
+
+    authMock.ready.value = true
+    await nextTick()
+
+    expect(mountedWrapper.find('[data-testid="resume-run-modal"]').exists()).toBe(true)
+  })
+
+  it("renders the account button and opens the account view from it", async () => {
+    mountedWrapper = mount(HomeView)
+
+    await mountedWrapper.get('[data-testid="account-button"]').trigger("click")
+
+    expect(authMock.openAccountView).toHaveBeenCalledTimes(1)
   })
 })

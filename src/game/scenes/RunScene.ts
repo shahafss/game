@@ -415,6 +415,7 @@ export class RunScene extends Phaser.Scene {
   /** Transitions from lobby-idle to active gameplay. */
   private beginRun(): void {
     this.waitingForStart = false
+    this.input$.setCapture(true)
     this.runElapsedMs = 0
 
     const resume = this.currentResumeSnapshot
@@ -964,6 +965,7 @@ export class RunScene extends Phaser.Scene {
   private endRun(victory: boolean): void {
     if (this.runEnded) return
     this.runEnded = true
+    this.input$.setCapture(false)
     // Prevent any stale callbacks from accessing systems after this point.
     this.isActive = false
 

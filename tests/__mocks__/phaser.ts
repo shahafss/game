@@ -44,6 +44,12 @@ export class Scene {
   sys = { game: { renderer: { type: 1 } } }
 }
 
+export const Input = {
+  Keyboard: {
+    KeyCodes: { W: 87, A: 65, S: 83, D: 68, UP: 38, DOWN: 40, LEFT: 37, RIGHT: 39, SPACE: 32 },
+  },
+}
+
 export const Scale = { RESIZE: 0, CENTER_BOTH: 0 }
 
 // Named `Math` to mirror `Phaser.Math`; use `globalThis.Math` inside to avoid shadowing.

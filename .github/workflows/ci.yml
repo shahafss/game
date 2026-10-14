@@ -72,10 +72,43 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  server-checks:
+    # The backend in server/ is an independent npm project (feature 006).
+    name: ${{ matrix.check.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - name: server-lint
+            command: npm run lint
+          - name: server-build
+            command: npm run build
+          - name: server-test
+            command: npm test
+          - name: server-typecheck
+            command: npm run typecheck
+          # Real-Postgres lock tests (Testcontainers); the runner provides Docker.
+          - name: server-test-pg
+            command: npm run test:pg
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: ${{ matrix.check.command }}
+
   ci-ok:
     # The single overall result of the run (see README.md#continuous-integration).
     name: ci-ok
-    needs: [checks, e2e]
+    needs: [checks, e2e, server-checks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

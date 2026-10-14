@@ -1,0 +1,525 @@
+import { computed, defineComponent, onMounted, ref } from "vue"
+import { css } from "@emotion/css"
+import { AccountCredentialsForm } from "@/components/meta/AccountCredentialsForm"
+import { AuthError } from "@/components/meta/AuthError"
+import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
+import { PASSWORD_MAX_LENGTH } from "@/data/authValidation"
+import { useAuth } from "@/composables/useAuth"
+import { inputStyle, labelStyle } from "@/components/meta/authFormStyles"
+import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
+
+const NO_ACCOUNT_NOTICE =
+  "Your progress is stored only on this device and is not saved to the cloud."
+const UNAVAILABLE_TEXT = "Accounts aren't available in this version."
+const EXPIRED_TEXT = "Your session expired. Sign in again."
+const UNKNOWN_NOTICE = "Signed in (account details load when you're online)"
+const GUEST_WARNING = "This guest account can't be recovered once you leave it. Continue?"
+const DELETE_MESSAGE = "Permanently delete your account? Progress on this device stays."
+const RESEND_SENT_TEXT = "Verification email sent."
+const GUEST_NOTICE =
+  "You're playing as a guest. This account is tied to this device. Add an email to keep it safe."
+
+export const AccountView = defineComponent({
+  name: "AccountView",
+  setup() {
+    const {
+      status,
+      account,
+      endedReason,
+      available,
+      busy,
+      lastError,
+      closeAccountView,
+      continueAsGuest,
+      upgrade,
+      signIn,
+      register,
+      refreshAccount,
+      resendVerification,
+      signOut,
+      deleteAccount,
+      clearError,
+    } = useAuth()
+
+    // The verification state may have changed (the player opened the link on another device).
+    onMounted(() => {
+      if (status.value !== "none") void refreshAccount()
+    })
+
+    const resendSent = ref(false)
+    const handleResend = async (): Promise<void> => {
+      // An earlier form submit must not hide this action's error line.
+      formAttempted.value = false
+      resendSent.value = false
+      resendSent.value = await resendVerification()
+    }
+
+    const upgradeFormOpen = ref(false)
+    const signInFormOpen = ref(false)
+    const registerFormOpen = ref(false)
+    // FR-022: where the guest warning was raised. "open" = before showing the sign-in form;
+    // "submit" = on submitting it (reached through "Sign in instead").
+    const warningContext = ref<"open" | "submit" | null>(null)
+    const heldCredentials = ref<{ email: string; password: string } | null>(null)
+    const guestWarned = ref(false)
+
+    // A form's error belongs to the form: it is passed down only after a submit in the current
+    // opening, and the account screen's own error line ignores it.
+    const submittedSinceOpen = ref(false)
+    const formAttempted = ref(false)
+
+    // Leaving a guest (or a session of unknown kind) abandons it, so it needs the warning.
+    const leavesGuest = computed(() => status.value === "guest" || status.value === "unknown")
+
+    const openUpgradeForm = (): void => {
+      submittedSinceOpen.value = false
+      signInFormOpen.value = false
+      registerFormOpen.value = false
+      upgradeFormOpen.value = true
+    }
+    const closeUpgradeForm = (): void => {
+      upgradeFormOpen.value = false
+    }
+    const openSignInForm = (warned: boolean): void => {
+      submittedSinceOpen.value = false
+      guestWarned.value = warned
+      upgradeFormOpen.value = false
+      registerFormOpen.value = false
+      signInFormOpen.value = true
+    }
+    const closeSignInForm = (): void => {
+      signInFormOpen.value = false
+    }
+    const openRegisterForm = (): void => {
+      formAttempted.value = false
+      submittedSinceOpen.value = false
+      upgradeFormOpen.value = false
+      signInFormOpen.value = false
+      registerFormOpen.value = true
+    }
+    const closeRegisterForm = (): void => {
+      registerFormOpen.value = false
+    }
+    const closeWarning = (): void => {
+      warningContext.value = null
+      heldCredentials.value = null
+    }
+
+    const handleUpgrade = async (email: string, password: string): Promise<boolean> => {
+      submittedSinceOpen.value = true
+      formAttempted.value = true
+      const succeeded = await upgrade(email, password)
+      if (succeeded) closeUpgradeForm()
+      return succeeded
+    }
+
+    const handleRegister = async (email: string, password: string): Promise<boolean> => {
+      submittedSinceOpen.value = true
+      formAttempted.value = true
+      const succeeded = await register(email, password)
+      if (succeeded) closeRegisterForm()
+      return succeeded
+    }
+
+    const runSignIn = async (email: string, password: string): Promise<boolean> => {
+      submittedSinceOpen.value = true
+      formAttempted.value = true
+      const succeeded = await signIn(email, password)
+      if (succeeded) closeSignInForm()
+      return succeeded
+    }
+
+    const handleSignInSubmit = async (email: string, password: string): Promise<boolean> => {
+      if (leavesGuest.value && !guestWarned.value) {
+        heldCredentials.value = { email, password }
+        warningContext.value = "submit"
+        return false
+      }
+      return runSignIn(email, password)
+    }
+
+    const handleSignInEntry = (): void => {
+      formAttempted.value = false
+      if (leavesGuest.value) {
+        warningContext.value = "open"
+        return
+      }
+      openSignInForm(false)
+    }
+
+    const handleWarningAccept = (): void => {
+      const context = warningContext.value
+      const held = heldCredentials.value
+      closeWarning()
+      guestWarned.value = true
+      if (context === "submit" && held) {
+        void runSignIn(held.email, held.password)
+        return
+      }
+      openSignInForm(true)
+    }
+
+    const handleWarningUpgradeFirst = (): void => {
+      closeWarning()
+      openUpgradeForm()
+    }
+
+    const handleGuest = (): void => {
+      formAttempted.value = false
+      void continueAsGuest()
+    }
+
+    // The delete dialog. An email account must type its password; a guest has none.
+    const deleteDialogOpen = ref(false)
+    const deletePassword = ref("")
+    const deleteAttempted = ref(false)
+    const canDelete = computed(() => status.value === "guest" || status.value === "email")
+    // It follows the account state, so it closes by itself when the session ends meanwhile.
+    const showDeleteDialog = computed(() => deleteDialogOpen.value && canDelete.value)
+    const needsDeletePassword = computed(() => status.value === "email")
+
+    const openDeleteDialog = (): void => {
+      formAttempted.value = false
+      deletePassword.value = ""
+      deleteAttempted.value = false
+      deleteDialogOpen.value = true
+    }
+    const closeDeleteDialog = (): void => {
+      deleteDialogOpen.value = false
+      deletePassword.value = ""
+      deleteAttempted.value = false
+    }
+    const handleDeleteCancel = (): void => {
+      closeDeleteDialog()
+      clearError()
+    }
+    const handleDeleteAccept = async (): Promise<void> => {
+      if (needsDeletePassword.value && deletePassword.value === "") return
+      deleteAttempted.value = true
+      const succeeded = await deleteAccount(
+        needsDeletePassword.value ? deletePassword.value : undefined
+      )
+      if (succeeded) closeDeleteDialog()
+    }
+
+    const statusLabel = computed(() => {
+      if (status.value === "guest") return "Guest"
+      if (status.value === "unknown") return "Signed in"
+      if (status.value === "email") return account.value?.email ?? "Signed in"
+      return "No account"
+    })
+
+    const notice = computed(() => {
+      if (status.value === "guest") return GUEST_NOTICE
+      if (status.value === "unknown") return UNKNOWN_NOTICE
+      if (status.value === "email") {
+        return account.value?.emailVerified ? "Verified" : "Not verified"
+      }
+      return NO_ACCOUNT_NOTICE
+    })
+
+    const showUpgradeForm = computed(() => upgradeFormOpen.value && status.value === "guest")
+    const showSignInForm = computed(() => signInFormOpen.value)
+    // A register only happens with no account, so the form follows the no-account state.
+    const showRegisterForm = computed(() => registerFormOpen.value && status.value === "none")
+    const anyFormOpen = computed(
+      () => showUpgradeForm.value || showSignInForm.value || showRegisterForm.value
+    )
+
+    return () => (
+      <div class={overlayStyle} data-testid="account-view">
+        <div class={panelStyle}>
+          <h2 class={titleStyle}>Account</h2>
+          <p class={statusStyle} data-testid="account-status">
+            {statusLabel.value}
+          </p>
+          <p class={noticeStyle} data-testid="account-notice">
+            {notice.value}
+          </p>
+          {status.value === "none" && endedReason.value === "expired" && (
+            <p class={endedNoticeStyle} data-testid="account-ended-notice">
+              {EXPIRED_TEXT}
+            </p>
+          )}
+          {status.value === "none" && !available.value && (
+            <p class={noticeStyle}>{UNAVAILABLE_TEXT}</p>
+          )}
+          {!anyFormOpen.value && !formAttempted.value && !showDeleteDialog.value && (
+            <AuthError kind={lastError.value} />
+          )}
+          {resendSent.value && status.value === "email" && (
+            <p class={noticeStyle} role="status">
+              {RESEND_SENT_TEXT}
+            </p>
+          )}
+          {showUpgradeForm.value && (
+            <AccountCredentialsForm
+              mode="upgrade"
+              busy={busy.value === "upgrade"}
+              errorKind={submittedSinceOpen.value ? lastError.value : null}
+              onSubmit={handleUpgrade}
+              onSwitchToSignIn={() => openSignInForm(false)}
+            />
+          )}
+          {showUpgradeForm.value && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              onClick={closeUpgradeForm}
+              data-testid="auth-cancel"
+            >
+              Cancel
+            </button>
+          )}
+          {showSignInForm.value && (
+            <AccountCredentialsForm
+              mode="signin"
+              busy={busy.value === "signIn"}
+              errorKind={submittedSinceOpen.value ? lastError.value : null}
+              onSubmit={handleSignInSubmit}
+              onSwitchToSignIn={closeSignInForm}
+            />
+          )}
+          {showSignInForm.value && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              onClick={closeSignInForm}
+              data-testid="auth-cancel"
+            >
+              Cancel
+            </button>
+          )}
+          {showRegisterForm.value && (
+            <AccountCredentialsForm
+              mode="register"
+              busy={busy.value === "register"}
+              errorKind={submittedSinceOpen.value ? lastError.value : null}
+              onSubmit={handleRegister}
+              onSwitchToSignIn={() => openSignInForm(false)}
+            />
+          )}
+          {showRegisterForm.value && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              onClick={closeRegisterForm}
+              data-testid="auth-cancel"
+            >
+              Cancel
+            </button>
+          )}
+          {status.value === "email" && account.value?.emailVerified === false && (
+            <button
+              type="button"
+              class={primaryButtonStyle}
+              disabled={busy.value === "resend"}
+              onClick={() => void handleResend()}
+              data-testid="account-resend"
+            >
+              {busy.value === "resend" ? "Sending…" : "Resend email"}
+            </button>
+          )}
+          {status.value === "guest" && !showUpgradeForm.value && (
+            <button
+              type="button"
+              class={primaryButtonStyle}
+              onClick={openUpgradeForm}
+              data-testid="account-upgrade"
+            >
+              Add email
+            </button>
+          )}
+          {status.value === "none" && available.value && (
+            <button
+              type="button"
+              class={primaryButtonStyle}
+              disabled={busy.value === "guest"}
+              onClick={handleGuest}
+              data-testid="account-guest"
+            >
+              {busy.value === "guest" ? "Creating guest…" : "Continue as guest"}
+            </button>
+          )}
+          {status.value === "none" && available.value && !showRegisterForm.value && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              onClick={openRegisterForm}
+              data-testid="account-register"
+            >
+              Create account
+            </button>
+          )}
+          {status.value === "email" && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              disabled={busy.value === "signOut"}
+              onClick={() => void signOut()}
+              data-testid="account-signout"
+            >
+              {busy.value === "signOut" ? "Signing out…" : "Sign out"}
+            </button>
+          )}
+          {available.value && status.value !== "email" && !showSignInForm.value && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              onClick={handleSignInEntry}
+              data-testid="account-signin"
+            >
+              {leavesGuest.value ? "Sign in to another account" : "Sign in"}
+            </button>
+          )}
+          {(status.value === "guest" || status.value === "email" || status.value === "unknown") && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              disabled={!canDelete.value || busy.value === "delete"}
+              onClick={openDeleteDialog}
+              data-testid="account-delete"
+            >
+              Delete account
+            </button>
+          )}
+          <button
+            type="button"
+            class={closeButtonStyle}
+            onClick={closeAccountView}
+            data-testid="account-close"
+          >
+            Close
+          </button>
+        </div>
+        {warningContext.value !== null && (
+          <ConfirmDialog
+            message={GUEST_WARNING}
+            extraLabel={status.value === "guest" ? "Add an email first" : undefined}
+            onCancel={closeWarning}
+            onAccept={handleWarningAccept}
+            onExtra={handleWarningUpgradeFirst}
+          />
+        )}
+        {showDeleteDialog.value && (
+          <ConfirmDialog
+            message={DELETE_MESSAGE}
+            acceptLabel={busy.value === "delete" ? "Deleting…" : "Delete"}
+            cancelDisabled={busy.value === "delete"}
+            acceptDisabled={
+              busy.value === "delete" || (needsDeletePassword.value && deletePassword.value === "")
+            }
+            onCancel={handleDeleteCancel}
+            onAccept={() => void handleDeleteAccept()}
+          >
+            {needsDeletePassword.value && (
+              <label class={labelStyle}>
+                Password
+                <input
+                  class={inputStyle}
+                  type="password"
+                  autocomplete="current-password"
+                  required
+                  maxlength={PASSWORD_MAX_LENGTH}
+                  value={deletePassword.value}
+                  onInput={(event: Event) => {
+                    deletePassword.value = (event.target as HTMLInputElement).value
+                  }}
+                  data-testid="delete-password"
+                />
+              </label>
+            )}
+            {deleteAttempted.value && <AuthError kind={lastError.value} context="delete" />}
+          </ConfirmDialog>
+        )}
+      </div>
+    )
+  },
+})
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
+
+const overlayStyle = css({
+  position: "fixed",
+  inset: 0,
+  zIndex: zIndex.account,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  padding: spacing.lg,
+  boxSizing: "border-box",
+  background: colors.bg,
+  transform: "translateZ(0)",
+})
+
+const panelStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.lg,
+  width: "100%",
+  maxWidth: "26rem",
+  maxHeight: "100%",
+  overflowY: "auto",
+})
+
+const titleStyle = css({
+  margin: 0,
+  fontSize: fontSize.xl,
+  fontWeight: 900,
+  color: colors.gold,
+  letterSpacing: "0.1em",
+  textTransform: "uppercase",
+})
+
+const statusStyle = css({
+  margin: 0,
+  fontSize: fontSize.lg,
+  fontWeight: 700,
+  color: colors.parchment,
+})
+
+const noticeStyle = css({
+  margin: 0,
+  fontSize: fontSize.md,
+  lineHeight: 1.5,
+  color: colors.textMuted,
+})
+
+const endedNoticeStyle = css({
+  margin: 0,
+  fontSize: fontSize.md,
+  lineHeight: 1.5,
+  color: colors.warning,
+})
+
+const primaryButtonStyle = css({
+  width: "100%",
+  minHeight: "3rem",
+  padding: `${spacing.md} ${spacing.xl}`,
+  fontSize: fontSize.md,
+  fontWeight: 800,
+  color: colors.bg,
+  background: colors.gold,
+  border: `0.125rem solid ${colors.gold}`,
+  borderRadius: radius.lg,
+  cursor: "pointer",
+  transition: `transform ${transition.fast}`,
+  "&:active": { transform: "scale(0.98)" },
+  "&:disabled": { opacity: 0.6, cursor: "default" },
+})
+
+const closeButtonStyle = css({
+  width: "100%",
+  minHeight: "3rem",
+  padding: `${spacing.md} ${spacing.xl}`,
+  fontSize: fontSize.md,
+  fontWeight: 800,
+  color: colors.parchment,
+  background: "rgba(255, 255, 255, 0.06)",
+  border: `0.125rem solid ${colors.borderStrong}`,
+  borderRadius: radius.lg,
+  cursor: "pointer",
+  transition: `transform ${transition.fast}`,
+  "&:active": { transform: "scale(0.98)" },
+  "&:disabled": { opacity: 0.6, cursor: "default" },
+})
