@@ -694,6 +694,286 @@ describe("AccountView email verification", () => {
   })
 })
 
+describe("AccountView verification polling (FR-015a)", () => {
+  const unverified: AccountDto = { ...emailAccount, emailVerified: false }
+  const POLL_MS = 3000
+  const WINDOW_MS = 10 * 60 * 1000
+
+  const setVisibility = (state: "visible" | "hidden") => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: state })
+    document.dispatchEvent(new Event("visibilitychange"))
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    // resetAuthMock only clears the calls, so an implementation set by an earlier test must go.
+    authMock.refreshAccount.mockReset()
+    authMock.refreshAccount.mockResolvedValue(true)
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" })
+    authMock.status.value = "email"
+    authMock.account.value = unverified
+  })
+
+  afterEach(() => {
+    mountedWrapper?.unmount()
+    mountedWrapper = null
+    vi.useRealTimers()
+    authMock.refreshAccount.mockReset()
+    authMock.refreshAccount.mockResolvedValue(true)
+    Reflect.deleteProperty(document, "visibilityState")
+  })
+
+  it("calls refreshAccount every 3 seconds after the mount call and shows the waiting text", async () => {
+    const wrapper = mountView()
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe("Not verified")
+    expect(wrapper.get('[data-testid="account-waiting"]').text()).toBe("Waiting for verification…")
+
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(3)
+  })
+
+  it("stops polling and shows 'Verified' once the account becomes verified", async () => {
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(2)
+
+    authMock.account.value = emailAccount
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe("Verified")
+  })
+
+  it("starts no call while the previous one is pending", async () => {
+    let resolveRefresh: (value: boolean) => void = () => {}
+    authMock.refreshAccount.mockImplementation(
+      () =>
+        new Promise<boolean>((resolver) => {
+          resolveRefresh = resolver
+        })
+    )
+    mountView()
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+
+    resolveRefresh(true)
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(2)
+  })
+
+  it("makes no calls while hidden and resumes when visible again", async () => {
+    const wrapper = mountView()
+    setVisibility("hidden")
+    await flushPromises()
+    authMock.refreshAccount.mockClear()
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+    expect(authMock.refreshAccount).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+
+    setVisibility("visible")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops 10 minutes after mount and removes the waiting text", async () => {
+    const wrapper = mountView()
+
+    await vi.advanceTimersByTimeAsync(WINDOW_MS + POLL_MS)
+    const callsAtEnd = authMock.refreshAccount.mock.calls.length
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 5)
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(callsAtEnd)
+    expect(callsAtEnd).toBeLessThanOrEqual(1 + WINDOW_MS / POLL_MS)
+  })
+
+  it("does not resume on visible after the 10 minutes are over", async () => {
+    mountView()
+    await vi.advanceTimersByTimeAsync(WINDOW_MS + POLL_MS)
+    const callsAtEnd = authMock.refreshAccount.mock.calls.length
+
+    setVisibility("hidden")
+    setVisibility("visible")
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(callsAtEnd)
+  })
+
+  it("makes no more calls after unmount", async () => {
+    const wrapper = mountView()
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+    wrapper.unmount()
+    mountedWrapper = null
+    authMock.refreshAccount.mockClear()
+
+    setVisibility("hidden")
+    setVisibility("visible")
+    await vi.advanceTimersByTimeAsync(WINDOW_MS)
+
+    expect(authMock.refreshAccount).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it("does not poll for a verified account", async () => {
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+  })
+
+  it("does not poll for a guest", async () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+  })
+
+  it("does not poll without an account", async () => {
+    authMock.status.value = "none"
+    authMock.account.value = null
+    const wrapper = mountView()
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+    expect(authMock.refreshAccount).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+  })
+
+  it("shows no error and keeps polling after a failed refresh", async () => {
+    authMock.refreshAccount.mockResolvedValue(false)
+    const wrapper = mountView()
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2)
+
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(3)
+    expect(wrapper.find('[data-testid="auth-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(true)
+  })
+
+  describe("online state and server", () => {
+    const setNavigatorOnline = (online: boolean) => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online })
+      window.dispatchEvent(new Event(online ? "online" : "offline"))
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, "onLine")
+    })
+
+    it("does not poll or show the waiting text when offline at mount", async () => {
+      Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false })
+      const wrapper = mountView()
+      authMock.refreshAccount.mockClear()
+
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+      expect(authMock.refreshAccount).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+    })
+
+    it("stops polling and the waiting text when the device goes offline", async () => {
+      const wrapper = mountView()
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+      expect(authMock.refreshAccount).toHaveBeenCalledTimes(2)
+
+      setNavigatorOnline(false)
+      await flushPromises()
+      authMock.refreshAccount.mockClear()
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+      expect(authMock.refreshAccount).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+    })
+
+    it("resumes when the device is online again within the 10 minutes", async () => {
+      const wrapper = mountView()
+      setNavigatorOnline(false)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+      authMock.refreshAccount.mockClear()
+
+      setNavigatorOnline(true)
+      await flushPromises()
+      expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(POLL_MS)
+
+      expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+    })
+
+    it("does not resume when the device is online again after the 10 minutes", async () => {
+      const wrapper = mountView()
+      setNavigatorOnline(false)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(WINDOW_MS + POLL_MS)
+      authMock.refreshAccount.mockClear()
+
+      setNavigatorOnline(true)
+      await flushPromises()
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+      expect(authMock.refreshAccount).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+    })
+
+    it("does not poll or show the waiting text when no server is configured", async () => {
+      authMock.available.value = false
+      const wrapper = mountView()
+      authMock.refreshAccount.mockClear()
+
+      await vi.advanceTimersByTimeAsync(POLL_MS * 3)
+
+      expect(authMock.refreshAccount).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="account-waiting"]').exists()).toBe(false)
+    })
+
+    it("removes the same online and offline listeners it added on unmount", async () => {
+      const addSpy = vi.spyOn(window, "addEventListener")
+      const removeSpy = vi.spyOn(window, "removeEventListener")
+      const wrapper = mountView()
+
+      wrapper.unmount()
+      mountedWrapper = null
+
+      for (const eventName of ["online", "offline"]) {
+        const added = addSpy.mock.calls.filter(([name]) => name === eventName).map(([, fn]) => fn)
+        const removed = removeSpy.mock.calls
+          .filter(([name]) => name === eventName)
+          .map(([, fn]) => fn)
+        expect(added.length).toBeGreaterThan(0)
+        for (const listener of added) expect(removed).toContain(listener)
+      }
+      addSpy.mockRestore()
+      removeSpy.mockRestore()
+    })
+  })
+
+  it("keeps polling when refreshAccount rejects", async () => {
+    authMock.refreshAccount.mockRejectedValue(new Error("boom"))
+    mountView()
+
+    await vi.advanceTimersByTimeAsync(POLL_MS * 2)
+
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe("AccountView sign-out (US8)", () => {
   it("signs out directly from account-signout in the email state", async () => {
     authMock.status.value = "email"

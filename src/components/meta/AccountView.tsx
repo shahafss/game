@@ -1,4 +1,4 @@
-import { computed, defineComponent, onMounted, ref } from "vue"
+import { computed, defineComponent, onMounted, onUnmounted, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { AccountCredentialsForm } from "@/components/meta/AccountCredentialsForm"
 import { AuthError } from "@/components/meta/AuthError"
@@ -16,6 +16,12 @@ const UNKNOWN_NOTICE = "Signed in (account details load when you're online)"
 const GUEST_WARNING = "This guest account can't be recovered once you leave it. Continue?"
 const DELETE_MESSAGE = "Permanently delete your account? Progress on this device stays."
 const RESEND_SENT_TEXT = "Verification email sent."
+const WAITING_TEXT = "Waiting for verification…"
+// FR-015a: poll while the screen shows an unverified email, for at most 10 minutes after mount.
+const VERIFICATION_POLL_MS = 3000
+const VERIFICATION_POLL_WINDOW_MS = 10 * 60 * 1000
+
+const isOnline = (): boolean => typeof navigator === "undefined" || navigator.onLine !== false
 const GUEST_NOTICE =
   "You're playing as a guest. This account is tied to this device. Add an email to keep it safe."
 
@@ -42,8 +48,66 @@ export const AccountView = defineComponent({
     } = useAuth()
 
     // The verification state may have changed (the player opened the link on another device).
+    // Checks run in the background: a failure is ignored and never overlaps a running check.
+    let checkInFlight = false
+    const checkAccount = (): void => {
+      if (checkInFlight) return
+      checkInFlight = true
+      void refreshAccount()
+        .catch(() => false)
+        .finally(() => {
+          checkInFlight = false
+        })
+    }
     onMounted(() => {
-      if (status.value !== "none") void refreshAccount()
+      if (status.value !== "none") checkAccount()
+    })
+
+    // FR-015a: while the email is unverified, the screen re-checks every few seconds.
+    const documentVisible = ref(document.visibilityState !== "hidden")
+    const online = ref(isOnline())
+    const pollWindowOpen = ref(true)
+    const polling = computed(
+      () =>
+        status.value === "email" &&
+        account.value?.emailVerified === false &&
+        available.value &&
+        documentVisible.value &&
+        online.value &&
+        pollWindowOpen.value
+    )
+    let pollTimer: ReturnType<typeof setInterval> | null = null
+    const stopPolling = (): void => {
+      if (pollTimer === null) return
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    watch(
+      polling,
+      (active) => {
+        stopPolling()
+        if (active) pollTimer = setInterval(checkAccount, VERIFICATION_POLL_MS)
+      },
+      { immediate: true }
+    )
+    const handleVisibilityChange = (): void => {
+      documentVisible.value = document.visibilityState !== "hidden"
+    }
+    const handleConnectivityChange = (): void => {
+      online.value = isOnline()
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    window.addEventListener("online", handleConnectivityChange)
+    window.addEventListener("offline", handleConnectivityChange)
+    const pollWindowTimer = setTimeout(() => {
+      pollWindowOpen.value = false
+    }, VERIFICATION_POLL_WINDOW_MS)
+    onUnmounted(() => {
+      stopPolling()
+      clearTimeout(pollWindowTimer)
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+      window.removeEventListener("online", handleConnectivityChange)
+      window.removeEventListener("offline", handleConnectivityChange)
     })
 
     const resendSent = ref(false)
@@ -236,6 +300,11 @@ export const AccountView = defineComponent({
           <p class={noticeStyle} data-testid="account-notice">
             {notice.value}
           </p>
+          {polling.value && (
+            <p class={noticeStyle} role="status" data-testid="account-waiting">
+              {WAITING_TEXT}
+            </p>
+          )}
           {status.value === "none" && endedReason.value === "expired" && (
             <p class={endedNoticeStyle} data-testid="account-ended-notice">
               {EXPIRED_TEXT}

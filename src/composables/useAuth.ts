@@ -139,6 +139,13 @@ const refreshAccountInBackground = async (installId: number): Promise<boolean> =
   return true
 }
 
+// FR-015a: re-checks are throttled so the visibility and focus events that usually arrive together
+// cost one request.
+const VERIFICATION_RECHECK_MIN_INTERVAL_MS = 3000
+
+const awaitsVerification = (): boolean =>
+  hasSession.value && account.value?.kind === "email" && account.value.emailVerified === false
+
 const flushPendingRevocations = async (): Promise<void> => {
   if (flushingPending || !available.value || !isOnline()) return
   flushingPending = true
@@ -227,10 +234,28 @@ export const installAuth = (): (() => void) => {
     void flushPendingRevocations()
   }
   window.addEventListener("online", handleOnline)
+
+  // FR-015a: the player may verify on another device or tab, so coming back re-checks at once.
+  let lastRecheckAt = 0
+  const recheckVerification = (): void => {
+    if (!isActive(installId) || !available.value || !ready.value || !awaitsVerification()) return
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+    const now = Date.now()
+    if (now - lastRecheckAt < VERIFICATION_RECHECK_MIN_INTERVAL_MS) return
+    lastRecheckAt = now
+    void refreshAccountInBackground(installId).catch(() => undefined)
+  }
+  const handleVisibilityChange = (): void => {
+    if (document.visibilityState === "visible") recheckVerification()
+  }
+  document.addEventListener("visibilitychange", handleVisibilityChange)
+  window.addEventListener("focus", recheckVerification)
   void initialize(installId)
 
   return () => {
     window.removeEventListener("online", handleOnline)
+    document.removeEventListener("visibilitychange", handleVisibilityChange)
+    window.removeEventListener("focus", recheckVerification)
     if (activeInstall === installId) activeInstall = 0
   }
 }
