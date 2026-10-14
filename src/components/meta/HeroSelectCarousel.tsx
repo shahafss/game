@@ -1,10 +1,9 @@
 import { defineComponent, ref, computed, nextTick, watch } from "vue"
 import { css, cx, keyframes } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
-import { HERO_CONFIGS } from "@/data/heroes.config"
+import { HERO_CONFIGS, heroLevelProgress } from "@/data/heroes.config"
 import { colors, radius, spacing, transition } from "@/styles/tokens"
 
-const XP_PER_HERO_LEVEL = 1000
 const N = HERO_CONFIGS.length
 const TOTAL = N * 3
 
@@ -42,22 +41,10 @@ const HERO_THEMES: Record<string, HeroTheme> = {
   },
 }
 
-const HERO_KEY_STATS: Record<
-  string,
-  Array<{ label: string; value: (b: Record<string, number>) => string }>
-> = {
-  warrior: [
-    { label: "HP", value: (b) => `+${b.hp ?? 0}` },
-    { label: "DEF", value: (b) => `+${b.def ?? 0}` },
-  ],
-  mage: [
-    { label: "ATK", value: (b) => `+${b.atk ?? 0}` },
-    { label: "CRIT", value: (b) => `+${Math.round((b.critChance ?? 0) * 100)}%` },
-  ],
-  archer: [
-    { label: "SPD", value: (b) => `+${b.moveSpeed ?? 0}` },
-    { label: "ASPD", value: (b) => `+${(b.attackSpeed ?? 0).toFixed(1)}` },
-  ],
+interface HeroCardView {
+  level: number
+  ratio: number
+  isMax: boolean
 }
 
 // ─── Keyframes ────────────────────────────────────────────────────────────────
@@ -92,6 +79,18 @@ export const HeroSelectCarousel = defineComponent({
   setup() {
     const game = useGameState()
 
+    // Level and XP progress per hero; the render function only reads this map.
+    const heroViews = computed<Record<string, HeroCardView>>(() => {
+      const views: Record<string, HeroCardView> = {}
+      for (const hero of HERO_CONFIGS) {
+        const { level, ratio, isMax } = heroLevelProgress(
+          game.state.heroProgression[hero.id]?.xp ?? 0
+        )
+        views[hero.id] = { level, ratio, isMax }
+      }
+      return views
+    })
+
     // Tripled list for the infinite-loop illusion
     const displayItems = [...HERO_CONFIGS, ...HERO_CONFIGS, ...HERO_CONFIGS]
 
@@ -110,9 +109,7 @@ export const HeroSelectCarousel = defineComponent({
 
     // translateX as % of strip's own width (300% of container)
     // Derivation: center index i → translateX = (1 - i) / TOTAL * 100%
-    const translatePct = computed(
-      () => `${((1 - currentIndex.value) / TOTAL) * 100}%`
-    )
+    const translatePct = computed(() => `${((1 - currentIndex.value) / TOTAL) * 100}%`)
 
     function goToIndex(i: number): void {
       if (i === currentIndex.value || isAnimating.value) return
@@ -200,11 +197,8 @@ export const HeroSelectCarousel = defineComponent({
           >
             {displayItems.map((hero, i) => {
               const isCenter = i === ci
-              const prog = game.state.heroProgression[hero.id] ?? { xp: 0, level: 0 }
+              const view = heroViews.value[hero.id]
               const theme = HERO_THEMES[hero.id]
-              const xpRatio = (prog.xp % XP_PER_HERO_LEVEL) / XP_PER_HERO_LEVEL
-              const keyStats = HERO_KEY_STATS[hero.id] ?? []
-              const baseStats = hero.baseStats as Record<string, number>
 
               return (
                 <div
@@ -220,6 +214,7 @@ export const HeroSelectCarousel = defineComponent({
                     aria-label={`Select ${hero.name}`}
                     aria-pressed={isCenter}
                     tabindex={isCenter ? 0 : -1}
+                    data-testid={`hero-card-${hero.id}`}
                   >
                     <div class={portraitStyle(theme.gradient)}>
                       <span class={portraitIconStyle(isCenter, theme.accentColor, freeze)}>
@@ -233,19 +228,30 @@ export const HeroSelectCarousel = defineComponent({
                         <span class={nameStyle(isCenter, theme.accentColor, freeze)}>
                           {hero.name.toUpperCase()}
                         </span>
-                        <span class={levelBadgeStyle(theme.accentColor)}>Lv.{prog.level}</span>
+                        <span
+                          class={levelBadgeStyle(theme.accentColor)}
+                          data-testid={`hero-level-${hero.id}`}
+                        >
+                          Lv.{view.level}
+                        </span>
                       </div>
 
-                      <div class={xpShellStyle}>
-                        <div class={xpFillStyle(xpRatio, theme.accentColor)} />
-                      </div>
-
-                      <div class={statRowStyle}>
-                        {keyStats.map((s) => (
-                          <span key={s.label} class={statChipStyle(theme.accentColor)}>
-                            {s.label} {s.value(baseStats)}
+                      <div class={xpRowStyle}>
+                        <div class={xpShellStyle}>
+                          <div
+                            class={xpFillStyle(view.ratio, theme.accentColor)}
+                            data-testid={`hero-xp-fill-${hero.id}`}
+                            data-ratio={view.ratio}
+                          />
+                        </div>
+                        {view.isMax && (
+                          <span
+                            class={xpMaxStyle(theme.accentColor)}
+                            data-testid={`hero-xp-max-${hero.id}`}
+                          >
+                            MAX
                           </span>
-                        ))}
+                        )}
                       </div>
 
                       <div class={skillChipStyle(isCenter, theme.accentColor, freeze)}>
@@ -391,7 +397,24 @@ const levelBadgeStyle = (accentColor: string) =>
     flexShrink: 0,
   })
 
+const xpRowStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.xxs,
+})
+
+const xpMaxStyle = (accentColor: string) =>
+  css({
+    fontSize: "0.5rem",
+    fontWeight: 900,
+    letterSpacing: "0.06em",
+    color: accentColor,
+    lineHeight: 1,
+    flexShrink: 0,
+  })
+
 const xpShellStyle = css({
+  flex: 1,
   height: "0.185rem",
   borderRadius: radius.pill,
   background: "rgba(255,255,255,0.08)",
@@ -406,25 +429,6 @@ const xpFillStyle = (ratio: number, accentColor: string) =>
     borderRadius: radius.pill,
     opacity: 0.75,
     transition: `width ${transition.base}`,
-  })
-
-const statRowStyle = css({
-  display: "flex",
-  gap: "0.185rem",
-  flexWrap: "wrap",
-})
-
-const statChipStyle = (accentColor: string) =>
-  css({
-    fontSize: "0.625rem",
-    fontWeight: 700,
-    color: accentColor,
-    background: `${accentColor}14`,
-    border: `0.125rem solid ${accentColor}30`,
-    borderRadius: radius.pill,
-    padding: "0.125rem 0.375rem",
-    lineHeight: 1.5,
-    letterSpacing: "0.03em",
   })
 
 const skillChipStyle = (isCenter: boolean, accentColor: string, freeze: boolean) =>

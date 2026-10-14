@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
@@ -32,7 +32,8 @@ export class MeleeCleave implements AttackStrategy {
   }
 
   execute(ctx: AttackContext): void {
-    const { player, enemies, bosses, stats, scene, onEnemyKilled, onBossKilled, onDamageDealt } = ctx
+    const { player, enemies, bosses, stats, scene, onEnemyKilled, onBossKilled, onDamageDealt } =
+      ctx
     const origin = player.getWorldPosition()
     const facingX = player.container.scaleX >= 0 ? 1 : -1
     const baseAngle = facingX === 1 ? 0 : Math.PI
@@ -115,7 +116,7 @@ export class MeleeCleave implements AttackStrategy {
     y: number,
     baseAngle: number,
     range: number,
-    halfArcRad: number,
+    halfArcRad: number
   ): void {
     const g = scene.add.graphics()
     g.setDepth(VFX_DEPTH)

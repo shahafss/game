@@ -15,11 +15,10 @@ import { getItemBase } from "@/data/items.catalog"
  */
 export const resolveEquippedWeapon = (
   inventory: readonly Item[],
-  equipped: Partial<Record<EquipSlot, ItemId>>,
+  equipped: Partial<Record<EquipSlot, ItemId>>
 ): EquippedWeaponInfo => {
   const weaponId = equipped.weapon
-  const weapon =
-    weaponId !== undefined ? inventory.find((it) => it.id === weaponId) : undefined
+  const weapon = weaponId !== undefined ? inventory.find((it) => it.id === weaponId) : undefined
 
   const base = weapon ? getItemBase(weapon.baseId) : undefined
   const weaponType: WeaponType = base?.weaponType ?? weapon?.weaponType ?? "none"

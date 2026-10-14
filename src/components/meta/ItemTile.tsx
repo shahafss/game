@@ -2,14 +2,7 @@ import { defineComponent, h, ref, watch, type PropType } from "vue"
 import { css, cx } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
-import {
-  colors,
-  getGlowStyle,
-  radius,
-  rarityPalette,
-  spacing,
-  transition,
-} from "@/styles/tokens"
+import { colors, getGlowStyle, radius, rarityPalette, spacing, transition } from "@/styles/tokens"
 import { ITEM_ICONS } from "@/components/icons/items"
 import { ITEM_IMAGES } from "@/assets/items"
 
@@ -90,8 +83,12 @@ export const ItemTile = defineComponent({
       emit("activate", props.item, rect)
     }
 
-    const handleImgLoad = () => { imgLoaded.value = true }
-    const handleImgError = () => { imgError.value = true }
+    const handleImgLoad = () => {
+      imgLoaded.value = true
+    }
+    const handleImgError = () => {
+      imgError.value = true
+    }
 
     return () => {
       const pal = rarityPalette[props.item.rarity]
@@ -112,9 +109,7 @@ export const ItemTile = defineComponent({
           onKeydown={handleKeyDown}
         >
           {props.equipped && <span class={equippedBadgeStyle}>✓</span>}
-          {props.equippedByOther && (
-            <span class={otherBadgeStyle(pal.fg)}>In Use</span>
-          )}
+          {props.equippedByOther && <span class={otherBadgeStyle(pal.fg)}>In Use</span>}
           <span class={gradeBadgeStyle(isMax)}>+{props.item.level}</span>
 
           {props.equippedByOther && <div class={otherOverlayStyle} />}
@@ -122,17 +117,26 @@ export const ItemTile = defineComponent({
           {imgSrc !== undefined && !imgError.value ? (
             <img
               src={imgSrc}
-              class={cx(tileImgStyle(imgLoaded.value), props.equippedByOther ? imgGrayscaleStyle : undefined)}
+              class={cx(
+                tileImgStyle(imgLoaded.value),
+                props.equippedByOther ? imgGrayscaleStyle : undefined
+              )}
               alt=""
               onLoad={handleImgLoad}
               onError={handleImgError}
             />
           ) : (
-            <div class={cx(iconWrapStyle(pal.fg), props.equippedByOther ? iconGrayscaleStyle : undefined)}>
-              {ITEM_ICONS[props.item.baseId]
-                ? h(ITEM_ICONS[props.item.baseId])
-                : <SlotIcon slotType={props.item.slot} />
-              }
+            <div
+              class={cx(
+                iconWrapStyle(pal.fg),
+                props.equippedByOther ? iconGrayscaleStyle : undefined
+              )}
+            >
+              {ITEM_ICONS[props.item.baseId] ? (
+                h(ITEM_ICONS[props.item.baseId])
+              ) : (
+                <SlotIcon slotType={props.item.slot} />
+              )}
             </div>
           )}
         </div>

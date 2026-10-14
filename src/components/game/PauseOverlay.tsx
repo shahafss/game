@@ -1,6 +1,8 @@
-import { defineComponent, ref, onMounted } from "vue"
+import { defineComponent, ref, computed, onMounted } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
+import { useGameState } from "@/composables/useGameState"
+import { RunItemsList } from "@/components/game/RunItemsList"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { rarityPalette } from "@/styles/tokens"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
@@ -27,6 +29,8 @@ export const PauseOverlay = defineComponent({
   name: "PauseOverlay",
   setup() {
     const bridge = useBridge()
+    const gameState = useGameState()
+    const collectedItems = computed(() => gameState.state.activeRun?.collectedLoot?.items ?? [])
     const visible = ref(false)
     const acquiredSkills = ref<AcquiredSkill[]>([])
 
@@ -103,7 +107,8 @@ export const PauseOverlay = defineComponent({
     const handleSurrender = (): void => {
       visible.value = false
       acquiredSkills.value = []
-      // cmd:end-run triggers RunScene.endRun() → run:ended → RunResultModal
+      // cmd:end-run triggers RunScene.endRun() → run:ended → useGameplaySync applies the outcome
+      // → RunResultModal displays it
       try {
         bridge.emit("cmd:end-run", {})
       } catch (err) {
@@ -148,17 +153,41 @@ export const PauseOverlay = defineComponent({
               )}
             </div>
 
+            {/* ── Collected Items ── */}
+            <div class={sectionStyle}>
+              <h3 class={sectionTitleStyle}>Items Collected</h3>
+              <RunItemsList
+                items={collectedItems.value}
+                emptyText="No items yet — keep exploring!"
+              />
+            </div>
+
             {/* ── Actions ── */}
             <div class={actionsStyle}>
-              <button type="button" class={resumeBtnStyle} onClick={handleResume}>
+              <button
+                type="button"
+                class={resumeBtnStyle}
+                onClick={handleResume}
+                data-testid="pause-resume"
+              >
                 ▶ Resume
               </button>
 
-              <button type="button" class={restartBtnStyle} onClick={handleRestart}>
+              <button
+                type="button"
+                class={restartBtnStyle}
+                onClick={handleRestart}
+                data-testid="pause-restart"
+              >
                 ↺ Restart
               </button>
 
-              <button type="button" class={surrenderBtnStyle} onClick={handleSurrender}>
+              <button
+                type="button"
+                class={surrenderBtnStyle}
+                onClick={handleSurrender}
+                data-testid="pause-surrender"
+              >
                 🏳 Surrender
               </button>
             </div>
@@ -189,6 +218,8 @@ const panelStyle = css({
   gap: spacing.xl,
   width: "100%",
   maxWidth: "26.25rem",
+  maxHeight: "100%",
+  overflowY: "auto",
   padding: spacing.xxl,
   background: colors.bgPanel,
   border: `0.125rem solid ${colors.borderStrong}`,

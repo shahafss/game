@@ -2,9 +2,7 @@ import * as Phaser from "phaser"
 import { Player } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { useGameState } from "@/composables/useGameState"
-import type { EquipSlot, Item } from "@/types/item"
-import type { ItemId, StageId } from "@/types/ids"
+import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
@@ -14,18 +12,33 @@ import { XpSystem } from "@/game/systems/XpSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
+import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/game/systems/LootSystem"
-import type { EquippedWeaponInfo } from "@/types/events"
-import type { MidRunSnapshot, EnemySnapshot, LootSnapshot } from "@/types/save"
-import { scaleEnemyStats } from "@/data/waves.config"
-import { Enemy, ORC_TEXTURES } from "@/game/entities/Enemy"
-import { Boss } from "@/game/entities/Boss"
-import { Chest } from "@/game/entities/Chest"
-import { GearDrop } from "@/game/entities/GearDrop"
-import { Projectile } from "@/game/entities/Projectile"
+import { createItem } from "@/data/itemFactory"
+import { ITEM_CATALOG } from "@/data/items.catalog"
+import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
+import type {
+  MidRunSnapshot,
+  EnemySnapshot,
+  LootCollectedCallback,
+} from "@/types/save"
+import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
+import { buildRestartRunData } from "@/game/util/buildRestartRunData"
+import { buildRunRewards } from "@/game/util/buildRunRewards"
+import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandler"
+import { VictoryCollector } from "@/game/systems/VictoryCollector"
+import { hydrateRunLoot } from "@/game/util/hydrateRunLoot"
+import { resolveResumePosition } from "@/game/util/resolveResumePosition"
+import { isBossWaveNumber, scaleEnemyStats } from "@/data/waves.config"
+import { DEFAULT_HERO_ID, heroXpForRun } from "@/data/heroes.config"
+import { BASE_CHARACTER_STATS } from "@/types/character"
+import type { Enemy } from "@/game/entities/Enemy"
+import { ORC_TEXTURES } from "@/game/entities/Enemy"
+import type { Boss } from "@/game/entities/Boss"
+import type { Projectile } from "@/game/entities/Projectile"
 
 // ─── Weapon PNG textures (resolved by Vite at build time) ────────────────────
 import wpnSword from "@/assets/items/dex_sword.png"
@@ -42,6 +55,12 @@ import orcAttackBack from "@/assets/enemies/orc/Back - Attacking.png"
 import orcAttackLeft from "@/assets/enemies/orc/Left - Attacking.png"
 import orcAttackRight from "@/assets/enemies/orc/Right - Attacking.png"
 import orcDeath from "@/assets/enemies/orc/Dying.png"
+
+/** Picks a random catalog base id for the dev-only loot spawn command. */
+const rollDebugBaseId = (): string => {
+  const baseIds = Object.keys(ITEM_CATALOG)
+  return baseIds[Math.floor(Math.random() * baseIds.length)]
+}
 
 interface RunSceneData {
   stageId?: StageId
@@ -102,13 +121,17 @@ let pendingRunData: RunSceneData | null = null
  *   pause:   cmd:pause → scene.pause() + run:paused
  *   resume:  cmd:resume → scene.resume() + run:resumed
  *   end:     player dies / cmd:end-run → endRun(false) → run:ended
- *   victory: last wave cleared → endRun(true) → run:ended (victory=true)
+ *   victory: last wave cleared → victory collect (chests open, loot pulled) → endRun(true) → run:ended (victory=true)
  *   restart: cmd:restart-run → scene.restart(currentData) → fresh boot
  *
  * Every `cmd:start-run` triggers a full `scene.restart()` so pools,
  * directors and the player entity are created from scratch. This is the
  * fix for the "frozen scene on new run" bug that happened when starting
  * a second run reused the paused, already-ended scene.
+ *
+ * The scene owns ephemeral run state only. It reports loot (`run:loot-collected`), heartbeat
+ * snapshots (`run:heartbeat`) and the outcome (`run:ended`) over the bridge; the Vue gameplay
+ * sync (`useGameplaySync`) applies every persistent write.
  */
 export class RunScene extends Phaser.Scene {
   private player!: Player
@@ -125,6 +148,7 @@ export class RunScene extends Phaser.Scene {
   private bossDir!: BossDirector
   private gearDrops!: GearDropSystem
   private specialSkills!: SpecialSkillSystem
+  private victoryCollector!: VictoryCollector
   private basicAttack: BasicAttackSystem | null = null
   private damageNumbers!: DamageNumberSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
@@ -135,6 +159,8 @@ export class RunScene extends Phaser.Scene {
   private playerHurtCooldownMs = 0
   private bossHurtCooldownMs = 0
   private runGold = 0
+  /** Whole-run record of granted loot; seeded from the resume snapshot in create(). */
+  private readonly ledger = new RunLootLedger()
   private runEnded = false
   private waitingForStart = true
   /**
@@ -170,20 +196,20 @@ export class RunScene extends Phaser.Scene {
   preload(): void {
     // Weapon PNG textures — keyed to match WEAPON_TYPE_TEXTURE in Player.ts.
     // Phaser skips keys already in the texture cache, so restarts are free.
-    if (!this.textures.exists("wpn_sword"))  this.load.image("wpn_sword", wpnSword)
-    if (!this.textures.exists("wpn_bow"))    this.load.image("wpn_bow",   wpnBow)
-    if (!this.textures.exists("wpn_staff"))  this.load.image("wpn_staff", wpnStaff)
+    if (!this.textures.exists("wpn_sword")) this.load.image("wpn_sword", wpnSword)
+    if (!this.textures.exists("wpn_bow")) this.load.image("wpn_bow", wpnBow)
+    if (!this.textures.exists("wpn_staff")) this.load.image("wpn_staff", wpnStaff)
 
     const SHEET = { frameWidth: 480, frameHeight: 480 }
-    this.load.spritesheet(ORC_TEXTURES.walkFront,   orcWalkFront,   SHEET)
-    this.load.spritesheet(ORC_TEXTURES.walkBack,    orcWalkBack,    SHEET)
-    this.load.spritesheet(ORC_TEXTURES.walkLeft,    orcWalkLeft,    SHEET)
-    this.load.spritesheet(ORC_TEXTURES.walkRight,   orcWalkRight,   SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkFront, orcWalkFront, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkBack, orcWalkBack, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkLeft, orcWalkLeft, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.walkRight, orcWalkRight, SHEET)
     this.load.spritesheet(ORC_TEXTURES.attackFront, orcAttackFront, SHEET)
-    this.load.spritesheet(ORC_TEXTURES.attackBack,  orcAttackBack,  SHEET)
-    this.load.spritesheet(ORC_TEXTURES.attackLeft,  orcAttackLeft,  SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackBack, orcAttackBack, SHEET)
+    this.load.spritesheet(ORC_TEXTURES.attackLeft, orcAttackLeft, SHEET)
     this.load.spritesheet(ORC_TEXTURES.attackRight, orcAttackRight, SHEET)
-    this.load.spritesheet(ORC_TEXTURES.death,       orcDeath,       SHEET)
+    this.load.spritesheet(ORC_TEXTURES.death, orcDeath, SHEET)
   }
 
   /**
@@ -244,9 +270,9 @@ export class RunScene extends Phaser.Scene {
     this.buildBackground()
     this.buildWorldBorder()
 
-    const snap = useGameState().snapshot()
-    this.player = new Player(this, 0, 0, snap.stats, snap.selectedHeroId)
-    this.player.updateAppearance(this.readEquippedSnapshot())
+    const loadout = this.readLoadout()
+    this.player = new Player(this, 0, 0, loadout.stats, loadout.heroId)
+    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
 
     const cam = this.cameras.main
     cam.setBounds(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE)
@@ -268,8 +294,24 @@ export class RunScene extends Phaser.Scene {
 
     this.buildDeathEmitter()
 
-    this.bossDir = new BossDirector(this, this.player)
-    this.gearDrops = new GearDropSystem(this)
+    this.ledger.seed(this.currentResumeSnapshot?.collectedLoot)
+    const onLootCollected: LootCollectedCallback = createLootCollectedHandler({
+      ledger: this.ledger,
+      isRunLive: () =>
+        this.isActive && !this.waitingForStart && !this.runEnded && this.currentStageId !== null,
+      buildSnapshot: () => this.buildSnapshot(),
+      emit: (payload) => phaserBridge.emit("run:loot-collected", payload),
+    })
+    this.gearDrops = new GearDropSystem(this, {
+      player: this.player,
+      worldMin: WORLD_MIN,
+      worldMax: WORLD_MAX,
+      onLootCollected,
+    })
+    this.bossDir = new BossDirector(this, this.player, {
+      onLootCollected,
+      spawnSpilled: (x, y, item) => this.gearDrops.spawnSpilled(x, y, item),
+    })
 
     this.combat = new CombatSystem({
       player: this.player,
@@ -294,11 +336,15 @@ export class RunScene extends Phaser.Scene {
       this,
       this.player,
       this.combat,
-      () => { this.resetAllInputs() },
+      () => {
+        this.resetAllInputs()
+      },
       resumeInitState,
       // Snapshot immediately whenever a level-up triggers so the pending offer
       // is persisted before the scene pauses for the card selection UI.
-      () => { this.saveHeartbeatSnapshot() },
+      () => {
+        this.saveHeartbeatSnapshot()
+      }
     )
     this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
 
@@ -308,43 +354,39 @@ export class RunScene extends Phaser.Scene {
       difficulty: this.currentDifficulty,
       bossDir: this.bossDir,
       maxWave: this.currentWaveCount,
-      onVictory: () => this.endRun(true),
+      onVictory: () => this.handleVictory(),
       initialWave: this.currentResumeSnapshot?.currentWave,
       restoreMode: !!this.currentResumeSnapshot,
     })
 
-    this.specialSkills = new SpecialSkillSystem(
-      this,
-      this.player,
-      this.enemies,
-      this.projectiles,
-      { onEnemyKilled: (enemy) => this.onEnemyKilled(enemy) }
-    )
+    this.specialSkills = new SpecialSkillSystem(this, this.player, this.enemies, this.projectiles, {
+      onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+    })
+
+    this.victoryCollector = new VictoryCollector({
+      xpSystem: this.xpSystem,
+      bossDir: this.bossDir,
+      gearDrops: this.gearDrops,
+      onDone: () => this.endRun(true),
+    })
 
     this.wireOverlaps()
     this.wireCommands()
     this.wireEscKey()
 
-    const gameState = useGameState()
-
-    // Keep player stats in sync with meta-game gear changes ONLY while
-    // waiting for start — during a run, gear changes should not reset
-    // run bonuses (addRunBonus/addRunMultiplier are cumulative).
-    const unsubState = gameState.subscribe((snapshot) => {
+    // Apply the loadout's stats ONLY while waiting for start. Gear cannot change during a run,
+    // but Vue re-sends the loadout after every mid-run save and loot grant, and re-applying the
+    // stats then would reset the run bonuses (addRunBonus/addRunMultiplier are cumulative).
+    const unsubLoadout = phaserBridge.on("cmd:sync-loadout", (updatedLoadout) => {
       if (this.waitingForStart && !this.currentResumeSnapshot) {
-        this.player.applyStats(snapshot.stats)
+        this.player.applyStats(updatedLoadout.stats)
       }
       this.player.updateAppearance({
-        inventory: snapshot.inventory,
-        equipped: snapshot.equipped,
+        inventory: updatedLoadout.inventory,
+        equipped: updatedLoadout.equipped,
       })
     })
-    this.unsubs.push(unsubState)
-
-    const unsubLoot = phaserBridge.on("meta:loot-granted", (event) => {
-      gameState.grantLoot(event.items, event.gold, event.diamonds)
-    })
-    this.unsubs.push(unsubLoot)
+    this.unsubs.push(unsubLoadout)
 
     // Use .once() with explicit `this` binding — both SHUTDOWN (fires on
     // scene.start/scene.stop) and DESTROY (fires on game.destroy) trigger
@@ -373,6 +415,7 @@ export class RunScene extends Phaser.Scene {
   /** Transitions from lobby-idle to active gameplay. */
   private beginRun(): void {
     this.waitingForStart = false
+    this.input$.setCapture(true)
     this.runElapsedMs = 0
 
     const resume = this.currentResumeSnapshot
@@ -388,12 +431,24 @@ export class RunScene extends Phaser.Scene {
       // Clamp saved HP to maxHp in case gear was changed between sessions.
       this.player.hp = Math.min(resume.currentHp, this.player.maxHp)
 
+      // Put the hero back where the run was saved, before loot is hydrated and before the first
+      // heartbeat. The body follows the container on the next physics step.
+      const resumePosition = resolveResumePosition(resume.heroPosition, WORLD_MIN, WORLD_MAX)
+      this.player.container.setPosition(resumePosition.x, resumePosition.y)
+      // Start the camera on the restored hero too, so it does not lerp in from the map centre and
+      // SpawnDirector places off-screen spawns relative to the right view.
+      this.cameras.main.centerOn(resumePosition.x, resumePosition.y)
+
       // Re-populate the enemy pool from the saved enemy array.
       // Pools are fresh (create() just built them), so no releaseAll() needed.
       this.hydrateEnemies(resume.enemies, resume.currentWave)
 
-      // Re-place XP gems and uncollected gear drops from the saved loot array.
-      this.hydrateLoot(resume.loot)
+      // Re-place XP gems, uncollected gear drops and unopened chests from the saved loot array.
+      hydrateRunLoot(resume.loot, {
+        xpSystem: this.xpSystem,
+        gearDrops: this.gearDrops,
+        bossDir: this.bossDir,
+      })
     }
 
     // Seed the modular basic attack from the equipped weapon resolved by Vue.
@@ -417,7 +472,8 @@ export class RunScene extends Phaser.Scene {
     })
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
-    this.player.updateAppearance(this.readEquippedSnapshot())
+    const loadout = this.readLoadout()
+    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
     this.emitHpNow()
     this.emitStatsNow()
 
@@ -435,6 +491,8 @@ export class RunScene extends Phaser.Scene {
     // constructor (XP, weapons) and the SpawnDirector restoreMode (wave) are
     // preserved without a 0→N visual jump.
     phaserBridge.emit("run:started", { isResume: !!resume })
+    // A new, restarted or resumed run always starts with the special skill ready (FR-013).
+    this.specialSkills.emitCooldownNow()
 
     if (resume) {
       // Re-broadcast correct state AFTER run:started so any consumer that does
@@ -443,7 +501,7 @@ export class RunScene extends Phaser.Scene {
       this.levelUpDir.forceEmitCurrentState()
       phaserBridge.emit("run:wave-changed", {
         wave: this.spawner.currentWave,
-        isBossWave: false,
+        isBossWave: isBossWaveNumber(this.spawner.currentWave),
       })
       this.emitHpNow()
       this.emitStatsNow()
@@ -470,15 +528,18 @@ export class RunScene extends Phaser.Scene {
    * Each entry carries the archetype so we can recover the wave-scaled stats
    * (damage, moveSpeed, xpValue, goldValue) and then override HP with the
    * exact saved value so damaged enemies are not fully healed on resume.
-   * Boss enemies are skipped — they are handled by BossDirector and would
-   * require their own snapshot path to restore correctly.
+   * "boss" entries are routed to BossDirector, which owns the boss pool. The director's wave
+   * is already set: SpawnDirector's restoreMode constructor (run in create()) calls setWave.
    */
   private hydrateEnemies(saved: ReadonlyArray<EnemySnapshot>, wave: number): void {
     for (const snap of saved) {
-      if (snap.archetypeId === "boss") continue
+      if (snap.archetypeId === "boss") {
+        this.bossDir.restoreBoss(snap.x, snap.y, snap.hp)
+        continue
+      }
 
       const enemy = this.enemies.acquire()
-      if (!enemy) break
+      if (!enemy) continue
 
       const stats = scaleEnemyStats(snap.archetypeId, wave)
       enemy.spawn({ archetypeId: snap.archetypeId, x: snap.x, y: snap.y, ...stats })
@@ -497,32 +558,18 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Restores XP gems and uncollected gear drops from a saved loot array.
-   * XP gems are re-spawned through XpSystem so they immediately home toward
-   * the player as normal. Gear drops are re-spawned through GearDropSystem
-   * using the full saved Item so their stats and ID are byte-for-byte identical.
-   */
-  private hydrateLoot(saved: ReadonlyArray<LootSnapshot>): void {
-    for (const loot of saved) {
-      if (loot.type === "xp") {
-        this.xpSystem.spawnGem(loot.x, loot.y, loot.value)
-      } else if (loot.type === "gear" && loot.item) {
-        this.gearDrops.spawnDropFromSave(loot.x, loot.y, loot.item)
-      }
-    }
-  }
-
-  /**
-   * Builds and persists a complete MidRunSnapshot to the active-run slot.
-   * Called immediately on run start and then every 3 seconds by the heartbeat
-   * timer, ensuring a page reload is transparent to the player.
+   * Builds a complete MidRunSnapshot and emits it as `run:heartbeat`; the Vue gameplay sync
+   * stores it in the active-run slot. Called immediately on run start and then every 3 seconds
+   * by the heartbeat timer, ensuring a page reload is transparent to the player.
    *
    * Serialization coverage:
    *   - Player: hp, level, xp, gold, position, equipped weapon
    *   - Skills: full LevelUpDirector state (picked keys + pending offer)
-   *   - Enemies: all alive pool entries with archetype, elite flag, current hp, position
+   *   - Enemies: all alive pool entries (bosses included) with archetype, elite flag, current hp, position
    *   - XP gems: every alive gem with position and value
    *   - Gear drops: every uncollected drop with position and full Item
+   *   - Chests: every alive chest with position
+   *   - Collected loot: the run ledger (items, gold, diamonds granted so far)
    *   - Wave: current wave number (used to scale enemy stats on restore)
    *   - Timer: elapsed run time in ms
    */
@@ -530,51 +577,34 @@ export class RunScene extends Phaser.Scene {
     if (!this.isActive || this.waitingForStart || this.runEnded) return
     if (!this.currentStageId) return
 
-    // Serialize alive enemies.
-    const enemies: EnemySnapshot[] = []
-    const allEnemies = this.enemies.all
-    for (let i = 0; i < allEnemies.length; i++) {
-      const enemy = allEnemies[i]
-      if (!enemy.alive) continue
-      enemies.push({
-        archetypeId: enemy.archetypeId,
-        isElite: enemy.isElite,
-        x: enemy.sprite.x,
-        y: enemy.sprite.y,
-        hp: enemy.hp,
-      })
-    }
+    const snapshot = this.buildSnapshot()
 
-    // Serialize alive XP gems and uncollected gear drops.
-    const loot: LootSnapshot[] = []
-    this.xpSystem.forEachAliveGem((x, y, value) => {
-      loot.push({ type: "xp", value, x, y })
-    })
-    this.gearDrops.forEachAliveDrop((item, x, y) => {
-      loot.push({ type: "gear", item, x, y })
-    })
+    console.log(
+      "[Persistence] Saving heartbeat snapshot at:",
+      Date.now(),
+      `| wave=${snapshot.currentWave} enemies=${snapshot.enemies.length} loot=${snapshot.loot.length}`
+    )
+    phaserBridge.emit("run:heartbeat", { snapshot })
+  }
 
-    const playerPos = this.player.getWorldPosition()
-    const snapshot: MidRunSnapshot = {
+  /** Builds the snapshot shared by heartbeats and `run:loot-collected`. Needs a current stage. */
+  private buildSnapshot(): MidRunSnapshot {
+    if (!this.currentStageId) throw new Error("RunScene.buildSnapshot called without a stage")
+    return buildHeartbeatSnapshot({
       stageId: this.currentStageId,
       difficulty: this.currentDifficulty,
       elapsedTime: this.runElapsedMs,
-      heroPosition: { x: playerPos.x, y: playerPos.y },
-      currentHp: this.player.hp,
-      currentXp: this.levelUpDir.getCurrentXp(),
-      currentLevel: this.levelUpDir.getCurrentLevel(),
-      collectedGold: this.runGold,
-      activeUpgrades: this.levelUpDir.getActiveUpgradesSnapshot(),
-      currentWave: this.spawner.currentWave,
-      enemies,
-      loot,
-      pendingLevelUpChoices: this.levelUpDir.getPendingChoiceKeys(),
-      equippedWeapon: this.currentWeaponInfo ?? undefined,
-    }
-
-    console.log("[Persistence] Saving heartbeat snapshot at:", Date.now(),
-      `| wave=${snapshot.currentWave} enemies=${enemies.length} loot=${loot.length}`)
-    useGameState().setActiveRun(snapshot)
+      runGold: this.runGold,
+      currentWeaponInfo: this.currentWeaponInfo,
+      player: this.player,
+      levelUpDir: this.levelUpDir,
+      spawner: this.spawner,
+      enemies: this.enemies,
+      xpSystem: this.xpSystem,
+      gearDrops: this.gearDrops,
+      bossDir: this.bossDir,
+      ledger: this.ledger,
+    })
   }
 
   /**
@@ -594,23 +624,26 @@ export class RunScene extends Phaser.Scene {
 
   /** Wire all Vue→Phaser command bridge listeners. */
   private wireCommands(): void {
-    // NOTE: cmd:start-run is intentionally NOT wired here. It lives in
-    // GameRoot.ts where it survives scene shutdown/restart cycles and drives
+    // NOTE: cmd:start-run is intentionally NOT wired here. The persistent listener lives in
+    // PhaserBridge.bootEngine(), where it survives scene shutdown/restart cycles and drives
     // the SceneManager directly (game.scene.stop + game.scene.start).
 
     this.unsubs.push(this.specialSkills.wireCommand())
 
     const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
-      if (!this.currentStageId || this.currentWaveCount === undefined) return
-      this.restartWithData({
+      const restartData = buildRestartRunData({
         stageId: this.currentStageId,
         difficulty: this.currentDifficulty,
         waveCount: this.currentWaveCount,
+        weapon: this.currentWeaponInfo,
       })
+      if (restartData === null) return
+      this.restartWithData(restartData)
     })
     this.unsubs.push(unsubRestart)
 
     const unsubEnd = phaserBridge.on("cmd:end-run", () => {
+      if (this.victoryCollector.isCollecting) return
       if (!this.waitingForStart && !this.runEnded) {
         this.endRun(false)
       }
@@ -618,7 +651,7 @@ export class RunScene extends Phaser.Scene {
     this.unsubs.push(unsubEnd)
 
     const unsubPause = phaserBridge.on("cmd:pause", () => {
-      if (this.waitingForStart || this.runEnded) return
+      if (this.waitingForStart || this.runEnded || this.victoryCollector.isCollecting) return
       if (!this.scene.isPaused()) {
         this.resetAllInputs()
         this.scene.pause()
@@ -635,13 +668,56 @@ export class RunScene extends Phaser.Scene {
       }
     })
     this.unsubs.push(unsubResume)
+
+    // Dev-only test hooks. Vite removes this block from production builds.
+    if (import.meta.env.DEV) {
+      const unsubDebugGrantXp = phaserBridge.on("cmd:debug-grant-xp", (event) => {
+        if (this.waitingForStart || this.runEnded || this.scene.isPaused()) return
+        if (this.victoryCollector.isCollecting) return
+        this.levelUpDir.grantXp(event.amount)
+      })
+      this.unsubs.push(unsubDebugGrantXp)
+
+      const unsubDebugSpawnLoot = phaserBridge.on("cmd:debug-spawn-loot", (event) => {
+        if (this.waitingForStart || this.runEnded || this.scene.isPaused()) return
+        const heroPosition = this.player.getWorldPosition()
+        const spawnX = heroPosition.x + event.dx
+        const spawnY = heroPosition.y + event.dy
+        if (event.kind === "chest") {
+          this.bossDir.spawnChest(spawnX, spawnY)
+          return
+        }
+        const item = event.item ?? createItem({ baseId: rollDebugBaseId(), rarity: "common" })
+        this.gearDrops.spawnDropAt(spawnX, spawnY, item)
+      })
+      this.unsubs.push(unsubDebugSpawnLoot)
+
+      const unsubDebugTriggerVictory = phaserBridge.on("cmd:debug-trigger-victory", () => {
+        if (this.waitingForStart || this.runEnded || this.scene.isPaused()) return
+        const allEnemies = this.enemies.all
+        for (let i = 0; i < allEnemies.length; i++) {
+          const enemy = allEnemies[i]
+          if (enemy.alive || enemy.isDying) this.enemies.release(enemy)
+        }
+        this.bossDir.releaseBosses()
+        this.handleVictory()
+      })
+      this.unsubs.push(unsubDebugTriggerVictory)
+
+      // Reports the cooldown state on request, also while paused (the update loop is not running).
+      const unsubDebugEmitCooldown = phaserBridge.on("cmd:debug-emit-cooldown", () => {
+        if (this.waitingForStart) return
+        this.specialSkills.emitCooldownNow()
+      })
+      this.unsubs.push(unsubDebugEmitCooldown)
+    }
   }
 
   /** ESC key emits cmd:pause (desktop convenience). */
   private wireEscKey(): void {
     const esc = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC)
     esc?.on("down", () => {
-      if (this.waitingForStart || this.runEnded) return
+      if (this.waitingForStart || this.runEnded || this.victoryCollector.isCollecting) return
       if (this.scene.isPaused()) {
         phaserBridge.emit("cmd:resume", {})
       } else {
@@ -657,8 +733,8 @@ export class RunScene extends Phaser.Scene {
    *   3. Advance projectile lifetimes.
    *   4. Tick combat (auto-fire nearest).
    *   5. Tick XP gem magnet + collect.
-   *   6. Tick LevelUpDirector (XP emit throttle).
-   *   7. Tick BossDirector (boss tracking + hit-flash).
+   *   6. Tick gear drop magnet + collect.
+   *   7. Tick BossDirector (boss tracking, chest proximity opening).
    *   8. Tick wave spawner.
    *   9. Emit throttled UI events.
    *  10. Check player death → end run.
@@ -667,6 +743,12 @@ export class RunScene extends Phaser.Scene {
     if (!this.isActive || this.waitingForStart || this.runEnded) return
 
     this.runElapsedMs += delta
+
+    if (this.victoryCollector.isCollecting) {
+      this.updateVictoryCollect(delta)
+      return
+    }
+
     const effectiveDelta = delta * this.specialSkills.timeScale
 
     const vector = this.input$.readVector(this.vectorScratch)
@@ -675,10 +757,11 @@ export class RunScene extends Phaser.Scene {
     const playerPos = this.player.getWorldPosition()
     this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
     this.projectiles.update(effectiveDelta)
-    this.specialSkills.update()
+    this.specialSkills.update(delta)
     this.basicAttack?.update(effectiveDelta)
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
+    this.gearDrops.update(effectiveDelta)
     this.bossDir.update(effectiveDelta)
     this.spawner.update(effectiveDelta)
 
@@ -700,6 +783,19 @@ export class RunScene extends Phaser.Scene {
     if (this.player.hp <= 0) {
       this.endRun(false)
     }
+  }
+
+  /**
+   * Victory collect frame: nothing is left to fight, so only the hero, the loot systems and the
+   * collector run, on the unscaled `delta` (the time cap must not depend on a slow-motion blink).
+   */
+  private updateVictoryCollect(delta: number): void {
+    const vector = this.input$.readVector(this.vectorScratch)
+    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX)
+
+    this.gearDrops.update(delta)
+    this.bossDir.update(delta)
+    this.victoryCollector.update(delta)
   }
 
   // ─── Collision wiring ─────────────────────────────────────────────────────
@@ -781,6 +877,7 @@ export class RunScene extends Phaser.Scene {
           | Enemy
           | undefined
         if (!enemy || !enemy.alive) return
+        if (this.victoryCollector.isCollecting) return
         if (this.playerHurtCooldownMs > 0) return
 
         const playerPos = this.player.getWorldPosition()
@@ -803,37 +900,12 @@ export class RunScene extends Phaser.Scene {
           | Boss
           | undefined
         if (!boss || !boss.alive) return
+        if (this.victoryCollector.isCollecting) return
         if (this.bossHurtCooldownMs > 0) return
 
         this.player.takeDamage(boss.damage)
         this.bossHurtCooldownMs = BOSS_HURT_COOLDOWN_MS
         this.emitHpNow()
-      }
-    )
-
-    // Player → Chest (open on touch)
-    this.physics.add.overlap(
-      this.player.container,
-      this.bossDir.chestGroup,
-      (_playerObj, chestSprite) => {
-        const chest = (chestSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
-          | Chest
-          | undefined
-        if (!chest || !chest.alive || chest.isOpen) return
-        this.bossDir.openChest(chest)
-      }
-    )
-
-    // Player → Ground gear drop (collect on touch)
-    this.physics.add.overlap(
-      this.player.container,
-      this.gearDrops.group,
-      (_playerObj, dropSprite) => {
-        const drop = (dropSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
-          | GearDrop
-          | undefined
-        if (!drop || !drop.alive || drop.isCollected) return
-        this.gearDrops.collectDrop(drop)
       }
     )
   }
@@ -875,19 +947,35 @@ export class RunScene extends Phaser.Scene {
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
   }
 
+  /**
+   * Last wave cleared: stop the combat side and hand over to the victory collector, which calls
+   * `endRun(true)` once every chest is open and every drop is credited.
+   */
+  private handleVictory(): void {
+    if (this.runEnded || this.victoryCollector.isCollecting) return
+    this.spawner.stop()
+    this.specialSkills.disable()
+    // Arrow Storm's delayed volleys would otherwise freeze on screen.
+    this.projectiles.releaseAll()
+    // Tears down an active blink so timeScale returns to 1 (safe to call again in shutdown()).
+    this.specialSkills.destroy()
+    this.victoryCollector.begin()
+  }
+
   private endRun(victory: boolean): void {
     if (this.runEnded) return
     this.runEnded = true
+    this.input$.setCapture(false)
     // Prevent any stale callbacks from accessing systems after this point.
     this.isActive = false
 
-    // Stop the heartbeat before clearing the active run so no partial snapshot
-    // overwrites the cleared state between these two lines.
+    // Stop the heartbeat BEFORE emitting run:ended. The bridge is synchronous, so this ordering
+    // is what keeps a late heartbeat from re-saving the run the Vue sync clears on run:ended
+    // (research R7).
     if (this.heartbeatTimer) {
       this.heartbeatTimer.destroy()
       this.heartbeatTimer = null
     }
-    useGameState().clearActiveRun()
 
     // Halt spawning and pause physics immediately — no more game-state changes
     // should happen between now and scene teardown.
@@ -895,35 +983,21 @@ export class RunScene extends Phaser.Scene {
     this.physics.world.pause()
 
     const wave = this.spawner.currentWave
-    const gs = useGameState()
 
-    // Persist enemy kill gold + highest wave to permanent state
-    gs.recordHighestWave(wave)
-    if (this.runGold > 0) {
-      gs.addCurrency({ gold: this.runGold })
-    }
-
-    // Award hero XP: 50 per wave survived + 500 bonus for victory
-    const heroXp = wave * 50 + (victory ? 500 : 0)
-    gs.addHeroXp(gs.state.selectedHeroId, heroXp)
-
-    // Merge loot from all sources: boss chests + ground gear drops
-    const chestLoot = this.bossDir.totalRunLoot
-    const dropLoot = this.gearDrops.totalRunLoot
-    const allItems = [...chestLoot.items, ...dropLoot.items]
-    const totalGold = chestLoot.gold + dropLoot.gold + this.runGold
-    const totalDiamonds = chestLoot.diamonds + dropLoot.diamonds
+    // Hero XP for the run (50 per wave survived + 500 bonus for victory). Only reported here:
+    // the Vue gameplay sync applies it, together with the kill gold, on run:ended.
+    const heroXp = heroXpForRun(wave, victory)
 
     phaserBridge.emit("run:ended", {
       survivedWaves: wave,
       victory,
       stageId: this.currentStageId,
-      rewards: {
-        currency: { gold: totalGold, diamonds: totalDiamonds },
-        items: allItems,
-        xp: heroXp,
-      },
+      killGold: this.runGold,
+      rewards: buildRunRewards(this.ledger, this.runGold, heroXp),
     })
+
+    // Commands that arrive before the queued pause takes effect must be rejected.
+    this.specialSkills.disable()
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
@@ -950,8 +1024,8 @@ export class RunScene extends Phaser.Scene {
 
     const walkDirs: [string, string][] = [
       [ORC_TEXTURES.walkFront, ORC_TEXTURES.walkFront],
-      [ORC_TEXTURES.walkBack,  ORC_TEXTURES.walkBack],
-      [ORC_TEXTURES.walkLeft,  ORC_TEXTURES.walkLeft],
+      [ORC_TEXTURES.walkBack, ORC_TEXTURES.walkBack],
+      [ORC_TEXTURES.walkLeft, ORC_TEXTURES.walkLeft],
       [ORC_TEXTURES.walkRight, ORC_TEXTURES.walkRight],
     ]
     for (const [key, tex] of walkDirs) {
@@ -965,8 +1039,8 @@ export class RunScene extends Phaser.Scene {
 
     const attackDirs: [string, string][] = [
       [ORC_TEXTURES.attackFront, ORC_TEXTURES.attackFront],
-      [ORC_TEXTURES.attackBack,  ORC_TEXTURES.attackBack],
-      [ORC_TEXTURES.attackLeft,  ORC_TEXTURES.attackLeft],
+      [ORC_TEXTURES.attackBack, ORC_TEXTURES.attackBack],
+      [ORC_TEXTURES.attackLeft, ORC_TEXTURES.attackLeft],
       [ORC_TEXTURES.attackRight, ORC_TEXTURES.attackRight],
     ]
     for (const [key, tex] of attackDirs) {
@@ -980,7 +1054,10 @@ export class RunScene extends Phaser.Scene {
 
     this.anims.create({
       key: ORC_TEXTURES.death,
-      frames: this.anims.generateFrameNumbers(ORC_TEXTURES.death, { start: 0, end: ACTION_FRAMES - 1 }),
+      frames: this.anims.generateFrameNumbers(ORC_TEXTURES.death, {
+        start: 0,
+        end: ACTION_FRAMES - 1,
+      }),
       frameRate: FRAME_RATE,
       repeat: 0,
     })
@@ -1091,12 +1168,20 @@ export class RunScene extends Phaser.Scene {
 
   // ─── State helpers ────────────────────────────────────────────────────────
 
-  private readEquippedSnapshot(): {
-    inventory: readonly Item[]
-    equipped: Partial<Record<EquipSlot, ItemId>>
-  } {
-    const snap = useGameState().snapshot()
-    return { inventory: snap.inventory, equipped: snap.equipped }
+  /**
+   * The hero data Vue pushed over the bridge. The fallback is only reachable when the engine
+   * boots without the Vue gameplay sync (some tests); the app installs the sync first.
+   */
+  private readLoadout(): HeroLoadout {
+    const loadout = phaserBridge.getLoadout()
+    if (loadout) return loadout
+    console.warn("RunScene: no hero loadout received; using defaults")
+    return {
+      heroId: DEFAULT_HERO_ID,
+      stats: BASE_CHARACTER_STATS,
+      inventory: [],
+      equipped: {},
+    }
   }
 
   // ─── Background / border builders ────────────────────────────────────────

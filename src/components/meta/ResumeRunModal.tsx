@@ -2,7 +2,9 @@ import { defineComponent } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { useRunSession } from "@/composables/useRunSession"
+import { RunItemsList } from "@/components/game/RunItemsList"
 import { useBridge } from "@/composables/useBridge"
+import { applySurrender } from "@/composables/useGameplaySync"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
@@ -35,10 +37,7 @@ export const ResumeRunModal = defineComponent({
     }
 
     const handleSurrender = (snapshot: MidRunSnapshot): void => {
-      const heroXp = snapshot.currentWave * 50
-      gameState.addCurrency({ gold: snapshot.collectedGold })
-      gameState.addHeroXp(gameState.state.selectedHeroId, heroXp)
-      gameState.clearActiveRun()
+      applySurrender(snapshot)
     }
 
     return () => {
@@ -50,7 +49,7 @@ export const ResumeRunModal = defineComponent({
         .filter((def): def is NonNullable<typeof def> => def !== undefined)
 
       return (
-        <div class={overlayStyle}>
+        <div class={overlayStyle} data-testid="resume-run-modal">
           <div class={panelStyle}>
             <div class={headerStyle}>
               <span class={iconStyle}>⚔</span>
@@ -95,11 +94,20 @@ export const ResumeRunModal = defineComponent({
               </div>
             )}
 
+            <div class={skillsSectionStyle}>
+              <h3 class={sectionTitleStyle}>Items Collected</h3>
+              <RunItemsList
+                items={activeRun.collectedLoot?.items ?? []}
+                emptyText="No items yet — keep exploring!"
+              />
+            </div>
+
             <div class={actionsStyle}>
               <button
                 type="button"
                 class={resumeBtnStyle}
                 onClick={() => handleResume(activeRun)}
+                data-testid="resume-run-confirm"
               >
                 ▶ Resume Run
               </button>
@@ -107,6 +115,7 @@ export const ResumeRunModal = defineComponent({
                 type="button"
                 class={surrenderBtnStyle}
                 onClick={() => handleSurrender(activeRun)}
+                data-testid="resume-run-surrender"
               >
                 🏳 Surrender & Collect
               </button>
@@ -138,6 +147,8 @@ const panelStyle = css({
   gap: spacing.lg,
   width: "100%",
   maxWidth: "26.25rem",
+  maxHeight: "100%",
+  overflowY: "auto",
   padding: spacing.xxl,
   background: colors.bgPanel,
   border: `0.125rem solid ${colors.borderStrong}`,

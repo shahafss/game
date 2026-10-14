@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import type { WeaponType } from "@/types/item"
 import type { BuiltLayers, LayerLocal, PlayerLayer } from "./PlayerLayers"
 
@@ -11,17 +11,17 @@ const IDLE_BOB_PX = 0.6
 const ATTACK_DURATION_MS = 220
 
 // Weapon-specific attack tween magnitudes
-const SWORD_WINDUP_ROT = -0.3   // slight wind-up counter-clockwise
-const SWORD_SLASH_ROT = 1.1     // ~63° forward slash
-const SWORD_LUNGE_X = 6         // forward hand offset during slash
+const SWORD_WINDUP_ROT = -0.3 // slight wind-up counter-clockwise
+const SWORD_SLASH_ROT = 1.1 // ~63° forward slash
+const SWORD_LUNGE_X = 6 // forward hand offset during slash
 
-const BOW_KICK_X = -9           // backward recoil on release
-const BOW_KICK_ROT = 0.2        // slight tip-up during recoil
+const BOW_KICK_X = -9 // backward recoil on release
+const BOW_KICK_ROT = 0.2 // slight tip-up during recoil
 
-const STAFF_THRUST_X = 10       // forward jab
-const STAFF_SCALE_MUL = 1.3     // brief scale pulse for magical pop
+const STAFF_THRUST_X = 10 // forward jab
+const STAFF_SCALE_MUL = 1.3 // brief scale pulse for magical pop
 
-const PUNCH_LUNGE_X = 4         // fist/no-weapon forward bump
+const PUNCH_LUNGE_X = 4 // fist/no-weapon forward bump
 
 /**
  * Deterministic, frame-free animation for the paper-doll. Every layer

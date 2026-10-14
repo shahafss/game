@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "experimentalDecorators": true,
+    "emitDecoratorMetadata": true,
+    "module": "commonjs",
+    "moduleResolution": "node10",
+    "target": "es2023",
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    // baseUrl is deprecated in TypeScript 6. SWC needs it today (nest build panics without it);
+    // revisit on the TypeScript upgrade.
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["../src/*"]
+    }
+  },
+  "include": [
+    "src",
+    "test",
+    "test-pg",
+    "vitest.config.mts",
+    "vitest.pg.config.mts",
+    "drizzle.config.ts"
+  ]
+}

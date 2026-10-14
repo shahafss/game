@@ -33,7 +33,7 @@ export interface BasicAttackContext {
  *
  * Lifecycle:
  *   1. RunScene constructs an instance with the cmd:start-run weapon info
- *      (the seed comes from useGameState's `equipped.weapon` slot).
+ *      (the seed is resolved by Vue from the equipped weapon and sent on cmd:start-run).
  *   2. Hero-weapon synergy is applied once — modifies the BasicAttackStats
  *      block (pierce, count) and/or player.attackSpeed directly.
  *   3. RunScene calls `update(deltaMs)` every frame; the system gates on
@@ -63,7 +63,7 @@ export class BasicAttackSystem {
       ctx.player.heroId,
       this.weaponType,
       this.stats,
-      ctx.player,
+      ctx.player
     )
     if (synergyLabel !== null) {
       console.log(`[BasicAttack] Synergy active — ${synergyLabel}`)

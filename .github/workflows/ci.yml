@@ -1,0 +1,119 @@
+# Runs the quality checks on every pull request into dev or master.
+# Docs: README.md#continuous-integration
+# Check names are a contract: see tests/unit/ci/ciConfig.spec.ts
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: ${{ matrix.check.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The static checks do not need the Cypress binary.
+      CYPRESS_INSTALL_BINARY: 0
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - name: lint
+            command: npm run lint
+          - name: build
+            command: npm run build
+          - name: unit-tests
+            command: npm test
+          - name: typecheck-tests
+            command: npm run typecheck:tests
+          - name: typecheck-cypress
+            command: npm run typecheck:cypress
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: ${{ matrix.check.command }}
+
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/Cypress
+          key: cypress-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - run: npx cypress verify
+      # The game forces Phaser.WEBGL; headless Electron renders it with software WebGL.
+      - run: npm run test:e2e:ci
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: cypress-screenshots
+          path: cypress/screenshots
+          retention-days: 7
+          if-no-files-found: ignore
+
+  server-checks:
+    # The backend in server/ is an independent npm project (feature 006).
+    name: ${{ matrix.check.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    strategy:
+      fail-fast: false
+      matrix:
+        check:
+          - name: server-lint
+            command: npm run lint
+          - name: server-build
+            command: npm run build
+          - name: server-test
+            command: npm test
+          - name: server-typecheck
+            command: npm run typecheck
+          # Real-Postgres lock tests (Testcontainers); the runner provides Docker.
+          - name: server-test-pg
+            command: npm run test:pg
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: ${{ matrix.check.command }}
+
+  ci-ok:
+    # The single overall result of the run (see README.md#continuous-integration).
+    name: ci-ok
+    needs: [checks, e2e, server-checks]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every check succeeded
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
+      - run: echo "All checks passed"

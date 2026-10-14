@@ -12,6 +12,12 @@ dist
 dist-ssr
 *.local
 
+# Test artifacts
+cypress/screenshots
+cypress/videos
+coverage/
+.vitest-cache/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -22,3 +28,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Claude Code local state
+.claude/settings.local.json
+.claude/worktrees/

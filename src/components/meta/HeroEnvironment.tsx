@@ -22,13 +22,13 @@ function getDirection(fromId: string, toId: string): "left" | "right" {
 
 interface ParticleData {
   id: number
-  left: number     // %
-  top: number      // %
-  size: number     // rem
-  delay: number    // s
+  left: number // %
+  top: number // %
+  size: number // rem
+  delay: number // s
   duration: number // s
-  opacity: number  // max alpha
-  blur: number     // px — simulates depth (0 = near/crisp, 1 = far/soft)
+  opacity: number // max alpha
+  blur: number // px — simulates depth (0 = near/crisp, 1 = far/soft)
   kfIdx: 0 | 1 | 2
 }
 
@@ -47,8 +47,8 @@ function buildParticles(heroId: string, count: number): readonly ParticleData[] 
     const depthRand = rng()
     const depth = depthRand < 0.35 ? 0 : depthRand < 0.72 ? 1 : 2
     // Near particles are larger and crisp; far are tiny and blurry
-    const sizeBase  = depth === 0 ? 0.22 : depth === 1 ? 0.14 : 0.08
-    const sizeRange = depth === 0 ? 0.30 : depth === 1 ? 0.18 : 0.09
+    const sizeBase = depth === 0 ? 0.22 : depth === 1 ? 0.14 : 0.08
+    const sizeRange = depth === 0 ? 0.3 : depth === 1 ? 0.18 : 0.09
     return {
       id: i,
       left: 1 + rng() * 95,
@@ -172,8 +172,8 @@ interface LayerState {
   heroId: Ref<string>
   x: Ref<number>
   withTrans: Ref<boolean>
-  z: Ref<number>        // incoming=2 during transition, settled front=1, back=0
-  mask: Ref<string>     // soft leading-edge gradient mask on the incoming layer only
+  z: Ref<number> // incoming=2 during transition, settled front=1, back=0
+  mask: Ref<string> // soft leading-edge gradient mask on the incoming layer only
   maskTrans: Ref<boolean> // enables mask-image CSS transition during settle fade-out
 }
 
@@ -233,8 +233,14 @@ export const HeroEnvironment = defineComponent({
     let transitionCleanup: (() => void) | null = null
 
     function commitIncoming(): void {
-      if (transitionTimer !== null) { clearTimeout(transitionTimer); transitionTimer = null }
-      if (transitionCleanup !== null) { transitionCleanup(); transitionCleanup = null }
+      if (transitionTimer !== null) {
+        clearTimeout(transitionTimer)
+        transitionTimer = null
+      }
+      if (transitionCleanup !== null) {
+        transitionCleanup()
+        transitionCleanup = null
+      }
       const incoming = frontIsA.value ? layerB : layerA
       const outgoing = frontIsA.value ? layerA : layerB
       incoming.withTrans.value = false
@@ -279,8 +285,14 @@ export const HeroEnvironment = defineComponent({
         function settle(): void {
           if (didSettle) return
           didSettle = true
-          if (transitionCleanup !== null) { transitionCleanup(); transitionCleanup = null }
-          if (transitionTimer !== null) { clearTimeout(transitionTimer); transitionTimer = null }
+          if (transitionCleanup !== null) {
+            transitionCleanup()
+            transitionCleanup = null
+          }
+          if (transitionTimer !== null) {
+            clearTimeout(transitionTimer)
+            transitionTimer = null
+          }
 
           // Double rAF: browser commits the final arrival frame before we touch styles
           requestAnimationFrame(() => {
@@ -356,11 +368,7 @@ export const HeroEnvironment = defineComponent({
     })
 
     return () => (
-      <div
-        ref={containerRef}
-        class={containerStyle}
-        data-component="hero-environment"
-      >
+      <div ref={containerRef} class={containerStyle} data-component="hero-environment">
         {/* Layer B */}
         <div
           ref={layerBRef}
@@ -371,8 +379,8 @@ export const HeroEnvironment = defineComponent({
             transition: layerB.withTrans.value
               ? `transform ${TRANSITION_MS}ms cubic-bezier(0.4, 0, 0.2, 1)`
               : layerB.maskTrans.value
-              ? "-webkit-mask-image 0.3s linear, mask-image 0.3s linear"
-              : "none",
+                ? "-webkit-mask-image 0.3s linear, mask-image 0.3s linear"
+                : "none",
             WebkitMaskImage: layerB.mask.value,
             maskImage: layerB.mask.value,
           }}
@@ -392,8 +400,8 @@ export const HeroEnvironment = defineComponent({
             transition: layerA.withTrans.value
               ? `transform ${TRANSITION_MS}ms cubic-bezier(0.4, 0, 0.2, 1)`
               : layerA.maskTrans.value
-              ? "-webkit-mask-image 0.3s linear, mask-image 0.3s linear"
-              : "none",
+                ? "-webkit-mask-image 0.3s linear, mask-image 0.3s linear"
+                : "none",
             WebkitMaskImage: layerA.mask.value,
             maskImage: layerA.mask.value,
           }}
@@ -466,12 +474,7 @@ const particleStyle = (
     height: shape === "leaf" ? `${p.size * 1.6}rem` : `${p.size}rem`,
     background: color,
     opacity: 0,
-    borderRadius:
-      shape === "circle"
-        ? "50%"
-        : shape === "leaf"
-        ? "80% 0 80% 0"
-        : "1px",
+    borderRadius: shape === "circle" ? "50%" : shape === "leaf" ? "80% 0 80% 0" : "1px",
     // Base transform sets shape orientation; keyframe takes over from there
     transform: shape !== "circle" ? "rotate(45deg)" : "none",
     // Depth blur: near=0px (crisp), mid=0.5px, far=1.1px (soft, mimics distance)
@@ -480,4 +483,3 @@ const particleStyle = (
     willChange: "transform, opacity",
     pointerEvents: "none",
   })
-

@@ -1,4 +1,6 @@
 import type { PassiveSkillNode } from "@/types/skills"
+import type { StatBlock } from "@/types/character"
+import { addStatBlocks } from "@/types/character"
 
 /**
  * Passive Skill Tree — 11 nodes across 4 tiers.
@@ -149,3 +151,14 @@ export const getPassiveNode = (id: string): PassiveSkillNode | undefined => PASS
 
 /** Pixel dimensions of the tree canvas (includes 20px bottom padding). */
 export const TREE_CANVAS = { width: 300, height: 420 } as const
+
+/** Sum the effect StatBlocks of all unlocked passive nodes. */
+export const computePassiveBonus = (skillTree: Record<string, boolean>): StatBlock => {
+  const mods: StatBlock[] = []
+  for (const node of PASSIVE_SKILL_NODES) {
+    if (skillTree[node.id]) {
+      mods.push(node.effect)
+    }
+  }
+  return addStatBlocks(...mods)
+}

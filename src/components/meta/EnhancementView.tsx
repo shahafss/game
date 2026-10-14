@@ -38,7 +38,8 @@ export const EnhancementView = defineComponent({
   setup() {
     const gameState = useGameState()
     const enhancement = useEnhancement()
-    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
+      useEquipWithTransfer()
 
     const selectedItemId = ref<ItemId | null>(null)
     const resultBanner = ref<ResultBanner | null>(null)
@@ -247,17 +248,19 @@ export const EnhancementView = defineComponent({
                   onEquipToggle={handleCardEquipToggle}
                 />
               </div>
-              <div class={debugRowStyle}>
-                <Button variant="ghost" size="sm" onClick={grantDebugItem}>
-                  + Random Item
-                </Button>
-                <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
-                  + 25 Diamonds
-                </Button>
-                <Button variant="ghost" size="sm" onClick={grantDebugGold}>
-                  + 500 Gold
-                </Button>
-              </div>
+              {import.meta.env.DEV && (
+                <div class={debugRowStyle}>
+                  <Button variant="ghost" size="sm" onClick={grantDebugItem}>
+                    + Random Item
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
+                    + 25 Diamonds
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugGold}>
+                    + 500 Gold
+                  </Button>
+                </div>
+              )}
             </div>
 
             <aside class={anvilColumnStyle}>

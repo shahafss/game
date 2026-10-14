@@ -1,6 +1,6 @@
 import type * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { buildWaveDefinition, scaleEnemyStats } from "@/data/waves.config"
+import { buildWaveDefinition, isBossWaveNumber, scaleEnemyStats } from "@/data/waves.config"
 import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
@@ -14,7 +14,7 @@ const MAX_BATCH = 5
 
 // Hard difficulty multipliers applied on top of the base wave definition.
 const HARD_QUANTITY_MULTIPLIER = 5
-const HARD_INTERVAL_MULTIPLIER = 0.4   // faster spawning (60 % reduction)
+const HARD_INTERVAL_MULTIPLIER = 0.4 // faster spawning (60 % reduction)
 const HARD_INTERVAL_MIN_MS = 60
 
 // Elite tint & scale multiplier applied after Enemy.spawn().
@@ -105,7 +105,7 @@ export class SpawnDirector {
       this.waveNumber = opts.initialWave
       this.phase = "waiting"
       this.bossDir?.setWave(opts.initialWave)
-      phaserBridge.emit("run:wave-changed", { wave: opts.initialWave, isBossWave: false })
+      phaserBridge.emit("run:wave-changed", { wave: opts.initialWave, isBossWave: isBossWaveNumber(opts.initialWave) })
     } else {
       this.beginWave(opts.initialWave ?? 1)
     }
@@ -147,7 +147,7 @@ export class SpawnDirector {
       def.quantity = def.quantity * HARD_QUANTITY_MULTIPLIER
       def.spawnIntervalMs = Math.max(
         HARD_INTERVAL_MIN_MS,
-        Math.round(def.spawnIntervalMs * HARD_INTERVAL_MULTIPLIER),
+        Math.round(def.spawnIntervalMs * HARD_INTERVAL_MULTIPLIER)
       )
     }
 

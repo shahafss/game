@@ -19,7 +19,9 @@ export const GameCanvas = defineComponent({
       phaserBridge.bootEngine(PHASER_CONTAINER_ID)
     })
 
-    return () => <div id={PHASER_CONTAINER_ID} ref={host} class={hostStyle} />
+    return () => (
+      <div id={PHASER_CONTAINER_ID} ref={host} class={hostStyle} data-testid="game-canvas" />
+    )
   },
 })
 

@@ -95,6 +95,8 @@ export const zIndex = {
   joystick: 20,
   overlay: 30,
   modal: 40,
+  account: 42,
+  welcome: 45,
   toast: 50,
 } as const
 
@@ -196,10 +198,12 @@ const glowShimmerPurple = keyframes({
 
 const glowRadiantGold = keyframes({
   "0%, 100%": {
-    boxShadow: "0 0 1.25rem 0.375rem rgba(255, 204, 34, 0.65), 0 0 2.625rem 0.75rem rgba(255, 200, 30, 0.25)",
+    boxShadow:
+      "0 0 1.25rem 0.375rem rgba(255, 204, 34, 0.65), 0 0 2.625rem 0.75rem rgba(255, 200, 30, 0.25)",
   },
   "50%": {
-    boxShadow: "0 0 2.125rem 0.625rem rgba(255, 220, 60, 0.90), 0 0 4.125rem 1.125rem rgba(255, 200, 30, 0.45)",
+    boxShadow:
+      "0 0 2.125rem 0.625rem rgba(255, 220, 60, 0.90), 0 0 4.125rem 1.125rem rgba(255, 200, 30, 0.45)",
   },
 })
 

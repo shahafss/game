@@ -132,7 +132,7 @@ const LockedSlotCard = ({ label, icon }: LockedSlotDef) => (
 // Defined here (before compositeStyle) so the const is in scope when used below
 const heroIdleAnimation = keyframes({
   "0%, 100%": { transform: "translateY(0) scaleY(1)" },
-  "50%":       { transform: "translateY(-0.25rem) scaleY(1.02)" },
+  "50%": { transform: "translateY(-0.25rem) scaleY(1.02)" },
 })
 
 /** Stacks body → armor → weapon as absolute layers inside the hero frame. */
@@ -140,7 +140,7 @@ const HeroComposite = defineComponent({
   name: "HeroComposite",
   props: {
     weaponItem: { type: Object as () => Item | undefined, default: undefined },
-    armorItem:  { type: Object as () => Item | undefined, default: undefined },
+    armorItem: { type: Object as () => Item | undefined, default: undefined },
     heroAccent: { type: String, required: true },
   },
   setup(props) {
@@ -150,17 +150,10 @@ const HeroComposite = defineComponent({
       return (
         <div class={compositeStyle}>
           {/* Layer 0: hero body silhouette — always rendered */}
-          <PaperDollPart
-            partType="body"
-            heroAccent={heroAccent}
-          />
+          <PaperDollPart partType="body" heroAccent={heroAccent} />
 
           {/* Layer 1: armor chest-plate */}
-          <PaperDollPart
-            partType="armor"
-            rarity={armorItem?.rarity}
-            itemId={armorItem?.baseId}
-          />
+          <PaperDollPart partType="armor" rarity={armorItem?.rarity} itemId={armorItem?.baseId} />
 
           {/* Layer 2: weapon — topmost layer */}
           <PaperDollPart
@@ -281,7 +274,8 @@ export const PaperDollView = defineComponent({
   setup() {
     const game = useGameState()
     const { itemsForSlot } = useInventory()
-    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
+      useEquipWithTransfer()
 
     const activeSlot = ref<EquipSlot | null>(null)
 
@@ -317,7 +311,6 @@ export const PaperDollView = defineComponent({
         <div class={containerStyle}>
           {/* ── 3-column hero stage ── */}
           <div class={stageAreaStyle}>
-
             {/* Left column: Weapon, Amulet, Gloves */}
             <div class={slotColumnStyle}>
               {LEFT_SLOTS.map(({ equipSlot, label, icon }) => (
@@ -491,7 +484,6 @@ const lockBadgeStyle = css({
 
 // ── Hero center ───────────────────────────────────────────────────────────────
 
-
 const heroCenterStyle = css({
   display: "flex",
   flexDirection: "column",
@@ -521,7 +513,6 @@ const heroFrameStyle = (gradient: string, accent: string) =>
     // peak of the idle animation still has 0.25rem clearance inside the frame boundary
     paddingTop: spacing.sm,
   })
-
 
 const heroNameBannerStyle = css({
   position: "absolute",

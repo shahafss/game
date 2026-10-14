@@ -1,14 +1,22 @@
-import { defineComponent, ref, onMounted, onUnmounted, nextTick } from "vue"
+import { defineComponent, ref, onMounted, onUnmounted, nextTick, type PropType } from "vue"
 import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { useGameState } from "@/composables/useGameState"
 import { StageCard } from "@/components/meta/StageCard"
+import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
 
 export const StageCarousel = defineComponent({
   name: "StageCarousel",
-  setup() {
+  props: {
+    /** Called on mount and whenever the visible card changes, for locked and unlocked stages. */
+    onViewedStageChange: {
+      type: Function as PropType<(stageId: StageId) => void>,
+      default: undefined,
+    },
+  },
+  setup(props) {
     const stageManager = useStageManager()
     const game = useGameState()
     const currentIndex = ref(0)
@@ -35,6 +43,7 @@ export const StageCarousel = defineComponent({
       }
       currentIndex.value = lastUnlockedIdx
       stageManager.selectStage(stages[lastUnlockedIdx].id)
+      props.onViewedStageChange?.(stages[lastUnlockedIdx].id)
       await nextTick()
       scrollToCard(lastUnlockedIdx, "instant")
     })
@@ -84,6 +93,7 @@ export const StageCarousel = defineComponent({
           currentIndex.value = closestIdx
           const stage = stageManager.allStages[closestIdx]
           if (stageManager.isStageUnlocked(stage.id)) stageManager.selectStage(stage.id)
+          props.onViewedStageChange?.(stage.id)
         }
       })
     }

@@ -34,8 +34,7 @@ export class ProjectileAttack implements AttackStrategy {
     const bossAll = bosses?.allBosses ?? []
     const nearestBoss =
       bossAll.length > 0 ? nearest(origin, bossAll, isAlive, positionOf, rangeSq) : null
-    const target =
-      nearestBoss ?? nearest(origin, enemies.all, isEnemyAlive, enemyPosition, rangeSq)
+    const target = nearestBoss ?? nearest(origin, enemies.all, isEnemyAlive, enemyPosition, rangeSq)
     if (!target) return
 
     const dx = target.sprite.x - origin.x

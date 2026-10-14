@@ -44,7 +44,8 @@ export const CharacterView = defineComponent({
   name: "CharacterView",
   setup() {
     const game = useGameState()
-    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } = useEquipWithTransfer()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
+      useEquipWithTransfer()
     const selectedItemId = ref<ItemId | null>(null)
 
     /**
@@ -55,7 +56,7 @@ export const CharacterView = defineComponent({
      * tiles that haven't actually changed.
      */
     const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
-      () => game.state.heroEquipment[game.state.selectedHeroId] ?? EMPTY_EQUIPPED,
+      () => game.state.heroEquipment[game.state.selectedHeroId] ?? EMPTY_EQUIPPED
     )
 
     const handleSelect = (item: Item): void => {

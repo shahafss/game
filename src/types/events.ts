@@ -1,7 +1,7 @@
 import type { SkillCard } from "@/types/skills"
-import type { Item, WeaponType } from "@/types/item"
+import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
-import type { StageId } from "@/types/ids"
+import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { CharacterStats } from "@/types/character"
 import type { MidRunSnapshot } from "@/types/save"
@@ -25,6 +25,17 @@ export interface RunRewards {
   currency: CurrencyDelta
   items: Item[]
   xp: number
+}
+
+/**
+ * Hero data Phaser needs, sent by Vue on cmd:sync-loadout (Constitution I: Phaser never reads
+ * useGameState).
+ */
+export interface HeroLoadout {
+  heroId: string
+  stats: CharacterStats
+  inventory: readonly Item[]
+  equipped: Partial<Record<EquipSlot, ItemId>>
 }
 
 /**
@@ -61,6 +72,12 @@ export interface BridgeEventMap {
     rewards: RunRewards
     victory: boolean
     stageId: StageId | null
+    /**
+     * Gold from enemy kills this run (incl. a resumed snapshot's collectedGold). Applied by Vue
+     * at run end; chest and drop gold were already granted mid-run via run:loot-collected, so
+     * rewards.currency.gold is display-only.
+     */
+    killGold: number
   }
   "run:stats-changed": { stats: CharacterStats }
   "run:weapons-changed": {
@@ -68,9 +85,32 @@ export interface BridgeEventMap {
   }
   "run:skill-mega": { weaponId: string }
   "run:input-reset": Record<string, never>
+  /**
+   * Emitted by RunScene.saveHeartbeatSnapshot() on every mid-run save, carrying the
+   * MidRunSnapshot that useGameplaySync saves with setActiveRun().
+   */
   "run:heartbeat": { snapshot: MidRunSnapshot }
-  "meta:chest-opened": { rewards: RunRewards }
-  "meta:loot-granted": { items: Item[]; gold: number; diamonds: number }
+  /**
+   * Special skill cooldown progress, emitted by SpecialSkillSystem: on activation
+   * (remainingMs === cooldownMs), at most every 100 ms while cooling, once when it
+   * reaches 0, and on cmd:debug-emit-cooldown. The start-of-run emit (remainingMs 0) is
+   * triggered by RunScene.beginRun() via specialSkills.emitCooldownNow(), right after
+   * run:started. No progress events are emitted during the Mage Void Blink hold (the
+   * cooldown stays full) or while paused, except on request via cmd:debug-emit-cooldown.
+   * Invariants: 0 <= remainingMs <= cooldownMs and cooldownMs > 0.
+   */
+  "run:special-cooldown": { remainingMs: number; cooldownMs: number }
+  /**
+   * Loot just granted mid-run (a gear drop picked up, a chest opened, or a victory force-credit).
+   * `items` is [] for a chest opening. `snapshot` is taken AFTER the scene applied this
+   * collection, so `snapshot.collectedLoot` includes it and `snapshot.loot` no longer holds the
+   * collected drop or opened chest.
+   * Invariants: (I1) the Vue sync applies the grant and stores `snapshot` as the active run in one
+   * synchronous handler, so both land in the same persisted write; (I2) spilled chest items that
+   * did not fit in the drop pool are in `items` of the same event; (I3) never emitted before
+   * run:started or after run:ended for the same run.
+   */
+  "run:loot-collected": { items: Item[]; gold: number; diamonds: number; snapshot: MidRunSnapshot }
   "meta:item-upgraded": { itemBaseId: string; newLevel: number; success: boolean }
   "meta:item-dismantled": { baseId: string; refunded: CurrencyDelta }
   "cmd:pause": Record<string, never>
@@ -81,12 +121,40 @@ export interface BridgeEventMap {
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
   }
+  "cmd:sync-loadout": HeroLoadout
   "cmd:restart-run": Record<string, never>
   "cmd:return-to-lobby": Record<string, never>
   "cmd:end-run": Record<string, never>
   "cmd:select-levelup-card": { cardKey: string }
   "cmd:apply-joystick": { x: number; y: number }
   "cmd:use-special-skill": Record<string, never>
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Grants XP through LevelUpDirector.grantXp(): amount omitted grants exactly the XP
+   * missing for the next level. A given amount must be finite and > 0 and acts like
+   * collecting that much XP; non-finite, zero and negative amounts are ignored. Also ignored
+   * while waiting for start, after the run ended, while paused, or during a pending level-up.
+   */
+  "cmd:debug-grant-xp": { amount?: number }
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Spawns a gear drop (the given `item`, or a random common one) or a closed chest at the hero
+   * position plus (dx, dy), with no random scatter. Ignored while waiting for start, after the
+   * run ended, or while paused.
+   */
+  "cmd:debug-spawn-loot": { kind: "gear" | "chest"; dx: number; dy: number; item?: Item }
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Releases every enemy and boss, then runs the same path as SpawnDirector's onVictory.
+   * Ignored while waiting for start, after the run ended, or while paused.
+   */
+  "cmd:debug-trigger-victory": Record<string, never>
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * Makes SpecialSkillSystem.emitCooldownNow() emit one run:special-cooldown with the
+   * current state, even while paused. Ignored while waiting for start. Changes no state.
+   */
+  "cmd:debug-emit-cooldown": Record<string, never>
 }
 
 export type BridgeEventKey = keyof BridgeEventMap

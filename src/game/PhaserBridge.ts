@@ -6,6 +6,7 @@ import type {
   BridgeEventKey,
   BridgeEventHandler,
   EquippedWeaponInfo,
+  HeroLoadout,
 } from "@/types/events"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
@@ -31,7 +32,10 @@ type AnyHandler = (payload: AnyPayload) => void
  */
 class PhaserBridge {
   private readonly handlers = new Map<BridgeEventKey, Set<AnyHandler>>()
+  // Private, but cypress/e2e/run-loot.cy.ts (camera on resume) reads it at runtime through the
+  // dev-exposed window.__bridge__; keep the field name in sync with that spec.
   private game: Phaser.Game | null = null
+  private latestLoadout: HeroLoadout | null = null
 
   // ─── Event bus ───────────────────────────────────────────────────────────
 
@@ -42,8 +46,9 @@ class PhaserBridge {
       this.handlers.set(event, bucket)
     }
     bucket.add(handler as AnyHandler)
+    const captured = bucket
     return () => {
-      bucket!.delete(handler as AnyHandler)
+      captured.delete(handler as AnyHandler)
     }
   }
 
@@ -52,6 +57,8 @@ class PhaserBridge {
   }
 
   emit<K extends BridgeEventKey>(event: K, payload: BridgeEventMap[K]): void {
+    // Cached before the bucket early return so a loadout sent while nobody listens is not lost.
+    if (event === "cmd:sync-loadout") this.latestLoadout = payload as HeroLoadout
     const bucket = this.handlers.get(event)
     if (!bucket || bucket.size === 0) return
     for (const handler of bucket) handler(payload as AnyPayload)
@@ -66,8 +73,22 @@ class PhaserBridge {
   }
 
   clear(event?: BridgeEventKey): void {
-    if (event) this.handlers.delete(event)
-    else this.handlers.clear()
+    if (event) {
+      this.handlers.delete(event)
+    } else {
+      this.handlers.clear()
+      this.latestLoadout = null
+    }
+  }
+
+  /**
+   * Latest hero loadout pushed by Vue; RunScene reads it in create(), which runs synchronously
+   * and cannot wait for an event (research R4). It reflects useGameState after Vue's watcher
+   * flush (a microtask later), so never change hero/gear/XP and emit cmd:start-run in the same
+   * tick. Survives scene restarts and clear(event); only clear() with no argument resets it.
+   */
+  getLoadout(): HeroLoadout | null {
+    return this.latestLoadout
   }
 
   // ─── Engine lifecycle ─────────────────────────────────────────────────────
@@ -170,3 +191,9 @@ class PhaserBridge {
 
 export const phaserBridge = new PhaserBridge()
 export type PhaserBridgeApi = PhaserBridge
+
+// Expose the bridge on window in dev/test so Cypress custom commands can
+// drive bridge events without playing the game through to completion.
+if (import.meta.env.DEV || import.meta.env.MODE === "test") {
+  ;(window as unknown as { __bridge__: PhaserBridge }).__bridge__ = phaserBridge
+}

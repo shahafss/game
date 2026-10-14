@@ -26,9 +26,8 @@ export const TransferConfirmModal = defineComponent({
         <div class={backdropStyle} onClick={() => emit("cancel")}>
           <div class={dialogStyle} onClick={(e) => e.stopPropagation()}>
             <p class={bodyStyle}>
-              This item is currently equipped by{" "}
-              <span class={heroNameStyle}>{ownerName}</span>. Transfer it to{" "}
-              <span class={heroNameStyle}>{targetName}</span>?
+              This item is currently equipped by <span class={heroNameStyle}>{ownerName}</span>.
+              Transfer it to <span class={heroNameStyle}>{targetName}</span>?
             </p>
 
             <div class={actionsStyle}>

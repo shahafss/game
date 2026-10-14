@@ -1,0 +1,78 @@
+/**
+ * Stage lock — START follows the stage shown in the carousel (feature 005, US4).
+ * Only stage_1 is unlocked: showing stage_2 disables START and nothing starts; going back to
+ * stage_1 enables START and the run starts stage_1.
+ */
+
+import type { BridgeEventMap } from "../../src/types/events"
+import type { StageId } from "../../src/types/ids"
+import { getBridge } from "../support/bridge"
+import { buildSeedSave, seedSave } from "../support/storage"
+
+const SCROLL_TRACK_SELECTOR = '[data-component="scroll-track"]'
+const START_BUTTON_SELECTOR = '[data-testid="start-battle"]'
+const GAME_CANVAS_SELECTOR = '[data-testid="game-canvas"]'
+const FIRST_STAGE_ID = "stage_1" as StageId
+const LOCKED_CARD_INDEX = 1
+const UNLOCKED_CARD_INDEX = 0
+const NO_START_WAIT_MS = 1000
+const RUN_START_TIMEOUT_MS = 15000
+
+interface StartCapture {
+  runStartedCount: number
+  startPayload: BridgeEventMap["cmd:start-run"] | null
+}
+
+/** Scrolls the track so the card at `cardIndex` is centred (every card is one track wide). */
+const scrollToCardIndex = (cardIndex: number): void => {
+  cy.get(SCROLL_TRACK_SELECTOR).then(($track) => {
+    const trackWidth = $track[0].clientWidth
+    cy.get(SCROLL_TRACK_SELECTOR).scrollTo(trackWidth * cardIndex, 0, { duration: 0 })
+  })
+}
+
+describe("Stage lock — START follows the viewed stage", () => {
+  beforeEach(() => {
+    cy.clearLocalStorage()
+    cy.visit("/", {
+      onBeforeLoad: seedSave(buildSeedSave({ unlockedStages: [FIRST_STAGE_ID] })),
+    })
+    cy.get('[data-testid="home-root"]').should("be.visible")
+  })
+
+  it("disables START on a locked stage, starts nothing, and starts stage_1 when shown again", () => {
+    cy.get(START_BUTTON_SELECTOR).should("be.enabled")
+
+    scrollToCardIndex(LOCKED_CARD_INDEX)
+    cy.get(START_BUTTON_SELECTOR).should("be.disabled")
+
+    // Counting listeners are registered before the forced click; cy.bridgeOn cannot prove absence.
+    const capture: StartCapture = { runStartedCount: 0, startPayload: null }
+    cy.window().then((win) => {
+      const bridge = getBridge(win)
+      bridge.on("run:started", () => {
+        capture.runStartedCount += 1
+      })
+      bridge.on("cmd:start-run", (payload) => {
+        capture.startPayload = payload
+      })
+    })
+    cy.get(START_BUTTON_SELECTOR).click({ force: true })
+    cy.wait(NO_START_WAIT_MS)
+    cy.then(() => {
+      expect(capture.runStartedCount, "run:started count on a locked stage").to.equal(0)
+      expect(capture.startPayload, "cmd:start-run payload on a locked stage").to.equal(null)
+    })
+    // The canvas stays mounted in the lobby and is hidden through CSS `visibility`.
+    cy.get(GAME_CANVAS_SELECTOR).should("not.be.visible")
+
+    scrollToCardIndex(UNLOCKED_CARD_INDEX)
+    cy.get(START_BUTTON_SELECTOR).should("be.enabled").click()
+
+    cy.wrap(capture, { timeout: RUN_START_TIMEOUT_MS }).should((captured: StartCapture) => {
+      expect(captured.startPayload?.stageId, "started stage").to.equal(FIRST_STAGE_ID)
+      expect(captured.runStartedCount, "run:started count").to.equal(1)
+    })
+    cy.get(GAME_CANVAS_SELECTOR).should("be.visible")
+  })
+})

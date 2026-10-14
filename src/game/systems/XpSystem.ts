@@ -22,7 +22,8 @@ const MAGNET_SPEED = 320
  * Design contract (per M6 correction):
  *   - Every XpGem starts homing toward the player the instant it spawns.
  *   - There is NO pickup-radius gate. XP collection is unconditional.
- *   - Coins / Gear loot still require physical collision (handled elsewhere).
+ *   - Gear loot is not handled here: GearDropSystem pulls drops within the hero's pickup radius,
+ *     and BossDirector opens chests by proximity.
  *
  * Performance:
  *   - Gems are plain Sprites — zero arcade physics overhead.

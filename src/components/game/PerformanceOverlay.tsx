@@ -104,7 +104,9 @@ export const PerformanceOverlay = defineComponent({
             <div class={overlayStyle}>
               <span class={rowStyle}>
                 <span class={labelStyle}>FPS</span>
-                <span class={valueStyle} style={{ color: fpsTone }}>{fps.value}</span>
+                <span class={valueStyle} style={{ color: fpsTone }}>
+                  {fps.value}
+                </span>
               </span>
               <span class={rowStyle}>
                 <span class={labelStyle}>ENM</span>

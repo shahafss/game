@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Enemy } from "@/game/entities/Enemy"
 

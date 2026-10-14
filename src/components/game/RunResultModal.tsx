@@ -1,10 +1,8 @@
-import { defineComponent, ref, onMounted } from "vue"
+import { defineComponent, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
-import { useStageManager } from "@/composables/useStageManager"
-import { useGameState } from "@/composables/useGameState"
-import type { Difficulty } from "@/types/stages"
+import { useRunResult } from "@/composables/useGameplaySync"
 import {
   colors,
   fontSize,
@@ -15,99 +13,32 @@ import {
   zIndex,
   rarityPalette,
 } from "@/styles/tokens"
-import type { Item } from "@/types/item"
-
-interface RunSummary {
-  survivedWaves: number
-  items: Item[]
-  gold: number
-  diamonds: number
-  passivePointsEarned: number
-  victory: boolean
-}
-
-/**
- * Passive points awarded at the end of a run, scaled by waves survived
- * and a hard-mode bonus. Min: 1 point for any completion.
- */
-const computePassivePointsReward = (survivedWaves: number, difficulty: Difficulty): number => {
-  let points = survivedWaves >= 1 ? 1 : 0
-  if (survivedWaves >= 5) points += 1
-  if (survivedWaves >= 10) points += 1
-  if (survivedWaves >= 20) points += 1
-  if (difficulty === "hard") points += 1
-  return points
-}
 
 /**
  * RunResultModal — full-screen post-run summary.
  *
- * Appears when `run:ended` fires. Displays:
+ * Shows itself when `useGameplaySync` publishes a new `lastRunResult`. Displays:
  *   - Waves survived badge
  *   - List of items collected from chests (rarity-coloured)
  *   - Gold and Diamond totals
- * All loot has already been persisted to useGameState by this point.
- * The modal is purely informational — no user action grants currency.
+ * The modal is display-only: every persistent write for the run was already applied by
+ * useGameplaySync, and no user action here grants currency.
  */
 export const RunResultModal = defineComponent({
   name: "RunResultModal",
   setup() {
     const bridge = useBridge()
     const runSession = useRunSession()
-    const stageManager = useStageManager()
-    const game = useGameState()
+    const { lastRunResult } = useRunResult()
     const visible = ref(false)
-    const newlyUnlockedStages = ref<string[]>([])
-    const summary = ref<RunSummary>({
-      survivedWaves: 0,
-      items: [],
-      gold: 0,
-      diamonds: 0,
-      passivePointsEarned: 0,
-      victory: false,
-    })
 
-    onMounted(() => {
-      bridge.on("run:ended", (event) => {
-        const passivePointsEarned = computePassivePointsReward(
-          event.survivedWaves,
-          game.state.selectedDifficulty
-        )
-
-        summary.value = {
-          survivedWaves: event.survivedWaves,
-          items: event.rewards.items ?? [],
-          gold: event.rewards.currency?.gold ?? 0,
-          diamonds: event.rewards.currency?.diamonds ?? 0,
-          passivePointsEarned,
-          victory: event.victory,
-        }
-
-        game.recordHighestWave(event.survivedWaves)
-        game.grantPassivePoints(passivePointsEarned)
-
-        // Unlock the next stage explicitly on victory (regardless of
-        // highestWave thresholds) then evaluate any condition-based
-        // unlocks on top.
-        const newlyUnlockedIds = new Set<string>()
-        if (event.victory && event.stageId) {
-          const next = stageManager.markStageCompleted(event.stageId)
-          if (next) newlyUnlockedIds.add(next)
-        }
-        for (const id of stageManager.evaluateUnlocks()) {
-          newlyUnlockedIds.add(id)
-        }
-        newlyUnlockedStages.value = Array.from(newlyUnlockedIds).map((id) => {
-          const stage = stageManager.getStage(id)
-          return stage?.name ?? id
-        })
-        visible.value = true
-      })
+    watch(lastRunResult, (result, previous) => {
+      if (result === null || result.seq === previous?.seq) return
+      visible.value = true
     })
 
     const handleContinue = (): void => {
       visible.value = false
-      newlyUnlockedStages.value = []
       // Reset Vue run state first so the UI is already in "lobby" mode before
       // Phaser's synchronous shutdown cascade runs (prevents stale HUD flicker).
       runSession.endRun()
@@ -130,13 +61,22 @@ export const RunResultModal = defineComponent({
     }
 
     return () => {
-      if (!visible.value) return null
+      const result = lastRunResult.value
+      if (!visible.value || result === null) return null
 
-      const { survivedWaves, items, gold, diamonds, passivePointsEarned, victory } = summary.value
-      const unlocked = newlyUnlockedStages.value
+      const {
+        survivedWaves,
+        items,
+        gold,
+        diamonds,
+        passivePointsEarned,
+        victory,
+        levelUpTo,
+        newlyUnlockedStageNames: unlocked,
+      } = result
 
       return (
-        <div class={overlayStyle}>
+        <div class={overlayStyle} data-testid="run-result-modal">
           <div class={panelStyle}>
             {/* ── Header ── */}
             <div class={headerStyle}>
@@ -152,6 +92,16 @@ export const RunResultModal = defineComponent({
                 <span class={waveCountStyle}>{survivedWaves}</span>
               </div>
             </div>
+
+            {/* ── Level up ── */}
+            {levelUpTo !== null && (
+              <div class={levelUpSectionStyle} data-testid="run-result-level-up">
+                <span class={levelUpLabelStyle}>Level up!</span>
+                <span class={levelUpValueStyle} data-testid="run-result-new-level">
+                  Lv.{levelUpTo}
+                </span>
+              </div>
+            )}
 
             {/* ── Loot summary ── */}
             <div class={sectionStyle}>
@@ -180,7 +130,7 @@ export const RunResultModal = defineComponent({
 
               {/* Items */}
               {items.length > 0 ? (
-                <div class={itemsGridStyle}>
+                <div class={itemsGridStyle} data-testid="run-result-items">
                   {items.map((item, i) => {
                     const pal = rarityPalette[item.rarity]
                     return (
@@ -211,7 +161,12 @@ export const RunResultModal = defineComponent({
             )}
 
             {/* ── CTA ── */}
-            <button type="button" class={continueButtonStyle} onClick={handleContinue}>
+            <button
+              type="button"
+              class={continueButtonStyle}
+              onClick={handleContinue}
+              data-testid="run-result-return"
+            >
               Return to Camp
             </button>
           </div>
@@ -228,7 +183,6 @@ const overlayStyle = css({
   inset: 0,
   zIndex: zIndex.modal,
   display: "flex",
-  alignItems: "center",
   justifyContent: "center",
   background: "rgba(8, 4, 2, 0.93)",
   backdropFilter: "blur(0.375rem)",
@@ -243,6 +197,9 @@ const panelStyle = css({
   gap: spacing.xl,
   width: "100%",
   maxWidth: "32.5rem",
+  // Auto margins centre the panel but never push a tall panel's top above the overlay (unlike
+  // alignItems: center), so the title stays reachable and the overlay scrolls instead.
+  margin: "auto",
   padding: spacing.xxl,
   background: colors.bgPanel,
   border: `0.125rem solid ${colors.borderStrong}`,
@@ -320,6 +277,32 @@ const waveCountStyle = css({
   textShadow: shadow.glow(colors.accentSoft),
 })
 
+const levelUpSectionStyle = css({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: spacing.md,
+  width: "100%",
+  padding: `${spacing.md} ${spacing.lg}`,
+  background: `linear-gradient(135deg, rgba(110,167,74,0.2), rgba(110,167,74,0.06))`,
+  border: `0.125rem solid rgba(110,167,74,0.5)`,
+  borderRadius: radius.lg,
+})
+
+const levelUpLabelStyle = css({
+  fontSize: fontSize.sm,
+  fontWeight: 900,
+  letterSpacing: "0.15em",
+  textTransform: "uppercase" as const,
+  color: "#8fd35f",
+})
+
+const levelUpValueStyle = css({
+  fontSize: fontSize.lg,
+  fontWeight: 900,
+  color: colors.text,
+})
+
 const sectionStyle = css({
   display: "flex",
   flexDirection: "column",
@@ -378,6 +361,10 @@ const itemsGridStyle = css({
   display: "grid",
   gridTemplateColumns: "repeat(auto-fill, minmax(8.75rem, 1fr))",
   gap: spacing.sm,
+  // A long list scrolls inside the section instead of growing the whole modal past the screen.
+  maxHeight: "min(18rem, 40vh)",
+  overflowY: "auto",
+  overscrollBehavior: "contain",
 })
 
 const itemCardStyle = (bg: string, glow: string) =>

@@ -1,22 +1,21 @@
 import { computed, reactive, readonly, ref, toRaw, watch } from "vue"
-import { nanoid } from "nanoid"
-import type { Item, EquipSlot, Rarity } from "@/types/item"
+import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
-import { toItemId } from "@/types/ids"
 import type { CurrencyDelta } from "@/types/currency"
 import type { CharacterStats } from "@/types/character"
 import type { SaveFileV1, HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { Difficulty } from "@/types/stages"
-import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog"
-import { RARITY_CONFIG } from "@/data/rarity.config"
-import { getHeroConfig, DEFAULT_HERO_ID } from "@/data/heroes.config"
+import { ITEM_CATALOG } from "@/data/items.catalog"
+import { createItem, type CreateItemOptions } from "@/data/itemFactory"
+import {
+  getHeroConfig,
+  heroLevelFromXp,
+  heroLevelBonusFromXp,
+  DEFAULT_HERO_ID,
+} from "@/data/heroes.config"
 import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence"
 import { computeCharacterStats } from "@/composables/useCharacterStats"
-
-const XP_PER_HERO_LEVEL = 1000
-
-const computeHeroLevel = (xp: number): number => Math.floor(xp / XP_PER_HERO_LEVEL)
 
 // ─── Hero quick-sync ──────────────────────────────────────────────────────────
 // A dedicated synchronous localStorage key for selectedHeroId only.
@@ -73,13 +72,6 @@ interface GameStateSnapshot {
   selectedDifficulty: Difficulty
 }
 
-export interface CreateItemOptions {
-  baseId: string
-  rarity: Rarity
-  level?: number
-  investedDiamonds?: number
-}
-
 type Listener = (snapshot: GameStateSnapshot) => void
 
 const initial: GameStateContainer = {
@@ -98,38 +90,6 @@ const state = reactive<GameStateContainer>(initial)
 const isReady = ref(false)
 const listeners = new Set<Listener>()
 const saver = createDebouncedSaver(250)
-
-const rollRarityStats = (rarity: Rarity, baseStats: Item["baseStats"]): Item["baseStats"] => {
-  const multiplier = RARITY_CONFIG[rarity].statMultiplier
-  const scaled: Item["baseStats"] = {}
-  for (const [key, value] of Object.entries(baseStats)) {
-    if (typeof value !== "number") continue
-    scaled[key as keyof Item["baseStats"]] = Math.round(value * multiplier * 100) / 100
-  }
-  return scaled
-}
-
-export const createItem = ({
-  baseId,
-  rarity,
-  level = 0,
-  investedDiamonds = 0,
-}: CreateItemOptions): Item => {
-  const base = getItemBase(baseId)
-  if (!base) {
-    throw new Error(`Unknown item baseId: ${baseId}`)
-  }
-  return {
-    id: toItemId(nanoid(10)),
-    baseId: base.baseId,
-    slot: base.slot,
-    rarity,
-    level,
-    baseStats: rollRarityStats(rarity, base.baseStats),
-    investedDiamonds,
-    weaponType: base.weaponType,
-  }
-}
 
 const toSnapshot = (): GameStateSnapshot => {
   const inventory = state.inventory.map((item) => ({
@@ -155,6 +115,10 @@ const toSnapshot = (): GameStateSnapshot => {
       equipped,
       skillTree: heroSkillTree,
       heroBaseStats: heroConfig?.baseStats,
+      heroLevelBonus: heroLevelBonusFromXp(
+        state.selectedHeroId,
+        state.heroProgression[state.selectedHeroId]?.xp ?? 0
+      ),
     }),
     unlockedStages: [...state.unlockedStages],
     selectedStage: state.selectedStage,
@@ -182,7 +146,9 @@ const toSaveFile = (): SaveFileV1 => ({
   unlockedStages: [...toRaw(state.unlockedStages)],
   selectedStage: state.selectedStage,
   selectedDifficulty: state.selectedDifficulty,
-  activeRun: state.activeRun ? { ...state.activeRun, heroPosition: { ...state.activeRun.heroPosition } } : null,
+  activeRun: state.activeRun
+    ? { ...state.activeRun, heroPosition: { ...state.activeRun.heroPosition } }
+    : null,
 })
 
 const notifyListeners = (): void => {
@@ -214,8 +180,11 @@ const notifyListeners = (): void => {
  * inventory) `toSaveFile()` snapshot is only built once at flush time —
  * a rapid burst of equip/unequip clicks no longer pays for N copies of the
  * full save object inside the 250 ms debounce window. notifyListeners()
- * also short-circuits when the subscriber set is empty (typical in the
- * lobby tabs while the run scene is torn down).
+ * short-circuits when the subscriber set is empty, but that no longer
+ * happens in the app: useGameplaySync subscribes for the app's lifetime to
+ * push the hero loadout to Phaser, so there is always at least one subscriber.
+ * The dev PerformanceOverlay "SUB" counter therefore rests at 1 in the lobby;
+ * that is the sync, not a leak.
  */
 watch(
   state,
@@ -378,7 +347,8 @@ export const recordHighestWave = (wave: number): void => {
 
 /**
  * Apply loot rewards earned during a run directly to persistent state.
- * Called from RunScene when it receives a `meta:loot-granted` bridge event.
+ * Applied by useGameplaySync when it receives a `run:loot-collected` bridge event, in the same
+ * synchronous handler that stores the run snapshot.
  * Items are appended to inventory; currency is added (never goes below 0).
  */
 export const grantLoot = (items: Item[], gold: number, diamonds: number): void => {
@@ -412,12 +382,12 @@ export const setSelectedHero = (heroId: string): void => {
 }
 
 export const addHeroXp = (heroId: string, amount: number): void => {
-  if (amount <= 0) return
-  const current = state.heroProgression[heroId] ?? { xp: 0, level: 0 }
+  if (!Number.isFinite(amount) || amount <= 0) return
+  const current = state.heroProgression[heroId] ?? { xp: 0, level: 1 }
   const newXp = current.xp + amount
   state.heroProgression[heroId] = {
     xp: newXp,
-    level: computeHeroLevel(newXp),
+    level: heroLevelFromXp(newXp),
   }
 }
 
@@ -464,6 +434,29 @@ export const clearActiveRun = (): void => {
 export const flushSave = async (): Promise<void> => {
   await saver.flush()
   await persistSave(toSaveFile())
+}
+
+/**
+ * Flush the pending save when the page is hidden or closed (FR-025). Does nothing
+ * before hydration so a not-yet-loaded save is never overwritten with defaults.
+ * Returns a disposer that removes both listeners.
+ */
+export const installSaveOnHide = (target: Window = window): (() => void) => {
+  const handlePageHide = (): void => {
+    if (!isReady.value) return
+    void flushSave()
+  }
+  const handleVisibilityChange = (): void => {
+    if (target.document.visibilityState !== "hidden") return
+    if (!isReady.value) return
+    void flushSave()
+  }
+  target.addEventListener("pagehide", handlePageHide)
+  target.addEventListener("visibilitychange", handleVisibilityChange)
+  return () => {
+    target.removeEventListener("pagehide", handlePageHide)
+    target.removeEventListener("visibilitychange", handleVisibilityChange)
+  }
 }
 
 /**
@@ -514,7 +507,6 @@ export const useGameState = () => ({
   spendCurrency,
   addItem,
   addNewItem,
-  createItem,
   removeItem,
   updateItem,
   equipItem,
@@ -531,6 +523,7 @@ export const useGameState = () => ({
   unlockStage,
   resetProgress,
   flushSave,
+  installSaveOnHide,
   subscribe,
   getSubscriberCount,
   awaitHydration: ensureHydrated,

@@ -1,4 +1,4 @@
-import * as Phaser from "phaser"
+import type * as Phaser from "phaser"
 
 const POOL_SIZE = 40
 const FLOAT_RISE_PX = 44

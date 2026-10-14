@@ -138,7 +138,13 @@ export class Player {
   /** Active pulse tween per slot. Stopped + removed before each re-application. */
   private readonly glowTweens = new Map<GlowSlot, Phaser.Tweens.Tween>()
 
-  constructor(scene: Phaser.Scene, x: number, y: number, stats: CharacterStats, heroId = "warrior") {
+  constructor(
+    scene: Phaser.Scene,
+    x: number,
+    y: number,
+    stats: CharacterStats,
+    heroId = "warrior"
+  ) {
     this.scene = scene
     this.heroId = heroId
     this.maxHp = Math.round(stats.hp)
@@ -410,9 +416,7 @@ export class Player {
    * only weapon visual.
    */
   private applyWeaponSprite(item: Item | null): void {
-    const textureKey = item?.weaponType
-      ? WEAPON_TYPE_TEXTURE[item.weaponType] ?? null
-      : null
+    const textureKey = item?.weaponType ? (WEAPON_TYPE_TEXTURE[item.weaponType] ?? null) : null
 
     if (textureKey === null) {
       this.weaponSprite.setVisible(false)

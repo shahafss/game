@@ -117,10 +117,7 @@ export const JoystickOverlay = defineComponent({
 
     return () =>
       isVisible.value ? (
-        <div
-          class={baseStyle}
-          style={{ left: `${originX.value}px`, top: `${originY.value}px` }}
-        >
+        <div class={baseStyle} style={{ left: `${originX.value}px`, top: `${originY.value}px` }}>
           <div class={ringStyle} />
           <div ref={thumbRef} class={thumbStyle} />
         </div>

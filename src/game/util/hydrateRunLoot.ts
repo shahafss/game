@@ -1,0 +1,30 @@
+import type { LootSnapshot } from "@/types/save"
+import type { Item } from "@/types/item"
+
+/** The systems that re-create saved loot; narrow so tests can pass plain stubs. */
+export interface RunLootTargets {
+  xpSystem: { spawnGem(x: number, y: number, value: number): void }
+  gearDrops: { spawnDropFromSave(x: number, y: number, item: Item): void }
+  bossDir: { spawnChest(x: number, y: number): void }
+}
+
+/**
+ * Restores XP gems, uncollected gear drops and unopened chests from a saved loot array.
+ * XP gems are re-spawned through XpSystem so they immediately home toward the player as
+ * normal. Gear drops use the full saved Item so stats and id are identical. Chests are
+ * re-spawned closed, without the boss-death pop-in tween.
+ */
+export const hydrateRunLoot = (
+  saved: ReadonlyArray<LootSnapshot>,
+  { xpSystem, gearDrops, bossDir }: RunLootTargets
+): void => {
+  for (const loot of saved) {
+    if (loot.type === "xp") {
+      xpSystem.spawnGem(loot.x, loot.y, loot.value)
+    } else if (loot.type === "gear" && loot.item) {
+      gearDrops.spawnDropFromSave(loot.x, loot.y, loot.item)
+    } else if (loot.type === "chest") {
+      bossDir.spawnChest(loot.x, loot.y)
+    }
+  }
+}

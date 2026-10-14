@@ -115,9 +115,7 @@ export const InventoryGrid = defineComponent({
 
     // ── Tooltip helpers ──────────────────────────────────────────────────────
     const activeItem = computed<Item | undefined>(() =>
-      activeItemId.value
-        ? displayItems.value.find((i) => i.id === activeItemId.value)
-        : undefined,
+      activeItemId.value ? displayItems.value.find((i) => i.id === activeItemId.value) : undefined
     )
 
     const isEquipped = (item: Item): boolean => props.equipped[item.slot] === item.id
@@ -176,10 +174,7 @@ export const InventoryGrid = defineComponent({
 
     const handleDocMouseDown = (e: MouseEvent) => {
       const target = e.target as Node
-      if (
-        rootRef.value?.contains(target) ||
-        tooltipContainerRef.value?.contains(target)
-      ) return
+      if (rootRef.value?.contains(target) || tooltipContainerRef.value?.contains(target)) return
       closeTooltip()
     }
 
@@ -225,9 +220,7 @@ export const InventoryGrid = defineComponent({
                 class={sortSelectStyle}
                 value={inventory.sort.value}
                 onChange={(e) =>
-                  inventory.setSort(
-                    (e.target as HTMLSelectElement).value as InventorySort,
-                  )
+                  inventory.setSort((e.target as HTMLSelectElement).value as InventorySort)
                 }
               >
                 {SORT_OPTIONS.map((opt) => (
@@ -302,11 +295,11 @@ export const InventoryGrid = defineComponent({
       if (import.meta.env.DEV) {
         const elapsed = performance.now() - devT
         console.log(
-          `[InventoryGrid] render — ${elapsed.toFixed(2)}ms | ${items.length} items | ${changedTileCount} tiles changed`,
+          `[InventoryGrid] render — ${elapsed.toFixed(2)}ms | ${items.length} items | ${changedTileCount} tiles changed`
         )
         if (changedTileCount > 2) {
           console.warn(
-            `[InventoryGrid] reactivity scope: ${changedTileCount} tiles received new props (expected ≤ 2 per equip)`,
+            `[InventoryGrid] reactivity scope: ${changedTileCount} tiles received new props (expected ≤ 2 per equip)`
           )
         }
       }

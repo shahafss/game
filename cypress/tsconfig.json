@@ -1,0 +1,14 @@
+{
+  // IDE-facing TypeScript config for all Cypress files.
+  // Extends the shared test config for path aliases and compiler options,
+  // but replaces "vitest/globals" with "cypress" so Cypress globals (cy, Cypress,
+  // describe, it) are typed correctly, and the Chainable augmentation in
+  // support/commands.ts is visible to every spec in this directory.
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": {
+    // cypress ships its own type declarations (node_modules/cypress/types/).
+    // Drop vitest/globals — Cypress provides its own describe/it/expect.
+    "types": ["cypress", "node", "vite/client"]
+  },
+  "include": ["**/*.ts"]
+}
