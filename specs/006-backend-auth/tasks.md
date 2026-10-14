@@ -669,6 +669,12 @@ description: "Task list for 006-backend-auth"
     - a successful resend shows "Verification email sent."; a rate-limited one shows the too-many-attempts text instead
   - `tests/unit/components/AccountButton.spec.ts` (new): an email account with `emailVerified: false` shows the email initial with the unverified dot; with `true` there's no dot; a guest shows "Guest"; no account shows the cloud-off icon
 - [X] T053 [US6] Make T052 pass in `useAuth.ts` and `AccountView.tsx` (`AccountButton` shows the unverified dot). Run the client verification command and `npm run typecheck:tests`.
+- [X] T071 [P] [US6] Write failing client specs for FR-015a (Phase D finding 2026-10-14: verification only showed after a reload). Use fake timers and a fake `document.visibilityState`.
+  - `AccountView.spec.ts` (email, `emailVerified: false`): after mount, `refreshAccount()` is called again every 3 s; "Waiting for verification…" shows next to "Not verified" while polling; once the account becomes verified, polling stops, the text is gone and "Verified" shows; no call starts while the previous one is pending; hidden document → no calls, visible again → polling resumes; 10 minutes after mount → no more polling calls and no waiting text; unmount → no more calls; a verified account, a guest and no account → no polling; a failed `refreshAccount()` shows no error and polling continues.
+  - `useAuth.spec.ts`: after `installAuth`, `visibilitychange` to visible and window `focus` call `fetchMe` once when the cached account is email + unverified; never for verified, guest or no account, or while the document is hidden; two events within 3 s → one call; after the uninstall function runs, events trigger nothing.
+- [X] T072 [US6] Make T071 pass: the listeners in `installAuth` (`src/composables/useAuth.ts`, cleaned up by its uninstall function) and the polling in `AccountView.tsx` (timers and listeners cleared in `onUnmounted`), as in contracts/client-auth.md "Verification re-checks". Reuse `refreshAccount()`; no server changes. Run the client verification command and `npm run typecheck:tests`.
+- [X] T073 [US6] AccountView polling pauses offline and without a server (reviewer warning 1 on T072, user decision 2026-10-14). Test-first in `AccountView.spec.ts`: offline at mount → no polling calls and no "Waiting for verification…"; going offline stops both; going online again within the 10 minutes resumes them; `available` false → neither. Then in `AccountView.tsx` add `isOnline()` and `available` (through `useAuth()`) to the polling condition, with `online`/`offline` listeners removed in `onUnmounted`. Run the client gate and `npm run typecheck:tests`.
+- [X] T074 [US6] Tests for the `installAuth` re-check guards (reviewer warning 2 on T072). In `useAuth.spec.ts`: a `visibilitychange`/`focus` event before initialization finishes (`ready` false) → no `fetchMe`; with no server configured (`VITE_API_BASE_URL` empty) → no `fetchMe`. Tests only, unless one fails. Run the client gate and `npm run typecheck:tests`.
 
 **Checkpoint**: email verification works end to end.
 
@@ -832,3 +838,5 @@ Suggested implementer batches (one at a time, per the coordinator workflow):
 12. T058–T061 (US9)
 13. T062, T065
 14. T063–T064
+15. T071–T072 (Phase D fix, FR-015a)
+16. T073–T074 (reviewer warnings on T072)

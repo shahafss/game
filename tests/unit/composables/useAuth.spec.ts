@@ -2111,3 +2111,186 @@ describe("useAuth deleteAccount", () => {
     expect(modules.authApi.deleteAccount).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("useAuth verification re-checks (FR-015a)", () => {
+  let modules: Modules
+  const unverifiedAccount: AccountDto = { ...emailAccount, emailVerified: false }
+  const verifiedAccount: AccountDto = { ...emailAccount, emailVerified: true }
+
+  const setVisibility = (state: "visible" | "hidden") => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: state })
+  }
+  const becomeVisible = () => {
+    setVisibility("visible")
+    document.dispatchEvent(new Event("visibilitychange"))
+  }
+  const focusWindow = () => window.dispatchEvent(new Event("focus"))
+
+  // Installs with the given cached account, waits for the launch refresh, then clears its call.
+  const installWith = async (account: AccountDto | null, withTokens = true) => {
+    await modules.persistence.updateAuthRecord({ account, welcomeSeen: true })
+    if (withTokens) await modules.tokenStore.save(tokenSet())
+    const dispose = modules.installAuth()
+    await flush()
+    vi.mocked(modules.authApi.fetchMe).mockClear()
+    vi.setSystemTime(Date.now() + 10_000)
+    return dispose
+  }
+
+  beforeEach(async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "http://api.test")
+    vi.useFakeTimers({ toFake: ["Date"] })
+    setVisibility("visible")
+    modules = await loadModules()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+    Reflect.deleteProperty(document, "visibilityState")
+  })
+
+  it("re-checks once on visibilitychange to visible for an unverified email account", async () => {
+    await installWith(unverifiedAccount)
+
+    becomeVisible()
+    await flush()
+
+    expect(modules.authApi.fetchMe).toHaveBeenCalledTimes(1)
+  })
+
+  it("re-checks once on window focus for an unverified email account", async () => {
+    await installWith(unverifiedAccount)
+
+    focusWindow()
+    await flush()
+
+    expect(modules.authApi.fetchMe).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the account as verified after the re-check returns it", async () => {
+    vi.mocked(modules.authApi.fetchMe).mockResolvedValue({
+      ok: true,
+      data: { account: verifiedAccount },
+    })
+    const auth = modules.useAuth()
+    await installWith(unverifiedAccount)
+
+    focusWindow()
+    await flush()
+
+    expect(auth.account.value?.emailVerified).toBe(true)
+    expect(auth.lastError.value).toBeNull()
+    expect(auth.busy.value).toBeNull()
+  })
+
+  it("never re-checks for a verified email account", async () => {
+    await installWith(verifiedAccount)
+
+    becomeVisible()
+    focusWindow()
+    await flush()
+
+    expect(modules.authApi.fetchMe).not.toHaveBeenCalled()
+  })
+
+  it("never re-checks for a guest", async () => {
+    await installWith(guestAccount)
+
+    becomeVisible()
+    focusWindow()
+    await flush()
+
+    expect(modules.authApi.fetchMe).not.toHaveBeenCalled()
+  })
+
+  it("never re-checks without an account", async () => {
+    await installWith(null, false)
+
+    becomeVisible()
+    focusWindow()
+    await flush()
+
+    expect(modules.authApi.fetchMe).not.toHaveBeenCalled()
+  })
+
+  it("does not re-check while the document is hidden", async () => {
+    await installWith(unverifiedAccount)
+
+    setVisibility("hidden")
+    document.dispatchEvent(new Event("visibilitychange"))
+    focusWindow()
+    await flush()
+
+    expect(modules.authApi.fetchMe).not.toHaveBeenCalled()
+  })
+
+  it("makes one call for two events within 3 seconds and another after 3 seconds", async () => {
+    await installWith(unverifiedAccount)
+
+    becomeVisible()
+    vi.setSystemTime(Date.now() + 2_900)
+    focusWindow()
+    await flush()
+    expect(modules.authApi.fetchMe).toHaveBeenCalledTimes(1)
+
+    vi.setSystemTime(Date.now() + 200)
+    focusWindow()
+    await flush()
+    expect(modules.authApi.fetchMe).toHaveBeenCalledTimes(2)
+  })
+
+  it("ignores failures silently", async () => {
+    const auth = modules.useAuth()
+    await installWith(unverifiedAccount)
+
+    focusWindow()
+    await flush()
+
+    expect(modules.authApi.fetchMe).toHaveBeenCalledTimes(1)
+    expect(auth.lastError.value).toBeNull()
+    expect(auth.busy.value).toBeNull()
+    expect(auth.status.value).toBe("email")
+  })
+
+  it("does not re-check before initialization has finished", async () => {
+    const firstDispose = await installWith(unverifiedAccount)
+    firstDispose()
+    // A new install resets `ready` while the cached unverified account stays in memory.
+    modules.installAuth()
+    vi.mocked(modules.authApi.fetchMe).mockClear()
+    vi.setSystemTime(Date.now() + 10_000)
+
+    becomeVisible()
+    focusWindow()
+    await flush()
+
+    // Only the launch refresh runs; without the `ready` guard the events would add a second call.
+    expect(modules.authApi.fetchMe).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not re-check when no server is configured", async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "")
+    modules = await loadModules()
+    await installWith(unverifiedAccount)
+
+    becomeVisible()
+    focusWindow()
+    await flush()
+
+    expect(modules.useAuth().available.value).toBe(false)
+    expect(modules.authApi.fetchMe).not.toHaveBeenCalled()
+  })
+
+  it("triggers nothing after the uninstall function runs", async () => {
+    const dispose = await installWith(unverifiedAccount)
+
+    dispose()
+    becomeVisible()
+    focusWindow()
+    await flush()
+
+    expect(modules.authApi.fetchMe).not.toHaveBeenCalled()
+  })
+})

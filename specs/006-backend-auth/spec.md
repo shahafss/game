@@ -113,6 +113,7 @@ After registering or upgrading, the player opens the verification email and foll
 2. **Given** an unverified account, **When** the player asks to resend the verification email, **Then** a new email is sent and earlier links stop working.
 3. **Given** an expired, already used or invalid link, **When** the player follows it, **Then** they see a clear message and can request a new email from the account screen.
 4. **Given** an unverified account, **When** the player plays or signs in, **Then** everything works; verification is not required to use the account.
+5. **Given** an unverified account with the game open (on this or another device), **When** the player follows a valid verification link, **Then** the account screen shows "Verified" within a few seconds without a reload, both when the screen stayed open in front and when the player returns to the game (FR-015a).
 
 ---
 
@@ -217,6 +218,7 @@ A player decides to delete their account from the account screen. After a clear 
 **Email verification and password reset**
 
 - **FR-015**: After registration or upgrade, the server MUST email a verification link to the address. Following a valid link marks the account verified. Links expire after 24 hours, work once, and a newly requested link invalidates earlier ones. The account screen MUST show whether the email is verified and let an unverified player resend the email. An unverified account MUST otherwise work normally.
+- **FR-015a**: The game MUST show a completed verification without a reload (user decision 2026-10-14, Phase D testing). While the account screen is open, the game is visible and online, a server is configured, and the email is unverified, the game MUST re-check the account about every 3 seconds, and say "Waiting for verification…" next to the unverified status while it does. It stops when the account is verified, the screen closes, the game is hidden or goes offline, and after 10 minutes on the screen; it resumes when the game is visible and online again within those 10 minutes. Separately, whenever the game becomes visible again or regains focus while the email is unverified, it MUST re-check at once. These checks run in the background (FR-027) and never show an error.
 - **FR-016**: A player MUST be able to request a password reset by email from the sign-in form. The response MUST be the same whether or not the email has an account. Reset links expire after 1 hour and work once. Setting a new password through the link MUST meet the password rules, immediately sign out every existing session of the account on every device, and mark the email verified.
 - **FR-017**: Verification and reset links MUST work when opened on any device with a web browser, independently of where the player plays.
 

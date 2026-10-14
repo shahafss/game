@@ -88,6 +88,8 @@ type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiFailure }
 | `dismissWelcome()` | none | `welcomeSeen = true` ("Play without account") |
 | `openAccountView()` / `closeAccountView()` | none | Toggle `accountViewOpen` |
 
+**Verification re-checks (FR-015a)**: `installAuth` also listens for `visibilitychange` (to visible) and window `focus`; when the cached account is `email` with `emailVerified: false`, it calls `refreshAccount()` (at most once per 3 s; the listeners are removed by the uninstall function). `AccountView` polls `refreshAccount()` every 3 s while it is mounted, the document is visible, the device is online (`online`/`offline` events), `available` is true and the email is unverified, never starting a check while one is in flight; it stops on verified, unmount, hidden, offline or 10 minutes after mount, and resumes on visible and online within those 10 minutes. "Waiting for verification…" shows only while it polls. Failures are ignored (no `lastError`, no `busy`).
+
 - **Validation:** `validateCredentials(email, password)`, `normalizeEmail(email)` and the constants `PASSWORD_MIN_LENGTH = 8`, `PASSWORD_MAX_LENGTH = 128` and `EMAIL_MAX_LENGTH = 254` live in the pure shared module `src/data/authValidation.ts`. The forms import them directly to check input before sending (FR-013). `validateCredentials` returns `{ email?: "invalid", password?: "too-short" | "too-long" }`. `AuthErrorKind` (the union of `ApiFailure` kinds and `ApiErrorCode`) is defined in `src/types/auth.ts`, so `src/data/authMessages.ts` imports only types.
 - **`lastError` kinds** map to player text in one place, `src/data/authMessages.ts`:
   - `offline` → "You're offline. Connect to the internet and try again."
