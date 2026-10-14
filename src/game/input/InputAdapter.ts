@@ -19,19 +19,30 @@ export class InputAdapter {
     S: Phaser.Input.Keyboard.Key
     D: Phaser.Input.Keyboard.Key
   } | null
+  private readonly keyboard: Phaser.Input.Keyboard.KeyboardPlugin | null
   private readonly unsubJoystick: () => void
 
   constructor(scene: Phaser.Scene) {
     const keyboard = scene.input.keyboard
+    this.keyboard = keyboard ?? null
     this.cursor = keyboard ? keyboard.createCursorKeys() : null
     this.wasd = keyboard
-      ? (keyboard.addKeys({
-          W: Phaser.Input.Keyboard.KeyCodes.W,
-          A: Phaser.Input.Keyboard.KeyCodes.A,
-          S: Phaser.Input.Keyboard.KeyCodes.S,
-          D: Phaser.Input.Keyboard.KeyCodes.D,
-        }) as InputAdapter["wasd"])
+      ? (keyboard.addKeys(
+          {
+            W: Phaser.Input.Keyboard.KeyCodes.W,
+            A: Phaser.Input.Keyboard.KeyCodes.A,
+            S: Phaser.Input.Keyboard.KeyCodes.S,
+            D: Phaser.Input.Keyboard.KeyCodes.D,
+          },
+          // No key capture: a captured key calls preventDefault, so the account forms could not
+          // type the letters w, a, s or d.
+          false
+        ) as InputAdapter["wasd"])
       : null
+
+    // Phaser's captures are global (they call preventDefault on the page) and survive the scene,
+    // so the lobby holds none: the account forms need space, the arrows and the letters.
+    keyboard?.clearCaptures()
 
     this.unsubJoystick = phaserBridge.on("cmd:apply-joystick", (event) => {
       this.joystick.x = event.x
@@ -76,7 +87,19 @@ export class InputAdapter {
     this.joystick.y = 0
   }
 
+  /** Captures the arrow keys and space while a run is active; releases them otherwise. */
+  setCapture(enabled: boolean): void {
+    if (!this.keyboard) return
+    if (enabled) {
+      const { UP, DOWN, LEFT, RIGHT, SPACE } = Phaser.Input.Keyboard.KeyCodes
+      this.keyboard.addCapture([UP, DOWN, LEFT, RIGHT, SPACE])
+    } else {
+      this.keyboard.clearCaptures()
+    }
+  }
+
   destroy(): void {
+    this.keyboard?.clearCaptures()
     this.unsubJoystick()
   }
 }

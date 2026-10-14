@@ -1,0 +1,540 @@
+// Singleton account state (feature 006, contracts/client-auth.md, research R11).
+// Installed once in App; the API layer receives the TokenStore and the session-ended callback
+// through configureApi, so src/api never imports this file.
+import { computed, readonly, ref } from "vue"
+import { configureApi } from "@/api/http"
+import type { EndedSessionCode } from "@/api/http"
+import type { ApiFailure } from "@/api/client"
+import * as authApi from "@/api/auth"
+import { buildTokenSet } from "@/api/tokenSet"
+import {
+  createPreferencesTokenStore,
+  loadAuthRecord,
+  updateAuthRecord,
+} from "@/composables/usePersistence"
+import type { AccountDto, TokenPairResponse } from "@/types/api"
+import type {
+  AuthAction,
+  AuthErrorKind,
+  AuthRecordV1,
+  AuthStatus,
+  TokenSetV1,
+  TokenStore,
+} from "@/types/auth"
+
+const readAvailable = (): boolean => (import.meta.env.VITE_API_BASE_URL ?? "").trim() !== ""
+
+// ─── Singleton state ─────────────────────────────────────────────────────────
+
+const ready = ref(false)
+const hasSession = ref(false)
+const account = ref<AccountDto | null>(null)
+const welcomeSeen = ref(false)
+const endedReason = ref<"expired" | null>(null)
+const busy = ref<AuthAction | null>(null)
+const lastError = ref<AuthErrorKind | null>(null)
+const available = ref(readAvailable())
+const accountViewOpen = ref(false)
+
+const status = computed<AuthStatus>(() => {
+  if (!hasSession.value) return "none"
+  return account.value ? account.value.kind : "unknown"
+})
+
+let tokenStore: TokenStore = createPreferencesTokenStore()
+let activeInstall = 0
+let installCounter = 0
+let flushingPending = false
+// Bumped only when a session is stored or cleared. A background result captured under an older
+// generation belongs to a replaced or ended session and is dropped (research R11).
+let sessionGeneration = 0
+
+const isActive = (installId: number): boolean => installId > 0 && activeInstall === installId
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+const isNetworkFailure = (failure: ApiFailure): boolean =>
+  failure.kind === "offline" || failure.kind === "timeout" || failure.kind === "unreachable"
+
+const isOnline = (): boolean => typeof navigator === "undefined" || navigator.onLine !== false
+
+const applyRecord = (record: AuthRecordV1): void => {
+  account.value = record.account
+  welcomeSeen.value = record.welcomeSeen
+  endedReason.value = record.endedReason
+}
+
+const failureKind = (failure: ApiFailure): AuthErrorKind =>
+  failure.kind === "api" ? failure.body.code : failure.kind
+
+// ─── User actions ────────────────────────────────────────────────────────────
+
+/**
+ * Single-flight wrapper for user actions: a second call while one is running returns false with
+ * no request. It owns `busy` and `lastError`; background work never goes through it.
+ */
+const runUserAction = async (
+  action: AuthAction,
+  work: () => Promise<boolean>
+): Promise<boolean> => {
+  if (busy.value !== null) return false
+  busy.value = action
+  lastError.value = null
+  try {
+    return await work()
+  } catch {
+    lastError.value = "INTERNAL"
+    return false
+  } finally {
+    busy.value = null
+  }
+}
+
+/**
+ * Stores a new session: the token set first, then the record (a crash in between leaves tokens
+ * with no account, which the load-time rules handle as "unknown"). Also marks the welcome screen
+ * as seen and forgets why the previous session ended.
+ */
+const storeSession = async (pair: TokenPairResponse): Promise<void> => {
+  await tokenStore.save(buildTokenSet(pair))
+  sessionGeneration += 1
+  const record = await updateAuthRecord({
+    account: pair.account,
+    welcomeSeen: true,
+    endedReason: null,
+  })
+  hasSession.value = true
+  applyRecord(record)
+}
+
+/**
+ * Ends the local session on the player's own action: the record first, then the token set
+ * (research R11). A crash in between leaves tokens with no account, which the load-time rules
+ * handle as "unknown". The save and the welcome flag are untouched.
+ */
+const clearSession = async (): Promise<void> => {
+  const record = await updateAuthRecord({ account: null, endedReason: null })
+  await tokenStore.clear()
+  sessionGeneration += 1
+  hasSession.value = false
+  applyRecord(record)
+}
+
+// ─── Background work (never takes `busy`) ────────────────────────────────────
+
+/**
+ * Applied only if the session generation is unchanged since the request started. The tokens are
+ * the source of truth, so the server's account always replaces the cache. A token refresh during
+ * the call does not change the generation, so a normal launch keeps its result.
+ */
+const refreshAccountInBackground = async (installId: number): Promise<boolean> => {
+  const generation = sessionGeneration
+  if ((await tokenStore.load()) === null) return false
+  const result = await authApi.fetchMe()
+  if (!isActive(installId) || !result.ok) return false
+  if (generation !== sessionGeneration || !hasSession.value) return false
+  const record = await updateAuthRecord({ account: result.data.account })
+  if (!isActive(installId) || generation !== sessionGeneration) return false
+  applyRecord(record)
+  return true
+}
+
+const flushPendingRevocations = async (): Promise<void> => {
+  if (flushingPending || !available.value || !isOnline()) return
+  flushingPending = true
+  try {
+    const pending = await tokenStore.takePendingRevocations()
+    for (const refreshToken of pending) {
+      const result = await authApi.logout(refreshToken)
+      if (!result.ok && isNetworkFailure(result.error)) {
+        await tokenStore.addPendingRevocation(refreshToken)
+      }
+    }
+  } catch {
+    // best effort: a failed flush is retried on the next `online` event or launch
+  } finally {
+    flushingPending = false
+  }
+}
+
+/**
+ * Registered with configureApi (FR-018, FR-019). The API layer already cleared the token set, so
+ * this never touches the TokenStore: a set stored in the meantime belongs to a newer sign-in.
+ * It only clears the cached account and records why the session ended.
+ */
+const onSessionEnded = async (code: EndedSessionCode): Promise<void> => {
+  // The ended session is gone either way, so late results for it must be dropped, even when a
+  // newer set from another tab is already stored.
+  sessionGeneration += 1
+  if ((await tokenStore.load()) !== null) return
+  const record = await updateAuthRecord({
+    account: null,
+    endedReason: code === "SESSION_EXPIRED" ? "expired" : null,
+  })
+  hasSession.value = false
+  applyRecord(record)
+}
+
+const initialize = async (installId: number): Promise<void> => {
+  let tokens: TokenSetV1 | null = null
+  try {
+    let record = await loadAuthRecord()
+    tokens = await tokenStore.load()
+    if (!isActive(installId)) return
+    if (tokens === null && record.account !== null) {
+      record = await updateAuthRecord({ account: null })
+      if (!isActive(installId)) return
+    }
+    // A token set with welcomeSeen false is a crash between the two writes: the device already
+    // has an account, so the welcome screen never returns (FR-005a, FR-006).
+    if (tokens !== null && !record.welcomeSeen) {
+      record = await updateAuthRecord({ welcomeSeen: true })
+      if (!isActive(installId)) return
+    }
+    hasSession.value = tokens !== null
+    applyRecord(record)
+  } catch {
+    // unreadable storage: start from the defaults instead of blocking the app
+  } finally {
+    if (isActive(installId)) ready.value = true
+  }
+  if (!isActive(installId)) return
+
+  if (!available.value) return
+  void flushPendingRevocations()
+  if (tokens !== null && isOnline()) void refreshAccountInBackground(installId)
+}
+
+export const installAuth = (): (() => void) => {
+  installCounter += 1
+  const installId = installCounter
+  activeInstall = installId
+  tokenStore = createPreferencesTokenStore()
+  ready.value = false
+  available.value = readAvailable()
+  busy.value = null
+  lastError.value = null
+  flushingPending = false
+
+  configureApi({
+    tokenStore,
+    onSessionEnded: (code) => {
+      void onSessionEnded(code).catch(() => undefined)
+    },
+  })
+
+  const handleOnline = (): void => {
+    void flushPendingRevocations()
+  }
+  window.addEventListener("online", handleOnline)
+  void initialize(installId)
+
+  return () => {
+    window.removeEventListener("online", handleOnline)
+    if (activeInstall === installId) activeInstall = 0
+  }
+}
+
+const refreshAccount = (): Promise<boolean> => refreshAccountInBackground(activeInstall)
+
+const continueAsGuest = (): Promise<boolean> =>
+  runUserAction("guest", async () => {
+    if (hasSession.value) return false
+    if (!available.value) {
+      lastError.value = "disabled"
+      return false
+    }
+    const installId = activeInstall
+    const result = await authApi.createGuest()
+    if (!isActive(installId)) return false
+    if (!result.ok) {
+      lastError.value = failureKind(result.error)
+      return false
+    }
+    // Another tab may have stored a session meanwhile: keep it and delete the new guest (R11).
+    if ((await tokenStore.load()) !== null) {
+      await authApi
+        .deleteAccount({}, { accessToken: result.data.accessToken })
+        .catch(() => undefined)
+      if (!isActive(installId)) return false
+      sessionGeneration += 1
+      hasSession.value = true
+      applyRecord(await updateAuthRecord({ welcomeSeen: true, endedReason: null }))
+      return true
+    }
+    await storeSession(result.data)
+    return true
+  })
+
+const upgrade = (email: string, password: string): Promise<boolean> =>
+  runUserAction("upgrade", async () => {
+    if (!available.value) {
+      lastError.value = "disabled"
+      return false
+    }
+    if (!hasSession.value) return false
+    const installId = activeInstall
+    const generation = sessionGeneration
+    const previousAccountId = account.value?.id
+    const result = await authApi.upgrade({ email, password })
+    if (!isActive(installId) || generation !== sessionGeneration) return false
+
+    if (!result.ok) {
+      const failure = result.error
+      if (failure.kind === "api" && failure.body.code === "NOT_GUEST") {
+        // An earlier upgrade succeeded but its response was lost: the server account is
+        // already an email account, so the player's goal is reached.
+        const refreshedOk = await refreshAccountInBackground(installId)
+        const refreshed = refreshedOk ? account.value : null
+        const recovered =
+          refreshed?.kind === "email" &&
+          (previousAccountId === undefined || refreshed.id === previousAccountId)
+        if (!recovered) lastError.value = "NOT_GUEST"
+        return recovered
+      }
+      lastError.value = failureKind(failure)
+      return false
+    }
+
+    // The interceptor may have rotated the refresh token during the call: keep the stored one.
+    const current = await tokenStore.load()
+    // A dropped result (the session ended or was replaced meanwhile) returns false with no
+    // lastError on purpose: onSessionEnded already updates the screen.
+    if (!isActive(installId) || generation !== sessionGeneration || current === null) return false
+    await storeSession({ ...result.data, refreshToken: current.refreshToken })
+    return true
+  })
+
+/** Sends the logout; a network failure leaves the token on the pending list (FR-020). */
+const revokeInBackground = async (refreshToken: string): Promise<void> => {
+  const result = await authApi.logout(refreshToken)
+  if (!result.ok && isNetworkFailure(result.error)) {
+    await tokenStore.addPendingRevocation(refreshToken)
+  }
+}
+
+/**
+ * Handles a failed cleanup call for a session that is not the stored one. A 401 means it is
+ * already gone. A network failure queues the token. Any other failure falls back to a logout.
+ */
+const recoverCleanupFailure = async (failure: ApiFailure, refreshToken: string): Promise<void> => {
+  if (failure.kind === "api" && failure.status === 401) return
+  if (isNetworkFailure(failure)) {
+    await tokenStore.addPendingRevocation(refreshToken)
+    return
+  }
+  await revokeInBackground(refreshToken)
+}
+
+/**
+ * Best-effort cleanup of the session the player just left by signing in (FR-022, research R11
+ * "Abandoned guest"). A guest (or a session of unknown kind) is deleted; an email account is only
+ * logged out. It never touches the stored set, never ends the session and never throws.
+ */
+const cleanUpPreviousSession = async (
+  previous: TokenSetV1,
+  previousStatus: AuthStatus
+): Promise<void> => {
+  try {
+    if (previousStatus === "email") {
+      await revokeInBackground(previous.refreshToken)
+      return
+    }
+    const refreshed = await authApi.refresh(previous.refreshToken)
+    if (!refreshed.ok) {
+      await recoverCleanupFailure(refreshed.error, previous.refreshToken)
+      return
+    }
+    const newestRefreshToken = refreshed.data.refreshToken
+    if (refreshed.data.account.kind !== "guest") {
+      await revokeInBackground(newestRefreshToken)
+      return
+    }
+    const deleted = await authApi.deleteAccount({}, { accessToken: refreshed.data.accessToken })
+    if (!deleted.ok) await recoverCleanupFailure(deleted.error, newestRefreshToken)
+  } catch {
+    // best effort: a failed cleanup never affects the new session
+  }
+}
+
+// Email accounts only. The device is signed out at once; a network failure leaves the refresh
+// token on the pending list so this session still ends on the server later (FR-020).
+const signOut = (): Promise<boolean> => {
+  let refreshToken: string | null = null
+  const cleared = runUserAction("signOut", async () => {
+    if (status.value !== "email") return false
+    refreshToken = (await tokenStore.load())?.refreshToken ?? null
+    await clearSession()
+    return true
+  })
+  // The logout runs after the busy window, so the no-account screen is usable at once.
+  return cleared.then((done) => {
+    if (done && refreshToken !== null) void revokeInBackground(refreshToken).catch(() => undefined)
+    return done
+  })
+}
+
+// Permanent. Email accounts pass their password, guests nothing. Only a 204 ends the local
+// session; the save and the welcome flag stay as they are (FR-021, US2 AS7).
+const deleteAccount = (password?: string): Promise<boolean> =>
+  runUserAction("delete", async () => {
+    if (!available.value) {
+      lastError.value = "disabled"
+      return false
+    }
+    if (!hasSession.value) return false
+    const installId = activeInstall
+    const generation = sessionGeneration
+    const result = await authApi.deleteAccount(password === undefined ? {} : { password })
+    // A dropped result (the session ended or was replaced meanwhile) sets no lastError on
+    // purpose: onSessionEnded already updates the screen.
+    if (!isActive(installId) || generation !== sessionGeneration) return false
+    if (!result.ok) {
+      lastError.value = failureKind(result.error)
+      return false
+    }
+    await clearSession()
+    return true
+  })
+
+const signIn = (email: string, password: string): Promise<boolean> =>
+  runUserAction("signIn", async () => {
+    if (!available.value) {
+      lastError.value = "disabled"
+      return false
+    }
+    const installId = activeInstall
+    // Captured before the request: the cleanup targets the session the player is leaving.
+    const previous = await tokenStore.load()
+    const previousStatus = status.value
+    const result = await authApi.login({ email, password })
+    if (!isActive(installId)) return false
+    if (!result.ok) {
+      lastError.value = failureKind(result.error)
+      return false
+    }
+    await storeSession(result.data)
+    if (previous !== null) void cleanUpPreviousSession(previous, previousStatus)
+    return true
+  })
+
+/** The session another tab may have stored; a storage error counts as "none". */
+const readOtherSession = async (): Promise<{
+  otherSet: TokenSetV1 | null
+  otherStatus: AuthStatus
+}> => {
+  try {
+    const otherSet = await tokenStore.load()
+    const otherStatus: AuthStatus = (await loadAuthRecord()).account?.kind ?? "unknown"
+    return { otherSet, otherStatus }
+  } catch {
+    return { otherSet: null, otherStatus: "unknown" }
+  }
+}
+
+const register = (email: string, password: string): Promise<boolean> =>
+  runUserAction("register", async () => {
+    if (!available.value) {
+      lastError.value = "disabled"
+      return false
+    }
+    // A register only happens with no account: an existing session would be orphaned.
+    if (hasSession.value) return false
+    const installId = activeInstall
+    const result = await authApi.register({ email, password })
+    if (!isActive(installId)) return false
+    if (!result.ok) {
+      lastError.value = failureKind(result.error)
+      return false
+    }
+    // Another tab may have stored a session meanwhile. The registered account wins; the other
+    // session is cleaned up exactly like the one signIn leaves (research R11).
+    // The account already exists on the server, so a storage error here counts as "no other
+    // session" and storing the new one still proceeds.
+    const { otherSet, otherStatus } = await readOtherSession()
+    await storeSession(result.data)
+    if (otherSet !== null) void cleanUpPreviousSession(otherSet, otherStatus)
+    return true
+  })
+
+// The UI shows the same neutral text whenever this succeeds (FR-016); a failure sets lastError.
+const requestPasswordReset = (email: string): Promise<boolean> =>
+  runUserAction("reset", async () => {
+    if (!available.value) {
+      lastError.value = "disabled"
+      return false
+    }
+    const result = await authApi.requestPasswordReset(email)
+    if (!result.ok) {
+      lastError.value = failureKind(result.error)
+      return false
+    }
+    return true
+  })
+
+// The account is not changed: the verification state only changes when the player opens the link
+// (refreshAccount picks it up). A rate-limited answer sets lastError for the account screen.
+const resendVerification = (): Promise<boolean> =>
+  runUserAction("resend", async () => {
+    if (!available.value) {
+      lastError.value = "disabled"
+      return false
+    }
+    if (!hasSession.value) return false
+    const result = await authApi.resendVerification()
+    if (!result.ok) {
+      lastError.value = failureKind(result.error)
+      return false
+    }
+    return true
+  })
+
+const dismissWelcome = async (): Promise<boolean> => {
+  lastError.value = null
+  if (welcomeSeen.value) return true
+  try {
+    const record = await updateAuthRecord({ welcomeSeen: true })
+    applyRecord(record)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const clearError = (): void => {
+  lastError.value = null
+}
+
+const openAccountView = (): void => {
+  lastError.value = null
+  if (!accountViewOpen.value) accountViewOpen.value = true
+}
+
+const closeAccountView = (): void => {
+  if (accountViewOpen.value) accountViewOpen.value = false
+}
+
+export const useAuth = () => ({
+  ready: readonly(ready),
+  status,
+  account: readonly(account),
+  welcomeSeen: readonly(welcomeSeen),
+  endedReason: readonly(endedReason),
+  busy: readonly(busy),
+  lastError: readonly(lastError),
+  available: readonly(available),
+  accountViewOpen: readonly(accountViewOpen),
+  continueAsGuest,
+  refreshAccount,
+  upgrade,
+  signIn,
+  signOut,
+  deleteAccount,
+  register,
+  requestPasswordReset,
+  resendVerification,
+  dismissWelcome,
+  clearError,
+  openAccountView,
+  closeAccountView,
+})

@@ -1,18 +1,22 @@
 <!--
 Sync Impact Report
-- Version change: 1.0.0 → 1.1.0 (MINOR: materially changed guidance — the legacy exemption is
-  gone and the boundary is now enforced automatically)
+- Version change: 1.2.0 → 1.2.1 (PATCH: clarifies Principle VII's enumeration rule. Sign-in
+  and password reset must not reveal accounts; registration and upgrade may report a taken email
+  and must be rate-limited. User decision 2026-10-13.)
+- Previous amendment, same day: 1.1.0 → 1.2.0 (MINOR: new principle VII and materially expanded
+  guidance for the backend added by feature 006)
 - Modified principles:
-  I. Bridge-Only Boundary (NON-NEGOTIABLE): "Legacy debt" bullet removed (feature 004
-  cleared every violation; SkillTreeSystem was deleted as dead code); the import rule now
-  matches the enforced lint rule (Vue code may import nothing under src/game/ except
-  PhaserBridge; src/game/ may not import vue or @vue/*); shared modules src/data/ and src/types/
-  MUST stay free of vue, phaser and either side's code; enforcement by eslint.config.js +
-  boundaryGuard.spec.ts added.
-- Added sections: none
+  I. Bridge-Only Boundary: adds the rules for the new `src/api/` client module and for `server/`
+  (type-only imports from `@/types/*`, enforced by server/eslint.config.mjs + boundary.spec.ts).
+  II. State Ownership & Save Integrity: account credentials and auth state are not game
+  progress; they stay out of SaveFileV1 and are persisted only through usePersistence.
+  III. Test-First & Regression Safety: changes under server/ must also pass npm run verify:server.
+- Added sections: Principle VII. Server & Account Security; backend entries in Technology &
+  Platform Constraints.
 - Removed sections: none
 - Templates: plan-template.md, spec-template.md, tasks-template.md read the constitution at
   runtime; no template edits required (✅ compatible)
+- Follow-up: CLAUDE.md "Commands" should list `npm run verify:server` (feature 006 task T063).
 - Deferred TODOs: none
 -->
 
@@ -31,9 +35,16 @@ Sync Impact Report
 - Shared pure modules (`src/types/`, `src/data/`, and pure helpers with no Vue or Phaser
   dependency, such as `src/styles/tokens`) MAY be imported by both sides. `src/data/` and
   `src/types/` MUST NOT import `vue` (including `@vue/*`), `phaser`, or either side's code.
-- Enforced by the `no-restricted-imports` rules in `eslint.config.js` (all three directions) and
-  `tests/unit/ci/boundaryGuard.spec.ts`; there are no exemptions (the rule's known blind spots,
-  such as dynamic `import()`, are listed in `eslint.config.js`).
+- `src/api/` (the client's HTTP layer) is a pure client module: it MUST NOT import `vue`
+  (including `@vue/*`), `phaser`, composables, components, or anything under `src/game/`.
+  Components MUST NOT import `@/api` directly (they go through composables), and `src/data/` and
+  `src/types/` MUST NOT import `@/api`.
+- Server code (`server/`) MAY import from the game's source tree only with `import type`, and only
+  from `@/types/*`. No value imports and no other folders.
+- Enforced by the `no-restricted-imports` rules in `eslint.config.js` (all directions) and
+  `tests/unit/ci/boundaryGuard.spec.ts` for the client, and by `server/eslint.config.mjs` and
+  `server/test/boundary.spec.ts` for the server; there are no exemptions (the rules' known blind
+  spots, such as dynamic `import()`, are listed in the ESLint configs).
 
 Rationale: a single typed seam keeps the engine replaceable and testable, and it is the
 prerequisite for cloud sync, where every persistent write needs one path.
@@ -47,7 +58,11 @@ prerequisite for cloud sync, where every persistent write needs one path.
 - Any change to `SaveFileV1` or `MidRunSnapshot` MUST stay backward compatible: new fields get
   defaults in `normalizeSave`, existing saves load without loss, and the change ships with
   round-trip tests. A breaking change requires a `SAVE_VERSION` bump with a migration.
-- The game MUST remain fully playable offline; network features are opportunistic add-ons.
+- The game MUST remain fully playable offline, with no account and with no server reachable;
+  network features are opportunistic add-ons.
+- Account credentials and auth state are not game progress: they MUST stay out of `SaveFileV1`
+  and are persisted only through `usePersistence` (the auth record and the `TokenStore`
+  interface).
 
 Rationale: players' progress is the product. Silent save loss is the worst possible bug.
 
@@ -57,7 +72,8 @@ Rationale: players' progress is the product. Silent save loss is the worst possi
   systems, composables, persistence, and pure helpers; Cypress for Vue↔Phaser seams and user
   flows.
 - A task is done only when the verification gate passes:
-  `npm run lint && npm run build && npm test`.
+  `npm run lint && npm run build && npm test`. A task that changes anything under `server/` MUST
+  also pass `npm run verify:server` (server lint, typecheck, build and tests).
 - Tests MUST NOT be weakened, skipped, or deleted to make a change pass. A test that encodes
   outdated behaviour is updated in the same task that changes the behaviour, with the reason
   stated.
@@ -101,6 +117,22 @@ Rationale: the target is mid-range phones running hundreds of entities at 60+ fp
 
 Rationale: a solo project stays maintainable only if every file earns its place.
 
+### VII. Server & Account Security
+
+- No secrets or real credentials in the repository, in test fixtures, or in agent actions; the
+  server reads secrets only from environment variables, and agents never create external
+  accounts or handle real keys.
+- Passwords MUST be hashed with a memory-hard KDF (scrypt or stronger). Session and email tokens
+  MUST be stored only as hashes; raw tokens never reach the database.
+- Logs MUST NOT contain passwords, tokens, token hashes, or email addresses. The only exception is
+  a development/test-only console email sender.
+- Sign-in and password-reset responses (status, body and timing) MUST NOT reveal whether an
+  email has an account. Registration and adding an email to a guest MAY report that an email is
+  already in use, because the player needs to know; those endpoints MUST be rate-limited.
+
+Rationale: player accounts are the project's first stored personal data; one leak or log line
+can expose them, so the baseline is fixed before the first server code is written.
+
 ## Technology & Platform Constraints
 
 - Stack: Vue 3 (TSX) + `@emotion/css` for UI; Phaser 4 (Arcade Physics, WebGL) for gameplay;
@@ -109,6 +141,10 @@ Rationale: a solo project stays maintainable only if every file earns its place.
   Capacitor (iOS/Android, portrait).
 - One persistent `Phaser.Game` instance, owned by `PhaserBridge`; runs start and stop through
   the SceneManager, never by recreating the game.
+- Client API layer: `src/api/` with `axios`.
+- Backend: `server/`, an independent npm project (NestJS 11, TypeScript ~5.9, Node 22, CommonJS,
+  SWC build, Vitest), Postgres via Drizzle ORM (PGlite in tests), deployed on Railway as a single
+  instance. Netlify hosts only the client.
 
 ## Development Workflow & Quality Gates
 
@@ -133,4 +169,4 @@ Rationale: a solo project stays maintainable only if every file earns its place.
   version: MAJOR for removed or redefined principles, MINOR for new principles or materially
   expanded guidance, PATCH for clarifications.
 
-**Version**: 1.1.0 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-10-12
+**Version**: 1.2.1 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-10-13

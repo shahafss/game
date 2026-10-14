@@ -69,6 +69,26 @@ const FORBIDDEN_CASES: GuardCase[] = [
       "../App",
     ].map((importSource) => ({ filePath, importSource }))
   ),
+  // The API layer is pure: no Vue, Phaser, composables, components, game or App (feature 006)
+  ...[
+    "vue",
+    "@vue/reactivity",
+    "phaser",
+    "@/composables/useGameState",
+    "@/components/meta/HomeView",
+    "@/game/PhaserBridge",
+    "../composables/useGameState",
+    "../components/meta/HomeView",
+    "../game/PhaserBridge",
+  ].map((importSource) => ({ filePath: "src/api/foo.ts", importSource })),
+  // Components and shared modules go through useAuth, never the API layer directly
+  { filePath: "src/components/meta/Foo.tsx", importSource: "@/api/client" },
+  { filePath: "src/components/meta/Foo.tsx", importSource: "../../api/client" },
+  { filePath: "src/data/foo.ts", importSource: "@/api/client" },
+  { filePath: "src/data/foo.ts", importSource: "../api/client" },
+  { filePath: "src/api/foo.ts", importSource: "@/App" },
+  { filePath: "src/api/foo.ts", importSource: "../App" },
+  { filePath: "src/components/icons/items/Foo.tsx", importSource: "../../../api/client" },
 ]
 
 const ALLOWED_CASES: GuardCase[] = [
@@ -90,6 +110,11 @@ const ALLOWED_CASES: GuardCase[] = [
   { filePath: "src/components/game/Battlefield.tsx", importSource: "./HudLayer" },
   { filePath: "src/components/meta/Foo.tsx", importSource: "../game/HudLayer" },
   { filePath: "src/components/icons/items/Foo.tsx", importSource: "../../game/HudLayer" },
+  // Feature 006: the API layer and its users
+  { filePath: "src/api/foo.ts", importSource: "@/types/api" },
+  { filePath: "src/api/foo.ts", importSource: "axios" },
+  { filePath: "src/composables/useFoo.ts", importSource: "@/api/auth" },
+  { filePath: "src/components/meta/Foo.tsx", importSource: "@/data/authValidation" },
 ]
 
 describe("import boundary guard (Constitution I)", () => {
@@ -117,10 +142,7 @@ describe("import boundary guard (Constitution I)", () => {
   )
 
   it("names the principle in the error message", async () => {
-    const messages = await guardMessages(
-      "src/game/systems/Foo.ts",
-      "@/composables/useGameState"
-    )
+    const messages = await guardMessages("src/game/systems/Foo.ts", "@/composables/useGameState")
     expect(messages.some((message) => message.includes("Constitution I"))).toBe(true)
   }, 30_000)
 })

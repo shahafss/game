@@ -1,4 +1,4 @@
-import { defineComponent, onUnmounted } from "vue"
+import { defineComponent, onUnmounted, watch } from "vue"
 import { css } from "@emotion/css"
 import { colors, zIndex } from "@/styles/tokens"
 import { Battlefield } from "@/components/game/Battlefield"
@@ -10,6 +10,9 @@ import { PerformanceOverlay } from "@/components/game/PerformanceOverlay"
 import { useRunSession } from "@/composables/useRunSession"
 import { installGameplaySync } from "@/composables/useGameplaySync"
 import { installSaveOnHide } from "@/composables/useGameState"
+import { installAuth, useAuth } from "@/composables/useAuth"
+import { AccountView } from "@/components/meta/AccountView"
+import { WelcomeScreen } from "@/components/meta/WelcomeScreen"
 
 const App = defineComponent({
   name: "App",
@@ -19,8 +22,17 @@ const App = defineComponent({
     onUnmounted(disposeGameplaySync)
     const disposeSaveOnHide = installSaveOnHide()
     onUnmounted(disposeSaveOnHide)
+    const disposeAuth = installAuth()
+    onUnmounted(disposeAuth)
 
     const { inRun } = useRunSession()
+    const { ready, welcomeSeen, accountViewOpen, closeAccountView } = useAuth()
+
+    // Starting a run closes the account view (FR-026)
+    const stopWatchingRun = watch(inRun, (running) => {
+      if (running) closeAccountView()
+    })
+    onUnmounted(stopWatchingRun)
 
     return () => (
       <div class={rootStyle}>
@@ -37,13 +49,20 @@ const App = defineComponent({
         {/*
           NavigationShell holds the 5-tab lobby. It is completely hidden
           (not just invisible) during a run so touch events cannot leak
-          through to the lobby tabs while the player is fighting.
+          through to the lobby tabs while the player is fighting. It waits
+          for the auth state so the lobby never flashes before the welcome screen.
         */}
-        {!inRun.value && (
+        {!inRun.value && ready.value && (
           <div class={shellLayerStyle}>
             <NavigationShell />
           </div>
         )}
+
+        {/* Account screen — a full-screen layer above the lobby, never inside NavigationShell */}
+        {!inRun.value && accountViewOpen.value && <AccountView />}
+
+        {/* First-launch welcome screen — above every other lobby layer */}
+        {!inRun.value && ready.value && !welcomeSeen.value && <WelcomeScreen />}
 
         {/* Level-up modal — always mounted, shows itself on run:levelup-offer */}
         <LevelUpModal />

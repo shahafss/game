@@ -31,6 +31,7 @@ interface WorkflowJob {
   if?: string
   "continue-on-error"?: unknown
   env?: Record<string, unknown>
+  defaults?: { run?: { "working-directory"?: string } }
   strategy?: {
     "fail-fast"?: boolean
     matrix?: { check?: MatrixCheck[] }
@@ -129,6 +130,24 @@ describe("CI workflow (US1)", () => {
     ])
   })
 
+  it("(c2) defines the server-checks job as a matrix of the five server checks (feature 006)", () => {
+    const { workflow } = loadWorkflow()
+    const serverChecks = getJob(workflow, "server-checks")
+
+    expect(serverChecks["runs-on"]).toBe("ubuntu-latest")
+    expect(serverChecks["timeout-minutes"]).toBe(10)
+    expect(serverChecks.name).toBe("${{ matrix.check.name }}")
+    expect(serverChecks.strategy?.["fail-fast"]).toBe(false)
+    expect(serverChecks.defaults?.run?.["working-directory"]).toBe("server")
+    expect(serverChecks.strategy?.matrix?.check).toEqual([
+      { name: "server-lint", command: "npm run lint" },
+      { name: "server-build", command: "npm run build" },
+      { name: "server-test", command: "npm test" },
+      { name: "server-typecheck", command: "npm run typecheck" },
+      { name: "server-test-pg", command: "npm run test:pg" },
+    ])
+  })
+
   it("(d) defines the e2e job with a Cypress cache, verify step and failure screenshots", () => {
     const { workflow } = loadWorkflow()
     const e2e = getJob(workflow, "e2e")
@@ -165,10 +184,10 @@ describe("CI workflow (US1)", () => {
     expect(uploadStep.with?.["if-no-files-found"]).toBe("ignore")
   })
 
-  it("(e) checks out, sets up Node from .nvmrc with the npm cache, then installs in both jobs", () => {
+  it("(e) checks out, sets up Node from .nvmrc with the npm cache, then installs in every job", () => {
     const { workflow } = loadWorkflow()
 
-    for (const jobId of ["checks", "e2e"]) {
+    for (const jobId of ["checks", "e2e", "server-checks"]) {
       const steps = getSteps(getJob(workflow, jobId))
       const checkoutIndex = indexOfStep(steps, usesAction("actions/checkout@v7"))
       const setupNodeIndex = indexOfStep(steps, usesAction("actions/setup-node@v7"))
@@ -181,10 +200,15 @@ describe("CI workflow (US1)", () => {
       const setupNode = steps[setupNodeIndex]
       expect(setupNode.with?.["node-version-file"]).toBe(".nvmrc")
       expect(setupNode.with?.cache).toBe("npm")
+      if (jobId === "server-checks") {
+        expect(setupNode.with?.["cache-dependency-path"]).toBe("server/package-lock.json")
+      }
     }
 
-    const checkSteps = getSteps(getJob(workflow, "checks"))
-    expect(checkSteps[checkSteps.length - 1].run?.trim()).toBe("${{ matrix.check.command }}")
+    for (const jobId of ["checks", "server-checks"]) {
+      const jobSteps = getSteps(getJob(workflow, jobId))
+      expect(jobSteps[jobSteps.length - 1].run?.trim()).toBe("${{ matrix.check.command }}")
+    }
   })
 
   it("(f) runs only commands that exist as scripts in package.json", () => {
@@ -209,6 +233,29 @@ describe("CI workflow (US1)", () => {
     }
   })
 
+  it("(f2) maps every server-checks command to a server script and adds verify:server (feature 006)", () => {
+    const { workflow } = loadWorkflow()
+    const serverPackageJson: unknown = JSON.parse(readRepoFile("server/package.json"))
+    const rootPackageJson: unknown = JSON.parse(readRepoFile("package.json"))
+    if (!isRecord(serverPackageJson) || !isRecord(serverPackageJson.scripts)) {
+      throw new Error("server/package.json must have a scripts object")
+    }
+    if (!isRecord(rootPackageJson) || !isRecord(rootPackageJson.scripts)) {
+      throw new Error("package.json must have a scripts object")
+    }
+    const serverScriptNames = Object.keys(serverPackageJson.scripts)
+
+    const serverCommands = (getJob(workflow, "server-checks").strategy?.matrix?.check ?? []).map(
+      (check) => check.command
+    )
+    expect(serverCommands.length).toBeGreaterThan(0)
+    for (const command of serverCommands) {
+      expect(serverScriptNames, `server script for "${command}"`).toContain(scriptNameOf(command))
+    }
+
+    expect(rootPackageJson.scripts["verify:server"]).toBe("npm --prefix server run verify")
+  })
+
   it("(g) pins the Node.js major version in .nvmrc", () => {
     expect(readRepoFile(".nvmrc").trim()).toBe("22")
   })
@@ -230,7 +277,7 @@ describe("Overall result and documentation (US2)", () => {
 
     expect(overall["runs-on"]).toBe("ubuntu-latest")
     expect(overall["timeout-minutes"]).toBe(5)
-    expect(overall.needs).toEqual(["checks", "e2e"])
+    expect(overall.needs).toEqual(["checks", "e2e", "server-checks"])
     expect(overall.if?.replace(/^\$\{\{\s*|\s*\}\}$/g, "")).toBe("always()")
 
     const failingStep = getSteps(overall).find((step) => step.run?.trim() === "exit 1")
@@ -250,10 +297,15 @@ describe("Overall result and documentation (US2)", () => {
     }
   })
 
-  it("(b) defines exactly the jobs checks, e2e and ci-ok", () => {
+  it("(b) defines exactly the jobs checks, ci-ok, e2e and server-checks", () => {
     const { workflow } = loadWorkflow()
 
-    expect(Object.keys(workflow.jobs ?? {}).sort()).toEqual(["checks", "ci-ok", "e2e"])
+    expect(Object.keys(workflow.jobs ?? {}).sort()).toEqual([
+      "checks",
+      "ci-ok",
+      "e2e",
+      "server-checks",
+    ])
   })
 
   it("(c) documents the merge gate in the README", () => {
@@ -267,6 +319,12 @@ describe("Overall result and documentation (US2)", () => {
       "typecheck-tests",
       "typecheck-cypress",
       "e2e",
+      "server-lint",
+      "server-build",
+      "server-test",
+      "server-typecheck",
+      "server-test-pg",
+      "server-checks",
       "ci-ok",
     ]
     for (const checkName of checkNames) {
@@ -280,6 +338,7 @@ describe("Overall result and documentation (US2)", () => {
       "npm run typecheck:tests",
       "npm run typecheck:cypress",
       "npm run test:e2e:ci",
+      "npm run verify:server",
     ]
     for (const command of localCommands) {
       expect(section, `local command "${command}"`).toContain(command)

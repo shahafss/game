@@ -21,7 +21,13 @@ export default defineConfig({
     include: ["tests/unit/**/*.spec.ts"],
     coverage: {
       provider: "v8",
-      include: ["src/composables/**", "src/game/systems/**", "src/game/util/**", "src/types/**"],
+      include: [
+        "src/api/**",
+        "src/composables/**",
+        "src/game/systems/**",
+        "src/game/util/**",
+        "src/types/**",
+      ],
       // RunScene and entity files are covered by Cypress E2E
       exclude: [
         "src/game/scenes/**",

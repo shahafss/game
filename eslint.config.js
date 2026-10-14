@@ -6,7 +6,13 @@ const VUE_SIDE_MESSAGE =
   "Constitution I: Vue code must not import from src/game/ except PhaserBridge. Use bridge commands (cmd:*) and events (run:*, meta:*); shared data and types are allowed from @/data and @/types."
 
 const SHARED_MESSAGE =
-  "Constitution I: shared modules (src/data, src/types) must not import Vue, Phaser, composables, components or src/game/. They stay pure so both sides can use them. Allowed: e.g. @/data, @/types, pure npm packages."
+  "Constitution I: shared modules (src/data, src/types) must not import Vue, Phaser, composables, components or src/game/. They also must not import the API layer (src/api). They stay pure so both sides can use them. Allowed: e.g. @/data, @/types, pure npm packages."
+
+const API_LAYER_MESSAGE =
+  "Constitution I: the API layer (src/api) must not import Vue, Phaser, composables, components, src/game/ or App. useAuth wires it up through configureApi; shared data and types are allowed from @/data and @/types."
+
+const API_FROM_UI_MESSAGE =
+  "Constitution I: components must not import @/api directly. Network calls go through useAuth so they stay in one place."
 
 export default tseslint.config(
   // Ignore build output and generated directories
@@ -125,6 +131,8 @@ export default tseslint.config(
               regex: "^\\.\\./\\.\\./game/(?!PhaserBridge$)",
               message: VUE_SIDE_MESSAGE,
             },
+            { group: ["@/api", "@/api/*"], message: API_FROM_UI_MESSAGE },
+            { regex: "^\\.\\./\\.\\./api(/|$)", message: API_FROM_UI_MESSAGE },
           ],
         },
       ],
@@ -145,6 +153,8 @@ export default tseslint.config(
               regex: "^(\\.\\./){3}game/(?!PhaserBridge$)",
               message: VUE_SIDE_MESSAGE,
             },
+            { group: ["@/api", "@/api/*"], message: API_FROM_UI_MESSAGE },
+            { regex: "^(\\.\\./){3}api(/|$)", message: API_FROM_UI_MESSAGE },
           ],
         },
       ],
@@ -193,6 +203,42 @@ export default tseslint.config(
     },
   },
 
+  // API layer (feature 006): pure HTTP code. useAuth injects the TokenStore and the
+  // session-ended callback through configureApi, so nothing here reaches Vue or the game.
+  {
+    files: ["src/api/**/*.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "vue", message: API_LAYER_MESSAGE },
+            { name: "phaser", message: API_LAYER_MESSAGE },
+          ],
+          patterns: [
+            {
+              group: [
+                "@/composables",
+                "@/composables/*",
+                "@/components",
+                "@/components/*",
+                "@/game",
+                "@/game/*",
+                "@/App",
+                "@vue/*",
+              ],
+              message: API_LAYER_MESSAGE,
+            },
+            {
+              regex: "^(\\.\\./)+(composables|components|game)(/|$)|^(\\.\\./)+App(\\.tsx)?$",
+              message: API_LAYER_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+
   // Shared modules: pure data and types, free of Vue, Phaser and both sides.
   {
     files: ["src/data/**/*.ts", "src/types/**/*.ts"],
@@ -215,11 +261,13 @@ export default tseslint.config(
                 "@/game/*",
                 "@/App",
                 "@vue/*",
+                "@/api",
+                "@/api/*",
               ],
               message: SHARED_MESSAGE,
             },
             {
-              regex: "^(\\.\\./)+(composables|components|game)(/|$)|^(\\.\\./)+App(\\.tsx)?$",
+              regex: "^(\\.\\./)+(composables|components|game|api)(/|$)|^(\\.\\./)+App(\\.tsx)?$",
               message: SHARED_MESSAGE,
             },
           ],

@@ -17,6 +17,7 @@
     "test:coverage": "vitest run --coverage",
     "typecheck:tests": "tsc -p tests/tsconfig.json --noEmit",
     "typecheck:cypress": "tsc -p cypress/tsconfig.json --noEmit",
+    "verify:server": "npm --prefix server run verify",
     "test:e2e": "cypress open",
     "test:e2e:ci": "start-server-and-test dev http://localhost:5173 'cypress run'",
     "test:all": "npm run test:unit && npm run test:e2e:ci"
@@ -27,6 +28,7 @@
     "@capacitor/preferences": "^8.0.1",
     "@capacitor/screen-orientation": "^8.0.1",
     "@emotion/css": "^11.13.5",
+    "axios": "^1.20.0",
     "nanoid": "^5.1.9",
     "phaser": "^4.0.0",
     "vue": "^3.5.32"

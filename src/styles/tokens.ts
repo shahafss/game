@@ -95,6 +95,8 @@ export const zIndex = {
   joystick: 20,
   overlay: 30,
   modal: 40,
+  account: 42,
+  welcome: 45,
   toast: 50,
 } as const
 

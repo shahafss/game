@@ -5,8 +5,11 @@
 import type { SaveFileV1, MidRunSnapshot } from "../../src/types/save"
 import type { Item } from "../../src/types/item"
 import type { ItemId, StageId } from "../../src/types/ids"
+import type { AuthRecordV1, TokenSetV1 } from "../../src/types/auth"
 
 export const SAVE_STORAGE_KEY = "CapacitorStorage.gem-survivor.save.v1"
+export const AUTH_STORAGE_KEY = "CapacitorStorage.gem-survivor.auth.v1"
+export const TOKENS_STORAGE_KEY = "CapacitorStorage.gem-survivor.tokens.v1"
 
 const SEED_STAGE_ID = "stage_1" as StageId
 
@@ -129,3 +132,32 @@ export const buildGearItem = (id: string): Item => {
     ...GEAR_TEMPLATES[templateIndex],
   }
 }
+
+/** Builds an auth record literal (welcome screen already seen, no account), merged with overrides. */
+export const buildSeedAuthRecord = (overrides: Partial<AuthRecordV1> = {}): AuthRecordV1 => ({
+  version: 1,
+  welcomeSeen: true,
+  account: null,
+  endedReason: null,
+  ...overrides,
+})
+
+/** Builds a token set literal; the values are opaque to the client, so any strings work. */
+export const buildSeedTokenSet = (overrides: Partial<TokenSetV1> = {}): TokenSetV1 => ({
+  version: 1,
+  accessToken: "seed-access-token",
+  accessTokenExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+  refreshToken: "seed-refresh-token",
+  ...overrides,
+})
+
+/**
+ * Returns an `onBeforeLoad` callback that writes the auth record and/or the token set before the
+ * app boots. It runs after the global hook in e2e.ts, so it overwrites the default record.
+ */
+export const seedAuth =
+  (seed: { record?: AuthRecordV1; tokens?: TokenSetV1 }): ((win: Window) => void) =>
+  (win: Window): void => {
+    if (seed.record) win.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(seed.record))
+    if (seed.tokens) win.localStorage.setItem(TOKENS_STORAGE_KEY, JSON.stringify(seed.tokens))
+  }

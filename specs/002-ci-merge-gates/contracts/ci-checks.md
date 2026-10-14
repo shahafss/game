@@ -21,10 +21,16 @@ This is the contract between the workflow (`.github/workflows/ci.yml`), the docu
 | `typecheck-tests` | `checks` (matrix) | `npm run typecheck:tests` | 10 |
 | `typecheck-cypress` | `checks` (matrix) | `npm run typecheck:cypress` | 10 |
 | `e2e` | `e2e` | `npm run test:e2e:ci` | 15 |
+| `server-lint` | `server-checks` (matrix) | `npm run lint` (in `server/`) | 10 |
+| `server-build` | `server-checks` (matrix) | `npm run build` (in `server/`) | 10 |
+| `server-test` | `server-checks` (matrix) | `npm test` (in `server/`) | 10 |
+| `server-typecheck` | `server-checks` (matrix) | `npm run typecheck` (in `server/`) | 10 |
+| `server-test-pg` | `server-checks` (matrix) | `npm run test:pg` (in `server/`; real-Postgres lock tests via Testcontainers, needs Docker, which `ubuntu-latest` provides) | 10 |
 | `ci-ok` | `ci-ok` | none. It fails unless every job in `needs` succeeded. | 5 |
 
 - **Matrix**: the `checks` job has `strategy.fail-fast: false`, and its display name is the matrix entry's `name`. Static-check jobs set `CYPRESS_INSTALL_BINARY: 0`.
-- **`ci-ok`**: `needs: [checks, e2e]`, `if: always()`, no `continue-on-error`. Its failing step has exactly the condition `contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')` and runs `exit 1`; a final step echoes success.
+- **`server-checks`** (added by feature 006, research R15): same shape as `checks` (matrix, `fail-fast: false`, display name from the matrix entry) with `defaults.run.working-directory: server`. Its setup-node step adds `cache-dependency-path: server/package-lock.json`. No `CYPRESS_INSTALL_BINARY`. The commands must exist as scripts in `server/package.json`.
+- **`ci-ok`**: `needs: [checks, e2e, server-checks]`, `if: always()`, no `continue-on-error`. Its failing step has exactly the condition `contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')` and runs `exit 1`; a final step echoes success.
 - **`e2e` extra steps**:
   - cache `~/.cache/Cypress` (`actions/cache`), keyed on `runner.os` and `hashFiles('package-lock.json')`, placed after setup-node and before `npm ci`;
   - `npx cypress verify` before the suite;
@@ -36,6 +42,7 @@ This is the contract between the workflow (`.github/workflows/ci.yml`), the docu
 | --- | --- |
 | `typecheck:tests` | `tsc -p tests/tsconfig.json --noEmit` |
 | `typecheck:cypress` | `tsc -p cypress/tsconfig.json --noEmit` |
+| `verify:server` (added by feature 006) | `npm --prefix server run verify` |
 
 Existing scripts `lint`, `build`, `test` and `test:e2e:ci` are unchanged.
 

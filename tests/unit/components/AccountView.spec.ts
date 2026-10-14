@@ -1,0 +1,916 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
+import { flushPromises, mount } from "@vue/test-utils"
+import type { VueWrapper } from "@vue/test-utils"
+import { authMock, resetAuthMock } from "../../helpers/authStateMock"
+import type { AccountDto } from "@/types/api"
+
+vi.mock("@/composables/useAuth", async () =>
+  (await import("../../helpers/authStateMock")).authModuleMock()
+)
+
+import { AccountView } from "@/components/meta/AccountView"
+
+const NO_ACCOUNT_NOTICE =
+  "Your progress is stored only on this device and is not saved to the cloud."
+const CLOUD_CLAIM_PATTERN = /backed up|saved to the cloud|synced/i
+
+const guestAccount: AccountDto = {
+  id: "account-1",
+  kind: "guest",
+  email: null,
+  emailVerified: false,
+  createdAt: "2026-10-13T10:00:00.000Z",
+}
+const emailAccount: AccountDto = {
+  ...guestAccount,
+  kind: "email",
+  email: "player@mail.com",
+  emailVerified: true,
+}
+
+let mountedWrapper: VueWrapper | null = null
+
+const mountView = (): VueWrapper => {
+  mountedWrapper = mount(AccountView)
+  return mountedWrapper
+}
+
+beforeEach(() => {
+  resetAuthMock()
+})
+
+afterEach(() => {
+  mountedWrapper?.unmount()
+  mountedWrapper = null
+})
+
+describe("AccountView without an account", () => {
+  it("shows the no-account notice and nothing about the cloud beyond it", () => {
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-view"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
+    expect(wrapper.text().replace(NO_ACCOUNT_NOTICE, "")).not.toMatch(CLOUD_CLAIM_PATTERN)
+  })
+
+  it("adds 'Accounts aren't available in this version.' when no server is configured", () => {
+    authMock.available.value = false
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
+    expect(wrapper.text()).toContain("Accounts aren't available in this version.")
+  })
+
+  it("omits the availability text when a server is configured", () => {
+    const wrapper = mountView()
+
+    expect(wrapper.text()).not.toContain("Accounts aren't available in this version.")
+  })
+
+  it("closes through account-close", async () => {
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-close"]').trigger("click")
+
+    expect(authMock.closeAccountView).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the session-expired notice only when the session ended by expiry", () => {
+    authMock.endedReason.value = "expired"
+    const expired = mountView()
+    expect(expired.get('[data-testid="account-ended-notice"]').text()).toBe(
+      "Your session expired. Sign in again."
+    )
+    expired.unmount()
+
+    authMock.endedReason.value = null
+    const plain = mountView()
+    expect(plain.find('[data-testid="account-ended-notice"]').exists()).toBe(false)
+  })
+})
+
+describe("AccountView without an account, unavailable and expired", () => {
+  it("shows every notice together without a cloud claim beyond the no-account notice", () => {
+    authMock.available.value = false
+    authMock.endedReason.value = "expired"
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
+    expect(wrapper.find('[data-testid="account-ended-notice"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain("Accounts aren't available in this version.")
+    expect(wrapper.text().replace(NO_ACCOUNT_NOTICE, "")).not.toMatch(CLOUD_CLAIM_PATTERN)
+  })
+})
+
+describe("AccountView with an unknown account", () => {
+  it("shows that details load when online and no expiry notice", () => {
+    authMock.status.value = "unknown"
+    authMock.endedReason.value = "expired"
+    const wrapper = mountView()
+
+    expect(wrapper.text()).toContain("Signed in (account details load when you're online)")
+    expect(wrapper.find('[data-testid="account-ended-notice"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
+  })
+})
+
+describe("AccountView with a known account", () => {
+  it("describes a guest without any cloud claim", () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+
+    expect(wrapper.text()).toContain("You're playing as a guest.")
+    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
+  })
+
+  it("shows the email and its verification state without any cloud claim", () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+
+    expect(wrapper.text()).toContain("player@mail.com")
+    expect(wrapper.text()).toContain("Verified")
+    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
+  })
+
+  it("shows 'Not verified' for an unverified email without any cloud claim", () => {
+    authMock.status.value = "email"
+    authMock.account.value = { ...emailAccount, emailVerified: false }
+    const wrapper = mountView()
+
+    expect(wrapper.text()).toContain("Not verified")
+    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
+  })
+})
+
+describe("AccountView guest actions", () => {
+  it("calls continueAsGuest from account-guest in the no-account state", async () => {
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-guest"]').trigger("click")
+
+    expect(authMock.continueAsGuest).toHaveBeenCalledTimes(1)
+  })
+
+  it("disables account-guest while busy", () => {
+    authMock.busy.value = "guest"
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-guest"]').attributes("disabled")).toBeDefined()
+  })
+
+  it("shows the mapped error text", () => {
+    authMock.lastError.value = "unreachable"
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
+      "Can't reach the server right now. Try again later."
+    )
+  })
+
+  it("shows the guest notice verbatim and hides account-guest in the guest state (FR-006)", () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(
+      "You're playing as a guest. This account is tied to this device. Add an email to keep it safe."
+    )
+    expect(wrapper.find('[data-testid="account-guest"]').exists()).toBe(false)
+  })
+
+  it("hides account-guest when no server is configured", () => {
+    authMock.available.value = false
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-guest"]').exists()).toBe(false)
+  })
+
+  it("hides account-guest in the unknown and email states", () => {
+    authMock.status.value = "unknown"
+    const unknown = mountView()
+    expect(unknown.find('[data-testid="account-guest"]').exists()).toBe(false)
+    unknown.unmount()
+
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const email = mountView()
+    expect(email.find('[data-testid="account-guest"]').exists()).toBe(false)
+  })
+})
+
+describe("AccountView upgrade entry", () => {
+  const guestSetup = () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+  }
+
+  it("opens the form in upgrade mode from account-upgrade in the guest state", async () => {
+    guestSetup()
+    const wrapper = mountView()
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Add email")
+    expect(wrapper.find('[data-testid="account-upgrade"]').exists()).toBe(false)
+  })
+
+  it("does not offer account-upgrade without a guest account", () => {
+    const none = mountView()
+    expect(none.find('[data-testid="account-upgrade"]').exists()).toBe(false)
+    none.unmount()
+
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const email = mountView()
+    expect(email.find('[data-testid="account-upgrade"]').exists()).toBe(false)
+  })
+
+  it("submits through upgrade with the raw values and closes the form on success", async () => {
+    guestSetup()
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+
+    await wrapper.get('[data-testid="auth-email"]').setValue("New@Mail.com")
+    await wrapper.get('[data-testid="auth-password"]').setValue("password1")
+    await wrapper.get('[data-testid="auth-submit"]').trigger("click")
+    await flushPromises()
+
+    expect(authMock.upgrade).toHaveBeenCalledWith("New@Mail.com", "password1")
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+  })
+
+  it("keeps the form open and shows the error when the upgrade fails", async () => {
+    guestSetup()
+    authMock.upgrade.mockImplementation(async () => {
+      authMock.lastError.value = "EMAIL_TAKEN"
+      return false
+    })
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+
+    await wrapper.get('[data-testid="auth-email"]').setValue("new@mail.com")
+    await wrapper.get('[data-testid="auth-password"]').setValue("password1")
+    await wrapper.get('[data-testid="auth-submit"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="auth-error"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
+      "That email already has an account."
+    )
+  })
+
+  it("goes back to the account screen from the form's cancel control", async () => {
+    guestSetup()
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+
+    await wrapper.get('[data-testid="auth-cancel"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-upgrade"]').exists()).toBe(true)
+  })
+
+  it("keeps the cloud-claim guard on the guest screen with the form open", async () => {
+    guestSetup()
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+
+    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
+  })
+
+  it("does not leak a failed upgrade's error to the account screen or a reopened form", async () => {
+    guestSetup()
+    authMock.upgrade.mockImplementation(async () => {
+      authMock.lastError.value = "EMAIL_TAKEN"
+      return false
+    })
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+    await wrapper.get('[data-testid="auth-email"]').setValue("new@mail.com")
+    await wrapper.get('[data-testid="auth-password"]').setValue("password1")
+    await wrapper.get('[data-testid="auth-submit"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="auth-switch-signin"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="auth-cancel"]').trigger("click")
+    expect(wrapper.find('[data-testid="auth-error"]').exists()).toBe(false)
+
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="auth-switch-signin"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
+      "You're offline. Connect to the internet and try again."
+    )
+    vi.restoreAllMocks()
+  })
+})
+
+describe("AccountView sign-in entry", () => {
+  const GUEST_WARNING = "This guest account can't be recovered once you leave it. Continue?"
+  const guestSetup = () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+  }
+  const fillAndSubmit = async (wrapper: VueWrapper) => {
+    await wrapper.get('[data-testid="auth-email"]').setValue("Player@Mail.com")
+    await wrapper.get('[data-testid="auth-password"]').setValue("password1")
+    await wrapper.get('[data-testid="auth-submit"]').trigger("click")
+    await flushPromises()
+  }
+
+  it("opens the form in signin mode from account-signin in the no-account state", async () => {
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Sign in")
+  })
+
+  it("submits through signIn with the raw values and closes the form on success", async () => {
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    await fillAndSubmit(wrapper)
+
+    expect(authMock.signIn).toHaveBeenCalledWith("Player@Mail.com", "password1")
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+  })
+
+  it("keeps the form open and shows the error when the sign-in fails", async () => {
+    authMock.signIn.mockImplementation(async () => {
+      authMock.lastError.value = "INVALID_CREDENTIALS"
+      return false
+    })
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    await fillAndSubmit(wrapper)
+
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="auth-error"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe("Email or password is incorrect.")
+  })
+
+  it("does not leak a failed sign-in's error to the account screen after cancel", async () => {
+    authMock.signIn.mockImplementation(async () => {
+      authMock.lastError.value = "INVALID_CREDENTIALS"
+      return false
+    })
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+    await fillAndSubmit(wrapper)
+
+    await wrapper.get('[data-testid="auth-cancel"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="auth-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-signin"]').exists()).toBe(true)
+  })
+
+  it("hides account-signin when no server is configured", () => {
+    authMock.available.value = false
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-signin"]').exists()).toBe(false)
+  })
+
+  it("shows the guest warning first in the guest state, with three actions (FR-022)", async () => {
+    guestSetup()
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    expect(wrapper.get('[data-testid="confirm-dialog"]').text()).toContain(GUEST_WARNING)
+    expect(wrapper.find('[data-testid="confirm-cancel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="confirm-upgrade-first"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="confirm-accept"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+  })
+
+  it("Cancel keeps the guest and opens nothing", async () => {
+    guestSetup()
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    await wrapper.get('[data-testid="confirm-cancel"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+    expect(authMock.signIn).not.toHaveBeenCalled()
+  })
+
+  it("'upgrade first' opens the upgrade form", async () => {
+    guestSetup()
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    await wrapper.get('[data-testid="confirm-upgrade-first"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Add email")
+  })
+
+  it("Continue opens the sign-in form, which then submits without a second warning", async () => {
+    guestSetup()
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    await wrapper.get('[data-testid="confirm-accept"]').trigger("click")
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Sign in")
+    await fillAndSubmit(wrapper)
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(authMock.signIn).toHaveBeenCalledWith("Player@Mail.com", "password1")
+  })
+
+  it("does not offer sign-in for an email account (sign out first)", () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-signin"]').exists()).toBe(false)
+  })
+
+  it("labels the button 'Sign in' without an account and 'Sign in to another account' for a guest or unknown session", () => {
+    const none = mountView()
+    expect(none.get('[data-testid="account-signin"]').text()).toBe("Sign in")
+    none.unmount()
+
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const guest = mountView()
+    expect(guest.get('[data-testid="account-signin"]').text()).toBe("Sign in to another account")
+    guest.unmount()
+
+    authMock.status.value = "unknown"
+    authMock.account.value = null
+    const unknown = mountView()
+    expect(unknown.get('[data-testid="account-signin"]').text()).toBe("Sign in to another account")
+  })
+
+  it("shows the same warning in the unknown state", async () => {
+    authMock.status.value = "unknown"
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    expect(wrapper.get('[data-testid="confirm-dialog"]').text()).toContain(GUEST_WARNING)
+    expect(wrapper.find('[data-testid="confirm-cancel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="confirm-accept"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="confirm-upgrade-first"]').exists()).toBe(false)
+  })
+
+  describe("from the upgrade form's 'Sign in instead' (EMAIL_TAKEN)", () => {
+    const reachSignInForm = async (wrapper: VueWrapper) => {
+      authMock.upgrade.mockImplementation(async () => {
+        authMock.lastError.value = "EMAIL_TAKEN"
+        return false
+      })
+      await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+      await fillAndSubmit(wrapper)
+      await wrapper.get('[data-testid="auth-switch-signin"]').trigger("click")
+      expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Sign in")
+    }
+
+    it("shows the guest warning on submit, and Cancel keeps the guest", async () => {
+      guestSetup()
+      const wrapper = mountView()
+      await reachSignInForm(wrapper)
+      expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+
+      await fillAndSubmit(wrapper)
+      expect(wrapper.get('[data-testid="confirm-dialog"]').text()).toContain(GUEST_WARNING)
+      expect(authMock.signIn).not.toHaveBeenCalled()
+
+      await wrapper.get('[data-testid="confirm-cancel"]').trigger("click")
+
+      expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+      expect(authMock.signIn).not.toHaveBeenCalled()
+    })
+
+    it("signs in with the submitted values once the warning is accepted", async () => {
+      guestSetup()
+      const wrapper = mountView()
+      await reachSignInForm(wrapper)
+      await fillAndSubmit(wrapper)
+
+      await wrapper.get('[data-testid="confirm-accept"]').trigger("click")
+      await flushPromises()
+
+      expect(authMock.signIn).toHaveBeenCalledWith("Player@Mail.com", "password1")
+      expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+    })
+  })
+})
+
+describe("AccountView register entry", () => {
+  const fillAndSubmit = async (wrapper: VueWrapper) => {
+    await wrapper.get('[data-testid="auth-email"]').setValue("Player@Mail.com")
+    await wrapper.get('[data-testid="auth-password"]').setValue("password1")
+    await wrapper.get('[data-testid="auth-submit"]').trigger("click")
+    await flushPromises()
+  }
+
+  it("opens the form in register mode from account-register in the no-account state", async () => {
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-register"]').trigger("click")
+
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Create account")
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+  })
+
+  it("submits through register with the raw values and closes the form on success", async () => {
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-register"]').trigger("click")
+
+    await fillAndSubmit(wrapper)
+
+    expect(authMock.register).toHaveBeenCalledWith("Player@Mail.com", "password1")
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+  })
+
+  it("keeps the form open and shows the taken text, with a way to sign in instead", async () => {
+    authMock.register.mockImplementation(async () => {
+      authMock.lastError.value = "EMAIL_TAKEN"
+      return false
+    })
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-register"]').trigger("click")
+
+    await fillAndSubmit(wrapper)
+
+    expect(wrapper.findAll('[data-testid="auth-error"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
+      "That email already has an account."
+    )
+
+    await wrapper.get('[data-testid="auth-switch-signin"]').trigger("click")
+
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Sign in")
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+  })
+
+  it("does not leak a failed registration's error to the account screen after cancel", async () => {
+    authMock.register.mockImplementation(async () => {
+      authMock.lastError.value = "EMAIL_TAKEN"
+      return false
+    })
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-register"]').trigger("click")
+    await fillAndSubmit(wrapper)
+
+    await wrapper.get('[data-testid="auth-cancel"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="auth-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-register"]').exists()).toBe(true)
+  })
+
+  it("hides account-register when no server is configured", () => {
+    authMock.available.value = false
+
+    expect(mountView().find('[data-testid="account-register"]').exists()).toBe(false)
+  })
+
+  it.each([
+    ["guest", guestAccount],
+    ["email", emailAccount],
+  ] as const)("does not offer account-register for a %s account", (kind, account) => {
+    authMock.status.value = kind
+    authMock.account.value = account
+
+    expect(mountView().find('[data-testid="account-register"]').exists()).toBe(false)
+  })
+})
+
+describe("AccountView email verification", () => {
+  const unverified: AccountDto = { ...emailAccount, emailVerified: false }
+
+  it("shows the email, 'Not verified' and a resend button when unverified", () => {
+    authMock.status.value = "email"
+    authMock.account.value = unverified
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-status"]').text()).toBe("player@mail.com")
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe("Not verified")
+    expect(wrapper.find('[data-testid="account-resend"]').exists()).toBe(true)
+  })
+
+  it("shows 'Verified' and no resend button when verified", () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe("Verified")
+    expect(wrapper.find('[data-testid="account-resend"]').exists()).toBe(false)
+  })
+
+  it("offers no resend to a guest or without an account", () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-resend"]').exists()).toBe(false)
+  })
+
+  it("calls refreshAccount once when the view opens", () => {
+    authMock.status.value = "email"
+    authMock.account.value = unverified
+    mountView()
+
+    expect(authMock.refreshAccount).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not refresh when there is no session", () => {
+    mountView()
+
+    expect(authMock.refreshAccount).not.toHaveBeenCalled()
+  })
+
+  it("shows 'Verification email sent.' after a successful resend", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = unverified
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-resend"]').trigger("click")
+    await flushPromises()
+
+    expect(authMock.resendVerification).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain("Verification email sent.")
+  })
+
+  it("shows the too-many-attempts text instead when the resend is rate limited", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = unverified
+    authMock.resendVerification.mockImplementation(async () => {
+      authMock.lastError.value = "RATE_LIMITED"
+      return false
+    })
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-resend"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.text()).toContain("Too many attempts. Wait a few minutes and try again.")
+    expect(wrapper.text()).not.toContain("Verification email sent.")
+  })
+
+  it("shows a rate-limited resend error after registering in the same view", async () => {
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-register"]').trigger("click")
+    await wrapper.get('[data-testid="auth-email"]').setValue("Player@Mail.com")
+    await wrapper.get('[data-testid="auth-password"]').setValue("password1")
+    await wrapper.get('[data-testid="auth-submit"]').trigger("click")
+    await flushPromises()
+    authMock.status.value = "email"
+    authMock.account.value = unverified
+    authMock.resendVerification.mockImplementation(async () => {
+      authMock.lastError.value = "RATE_LIMITED"
+      return false
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-testid="account-resend"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
+      "Too many attempts. Wait a few minutes and try again."
+    )
+  })
+
+  it("disables the resend button while it runs", () => {
+    authMock.status.value = "email"
+    authMock.account.value = unverified
+    authMock.busy.value = "resend"
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-resend"]').attributes("disabled")).toBeDefined()
+  })
+})
+
+describe("AccountView sign-out (US8)", () => {
+  it("signs out directly from account-signout in the email state", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signout"]').trigger("click")
+    await flushPromises()
+
+    expect(authMock.signOut).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+  })
+
+  it("renders no account-signout for a guest, whose actions are upgrade, sign in and delete", () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-signout"]').exists()).toBe(false)
+    const actionIds = wrapper
+      .findAll("button")
+      .map((button) => button.attributes("data-testid") ?? "")
+      .filter((id) => id.startsWith("account-") && id !== "account-close")
+    expect([...actionIds].sort()).toEqual(["account-delete", "account-signin", "account-upgrade"])
+  })
+
+  it("renders no account-signout in the unknown state", () => {
+    authMock.status.value = "unknown"
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-signout"]').exists()).toBe(false)
+  })
+
+  it("renders no account-signout without an account", () => {
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="account-signout"]').exists()).toBe(false)
+  })
+
+  it("disables account-signout while it runs", () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    authMock.busy.value = "signOut"
+    const wrapper = mountView()
+
+    expect(wrapper.get('[data-testid="account-signout"]').attributes("disabled")).toBeDefined()
+  })
+})
+
+const DELETE_MESSAGE = "Permanently delete your account? Progress on this device stays."
+
+describe("AccountView delete account (US9)", () => {
+  const openDialog = async (wrapper: VueWrapper) => {
+    await wrapper.get('[data-testid="account-delete"]').trigger("click")
+    await flushPromises()
+  }
+
+  it("opens the confirm dialog with the delete message", async () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    await openDialog(wrapper)
+
+    expect(wrapper.get('[data-testid="confirm-dialog"]').text()).toContain(DELETE_MESSAGE)
+    expect(wrapper.get('[data-testid="confirm-accept"]').text()).toBe("Delete")
+    expect(authMock.deleteAccount).not.toHaveBeenCalled()
+  })
+
+  it("shows no password field for a guest and deletes without one", async () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+    await openDialog(wrapper)
+
+    expect(wrapper.find('[data-testid="delete-password"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="confirm-accept"]').trigger("click")
+    await flushPromises()
+
+    expect(authMock.deleteAccount).toHaveBeenCalledTimes(1)
+    expect(authMock.deleteAccount).toHaveBeenCalledWith(undefined)
+  })
+
+  it("shows a required password field for an email account", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+    await openDialog(wrapper)
+
+    const field = wrapper.get('[data-testid="delete-password"]')
+    expect(field.attributes("type")).toBe("password")
+    expect(wrapper.get('[data-testid="confirm-accept"]').attributes("disabled")).toBeDefined()
+    await wrapper.get('[data-testid="confirm-accept"]').trigger("click")
+    expect(authMock.deleteAccount).not.toHaveBeenCalled()
+
+    await field.setValue("password1")
+    expect(wrapper.get('[data-testid="confirm-accept"]').attributes("disabled")).toBeUndefined()
+    await wrapper.get('[data-testid="confirm-accept"]').trigger("click")
+    await flushPromises()
+
+    expect(authMock.deleteAccount).toHaveBeenCalledWith("password1")
+  })
+
+  it("renders account-delete disabled in the unknown state and enables it once the account loads", async () => {
+    authMock.status.value = "unknown"
+    const wrapper = mountView()
+
+    const button = wrapper.get('[data-testid="account-delete"]')
+    expect(button.attributes("disabled")).toBeDefined()
+    await button.trigger("click")
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+
+    authMock.account.value = emailAccount
+    authMock.status.value = "email"
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="account-delete"]').attributes("disabled")).toBeUndefined()
+  })
+
+  it("renders account-delete for an email account and not without an account", () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    expect(mountView().find('[data-testid="account-delete"]').exists()).toBe(true)
+    mountedWrapper?.unmount()
+
+    resetAuthMock()
+    expect(mountView().find('[data-testid="account-delete"]').exists()).toBe(false)
+  })
+
+  it("Cancel closes the dialog and changes nothing", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+    await openDialog(wrapper)
+    await wrapper.get('[data-testid="delete-password"]').setValue("password1")
+
+    await wrapper.get('[data-testid="confirm-cancel"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(authMock.deleteAccount).not.toHaveBeenCalled()
+    expect(authMock.status.value).toBe("email")
+    // Reopening starts with an empty password.
+    await openDialog(wrapper)
+    expect((wrapper.get('[data-testid="delete-password"]').element as HTMLInputElement).value).toBe(
+      ""
+    )
+  })
+
+  it("shows the no-account state after a successful delete", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    authMock.deleteAccount.mockImplementation(async () => {
+      authMock.status.value = "none"
+      authMock.account.value = null
+      return true
+    })
+    const wrapper = mountView()
+    await openDialog(wrapper)
+    await wrapper.get('[data-testid="delete-password"]').setValue("password1")
+    await wrapper.get('[data-testid="confirm-accept"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
+    expect(wrapper.find('[data-testid="account-delete"]').exists()).toBe(false)
+  })
+
+  it("keeps the dialog open and shows the error once when the password is wrong", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    authMock.deleteAccount.mockImplementation(async () => {
+      authMock.lastError.value = "INVALID_CREDENTIALS"
+      return false
+    })
+    const wrapper = mountView()
+    await openDialog(wrapper)
+    await wrapper.get('[data-testid="delete-password"]').setValue("wrong-password")
+    await wrapper.get('[data-testid="confirm-accept"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-testid="auth-error"]')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe("The password is incorrect.")
+  })
+
+  it("closes the dialog when the session ends while it is open", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+    await openDialog(wrapper)
+
+    authMock.status.value = "none"
+    authMock.account.value = null
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+  })
+
+  it("disables the Delete button while the delete runs", async () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+    const wrapper = mountView()
+    await openDialog(wrapper)
+    authMock.busy.value = "delete"
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="confirm-accept"]').attributes("disabled")).toBeDefined()
+    expect(wrapper.get('[data-testid="confirm-cancel"]').attributes("disabled")).toBeDefined()
+  })
+
+  it("limits the password field to the maximum password length", async () => {
+    authMock.status.value = "email"
+    authMock.account.value = emailAccount
+    const wrapper = mountView()
+    await openDialog(wrapper)
+
+    expect(wrapper.get('[data-testid="delete-password"]').attributes("maxlength")).toBe("128")
+  })
+})

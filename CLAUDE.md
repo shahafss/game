@@ -8,8 +8,9 @@
 - **Unit tests:** `npm test` (Vitest, `tests/unit/**/*.spec.ts`); coverage: `npm run test:coverage`
 - **E2E tests:** `npm run test:e2e:ci` (Cypress, headless; needs the binary: `npx cypress install`)
 - **Verification (must pass before a task is done):** `npm run lint && npm run build && npm test`
+- **Server verification:** `npm run verify:server` (server lint, typecheck, build, tests). Server tasks must pass it too. `npm --prefix server run test:pg` (real-Postgres lock tests, needs Docker) runs in CI as `server-test-pg`.
 - **Type checks:** `npm run typecheck:tests` (`tests/`), `npm run typecheck:cypress` (`cypress/`)
-- **CI:** Pull requests into `dev` and `master` run CI (lint, build, unit tests, both type checks, E2E); merge only when `ci-ok` is green. See README.md#continuous-integration.
+- **CI:** Pull requests into `dev` and `master` run CI (lint, build, unit tests, both type checks, E2E, and the `server-checks` jobs: server lint, build, tests, typecheck and the Docker-based `server-test-pg`); merge only when `ci-ok` is green. See README.md#continuous-integration.
 
 ## Spec Kit
 
@@ -20,6 +21,7 @@
 
 - **Vue (Meta-Game & UI):** Located in `src/components/meta/` (lobby) and `src/components/game/` (in-run UI). Uses **TSX** and **useGameState** for persistence.
 - **Phaser (Gameplay Engine):** Located in `src/game/`. Scene logic in `RunScene.ts`. Systems in `src/game/systems/`.
+- **Server:** `server/` is an independent NestJS project (own `package.json`; see README.md#server). It shares only types from `src/types` (type-only imports through `@/types`); no value imports from the game, Vue or Phaser.
 - **The Bridge:** `src/game/PhaserBridge.ts` is the **only** communication channel. Vue emits `cmd:*`, Phaser emits `run:*`.
 
 ## Code Style & Standards

@@ -4,11 +4,13 @@ import { useStageManager } from "@/composables/useStageManager"
 import { useRunSession } from "@/composables/useRunSession"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
+import { useAuth } from "@/composables/useAuth"
 import type { StageId } from "@/types/ids"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { StageCarousel } from "@/components/meta/StageCarousel"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
+import { AccountButton } from "@/components/meta/AccountButton"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const HomeView = defineComponent({
@@ -18,6 +20,7 @@ export const HomeView = defineComponent({
     const runSession = useRunSession()
     const bridge = useBridge()
     const gameState = useGameState()
+    const { ready, welcomeSeen } = useAuth()
 
     // The stage shown in the carousel, locked or not. START follows it (research R7).
     const viewedStageId = ref<StageId | null>(null)
@@ -46,7 +49,12 @@ export const HomeView = defineComponent({
     return () => {
       return (
         <div class={containerStyle} data-testid="home-root">
-          {gameState.state.activeRun !== null && <ResumeRunModal />}
+          {/* The resume offer waits for the welcome screen to be dismissed (research R13) */}
+          {gameState.state.activeRun !== null && ready.value && welcomeSeen.value && (
+            <ResumeRunModal />
+          )}
+
+          <AccountButton />
 
           <div class={heroSelectCarouselContainerStyle}>
             <HeroSelectCarousel />
@@ -83,6 +91,7 @@ const containerStyle = css({
   height: "100%",
   boxSizing: "border-box",
   overflow: "hidden",
+  position: "relative",
 })
 
 const stageCarouselContainerStyle = css({
