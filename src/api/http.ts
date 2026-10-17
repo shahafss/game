@@ -47,6 +47,21 @@ export interface SendOptions {
   signal?: AbortSignal
 }
 
+/** The identity of the token set a request was sent with. */
+interface SentSet {
+  refreshToken: string
+  accountId: string | null
+}
+
+/**
+ * Whether a stored set may carry a request sent with `sent` (FR-023). The same refresh token is
+ * the very set the request used. A different one is a rotation by another tab only when both
+ * sets name the same account; a different or unknown account id fails closed.
+ */
+const continuesAccount = (sent: SentSet, stored: TokenSetV1): boolean =>
+  stored.refreshToken === sent.refreshToken ||
+  (sent.accountId !== null && stored.accountId === sent.accountId)
+
 export type RefreshOutcome = { ok: true; tokens: TokenSetV1 } | { ok: false; error: ApiFailure }
 
 declare module "axios" {
@@ -57,6 +72,12 @@ declare module "axios" {
     retried?: boolean
     /** Refresh token of the set this request was sent with. */
     sentRefreshToken?: string | null
+    /** Account id of that same set (`null` = unknown, a legacy set); see `continuesAccount`. */
+    sentAccountId?: string | null
+    /** Set on the retry: the account the original request was sent as (`null` = unknown). */
+    requiredAccountId?: string | null
+    /** Set on the retry: the refreshed refresh token that is the set the retry may use. */
+    requiredRefreshToken?: string
   }
 }
 
@@ -205,18 +226,25 @@ const raceAbort = <T>(work: Promise<T>, signal: AbortSignal | undefined, onAbort
 
 const performRefresh = async (
   current: ApiState,
-  staleRefreshToken: string | undefined,
+  stale: SentSet | undefined,
   signal: AbortSignal | undefined
 ): Promise<RefreshOutcome> => {
   const stored = await current.tokenStore.load()
   if (stored === null) {
-    // Another tab signed out (or a clear raced this call).
-    await endSession(current, "SESSION_INVALID", null)
+    // A request that was sent with a token set finds the store empty: that session was already
+    // ended (or signed out). Whoever did it has told this tab, or has not: another tab's sign-out
+    // doesn't notify this one, which recovers on its next auth call. So this refresh reports the
+    // empty store only for a call with no token set behind it. (A retry whose token reload finds
+    // the store empty, in the request interceptor, does report it.)
+    if (stale === undefined) await endSession(current, "SESSION_INVALID", null)
     return { ok: false, error: sessionInvalidFailure() }
   }
-  // Another tab already rotated the token: use its set and make no request.
-  if (staleRefreshToken !== undefined && stored.refreshToken !== staleRefreshToken) {
-    return { ok: true, tokens: stored }
+  if (stale !== undefined && stored.refreshToken !== stale.refreshToken) {
+    // Another tab already rotated the token: use its set and make no request, but only for the
+    // same account. Another account's session is neither used nor ended.
+    return continuesAccount(stale, stored)
+      ? { ok: true, tokens: stored }
+      : { ok: false, error: sessionInvalidFailure() }
   }
   const result = await sendRequest<TokenPairResponse>({
     method: "POST",
@@ -241,13 +269,13 @@ const performRefresh = async (
  * serialize too. Once it holds the lock it re-reads the store. Never throws.
  */
 export const refreshTokens = (
-  options: { staleRefreshToken?: string; signal?: AbortSignal } = {}
+  options: { stale?: SentSet; signal?: AbortSignal } = {}
 ): Promise<RefreshOutcome> => {
   const current = state
   if (current === null) return Promise.resolve({ ok: false, error: { kind: "disabled" } })
   if (current.refreshInFlight) return current.refreshInFlight
-  const { staleRefreshToken, signal } = options
-  const attempt = () => performRefresh(current, staleRefreshToken, signal)
+  const { stale, signal } = options
+  const attempt = () => performRefresh(current, stale, signal)
   const guarded = async (): Promise<RefreshOutcome> => {
     try {
       if (typeof navigator !== "undefined" && navigator.locks) {
@@ -287,17 +315,31 @@ const installInterceptors = (current: ApiState): void => {
       await endSession(current, "SESSION_INVALID", null)
       throw new ApiFailureError(sessionInvalidFailure())
     }
+    // A retry is pinned to the account of the request it repeats: another tab may have signed in
+    // to another account since the refresh. Fail closed and end nothing.
+    if (config.retried && config.requiredRefreshToken !== undefined) {
+      const pinned =
+        stored.refreshToken === config.requiredRefreshToken ||
+        (config.requiredAccountId != null && stored.accountId === config.requiredAccountId)
+      if (!pinned) throw new ApiFailureError(sessionInvalidFailure())
+    }
     let tokens = stored
     const expiresInMs = Date.parse(stored.accessTokenExpiresAt) - Date.now()
     if (expiresInMs < EARLY_REFRESH_WINDOW_MS) {
       const refreshed = await refreshTokens({
-        staleRefreshToken: stored.refreshToken,
+        stale: { refreshToken: stored.refreshToken, accountId: stored.accountId },
         signal: config.deadlineSignal,
       })
       if (!refreshed.ok) throw new ApiFailureError(refreshed.error)
+      // A flight this call joined may have refreshed another account's set.
+      if (stored.accountId !== null && refreshed.tokens.accountId !== stored.accountId) {
+        throw new ApiFailureError(sessionInvalidFailure())
+      }
       tokens = refreshed.tokens
     }
+    // Both come from the one set that signs this request, so they can't disagree.
     config.sentRefreshToken = tokens.refreshToken
+    config.sentAccountId = tokens.accountId
     config.headers.set("Authorization", `Bearer ${tokens.accessToken}`)
     return config
   })
@@ -310,13 +352,31 @@ const installInterceptors = (current: ApiState): void => {
     const code = isApiErrorBody(error.response?.data) ? error.response.data.code : undefined
     if (error.response?.status !== 401) throw error
 
-    if (code === "TOKEN_EXPIRED" && !config.retried) {
+    // An access token the server can't verify (TOKEN_EXPIRED, or an ended-session code after a
+    // signing-secret change) does not end the session yet: the refresh token may still be good.
+    // Refresh once and retry once; the session ends only if the refresh fails with an ended-session
+    // code (performRefresh ends it) or the retried request is rejected again (below).
+    if ((code === "TOKEN_EXPIRED" || isEndedSessionCode(code)) && !config.retried) {
       config.retried = true
+      // The store may hold another set than the one this request used: that is a rotation by
+      // another tab only while the account is the same. Another account's tokens, or a rotated
+      // set whose account is unknown, never carry this old request (FR-023); the newer session
+      // is left alone.
+      const sent: SentSet | undefined =
+        config.sentRefreshToken == null
+          ? undefined
+          : { refreshToken: config.sentRefreshToken, accountId: config.sentAccountId ?? null }
+      const stored = await tokenStore.load()
+      if (stored !== null && sent !== undefined && !continuesAccount(sent, stored)) throw error
       const refreshed = await refreshTokens({
-        staleRefreshToken: config.sentRefreshToken ?? undefined,
+        ...(sent ? { stale: sent } : {}),
         signal: config.deadlineSignal,
       })
       if (!refreshed.ok) throw new ApiFailureError(refreshed.error)
+      // A flight this call joined may have refreshed another account's set.
+      if (sent?.accountId != null && refreshed.tokens.accountId !== sent.accountId) throw error
+      config.requiredAccountId = sent?.accountId ?? null
+      config.requiredRefreshToken = refreshed.tokens.refreshToken
       return instance.request(config)
     }
     if (isEndedSessionCode(code)) {

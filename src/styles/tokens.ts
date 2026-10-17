@@ -96,7 +96,8 @@ export const zIndex = {
   overlay: 30,
   modal: 40,
   account: 42,
-  welcome: 45,
+  gate: 45,
+  sessionEnded: 47,
   toast: 50,
 } as const
 

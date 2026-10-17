@@ -7,7 +7,7 @@ import { CLOCK } from "../common/clock"
 import type { Clock } from "../common/clock"
 import { DB } from "../db/db.module"
 import type { Database } from "../db/db.module"
-import { accounts } from "../db/schema"
+import { accounts, playerStates } from "../db/schema"
 import { CONFIG } from "../config/config"
 import type { AppConfig } from "../config/config"
 import { EMAIL_SENDER } from "../email/email-sender"
@@ -50,21 +50,34 @@ export class AuthService {
       const createdSession = await this.sessions.create(created.id, "guest", tx)
       return { account: created, session: createdSession }
     })
-    return this.issueTokenPair(account, session.sessionId, session.refreshToken)
+    // A new account has no ledger entry besides account_created, so it has no progress.
+    return this.issueTokenPair(account, session.sessionId, session.refreshToken, false)
   }
 
   /** The only row -> AccountDto mapper: exactly the public fields. */
-  toAccountDto(row: AccountRow): AccountDto {
+  toAccountDto(row: AccountRow, hasProgress: boolean): AccountDto {
     return {
       id: row.id,
       kind: row.kind,
       email: row.email,
       emailVerified: row.emailVerifiedAt !== null,
       createdAt: row.createdAt.toISOString(),
-      // Placeholder until T043/T044 read it from player_states.progressed_at. It is true, not
-      // false, so a client never treats an account with progress as empty.
-      hasProgress: true,
+      hasProgress,
     }
+  }
+
+  /** Same rule as `PlayerStateDto.hasProgress`: `player_states.progressed_at` is set. */
+  async loadHasProgress(accountId: string): Promise<boolean> {
+    const [state] = await this.db
+      .select({ progressedAt: playerStates.progressedAt })
+      .from(playerStates)
+      .where(eq(playerStates.accountId, accountId))
+    return state !== undefined && state.progressedAt !== null
+  }
+
+  /** The account row's public view, with `hasProgress` read from the player state. */
+  async toAccountDtoWithProgress(row: AccountRow): Promise<AccountDto> {
+    return this.toAccountDto(row, await this.loadHasProgress(row.id))
   }
 
   /** A missing row means the account is gone: SESSION_INVALID. */
@@ -74,7 +87,21 @@ export class AuthService {
     return row
   }
 
-  issueTokenPair(account: AccountRow, sessionId: string, refreshToken: string): TokenPairResponse {
+  async issueTokenPairForAccount(
+    account: AccountRow,
+    sessionId: string,
+    refreshToken: string
+  ): Promise<TokenPairResponse> {
+    const hasProgress = await this.loadHasProgress(account.id)
+    return this.issueTokenPair(account, sessionId, refreshToken, hasProgress)
+  }
+
+  issueTokenPair(
+    account: AccountRow,
+    sessionId: string,
+    refreshToken: string,
+    hasProgress: boolean
+  ): TokenPairResponse {
     const { token } = this.accessTokens.issue({
       accountId: account.id,
       sessionId,
@@ -84,7 +111,7 @@ export class AuthService {
       accessToken: token,
       accessTokenExpiresIn: ACCESS_TOKEN_LIFETIME_SECONDS,
       refreshToken,
-      account: this.toAccountDto(account),
+      account: this.toAccountDto(account, hasProgress),
     }
   }
 
@@ -133,7 +160,7 @@ export class AuthService {
     return {
       accessToken: token,
       accessTokenExpiresIn: ACCESS_TOKEN_LIFETIME_SECONDS,
-      account: this.toAccountDto(upgraded),
+      account: await this.toAccountDtoWithProgress(upgraded),
     }
   }
 
@@ -166,7 +193,8 @@ export class AuthService {
     })
 
     await this.sendVerificationEmail(account)
-    return this.issueTokenPair(account, session.sessionId, session.refreshToken)
+    // A new account has no ledger entry besides account_created, so it has no progress.
+    return this.issueTokenPair(account, session.sessionId, session.refreshToken, false)
   }
 
   /**
@@ -196,7 +224,7 @@ export class AuthService {
       return { account: locked, session }
     })
     if (!signedIn) return null
-    return this.issueTokenPair(
+    return this.issueTokenPairForAccount(
       signedIn.account,
       signedIn.session.sessionId,
       signedIn.session.refreshToken

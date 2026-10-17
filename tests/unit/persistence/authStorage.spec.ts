@@ -12,7 +12,7 @@ const AUTH_KEY = "gem-survivor.auth.v1"
 const TOKENS_KEY = "gem-survivor.tokens.v1"
 const PENDING_KEY = "gem-survivor.pending-logout.v1"
 
-const DEFAULT_RECORD = { version: 1, welcomeSeen: false, account: null, endedReason: null }
+const DEFAULT_RECORD = { version: 1, guestReminderSeen: false, account: null, endedReason: null }
 
 const guestAccount: AccountDto = {
   id: "account-1",
@@ -28,6 +28,7 @@ const tokenSet: TokenSetV1 = {
   accessToken: "access-1",
   accessTokenExpiresAt: "2026-10-13T10:10:00.000Z",
   refreshToken: "refresh-1",
+  accountId: "account-1",
 }
 
 const setRaw = (key: string, value: string) => Preferences.set({ key, value })
@@ -72,41 +73,72 @@ describe("loadAuthRecord", () => {
       AUTH_KEY,
       JSON.stringify({
         version: 1,
-        welcomeSeen: true,
+        guestReminderSeen: true,
         account: { ...guestAccount, id: "" },
         endedReason: "expired",
       })
     )
     expect(await loadAuthRecord()).toEqual({
       version: 1,
-      welcomeSeen: true,
+      guestReminderSeen: true,
       account: null,
       endedReason: "expired",
     })
   })
 
+  it.each([
+    ["expired", "expired"],
+    ["invalid", "invalid"],
+    ["guest", "guest"],
+    ["revoked", null],
+    [42, null],
+    [null, null],
+  ])("normalizes endedReason %j to %j", async (stored, expected) => {
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, endedReason: stored }))
+    expect((await loadAuthRecord()).endedReason).toBe(expected)
+  })
+
   it("reads from the documented key", async () => {
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, guestReminderSeen: true }))
+    expect((await loadAuthRecord()).guestReminderSeen).toBe(true)
+  })
+
+  // Feature 007 T045 (FR-019, research R11): the welcome screen is gone with its flag.
+  it("defaults guestReminderSeen to false, and to false for a value that is not true", async () => {
+    expect((await loadAuthRecord()).guestReminderSeen).toBe(false)
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, guestReminderSeen: "yes" }))
+    expect((await loadAuthRecord()).guestReminderSeen).toBe(false)
+  })
+
+  it("ignores a welcomeSeen left by feature 006, and drops it on the next write", async () => {
     await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, welcomeSeen: true }))
-    expect((await loadAuthRecord()).welcomeSeen).toBe(true)
+    expect(await loadAuthRecord()).toEqual(DEFAULT_RECORD)
+    expect("welcomeSeen" in (await loadAuthRecord())).toBe(false)
+
+    await updateAuthRecord({ guestReminderSeen: true })
+    expect(JSON.parse((await getRaw(AUTH_KEY)) ?? "null")).toEqual({
+      ...DEFAULT_RECORD,
+      guestReminderSeen: true,
+    })
   })
 })
 
 describe("updateAuthRecord", () => {
   it("writes under the documented key", async () => {
-    await updateAuthRecord({ welcomeSeen: true })
+    await updateAuthRecord({ guestReminderSeen: true })
     expect(JSON.parse((await getRaw(AUTH_KEY)) ?? "null")).toEqual({
       ...DEFAULT_RECORD,
-      welcomeSeen: true,
+      guestReminderSeen: true,
     })
   })
 
   it("re-reads before writing, so another tab's change is kept", async () => {
     await setRaw(
       AUTH_KEY,
-      JSON.stringify({ ...DEFAULT_RECORD, welcomeSeen: false, account: guestAccount })
+      JSON.stringify({ ...DEFAULT_RECORD, guestReminderSeen: false, account: guestAccount })
     )
-    const result = await updateAuthRecord({ welcomeSeen: true })
-    expect(result).toEqual({ ...DEFAULT_RECORD, welcomeSeen: true, account: guestAccount })
+    const result = await updateAuthRecord({ guestReminderSeen: true })
+    expect(result).toEqual({ ...DEFAULT_RECORD, guestReminderSeen: true, account: guestAccount })
     expect(await loadAuthRecord()).toEqual(result)
   })
 })
@@ -121,6 +153,17 @@ describe("createPreferencesTokenStore", () => {
 
   it("loads null when empty", async () => {
     expect(await createPreferencesTokenStore().load()).toBeNull()
+  })
+
+  it("loads a legacy set without an account id as unknown", async () => {
+    const { accountId: _dropped, ...legacy } = tokenSet
+    await setRaw(TOKENS_KEY, JSON.stringify(legacy))
+    expect(await createPreferencesTokenStore().load()).toEqual({ ...tokenSet, accountId: null })
+  })
+
+  it.each([42, "", null, {}])("loads a set with an invalid account id (%j) as unknown", async (bad) => {
+    await setRaw(TOKENS_KEY, JSON.stringify({ ...tokenSet, accountId: bad }))
+    expect(await createPreferencesTokenStore().load()).toEqual({ ...tokenSet, accountId: null })
   })
 
   it.each(["accessToken", "accessTokenExpiresAt", "refreshToken"] as const)(
@@ -175,7 +218,7 @@ describe("legacy save isolation", () => {
     const store = createPreferencesTokenStore()
     await store.save(tokenSet)
     await store.addPendingRevocation("r1")
-    await updateAuthRecord({ welcomeSeen: true, account: guestAccount })
+    await updateAuthRecord({ guestReminderSeen: true, account: guestAccount })
     await store.clear()
 
     expect(await getRaw("gem-survivor.save.v1")).toBe(legacySave)

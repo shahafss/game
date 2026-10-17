@@ -17,7 +17,7 @@ export const HomeView = defineComponent({
     const stageManager = useStageManager()
     const { notice, clearNotice } = useRunSync()
     const gameState = useGameState()
-    const { ready, welcomeSeen } = useAuth()
+    const { ready } = useAuth()
 
     // The stage shown in the carousel, locked or not. START follows it (research R7).
     const viewedStageId = ref<StageId | null>(null)
@@ -55,10 +55,8 @@ export const HomeView = defineComponent({
     return () => {
       return (
         <div class={containerStyle} data-testid="home-root">
-          {/* The resume offer waits for the welcome screen to be dismissed (research R13) */}
-          {gameState.state.activeRun !== null && ready.value && welcomeSeen.value && (
-            <ResumeRunModal />
-          )}
+          {/* The resume offer waits for auth to be ready (research R13) */}
+          {gameState.state.activeRun !== null && ready.value && <ResumeRunModal />}
 
           <AccountButton />
 

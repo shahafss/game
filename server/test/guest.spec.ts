@@ -44,14 +44,6 @@ describe("POST /auth/guest and GET /auth/me", () => {
     expect(Object.keys(body.account).sort()).toEqual(ACCOUNT_KEYS)
   })
 
-  // T067: a placeholder until T043/T044 read progressed_at. It must err on the side of "has
-  // progress", so a client never treats an account with progress as empty.
-  it("reports hasProgress true until it is read from the player state (placeholder)", async () => {
-    const body = (await testApp.http.post("/auth/guest").expect(201)).body as TokenPairResponse
-
-    expect(body.account.hasProgress).toBe(true)
-  })
-
   it("stores a session without an absolute limit", async () => {
     const body = (await testApp.http.post("/auth/guest").expect(201)).body as TokenPairResponse
     const rows = await testApp.db

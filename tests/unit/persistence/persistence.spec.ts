@@ -60,7 +60,7 @@ describe("what usePersistence still stores", () => {
     await Preferences.set({ key: LEGACY_SAVE_KEY, value: '{"version":1,"gold":999}' })
     window.localStorage.setItem("gem-survivor.hero", "mage")
 
-    await updateAuthRecord({ welcomeSeen: true })
+    await updateAuthRecord({ guestReminderSeen: true })
     await loadAuthRecord()
 
     expect((await Preferences.get({ key: LEGACY_SAVE_KEY })).value).toBe('{"version":1,"gold":999}')
@@ -70,10 +70,10 @@ describe("what usePersistence still stores", () => {
   it("falls back to localStorage when Preferences rejects", async () => {
     vi.mocked(Preferences.set).mockRejectedValueOnce(new Error("native error"))
 
-    await updateAuthRecord({ welcomeSeen: true })
+    await updateAuthRecord({ guestReminderSeen: true })
 
     expect(window.localStorage.getItem("gem-survivor.auth.v1")).not.toBeNull()
     vi.mocked(Preferences.get).mockRejectedValueOnce(new Error("native error"))
-    expect((await loadAuthRecord()).welcomeSeen).toBe(true)
+    expect((await loadAuthRecord()).guestReminderSeen).toBe(true)
   })
 })

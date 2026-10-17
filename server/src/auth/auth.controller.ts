@@ -138,7 +138,7 @@ export class AuthController {
   async refresh(@Body() body: RefreshDto): Promise<TokenPairResponse> {
     const rotated = await this.sessions.rotate(body.refreshToken)
     const account = await this.auth.loadAccount(rotated.accountId)
-    return this.auth.issueTokenPair(account, rotated.sessionId, rotated.refreshToken)
+    return this.auth.issueTokenPairForAccount(account, rotated.sessionId, rotated.refreshToken)
   }
 
   // No access-token guard: the refresh token alone identifies the session, so a device whose
@@ -189,6 +189,6 @@ export class AuthController {
     if (!current) return apiError(401, "SESSION_INVALID", "Missing session.")
     const account = await this.auth.loadAccount(current.accountId)
     await this.sessions.touch(current.sessionId)
-    return { account: this.auth.toAccountDto(account) }
+    return { account: await this.auth.toAccountDtoWithProgress(account) }
   }
 }

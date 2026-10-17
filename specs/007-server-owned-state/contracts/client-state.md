@@ -52,7 +52,7 @@
     - `RUN_NOT_ACTIVE` on the end report drops it with "Your last run expired before its results could be saved."
     - Pending claims are sent the same way; the server accepts them for 24 hours after the end.
     - A record with `status: "ending"` is never offered for resume.
-  - **Account switch mid-run** (sign-in to another account, a new guest): best effort, with the old session before it changes, send the record's pending claims, then `abandonRun`; then the record is deleted. For an `ending` record, the end report is delivered once with the old session instead, and the run is abandoned only if that fails (spec Clarifications). Answers that arrive after the switch are not applied to the new account.
+  - **Account switch mid-run** (sign-in to another account, a new guest): best effort, with the old session before it changes, send the record's pending claims, then `abandonRun`; then the record is deleted. For an `ending` record, the end report is delivered once with the old session instead, and the run is abandoned only if that fails (spec Clarifications). Answers that arrive after the switch are not applied to the new account. After a session ended (a run paused for it), nothing is sent: there is no old session, so the record is dropped and the player returns to the lobby.
   - **Before any record is deleted** (refused resume, account switch, resume-dialog Surrender), its pending claims are sent first (best effort). At launch, a `running` record's pending claims are sent even if the player doesn't resume. The resume dialog's Surrender waits for them before `endRun`.
   - **Debug loot (DEV only):** `run:loot-collected` may carry a `debugItems: { baseId, rarity }[]` list (from `cmd:debug-spawn-loot` with an explicit item). `useRunSync` routes each one to `useDevTools().claimDebugItem(runId, ...)`. Components and Phaser never call `@/api` directly.
   - A claim, ping or end answered `RUN_NOT_ACTIVE` for the run in progress (abandoned from another device): emits `cmd:return-to-lobby` (no grant), deletes the record, and shows "This run was ended on another device."
@@ -85,12 +85,19 @@ Phaser still never imports `src/api` or composables (Principle I).
 
 | Component | Shown when |
 |---|---|
-| `ConnectionRequiredScreen` | Until the state has loaded once: not online, or still loading (with a loading variant, which offers Retry once a load has failed). After the first load, losing the connection keeps the lobby and refuses its actions (FR-018). Wording for offline vs. server unavailable; "This version can't connect to the game server." when no server is configured (006 `disabled`, no Retry); "Couldn't create your account right now. Try again in a few minutes." when automatic guest creation got `429`; Retry |
+| `ConnectionRequiredScreen` | Until the state has loaded once: not online, or still loading (with a loading variant, which offers Retry once a load has failed). After the first load, losing the connection keeps the lobby and refuses its actions (FR-018). While it shows "Can't reach the game server" after a reachability failure (no answer, timeout, 502 to 504), it probes `GET /health` in the background (about 3 s, backing off to about 30 s; paused while the page is hidden or the device is offline; when the page becomes visible again it checks at once, with at most one probe in flight; that check counts as an attempt, so the pause keeps growing) and continues by itself when it answers: creates the guest or reloads the state (T077, T078, T080). After a 500 or 429 it does not probe: the player taps Retry (T079). Wording for offline vs. server unavailable; "This version can't connect to the game server." when no server is configured (006 `disabled`, no Retry); "Couldn't create your account right now. Try again in a few minutes." when automatic guest creation got `429`; Retry |
 | `ReconnectingOverlay` | During a run while connection-lost; no unpause button |
-| `SessionEndedScreen` | An email session ended: "Sign in again" or "Continue as a new guest" |
+| `SessionEndedScreen` | Any email session ended (expired or not), or a session ended during a run: "Sign in again" or "Continue as a new guest". An account of unknown kind (no cached account) counts as an email account. **A guest's ended session** (any code, in or out of a run) shows the guest variant instead: "This guest account can't be restored. Its progress is lost." with only "Continue as a new guest" (no sign-in option; signing in stays on the account screen). During a run, "Continue as a new guest" takes the account-switch path after an ended session (the record is dropped, nothing is sent, back to the lobby). `endedReason` is `"guest"` for it |
 | `FreshStartNotice` | Once, when the legacy save key exists (R10) |
 | `RunActiveElsewhereDialog` | Starting a run while another device has one, or this device has one it can't resume: Cancel or Abandon it. The text warns that loot from that run which hasn't been saved yet will be lost |
-| `GuestReminder` | Once, after the first victory, for a guest with progress; the account screen shows the same text permanently for such guests |
+| `GuestReminder` | Once, after the first victory, for a guest with progress; the account screen shows the same text permanently for such guests. "Add email" opens the account screen with the add-email form already open (`openAccountView({ upgrade: true })`) |
 | `WelcomeScreen` | **Removed** |
 
 The account screen's no-account notice ("progress is stored only on this device") is removed, since there's always an account. The guest notice changes to "Your progress is saved to your account. Until you add an email, it can only be used on this device."
+
+Accepted texts (spec Clarifications):
+
+- FR-019a warning (leaving a guest with progress): "This guest account's progress will be lost once you leave it. Continue?"
+- `SessionEndedScreen` guest variant: "This guest account can't be restored. Its progress is lost." with the single button "Continue as a new guest" (spec Clarifications, FR-021).
+- `SessionEndedScreen` title: "Your session expired. Sign in again." when the session expired, otherwise "You've been signed out. Sign in again."
+- `GuestReminder`: the guest notice text, with the buttons "Add email" and "Not now".

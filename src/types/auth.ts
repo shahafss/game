@@ -3,13 +3,19 @@ import type { AccountDto, ApiErrorCode } from "@/types/api"
 
 export interface AuthRecordV1 {
   version: 1
-  /** FR-005a; default false */
-  welcomeSeen: boolean
+  /** Feature 007 FR-019b: the one-time guest reminder after the first victory was shown; default false */
+  guestReminderSeen: boolean
   /** cached for offline display; default null */
   account: AccountDto | null
-  /** why the last session ended, shown on the account screen; default null */
-  endedReason: "expired" | null
+  /**
+   * why the last session ended (feature 007, FR-019, FR-021): "expired", or "invalid" for any other
+   * reason of an email session (or one of unknown kind); "guest" when a guest session ended, which
+   * can't be restored. The session-ended screen shows for all three. Null when none ended; default null
+   */
+  endedReason: EndedReason | null
 }
+
+export type EndedReason = "expired" | "invalid" | "guest"
 
 export interface TokenSetV1 {
   version: 1
@@ -17,6 +23,12 @@ export interface TokenSetV1 {
   /** ISO 8601, computed on the device: receive time + accessTokenExpiresIn */
   accessTokenExpiresAt: string
   refreshToken: string
+  /**
+   * The account these tokens belong to, written together with them (feature 007, FR-023). `null`
+   * for a set saved before this field existed; it gains the id on its next refresh. A request is
+   * refreshed or retried only with a set of the account it was sent under.
+   */
+  accountId: string | null
 }
 
 /**

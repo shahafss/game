@@ -224,21 +224,17 @@ const savedRun: MidRunSnapshot = {
 }
 
 describe("HomeView resume offer and account button", () => {
-  it("holds the resume modal back until the welcome screen is dismissed", async () => {
+  // Feature 007 T045 (FR-019): there is no welcome screen, so nothing but auth being ready gates it.
+  it("shows the resume modal as soon as auth is ready, with no welcome gating", async () => {
     setActiveRun(savedRun)
-    authMock.welcomeSeen.value = false
+    authMock.ready.value = true
     mountedWrapper = mount(HomeView)
-    expect(mountedWrapper.find('[data-testid="resume-run-modal"]').exists()).toBe(false)
-
-    await authMock.dismissWelcome()
-    await nextTick()
 
     expect(mountedWrapper.find('[data-testid="resume-run-modal"]').exists()).toBe(true)
   })
 
   it("holds the resume modal back until auth is ready", async () => {
     setActiveRun(savedRun)
-    authMock.welcomeSeen.value = true
     authMock.ready.value = false
     mountedWrapper = mount(HomeView)
     expect(mountedWrapper.find('[data-testid="resume-run-modal"]').exists()).toBe(false)

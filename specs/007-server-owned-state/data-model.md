@@ -161,7 +161,7 @@ Written in the same transaction as the cut-back grant. Reviewing them is a later
 | Key | Type | Notes |
 |---|---|---|
 | `gem-survivor.auth.v1` | `AuthRecordV1` | `welcomeSeen` removed; `guestReminderSeen: boolean` added (default `false`) |
-| `gem-survivor.tokens.v1` | `TokenSetV1` | Unchanged (TokenStore) |
+| `gem-survivor.tokens.v1` | `TokenSetV1` | Gains `accountId: string \| null` (FR-023), saved atomically with the tokens; a set without a valid one loads as `null` (unknown) and gains it on its next refresh (TokenStore) |
 | `gem-survivor.pending-logout.v1` | Unchanged | |
 | `gem-survivor.device.v1` | `DeviceRecordV1 { version: 1, deviceKey }` | New. Created once; sent only as the `X-Device-Key` header; never used for identity |
 | `gem-survivor.active-run.v1` | `ActiveRunRecordV1 { version: 1, accountId, runId, seed, status: "running" \| "ending", snapshot: MidRunSnapshot \| null, pendingClaims: RunClaim[], confirmedClaimKeys: string[], pendingEnd: EndRunRequest \| null }` | New. Written on every claim emission and at `run:ended` (not only by the heartbeat), so nothing collected is lost (FR-015a). A record with `status: "ending"` is never offered for resume; its `pendingEnd` is retried with the same `requestId`. It's deleted only after the server answered the end report (or refused it as expired). If `accountId` differs from the signed-in account, it's ignored and deleted |

@@ -70,7 +70,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const createDefaultAuthRecord = (): AuthRecordV1 => ({
   version: 1,
-  welcomeSeen: false,
+  guestReminderSeen: false,
   account: null,
   endedReason: null,
 })
@@ -93,9 +93,15 @@ export const normalizeAuthRecord = (value: unknown): AuthRecordV1 => {
   if (!isRecord(value)) return createDefaultAuthRecord()
   return {
     version: 1,
-    welcomeSeen: value.welcomeSeen === true,
+    // A `welcomeSeen` left by feature 006 is ignored here, and so dropped on the next write.
+    guestReminderSeen: value.guestReminderSeen === true,
     account: normalizeAccount(value.account),
-    endedReason: value.endedReason === "expired" ? "expired" : null,
+    endedReason:
+      value.endedReason === "expired" ||
+      value.endedReason === "invalid" ||
+      value.endedReason === "guest"
+        ? value.endedReason
+        : null,
   }
 }
 
@@ -105,7 +111,9 @@ export const normalizeTokenSet = (value: unknown): TokenSetV1 | null => {
   if (!isNonEmptyString(accessToken) || !isNonEmptyString(refreshToken)) return null
   if (!isNonEmptyString(accessTokenExpiresAt)) return null
   if (Number.isNaN(Date.parse(accessTokenExpiresAt))) return null
-  return { version: 1, accessToken, accessTokenExpiresAt, refreshToken }
+  // A set saved before `accountId` existed loads as unknown and gains the id on its next refresh.
+  const accountId = isNonEmptyString(value.accountId) ? value.accountId : null
+  return { version: 1, accessToken, accessTokenExpiresAt, refreshToken, accountId }
 }
 
 const parseJson = (raw: string | null): unknown => {

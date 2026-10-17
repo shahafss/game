@@ -9,6 +9,11 @@ import { readonly, ref } from "vue"
 const inRun = ref(false)
 /** True while the run is paused because the connection was lost (feature 007, Story 3). */
 const connectionLost = ref(false)
+/**
+ * True while the run is paused because its session ended (feature 007, Story 4). It is set along
+ * with `connectionLost`, but only a sign-in lifts it, never the connection coming back.
+ */
+const sessionEnded = ref(false)
 const activeTab = ref<"home" | "character" | "shop" | "blacksmith" | "upgrades">("home")
 
 export const useRunSession = () => {
@@ -20,11 +25,16 @@ export const useRunSession = () => {
   const resetRunState = (): void => {
     inRun.value = false
     connectionLost.value = false
+    sessionEnded.value = false
     activeTab.value = "home"
   }
 
   const setConnectionLost = (lost: boolean): void => {
     if (connectionLost.value !== lost) connectionLost.value = lost
+  }
+
+  const setSessionEnded = (ended: boolean): void => {
+    if (sessionEnded.value !== ended) sessionEnded.value = ended
   }
 
   const startRun = (): void => {
@@ -44,6 +54,8 @@ export const useRunSession = () => {
     inRun: readonly(inRun),
     connectionLost: readonly(connectionLost),
     setConnectionLost,
+    sessionEnded: readonly(sessionEnded),
+    setSessionEnded,
     activeTab: readonly(activeTab),
     startRun,
     endRun,

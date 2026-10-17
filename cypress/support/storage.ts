@@ -148,6 +148,7 @@ export const buildSeedTokenSet = (overrides: Partial<TokenSetV1> = {}): TokenSet
   accessToken: "seed-access-token",
   accessTokenExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
   refreshToken: "seed-refresh-token",
+  accountId: null,
   ...overrides,
 })
 

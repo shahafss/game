@@ -16,7 +16,8 @@ import { useGameState } from "@/composables/useGameState"
 import { installConnection } from "@/composables/useConnection"
 import { ConnectionRequiredScreen } from "@/components/meta/ConnectionRequiredScreen"
 import { AccountView } from "@/components/meta/AccountView"
-import { WelcomeScreen } from "@/components/meta/WelcomeScreen"
+import { SessionEndedScreen } from "@/components/meta/SessionEndedScreen"
+import { GuestReminder } from "@/components/meta/GuestReminder"
 
 const App = defineComponent({
   name: "App",
@@ -32,18 +33,29 @@ const App = defineComponent({
     const disposeAuth = installAuth()
     onUnmounted(disposeAuth)
 
-    const { inRun } = useRunSession()
-    const { ready, status, available, lastError, welcomeSeen, accountViewOpen, closeAccountView } = useAuth()
+    const { inRun, sessionEnded } = useRunSession()
+    const { ready, status, available, endedReason, accountViewOpen, closeAccountView } = useAuth()
     const game = useGameState()
 
-    // The gate (FR-016) stands in for the lobby until auth is ready and a signed-in player's state
-    // has loaded. Once loaded, a lost connection no longer hides the lobby: its actions are
-    // refused instead (FR-018). Without a session, only the cases that block guest creation gate.
+    // The gate (FR-016) stands in for the lobby until auth is ready and the player's state has
+    // loaded. Every player has an account (FR-019): while the device has none, a guest is being
+    // created, and the gate says so (or why it could not be). Once loaded, a lost connection no
+    // longer hides the lobby: its actions are refused instead (FR-018).
     const gateShown = computed(() => {
       if (!available.value || !ready.value) return true
-      if (status.value === "none") return lastError.value === "RATE_LIMITED"
+      if (status.value === "none") return true
       return !game.isReady.value
     })
+
+    // The player's choice after an email session ended, or while a run waits for its session.
+    // It is shown over the run too, and nothing is created automatically meanwhile (FR-019).
+    const sessionEndedShown = computed(
+      () =>
+        available.value &&
+        ready.value &&
+        status.value === "none" &&
+        (endedReason.value !== null || sessionEnded.value)
+    )
 
     // The player's state lives on the server: fetch it once auth is ready and a session exists.
     // Later account changes fetch it from useAuth (FR-021).
@@ -92,8 +104,11 @@ const App = defineComponent({
         {/* Account screen — a full-screen layer above the lobby, never inside NavigationShell */}
         {!inRun.value && accountViewOpen.value && <AccountView />}
 
-        {/* First-launch welcome screen — above every other lobby layer */}
-        {!inRun.value && !gateShown.value && !welcomeSeen.value && <WelcomeScreen />}
+        {/* Session-ended choice — above every other layer, also during a run */}
+        {sessionEndedShown.value && <SessionEndedScreen />}
+
+        {/* One-time guest reminder after the first victory — always mounted, to see the result */}
+        <GuestReminder />
 
         {/* Level-up modal — always mounted, shows itself on run:levelup-offer */}
         <LevelUpModal />

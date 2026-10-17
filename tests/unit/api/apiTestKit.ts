@@ -41,6 +41,7 @@ export const buildTokenSet = (overrides: Partial<TokenSetV1> = {}): TokenSetV1 =
   accessToken: "access-1",
   accessTokenExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
   refreshToken: "refresh-1",
+  accountId: "account-1",
   ...overrides,
 })
 

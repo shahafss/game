@@ -181,6 +181,20 @@ description: "Task list for 007-server-owned-state"
   - `ReconnectingOverlay` shows only during a run; an account switch clears the connection-lost flag at once (no overlay over the lobby or sign-in).
   - Start run (`HomeView`, `useRunSync.startRun`) is refused locally with "Connection required" while not online and sends nothing, like other lobby actions.
   - Also done (batch 8 review notes): removed the unused `useGameState()` call in `ConnectionRequiredScreen`, and `RunScene`'s `onBeforeResume` no longer resets inputs (`PauseReasons.onTransition` does). `restartRun` uses an internal start without the offline guard (run-side action).
+- [X] T077 Fix (batch 9 user testing, 2026-10-17, spec Clarifications). Test first.
+  - `CurrencyBar` always shows the gold and diamond pills, including 0 (it hid both while gold was 0).
+  - `ConnectionRequiredScreen` with no account: when the connection comes back after the automatic guest creation failed (offline or server unreachable), it runs the automatic guest creation again by itself (`continueAsGuest()`), as the existing-account case refetches. Single flight; not for the guest-limit (429) variant or an ended session.
+- [X] T078 Fix (T077 review and user decisions 2026-10-17, spec Clarifications). Test first.
+  - While `ConnectionRequiredScreen` shows the server-unreachable variant (device online), probe `GET /health` in the background with backoff (a few seconds, up to about 30 s; stop on unmount, when hidden or offline). When it answers, continue by itself: no account → automatic guest creation; existing account → reload the state. Guest creation reports its result to `useConnection`.
+  - No automatic retry after a 429 on any path, including `useAuth`'s own `online` handler; the guest-limit screen waits for Retry.
+  - An integration test with the real `installAuth`, `installConnection` and the screen, firing a real `online` event and a server that comes back, checks exactly one guest creation.
+- [X] T079 Fix (T078 review and user decisions 2026-10-17, spec Clarifications). Test first.
+  - The health probe runs only after a reachability failure (no answer, timeout, 502 to 504: the connection status is `server-unreachable`). A 500 or 429 on the state load, or a 500 on guest creation, waits for Retry and probes nothing.
+  - The probe stops while the page is hidden and starts again when it is visible and the variant still calls for it; the `visibilitychange` listener is removed on unmount.
+  - `createHealthProbeLoop` has an `inFlight` flag: after a quick stop and start a new attempt waits for the one in flight, so at most one probe is ever outstanding.
+  - Integration tests (real `installAuth`, `installConnection`, the screen): existing account with the server down then back reloads the state; device comes online while the server is still down creates exactly one guest; Retry tap during a probe in flight creates exactly one guest; a 500 state load probes nothing.
+  - `contracts/client-state.md` `ConnectionRequiredScreen` row mentions the probe (T077, T078, T079).
+- [X] T080 Fix (user decision 2026-10-17, spec Clarifications). Test first. When the page becomes visible again while the probe should run, check `/health` at once (still at most one probe in flight), then continue the backoff schedule. Update the contract row.
 
 ### Shared contract
 
@@ -501,9 +515,9 @@ description: "Task list for 007-server-owned-state"
 
 **Independent Test**: spec.md Story 4 (quickstart scenarios 1 and 8).
 
-- [ ] T043 [US4] Write failing server tests in `server/test/hasProgress.spec.ts`: `GET /auth/me` and `TokenPairResponse.account` include `hasProgress`, with the same value as `PlayerStateDto.hasProgress` (from T015/T021). It's false for a new guest, still false after only starting a run, and true after the first ledger change other than `account_created` (any action, claim or end).
-- [ ] T044 [US4] Implement T043: `hasProgress` in the 006 account mapping (`server/src/auth/auth.controller.ts`, `auth.service.ts`), read from `player_states.progressed_at`.
-- [ ] T045 [US4] Write failing client tests in `tests/unit/composables/useAuth.spec.ts`, `tests/unit/persistence/authStorage.spec.ts` and the component specs:
+- [X] T043 [US4] Write failing server tests in `server/test/hasProgress.spec.ts`: `GET /auth/me` and `TokenPairResponse.account` include `hasProgress`, with the same value as `PlayerStateDto.hasProgress` (from T015/T021). It's false for a new guest, still false after only starting a run, and true after the first ledger change other than `account_created` (any action, claim or end).
+- [X] T044 [US4] Implement T043: `hasProgress` in the 006 account mapping (`server/src/auth/auth.controller.ts`, `auth.service.ts`), read from `player_states.progressed_at`.
+- [X] T045 [US4] Write failing client tests in `tests/unit/composables/useAuth.spec.ts`, `tests/unit/persistence/authStorage.spec.ts` and the component specs:
   - **Automatic guest:**
     - `installAuth` with no session and online creates a guest automatically (single flight, storage re-check); offline creates nothing.
     - After signing out of an email account, and after deleting any account, a new guest is created the same way.
@@ -519,7 +533,7 @@ description: "Task list for 007-server-owned-state"
   - **`AccountView` texts** per contracts/client-state.md (no no-account notice; the new guest notice).
   - **`HomeView.spec.ts`:** no `welcomeSeen` gating.
   - Delete `tests/unit/components/WelcomeScreen.spec.ts`, with the reason "welcome screen removed (FR-019)".
-- [ ] T046 [US4] Implement T045:
+- [X] T046 [US4] Implement T045:
   - Session-ended handling during a run, in `useRunSync.ts` / `useAuth.ts`.
   - `useAuth.ts`: automatic guest, including after sign-out and deletion, and the 429 handling; the FR-019a decision from the newest `hasProgress`.
   - `usePersistence.ts`: `normalizeAccount` keeps `hasProgress`; `welcomeSeen` removed from `AuthRecordV1` and ignored when present; `guestReminderSeen` added, with default `false`.

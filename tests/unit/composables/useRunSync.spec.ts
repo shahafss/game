@@ -9,7 +9,10 @@ import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useRunSession } from "@/composables/useRunSession"
 import {
   abandonForAccountSwitch,
+  endedSessionRunAccountId,
   installRunSync,
+  pauseRunForEndedSession,
+  resumeRunAfterSignIn,
   resendPending,
   registerDebugItemClaimer,
   restartRun,
@@ -2055,5 +2058,246 @@ describe("connection lost during a run", () => {
     expect(claimCalls()).toHaveLength(0)
     expect(runApi.pingRun).not.toHaveBeenCalled()
     expect(useRunSession().connectionLost.value).toBe(false)
+  })
+})
+
+// ─── Session ended during a run (T045, Story 4, contracts/client-state.md) ───
+
+describe("session ended during a run", () => {
+  it("does nothing when no run is going", async () => {
+    install()
+    const lost = spyOnBridge("cmd:connection-lost")
+
+    expect(pauseRunForEndedSession()).toBe(false)
+
+    expect(lost).not.toHaveBeenCalled()
+    expect(useRunSession().sessionEnded.value).toBe(false)
+    expect(endedSessionRunAccountId()).toBeNull()
+  })
+
+  it("does nothing for a run that is over and only reporting its end", async () => {
+    await saveActiveRunRecord(
+      makeRecord({
+        status: "ending",
+        pendingEnd: { requestId: "r", outcome: "death", survivedWaves: 3, killGold: 9 },
+      })
+    )
+    install()
+    await settle()
+
+    expect(pauseRunForEndedSession()).toBe(false)
+  })
+
+  it("pauses the run like a lost connection (cmd:connection-lost) and remembers whose run it is", async () => {
+    install()
+    await startLiveRun()
+    const lost = spyOnBridge("cmd:connection-lost")
+
+    expect(pauseRunForEndedSession()).toBe(true)
+
+    expect(lost).toHaveBeenCalledTimes(1)
+    expect(useRunSession().connectionLost.value).toBe(true)
+    expect(useRunSession().sessionEnded.value).toBe(true)
+    expect(endedSessionRunAccountId()).toBe(ACCOUNT_ID)
+  })
+
+  it("pausing twice emits once", async () => {
+    install()
+    await startLiveRun()
+    const lost = spyOnBridge("cmd:connection-lost")
+
+    expect(pauseRunForEndedSession()).toBe(true)
+    expect(pauseRunForEndedSession()).toBe(true)
+
+    expect(lost).toHaveBeenCalledTimes(1)
+  })
+
+  it("emits no second pause when the connection was already lost", async () => {
+    install()
+    await startLiveRun()
+    const lost = spyOnBridge("cmd:connection-lost")
+    useConnection().reportResult(unreachable())
+    await settle()
+    expect(lost).toHaveBeenCalledTimes(1)
+
+    expect(pauseRunForEndedSession()).toBe(true)
+
+    expect(lost).toHaveBeenCalledTimes(1)
+    expect(useRunSession().sessionEnded.value).toBe(true)
+  })
+
+  it("does not lift the pause when the server answers again: only a sign-in does", async () => {
+    install()
+    await startLiveRun()
+    pauseRunForEndedSession()
+    const restored = spyOnBridge("cmd:connection-restored")
+    clientApi.apiRequest.mockClear()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    useConnection().reportResult(unreachable())
+    useConnection().reportResult({ ok: true, data: {} })
+    await settle()
+
+    expect(restored).not.toHaveBeenCalled()
+    expect(useRunSession().connectionLost.value).toBe(true)
+    expect(useRunSession().sessionEnded.value).toBe(true)
+  })
+
+  it("a recovery already probing for the lost connection does not lift it either", async () => {
+    install()
+    await startLiveRun()
+    useConnection().reportResult(unreachable())
+    await settle()
+    const restored = spyOnBridge("cmd:connection-restored")
+    pauseRunForEndedSession()
+    useConnection().reportResult({ ok: true, data: {} })
+
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(restored).not.toHaveBeenCalled()
+    expect(useRunSession().connectionLost.value).toBe(true)
+  })
+
+  it("sends no pings while paused", async () => {
+    install()
+    await startLiveRun()
+    pauseRunForEndedSession()
+    runApi.pingRun.mockClear()
+
+    await vi.advanceTimersByTimeAsync(PING_MS * 3)
+
+    expect(runApi.pingRun).not.toHaveBeenCalled()
+  })
+
+  it("keeps the record, with what is still pending, while paused", async () => {
+    install()
+    await startLiveRun()
+    runApi.claimLoot.mockResolvedValue(refused(401, "SESSION_INVALID"))
+    emitLoot([GEAR_0])
+    await settle()
+
+    pauseRunForEndedSession()
+    await settle()
+
+    expect((await storedRecord())?.pendingClaims).toEqual([GEAR_0])
+  })
+
+  describe("signing back in to the same account", () => {
+    it("emits cmd:connection-restored and clears both flags", async () => {
+      install()
+      await startLiveRun()
+      pauseRunForEndedSession()
+      const restored = spyOnBridge("cmd:connection-restored")
+
+      resumeRunAfterSignIn()
+
+      expect(restored).toHaveBeenCalledTimes(1)
+      expect(useRunSession().connectionLost.value).toBe(false)
+      expect(useRunSession().sessionEnded.value).toBe(false)
+      expect(endedSessionRunAccountId()).toBeNull()
+    })
+
+    it("does nothing when the run was not paused for an ended session", async () => {
+      install()
+      await startLiveRun()
+      const restored = spyOnBridge("cmd:connection-restored")
+
+      resumeRunAfterSignIn()
+
+      expect(restored).not.toHaveBeenCalled()
+    })
+
+    it("pings again, although the sign-in cleared the game state (a new state epoch)", async () => {
+      install()
+      await startLiveRun()
+      pauseRunForEndedSession()
+      clearState()
+      resumeRunAfterSignIn()
+      runApi.pingRun.mockClear()
+
+      await vi.advanceTimersByTimeAsync(PING_MS)
+
+      expect(runApi.pingRun).toHaveBeenCalledTimes(1)
+      expect(runApi.pingRun.mock.calls[0][0]).toBe(RUN_ID)
+    })
+
+    it("sends the claims that waited for the session", async () => {
+      install()
+      await startLiveRun()
+      runApi.claimLoot.mockResolvedValue(refused(401, "SESSION_INVALID"))
+      emitLoot([GEAR_0])
+      await settle()
+      pauseRunForEndedSession()
+      runApi.claimLoot.mockReset()
+      runApi.claimLoot.mockResolvedValue(claimResponse())
+
+      resumeRunAfterSignIn()
+      await settle()
+
+      expect(claimCalls()).toEqual([{ runId: RUN_ID, claim: GEAR_0 }])
+    })
+
+    it("lets the run end normally afterwards", async () => {
+      install()
+      await startLiveRun()
+      pauseRunForEndedSession()
+      resumeRunAfterSignIn()
+
+      emitEnded()
+      await settle()
+
+      expect(endCalls()).toHaveLength(1)
+    })
+  })
+
+  describe("choosing another account or a new guest (the T039 account-switch path)", () => {
+    it("sends nothing (no old session), deletes the record and returns to the lobby", async () => {
+      install()
+      await startLiveRun()
+      pauseRunForEndedSession()
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      await abandonForAccountSwitch()
+
+      expect(runApi.abandonRun).not.toHaveBeenCalled()
+      expect(runApi.claimLoot).not.toHaveBeenCalled()
+      expect(runApi.endRun).not.toHaveBeenCalled()
+      expect(await storedRecord()).toBeNull()
+      expect(returned).toHaveBeenCalledTimes(1)
+      expect(useRunSession().inRun.value).toBe(false)
+      expect(useRunSession().connectionLost.value).toBe(false)
+      expect(useRunSession().sessionEnded.value).toBe(false)
+      expect(endedSessionRunAccountId()).toBeNull()
+    })
+
+    it("makes no /runs request at all, so no second session-ended report happens mid-switch", async () => {
+      install()
+      await startLiveRun()
+      pauseRunForEndedSession()
+      const allRunRequests = [
+        runApi.startRun,
+        runApi.claimLoot,
+        runApi.pingRun,
+        runApi.resumeRun,
+        runApi.endRun,
+        runApi.abandonRun,
+      ]
+      allRunRequests.forEach((request) => request.mockClear())
+
+      await abandonForAccountSwitch()
+
+      const calls = allRunRequests.flatMap((request) => request.mock.calls)
+      expect(calls).toHaveLength(0)
+    })
+
+    it("a run that was not paused for an ended session is not sent to the lobby by the switch (lock)", async () => {
+      install()
+      await startLiveRun()
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      await abandonForAccountSwitch()
+
+      expect(returned).not.toHaveBeenCalled()
+    })
   })
 })

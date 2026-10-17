@@ -1,0 +1,30 @@
+import { beforeEach, describe, expect, it } from "vitest"
+import { mount } from "@vue/test-utils"
+import { applyServerState, clearState } from "@/composables/useGameState"
+import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
+import { CurrencyBar } from "@/components/meta/CurrencyBar"
+
+// Feature 007 T077: the gold and diamond pills are always visible, including at 0.
+
+beforeEach(() => {
+  clearState()
+})
+
+describe("CurrencyBar", () => {
+  it("shows both pills with 0 when the player has no gold or diamonds", () => {
+    applyServerState(buildPlayerStateDto({ gold: 0, diamonds: 0 }))
+    const bar = mount(CurrencyBar)
+
+    expect(bar.text()).toContain("G")
+    expect(bar.text()).toContain("D")
+    expect(bar.findAll("span").filter((node) => node.text() === "0")).toHaveLength(2)
+  })
+
+  it("shows the balances when the player has some", () => {
+    applyServerState(buildPlayerStateDto({ gold: 1234, diamonds: 7 }))
+    const bar = mount(CurrencyBar)
+
+    expect(bar.text()).toContain((1234).toLocaleString())
+    expect(bar.text()).toContain("7")
+  })
+})

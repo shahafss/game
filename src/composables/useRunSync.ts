@@ -147,6 +147,11 @@ let liveRunEpoch = 0
 let playerPaused = false
 /** Identifies the current recovery loop; an older loop that wakes up leaves quietly. */
 let recoveryId = 0
+/**
+ * The account whose run is paused because its session ended (feature 007, Story 4), or null. Only
+ * a sign-in to that account lifts the pause; any other account takes the account-switch path.
+ */
+let sessionEndedAccountId: string | null = null
 
 // ─── The record ──────────────────────────────────────────────────────────────
 
@@ -508,6 +513,51 @@ const markConnectionLost = (): void => {
   emitConnectionEvent("cmd:connection-lost")
   recoveryId += 1
   void recover(recoveryId, liveRunEpoch)
+}
+
+// ─── Session ended during a run (Story 4, research R11) ──────────────────────
+
+/**
+ * The session ended while a run is going (401 `SESSION_EXPIRED` or `SESSION_INVALID`): the run
+ * pauses as for a lost connection, but the connection coming back does not lift it, only a sign-in
+ * does. Returns true when a run is now paused for this reason, false when no run is going (the
+ * caller then handles the ended session as usual).
+ */
+export const pauseRunForEndedSession = (): boolean => {
+  if (sessionEndedAccountId !== null) return true
+  if (liveRun === null || !record || record.status !== "running") return false
+  const session = useRunSession()
+  sessionEndedAccountId = record.accountId
+  // A probe loop for a lost connection must not lift this pause.
+  recoveryId += 1
+  session.setSessionEnded(true)
+  if (!session.connectionLost.value) {
+    session.setConnectionLost(true)
+    emitConnectionEvent("cmd:connection-lost")
+  }
+  return true
+}
+
+/** The account whose run is paused for an ended session, or null. */
+export const endedSessionRunAccountId = (): string | null => sessionEndedAccountId
+
+/**
+ * The player signed back in to the account whose session ended: the run continues. Signing in
+ * cleared the game state (a new state epoch), so the run adopts the new epoch to keep pinging.
+ */
+export const resumeRunAfterSignIn = (): void => {
+  if (sessionEndedAccountId === null) return
+  sessionEndedAccountId = null
+  const session = useRunSession()
+  session.setSessionEnded(false)
+  if (liveRun === null) {
+    session.setConnectionLost(false)
+    return
+  }
+  liveRunEpoch = getStateEpoch()
+  session.setConnectionLost(false)
+  emitConnectionEvent("cmd:connection-restored")
+  pumpClaims()
 }
 
 // ─── Bridge handlers ─────────────────────────────────────────────────────────
@@ -955,11 +1005,25 @@ export const abandonForAccountSwitch = async (): Promise<void> => {
   const current = record === undefined ? await loadActiveRunRecord().catch(() => null) : record
   if (record === undefined) setRecord(current)
   if (!current) return
+  // A run paused for an ended session has no session left to send with.
+  const pausedForEndedSession = sessionEndedAccountId !== null
+  sessionEndedAccountId = null
   liveRun = null
   // The recovery loop must not wait for its next wake-up to notice the switch.
   recoveryId += 1
   useRunSession().setConnectionLost(false)
+  useRunSession().setSessionEnded(false)
   clearEndWindow()
+  if (pausedForEndedSession) {
+    // The session ended, so there is no old session to send with: nothing is sent (a request
+    // without tokens would report the session as ended a second time, mid-switch).
+    setRecord(null)
+    await persist()
+    clearActiveRun()
+    notifyClaimWaiters()
+    returnToLobby()
+    return
+  }
   try {
     await flushClaims()
     // A finished run whose report is still pending: one attempt with the old session first.
@@ -1016,7 +1080,9 @@ const resetModuleState = (): void => {
   stopPing()
   playerPaused = false
   recoveryId += 1
+  sessionEndedAccountId = null
   useRunSession().setConnectionLost(false)
+  useRunSession().setSessionEnded(false)
   claimsInFlight.clear()
   if (rateLimitTimer !== null) clearTimeout(rateLimitTimer)
   rateLimitTimer = null
