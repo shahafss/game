@@ -3,6 +3,7 @@ import type { Enemy } from "@/game/entities/Enemy"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { WeaponLevelConfig } from "@/types/skills"
+import type { Rng } from "@/data/rng"
 import { nearest } from "@/game/util/math"
 
 const TARGET_RANGE = 520
@@ -208,6 +209,8 @@ export interface CombatContext {
    * player fires at the nearest boss, otherwise falls back to enemies.
    */
   bosses?: { allBosses: readonly Targetable[] }
+  /** The run's combat stream (crit rolls). */
+  random: Rng
 }
 
 /**
@@ -348,7 +351,7 @@ export class CombatSystem implements WeaponRegistry {
     const baseDirY = dy * invLen
 
     const baseAngle = Math.atan2(baseDirY, baseDirX)
-    const crit = Math.random() < player.critChance
+    const crit = this.ctx.random() < player.critChance
     const damage = Math.round(player.atk * cfg.damageMultiplier * (crit ? player.critDmg : 1))
 
     const { count, spreadDeg } = cfg

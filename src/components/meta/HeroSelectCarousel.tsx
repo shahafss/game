@@ -1,6 +1,8 @@
 import { defineComponent, ref, computed, nextTick, watch } from "vue"
 import { css, cx, keyframes } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { HERO_CONFIGS, heroLevelProgress } from "@/data/heroes.config"
 import { colors, radius, spacing, transition } from "@/styles/tokens"
 
@@ -78,6 +80,7 @@ export const HeroSelectCarousel = defineComponent({
   name: "HeroSelectCarousel",
   setup() {
     const game = useGameState()
+    const actions = usePlayerActions()
 
     // Level and XP progress per hero; the render function only reads this map.
     const heroViews = computed<Record<string, HeroCardView>>(() => {
@@ -116,12 +119,12 @@ export const HeroSelectCarousel = defineComponent({
       isAnimating.value = true
       withTransition.value = true
       currentIndex.value = i
-      game.setSelectedHero(displayItems[i].id)
+      // Shows the hero at once; the server confirms it, last intent wins (R7).
+      void actions.selectHero(displayItems[i].id)
     }
 
-    // When hydration completes, silently jump the strip to the correct hero position.
-    // The sync read usually makes this a no-op; it only fires if async storage
-    // (Capacitor Preferences) had a different hero than localStorage.
+    // When the state arrives (hydration), silently jump the strip to the server's hero. This only
+    // reads state: hydration never sends an action (R7).
     watch(
       () => game.isReady.value,
       (ready) => {
@@ -132,7 +135,6 @@ export const HeroSelectCarousel = defineComponent({
         isAnimating.value = false
         withTransition.value = false
         currentIndex.value = targetIndex
-        game.setSelectedHero(displayItems[targetIndex].id)
         nextTick(() => {
           void stripRef.value?.offsetHeight
           requestAnimationFrame(() => {
@@ -141,6 +143,22 @@ export const HeroSelectCarousel = defineComponent({
             })
           })
         })
+      }
+    )
+
+    // The hero can change without a tap: a refused selection goes back, or a fresh state arrives.
+    // Move the strip to it with the normal transition. A tap already moved the strip, so it
+    // finds the strip on the hero and does nothing.
+    watch(
+      () => game.state.selectedHeroId,
+      (heroId) => {
+        if (!game.isReady.value) return
+        if (displayItems[currentIndex.value].id === heroId) return
+        const heroIdx = HERO_CONFIGS.findIndex((hero) => hero.id === heroId)
+        if (heroIdx < 0) return
+        isAnimating.value = true
+        withTransition.value = true
+        currentIndex.value = N + heroIdx
       }
     )
 
@@ -182,7 +200,11 @@ export const HeroSelectCarousel = defineComponent({
       const freeze = !withTransition.value
 
       return (
-        <div class={viewportStyle} data-component="hero-select-carousel">
+        <div
+          class={viewportStyle}
+          data-component="hero-select-carousel"
+          data-pending={actions.isPending("hero")}
+        >
           <div
             ref={stripRef}
             class={stripStyle}
@@ -265,6 +287,7 @@ export const HeroSelectCarousel = defineComponent({
               )
             })}
           </div>
+          <PlayerActionNotice scope="hero" />
         </div>
       )
     }

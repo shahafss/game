@@ -6,7 +6,20 @@ const VUE_SIDE_MESSAGE =
   "Constitution I: Vue code must not import from src/game/ except PhaserBridge. Use bridge commands (cmd:*) and events (run:*, meta:*); shared data and types are allowed from @/data and @/types."
 
 const SHARED_MESSAGE =
-  "Constitution I: shared modules (src/data, src/types) must not import Vue, Phaser, composables, components or src/game/. They also must not import the API layer (src/api). They stay pure so both sides can use them. Allowed: e.g. @/data, @/types, pure npm packages."
+  "Constitution I: shared modules (src/data, src/types) must not import Vue, Phaser, composables, components or src/game/. They also must not import the API layer (src/api). They also must not import npm packages (the server compiles these folders too). They stay pure so both sides can use them. Allowed: relative files, @/data and @/types."
+
+const SHARED_GLOBALS_MESSAGE =
+  "Constitution I: shared modules (src/data, src/types) must not use browser globals. The server compiles these folders and has no DOM, and @types/node still declares localStorage, sessionStorage and navigator."
+
+const SHARED_GLOBAL_NAMES = [
+  "window",
+  "document",
+  "localStorage",
+  "sessionStorage",
+  "navigator",
+  "location",
+  "self",
+]
 
 const API_LAYER_MESSAGE =
   "Constitution I: the API layer (src/api) must not import Vue, Phaser, composables, components, src/game/ or App. useAuth wires it up through configureApi; shared data and types are allowed from @/data and @/types."
@@ -243,12 +256,17 @@ export default tseslint.config(
   {
     files: ["src/data/**/*.ts", "src/types/**/*.ts"],
     rules: {
+      "no-restricted-globals": [
+        "error",
+        ...SHARED_GLOBAL_NAMES.map((name) => ({ name, message: SHARED_GLOBALS_MESSAGE })),
+      ],
       "no-restricted-imports": [
         "error",
         {
           paths: [
             { name: "vue", message: SHARED_MESSAGE },
             { name: "phaser", message: SHARED_MESSAGE },
+            { name: "nanoid", message: SHARED_MESSAGE },
           ],
           patterns: [
             {

@@ -6,6 +6,9 @@ export interface EmailConfig {
   from: string | null
 }
 
+/** "test" multiplies the per-IP auth-route limits (research R12); only for development and CI. */
+export type RateLimitProfile = "default" | "test"
+
 export interface AppConfig {
   nodeEnv: string | undefined
   port: number
@@ -14,6 +17,12 @@ export interface AppConfig {
   allowedOrigins: string[]
   jwtAccessSecret: string
   trustProxy: number
+  rateLimitProfile: RateLimitProfile
+  /**
+   * `DEV_TOOLS=1` (research R13). Only `devToolsEnabled` (which also checks NODE_ENV) decides
+   * whether the dev tools are on.
+   */
+  devTools: boolean
   email: EmailConfig
 }
 
@@ -35,6 +44,25 @@ function parseNonNegativeInteger(name: string, raw: string | undefined, fallback
     throw new Error(`Environment variable ${name} must be a non-negative integer`)
   }
   return Number.parseInt(raw.trim(), 10)
+}
+
+// The test profile loosens limits, so it is an allow-list: only development and test may use it,
+// and an unset NODE_ENV counts as production (the same rule as the email mode).
+function parseRateLimitProfile(
+  raw: string | undefined,
+  isDevelopmentOrTest: boolean
+): RateLimitProfile {
+  const value = raw?.trim() ?? ""
+  if (value === "" || value === "default") return "default"
+  if (value !== "test") {
+    throw new Error("Environment variable RATE_LIMIT_PROFILE must be 'default' or 'test'")
+  }
+  if (!isDevelopmentOrTest) {
+    throw new Error(
+      "Environment variable RATE_LIMIT_PROFILE=test is allowed only when NODE_ENV is development or test"
+    )
+  }
+  return "test"
 }
 
 export function loadConfig(env: Env): AppConfig {
@@ -69,6 +97,8 @@ export function loadConfig(env: Env): AppConfig {
     }
   }
 
+  const rateLimitProfile = parseRateLimitProfile(env.RATE_LIMIT_PROFILE, relaxedEmail)
+
   return {
     nodeEnv,
     port: parseNonNegativeInteger("PORT", env.PORT, DEFAULT_PORT),
@@ -77,6 +107,8 @@ export function loadConfig(env: Env): AppConfig {
     allowedOrigins,
     jwtAccessSecret,
     trustProxy: parseNonNegativeInteger("TRUST_PROXY", env.TRUST_PROXY, DEFAULT_TRUST_PROXY),
+    rateLimitProfile,
+    devTools: env.DEV_TOOLS?.trim() === "1",
     email,
   }
 }

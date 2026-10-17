@@ -20,6 +20,7 @@ const guestAccount: AccountDto = {
   email: null,
   emailVerified: false,
   createdAt: "2026-10-13T10:00:00.000Z",
+  hasProgress: false,
 }
 const emailAccount: AccountDto = {
   ...guestAccount,

@@ -4,6 +4,7 @@ import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { ItemTile } from "@/components/meta/ItemTile"
@@ -276,6 +277,7 @@ export const PaperDollView = defineComponent({
     const { itemsForSlot } = useInventory()
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
       useEquipWithTransfer()
+    const actions = usePlayerActions()
 
     const activeSlot = ref<EquipSlot | null>(null)
 
@@ -290,14 +292,16 @@ export const PaperDollView = defineComponent({
       activeSlot.value = slot
     }
 
+    // The change shows at once and the server confirms it; a refusal puts it back and the
+    // equipment notice of the screen says why (feature 007).
     const handleEquip = (itemId: ItemId): void => {
-      requestEquip(itemId)
+      void requestEquip(itemId)
       activeSlot.value = null
     }
 
     const handleUnequip = (): void => {
       if (activeSlot.value) {
-        game.unequipSlot(activeSlot.value)
+        void actions.unequip(game.state.selectedHeroId, activeSlot.value)
       }
       activeSlot.value = null
     }
@@ -375,7 +379,7 @@ export const PaperDollView = defineComponent({
           {pendingTransfer.value && (
             <TransferConfirmModal
               ownerId={pendingTransfer.value.ownerId}
-              onConfirm={confirmTransfer}
+              onConfirm={() => void confirmTransfer()}
               onCancel={cancelTransfer}
             />
           )}

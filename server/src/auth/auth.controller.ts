@@ -12,6 +12,7 @@ import { DeleteAccountDto } from "./dto/delete-account.dto"
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 import { PasswordResetRequestDto } from "./dto/password-reset-request.dto"
 import { PasswordResetService } from "./password-reset.service"
+import { AuthRouteThrottle } from "../common/profile-throttler.guard"
 import { LoginLimiter } from "./login-limiter"
 import { WindowLimiter } from "./window-limiter"
 import { AccessTokenGuard } from "./access-token.guard"
@@ -54,7 +55,7 @@ export class AuthController {
   @Post("upgrade")
   @HttpCode(200)
   @UseGuards(AccessTokenGuard)
-  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @AuthRouteThrottle(10, 3_600_000)
   async upgrade(
     @CurrentSession() current: CurrentSessionInfo | undefined,
     @Body() body: CredentialsDto,
@@ -75,7 +76,7 @@ export class AuthController {
   @Post("verification/resend")
   @HttpCode(204)
   @UseGuards(AccessTokenGuard)
-  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @AuthRouteThrottle(10, 3_600_000)
   async resendVerification(
     @CurrentSession() current: CurrentSessionInfo | undefined,
     @Res({ passthrough: true }) response: Response
@@ -92,14 +93,14 @@ export class AuthController {
   }
 
   @Post("register")
-  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @AuthRouteThrottle(10, 3_600_000)
   register(@Body() body: CredentialsDto): Promise<TokenPairResponse> {
     return this.auth.register(body.email, body.password)
   }
 
   @Post("login")
   @HttpCode(200)
-  @Throttle({ default: { limit: 20, ttl: 900_000 } })
+  @AuthRouteThrottle(20, 900_000)
   async login(
     @Body() body: CredentialsDto,
     @Res({ passthrough: true }) response: Response
@@ -123,7 +124,7 @@ export class AuthController {
 
   @Post("password-reset/request")
   @HttpCode(202)
-  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @AuthRouteThrottle(10, 3_600_000)
   requestPasswordReset(@Body() body: PasswordResetRequestDto): Record<string, never> {
     // Always 202 for a valid email (SC-008). The lookup, the per-email cap, the token and the
     // send all run after the reply.
@@ -149,7 +150,7 @@ export class AuthController {
   }
 
   @Post("guest")
-  @Throttle({ default: { limit: 10, ttl: 3_600_000 } })
+  @AuthRouteThrottle(10, 3_600_000)
   createGuest(): Promise<TokenPairResponse> {
     return this.auth.createGuest()
   }

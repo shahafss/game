@@ -4,7 +4,20 @@ import { PASSWORD_HASHER } from "../src/auth/password"
 import { AuthService } from "../src/auth/auth.service"
 import { RevocationList } from "../src/auth/revocation-list"
 import type { PasswordHasher } from "../src/auth/password"
-import { accounts, emailTokens, sessions } from "../src/db/schema"
+import { randomUUID } from "node:crypto"
+import {
+  accounts,
+  actionRequests,
+  emailTokens,
+  items,
+  ledgerEntries,
+  playerStates,
+  reviewFlags,
+  runClaims,
+  runs,
+  sessions,
+} from "../src/db/schema"
+import { grantForTest } from "./helpers/ledger"
 import { createMovableClock } from "./helpers/fixtures"
 import { fakeHasher } from "./helpers/fakeHasher"
 import { createTestApp } from "./helpers/testApp"
@@ -160,6 +173,80 @@ describe("POST /auth/account/delete", () => {
     expect(
       await testApp.db.select().from(emailTokens).where(eq(emailTokens.accountId, accountId))
     ).toHaveLength(0)
+  })
+
+  // Feature 007 T017 (FR-022, R15): the cascades remove everything the account owns, and only that.
+  it("removes all player data of the account and leaves other accounts untouched", async () => {
+    const tokens = await register()
+    const doomed = tokens.account.id
+    const survivor = (await testApp.createSession("guest")).accountId
+
+    const fill = async (accountId: string): Promise<void> => {
+      await grantForTest(testApp.db, accountId, {
+        gold: 10,
+        items: [{ baseId: "dex_sword", rarity: "common" }],
+      })
+      const [run] = await testApp.db
+        .insert(runs)
+        .values({
+          accountId,
+          status: "ended",
+          endReason: "death",
+          heroId: "warrior",
+          loadout: {} as never,
+          stageId: "stage_1" as never,
+          difficulty: "normal",
+          seed: "00112233445566778899aabbccddeeff",
+          deviceKey: randomUUID(),
+          dev: false,
+          startedAt: time.clock(),
+          lastActivityAt: time.clock(),
+        })
+        .returning({ id: runs.id })
+      await testApp.db.insert(runClaims).values({
+        runId: run.id,
+        kind: "gear",
+        claimKey: 0,
+        wave: 1,
+        accountId,
+        granted: { itemIds: [], gold: 0, diamonds: 0 },
+        createdAt: time.clock(),
+      })
+      await testApp.db.insert(actionRequests).values({
+        accountId,
+        requestId: randomUUID(),
+        kind: "action",
+        result: { kind: "ok" },
+        createdAt: time.clock(),
+      })
+      await testApp.db.insert(reviewFlags).values({
+        accountId,
+        runId: run.id,
+        reason: "duration",
+        details: {},
+        createdAt: time.clock(),
+      })
+    }
+    await fill(doomed)
+    await fill(survivor)
+
+    await deleteWith(tokens.accessToken, { password: PASSWORD }).expect(204)
+
+    const tables = [
+      playerStates,
+      items,
+      runs,
+      runClaims,
+      ledgerEntries,
+      actionRequests,
+      reviewFlags,
+    ] as const
+    for (const table of tables) {
+      const forDoomed = await testApp.db.select().from(table).where(eq(table.accountId, doomed))
+      expect(forDoomed, "rows left for the deleted account").toHaveLength(0)
+      const forSurvivor = await testApp.db.select().from(table).where(eq(table.accountId, survivor))
+      expect(forSurvivor.length, "rows lost by another account").toBeGreaterThan(0)
+    }
   })
 
   it("refuses every token of the account at once, with no clock advance", async () => {

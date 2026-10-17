@@ -1,10 +1,11 @@
-import { nanoid } from "nanoid"
 import type { Item, Rarity } from "@/types/item"
-import { toItemId } from "@/types/ids"
+import type { ItemId } from "@/types/ids"
 import { getItemBase } from "@/data/items.catalog"
 import { RARITY_CONFIG } from "@/data/rarity.config"
 
 export interface CreateItemOptions {
+  /** Made by the caller (client: nanoid, server: randomUUID), so this module has no dependencies. */
+  id: ItemId
   baseId: string
   rarity: Rarity
   level?: number
@@ -22,6 +23,7 @@ const rollRarityStats = (rarity: Rarity, baseStats: Item["baseStats"]): Item["ba
 }
 
 export const createItem = ({
+  id,
   baseId,
   rarity,
   level = 0,
@@ -32,7 +34,7 @@ export const createItem = ({
     throw new Error(`Unknown item baseId: ${baseId}`)
   }
   return {
-    id: toItemId(nanoid(10)),
+    id,
     baseId: base.baseId,
     slot: base.slot,
     rarity,

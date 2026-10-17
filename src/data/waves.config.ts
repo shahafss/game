@@ -1,3 +1,5 @@
+import type { Difficulty } from "@/types/stages"
+
 export type EnemyArchetype = "grunt" | "runner" | "brute" | "caster" | "elite" | "boss"
 
 export interface WaveComposition {
@@ -79,6 +81,31 @@ export const buildWaveDefinition = (wave: number): WaveDefinition => {
     composition,
     isEliteWave: eliteWave,
     isBossWave: false,
+  }
+}
+
+// Spawn rules shared by SpawnDirector and the server's run limits (feature 007, research R5).
+
+/** Most enemies SpawnDirector spawns in one tick. */
+export const MAX_BATCH = 5
+/** Pause between the last kill of a wave and the start of the next one. */
+export const BREAK_DURATION_MS = 3_000
+export const HARD_QUANTITY_MULTIPLIER = 5
+/** Faster spawning on hard (a 60 % reduction of the interval). */
+export const HARD_INTERVAL_MULTIPLIER = 0.4
+export const HARD_INTERVAL_MIN_MS = 60
+
+/** The wave as it is played: the base definition with the difficulty's multipliers applied. */
+export const effectiveWaveDefinition = (wave: number, difficulty: Difficulty): WaveDefinition => {
+  const definition = buildWaveDefinition(wave)
+  if (difficulty !== "hard") return definition
+  return {
+    ...definition,
+    quantity: definition.quantity * HARD_QUANTITY_MULTIPLIER,
+    spawnIntervalMs: Math.max(
+      HARD_INTERVAL_MIN_MS,
+      Math.round(definition.spawnIntervalMs * HARD_INTERVAL_MULTIPLIER)
+    ),
   }
 }
 

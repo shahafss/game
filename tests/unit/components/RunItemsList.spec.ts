@@ -4,7 +4,9 @@ import type { VueWrapper } from "@vue/test-utils"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { rarityPalette } from "@/styles/tokens"
 import { ITEM_CATALOG } from "@/data/items.catalog"
+import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
+import { toItemId } from "@/types/ids"
 import type { Item, Rarity } from "@/types/item"
 
 let mountedWrapper: VueWrapper | null = null
@@ -15,7 +17,7 @@ afterEach(() => {
 })
 
 const buildItem = (catalogIndex: number, rarity: Rarity): Item =>
-  createItem({ baseId: Object.keys(ITEM_CATALOG)[catalogIndex], rarity })
+  createItem({ id: toItemId(nanoid(10)), baseId: Object.keys(ITEM_CATALOG)[catalogIndex], rarity })
 
 describe("RunItemsList", () => {
   it("renders one row per item with its id, name, rarity label and rarity colour", () => {
@@ -36,8 +38,8 @@ describe("RunItemsList", () => {
     expect(rows[1].text()).toContain("Epic")
     // Emotion classes carry the colour; compare the computed colour of each rarity label.
     const colourOf = (label: Element): string => getComputedStyle(label).color
-    const commonLabel = rows[0].element.querySelector("[data-testid=\"run-item-rarity\"]") as Element
-    const epicLabel = rows[1].element.querySelector("[data-testid=\"run-item-rarity\"]") as Element
+    const commonLabel = rows[0].element.querySelector('[data-testid="run-item-rarity"]') as Element
+    const epicLabel = rows[1].element.querySelector('[data-testid="run-item-rarity"]') as Element
     expect(colourOf(commonLabel)).toBe(rarityPalette.common.fg)
     expect(colourOf(epicLabel)).toBe(rarityPalette.epic.fg)
     expect(mountedWrapper.text()).not.toContain("Nothing yet")

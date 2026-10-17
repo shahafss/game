@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { eq } from "drizzle-orm"
-import { accounts, sessions } from "../src/db/schema"
+import { accounts, ledgerEntries, playerStates, sessions } from "../src/db/schema"
 import { createMovableClock } from "./helpers/fixtures"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp } from "./helpers/testApp"
 import type { AccountResponse, TokenPairResponse } from "@/types/api"
 
-const ACCOUNT_KEYS = ["createdAt", "email", "emailVerified", "id", "kind"]
+// hasProgress was added by feature 007 (T012).
+const ACCOUNT_KEYS = ["createdAt", "email", "emailVerified", "hasProgress", "id", "kind"]
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 const decodeClaims = (jwt: string): Record<string, unknown> =>
@@ -43,6 +44,14 @@ describe("POST /auth/guest and GET /auth/me", () => {
     expect(Object.keys(body.account).sort()).toEqual(ACCOUNT_KEYS)
   })
 
+  // T067: a placeholder until T043/T044 read progressed_at. It must err on the side of "has
+  // progress", so a client never treats an account with progress as empty.
+  it("reports hasProgress true until it is read from the player state (placeholder)", async () => {
+    const body = (await testApp.http.post("/auth/guest").expect(201)).body as TokenPairResponse
+
+    expect(body.account.hasProgress).toBe(true)
+  })
+
   it("stores a session without an absolute limit", async () => {
     const body = (await testApp.http.post("/auth/guest").expect(201)).body as TokenPairResponse
     const rows = await testApp.db
@@ -52,6 +61,23 @@ describe("POST /auth/guest and GET /auth/me", () => {
 
     expect(rows).toHaveLength(1)
     expect(rows[0].absoluteExpiresAt).toBeNull()
+  })
+
+  it("creates the starting player state and its account_created entry with the account", async () => {
+    const body = (await testApp.http.post("/auth/guest").expect(201)).body as TokenPairResponse
+    const states = await testApp.db
+      .select()
+      .from(playerStates)
+      .where(eq(playerStates.accountId, body.account.id))
+    const entries = await testApp.db
+      .select()
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.accountId, body.account.id))
+
+    expect(states).toHaveLength(1)
+    expect(states[0]).toMatchObject({ gold: 0, diamonds: 0, selectedStageId: "stage_1" })
+    expect(states[0].progressedAt).toBeNull()
+    expect(entries.map((entry) => entry.reason)).toEqual(["account_created"])
   })
 
   it("returns the same account from GET /auth/me", async () => {

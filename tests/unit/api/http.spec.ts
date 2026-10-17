@@ -58,6 +58,157 @@ describe("http layer", () => {
     })
   })
 
+  describe("error codes of the player and run endpoints (feature 007 T012)", () => {
+    it.each([
+      "RUN_ACTIVE",
+      "RUN_NOT_RESUMABLE",
+      "RUN_NOT_ACTIVE",
+      "RUN_OTHER_DEVICE",
+      "CLAIM_REFUSED",
+      "NOT_ENOUGH_DIAMONDS",
+      "NOT_ENOUGH_POINTS",
+      "ITEM_NOT_FOUND",
+      "ITEM_IN_RUN",
+      "NODE_LOCKED",
+      "STAGE_LOCKED",
+      "MAX_LEVEL",
+      "INVALID_ACTION",
+    ])("keeps the %s code of a 409 error body", async (code) => {
+      setup(() => reply(409, errorBody(code)))
+
+      const result = await apiRequest("POST", "/player/actions", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { kind: "api", status: 409, body: { code } },
+      })
+    })
+  })
+
+  describe("typed error details (feature 007 T067)", () => {
+    it("exposes the details of a RUN_ACTIVE error body", async () => {
+      setup(() =>
+        reply(
+          409,
+          errorBody("RUN_ACTIVE", "A run is active.", { runId: "run-1", sameDevice: true })
+        )
+      )
+
+      const result = await apiRequest("POST", "/runs", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          kind: "api",
+          status: 409,
+          body: { code: "RUN_ACTIVE", details: { runId: "run-1", sameDevice: true } },
+        },
+      })
+    })
+
+    it("exposes the reason of a RUN_NOT_RESUMABLE error body", async () => {
+      setup(() =>
+        reply(409, errorBody("RUN_NOT_RESUMABLE", "Cannot resume.", { reason: "other_device" }))
+      )
+
+      const result = await apiRequest("POST", "/runs/run-1/resume", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { body: { code: "RUN_NOT_RESUMABLE", details: { reason: "other_device" } } },
+      })
+    })
+  })
+
+  describe("X-Device-Key header (feature 007 T018)", () => {
+    const DEVICE_KEY = "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5c"
+    const deviceKeyOf = (config: { headers: { get: (name: string) => unknown } }) =>
+      config.headers.get("X-Device-Key")
+
+    const setupWithProvider = (deviceKeyProvider: () => string | null) => {
+      const fake = createFakeAdapter(() => reply(200, {}))
+      configureApi({
+        tokenStore: createFakeTokenStore(buildTokenSet()),
+        onSessionEnded: vi.fn(),
+        adapter: fake.adapter,
+        deviceKeyProvider,
+      })
+      return fake.calls
+    }
+
+    it("sends the key from the provider on /player, /runs and /dev requests (T067)", async () => {
+      const calls = setupWithProvider(() => DEVICE_KEY)
+
+      await apiRequest("GET", "/player/state", { auth: true })
+      await apiRequest("POST", "/player/actions", { auth: true })
+      await apiRequest("POST", "/runs", { auth: true })
+      await apiRequest("POST", "/runs/run-1/claims", { auth: true })
+      await apiRequest("POST", "/dev/player/reset", { auth: true })
+
+      expect(calls.map(deviceKeyOf)).toEqual(Array(5).fill(DEVICE_KEY))
+    })
+
+    it("sends no key on /auth/*, /health and other requests (T067)", async () => {
+      const calls = setupWithProvider(() => DEVICE_KEY)
+
+      await apiRequest("POST", "/auth/guest")
+      await apiRequest("GET", "/auth/me", { auth: true })
+      await apiRequest("GET", "/health")
+      await apiRequest("GET", "/players")
+
+      expect(calls.map(deviceKeyOf)).toEqual([undefined, undefined, undefined, undefined])
+    })
+
+    it("asks the provider on every request, so a changed key is picked up", async () => {
+      let key = DEVICE_KEY
+      const calls = setupWithProvider(() => key)
+
+      await apiRequest("GET", "/player/state", { auth: true })
+      key = "00000000-0000-4000-8000-000000000000"
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      expect(deviceKeyOf(calls[0])).toBe(DEVICE_KEY)
+      expect(deviceKeyOf(calls[1])).toBe("00000000-0000-4000-8000-000000000000")
+    })
+
+    it("sends no header when the provider has no key yet", async () => {
+      const calls = setupWithProvider(() => null)
+
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      expect(deviceKeyOf(calls[0])).toBeUndefined()
+    })
+
+    it("sends no header when no provider is configured", async () => {
+      const { calls } = setup(() => reply(200, {}))
+
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      expect(deviceKeyOf(calls[0])).toBeUndefined()
+    })
+
+    it("also sends it on the request that is retried after a token refresh", async () => {
+      let meCalls = 0
+      const fake = createFakeAdapter((config) => {
+        if (config.url === "/auth/refresh") return reply(200, pairBody())
+        meCalls += 1
+        return meCalls === 1 ? reply(401, errorBody("TOKEN_EXPIRED")) : reply(200, { ok: 1 })
+      })
+      configureApi({
+        tokenStore: createFakeTokenStore(buildTokenSet()),
+        onSessionEnded: vi.fn(),
+        adapter: fake.adapter,
+        deviceKeyProvider: () => DEVICE_KEY,
+      })
+
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      const retried = fake.calls.filter((call) => call.url === "/player/state")
+      expect(retried).toHaveLength(2)
+      expect(deviceKeyOf(retried[1])).toBe(DEVICE_KEY)
+    })
+  })
+
   describe("early refresh", () => {
     it("refreshes before the request when the token expires in under 30 s", async () => {
       const nearlyExpired = buildTokenSet({

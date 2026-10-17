@@ -14,6 +14,7 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
+import { makeTestRng } from "../../helpers/runRandomFixture"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -43,6 +44,7 @@ const makeSystem = (
     player: player as unknown as Player,
     enemies: enemyPool as unknown as EnemyPool,
     projectiles: projectilePool as unknown as ProjectilePool,
+    random: makeTestRng("combat"),
     onEnemyKilled,
     onBossKilled,
     onDamageDealt,

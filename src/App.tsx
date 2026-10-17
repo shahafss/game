@@ -1,4 +1,4 @@
-import { defineComponent, onUnmounted, watch } from "vue"
+import { computed, defineComponent, onUnmounted, watch } from "vue"
 import { css } from "@emotion/css"
 import { colors, zIndex } from "@/styles/tokens"
 import { Battlefield } from "@/components/game/Battlefield"
@@ -6,27 +6,55 @@ import { NavigationShell } from "@/components/meta/NavigationShell"
 import { LevelUpModal } from "@/components/game/LevelUpModal"
 import { RunResultModal } from "@/components/game/RunResultModal"
 import { PauseOverlay } from "@/components/game/PauseOverlay"
+import { ReconnectingOverlay } from "@/components/game/ReconnectingOverlay"
 import { PerformanceOverlay } from "@/components/game/PerformanceOverlay"
 import { useRunSession } from "@/composables/useRunSession"
 import { installGameplaySync } from "@/composables/useGameplaySync"
-import { installSaveOnHide } from "@/composables/useGameState"
+import { installRunSync } from "@/composables/useRunSync"
 import { installAuth, useAuth } from "@/composables/useAuth"
+import { useGameState } from "@/composables/useGameState"
+import { installConnection } from "@/composables/useConnection"
+import { ConnectionRequiredScreen } from "@/components/meta/ConnectionRequiredScreen"
 import { AccountView } from "@/components/meta/AccountView"
 import { WelcomeScreen } from "@/components/meta/WelcomeScreen"
 
 const App = defineComponent({
   name: "App",
   setup() {
-    // Single owner of every persistent write a run causes (Constitution I/II)
+    // The loadout push to Phaser, and the one owner of every run request: the server grants,
+    // nothing is granted locally (Constitution I/II, feature 007)
     const disposeGameplaySync = installGameplaySync()
     onUnmounted(disposeGameplaySync)
-    const disposeSaveOnHide = installSaveOnHide()
-    onUnmounted(disposeSaveOnHide)
+    const disposeRunSync = installRunSync()
+    onUnmounted(disposeRunSync)
+    const disposeConnection = installConnection()
+    onUnmounted(disposeConnection)
     const disposeAuth = installAuth()
     onUnmounted(disposeAuth)
 
     const { inRun } = useRunSession()
-    const { ready, welcomeSeen, accountViewOpen, closeAccountView } = useAuth()
+    const { ready, status, available, lastError, welcomeSeen, accountViewOpen, closeAccountView } = useAuth()
+    const game = useGameState()
+
+    // The gate (FR-016) stands in for the lobby until auth is ready and a signed-in player's state
+    // has loaded. Once loaded, a lost connection no longer hides the lobby: its actions are
+    // refused instead (FR-018). Without a session, only the cases that block guest creation gate.
+    const gateShown = computed(() => {
+      if (!available.value || !ready.value) return true
+      if (status.value === "none") return lastError.value === "RATE_LIMITED"
+      return !game.isReady.value
+    })
+
+    // The player's state lives on the server: fetch it once auth is ready and a session exists.
+    // Later account changes fetch it from useAuth (FR-021).
+    const stopWatchingAuthReady = watch(
+      ready,
+      (isAuthReady) => {
+        if (isAuthReady && status.value !== "none") void game.refresh()
+      },
+      { immediate: true }
+    )
+    onUnmounted(stopWatchingAuthReady)
 
     // Starting a run closes the account view (FR-026)
     const stopWatchingRun = watch(inRun, (running) => {
@@ -50,19 +78,22 @@ const App = defineComponent({
           NavigationShell holds the 5-tab lobby. It is completely hidden
           (not just invisible) during a run so touch events cannot leak
           through to the lobby tabs while the player is fighting. It waits
-          for the auth state so the lobby never flashes before the welcome screen.
+          for the connection gate so the lobby never flashes before the state loads.
         */}
-        {!inRun.value && ready.value && (
+        {!inRun.value && !gateShown.value && (
           <div class={shellLayerStyle}>
             <NavigationShell />
           </div>
         )}
 
+        {/* Connection gate — until auth is ready and the player's state has loaded */}
+        {!inRun.value && gateShown.value && <ConnectionRequiredScreen />}
+
         {/* Account screen — a full-screen layer above the lobby, never inside NavigationShell */}
         {!inRun.value && accountViewOpen.value && <AccountView />}
 
         {/* First-launch welcome screen — above every other lobby layer */}
-        {!inRun.value && ready.value && !welcomeSeen.value && <WelcomeScreen />}
+        {!inRun.value && !gateShown.value && !welcomeSeen.value && <WelcomeScreen />}
 
         {/* Level-up modal — always mounted, shows itself on run:levelup-offer */}
         <LevelUpModal />
@@ -70,7 +101,10 @@ const App = defineComponent({
         {/* Pause overlay — always mounted, shows itself on run:paused */}
         <PauseOverlay />
 
-        {/* Post-run summary — shows the result the gameplay sync publishes, triggers lobby return */}
+        {/* Reconnecting overlay — a run waits for its connection; no unpause control */}
+        {inRun.value && <ReconnectingOverlay />}
+
+        {/* Post-run summary — shows the result the run sync publishes, triggers lobby return */}
         <RunResultModal />
 
         {/* Dev-only overlay — mounted above all layers so the Stats toggle

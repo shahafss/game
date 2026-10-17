@@ -26,20 +26,39 @@ describe("hydrateRunLoot", () => {
     const targets = makeTargets()
     const saved: LootSnapshot[] = [
       { type: "xp", x: 1, y: 2, value: 7 },
-      { type: "gear", x: 3, y: 4, item },
-      { type: "chest", x: 5, y: 6 },
+      { type: "gear", x: 3, y: 4, item, dropKind: "elite", dropIndex: 7, wave: 12 },
+      { type: "chest", x: 5, y: 6, chestIndex: 2, wave: 10 },
     ]
 
     hydrateRunLoot(saved, targets)
 
     expect(targets.xpSystem.spawnGem).toHaveBeenCalledWith(1, 2, 7)
-    expect(targets.gearDrops.spawnDropFromSave).toHaveBeenCalledWith(3, 4, item)
-    expect(targets.bossDir.spawnChest).toHaveBeenCalledWith(5, 6)
+    expect(targets.gearDrops.spawnDropFromSave).toHaveBeenCalledWith(3, 4, item, {
+      dropKind: "elite",
+      dropIndex: 7,
+      wave: 12,
+    })
+    expect(targets.bossDir.spawnChest).toHaveBeenCalledWith(5, 6, { chestIndex: 2, wave: 10 })
+  })
+
+  it("passes a chest spill's identity through, so it can be pulled without a claim", () => {
+    const targets = makeTargets()
+    const saved: LootSnapshot[] = [
+      { type: "gear", x: 1, y: 1, item, dropKind: "chestSpill", dropIndex: 3, wave: 10 },
+    ]
+
+    hydrateRunLoot(saved, targets)
+
+    expect(targets.gearDrops.spawnDropFromSave).toHaveBeenCalledWith(1, 1, item, {
+      dropKind: "chestSpill",
+      dropIndex: 3,
+      wave: 10,
+    })
   })
 
   it("skips a gear entry without an item", () => {
     const targets = makeTargets()
-    const saved = [{ type: "gear", x: 3, y: 4 }] as unknown as LootSnapshot[]
+    const saved = [{ type: "gear", x: 3, y: 4, dropKind: "gear", dropIndex: 0, wave: 1 }] as unknown as LootSnapshot[]
 
     hydrateRunLoot(saved, targets)
 

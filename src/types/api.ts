@@ -1,4 +1,8 @@
 // Shared with server/ (type-only, research R3). No runtime code here.
+import type { HeroLoadout } from "@/types/events"
+import type { StageId, ItemId } from "@/types/ids"
+import type { EquipSlot, Item, Rarity } from "@/types/item"
+import type { Difficulty } from "@/types/stages"
 
 export type AccountKind = "guest" | "email"
 
@@ -11,6 +15,11 @@ export interface AccountDto {
   emailVerified: boolean
   /** ISO 8601 */
   createdAt: string
+  /**
+   * True once the account earned or spent anything (research R11). Mirrors
+   * `PlayerStateDto.hasProgress`.
+   */
+  hasProgress: boolean
 }
 
 export interface TokenPairResponse {
@@ -65,9 +74,217 @@ export type ApiErrorCode =
   | "NOT_GUEST"
   | "RATE_LIMITED"
   | "INTERNAL"
+  /** starting a run while the account already has an active one */
+  | "RUN_ACTIVE"
+  | "RUN_NOT_RESUMABLE"
+  | "RUN_NOT_ACTIVE"
+  /** the run belongs to another device (X-Device-Key mismatch) */
+  | "RUN_OTHER_DEVICE"
+  | "CLAIM_REFUSED"
+  | "NOT_ENOUGH_DIAMONDS"
+  | "NOT_ENOUGH_POINTS"
+  | "ITEM_NOT_FOUND"
+  /** the item was granted by the account's active run and can't be used until the run is over */
+  | "ITEM_IN_RUN"
+  | "NODE_LOCKED"
+  | "STAGE_LOCKED"
+  | "MAX_LEVEL"
+  /** well-formed, but names something that does not exist in the game data */
+  | "INVALID_ACTION"
+
+/** Why a run cannot be resumed (contracts/player-api.md, `RUN_NOT_RESUMABLE`). */
+export type RunNotResumableReason = "ended" | "abandoned" | "expired" | "other_device"
+
+/** The data the two codes that carry any (`details` of `ApiErrorBody`). */
+export interface ApiErrorDetailsByCode {
+  RUN_ACTIVE: { runId: string; sameDevice: boolean }
+  RUN_NOT_RESUMABLE: { reason: RunNotResumableReason }
+}
+
+export type ApiErrorDetails = ApiErrorDetailsByCode[keyof ApiErrorDetailsByCode]
 
 export interface ApiErrorBody {
   code: ApiErrorCode
   message: string
   fields?: Record<string, string>
+  /** Only for `RUN_ACTIVE` and `RUN_NOT_RESUMABLE`; see `ApiErrorDetailsByCode`. */
+  details?: ApiErrorDetails
+}
+
+// ─── Player state (feature 007, data-model.md "Shared types") ────────────────
+
+/** A hero's XP and its level, which the server always derives from the XP. */
+export interface HeroProgressionDto {
+  xp: number
+  level: number
+}
+
+export interface ActiveRunRefDto {
+  runId: string
+  /** The run's device key equals this request's `X-Device-Key`. */
+  sameDevice: boolean
+  /**
+   * The items the active run's claims granted that still exist. They can't be equipped, upgraded
+   * or dismantled while the run is active (FR-010a).
+   */
+  lockedItemIds: ItemId[]
+}
+
+/**
+ * The player's whole server-owned state. Names are the API's; `applyServerState` maps them onto the
+ * client's `state` (for example `selectedStageId` -> `state.selectedStage`).
+ */
+export interface PlayerStateDto {
+  gold: number
+  diamonds: number
+  passivePoints: number
+  highestWave: number
+  selectedHeroId: string
+  selectedStageId: StageId
+  selectedDifficulty: Difficulty
+  unlockedStages: StageId[]
+  /** heroId -> XP and derived level */
+  heroProgression: Record<string, HeroProgressionDto>
+  /** heroId -> nodeId -> unlocked */
+  skillTree: Record<string, Record<string, boolean>>
+  inventory: Item[]
+  /** heroId -> slot -> itemId */
+  heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
+  /** Not `activeRun`: the client keeps its own `state.activeRun` snapshot. */
+  activeRunRef: ActiveRunRefDto | null
+  hasProgress: boolean
+  /**
+   * `player_states.version`: +1 for every change the server makes to this state. The client
+   * applies a state only when its version is higher than the last one it applied.
+   */
+  version: number
+}
+
+// ─── Player actions ──────────────────────────────────────────────────────────
+
+export type PlayerAction =
+  | { type: "equip"; itemId: ItemId; heroId: string }
+  | { type: "unequip"; heroId: string; slot: EquipSlot }
+  | { type: "selectHero"; heroId: string }
+  | { type: "selectStage"; stageId: StageId }
+  | { type: "selectDifficulty"; difficulty: Difficulty }
+  | { type: "unlockSkillNode"; heroId: string; nodeId: string }
+  | { type: "upgradeItem"; itemId: ItemId }
+  | { type: "dismantleItem"; itemId: ItemId }
+
+export type ActionResultDto =
+  | { kind: "ok" }
+  | {
+      kind: "upgrade"
+      success: boolean
+      previousLevel: number
+      newLevel: number
+      leveledDown: boolean
+      diamondsSpent: number
+    }
+  | { kind: "dismantle"; refund: { gold: number; diamonds: number } }
+
+/** `POST /player/actions` body. The `requestId` is reused when the same attempt is retried. */
+export interface PlayerActionRequest {
+  requestId: string
+  action: PlayerAction
+}
+
+export interface PlayerActionResponse {
+  state: PlayerStateDto
+  result: ActionResultDto
+}
+
+// ─── Runs ────────────────────────────────────────────────────────────────────
+
+export interface StartRunRequest {
+  requestId: string
+  stageId: StageId
+  difficulty: Difficulty
+  /** Accepted only while the server's dev module is active (research R13). */
+  dev?: boolean
+}
+
+export interface StartRunResponse {
+  runId: string
+  /** 32 hex characters, made by the server. */
+  seed: string
+  loadout: HeroLoadout
+  state: PlayerStateDto
+}
+
+/** One piece of collected loot the game asks the server to grant. */
+export interface RunClaim {
+  kind: "gear" | "elite" | "chest"
+  /** The drop's index within its kind (each kind counts on its own). */
+  index: number
+  wave: number
+}
+
+export interface RunClaimResponse {
+  items: Item[]
+  gold: number
+  diamonds: number
+  /** True when an earlier copy of this claim already made the grant: do not add it again. */
+  repeat: boolean
+}
+
+export type RunEndOutcome = "victory" | "death" | "surrender"
+
+export interface EndRunRequest {
+  requestId: string
+  outcome: RunEndOutcome
+  survivedWaves: number
+  killGold: number
+}
+
+export interface RunResultDto {
+  outcome: RunEndOutcome
+  survivedWaves: number
+  heroXp: number
+  killGold: number
+  passivePointsEarned: number
+  levelBefore: number
+  levelAfter: number
+  newlyUnlockedStageIds: StageId[]
+  /** Everything the run's claims granted (server ids). */
+  loot: { items: Item[]; gold: number; diamonds: number }
+  /** The reported wave, outcome or gold was cut back to what the server allows. */
+  capped: boolean
+}
+
+export interface EndRunResponse {
+  result: RunResultDto
+  state: PlayerStateDto
+}
+
+export interface AbandonRunRequest {
+  requestId: string
+}
+
+export interface AbandonRunResponse {
+  state: PlayerStateDto
+}
+
+export interface ResumeRunResponse {
+  runId: string
+  seed: string
+}
+
+// ─── Development tools (research R13) ────────────────────────────────────────
+
+/** `POST /dev/player/grant`: gives the caller's own account currencies, XP, items or stages. */
+export interface DevGrantRequest {
+  gold?: number
+  diamonds?: number
+  passivePoints?: number
+  heroXp?: Record<string, number>
+  items?: { baseId: string; rarity: Rarity; level?: number }[]
+  unlockStages?: StageId[]
+}
+
+/** `POST /dev/runs/:runId/claim-debug-item` */
+export interface DevClaimDebugItemRequest {
+  baseId: string
+  rarity: Rarity
 }

@@ -104,6 +104,7 @@ describe("Accounts — no account (US1)", () => {
             email: null,
             emailVerified: false,
             createdAt: "2026-10-13T10:00:00.000Z",
+            hasProgress: false,
           },
         },
       })
@@ -117,6 +118,7 @@ describe("Accounts — no account (US1)", () => {
             email: null,
             emailVerified: false,
             createdAt: "2026-10-13T10:00:00.000Z",
+            hasProgress: false,
           },
         }),
         tokens: buildSeedTokenSet(),
@@ -137,6 +139,7 @@ const GUEST_ACCOUNT: AccountDto = {
   email: null,
   emailVerified: false,
   createdAt: "2026-10-13T10:00:00.000Z",
+  hasProgress: false,
 }
 
 const GUEST_PAIR: TokenPairResponse = {
@@ -286,6 +289,7 @@ describe("Accounts — sign in (US4)", () => {
     email: "player@mail.com",
     emailVerified: false,
     createdAt: "2026-10-13T10:00:00.000Z",
+    hasProgress: false,
   }
   const SIGNED_IN_PAIR: TokenPairResponse = {
     accessToken: "fixture-signin-access",
@@ -358,6 +362,7 @@ describe("Accounts — upgrade, register, sign out, delete (US3/US5/US8/US9)", (
     email: EMAIL_ADDRESS,
     emailVerified: false,
     createdAt: "2026-10-13T10:00:00.000Z",
+    hasProgress: false,
   }
 
   const stubMe = (account: AccountDto): void => {

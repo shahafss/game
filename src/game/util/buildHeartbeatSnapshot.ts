@@ -1,4 +1,10 @@
-import type { MidRunSnapshot, EnemySnapshot, LootSnapshot, RunLootSnapshot } from "@/types/save"
+import type {
+  MidRunSnapshot,
+  EnemySnapshot,
+  GearDropKind,
+  LootSnapshot,
+  RunLootSnapshot,
+} from "@/types/save"
 import type { EnemyArchetype } from "@/data/waves.config"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
@@ -48,16 +54,33 @@ export interface HeartbeatSnapshotContext {
   }
 
   gearDrops: {
-    forEachAliveDrop(cb: (item: Item, x: number, y: number) => void): void
+    getDropIndices(): { nextGearDropIndex: number; nextEliteDropIndex: number }
+    forEachAliveDrop(
+      cb: (
+        item: Item,
+        x: number,
+        y: number,
+        dropKind: GearDropKind,
+        dropIndex: number,
+        wave: number
+      ) => void
+    ): void
   }
 
   bossDir: {
-    forEachAliveChest(cb: (x: number, y: number) => void): void
+    getNextChestIndex(): number
+    forEachAliveChest(
+      cb: (x: number, y: number, chestIndex: number, wave: number) => void
+    ): void
     forEachAliveBoss(cb: (x: number, y: number, hp: number) => void): void
   }
 
   ledger: {
     toSnapshot(): RunLootSnapshot
+  }
+
+  runRandom: {
+    snapshot(): MidRunSnapshot["rngState"]
   }
 }
 
@@ -91,14 +114,15 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
   ctx.xpSystem.forEachAliveGem((x, y, value) => {
     loot.push({ type: "xp", value, x, y })
   })
-  ctx.gearDrops.forEachAliveDrop((item, x, y) => {
-    loot.push({ type: "gear", item, x, y })
+  ctx.gearDrops.forEachAliveDrop((item, x, y, dropKind, dropIndex, wave) => {
+    loot.push({ type: "gear", item, x, y, dropKind, dropIndex, wave })
   })
-  ctx.bossDir.forEachAliveChest((x, y) => {
-    loot.push({ type: "chest", x, y })
+  ctx.bossDir.forEachAliveChest((x, y, chestIndex, wave) => {
+    loot.push({ type: "chest", x, y, chestIndex, wave })
   })
 
   const playerPos = ctx.player.getWorldPosition()
+  const dropIndices = ctx.gearDrops.getDropIndices()
 
   return {
     stageId: ctx.stageId,
@@ -116,5 +140,9 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
     pendingLevelUpChoices: ctx.levelUpDir.getPendingChoiceKeys(),
     equippedWeapon: ctx.currentWeaponInfo ?? undefined,
     collectedLoot: ctx.ledger.toSnapshot(),
+    rngState: ctx.runRandom.snapshot(),
+    nextGearDropIndex: dropIndices.nextGearDropIndex,
+    nextEliteDropIndex: dropIndices.nextEliteDropIndex,
+    nextChestIndex: ctx.bossDir.getNextChestIndex(),
   }
 }

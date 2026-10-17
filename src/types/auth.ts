@@ -19,6 +19,15 @@ export interface TokenSetV1 {
   refreshToken: string
 }
 
+/**
+ * `gem-survivor.device.v1` (feature 007): made once per install. Sent only as the `X-Device-Key`
+ * header to tell this install's runs from another device's; never used for identity.
+ */
+export interface DeviceRecordV1 {
+  version: 1
+  deviceKey: string
+}
+
 /** FR-032: M17 swaps the implementation for Keychain/Keystore. */
 export interface TokenStore {
   load(): Promise<TokenSetV1 | null>

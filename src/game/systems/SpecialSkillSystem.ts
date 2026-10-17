@@ -5,6 +5,7 @@ import { SkillCooldown } from "@/game/systems/SkillCooldown"
 import { pickAutoBlinkTarget } from "@/game/util/pickAutoBlinkTarget"
 import type { Player } from "@/game/entities/Player"
 import type { Enemy } from "@/game/entities/Enemy"
+import type { Rng } from "@/data/rng"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 
@@ -57,6 +58,8 @@ export class SpecialSkillSystem {
   private readonly enemies: EnemyPool
   private readonly projectiles: ProjectilePool
   private readonly callbacks: RunCallbacks
+  /** The run's skills stream (the auto-blink target). */
+  private readonly random: Rng
   private readonly cooldown: SkillCooldown
 
   /** Set by disable(): every later command is rejected (the run has ended). */
@@ -83,13 +86,15 @@ export class SpecialSkillSystem {
     player: Player,
     enemies: EnemyPool,
     projectiles: ProjectilePool,
-    callbacks: RunCallbacks
+    callbacks: RunCallbacks,
+    random: Rng
   ) {
     this.scene = scene
     this.player = player
     this.enemies = enemies
     this.projectiles = projectiles
     this.callbacks = callbacks
+    this.random = random
     this.cooldown = new SkillCooldown(
       getHeroConfig(player.heroId)?.specialSkill.cooldownMs ?? DEFAULT_COOLDOWN_MS
     )
@@ -360,7 +365,7 @@ export class SpecialSkillSystem {
       worldClamp: WORLD_CLAMP,
       hero: this.player.container,
       minDistance: BLINK_AUTO_MIN_DISTANCE,
-      random: Math.random,
+      random: this.random,
     })
     this.executeVoidBlink(target.x, target.y)
   }

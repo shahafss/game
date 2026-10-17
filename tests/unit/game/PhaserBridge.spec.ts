@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { BASE_CHARACTER_STATS } from "@/types/character"
 import type { HeroLoadout } from "@/types/events"
+import { toStageId } from "@/types/ids"
 
 // tests/setup.ts calls phaserBridge.clear() before every test, so each case starts with no loadout.
 
@@ -57,5 +58,27 @@ describe("PhaserBridge loadout cache", () => {
     phaserBridge.emit("cmd:sync-loadout", loadoutA)
     phaserBridge.emit("cmd:pause", {})
     expect(phaserBridge.getLoadout()).toBe(loadoutA)
+  })
+})
+
+const RUN_SEED = "00112233445566778899aabbccddeeff"
+
+describe("PhaserBridge.startRun seed", () => {
+  it("passes the seed on to the scene data", () => {
+    const start = vi.fn()
+    const bridgeWithGame = phaserBridge as unknown as {
+      game: { scene: { stop: () => void; start: (key: string, data: unknown) => void } } | null
+    }
+    bridgeWithGame.game = { scene: { stop: vi.fn(), start } }
+
+    phaserBridge.startRun({
+      stageId: toStageId("stage_1"),
+      difficulty: "normal",
+      seed: RUN_SEED,
+      equippedWeapon: { weaponType: "bow", damage: 1, cooldown: 1000, range: 300 },
+    })
+
+    expect(start).toHaveBeenCalledWith("RunScene", expect.objectContaining({ seed: RUN_SEED }))
+    bridgeWithGame.game = null
   })
 })

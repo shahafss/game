@@ -1,10 +1,23 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest"
 import type { ApiResult } from "@/api/client"
 import { messageFor } from "@/data/authMessages"
-import type { AccountDto, AccountResponse, TokenPairResponse, UpgradeResponse } from "@/types/api"
+import type {
+  AccountDto,
+  AccountResponse,
+  PlayerStateDto,
+  TokenPairResponse,
+  UpgradeResponse,
+} from "@/types/api"
+import { toStageId } from "@/types/ids"
 import type { TokenSetV1 } from "@/types/auth"
 
 vi.mock("@/api/http", () => ({ configureApi: vi.fn() }))
+vi.mock("@/api/player", () => ({ getPlayerState: vi.fn(), sendAction: vi.fn() }))
+// T040: leaving an account mid-run abandons its run first (useRunSync's own spec covers how).
+const abandonForAccountSwitchMock = vi.hoisted(() => vi.fn())
+vi.mock("@/composables/useRunSync", () => ({
+  abandonForAccountSwitch: abandonForAccountSwitchMock,
+}))
 vi.mock("@/api/auth", () => ({
   createGuest: vi.fn(),
   register: vi.fn(),
@@ -24,6 +37,7 @@ const guestAccount: AccountDto = {
   email: null,
   emailVerified: false,
   createdAt: "2026-10-13T10:00:00.000Z",
+  hasProgress: false,
 }
 const emailAccount: AccountDto = {
   ...guestAccount,
@@ -49,6 +63,8 @@ const loadModules = async () => {
   const authApi = await import("@/api/auth")
   const http = await import("@/api/http")
   const persistence = await import("@/composables/usePersistence")
+  const playerApi = await import("@/api/player")
+  const gameStateModule = await import("@/composables/useGameState")
   const { Preferences } = await import("@capacitor/preferences")
   const { installAuth: installAuthRaw, useAuth } = await import("@/composables/useAuth")
   // Every install is disposed when its test ends, so a failing assertion cannot leak the
@@ -59,11 +75,14 @@ const loadModules = async () => {
     return dispose
   }
   vi.mocked(authApi.fetchMe).mockResolvedValue(unreachable)
+  vi.mocked(playerApi.getPlayerState).mockResolvedValue(unreachable)
   vi.mocked(authApi.logout).mockResolvedValue(okVoid)
   vi.mocked(authApi.deleteAccount).mockResolvedValue(okVoid)
   return {
     authApi,
     configureApi: vi.mocked(http.configureApi),
+    getPlayerState: vi.mocked(playerApi.getPlayerState),
+    gameState: gameStateModule,
     persistence,
     Preferences,
     installAuth,
@@ -126,6 +145,46 @@ describe("useAuth core", () => {
       dispose()
     })
 
+    // T071: X-Device-Key goes out on /player, /runs and /dev requests, so the provider must hand
+    // out the install's stored key as soon as auth is ready.
+    it("gives configureApi a deviceKeyProvider that returns the stored device key", async () => {
+      const stored = await modules.persistence.loadOrCreateDeviceRecord()
+      const dispose = modules.installAuth()
+      await flush()
+      const config = modules.configureApi.mock.calls[0][0]
+      expect(config.deviceKeyProvider?.()).toBe(stored.deviceKey)
+      dispose()
+    })
+
+    it("has the device key before auth is ready, creating it on the first launch", async () => {
+      const auth = modules.useAuth()
+      const dispose = modules.installAuth()
+      const config = modules.configureApi.mock.calls[0][0]
+      // Nothing is loaded yet: the provider has no key and sends no header.
+      expect(config.deviceKeyProvider?.()).toBeNull()
+      await vi.waitFor(() => expect(auth.ready.value).toBe(true))
+      const key = config.deviceKeyProvider?.()
+      expect(key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+      expect(key).toBe((await modules.persistence.loadOrCreateDeviceRecord()).deviceKey)
+      dispose()
+    })
+
+    it("returns the same key after a reload", async () => {
+      const firstDispose = modules.installAuth()
+      await flush()
+      const firstKey = modules.configureApi.mock.calls[0][0].deviceKeyProvider?.()
+      firstDispose()
+
+      modules = await loadModules()
+      const secondDispose = modules.installAuth()
+      await flush()
+      const secondKey = modules.configureApi.mock.calls[0][0].deviceKeyProvider?.()
+
+      expect(firstKey).toBeTruthy()
+      expect(secondKey).toBe(firstKey)
+      secondDispose()
+    })
+
     it("never creates a guest on install (FR-005)", async () => {
       const dispose = modules.installAuth()
       await flush()
@@ -164,6 +223,52 @@ describe("useAuth core", () => {
         dispose()
       } finally {
         if (original) getMock.mockImplementation(original)
+      }
+    })
+  })
+
+  // Batch 6 review: with unreadable storage the device key can't be stored, so the provider falls
+  // back to a key that lasts for the page load, and a remount in the same load keeps it.
+  describe("device key with unreadable storage", () => {
+    it("still gives a UUID key, becomes ready, and keeps the key when auth is installed again", async () => {
+      const getMock = vi.mocked(modules.Preferences.get)
+      const setMock = vi.mocked(modules.Preferences.set)
+      const originalGet = getMock.getMockImplementation()
+      const originalSet = setMock.getMockImplementation()
+      getMock.mockRejectedValue(new Error("native"))
+      setMock.mockRejectedValue(new Error("native"))
+      // Preferences falls back to localStorage, so it must fail too or the fallback key is never reached.
+      const getItemSpy = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+        throw new Error("blocked")
+      })
+      const setItemSpy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("blocked")
+      })
+      try {
+        const auth = modules.useAuth()
+        const firstDispose = modules.installAuth()
+        await flush()
+        expect(auth.ready.value).toBe(true)
+        const firstKey = modules.configureApi.mock.calls[0][0].deviceKeyProvider?.()
+        expect(firstKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+        firstDispose()
+
+        const secondDispose = modules.installAuth()
+        await flush()
+        const secondKey = modules.configureApi.mock.calls[1][0].deviceKeyProvider?.()
+
+        expect(secondKey).toBe(firstKey)
+        secondDispose()
+
+        getItemSpy.mockRestore()
+        setItemSpy.mockRestore()
+        // Nothing was stored: the key only lives in memory for this page load.
+        expect(window.localStorage.length).toBe(0)
+      } finally {
+        getItemSpy.mockRestore()
+        setItemSpy.mockRestore()
+        if (originalGet) getMock.mockImplementation(originalGet)
+        if (originalSet) setMock.mockImplementation(originalSet)
       }
     })
   })
@@ -520,6 +625,16 @@ describe("useAuth core", () => {
       dispose()
     })
 
+    it("keeps an existing expired reason when a later session ends with SESSION_INVALID", async () => {
+      const dispose = await endSession("SESSION_EXPIRED")
+      await modules.tokenStore.clear()
+      modules.configureApi.mock.calls[0][0].onSessionEnded("SESSION_INVALID")
+      await flush()
+      expect(modules.useAuth().endedReason.value).toBe("expired")
+      expect((await modules.persistence.loadAuthRecord()).endedReason).toBe("expired")
+      dispose()
+    })
+
     it("SESSION_INVALID leaves endedReason null", async () => {
       const dispose = await endSession("SESSION_INVALID")
       expect(modules.useAuth().endedReason.value).toBeNull()
@@ -603,7 +718,9 @@ describe("useAuth core", () => {
       await flush()
       const auth = modules.useAuth()
       const recordBefore = await modules.persistence.loadAuthRecord()
+      // Install wrote the device record on this first launch (T071); only later writes count here.
       const setSpy = vi.spyOn(modules.Preferences, "set")
+      setSpy.mockClear()
       auth.openAccountView()
       expect(auth.accountViewOpen.value).toBe(true)
       auth.closeAccountView()
@@ -1316,19 +1433,122 @@ describe("useAuth signIn", () => {
     expect(modules.authApi.login).toHaveBeenCalledTimes(1)
   })
 
-  it("leaves the game save identical (US4 AS4)", async () => {
-    const { useGameState } = await import("@/composables/useGameState")
-    vi.mocked(modules.authApi.refresh).mockResolvedValue({
-      ok: true,
-      data: refreshedPair(guestAccount),
-    })
+})
+
+describe("useAuth leaves an account mid-run (T039/T040)", () => {
+  let modules: Modules
+
+  const otherPair: TokenPairResponse = {
+    accessToken: "signed-in-access",
+    accessTokenExpiresIn: 600,
+    refreshToken: "signed-in-refresh",
+    account: { ...emailAccount, id: "account-2" },
+  }
+
+  beforeEach(async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "http://api.test")
+    modules = await loadModules()
+    abandonForAccountSwitchMock.mockReset()
+    abandonForAccountSwitchMock.mockResolvedValue(undefined)
+    vi.mocked(modules.authApi.login).mockResolvedValue({ ok: true, data: otherPair })
+    vi.mocked(modules.authApi.refresh).mockResolvedValue(unreachable)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  const installWith = async (account: AccountDto | null) => {
+    await modules.tokenStore.save(tokenSet({ refreshToken: "previous-refresh" }))
+    await modules.persistence.updateAuthRecord({ account, welcomeSeen: true })
+    modules.installAuth()
+    await flush()
+    return modules.useAuth()
+  }
+
+  it("signing in to another account abandons the run with the old session still stored", async () => {
     const auth = await installWith(guestAccount)
-    const before = JSON.stringify(useGameState().snapshot())
+    let storedRefreshTokenAtCall: string | undefined
+    abandonForAccountSwitchMock.mockImplementation(async () => {
+      storedRefreshTokenAtCall = (await modules.tokenStore.load())?.refreshToken
+    })
+
+    expect(await auth.signIn("player@mail.com", "password1")).toBe(true)
+
+    expect(abandonForAccountSwitchMock).toHaveBeenCalledTimes(1)
+    expect(storedRefreshTokenAtCall).toBe("previous-refresh")
+    expect((await modules.tokenStore.load())?.refreshToken).toBe("signed-in-refresh")
+  })
+
+  it("abandons the run before the game state is cleared for the new account", async () => {
+    const auth = await installWith(guestAccount)
+    const events: string[] = []
+    abandonForAccountSwitchMock.mockImplementation(async () => {
+      events.push("abandon")
+    })
+    modules.gameState.onStateCleared(() => events.push("cleared"))
 
     await auth.signIn("player@mail.com", "password1")
+
+    expect(events.indexOf("abandon")).toBeGreaterThanOrEqual(0)
+    expect(events.indexOf("abandon")).toBeLessThan(events.indexOf("cleared"))
+  })
+
+  it("still signs in when the best-effort abandon throws", async () => {
+    const auth = await installWith(guestAccount)
+    abandonForAccountSwitchMock.mockRejectedValue(new Error("boom"))
+
+    expect(await auth.signIn("player@mail.com", "password1")).toBe(true)
+
+    expect(auth.account.value?.id).toBe("account-2")
+  })
+
+  it("does not abandon anything when the sign-in fails", async () => {
+    const auth = await installWith(guestAccount)
+    vi.mocked(modules.authApi.login).mockResolvedValue(unreachable)
+
+    expect(await auth.signIn("player@mail.com", "password1")).toBe(false)
+
+    expect(abandonForAccountSwitchMock).not.toHaveBeenCalled()
+  })
+
+  it("does not abandon anything when there was no previous session", async () => {
+    modules.installAuth()
     await flush()
 
-    expect(JSON.stringify(useGameState().snapshot())).toBe(before)
+    expect(await modules.useAuth().signIn("player@mail.com", "password1")).toBe(true)
+
+    expect(abandonForAccountSwitchMock).not.toHaveBeenCalled()
+  })
+
+  it("signing out of an email account abandons the run with the session still stored", async () => {
+    const auth = await installWith(emailAccount)
+    let storedRefreshTokenAtCall: string | undefined
+    abandonForAccountSwitchMock.mockImplementation(async () => {
+      storedRefreshTokenAtCall = (await modules.tokenStore.load())?.refreshToken
+    })
+
+    expect(await auth.signOut()).toBe(true)
+
+    expect(abandonForAccountSwitchMock).toHaveBeenCalledTimes(1)
+    expect(storedRefreshTokenAtCall).toBe("previous-refresh")
+  })
+
+  it("a guest that stays signed in, or an upgrade of the same account, abandons nothing", async () => {
+    const auth = await installWith(guestAccount)
+    vi.mocked(modules.authApi.upgrade).mockResolvedValue({
+      ok: true,
+      data: {
+        accessToken: "upgraded-access",
+        accessTokenExpiresIn: 600,
+        account: { ...emailAccount },
+      } as UpgradeResponse,
+    })
+
+    await auth.upgrade("player@mail.com", "password1")
+
+    expect(abandonForAccountSwitchMock).not.toHaveBeenCalled()
   })
 })
 
@@ -1824,16 +2044,6 @@ describe("useAuth signOut", () => {
     expect((await modules.persistence.loadAuthRecord()).welcomeSeen).toBe(true)
   })
 
-  it("leaves the game save identical (FR-020)", async () => {
-    const { useGameState } = await import("@/composables/useGameState")
-    const auth = await installWith(emailAccount)
-    const before = JSON.stringify(useGameState().snapshot())
-
-    await auth.signOut()
-    await flush()
-
-    expect(JSON.stringify(useGameState().snapshot())).toBe(before)
-  })
 
   it("writes the cleared account record before it clears the token set (R11)", async () => {
     const auth = await installWith(emailAccount)
@@ -2033,15 +2243,6 @@ describe("useAuth deleteAccount", () => {
     expect((await modules.persistence.loadAuthRecord()).welcomeSeen).toBe(true)
   })
 
-  it("leaves the game save identical", async () => {
-    const { useGameState } = await import("@/composables/useGameState")
-    const auth = await installWith(emailAccount)
-    const before = JSON.stringify(useGameState().snapshot())
-
-    await auth.deleteAccount("password1")
-
-    expect(JSON.stringify(useGameState().snapshot())).toBe(before)
-  })
 
   it("writes the cleared account record before it clears the token set (R11)", async () => {
     const auth = await installWith(emailAccount)
@@ -2292,5 +2493,183 @@ describe("useAuth verification re-checks (FR-015a)", () => {
     await flush()
 
     expect(modules.authApi.fetchMe).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 007 T027 (FR-021, FR-023). The player's progress belongs to the account, so any change of
+// the session clears the game state at once and the new account's state is fetched. The three old
+// "leaves the game save identical" cases (signIn, signOut, deleteAccount) are deleted with the
+// local save they guarded: "SaveFileV1 retired (constitution II transition, fresh start)".
+describe("useAuth game state on account change", () => {
+  let modules: Modules
+
+  const stateOf = (gold: number): { ok: true; data: PlayerStateDto } => ({
+    ok: true,
+    data: {
+      gold,
+      diamonds: 0,
+      passivePoints: 0,
+      highestWave: 0,
+      selectedHeroId: "warrior",
+      selectedStageId: toStageId("stage_1"),
+      selectedDifficulty: "normal",
+      unlockedStages: [toStageId("stage_1")],
+      heroProgression: {},
+      skillTree: {},
+      inventory: [],
+      heroEquipment: {},
+      activeRunRef: null,
+      hasProgress: gold > 0,
+      version: 1,
+    },
+  })
+  const pairFor = (account: AccountDto): TokenPairResponse => ({
+    accessToken: "access-new",
+    accessTokenExpiresIn: 600,
+    refreshToken: "refresh-new",
+    account,
+  })
+  const secondAccount: AccountDto = { ...emailAccount, id: "account-2" }
+
+  beforeEach(async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "http://api.test")
+    modules = await loadModules()
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  const installSignedIn = async (account: AccountDto) => {
+    await modules.tokenStore.save(tokenSet())
+    await modules.persistence.updateAuthRecord({ account, welcomeSeen: true })
+    modules.installAuth()
+    await flush()
+    return modules.useAuth()
+  }
+
+  /** The game state of the signed-in account, as if it was loaded already. */
+  const seedLoadedState = (gold: number) => {
+    modules.gameState.applyServerState(stateOf(gold).data)
+  }
+
+  it("clears the state and then fetches the new account's state when a session is stored", async () => {
+    const seen: Array<{ gold: number; ready: boolean }> = []
+    modules.getPlayerState.mockImplementation(async () => {
+      const game = modules.gameState.useGameState()
+      seen.push({ gold: game.state.gold, ready: game.isReady.value })
+      return stateOf(77)
+    })
+    vi.mocked(modules.authApi.login).mockResolvedValue({ ok: true, data: pairFor(secondAccount) })
+    const auth = await installSignedIn(guestAccount)
+    seedLoadedState(500)
+
+    await auth.signIn("player@mail.com", "password1")
+    await flush()
+
+    // The old account's state was already gone when the request left.
+    expect(seen).toEqual([{ gold: 0, ready: false }])
+    const game = modules.gameState.useGameState()
+    expect(game.state.gold).toBe(77)
+    expect(game.isReady.value).toBe(true)
+  })
+
+  it("fetches the state of a new guest", async () => {
+    modules.getPlayerState.mockResolvedValue(stateOf(0))
+    vi.mocked(modules.authApi.createGuest).mockResolvedValue({
+      ok: true,
+      data: pairFor(guestAccount),
+    })
+    const auth = modules.useAuth()
+    modules.installAuth()
+    await flush()
+
+    await auth.continueAsGuest()
+    await flush()
+
+    expect(modules.getPlayerState).toHaveBeenCalledTimes(1)
+    expect(modules.gameState.useGameState().isReady.value).toBe(true)
+  })
+
+  it("clears the state when the player signs out, and fetches nothing", async () => {
+    const auth = await installSignedIn(emailAccount)
+    seedLoadedState(500)
+
+    await auth.signOut()
+    await flush()
+
+    const game = modules.gameState.useGameState()
+    expect(game.state.gold).toBe(0)
+    expect(game.isReady.value).toBe(false)
+    expect(modules.getPlayerState).not.toHaveBeenCalled()
+  })
+
+  it("clears the state when the account is deleted, and fetches nothing", async () => {
+    const auth = await installSignedIn(emailAccount)
+    seedLoadedState(500)
+
+    await auth.deleteAccount("password1")
+    await flush()
+
+    expect(modules.gameState.useGameState().state.gold).toBe(0)
+    expect(modules.getPlayerState).not.toHaveBeenCalled()
+  })
+
+  it("clears the state when the session ends on its own (401 SESSION_INVALID)", async () => {
+    await installSignedIn(emailAccount)
+    seedLoadedState(500)
+    const { onSessionEnded } = modules.configureApi.mock.calls[0][0]
+    await modules.tokenStore.clear()
+
+    onSessionEnded("SESSION_INVALID")
+    await flush()
+
+    expect(modules.gameState.useGameState().state.gold).toBe(0)
+    expect(modules.gameState.useGameState().isReady.value).toBe(false)
+  })
+
+  it("does not clear the state when a guest becomes an email account (same account)", async () => {
+    vi.mocked(modules.authApi.upgrade).mockResolvedValue({
+      ok: true,
+      data: { accessToken: "upgraded", accessTokenExpiresIn: 600, account: emailAccount },
+    })
+    const auth = await installSignedIn(guestAccount)
+    seedLoadedState(500)
+
+    await auth.upgrade("player@mail.com", "password1")
+    await flush()
+
+    expect(modules.gameState.useGameState().state.gold).toBe(500)
+    expect(modules.getPlayerState).not.toHaveBeenCalled()
+  })
+
+  it("drops a late answer that belongs to the account before the change", async () => {
+    let answerFirst: (value: ReturnType<typeof stateOf>) => void = () => undefined
+    modules.getPlayerState
+      .mockReturnValueOnce(
+        new Promise<ReturnType<typeof stateOf>>((resolve) => {
+          answerFirst = resolve
+        })
+      )
+      .mockResolvedValueOnce(stateOf(22))
+    vi.mocked(modules.authApi.login).mockResolvedValue({ ok: true, data: pairFor(secondAccount) })
+    vi.mocked(modules.authApi.createGuest).mockResolvedValue({
+      ok: true,
+      data: pairFor({ ...guestAccount, id: "account-3" }),
+    })
+    const auth = await installSignedIn(guestAccount)
+
+    // Signing in starts a fetch for account 2 that is slow. Signing out and starting a guest
+    // changes the account again; the guest's fetch answers first.
+    await auth.signIn("player@mail.com", "password1")
+    await auth.signOut()
+    await auth.continueAsGuest()
+    await flush()
+    answerFirst(stateOf(999))
+    await flush()
+
+    const game = modules.gameState.useGameState()
+    expect(game.state.gold).toBe(22)
   })
 })

@@ -1,21 +1,31 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest"
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { nextTick } from "vue"
-import { mount } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { PauseOverlay } from "@/components/game/PauseOverlay"
-import { resetProgress, setActiveRun } from "@/composables/useGameState"
+import { setActiveRun } from "@/composables/useGameState"
+import { resetPlayerState } from "../../helpers/playerStateFixture"
 import { phaserBridge } from "@/game/PhaserBridge"
+import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import { SKILL_CATALOG } from "@/data/skills.catalog"
-import { toStageId } from "@/types/ids"
+import { toStageId, toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
 import type { MidRunSnapshot } from "@/types/save"
+import { buildRunRandomFields } from "../../helpers/runRandomFixture"
+
+const restartRunMock = vi.hoisted(() => vi.fn())
+vi.mock("@/composables/useRunSync", () => ({ restartRun: restartRunMock }))
 
 const EMPTY_TEXT = "No items yet — keep exploring!"
 
 const buildItem = (catalogIndex: number): Item =>
-  createItem({ baseId: Object.keys(ITEM_CATALOG)[catalogIndex], rarity: "common" })
+  createItem({
+    id: toItemId(nanoid(10)),
+    baseId: Object.keys(ITEM_CATALOG)[catalogIndex],
+    rarity: "common",
+  })
 
 const makeSnapshot = (items: ReadonlyArray<Item>): MidRunSnapshot => ({
   stageId: toStageId("stage_1"),
@@ -31,6 +41,7 @@ const makeSnapshot = (items: ReadonlyArray<Item>): MidRunSnapshot => ({
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
+  ...buildRunRandomFields(),
   collectedLoot: { items, gold: 0, diamonds: 0 },
 })
 
@@ -43,8 +54,9 @@ const mountPaused = async (): Promise<VueWrapper> => {
   return mountedWrapper
 }
 
-beforeEach(async () => {
-  await resetProgress()
+beforeEach(() => {
+  resetPlayerState()
+  restartRunMock.mockReset()
 })
 
 afterEach(() => {
@@ -77,6 +89,24 @@ describe("PauseOverlay items collected", () => {
 
     expect(wrapper.findAll('[data-testid="run-item"]')).toHaveLength(0)
     expect(wrapper.text()).toContain(EMPTY_TEXT)
+  })
+
+  // T034 (lock): feature 005's list keeps reading `state.activeRun.collectedLoot`, whose ledger
+  // also carries the gold and diamonds of the run's chests. It must survive the run rework (T036-T040).
+  it("lists the items of a ledger that also carries gold and diamonds", async () => {
+    const first = buildItem(0)
+    const second = buildItem(1)
+    setActiveRun({
+      ...makeSnapshot([first, second]),
+      collectedLoot: { items: [first, second], gold: 120, diamonds: 3 },
+    })
+    const wrapper = await mountPaused()
+
+    expect(wrapper.text()).toContain("Items Collected")
+    expect(
+      wrapper.findAll('[data-testid="run-item"]').map((row) => row.attributes("data-item-id"))
+    ).toEqual([first.id, second.id])
+    expect(wrapper.text()).not.toContain(EMPTY_TEXT)
   })
 
   it("updates the visible list when a later grant rewrites the active run", async () => {
@@ -113,5 +143,41 @@ describe("PauseOverlay skills acquired", () => {
     await nextTick()
 
     expect(mountedWrapper.text()).toContain(SKILL_CATALOG[1].title)
+  })
+})
+
+// T040: Restart is a server run lifecycle step (abandon, then a new run with a new seed), so the
+// pause menu calls useRunSync instead of telling Phaser to restart on its own.
+describe("PauseOverlay restart", () => {
+  it("calls restartRun and hides the overlay once the new run has started", async () => {
+    restartRunMock.mockResolvedValue({ ok: true, runId: "run-2", seed: "seed" })
+    const wrapper = await mountPaused()
+
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+    await flushPromises()
+
+    expect(restartRunMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="pause-restart"]').exists()).toBe(false)
+  })
+
+  it("keeps the overlay and shows the reason when the run could not be restarted", async () => {
+    restartRunMock.mockResolvedValue({ ok: false, kind: "connection", message: "No connection." })
+    const wrapper = await mountPaused()
+
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="pause-restart"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="pause-restart-error"]').text()).toBe("No connection.")
+  })
+
+  it("ignores a second tap while the restart is on its way", async () => {
+    restartRunMock.mockReturnValue(new Promise(() => undefined))
+    const wrapper = await mountPaused()
+
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+
+    expect(restartRunMock).toHaveBeenCalledTimes(1)
   })
 })

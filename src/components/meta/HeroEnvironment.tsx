@@ -223,8 +223,8 @@ export const HeroEnvironment = defineComponent({
     // layerA is the settled front (z=1) layer at init
     const frontIsA = ref(true)
     const containerRef = ref<HTMLElement | null>(null)
-    // Suppresses animated transitions during the async hydration window.
-    // If the sync read already matched, isReady is true here and this is false immediately.
+    // Suppresses animated transitions until the server's player state has arrived (hydration).
+    // This component only reads state: it never sends an action (feature 007, R7).
     let isHydrating = !game.isReady.value
     const layerARef = ref<HTMLElement | null>(null)
     const layerBRef = ref<HTMLElement | null>(null)
@@ -333,8 +333,8 @@ export const HeroEnvironment = defineComponent({
       })
     }
 
-    // When hydration completes, clear the guard and silently correct the front layer
-    // in case the async save had a different hero than the sync read produced.
+    // When hydration completes, clear the guard and silently correct the front layer in case the
+    // server's hero differs from the one shown while the state was loading.
     watch(
       () => game.isReady.value,
       (ready) => {

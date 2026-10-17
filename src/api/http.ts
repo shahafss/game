@@ -11,7 +11,13 @@ export type ApiFailure =
   | { kind: "offline" }
   | { kind: "timeout" }
   | { kind: "unreachable" }
-  | { kind: "api"; status: number; body: ApiErrorBody }
+  | {
+      kind: "api"
+      status: number
+      body: ApiErrorBody
+      /** The `Retry-After` header of a 429, in seconds, when the server sent a usable one. */
+      retryAfterSeconds?: number
+    }
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: ApiFailure }
 
@@ -25,6 +31,12 @@ export interface ApiConfig {
   onSessionEnded: (code: EndedSessionCode) => void
   /** Documented injection point for tests; production uses Axios's default adapter. */
   adapter?: AxiosAdapter
+  /**
+   * The install's device key, sent as `X-Device-Key` on `/player`, `/runs` and `/dev` requests
+   * (feature 007, research R6).
+   * A provider keeps this module free of `usePersistence`; `null` means "no key yet".
+   */
+  deviceKeyProvider?: () => string | null
 }
 
 export interface SendOptions {
@@ -48,6 +60,9 @@ declare module "axios" {
   }
 }
 
+const DEVICE_KEY_HEADER = "X-Device-Key"
+// The server allows the header (CORS) and checks it only on these routes, so nothing else sends it.
+const DEVICE_KEY_PATH = /^\/(player|runs|dev)(?:[/?#]|$)/
 const REQUEST_TIMEOUT_MS = 10_000
 const EARLY_REFRESH_WINDOW_MS = 30_000
 const REFRESH_LOCK_NAME = "gem-survivor-refresh"
@@ -63,6 +78,19 @@ const KNOWN_ERROR_CODES: Record<ApiErrorCode, true> = {
   NOT_GUEST: true,
   RATE_LIMITED: true,
   INTERNAL: true,
+  RUN_ACTIVE: true,
+  RUN_NOT_RESUMABLE: true,
+  RUN_NOT_ACTIVE: true,
+  RUN_OTHER_DEVICE: true,
+  CLAIM_REFUSED: true,
+  NOT_ENOUGH_DIAMONDS: true,
+  NOT_ENOUGH_POINTS: true,
+  ITEM_NOT_FOUND: true,
+  ITEM_IN_RUN: true,
+  NODE_LOCKED: true,
+  STAGE_LOCKED: true,
+  MAX_LEVEL: true,
+  INVALID_ACTION: true,
 }
 
 const UNEXPECTED_BODY: ApiErrorBody = { code: "INTERNAL", message: "Unexpected response" }
@@ -81,6 +109,7 @@ interface ApiState {
   tokenStore: TokenStore
   onSessionEnded: (code: EndedSessionCode) => void
   baseUrl: string
+  deviceKeyProvider: (() => string | null) | null
   refreshInFlight: Promise<RefreshOutcome> | null
   endingSessions: Map<string, Promise<void>>
 }
@@ -95,6 +124,11 @@ const isApiErrorBody = (value: unknown): value is ApiErrorBody => {
     candidate.code in KNOWN_ERROR_CODES &&
     typeof candidate.message === "string"
   )
+}
+
+const parseRetryAfter = (value: unknown): number | undefined => {
+  const seconds = typeof value === "string" || typeof value === "number" ? Number(value) : NaN
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
 }
 
 const isEndedSessionCode = (code: string | undefined): code is EndedSessionCode =>
@@ -113,9 +147,13 @@ export const toApiFailure = (error: unknown, signal?: AbortSignal): ApiFailure =
   if (signal?.aborted) return { kind: "timeout" }
   if (axios.isAxiosError(error)) {
     if (error.response) {
-      const { status, data } = error.response
+      const { status, data, headers } = error.response
       if (UNREACHABLE_STATUSES.includes(status)) return { kind: "unreachable" }
-      return { kind: "api", status, body: isApiErrorBody(data) ? data : UNEXPECTED_BODY }
+      const body = isApiErrorBody(data) ? data : UNEXPECTED_BODY
+      const retryAfterSeconds = parseRetryAfter(headers?.["retry-after"])
+      return retryAfterSeconds === undefined
+        ? { kind: "api", status, body }
+        : { kind: "api", status, body, retryAfterSeconds }
     }
     if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") return { kind: "timeout" }
     return isOffline() ? { kind: "offline" } : { kind: "unreachable" }
@@ -234,6 +272,10 @@ const installInterceptors = (current: ApiState): void => {
   const { instance, tokenStore } = current
 
   instance.interceptors.request.use(async (config) => {
+    if (DEVICE_KEY_PATH.test(config.url ?? "")) {
+      const deviceKey = current.deviceKeyProvider?.() ?? null
+      if (deviceKey !== null) config.headers.set(DEVICE_KEY_HEADER, deviceKey)
+    }
     const mode = config.authMode
     if (mode === undefined) return config
     if (mode !== true) {
@@ -297,6 +339,7 @@ export const configureApi = (config: ApiConfig): void => {
     tokenStore: config.tokenStore,
     onSessionEnded: config.onSessionEnded,
     baseUrl,
+    deviceKeyProvider: config.deviceKeyProvider ?? null,
     refreshInFlight: null,
     endingSessions: new Map(),
   }

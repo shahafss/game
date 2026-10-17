@@ -1,10 +1,11 @@
 import type { SkillCard } from "@/types/skills"
-import type { EquipSlot, Item, WeaponType } from "@/types/item"
+import type { EquipSlot, Item, Rarity, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { CharacterStats } from "@/types/character"
 import type { MidRunSnapshot } from "@/types/save"
+import type { RunClaim } from "@/types/api"
 
 /**
  * Resolved equipped-weapon snapshot piped through cmd:start-run.
@@ -87,7 +88,7 @@ export interface BridgeEventMap {
   "run:input-reset": Record<string, never>
   /**
    * Emitted by RunScene.saveHeartbeatSnapshot() on every mid-run save, carrying the
-   * MidRunSnapshot that useGameplaySync saves with setActiveRun().
+   * MidRunSnapshot that useRunSync keeps in the run record and in `state.activeRun`.
    */
   "run:heartbeat": { snapshot: MidRunSnapshot }
   /**
@@ -101,28 +102,42 @@ export interface BridgeEventMap {
    */
   "run:special-cooldown": { remainingMs: number; cooldownMs: number }
   /**
-   * Loot just granted mid-run (a gear drop picked up, a chest opened, or a victory force-credit).
-   * `items` is [] for a chest opening. `snapshot` is taken AFTER the scene applied this
+   * Loot just collected mid-run (a gear drop picked up, a chest opened, a chest spill picked up,
+   * or a victory force-credit).
+   * `claims` names what the server must be asked to grant: one claim for a gear or elite drop,
+   * one for a whole chest when it opens, none for a chest spill (its chest claim covered it).
+   * `items` is the display copy: the spilled item of a spill pickup, or the items the full drop
+   * pool refused when a chest opened. `snapshot` is taken AFTER the scene applied this
    * collection, so `snapshot.collectedLoot` includes it and `snapshot.loot` no longer holds the
-   * collected drop or opened chest.
+   * collected drop or opened chest. `debugItems` is set only in DEV, for debug-spawned loot.
    * Invariants: (I1) the Vue sync applies the grant and stores `snapshot` as the active run in one
-   * synchronous handler, so both land in the same persisted write; (I2) spilled chest items that
-   * did not fit in the drop pool are in `items` of the same event; (I3) never emitted before
-   * run:started or after run:ended for the same run.
+   * synchronous handler, so the in-memory copy never shows the grant without the run that counts
+   * it; (I2) spilled chest items that did not fit in the drop pool are in `items` of the same
+   * event; (I3) never emitted before run:started or after run:ended for the same run.
    */
-  "run:loot-collected": { items: Item[]; gold: number; diamonds: number; snapshot: MidRunSnapshot }
-  "meta:item-upgraded": { itemBaseId: string; newLevel: number; success: boolean }
-  "meta:item-dismantled": { baseId: string; refunded: CurrencyDelta }
+  "run:loot-collected": {
+    claims: RunClaim[]
+    items: Item[]
+    gold: number
+    diamonds: number
+    snapshot: MidRunSnapshot
+    debugItems?: { baseId: string; rarity: Rarity }[]
+  }
   "cmd:pause": Record<string, never>
   "cmd:resume": Record<string, never>
+  /** The run lost its connection: pause until `cmd:connection-restored` (RunScene pause reason). */
+  "cmd:connection-lost": Record<string, never>
+  /** The connection is back: lift the connection pause; other pause reasons stay. */
+  "cmd:connection-restored": Record<string, never>
   "cmd:start-run": {
     stageId: StageId
     difficulty: Difficulty
+    /** The run's seed (32 hex characters). Every random draw that affects the result comes from it. */
+    seed: string
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
   }
   "cmd:sync-loadout": HeroLoadout
-  "cmd:restart-run": Record<string, never>
   "cmd:return-to-lobby": Record<string, never>
   "cmd:end-run": Record<string, never>
   "cmd:select-levelup-card": { cardKey: string }

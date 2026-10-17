@@ -1,11 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { defineComponent, nextTick, type PropType } from "vue"
-import { mount } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { resetProgress, setActiveRun, unlockStage } from "@/composables/useGameState"
+import { setActiveRun } from "@/composables/useGameState"
+import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
 import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
+import { playerMessageFor } from "@/data/playerMessages"
 import { STAGES } from "@/data/stages.config"
 import { spyOnBridge } from "../../helpers/bridgeHelpers"
 import type { StageId } from "@/types/ids"
@@ -16,6 +18,21 @@ type ViewedHandler = (stageId: StageId) => void
 const captured: { onViewedStageChange: ViewedHandler | undefined } = {
   onViewedStageChange: undefined,
 }
+
+// T040: the start flow is useRunSync's (server run, seed, loadout order); the view only asks for it.
+const runSyncMock = vi.hoisted(() => ({
+  startRun: vi.fn(),
+  resumeRun: vi.fn(),
+  surrenderRun: vi.fn(),
+  notice: { value: null as string | null },
+  clearNotice: vi.fn(),
+}))
+vi.mock("@/composables/useRunSync", () => ({
+  startRun: runSyncMock.startRun,
+  resumeRun: runSyncMock.resumeRun,
+  surrenderRun: runSyncMock.surrenderRun,
+  useRunSync: () => ({ notice: runSyncMock.notice, clearNotice: runSyncMock.clearNotice }),
+}))
 
 vi.mock("@/composables/useAuth", async () =>
   (await import("../../helpers/authStateMock")).authModuleMock()
@@ -45,16 +62,20 @@ vi.mock("@/components/meta/HeroSelectCarousel", () => ({
 }))
 
 import { HomeView } from "@/components/meta/HomeView"
+import { buildRunRandomFields } from "../../helpers/runRandomFixture"
 
 const LOCKED_STAGE_ID = STAGES[1].id
 const FIRST_STAGE_ID = STAGES[0].id
 
 let mountedWrapper: VueWrapper | null = null
 
-beforeEach(async () => {
-  await resetProgress()
+beforeEach(() => {
+  resetPlayerState()
   resetAuthMock()
   captured.onViewedStageChange = undefined
+  runSyncMock.startRun.mockReset()
+  runSyncMock.startRun.mockResolvedValue({ ok: true, runId: "run-1", seed: "seed" })
+  runSyncMock.notice.value = null
 })
 
 afterEach(() => {
@@ -69,7 +90,6 @@ const viewStage = async (stageId: StageId): Promise<void> => {
 
 describe("HomeView START button", () => {
   it("is disabled and starts nothing while a locked stage is viewed", async () => {
-    const startRunSpy = spyOnBridge("cmd:start-run")
     mountedWrapper = mount(HomeView)
 
     await viewStage(LOCKED_STAGE_ID)
@@ -77,7 +97,7 @@ describe("HomeView START button", () => {
     await button.trigger("click")
 
     expect(button.attributes("disabled")).toBeDefined()
-    expect(startRunSpy).not.toHaveBeenCalled()
+    expect(runSyncMock.startRun).not.toHaveBeenCalled()
   })
 
   it("is disabled before the carousel reports a viewed stage", () => {
@@ -86,7 +106,7 @@ describe("HomeView START button", () => {
     expect(mountedWrapper.get('[data-testid="start-battle"]').attributes("disabled")).toBeDefined()
   })
 
-  it("is enabled on an unlocked stage and starts the viewed stage", async () => {
+  it("is enabled on an unlocked stage and starts the viewed stage through startRun", async () => {
     const startRunSpy = spyOnBridge("cmd:start-run")
     mountedWrapper = mount(HomeView)
 
@@ -95,18 +115,19 @@ describe("HomeView START button", () => {
     await button.trigger("click")
 
     expect(button.attributes("disabled")).toBeUndefined()
-    expect(startRunSpy).toHaveBeenCalledTimes(1)
-    expect(startRunSpy.mock.calls[0][0].stageId).toBe(FIRST_STAGE_ID)
+    expect(runSyncMock.startRun).toHaveBeenCalledTimes(1)
+    expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ stageId: FIRST_STAGE_ID })
+    // The seed and the run session are useRunSync's: the view never emits the command itself.
+    expect(startRunSpy).not.toHaveBeenCalled()
   })
 
   it("is re-enabled reactively when the viewed stage gets unlocked", async () => {
-    const startRunSpy = spyOnBridge("cmd:start-run")
     mountedWrapper = mount(HomeView)
     await viewStage(LOCKED_STAGE_ID)
     const button = mountedWrapper.get('[data-testid="start-battle"]')
     expect(button.attributes("disabled")).toBeDefined()
 
-    unlockStage(LOCKED_STAGE_ID)
+    seedPlayerState({ unlockedStages: [FIRST_STAGE_ID, LOCKED_STAGE_ID] })
     await nextTick()
 
     expect(button.attributes("disabled")).toBeUndefined()
@@ -114,8 +135,74 @@ describe("HomeView START button", () => {
     // FR-017: the run uses the stage on screen, not the saved selectedStage (still stage_1).
     await button.trigger("click")
 
-    expect(startRunSpy).toHaveBeenCalledTimes(1)
-    expect(startRunSpy.mock.calls[0][0].stageId).toBe(LOCKED_STAGE_ID)
+    expect(runSyncMock.startRun).toHaveBeenCalledTimes(1)
+    expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ stageId: LOCKED_STAGE_ID })
+  })
+
+  it("passes the selected difficulty", async () => {
+    seedPlayerState({ selectedDifficulty: "hard" })
+    mountedWrapper = mount(HomeView)
+    await viewStage(FIRST_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+
+    expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ difficulty: "hard" })
+  })
+
+  it("shows why the run did not start", async () => {
+    runSyncMock.startRun.mockResolvedValue({
+      ok: false,
+      kind: "connection",
+      message: "No connection.",
+    })
+    mountedWrapper = mount(HomeView)
+    await viewStage(FIRST_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.get('[data-testid="start-error"]').text()).toBe("No connection.")
+  })
+
+  it("shows the connection-required message when the start is refused while not online", async () => {
+    runSyncMock.startRun.mockResolvedValue({
+      ok: false,
+      kind: "connection",
+      message: playerMessageFor("connection-required"),
+    })
+    mountedWrapper = mount(HomeView)
+    await viewStage(FIRST_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.get('[data-testid="start-error"]').text()).toBe(
+      "Connection required. Reconnect and try again."
+    )
+  })
+
+  it("ignores a second tap while the start is on its way", async () => {
+    runSyncMock.startRun.mockReturnValue(new Promise(() => undefined))
+    mountedWrapper = mount(HomeView)
+    await viewStage(FIRST_STAGE_ID)
+    const button = mountedWrapper.get('[data-testid="start-battle"]')
+
+    await button.trigger("click")
+    await button.trigger("click")
+
+    expect(runSyncMock.startRun).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the run notice (a late save, an expired report) and dismisses it on tap", async () => {
+    runSyncMock.notice.value = "Your last run's results were saved."
+    mountedWrapper = mount(HomeView)
+
+    const notice = mountedWrapper.get('[data-testid="run-notice"]')
+    expect(notice.text()).toBe("Your last run's results were saved.")
+
+    await notice.trigger("click")
+
+    expect(runSyncMock.clearNotice).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -133,6 +220,7 @@ const savedRun: MidRunSnapshot = {
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
+  ...buildRunRandomFields(),
 }
 
 describe("HomeView resume offer and account button", () => {

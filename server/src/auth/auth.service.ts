@@ -13,6 +13,7 @@ import type { AppConfig } from "../config/config"
 import { EMAIL_SENDER } from "../email/email-sender"
 import type { EmailSender } from "../email/email-sender"
 import { buildVerifyEmail } from "../email/templates"
+import { PlayerStateService } from "../player-core/player-state.service"
 import { EmailTokensService } from "./email-tokens.service"
 import { DUMMY_PASSWORD_HASH, PASSWORD_HASHER } from "./password"
 import type { PasswordHasher } from "./password"
@@ -32,7 +33,8 @@ export class AuthService {
     @Inject(EmailTokensService) private readonly emailTokens: EmailTokensService,
     @Inject(EMAIL_SENDER) private readonly emailSender: EmailSender,
     @Inject(CONFIG) private readonly config: AppConfig,
-    @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher
+    @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher,
+    @Inject(PlayerStateService) private readonly playerState: PlayerStateService
   ) {}
 
   private readonly logger = new Logger(AuthService.name)
@@ -44,13 +46,14 @@ export class AuthService {
         .insert(accounts)
         .values({ kind: "guest", createdAt: this.clock() })
         .returning()
+      await this.playerState.createInitial(tx, created.id)
       const createdSession = await this.sessions.create(created.id, "guest", tx)
       return { account: created, session: createdSession }
     })
     return this.issueTokenPair(account, session.sessionId, session.refreshToken)
   }
 
-  /** The only row -> AccountDto mapper: exactly the five public fields. */
+  /** The only row -> AccountDto mapper: exactly the public fields. */
   toAccountDto(row: AccountRow): AccountDto {
     return {
       id: row.id,
@@ -58,6 +61,9 @@ export class AuthService {
       email: row.email,
       emailVerified: row.emailVerifiedAt !== null,
       createdAt: row.createdAt.toISOString(),
+      // Placeholder until T043/T044 read it from player_states.progressed_at. It is true, not
+      // false, so a client never treats an account with progress as empty.
+      hasProgress: true,
     }
   }
 
@@ -154,6 +160,7 @@ export class AuthService {
         }
         throw error
       }
+      await this.playerState.createInitial(tx, created.id)
       const createdSession = await this.sessions.create(created.id, "email", tx)
       return { account: created, session: createdSession }
     })

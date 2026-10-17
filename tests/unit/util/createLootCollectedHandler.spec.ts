@@ -3,6 +3,7 @@ import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandl
 import { toItemId, toStageId } from "@/types/ids"
 import type { Item } from "@/types/item"
 import type { MidRunSnapshot } from "@/types/save"
+import { buildRunRandomFields } from "../../helpers/runRandomFixture"
 
 const makeItem = (id: string): Item => ({
   id: toItemId(id),
@@ -29,6 +30,7 @@ const snapshot: MidRunSnapshot = {
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
+  ...buildRunRandomFields(),
 }
 
 const makeDeps = (isRunLive: boolean) => ({
@@ -43,7 +45,7 @@ describe("createLootCollectedHandler", () => {
     const deps = makeDeps(true)
     const item = makeItem("a")
 
-    createLootCollectedHandler(deps)({ items: [item], gold: 5, diamonds: 1 })
+    createLootCollectedHandler(deps)({ claims: [{ kind: "gear", index: 2, wave: 5 }], items: [item], gold: 5, diamonds: 1 })
 
     expect(deps.ledger.recordItem).toHaveBeenCalledWith(item)
     expect(deps.ledger.recordCurrency).toHaveBeenCalledWith(5, 1)
@@ -51,13 +53,19 @@ describe("createLootCollectedHandler", () => {
     expect(deps.ledger.recordItem.mock.invocationCallOrder[0]).toBeLessThan(buildOrder)
     expect(deps.ledger.recordCurrency.mock.invocationCallOrder[0]).toBeLessThan(buildOrder)
     expect(deps.emit).toHaveBeenCalledTimes(1)
-    expect(deps.emit).toHaveBeenCalledWith({ items: [item], gold: 5, diamonds: 1, snapshot })
+    expect(deps.emit).toHaveBeenCalledWith({
+      claims: [{ kind: "gear", index: 2, wave: 5 }],
+      items: [item],
+      gold: 5,
+      diamonds: 1,
+      snapshot,
+    })
   })
 
   it("does not record currency when gold and diamonds are both 0", () => {
     const deps = makeDeps(true)
 
-    createLootCollectedHandler(deps)({ items: [makeItem("a")], gold: 0, diamonds: 0 })
+    createLootCollectedHandler(deps)({ claims: [], items: [makeItem("a")], gold: 0, diamonds: 0 })
 
     expect(deps.ledger.recordCurrency).not.toHaveBeenCalled()
     expect(deps.emit).toHaveBeenCalledTimes(1)
@@ -66,11 +74,34 @@ describe("createLootCollectedHandler", () => {
   it("records, builds and emits nothing when the run is not live (contract I3)", () => {
     const deps = makeDeps(false)
 
-    createLootCollectedHandler(deps)({ items: [makeItem("a")], gold: 5, diamonds: 1 })
+    createLootCollectedHandler(deps)({ claims: [], items: [makeItem("a")], gold: 5, diamonds: 1 })
 
     expect(deps.ledger.recordItem).not.toHaveBeenCalled()
     expect(deps.ledger.recordCurrency).not.toHaveBeenCalled()
     expect(deps.buildSnapshot).not.toHaveBeenCalled()
     expect(deps.emit).not.toHaveBeenCalled()
+  })
+
+  it("emits the claim list as a copy, and an empty list when the report has no claims", () => {
+    const deps = makeDeps(true)
+    const claims = [
+      { kind: "chest", index: 0, wave: 10 },
+      { kind: "elite", index: 1, wave: 11 },
+    ] as const
+
+    createLootCollectedHandler(deps)({ claims: [...claims], items: [], gold: 90, diamonds: 3 })
+    createLootCollectedHandler(deps)({ claims: [], items: [makeItem("s")], gold: 0, diamonds: 0 })
+
+    expect(deps.emit.mock.calls[0][0].claims).toEqual(claims)
+    expect(deps.emit.mock.calls[1][0].claims).toEqual([])
+  })
+
+  it("still records the display items of a report with no claims (chest spill pickup)", () => {
+    const deps = makeDeps(true)
+    const spillItem = makeItem("spill")
+
+    createLootCollectedHandler(deps)({ claims: [], items: [spillItem], gold: 0, diamonds: 0 })
+
+    expect(deps.ledger.recordItem).toHaveBeenCalledWith(spillItem)
   })
 })

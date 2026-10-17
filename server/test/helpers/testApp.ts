@@ -5,6 +5,7 @@ import { AppModule } from "../../src/app.module"
 import { AccessTokensService } from "../../src/auth/access-tokens.service"
 import { SessionsService } from "../../src/auth/sessions.service"
 import { CLOCK } from "../../src/common/clock"
+import { PlayerStateService } from "../../src/player-core/player-state.service"
 import type { Clock } from "../../src/common/clock"
 import { configureApp } from "../../src/configure-app"
 import { CONFIG } from "../../src/config/config"
@@ -24,6 +25,8 @@ export const TEST_CONFIG: AppConfig = {
   allowedOrigins: ["http://localhost:5173"],
   jwtAccessSecret: "test-secret-test-secret-test-secret-test-secret-",
   trustProxy: 1,
+  rateLimitProfile: "default",
+  devTools: false,
   email: { mode: "console", resendApiKey: null, from: null },
 }
 
@@ -34,6 +37,8 @@ export interface TestAppOptions {
   imports?: NonNullable<ModuleMetadata["imports"]>
   config?: Partial<AppConfig>
   clock?: Clock
+  /** Replaces providers of the real modules (for example the upgrade roll source). */
+  overrides?: { token: unknown; value: unknown }[]
 }
 
 export interface TestSession {
@@ -48,7 +53,10 @@ export interface TestApp {
   http: ReturnType<typeof request.agent>
   db: TestDb["db"]
   clock: Clock
-  /** Inserts an account and a session through the services and returns a signed-in caller. */
+  /**
+   * Inserts an account with its starting player state and a session through the services and
+   * returns a signed-in caller.
+   */
   createSession: (kind: AccountKind) => Promise<TestSession>
   outbox: InMemoryEmailSender["outbox"]
   close: () => Promise<void>
@@ -62,10 +70,14 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   const clock: Clock = options.clock ?? (() => new Date())
   const emailSender = new InMemoryEmailSender()
 
-  const moduleRef = await Test.createTestingModule({
-    imports: [AppModule, ...(options.imports ?? [])],
+  const builder = Test.createTestingModule({
+    imports: [AppModule.forRoot(config), ...(options.imports ?? [])],
     controllers: options.controllers ?? [],
   })
+  for (const override of options.overrides ?? []) {
+    builder.overrideProvider(override.token).useValue(override.value)
+  }
+  const moduleRef = await builder
     .overrideProvider(CONFIG)
     .useValue(config)
     .overrideProvider(DB)
@@ -82,8 +94,11 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
 
   const sessionsService = app.get(SessionsService)
   const accessTokens = app.get(AccessTokensService)
+  const playerState = app.get(PlayerStateService)
   const createSession = async (kind: AccountKind): Promise<TestSession> => {
     const accountId = await insertAccount(testDb.db, kind, clock())
+    // Every account has a player state from its creation (feature 007).
+    await testDb.db.transaction((tx) => playerState.createInitial(tx, accountId))
     const { sessionId, refreshToken } = await sessionsService.create(accountId, kind)
     const { token } = accessTokens.issue({ accountId, sessionId, kind })
     return { accountId, sessionId, accessToken: token, refreshToken }

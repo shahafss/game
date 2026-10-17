@@ -2,7 +2,7 @@ import { computed, defineComponent, ref } from "vue"
 import { css, cx, keyframes } from "@emotion/css"
 import type { Item, Rarity } from "@/types/item"
 import type { ItemId } from "@/types/ids"
-import { MAX_ITEM_LEVEL, RARITIES } from "@/types/item"
+import { MAX_ITEM_LEVEL } from "@/types/item"
 import {
   colors,
   fontSize,
@@ -20,9 +20,10 @@ import { ItemCard } from "@/components/meta/ItemCard"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { useEnhancement } from "@/composables/useEnhancement"
-import type { UpgradeErrorReason, UpgradeResult } from "@/composables/useEnhancement"
-import { listItemBases } from "@/data/items.catalog"
+import type { UpgradeResult } from "@/composables/useEnhancement"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 
 type ResultFlavor = "success" | "failure-demoted" | "failure-held" | "error"
 
@@ -38,6 +39,7 @@ export const EnhancementView = defineComponent({
   setup() {
     const gameState = useGameState()
     const enhancement = useEnhancement()
+    const actions = usePlayerActions()
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
       useEquipWithTransfer()
 
@@ -80,25 +82,12 @@ export const EnhancementView = defineComponent({
       }, 2200)
     }
 
-    const errorReasonCopy = (reason: UpgradeErrorReason): string => {
-      switch (reason) {
-        case "max-level":
-          return "This item is already max level."
-        case "insufficient-diamonds":
-          return "Not enough diamonds."
-        case "item-not-found":
-          return "Item no longer exists."
-        default:
-          return "Something went wrong."
-      }
-    }
-
     const describeResult = (result: UpgradeResult, item: Item): void => {
       if (result.kind === "error") {
         showBanner({
           flavor: "error",
           title: "Cannot Upgrade",
-          subtitle: errorReasonCopy(result.reason),
+          subtitle: result.message,
         })
         return
       }
@@ -125,11 +114,11 @@ export const EnhancementView = defineComponent({
       })
     }
 
-    const handleUpgrade = (): void => {
+    const handleUpgrade = async (): Promise<void> => {
       const item = selectedItem.value
       if (!item) return
       rollingForItemId.value = item.id
-      const result = enhancement.upgradeItem(item.id)
+      const result = await enhancement.upgradeItem(item.id)
       describeResult(result, item)
       if (result.kind === "success") {
         successBurstKey.value += 1
@@ -140,15 +129,15 @@ export const EnhancementView = defineComponent({
       }, 700)
     }
 
-    const handleDismantle = (): void => {
+    const handleDismantle = async (): Promise<void> => {
       const item = selectedItem.value
       if (!item) return
-      const result = enhancement.dismantleItem(item.id)
+      const result = await enhancement.dismantleItem(item.id)
       if (result.kind === "error") {
         showBanner({
           flavor: "error",
           title: "Dismantle Failed",
-          subtitle: errorReasonCopy(result.reason),
+          subtitle: result.message,
         })
         return
       }
@@ -167,18 +156,20 @@ export const EnhancementView = defineComponent({
       return heroEquipped[item.slot] === item.id
     })
 
-    const toggleEquipFor = (item: Item): void => {
+    const toggleEquipFor = async (item: Item): Promise<void> => {
       const heroEquipped = gameState.state.heroEquipment[gameState.state.selectedHeroId] ?? {}
       const currentlyEquipped = heroEquipped[item.slot] === item.id
       if (currentlyEquipped) {
-        gameState.unequipSlot(item.slot)
-        showBanner({
-          flavor: "failure-held",
-          title: "Unequipped",
-          subtitle: `${item.baseId} returned to inventory.`,
-        })
+        const outcome = await actions.unequip(gameState.state.selectedHeroId, item.slot)
+        if (outcome.ok) {
+          showBanner({
+            flavor: "failure-held",
+            title: "Unequipped",
+            subtitle: `${item.baseId} returned to inventory.`,
+          })
+        }
       } else {
-        const equipped = requestEquip(item.id)
+        const equipped = await requestEquip(item.id)
         if (equipped) {
           showBanner({
             flavor: "success",
@@ -192,33 +183,18 @@ export const EnhancementView = defineComponent({
     const handleToggleEquip = (): void => {
       const item = selectedItem.value
       if (!item) return
-      toggleEquipFor(item)
+      void toggleEquipFor(item)
     }
 
     const handleCardEquipToggle = (item: Item): void => {
-      toggleEquipFor(item)
-    }
-
-    const grantDebugItem = (): void => {
-      const bases = listItemBases()
-      const base = bases[Math.floor(Math.random() * bases.length)]
-      const rarity: Rarity = RARITIES[Math.floor(Math.random() * RARITIES.length)]
-      const created = gameState.addNewItem({ baseId: base.baseId, rarity })
-      selectedItemId.value = created.id
-    }
-
-    const grantDebugDiamonds = (): void => {
-      gameState.addCurrency({ diamonds: 25 })
-    }
-
-    const grantDebugGold = (): void => {
-      gameState.addCurrency({ gold: 500 })
+      void toggleEquipFor(item)
     }
 
     return () => {
       const item = selectedItem.value
       const previewValue = preview.value
       const banner = resultBanner.value
+      const itemIsLocked = item !== null && gameState.isItemLocked(item.id)
       const itemIsRolling = item !== null && rollingForItemId.value === item.id
       const burstKey = successBurstKey.value
       const burstLevel = successBurstLevel.value
@@ -248,19 +224,6 @@ export const EnhancementView = defineComponent({
                   onEquipToggle={handleCardEquipToggle}
                 />
               </div>
-              {import.meta.env.DEV && (
-                <div class={debugRowStyle}>
-                  <Button variant="ghost" size="sm" onClick={grantDebugItem}>
-                    + Random Item
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
-                    + 25 Diamonds
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugGold}>
-                    + 500 Gold
-                  </Button>
-                </div>
-              )}
             </div>
 
             <aside class={anvilColumnStyle}>
@@ -330,7 +293,8 @@ export const EnhancementView = defineComponent({
                   variant="primary"
                   size="lg"
                   fullWidth
-                  disabled={!item || previewValue?.canAttempt !== true}
+                  disabled={!item || itemIsLocked || previewValue?.canAttempt !== true}
+                  pending={actions.isPending("enhancement")}
                   onClick={handleUpgrade}
                 >
                   {item && item.level >= MAX_ITEM_LEVEL ? "Max Level" : "Upgrade"}
@@ -339,7 +303,8 @@ export const EnhancementView = defineComponent({
                   variant="secondary"
                   size="md"
                   fullWidth
-                  disabled={!item}
+                  disabled={!item || itemIsLocked}
+                  pending={actions.isPending("equipment")}
                   onClick={handleToggleEquip}
                 >
                   {isSelectedEquipped.value ? "Unequip" : "Equip"}
@@ -348,12 +313,14 @@ export const EnhancementView = defineComponent({
                   variant="danger"
                   size="md"
                   fullWidth
-                  disabled={!item}
+                  disabled={!item || itemIsLocked}
+                  pending={actions.isPending("enhancement")}
                   onClick={handleDismantle}
                 >
                   Dismantle
                 </Button>
               </div>
+              <PlayerActionNotice scope="equipment" />
             </aside>
           </section>
 
@@ -367,11 +334,11 @@ export const EnhancementView = defineComponent({
           {pendingTransfer.value && (
             <TransferConfirmModal
               ownerId={pendingTransfer.value.ownerId}
-              onConfirm={() => {
+              onConfirm={async () => {
                 const transferredItemId = pendingTransfer.value?.itemId
-                confirmTransfer()
+                const transferred = await confirmTransfer()
                 const item = transferredItemId ? gameState.findItem(transferredItemId) : undefined
-                if (item) {
+                if (transferred && item) {
                   showBanner({
                     flavor: "success",
                     title: "Transferred",
@@ -499,14 +466,6 @@ const inventoryScrollStyle = css({
     background: colors.border,
     borderRadius: radius.pill,
   },
-})
-
-const debugRowStyle = css({
-  display: "flex",
-  gap: spacing.sm,
-  flexWrap: "wrap",
-  paddingTop: spacing.sm,
-  borderTop: `0.125rem dashed ${colors.border}`,
 })
 
 const pulseAnim = keyframes({

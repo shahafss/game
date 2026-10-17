@@ -12,7 +12,8 @@ export interface LootCollectedHandlerDeps {
 
 /**
  * The single loot report handler of a run. Records the collection in the ledger FIRST, then
- * builds the snapshot (so it already counts this collection), then emits `run:loot-collected`.
+ * builds the snapshot (so it already counts this collection), then emits `run:loot-collected`
+ * with the report's claims.
  */
 export const createLootCollectedHandler =
   (deps: LootCollectedHandlerDeps): LootCollectedCallback =>
@@ -21,6 +22,7 @@ export const createLootCollectedHandler =
     for (const item of loot.items) deps.ledger.recordItem(item)
     if (loot.gold !== 0 || loot.diamonds !== 0) deps.ledger.recordCurrency(loot.gold, loot.diamonds)
     deps.emit({
+      claims: [...loot.claims],
       items: [...loot.items],
       gold: loot.gold,
       diamonds: loot.diamonds,

@@ -4,11 +4,7 @@ import {
   loadAuthRecord,
   updateAuthRecord,
   createPreferencesTokenStore,
-  loadSave,
-  persistSave,
-  wipeSave,
 } from "@/composables/usePersistence"
-import { createEmptySave } from "@/types/save"
 import type { AccountDto } from "@/types/api"
 import type { TokenSetV1 } from "@/types/auth"
 
@@ -24,6 +20,7 @@ const guestAccount: AccountDto = {
   email: null,
   emailVerified: false,
   createdAt: "2026-10-13T10:00:00.000Z",
+  hasProgress: false,
 }
 
 const tokenSet: TokenSetV1 = {
@@ -44,6 +41,30 @@ describe("loadAuthRecord", () => {
   it("returns the defaults for corrupt JSON", async () => {
     await setRaw(AUTH_KEY, "NOT_JSON{")
     expect(await loadAuthRecord()).toEqual(DEFAULT_RECORD)
+  })
+
+  it("keeps hasProgress, and treats a missing or invalid value as true (research R11)", async () => {
+    await setRaw(
+      AUTH_KEY,
+      JSON.stringify({ ...DEFAULT_RECORD, account: { ...guestAccount, hasProgress: true } })
+    )
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(true)
+
+    await setRaw(
+      AUTH_KEY,
+      JSON.stringify({ ...DEFAULT_RECORD, account: { ...guestAccount, hasProgress: false } })
+    )
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(false)
+
+    const { hasProgress: _omitted, ...legacyAccount } = guestAccount
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, account: legacyAccount }))
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(true)
+
+    await setRaw(
+      AUTH_KEY,
+      JSON.stringify({ ...DEFAULT_RECORD, account: { ...guestAccount, hasProgress: "no" } })
+    )
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(true)
   })
 
   it("drops an account with an empty id but keeps the other fields", async () => {
@@ -143,30 +164,20 @@ describe("createPreferencesTokenStore", () => {
   })
 })
 
-describe("save isolation", () => {
-  it("wipeSave leaves all three auth keys in place", async () => {
+// Feature 007 T026: there is no save to isolate from anymore (SaveFileV1 is retired); the old
+// "save isolation" cases that called persistSave, loadSave and wipeSave are deleted. What is left to
+// guard is that the auth writes leave the legacy save key (read only by T050) alone.
+describe("legacy save isolation", () => {
+  it("auth writes leave the legacy save key as it was", async () => {
+    const legacySave = JSON.stringify({ version: 1, gold: 321, diamonds: 7 })
+    await setRaw("gem-survivor.save.v1", legacySave)
+
     const store = createPreferencesTokenStore()
     await store.save(tokenSet)
     await store.addPendingRevocation("r1")
-    await updateAuthRecord({ welcomeSeen: true })
-    await persistSave({ ...createEmptySave(), gold: 5 })
-
-    await wipeSave()
-
-    expect(await getRaw(AUTH_KEY)).not.toBeNull()
-    expect(await getRaw(TOKENS_KEY)).not.toBeNull()
-    expect(await getRaw(PENDING_KEY)).not.toBeNull()
-    expect((await loadSave()).gold).toBe(0)
-  })
-
-  it("loadSave of an existing V1 save is unchanged when the auth keys exist (SC-007)", async () => {
-    const save = { ...createEmptySave(), gold: 321, diamonds: 7 }
-    await persistSave(save)
-    const before = await loadSave()
-
-    await createPreferencesTokenStore().save(tokenSet)
     await updateAuthRecord({ welcomeSeen: true, account: guestAccount })
+    await store.clear()
 
-    expect(await loadSave()).toEqual(before)
+    expect(await getRaw("gem-survivor.save.v1")).toBe(legacySave)
   })
 })

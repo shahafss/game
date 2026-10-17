@@ -7,11 +7,15 @@ import type { EndedSessionCode } from "@/api/http"
 import type { ApiFailure } from "@/api/client"
 import * as authApi from "@/api/auth"
 import { buildTokenSet } from "@/api/tokenSet"
+import { useGameState } from "@/composables/useGameState"
+import { abandonForAccountSwitch } from "@/composables/useRunSync"
 import {
   createPreferencesTokenStore,
   loadAuthRecord,
+  loadOrCreateDeviceRecord,
   updateAuthRecord,
 } from "@/composables/usePersistence"
+import { randomUuid } from "@/api/uuid"
 import type { AccountDto, TokenPairResponse } from "@/types/api"
 import type {
   AuthAction,
@@ -49,7 +53,61 @@ let flushingPending = false
 // generation belongs to a replaced or ended session and is dropped (research R11).
 let sessionGeneration = 0
 
+// The install's device key (feature 007, research R6), cached for the synchronous provider that
+// http.ts reads on every /player, /runs and /dev request. It is loaded before auth reports ready,
+// so no state request leaves without it.
+let cachedDeviceKey: string | null = null
+// Used when storage is unreadable. Module-level, so installing auth again in the same page load
+// (a remount) keeps the key the run already started with.
+let fallbackDeviceKey: string | null = null
+
+const loadDeviceKey = async (): Promise<void> => {
+  try {
+    cachedDeviceKey = (await loadOrCreateDeviceRecord()).deviceKey
+  } catch {
+    // Unreadable storage: a key that lasts for this page load keeps the run routes usable.
+    fallbackDeviceKey ??= randomUuid()
+    cachedDeviceKey = fallbackDeviceKey
+  }
+}
+
 const isActive = (installId: number): boolean => installId > 0 && activeInstall === installId
+
+/**
+ * Marks a change of the signed-in account (feature 007, FR-021, FR-023). The player's state
+ * belongs to the account, so the game state is cleared at once, and the new account's state is
+ * fetched when a session exists. An answer to a fetch that started before this call is dropped.
+ */
+const bumpSessionGeneration = (options: { fetchState: boolean }): void => {
+  sessionGeneration += 1
+  const game = useGameState()
+  game.clearState()
+  if (options.fetchState) void game.refresh().catch(() => undefined)
+}
+
+/** The longest a sign-in or sign-out waits for the old account's run to be wrapped up. */
+const ABANDON_RUN_TIMEOUT_MS = 5_000
+
+/**
+ * Best effort, and with the old session (feature 007, T039): before the session changes, the run
+ * of the account being left sends its pending claims and is abandoned. A failure or a slow server
+ * never blocks the switch; the run expires on its own after 24 hours.
+ */
+const abandonRunBeforeSwitch = async (): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      abandonForAccountSwitch(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ABANDON_RUN_TIMEOUT_MS)
+      }),
+    ])
+  } catch {
+    // best effort
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -96,8 +154,13 @@ const runUserAction = async (
  * as seen and forgets why the previous session ended.
  */
 const storeSession = async (pair: TokenPairResponse): Promise<void> => {
+  // An upgrade keeps the account: its state stays, and only late background results are dropped.
+  const sameAccount = hasSession.value && account.value?.id === pair.account.id
+  // Another account replaces this one: its run is wrapped up while the old tokens still work.
+  if (hasSession.value && !sameAccount) await abandonRunBeforeSwitch()
   await tokenStore.save(buildTokenSet(pair))
-  sessionGeneration += 1
+  if (sameAccount) sessionGeneration += 1
+  else bumpSessionGeneration({ fetchState: true })
   const record = await updateAuthRecord({
     account: pair.account,
     welcomeSeen: true,
@@ -115,7 +178,7 @@ const storeSession = async (pair: TokenPairResponse): Promise<void> => {
 const clearSession = async (): Promise<void> => {
   const record = await updateAuthRecord({ account: null, endedReason: null })
   await tokenStore.clear()
-  sessionGeneration += 1
+  bumpSessionGeneration({ fetchState: false })
   hasSession.value = false
   applyRecord(record)
 }
@@ -172,11 +235,17 @@ const flushPendingRevocations = async (): Promise<void> => {
 const onSessionEnded = async (code: EndedSessionCode): Promise<void> => {
   // The ended session is gone either way, so late results for it must be dropped, even when a
   // newer set from another tab is already stored.
-  sessionGeneration += 1
-  if ((await tokenStore.load()) !== null) return
+  bumpSessionGeneration({ fetchState: false })
+  if ((await tokenStore.load()) !== null) {
+    void useGameState()
+      .refresh()
+      .catch(() => undefined)
+    return
+  }
   const record = await updateAuthRecord({
     account: null,
-    endedReason: code === "SESSION_EXPIRED" ? "expired" : null,
+    // An "expired" reason that is already shown is not replaced by a later invalid session.
+    endedReason: code === "SESSION_EXPIRED" || endedReason.value === "expired" ? "expired" : null,
   })
   hasSession.value = false
   applyRecord(record)
@@ -185,6 +254,7 @@ const onSessionEnded = async (code: EndedSessionCode): Promise<void> => {
 const initialize = async (installId: number): Promise<void> => {
   let tokens: TokenSetV1 | null = null
   try {
+    await loadDeviceKey()
     let record = await loadAuthRecord()
     tokens = await tokenStore.load()
     if (!isActive(installId)) return
@@ -223,8 +293,10 @@ export const installAuth = (): (() => void) => {
   lastError.value = null
   flushingPending = false
 
+  cachedDeviceKey = null
   configureApi({
     tokenStore,
+    deviceKeyProvider: () => cachedDeviceKey,
     onSessionEnded: (code) => {
       void onSessionEnded(code).catch(() => undefined)
     },
@@ -282,7 +354,7 @@ const continueAsGuest = (): Promise<boolean> =>
         .deleteAccount({}, { accessToken: result.data.accessToken })
         .catch(() => undefined)
       if (!isActive(installId)) return false
-      sessionGeneration += 1
+      bumpSessionGeneration({ fetchState: true })
       hasSession.value = true
       applyRecord(await updateAuthRecord({ welcomeSeen: true, endedReason: null }))
       return true
@@ -389,6 +461,7 @@ const signOut = (): Promise<boolean> => {
   const cleared = runUserAction("signOut", async () => {
     if (status.value !== "email") return false
     refreshToken = (await tokenStore.load())?.refreshToken ?? null
+    await abandonRunBeforeSwitch()
     await clearSession()
     return true
   })

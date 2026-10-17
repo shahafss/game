@@ -66,7 +66,7 @@ export class DamageNumberSystem {
     if (!slot) return
 
     const { text } = slot
-    const jitter = (Math.random() - 0.5) * SPAWN_JITTER_X * 2
+    const jitter = (Math.random() - 0.5) * SPAWN_JITTER_X * 2 // visual-only random
 
     text.setText(isCrit ? `${amount}!` : `${amount}`)
     text.setColor(isCrit ? CRIT_COLOR : NORMAL_COLOR)

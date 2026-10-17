@@ -42,7 +42,7 @@ export class HitscanLightning implements AttackStrategy {
       firstBoss ?? nearest(origin, enemies.all, isEnemyAlive, enemyPosition, rangeSq)
     if (!firstTarget) return
 
-    const crit = Math.random() < player.critChance
+    const crit = ctx.random() < player.critChance
     const damage = Math.max(
       1,
       Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))

@@ -1,0 +1,1110 @@
+import { nextTick, readonly, ref, watch } from "vue"
+import {
+  abandonRun,
+  claimLoot,
+  endRun,
+  pingRun,
+  resumeRun as resumeRunRequest,
+  startRun as startRunRequest,
+} from "@/api/runs"
+import type { ApiFailure, ApiResult } from "@/api/client"
+import { errorDetails } from "@/api/errorDetails"
+import { randomUuid } from "@/api/uuid"
+import {
+  applyServerState,
+  clearActiveRun,
+  getStateEpoch,
+  mergeRunGrant,
+  refresh,
+  setActiveRun,
+  useGameState,
+} from "@/composables/useGameState"
+import { useAuth } from "@/composables/useAuth"
+import { useConnection } from "@/composables/useConnection"
+import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
+import {
+  clearActiveRunRecord,
+  loadActiveRunRecord,
+  saveActiveRunRecord,
+} from "@/composables/usePersistence"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { useRunSession } from "@/composables/useRunSession"
+import { playerMessageFor } from "@/data/playerMessages"
+import { notResumableMessage, RUN_MESSAGES } from "@/data/runMessages"
+import { phaserBridge } from "@/game/PhaserBridge"
+import type {
+  ApiErrorCode,
+  EndRunRequest,
+  RunClaim,
+  RunNotResumableReason,
+  RunResultDto,
+} from "@/types/api"
+import type { BridgeEventMap } from "@/types/events"
+import type { Rarity } from "@/types/item"
+import type { StageId } from "@/types/ids"
+import type { ActiveRunRecordV1 } from "@/types/save"
+import type { Difficulty } from "@/types/stages"
+
+// The client side of a server-owned run (feature 007, research R6, contracts/client-state.md).
+// It starts, resumes, claims for, ends and abandons runs on the server, and keeps the one local
+// record (`ActiveRunRecordV1`) that makes sure nothing collected or reported is lost.
+// Phaser only reports what happened (`run:*`); every grant is the server's answer to a request
+// made here.
+
+// ─── Tuning ──────────────────────────────────────────────────────────────────
+
+/** Claim requests in flight at once. */
+const MAX_CLAIMS_IN_FLIGHT = 6
+/** How long the end report waits for pending claims (the 005 FR-010b victory budget). */
+const CLAIM_WAIT_MS = 3_000
+/** After this long without a delivered end report, the game goes back to the lobby. */
+const END_REPORT_WINDOW_MS = 15_000
+/** Pause between end report attempts inside that window. */
+const END_RETRY_MS = 2_000
+/** After this many INTERNAL answers in a row, a claim or end report is given up on. */
+const MAX_CONSECUTIVE_INTERNAL = 3
+/** Used for a 429 that carries no usable Retry-After. */
+const DEFAULT_RATE_LIMIT_WAIT_SECONDS = 5
+/** A run that is going and not paused by the player pings this often (research R6). */
+const PING_INTERVAL_MS = 15_000
+/** Waits between /health probes after the connection was lost; the last value repeats (R9). */
+const PROBE_BACKOFF_MS: readonly number[] = [2_000, 4_000, 8_000, 15_000]
+
+// ─── Public types ────────────────────────────────────────────────────────────
+
+/**
+ * The result screen's data. `saving`: the end report is on its way. `saved`: `result` holds the
+ * server's numbers. `unavailable`: no numbers will come now (the report was deferred, or the
+ * server no longer had the run); the game goes back to the lobby and `notice` says why.
+ */
+export interface RunSyncResult {
+  /** Increments per run end so equal consecutive results still notify watchers. */
+  seq: number
+  phase: "saving" | "saved" | "unavailable"
+  victory: boolean
+  result: RunResultDto | null
+}
+
+export type RunStartFailureKind = "not-ready" | "busy" | "connection" | "refused" | "run-active"
+
+export type StartRunOutcome =
+  | { ok: true; runId: string; seed: string }
+  | { ok: false; kind: "run-active"; message: string; runId: string; sameDevice: boolean }
+  | { ok: false; kind: Exclude<RunStartFailureKind, "run-active">; message: string }
+
+export interface StartRunOptions {
+  /** The stage to run; default is the account's selected stage. */
+  stageId?: StageId
+  difficulty?: Difficulty
+}
+
+export type ResumeOutcome =
+  | { ok: true }
+  | { ok: false; kind: "no-record" | "connection"; message: string }
+  | { ok: false; kind: "not-resumable"; message: string; reason: RunNotResumableReason }
+
+export type SurrenderOutcome =
+  | { ok: true; saved: boolean }
+  | { ok: false; kind: "no-record"; message: string }
+
+export type DebugItemClaimer = (runId: string, items: DebugItem[]) => Promise<void> | void
+export interface DebugItem {
+  baseId: string
+  rarity: Rarity
+}
+
+// ─── Shared state ────────────────────────────────────────────────────────────
+
+const lastRunResult = ref<RunSyncResult | null>(null)
+/** The newest message the player should read (a fallback, a refusal or a late "saved"). */
+const notice = ref<string | null>(null)
+
+/** The local record, once loaded. `undefined` until the first read of this install. */
+let record: ActiveRunRecordV1 | null | undefined
+let writeChain: Promise<void> = Promise.resolve()
+/** The run Phaser is playing now, or null. Heartbeats and claims only count while it is set. */
+let liveRun: { stageId: StageId; difficulty: Difficulty } | null = null
+const claimsInFlight = new Map<string, Promise<void>>()
+let rateLimitTimer: ReturnType<typeof setTimeout> | null = null
+let claimWaiters: Array<() => void> = []
+let endDelivery: Promise<void> | null = null
+/** True from `run:ended` until the 15 seconds are over or the report is delivered. */
+let endWindowOpen = false
+let endWindowTimer: ReturnType<typeof setTimeout> | null = null
+let startInFlight = false
+/** Consecutive INTERNAL answers per claim key, and for the end report. Any other outcome resets. */
+const claimInternalCounts = new Map<string, number>()
+let endInternalCount = 0
+/** True while `surrenderRun` itself waits for the report: its caller shows the outcome. */
+let surrenderWaiting = false
+let debugItemClaimer: DebugItemClaimer | null = null
+let activeDisposer: (() => void) | null = null
+/** Ping timer, and the state epoch of the run it belongs to (an account switch ends both). */
+let pingTimer: ReturnType<typeof setInterval> | null = null
+let pingInFlight = false
+let liveRunEpoch = 0
+/** True from `run:paused` to `run:resumed`: the player's own pause does not ping. */
+let playerPaused = false
+/** Identifies the current recovery loop; an older loop that wakes up leaves quietly. */
+let recoveryId = 0
+
+// ─── The record ──────────────────────────────────────────────────────────────
+
+export const claimKey = (claim: RunClaim): string => `${claim.kind}:${claim.index}`
+
+const currentAccountId = (): string | null => useAuth().account.value?.id ?? null
+
+const persist = (): Promise<void> => {
+  const toWrite = record ?? null
+  writeChain = writeChain
+    .then(() => (toWrite === null ? clearActiveRunRecord() : saveActiveRunRecord(toWrite)))
+    .catch(() => undefined)
+  return writeChain
+}
+
+const setRecord = (next: ActiveRunRecordV1 | null): void => {
+  record = next
+}
+
+/**
+ * Reads the record on first use. A record of another account is ignored and deleted (FR-023), so
+ * what this returns always belongs to the signed-in account.
+ */
+const loadRecord = async (): Promise<ActiveRunRecordV1 | null> => {
+  if (record === undefined) record = await loadActiveRunRecord()
+  const accountId = currentAccountId()
+  if (record !== null && accountId !== null && record.accountId !== accountId) {
+    setRecord(null)
+    clearActiveRun()
+    await persist()
+  }
+  return record
+}
+
+const hasPendingWork = (current: ActiveRunRecordV1 | null): boolean =>
+  current !== null && (current.pendingClaims.length > 0 || current.pendingEnd !== null)
+
+/** Deletes a record that has nothing left to send and is not a run in progress. */
+const deleteRecordIfFinished = (): void => {
+  if (record && record.status === "ending" && !hasPendingWork(record)) {
+    setRecord(null)
+    void persist()
+  }
+}
+
+// ─── Small helpers ───────────────────────────────────────────────────────────
+
+const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+const isNetworkFailure = (failure: ApiFailure): boolean =>
+  failure.kind === "unreachable" ||
+  failure.kind === "timeout" ||
+  failure.kind === "offline" ||
+  failure.kind === "disabled"
+
+const SESSION_CODES: readonly ApiErrorCode[] = ["SESSION_INVALID", "SESSION_EXPIRED"]
+
+/**
+ * Codes that say nothing about the request itself (a busy or failing server, an expired token or
+ * session): send it again later. Everything else a /runs endpoint can answer is final: CLAIM_REFUSED,
+ * RUN_NOT_ACTIVE, RUN_OTHER_DEVICE and VALIDATION_FAILED are handled where they arrive.
+ */
+const RETRYABLE_CODES: readonly ApiErrorCode[] = ["RATE_LIMITED", "INTERNAL", "TOKEN_EXPIRED", ...SESSION_CODES]
+
+/** Failures that say nothing about the request itself: send it again later. */
+const isRetryable = (failure: ApiFailure): boolean =>
+  isNetworkFailure(failure) || (failure.kind === "api" && RETRYABLE_CODES.includes(failure.body.code))
+
+const report = <T>(result: ApiResult<T>): ApiResult<T> => {
+  useConnection().reportResult(result)
+  return result
+}
+
+const failureMessage = (failure: ApiFailure): string =>
+  failure.kind === "api" ? playerMessageFor(failure.body.code) : playerMessageFor(failure.kind)
+
+const returnToLobby = (): void => {
+  useRunSession().endRun()
+  try {
+    phaserBridge.emit("cmd:return-to-lobby", {})
+  } catch (error) {
+    console.error("useRunSync: cmd:return-to-lobby handler threw", error)
+  }
+}
+
+const notifyClaimWaiters = (): void => {
+  if (record && record.pendingClaims.length > 0) return
+  const waiters = claimWaiters
+  claimWaiters = []
+  for (const wake of waiters) wake()
+}
+
+/** Resolves when no claim is pending, or after `timeoutMs`, whichever comes first. */
+const waitForClaims = (timeoutMs: number): Promise<void> => {
+  if (!record || record.pendingClaims.length === 0) return Promise.resolve()
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, timeoutMs)
+    function done(): void {
+      clearTimeout(timer)
+      claimWaiters = claimWaiters.filter((wake) => wake !== done)
+      resolve()
+    }
+    claimWaiters.push(done)
+  })
+}
+
+// ─── Claims ──────────────────────────────────────────────────────────────────
+
+/** The run is over on the server although this device still plays it (abandoned elsewhere). */
+const endedElsewhere = (announce: boolean): void => {
+  liveRun = null
+  clearEndWindow()
+  setRecord(null)
+  void persist()
+  clearActiveRun()
+  notifyClaimWaiters()
+  // After an account switch only the old record is closed: the new account hears nothing (FR-023).
+  if (!announce) return
+  notice.value = RUN_MESSAGES.endedElsewhere
+  returnToLobby()
+  void refresh()
+}
+
+const dropClaim = (claim: RunClaim): void => {
+  if (!record) return
+  const key = claimKey(claim)
+  setRecord({ ...record, pendingClaims: record.pendingClaims.filter((p) => claimKey(p) !== key) })
+}
+
+const sendClaim = (runId: string, claim: RunClaim): Promise<void> => {
+  const key = claimKey(claim)
+  const running = claimsInFlight.get(key)
+  if (running) return running
+  const job = (async (): Promise<void> => {
+    const epoch = getStateEpoch()
+    const result = report(await claimLoot(runId, claim))
+    claimsInFlight.delete(key)
+    if (!record || record.runId !== runId) return
+    // The account changed while the request was out: the old record is cleaned up, but nothing
+    // reaches the new account's notices, and nothing more is sent with its session (FR-023).
+    const switched = epoch !== getStateEpoch()
+
+    if (result.ok) {
+      claimInternalCounts.delete(key)
+      const alreadyConfirmed = record.confirmedClaimKeys.includes(key)
+      // The account changed while the request was out: the grant belongs to the old account.
+      if (!result.data.repeat && !alreadyConfirmed && !switched) {
+        mergeRunGrant(result.data.items, result.data.gold, result.data.diamonds)
+      }
+      setRecord({
+        ...record,
+        pendingClaims: record.pendingClaims.filter((p) => claimKey(p) !== key),
+        confirmedClaimKeys: alreadyConfirmed
+          ? record.confirmedClaimKeys
+          : [...record.confirmedClaimKeys, key],
+      })
+      void persist()
+      afterClaimSettled(!switched)
+      return
+    }
+
+    const { error } = result
+    // A network failure was reported to useConnection above, and also starts the connection-lost
+    // flow below. The claim stays pending until the recovery probe succeeds.
+    if (error.kind !== "api") {
+      claimInternalCounts.delete(key)
+      if (!switched) markConnectionLost()
+      return
+    }
+    const { code } = error.body
+    if (code === "INTERNAL") {
+      const count = (claimInternalCounts.get(key) ?? 0) + 1
+      if (count < MAX_CONSECUTIVE_INTERNAL) {
+        claimInternalCounts.set(key, count)
+        return
+      }
+      // Given up on: the rest of the record stays as it is.
+      claimInternalCounts.delete(key)
+      if (!switched) notice.value = RUN_MESSAGES.resultsPartlyLost
+      dropClaim(claim)
+      void persist()
+      afterClaimSettled(!switched)
+      return
+    }
+    claimInternalCounts.delete(key)
+    if (code === "RATE_LIMITED") {
+      scheduleRateLimitRetry(error.retryAfterSeconds)
+      return
+    }
+    if (isRetryable(error)) return
+    if ((code === "RUN_NOT_ACTIVE" || code === "RUN_OTHER_DEVICE") && record.status === "running") {
+      if (liveRun !== null) {
+        endedElsewhere(!switched)
+        return
+      }
+    }
+    // Refused for good (CLAIM_REFUSED, a closed run, a malformed claim): retrying cannot help.
+    // INTERNAL and the other retryable codes returned above and keep the claim pending.
+    dropClaim(claim)
+    void persist()
+    afterClaimSettled(!switched)
+  })()
+  claimsInFlight.set(key, job)
+  return job
+}
+
+const afterClaimSettled = (sendMore: boolean): void => {
+  notifyClaimWaiters()
+  deleteRecordIfFinished()
+  if (sendMore) pumpClaims()
+}
+
+const scheduleRateLimitRetry = (retryAfterSeconds: number | undefined): void => {
+  if (rateLimitTimer !== null) return
+  const seconds = retryAfterSeconds ?? DEFAULT_RATE_LIMIT_WAIT_SECONDS
+  rateLimitTimer = setTimeout(() => {
+    rateLimitTimer = null
+    pumpClaims()
+  }, seconds * 1000)
+}
+
+/** Starts requests for pending claims, up to the in-flight limit. A failed claim waits for the next trigger. */
+const pumpClaims = (): void => {
+  if (!record || rateLimitTimer !== null) return
+  for (const claim of record.pendingClaims) {
+    if (claimsInFlight.size >= MAX_CLAIMS_IN_FLIGHT) return
+    if (claimsInFlight.has(claimKey(claim))) continue
+    void sendClaim(record.runId, claim)
+  }
+}
+
+/**
+ * Sends every pending claim once and waits for the answers. Resolves true when none is left.
+ * For the places that must not drop anything silently (start, refused resume, account switch).
+ */
+const flushClaims = async (): Promise<boolean> => {
+  for (;;) {
+    await Promise.all([...claimsInFlight.values()])
+    const current = record
+    if (!current || current.pendingClaims.length === 0) return true
+    const batch = current.pendingClaims.slice(0, MAX_CLAIMS_IN_FLIGHT)
+    const before = current.pendingClaims.length
+    await Promise.all(batch.map((claim) => sendClaim(current.runId, claim)))
+    if ((record?.pendingClaims.length ?? 0) >= before) return false
+  }
+}
+
+const claimDebugItems = (runId: string, items: DebugItem[]): void => {
+  // DEV only (research R13): the server refuses /dev/* anywhere else.
+  if (!import.meta.env.DEV) return
+  if (debugItemClaimer === null) return
+  void Promise.resolve(debugItemClaimer(runId, items)).catch(() => undefined)
+}
+
+/**
+ * Hook for the development tools. `useDevTools().claimDebugItem` is T053 and does not exist yet:
+ * until it does, nothing claims debug items. T053 replaces this with a direct call.
+ * Returns the function that removes the claimer again.
+ */
+export const registerDebugItemClaimer = (claimer: DebugItemClaimer): (() => void) => {
+  debugItemClaimer = claimer
+  return () => {
+    if (debugItemClaimer === claimer) debugItemClaimer = null
+  }
+}
+
+// ─── Ping and connection loss (Story 3, research R9) ─────────────────────────
+
+const stopPing = (): void => {
+  if (pingTimer !== null) {
+    clearInterval(pingTimer)
+    pingTimer = null
+  }
+  pingInFlight = false
+}
+
+const pingOnce = async (runId: string): Promise<void> => {
+  pingInFlight = true
+  const epoch = getStateEpoch()
+  try {
+    const result = report(await pingRun(runId))
+    // After an account switch the answer belongs to the old account: it touches nothing (FR-023).
+    if (epoch !== getStateEpoch() || result.ok) return
+    if (!record || record.runId !== runId || record.status !== "running" || liveRun === null) return
+    const { error } = result
+    if (isNetworkFailure(error)) {
+      markConnectionLost()
+      return
+    }
+    if (error.kind === "api" && (error.body.code === "RUN_NOT_ACTIVE" || error.body.code === "RUN_OTHER_DEVICE")) {
+      endedElsewhere(true)
+    }
+  } finally {
+    pingInFlight = false
+  }
+}
+
+const tickPing = (): void => {
+  const current = record
+  // A tick that finds the run gone, or the account switched, ends the timer for good.
+  if (liveRun === null || !current || current.status !== "running" || liveRunEpoch !== getStateEpoch()) {
+    stopPing()
+    return
+  }
+  if (playerPaused || pingInFlight || useRunSession().connectionLost.value) return
+  void pingOnce(current.runId)
+}
+
+/** Called when a run starts or resumes: the 15 seconds count from here. */
+const beginLiveRun = (run: { stageId: StageId; difficulty: Difficulty }): void => {
+  liveRun = run
+  liveRunEpoch = getStateEpoch()
+  playerPaused = false
+  stopPing()
+  pingTimer = setInterval(tickPing, PING_INTERVAL_MS)
+}
+
+const emitConnectionEvent = (event: "cmd:connection-lost" | "cmd:connection-restored"): void => {
+  try {
+    phaserBridge.emit(event, {})
+  } catch (error) {
+    console.error(`useRunSync: ${event} handler threw`, error)
+  }
+}
+
+/**
+ * Probes `GET /health` with backoff until the server answers (never `ping`), sends the pending
+ * claims, and then lifts the pause. A recovery that is no longer needed (the run ended, the
+ * account changed) just clears the flag.
+ */
+const recover = async (id: number, epoch: number): Promise<void> => {
+  const connection = useConnection()
+  const session = useRunSession()
+  const needed = (): boolean =>
+    id === recoveryId && liveRun !== null && epoch === getStateEpoch() && session.connectionLost.value
+  for (let attempt = 0; ; attempt++) {
+    await delay(PROBE_BACKOFF_MS[Math.min(attempt, PROBE_BACKOFF_MS.length - 1)])
+    if (!needed()) break
+    if ((await connection.retry()) !== "online") continue
+    if (!needed()) break
+    await flushClaims()
+    if (!needed()) break
+    // A claim that failed on the network again means the connection is still not back.
+    if (connection.status.value !== "online") continue
+    session.setConnectionLost(false)
+    emitConnectionEvent("cmd:connection-restored")
+    return
+  }
+  if (id !== recoveryId) return
+  session.setConnectionLost(false)
+  emitConnectionEvent("cmd:connection-restored")
+}
+
+/** Pauses the run (`cmd:connection-lost`) and starts probing. Only a run that is going counts. */
+const markConnectionLost = (): void => {
+  const session = useRunSession()
+  if (session.connectionLost.value || liveRun === null || liveRunEpoch !== getStateEpoch()) return
+  session.setConnectionLost(true)
+  emitConnectionEvent("cmd:connection-lost")
+  recoveryId += 1
+  void recover(recoveryId, liveRunEpoch)
+}
+
+// ─── Bridge handlers ─────────────────────────────────────────────────────────
+
+const handleLootCollected = ({
+  claims,
+  snapshot,
+  debugItems,
+}: BridgeEventMap["run:loot-collected"]): void => {
+  if (!record || record.status !== "running" || liveRun === null) return
+  const known = new Set(record.pendingClaims.map(claimKey))
+  for (const key of record.confirmedClaimKeys) known.add(key)
+  const fresh: RunClaim[] = []
+  for (const claim of claims) {
+    const key = claimKey(claim)
+    if (known.has(key)) continue
+    known.add(key)
+    fresh.push(claim)
+  }
+  setRecord({ ...record, snapshot, pendingClaims: [...record.pendingClaims, ...fresh] })
+  setActiveRun(snapshot)
+  // Written first, then sent: a claim is never in memory only (FR-015a).
+  void persist().then(pumpClaims)
+  if (debugItems && debugItems.length > 0) claimDebugItems(record.runId, debugItems)
+}
+
+const handlePlayerPaused = (): void => {
+  playerPaused = true
+}
+
+const handlePlayerResumed = (): void => {
+  playerPaused = false
+}
+
+const handleHeartbeat = ({ snapshot }: BridgeEventMap["run:heartbeat"]): void => {
+  if (!record || record.status !== "running" || liveRun === null) return
+  setRecord({ ...record, snapshot })
+  setActiveRun(snapshot)
+  void persist()
+}
+
+// ─── Ending a run ────────────────────────────────────────────────────────────
+
+function clearEndWindow(): void {
+  endWindowOpen = false
+  if (endWindowTimer !== null) {
+    clearTimeout(endWindowTimer)
+    endWindowTimer = null
+  }
+}
+
+const publishUnavailable = (message: string): void => {
+  const wasShowingSaving = lastRunResult.value?.phase === "saving"
+  notice.value = message
+  if (!wasShowingSaving || lastRunResult.value === null) return
+  lastRunResult.value = { ...lastRunResult.value, phase: "unavailable", result: null }
+  returnToLobby()
+}
+
+const finishEndDelivered = (result: RunResultDto, request: EndRunRequest): void => {
+  if (record) {
+    setRecord({ ...record, pendingEnd: null })
+    deleteRecordIfFinished()
+    void persist()
+  }
+  clearActiveRun()
+  clearEndWindow()
+  const showing = lastRunResult.value
+  // The resume dialog's Surrender shows no result screen (it never did).
+  if (request.outcome !== "surrender" && showing?.phase === "saving") {
+    lastRunResult.value = { ...showing, phase: "saved", result }
+    return
+  }
+  // A late success always tells the player; a Surrender delivered while its caller waits does not.
+  if (request.outcome !== "surrender" || !surrenderWaiting) notice.value = RUN_MESSAGES.resultsSaved
+}
+
+const dropEnd = (message: string, announce: boolean): void => {
+  endInternalCount = 0
+  setRecord(null)
+  void persist()
+  clearActiveRun()
+  clearEndWindow()
+  notifyClaimWaiters()
+  if (announce) publishUnavailable(message)
+}
+
+/** One end report attempt. "retry" means it was not delivered and may be sent again. */
+const sendEndOnce = async (
+  current: ActiveRunRecordV1,
+  request: EndRunRequest
+): Promise<"done" | "retry" | "dropped" | "session"> => {
+  const epoch = getStateEpoch()
+  const result = report(await endRun(current.runId, request))
+  if (!record || record.runId !== current.runId) return "dropped"
+  if (result.ok && epoch !== getStateEpoch()) {
+    // Delivered, but the account changed while the request was out (FR-023): the answer must
+    // reach neither the new account's state nor its notices. Only the old record is closed.
+    endInternalCount = 0
+    setRecord(null)
+    void persist()
+    clearActiveRun()
+    clearEndWindow()
+    notifyClaimWaiters()
+    return "done"
+  }
+  if (result.ok) {
+    endInternalCount = 0
+    applyServerState(result.data.state)
+    finishEndDelivered(result.data.result, request)
+    return "done"
+  }
+  const { error } = result
+  if (error.kind === "api" && error.body.code === "INTERNAL") {
+    endInternalCount += 1
+    if (endInternalCount < MAX_CONSECUTIVE_INTERNAL) return "retry"
+    dropEnd(RUN_MESSAGES.resultsPartlyLost, epoch === getStateEpoch())
+    return "dropped"
+  }
+  endInternalCount = 0
+  // The sign-in flow takes over; the record stays and is sent again after signing in.
+  if (error.kind === "api" && SESSION_CODES.includes(error.body.code)) return "session"
+  if (isRetryable(error)) return "retry"
+  if (error.kind !== "api") return "retry"
+  if (error.body.code === "RUN_NOT_ACTIVE") {
+    dropEnd(RUN_MESSAGES.resultsExpired, epoch === getStateEpoch())
+  } else if (error.body.code === "RUN_OTHER_DEVICE") {
+    dropEnd(RUN_MESSAGES.endedElsewhere, epoch === getStateEpoch())
+  } else {
+    dropEnd(failureMessage(error), epoch === getStateEpoch())
+  }
+  return "dropped"
+}
+
+/**
+ * Sends the record's end report, with the same `requestId` every time. Inside the 15 second window
+ * it retries; outside it (reconnect, visibility, launch) it makes one attempt per trigger.
+ */
+const deliverEnd = (options: { waitForClaims: boolean }): Promise<void> => {
+  if (endDelivery !== null) return endDelivery
+  const job = (async (): Promise<void> => {
+    if (options.waitForClaims) {
+      pumpClaims()
+      await waitForClaims(CLAIM_WAIT_MS)
+    }
+    for (;;) {
+      const current = record
+      const request = current?.pendingEnd ?? null
+      if (!current || request === null) return
+      const outcome = await sendEndOnce(current, request)
+      if (outcome !== "retry" || !endWindowOpen) return
+      await delay(END_RETRY_MS)
+      if (!endWindowOpen) return
+    }
+  })().finally(() => {
+    endDelivery = null
+  })
+  endDelivery = job
+  return job
+}
+
+const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
+  if (!record || record.status !== "running" || liveRun === null) return
+  liveRun = null
+  const pendingEnd: EndRunRequest = {
+    requestId: randomUuid(),
+    outcome: event.victory ? "victory" : "death",
+    survivedWaves: event.survivedWaves,
+    killGold: event.killGold,
+  }
+  // Before any request: the run can never be offered for resume again (no undo of a death).
+  endInternalCount = 0
+  setRecord({ ...record, status: "ending", pendingEnd })
+  void persist()
+  clearActiveRun()
+  lastRunResult.value = {
+    seq: (lastRunResult.value?.seq ?? 0) + 1,
+    phase: "saving",
+    victory: event.victory,
+    result: null,
+  }
+  clearEndWindow()
+  endWindowOpen = true
+  endWindowTimer = setTimeout(() => {
+    endWindowTimer = null
+    endWindowOpen = false
+    if (lastRunResult.value?.phase === "saving") publishUnavailable(RUN_MESSAGES.resultsDeferred)
+  }, END_REPORT_WINDOW_MS)
+  void deliverEnd({ waitForClaims: true })
+}
+
+// ─── Re-sending what is pending ──────────────────────────────────────────────
+
+/**
+ * Sends what the record still holds: its claims, and its end report when it has one. Called on
+ * reconnect, on returning to the app and at launch; the connection flow (T042) also calls it
+ * after a recovery probe succeeds.
+ */
+export const resendPending = async (): Promise<void> => {
+  const current = await loadRecord()
+  if (!current) return
+  pumpClaims()
+  if (current.pendingEnd !== null && liveRun === null) await deliverEnd({ waitForClaims: false })
+}
+
+/** Delivers the record of an earlier run before a new one starts. True when nothing is left. */
+const deliverEarlierRecord = async (): Promise<boolean> => {
+  const current = await loadRecord()
+  if (!current) return true
+  const claimsDelivered = await flushClaims()
+  if (!claimsDelivered) return false
+  if (record?.pendingEnd) await deliverEnd({ waitForClaims: false })
+  return !hasPendingWork(record ?? null)
+}
+
+// ─── Starting, resuming, surrendering, restarting ────────────────────────────
+
+const startFailure = (
+  kind: Exclude<RunStartFailureKind, "run-active">,
+  message: string
+): StartRunOutcome => ({ ok: false, kind, message })
+
+/** The lobby's Start run: refused locally while not online (FR-018), nothing is sent. */
+export const startRun = async (options: StartRunOptions = {}): Promise<StartRunOutcome> => {
+  if (useConnection().status.value !== "online") {
+    return startFailure("connection", playerMessageFor("connection-required"))
+  }
+  return startRunOnServer(options)
+}
+
+// Restart from the pause menu is a run-side action: it skips the lobby's offline guard.
+const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRunOutcome> => {
+  const game = useGameState()
+  const accountId = currentAccountId()
+  if (!game.isReady.value || accountId === null) {
+    return startFailure("not-ready", playerMessageFor("not-ready"))
+  }
+  if (startInFlight) return startFailure("busy", playerMessageFor("busy"))
+  startInFlight = true
+  try {
+    // The run starts on the hero the player sees: wait for selections still on their way.
+    await usePlayerActions().settleSelections()
+    if (!(await deliverEarlierRecord())) {
+      return startFailure("connection", playerMessageFor("unreachable"))
+    }
+
+    const epoch = getStateEpoch()
+    const stageId = options.stageId ?? game.state.selectedStage
+    const difficulty = options.difficulty ?? game.state.selectedDifficulty
+    const result = report(
+      await startRunRequest({
+        requestId: randomUuid(),
+        stageId,
+        difficulty,
+        // The server accepts dev runs only while its dev module is active (research R13).
+        ...(import.meta.env.DEV ? { dev: true } : {}),
+      })
+    )
+    if (epoch !== getStateEpoch()) return startFailure("not-ready", playerMessageFor("not-ready"))
+    if (!result.ok) {
+      const { error } = result
+      const active = error.kind === "api" ? errorDetails(error.body, "RUN_ACTIVE") : undefined
+      if (active) {
+        return {
+          ok: false,
+          kind: "run-active",
+          message: failureMessage(error),
+          runId: active.runId,
+          sameDevice: active.sameDevice,
+        }
+      }
+      return startFailure(isNetworkFailure(error) ? "connection" : "refused", failureMessage(error))
+    }
+
+    const { runId, seed, state } = result.data
+    applyServerState(state)
+    setRecord({
+      version: 1,
+      accountId,
+      runId,
+      seed,
+      status: "running",
+      snapshot: null,
+      pendingClaims: [],
+      confirmedClaimKeys: [],
+      pendingEnd: null,
+    })
+    await persist()
+    // The run has no snapshot yet; the first heartbeat sets `state.activeRun`.
+    clearActiveRun()
+    beginLiveRun({ stageId, difficulty })
+
+    // Today `await persist()` already lets the loadout watcher flush; this tick keeps
+    // cmd:sync-loadout ahead of cmd:start-run (PhaserBridge.getLoadout()) even if that await moves.
+    await nextTick()
+    const snapshot = game.snapshot()
+    useRunSession().startRun()
+    phaserBridge.emit("cmd:start-run", {
+      stageId,
+      difficulty,
+      seed,
+      equippedWeapon: resolveEquippedWeapon(snapshot.inventory, snapshot.equipped),
+    })
+    return { ok: true, runId, seed }
+  } finally {
+    startInFlight = false
+  }
+}
+
+/** The resume dialog's "Continue": asks the server first, then starts Phaser from the snapshot. */
+export const resumeRun = async (): Promise<ResumeOutcome> => {
+  const current = await loadRecord()
+  const snapshot = current?.snapshot ?? null
+  if (!current || current.status !== "running" || snapshot === null) {
+    return { ok: false, kind: "no-record", message: playerMessageFor("not-ready") }
+  }
+  const result = report(await resumeRunRequest(current.runId))
+  if (!result.ok) {
+    const { error } = result
+    const reason =
+      error.kind === "api" ? errorDetails(error.body, "RUN_NOT_RESUMABLE")?.reason : undefined
+    if (reason !== undefined) {
+      // Nothing pending is dropped silently: its claims go out before the record is deleted.
+      await flushClaims()
+      setRecord(null)
+      await persist()
+      clearActiveRun()
+      void refresh()
+      // The resume dialog goes away with the record: the lobby keeps showing the reason.
+      const message = notResumableMessage(reason)
+      notice.value = message
+      return { ok: false, kind: "not-resumable", reason, message }
+    }
+    return { ok: false, kind: "connection", message: failureMessage(error) }
+  }
+
+  const resumed = record
+  if (!resumed || resumed.runId !== current.runId) {
+    return { ok: false, kind: "no-record", message: playerMessageFor("not-ready") }
+  }
+  if (resumed.seed !== result.data.seed) {
+    setRecord({ ...resumed, seed: result.data.seed })
+    void persist()
+  }
+  beginLiveRun({ stageId: snapshot.stageId, difficulty: snapshot.difficulty })
+  // Claims of the resumed record go out again; confirmed ones are never merged twice.
+  pumpClaims()
+  const gameSnapshot = useGameState().snapshot()
+  useRunSession().startRun()
+  phaserBridge.emit("cmd:start-run", {
+    stageId: snapshot.stageId,
+    difficulty: snapshot.difficulty,
+    seed: result.data.seed,
+    resumeSnapshot: snapshot,
+    equippedWeapon:
+      snapshot.equippedWeapon ??
+      resolveEquippedWeapon(gameSnapshot.inventory, gameSnapshot.equipped),
+  })
+  return { ok: true }
+}
+
+/**
+ * The resume dialog's "Surrender": pending claims first, then `endRun({ outcome: "surrender" })`
+ * with the snapshot's wave and kill gold. The report is kept as an `ending` record, so a failed
+ * attempt is retried like any other end report.
+ */
+export const surrenderRun = async (): Promise<SurrenderOutcome> => {
+  const loaded = await loadRecord()
+  if (!loaded || loaded.status !== "running") {
+    return { ok: false, kind: "no-record", message: playerMessageFor("not-ready") }
+  }
+  pumpClaims()
+  await waitForClaims(CLAIM_WAIT_MS)
+  const current = record
+  if (!current || current.runId !== loaded.runId) {
+    return { ok: false, kind: "no-record", message: playerMessageFor("not-ready") }
+  }
+  const snapshot = current.snapshot
+  setRecord({
+    ...current,
+    status: "ending",
+    pendingEnd: {
+      requestId: randomUuid(),
+      outcome: "surrender",
+      survivedWaves: snapshot?.currentWave ?? 0,
+      killGold: snapshot?.collectedGold ?? 0,
+    },
+  })
+  await persist()
+  clearActiveRun()
+  endInternalCount = 0
+  surrenderWaiting = true
+  try {
+    await deliverEnd({ waitForClaims: false })
+  } finally {
+    surrenderWaiting = false
+  }
+  const saved = !record || record.pendingEnd === null
+  if (!saved) notice.value = RUN_MESSAGES.resultsDeferred
+  return { ok: true, saved }
+}
+
+/**
+ * The pause menu's Restart: pending claims, `abandonRun`, then a new run with a new seed. When the
+ * server cannot be reached, the run goes on and nothing changes.
+ */
+export const restartRun = async (): Promise<StartRunOutcome> => {
+  const current = record
+  const playing = liveRun
+  if (!current || current.status !== "running" || playing === null) {
+    return startFailure("not-ready", playerMessageFor("not-ready"))
+  }
+  pumpClaims()
+  await waitForClaims(CLAIM_WAIT_MS)
+  const result = report(await abandonRun(current.runId, { requestId: randomUuid() }))
+  if (result.ok) {
+    applyServerState(result.data.state)
+  } else {
+    const alreadyGone = result.error.kind === "api" && result.error.body.code === "RUN_NOT_ACTIVE"
+    if (!alreadyGone) {
+      const { error } = result
+      return startFailure(isNetworkFailure(error) ? "connection" : "refused", failureMessage(error))
+    }
+  }
+  liveRun = null
+  setRecord(null)
+  await persist()
+  clearActiveRun()
+  const started = await startRunOnServer(playing)
+  if (!started.ok) {
+    // The old run is gone on the server: the game cannot go on, so the player leaves it.
+    returnToLobby()
+    notice.value = started.message
+  }
+  return started
+}
+
+/**
+ * Account switch mid-run (sign-in to another account, a new guest), best effort and with the old
+ * session, so it must be called before the session is replaced: pending claims go out, the run is
+ * abandoned, and the record is deleted. If any of it fails, the run expires on its own after 24
+ * hours.
+ */
+export const abandonForAccountSwitch = async (): Promise<void> => {
+  const current = record === undefined ? await loadActiveRunRecord().catch(() => null) : record
+  if (record === undefined) setRecord(current)
+  if (!current) return
+  liveRun = null
+  // The recovery loop must not wait for its next wake-up to notice the switch.
+  recoveryId += 1
+  useRunSession().setConnectionLost(false)
+  clearEndWindow()
+  try {
+    await flushClaims()
+    // A finished run whose report is still pending: one attempt with the old session first.
+    // Only when that fails is the run abandoned.
+    // An attempt already on its way (launch, reconnect) counts as the one attempt: it is waited
+    // for, and when it fails the run is abandoned without sending another.
+    const attemptOnItsWay = endDelivery !== null
+    if (endDelivery !== null) await endDelivery
+    if (!record || record.runId !== current.runId) return
+    const ending = record
+    if (!attemptOnItsWay && ending.status === "ending" && ending.pendingEnd !== null) {
+      if ((await sendEndOnce(ending, ending.pendingEnd)) === "done") return
+    }
+    await abandonRun(current.runId, { requestId: randomUuid() })
+  } catch {
+    // best effort
+  } finally {
+    // This can finish late (useAuth stops waiting after 5 seconds): it must never clear the
+    // record of a run that started in the meantime.
+    if (record && record.runId === current.runId) {
+      setRecord(null)
+      await persist()
+      clearActiveRun()
+      notifyClaimWaiters()
+    }
+  }
+}
+
+// ─── Launch ──────────────────────────────────────────────────────────────────
+
+/** Handles the record left by an earlier launch: sends what is pending, offers a running run. */
+const processLaunchRecord = async (): Promise<void> => {
+  const current = await loadRecord()
+  if (!current) return
+  if (current.status === "ending") {
+    // Never offered for resume; its end report and claims are sent again.
+    clearActiveRun()
+    await resendPending()
+    return
+  }
+  if (liveRun === null && current.snapshot !== null && useGameState().state.activeRun === null) {
+    setActiveRun(current.snapshot)
+  }
+  // Even when the player does not resume, what was collected must reach the server.
+  pumpClaims()
+}
+
+// ─── Install ─────────────────────────────────────────────────────────────────
+
+const resetModuleState = (): void => {
+  record = undefined
+  writeChain = Promise.resolve()
+  liveRun = null
+  stopPing()
+  playerPaused = false
+  recoveryId += 1
+  useRunSession().setConnectionLost(false)
+  claimsInFlight.clear()
+  if (rateLimitTimer !== null) clearTimeout(rateLimitTimer)
+  rateLimitTimer = null
+  claimWaiters = []
+  endDelivery = null
+  clearEndWindow()
+  startInFlight = false
+  claimInternalCounts.clear()
+  endInternalCount = 0
+  surrenderWaiting = false
+}
+
+/**
+ * Registers the bridge handlers and the triggers that re-send what is pending (reconnect,
+ * returning to the app, launch). Safe to call more than once: while an install is active the
+ * existing disposer is returned. The disposer removes everything and resets the module's
+ * in-memory state; it does not touch the stored record or `lastRunResult`.
+ */
+export const installRunSync = (): (() => void) => {
+  if (activeDisposer) return activeDisposer
+
+  const connection = useConnection()
+  const auth = useAuth()
+  const unsubscribers: Array<() => void> = [
+    phaserBridge.on("run:loot-collected", handleLootCollected),
+    phaserBridge.on("run:heartbeat", handleHeartbeat),
+    phaserBridge.on("run:ended", handleRunEnded),
+    phaserBridge.on("run:paused", handlePlayerPaused),
+    phaserBridge.on("run:resumed", handlePlayerResumed),
+  ]
+
+  const resend = (): void => {
+    void resendPending().catch(() => undefined)
+  }
+  const handleVisibility = (): void => {
+    if (typeof document !== "undefined" && document.visibilityState === "visible") resend()
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleVisibility)
+    unsubscribers.push(() => document.removeEventListener("visibilitychange", handleVisibility))
+  }
+  unsubscribers.push(
+    watch(connection.status, (status) => {
+      if (status !== "online") {
+        markConnectionLost()
+        return
+      }
+      resend()
+    })
+  )
+  // Launch: once the account is known and its state is loaded, and again whenever either changes
+  // (a record of another account is deleted, FR-023; the state is cleared and loaded again on an
+  // account change, which drops `state.activeRun`).
+  const game = useGameState()
+  unsubscribers.push(
+    watch(
+      () => [auth.ready.value, auth.account.value?.id ?? null, game.isReady.value] as const,
+      ([isAuthReady, accountId, isStateReady]) => {
+        if (isAuthReady && accountId !== null && isStateReady) {
+          void processLaunchRecord().catch(() => undefined)
+        }
+      },
+      { immediate: true }
+    )
+  )
+
+  const disposer = (): void => {
+    if (activeDisposer !== disposer) return
+    for (const unsubscribe of unsubscribers) unsubscribe()
+    resetModuleState()
+    activeDisposer = null
+  }
+  activeDisposer = disposer
+  return disposer
+}
+
+export const useRunSync = () => ({
+  lastRunResult: readonly(lastRunResult),
+  notice: readonly(notice),
+  clearNotice: (): void => {
+    notice.value = null
+  },
+  startRun,
+  restartRun,
+  resumeRun,
+  surrenderRun,
+  resendPending,
+  abandonForAccountSwitch,
+})
+
+export type UseRunSyncApi = ReturnType<typeof useRunSync>

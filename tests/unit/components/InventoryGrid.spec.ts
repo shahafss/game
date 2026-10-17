@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { flushPromises, mount } from "@vue/test-utils"
+import type { VueWrapper } from "@vue/test-utils"
+import { InventoryGrid } from "@/components/meta/InventoryGrid"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
+import { toItemId } from "@/types/ids"
+import type { ApiResult } from "@/api/client"
+import type { PlayerActionResponse } from "@/types/api"
+import type { Item } from "@/types/item"
+import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+
+// Feature 007 T070 (FR-028): while an equipment request is in flight the inventory looks disabled,
+// not only marked with an attribute.
+
+const sendActionMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn() }))
+
+const sword: Item = {
+  id: toItemId("sword-1"),
+  baseId: "iron_sword",
+  slot: "weapon",
+  rarity: "common",
+  level: 1,
+  baseStats: { atk: 10, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+  investedDiamonds: 0,
+  weaponType: "sword",
+}
+
+let mountedWrapper: VueWrapper | null = null
+
+beforeEach(() => {
+  sendActionMock.mockReset()
+  resetPlayerState()
+  seedPlayerState({ inventory: [sword] })
+})
+
+afterEach(() => {
+  mountedWrapper?.unmount()
+  mountedWrapper = null
+})
+
+describe("InventoryGrid while an equipment request is pending", () => {
+  it("looks disabled while the request is in flight and normal afterwards", async () => {
+    let answerRequest: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
+        answerRequest = resolve
+      })
+    )
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    const root = mountedWrapper.get('[data-component="inventory-grid"]')
+    const tiles = mountedWrapper.get('[data-component="inventory-tiles"]')
+    const controls = mountedWrapper.findAll("button")[0]
+    expect(tiles.attributes("aria-disabled")).toBe("false")
+    const classIdle = tiles.attributes("class")
+    const rootClassIdle = root.attributes("class")
+    const controlsClassIdle = controls.attributes("class")
+
+    const pending = usePlayerActions().equip(sword.id, "warrior")
+    await flushPromises()
+
+    expect(tiles.attributes("aria-disabled")).toBe("true")
+    expect(tiles.attributes("data-pending")).toBe("true")
+    expect(tiles.attributes("class")).not.toBe(classIdle)
+    // The filter and sort controls are not dimmed.
+    expect(root.attributes("class")).toBe(rootClassIdle)
+    expect(controls.attributes("class")).toBe(controlsClassIdle)
+
+    answerRequest({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [sword],
+          heroEquipment: { warrior: { weapon: sword.id } },
+        }),
+        result: { kind: "ok" },
+      },
+    })
+    await pending
+    await flushPromises()
+
+    expect(tiles.attributes("aria-disabled")).toBe("false")
+    expect(tiles.attributes("class")).toBe(classIdle)
+  })
+})
+
+describe("InventoryGrid with an item from a running run", () => {
+  const seedLocked = (): void => {
+    seedPlayerState({
+      inventory: [sword],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [sword.id] },
+    })
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("greys a locked tile out", async () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    const tile = mountedWrapper.get('[role="button"]')
+    const classFree = tile.attributes("class")
+    expect(tile.attributes("aria-disabled")).toBeUndefined()
+
+    seedLocked()
+    await flushPromises()
+
+    expect(tile.attributes("aria-disabled")).toBe("true")
+    expect(tile.attributes("data-locked")).toBe("true")
+    expect(tile.attributes("class")).not.toBe(classFree)
+  })
+
+  it("does not select the tile on a tap and shows the message beside it", async () => {
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(mountedWrapper.emitted("select")).toBeUndefined()
+    expect(document.body.textContent).toContain(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  const tapLockedTileAt = async (tileTop: number, tileHeight: number): Promise<HTMLElement> => {
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+    const tile = mountedWrapper.get('[role="button"]')
+    vi.spyOn(tile.element, "getBoundingClientRect").mockReturnValue({
+      left: 20,
+      right: 80,
+      top: tileTop,
+      bottom: tileTop + tileHeight,
+      width: 60,
+      height: tileHeight,
+      x: 20,
+      y: tileTop,
+      toJSON: () => ({}),
+    })
+    await tile.trigger("click")
+    const bubble = document.body.querySelector<HTMLElement>('[data-component="locked-item-message"]')
+    if (!bubble) throw new Error("locked item message not shown")
+    return bubble
+  }
+
+  it("puts the message above a tile near the bottom of the screen", async () => {
+    const tileTop = window.innerHeight - 70
+    const bubble = await tapLockedTileAt(tileTop, 60)
+
+    expect(parseFloat(bubble.style.top)).toBeLessThan(tileTop)
+  })
+
+  it("keeps the message below a tile that has room underneath", async () => {
+    const bubble = await tapLockedTileAt(100, 60)
+
+    expect(parseFloat(bubble.style.top)).toBeGreaterThanOrEqual(160)
+  })
+
+  it("closes the message when the player taps elsewhere", async () => {
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+    await flushPromises()
+
+    expect(document.body.textContent).not.toContain(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  it("closes the message by itself after a few seconds", async () => {
+    vi.useFakeTimers()
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    expect(document.body.textContent).toContain(playerMessageFor("ITEM_IN_RUN"))
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(document.body.textContent).not.toContain(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  it("still selects an item that isn't locked", async () => {
+    seedPlayerState({ inventory: [sword] })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(mountedWrapper.emitted("select")).toHaveLength(1)
+  })
+})

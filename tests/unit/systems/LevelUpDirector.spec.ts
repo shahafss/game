@@ -6,6 +6,7 @@ import { createSceneStub } from "tests/helpers/phaserStub"
 import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { WeaponRegistry } from "@/game/systems/CombatSystem"
+import { makeTestRng } from "../../helpers/runRandomFixture"
 
 // ─── XP curve constants (mirror LevelUpDirector internals) ───────────────────
 // Level 1 threshold = 10 XP.  Level 2 threshold = round(10 × 1.2^1) = 12 XP.
@@ -54,7 +55,7 @@ const createWeaponRegistryStub = (): WeaponRegistry => ({
 })
 
 interface MakeDirectorOpts {
-  initialState?: ConstructorParameters<typeof LevelUpDirector>[4]
+  initialState?: ConstructorParameters<typeof LevelUpDirector>[5]
   onBeforeResume?: (() => void) & ReturnType<typeof vi.fn>
   onLevelUpTriggered?: (() => void) & ReturnType<typeof vi.fn>
 }
@@ -70,6 +71,7 @@ const makeDirector = (opts: MakeDirectorOpts = {}) => {
     scene as unknown as Phaser.Scene,
     player,
     weaponRegistry,
+    makeTestRng("levelup"),
     onBeforeResume,
     opts.initialState,
     onLevelUpTriggered

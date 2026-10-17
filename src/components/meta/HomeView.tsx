@@ -1,12 +1,10 @@
 import { computed, defineComponent, ref } from "vue"
 import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
-import { useRunSession } from "@/composables/useRunSession"
-import { useBridge } from "@/composables/useBridge"
+import { startRun, useRunSync } from "@/composables/useRunSync"
 import { useGameState } from "@/composables/useGameState"
 import { useAuth } from "@/composables/useAuth"
 import type { StageId } from "@/types/ids"
-import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { StageCarousel } from "@/components/meta/StageCarousel"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
@@ -17,8 +15,7 @@ export const HomeView = defineComponent({
   name: "HomeView",
   setup() {
     const stageManager = useStageManager()
-    const runSession = useRunSession()
-    const bridge = useBridge()
+    const { notice, clearNotice } = useRunSync()
     const gameState = useGameState()
     const { ready, welcomeSeen } = useAuth()
 
@@ -33,17 +30,26 @@ export const HomeView = defineComponent({
       viewedStageId.value = stageId
     }
 
-    const handleStartBattle = (): void => {
+    // Set while a start request is on its way, so a second tap starts nothing.
+    const starting = ref(false)
+    const startError = ref<string | null>(null)
+
+    const handleStartBattle = async (): Promise<void> => {
       const stageId = viewedStageId.value
-      if (!canStart.value || stageId === null) return
-      const snap = gameState.snapshot()
-      const equippedWeapon = resolveEquippedWeapon(snap.inventory, snap.equipped)
-      runSession.startRun()
-      bridge.emit("cmd:start-run", {
-        stageId,
-        difficulty: stageManager.selectedDifficulty.value,
-        equippedWeapon,
-      })
+      if (!canStart.value || stageId === null || starting.value) return
+      starting.value = true
+      startError.value = null
+      try {
+        // The server run, its seed and the order of cmd:sync-loadout and cmd:start-run are
+        // useRunSync's. A run that is already going elsewhere gets its dialog in T048.
+        const outcome = await startRun({
+          stageId,
+          difficulty: stageManager.selectedDifficulty.value,
+        })
+        if (!outcome.ok) startError.value = outcome.message
+      } finally {
+        starting.value = false
+      }
     }
 
     return () => {
@@ -63,6 +69,21 @@ export const HomeView = defineComponent({
             <StageCarousel onViewedStageChange={handleViewedStageChange} />
           </div>
           <div class={startWrapStyle}>
+            {startError.value !== null && (
+              <p class={messageStyle} role="alert" data-testid="start-error">
+                {startError.value}
+              </p>
+            )}
+            {notice.value !== null && (
+              <p
+                class={messageStyle}
+                role="status"
+                data-testid="run-notice"
+                onClick={clearNotice}
+              >
+                {notice.value}
+              </p>
+            )}
             <button
               type="button"
               class={startBtnStyle(canStart.value)}
@@ -103,9 +124,19 @@ const heroSelectCarouselContainerStyle = css({
   width: "100%",
 })
 
+const messageStyle = css({
+  margin: 0,
+  fontSize: fontSize.md,
+  lineHeight: 1.5,
+  color: colors.warning,
+  textAlign: "center",
+})
+
 const startWrapStyle = css({
   display: "flex",
-  justifyContent: "center",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: spacing.sm,
   width: "100%",
   paddingBottom: spacing.sm,
 })

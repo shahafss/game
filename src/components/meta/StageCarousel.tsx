@@ -1,7 +1,9 @@
-import { defineComponent, ref, onMounted, onUnmounted, nextTick, type PropType } from "vue"
+import { defineComponent, ref, onMounted, onUnmounted, nextTick, watch, type PropType } from "vue"
 import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { StageCard } from "@/components/meta/StageCard"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
@@ -19,6 +21,7 @@ export const StageCarousel = defineComponent({
   setup(props) {
     const stageManager = useStageManager()
     const game = useGameState()
+    const actions = usePlayerActions()
     const currentIndex = ref(0)
     const scrollTrackRef = ref<HTMLElement | null>(null)
 
@@ -33,20 +36,42 @@ export const StageCarousel = defineComponent({
       track.scrollTo({ left: Math.max(0, scrollLeft), behavior })
     }
 
-    // ── Init: jump to last unlocked stage ───────────────────────────────────
+    // ── Show the player's selected stage ────────────────────────────────────
+    // The carousel only reads the selection: on mount, and whenever the state becomes ready or the
+    // selection changes without a scroll (a refused request going back, a fresh state). It sends
+    // a request only for the player's own scroll or tap (below).
+
+    const selectedStageIndex = (): number =>
+      Math.max(
+        0,
+        stageManager.allStages.findIndex((stage) => stage.id === game.state.selectedStage)
+      )
+
+    const showSelectedStage = (behavior: ScrollBehavior): void => {
+      const index = selectedStageIndex()
+      currentIndex.value = index
+      props.onViewedStageChange?.(stageManager.allStages[index].id)
+      scrollToCard(index, behavior)
+    }
 
     onMounted(async () => {
-      const stages = stageManager.allStages
-      let lastUnlockedIdx = 0
-      for (let i = 0; i < stages.length; i++) {
-        if (stageManager.isStageUnlocked(stages[i].id)) lastUnlockedIdx = i
-      }
-      currentIndex.value = lastUnlockedIdx
-      stageManager.selectStage(stages[lastUnlockedIdx].id)
-      props.onViewedStageChange?.(stages[lastUnlockedIdx].id)
+      const index = selectedStageIndex()
+      currentIndex.value = index
+      props.onViewedStageChange?.(stageManager.allStages[index].id)
       await nextTick()
-      scrollToCard(lastUnlockedIdx, "instant")
+      scrollToCard(index, "instant")
     })
+
+    const stopWatchingSelection = watch(
+      () => [game.isReady.value, game.state.selectedStage] as const,
+      () => {
+        if (selectedStageIndex() === currentIndex.value) return
+        // Instant, like the first jump on mount: a smooth scroll raises scroll events at the
+        // starting card first, and a stalled main thread would settle (and select) it.
+        showSelectedStage("instant")
+      }
+    )
+    onUnmounted(stopWatchingSelection)
 
     // ── Arrow handlers ──────────────────────────────────────────────────────
 
@@ -61,44 +86,71 @@ export const StageCarousel = defineComponent({
     }
 
     const handleDifficulty = (d: Difficulty): void => {
-      stageManager.selectDifficulty(d)
+      void stageManager.selectDifficulty(d)
     }
 
-    // ── Scroll listener → keep currentIndex in sync ─────────────────────────
+    // ── Scroll listener → keep currentIndex in sync, select once the scroll settles ──────────
+    // Every scroll event updates the viewed card. A request goes out only when the scroll has
+    // settled (`scrollend`, or no scroll event for SCROLL_SETTLE_MS), and only for the card it
+    // settled on: a swipe across several cards sends one request, and the carousel's own scroll to
+    // the selected stage settles on the selection, which `select()` sends nothing for.
 
+    const SCROLL_SETTLE_MS = 150
     let scrollRaf: number | null = null
+    let settleTimer: ReturnType<typeof setTimeout> | null = null
+
+    const closestCardIndex = (): number | null => {
+      const track = scrollTrackRef.value
+      if (!track) return null
+
+      const containerCenter = track.scrollLeft + track.clientWidth / 2
+      let closestIdx = 0
+      let closestDist = Infinity
+      Array.from(track.children).forEach((child, i) => {
+        const el = child as HTMLElement
+        const cardCenter = el.offsetLeft + el.offsetWidth / 2
+        const dist = Math.abs(containerCenter - cardCenter)
+        if (dist < closestDist) {
+          closestDist = dist
+          closestIdx = i
+        }
+      })
+      return closestIdx
+    }
+
+    const viewCard = (index: number): void => {
+      if (index === currentIndex.value) return
+      currentIndex.value = index
+      props.onViewedStageChange?.(stageManager.allStages[index].id)
+    }
+
+    const cancelSettleTimer = (): void => {
+      if (settleTimer === null) return
+      clearTimeout(settleTimer)
+      settleTimer = null
+    }
+
+    const settleScroll = (): void => {
+      cancelSettleTimer()
+      const index = closestCardIndex()
+      if (index === null) return
+      viewCard(index)
+      void stageManager.selectStage(stageManager.allStages[index].id)
+    }
 
     const handleScroll = (): void => {
+      cancelSettleTimer()
+      settleTimer = setTimeout(settleScroll, SCROLL_SETTLE_MS)
       if (scrollRaf !== null) cancelAnimationFrame(scrollRaf)
       scrollRaf = requestAnimationFrame(() => {
         scrollRaf = null
-        const track = scrollTrackRef.value
-        if (!track) return
-
-        const containerCenter = track.scrollLeft + track.clientWidth / 2
-        let closestIdx = 0
-        let closestDist = Infinity
-
-        Array.from(track.children).forEach((child, i) => {
-          const el = child as HTMLElement
-          const cardCenter = el.offsetLeft + el.offsetWidth / 2
-          const dist = Math.abs(containerCenter - cardCenter)
-          if (dist < closestDist) {
-            closestDist = dist
-            closestIdx = i
-          }
-        })
-
-        if (closestIdx !== currentIndex.value) {
-          currentIndex.value = closestIdx
-          const stage = stageManager.allStages[closestIdx]
-          if (stageManager.isStageUnlocked(stage.id)) stageManager.selectStage(stage.id)
-          props.onViewedStageChange?.(stage.id)
-        }
+        const index = closestCardIndex()
+        if (index !== null) viewCard(index)
       })
     }
 
     onUnmounted(() => {
+      cancelSettleTimer()
       if (scrollRaf !== null) cancelAnimationFrame(scrollRaf)
     })
 
@@ -110,13 +162,18 @@ export const StageCarousel = defineComponent({
       const canNext = currentIndex.value < allStages.length - 1
 
       return (
-        <div class={wrapStyle} data-component="stage-carousel">
+        <div
+          class={wrapStyle}
+          data-component="stage-carousel"
+          data-pending={actions.isPending("stage")}
+        >
           {/* Track + overlay arrows */}
           <div class={trackWrapStyle}>
             <div
               ref={scrollTrackRef}
               class={scrollTrackStyle}
               onScroll={handleScroll}
+              onScrollend={settleScroll}
               data-component="scroll-track"
             >
               {allStages.map((stage, i) => (
@@ -157,6 +214,8 @@ export const StageCarousel = defineComponent({
               ›
             </button>
           </div>
+
+          <PlayerActionNotice scope="stage" />
 
           {/* Dot indicators — clickable */}
           <div class={dotsRowStyle}>

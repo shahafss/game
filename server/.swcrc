@@ -11,6 +11,10 @@
       "decoratorMetadata": true
     },
     "target": "es2023",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/shared/*"]
+    },
     "keepClassNames": true
   },
   "module": {

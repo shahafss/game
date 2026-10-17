@@ -7,6 +7,8 @@ import { readonly, ref } from "vue"
  * drilling or a bridge event loop.
  */
 const inRun = ref(false)
+/** True while the run is paused because the connection was lost (feature 007, Story 3). */
+const connectionLost = ref(false)
 const activeTab = ref<"home" | "character" | "shop" | "blacksmith" | "upgrades">("home")
 
 export const useRunSession = () => {
@@ -17,7 +19,12 @@ export const useRunSession = () => {
    */
   const resetRunState = (): void => {
     inRun.value = false
+    connectionLost.value = false
     activeTab.value = "home"
+  }
+
+  const setConnectionLost = (lost: boolean): void => {
+    if (connectionLost.value !== lost) connectionLost.value = lost
   }
 
   const startRun = (): void => {
@@ -35,6 +42,8 @@ export const useRunSession = () => {
 
   return {
     inRun: readonly(inRun),
+    connectionLost: readonly(connectionLost),
+    setConnectionLost,
     activeTab: readonly(activeTab),
     startRun,
     endRun,

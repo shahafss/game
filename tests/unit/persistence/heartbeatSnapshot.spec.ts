@@ -3,6 +3,9 @@ import { buildHeartbeatSnapshot, type HeartbeatSnapshotContext } from "@/game/ut
 import { toStageId } from "@/types/ids"
 import type { Item } from "@/types/item"
 import type { ItemId } from "@/types/ids"
+import type { GearDropKind } from "@/types/save"
+import { createRunRandom } from "@/data/runRandom"
+import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -45,7 +48,8 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
   },
 
   gearDrops: {
-    forEachAliveDrop: vi.fn((cb: (item: Item, x: number, y: number) => void) => {
+    getDropIndices: vi.fn(() => ({ nextGearDropIndex: 3, nextEliteDropIndex: 1 })),
+    forEachAliveDrop: vi.fn((cb: (item: Item, x: number, y: number, dropKind: GearDropKind, dropIndex: number, wave: number) => void) => {
       const fakeItem: Item = {
         id: "item-drop-1" as ItemId,
         baseId: "iron_sword",
@@ -56,11 +60,12 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
         investedDiamonds: 0,
         weaponType: "sword",
       }
-      cb(fakeItem, 300, 180)
+      cb(fakeItem, 300, 180, "elite", 4, 3)
     }),
   },
 
   bossDir: {
+    getNextChestIndex: vi.fn(() => 2),
     forEachAliveChest: vi.fn(),
     forEachAliveBoss: vi.fn(),
   },
@@ -68,6 +73,8 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
   ledger: {
     toSnapshot: vi.fn(() => ({ items: [], gold: 0, diamonds: 0 })),
   },
+
+  runRandom: createRunRandom(TEST_RUN_SEED),
 
   ...overrides,
 })
@@ -106,16 +113,24 @@ describe("buildHeartbeatSnapshot", () => {
     expect(snap.loot).toHaveLength(3) // 2 gems + 1 gear drop
     expect(snap.loot[0]).toEqual({ type: "xp", value: 5, x: 100, y: 200 })
     expect(snap.loot[1]).toEqual({ type: "xp", value: 10, x: 120, y: 210 })
-    expect(snap.loot[2]).toMatchObject({ type: "gear", x: 300, y: 180 })
+    expect(snap.loot[2]).toMatchObject({
+      type: "gear",
+      x: 300,
+      y: 180,
+      dropKind: "elite",
+      dropIndex: 4,
+      wave: 3,
+    })
   })
 
   it("writes every alive chest into loot", () => {
     const snap = buildHeartbeatSnapshot(
       makeContext({
         bossDir: {
-          forEachAliveChest: vi.fn((cb: (x: number, y: number) => void) => {
-            cb(500, 600)
-            cb(-40, 70)
+          getNextChestIndex: vi.fn(() => 0),
+          forEachAliveChest: vi.fn((cb: (x: number, y: number, chestIndex: number, wave: number) => void) => {
+            cb(500, 600, 0, 10)
+            cb(-40, 70, 1, 20)
           }),
           forEachAliveBoss: vi.fn(),
         },
@@ -123,8 +138,8 @@ describe("buildHeartbeatSnapshot", () => {
     )
     const chests = snap.loot.filter((entry) => entry.type === "chest")
     expect(chests).toEqual([
-      { type: "chest", x: 500, y: 600 },
-      { type: "chest", x: -40, y: 70 },
+      { type: "chest", x: 500, y: 600, chestIndex: 0, wave: 10 },
+      { type: "chest", x: -40, y: 70, chestIndex: 1, wave: 20 },
     ])
   })
 
@@ -132,6 +147,7 @@ describe("buildHeartbeatSnapshot", () => {
     const snap = buildHeartbeatSnapshot(
       makeContext({
         bossDir: {
+          getNextChestIndex: vi.fn(() => 0),
           forEachAliveChest: vi.fn(),
           forEachAliveBoss: vi.fn((cb: (x: number, y: number, hp: number) => void) => {
             cb(640, -120, 450)
@@ -200,11 +216,30 @@ describe("buildHeartbeatSnapshot", () => {
     const snap = buildHeartbeatSnapshot(makeContext({
       enemies: { all: [] },
       xpSystem: { forEachAliveGem: vi.fn() },
-      gearDrops: { forEachAliveDrop: vi.fn() },
-      bossDir: { forEachAliveChest: vi.fn(), forEachAliveBoss: vi.fn() },
+      gearDrops: {
+        getDropIndices: vi.fn(() => ({ nextGearDropIndex: 0, nextEliteDropIndex: 0 })),
+        forEachAliveDrop: vi.fn(),
+      },
+      bossDir: {
+        getNextChestIndex: vi.fn(() => 0),
+        forEachAliveChest: vi.fn(),
+        forEachAliveBoss: vi.fn(),
+      },
     }))
     expect(snap.enemies).toHaveLength(0)
     expect(snap.loot).toHaveLength(0)
+  })
+
+  it("saves the random stream states and the drop and chest counters", () => {
+    const runRandom = createRunRandom(TEST_RUN_SEED)
+    runRandom.streams.spawn()
+    runRandom.streams.combat()
+    const snap = buildHeartbeatSnapshot(makeContext({ runRandom }))
+
+    expect(snap.rngState).toEqual(runRandom.snapshot())
+    expect(snap.nextGearDropIndex).toBe(3)
+    expect(snap.nextEliteDropIndex).toBe(1)
+    expect(snap.nextChestIndex).toBe(2)
   })
 
   it("collects base run fields from context", () => {

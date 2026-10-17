@@ -1,8 +1,10 @@
 import * as Phaser from "phaser"
+import { nanoid } from "nanoid"
 import { Player } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
 import type { StageId } from "@/types/ids"
+import { toItemId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
@@ -10,13 +12,14 @@ import { CombatSystem } from "@/game/systems/CombatSystem"
 import { SpawnDirector } from "@/game/systems/SpawnDirector"
 import { XpSystem } from "@/game/systems/XpSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
+import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
-import { goldForKill } from "@/game/systems/LootSystem"
+import { goldForKill } from "@/data/loot.rules"
 import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
@@ -26,7 +29,8 @@ import type {
   LootCollectedCallback,
 } from "@/types/save"
 import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
-import { buildRestartRunData } from "@/game/util/buildRestartRunData"
+import { buildRunRandomWiring } from "@/game/util/buildRunRandomWiring"
+import type { RunRandom } from "@/data/runRandom"
 import { buildRunRewards } from "@/game/util/buildRunRewards"
 import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandler"
 import { VictoryCollector } from "@/game/systems/VictoryCollector"
@@ -59,7 +63,7 @@ import orcDeath from "@/assets/enemies/orc/Dying.png"
 /** Picks a random catalog base id for the dev-only loot spawn command. */
 const rollDebugBaseId = (): string => {
   const baseIds = Object.keys(ITEM_CATALOG)
-  return baseIds[Math.floor(Math.random() * baseIds.length)]
+  return baseIds[Math.floor(Math.random() * baseIds.length)] // dev-only random
 }
 
 interface RunSceneData {
@@ -68,7 +72,14 @@ interface RunSceneData {
   waveCount?: number
   equippedWeapon?: EquippedWeaponInfo
   resumeSnapshot?: MidRunSnapshot
+  /** The run's seed from cmd:start-run; absent on the idle cold boot. */
+  seed?: string
 }
+
+/**
+ * Stands in for the seed while the scene idles in the lobby after the cold boot. Nothing is
+ * played then, and every run restarts the scene with its own seed.
+ */
 
 const WORLD_HALF = 1500
 const WORLD_MIN = -WORLD_HALF
@@ -99,15 +110,6 @@ const PROJECTILE_POOL_CAPACITY = 1024
 const GEM_POOL_CAPACITY = 1_000
 
 /**
- * Module-level carrier for stage data across a scene.restart() boundary.
- * `scene.restart(data)` in Phaser 4 passes the payload straight into
- * `init(data)` — but we also stash it here as a safety net in case a
- * cmd:start-run fires while the scene is mid-teardown and its own
- * bridge listeners are temporarily unsubscribed.
- */
-let pendingRunData: RunSceneData | null = null
-
-/**
  * RunScene — M8 with waiting-for-start state and fresh-boot restart.
  *
  * The scene is always loaded when Phaser boots (so the canvas and camera
@@ -118,11 +120,11 @@ let pendingRunData: RunSceneData | null = null
  *   lobby:   waitingForStart = true  → update() no-ops
  *   start:   cmd:start-run → scene.restart(data) → init → create → beginRun
  *   in-run:  normal update loop
- *   pause:   cmd:pause → scene.pause() + run:paused
- *   resume:  cmd:resume → scene.resume() + run:resumed
+ *   pause:   cmd:pause → pause reason "player" + run:paused
+ *   resume:  cmd:resume → clears "player" + run:resumed (ignored while the connection is lost)
  *   end:     player dies / cmd:end-run → endRun(false) → run:ended
  *   victory: last wave cleared → victory collect (chests open, loot pulled) → endRun(true) → run:ended (victory=true)
- *   restart: cmd:restart-run → scene.restart(currentData) → fresh boot
+ *   restart: Vue abandons the server run and starts a new one (cmd:start-run with a new seed)
  *
  * Every `cmd:start-run` triggers a full `scene.restart()` so pools,
  * directors and the player entity are created from scratch. This is the
@@ -145,6 +147,8 @@ export class RunScene extends Phaser.Scene {
   private spawner!: SpawnDirector
   private xpSystem!: XpSystem
   private levelUpDir!: LevelUpDirector
+  /** Why the scene is paused: player, level-up offer, lost connection (research R9). */
+  private pauseReasons!: PauseReasons
   private bossDir!: BossDirector
   private gearDrops!: GearDropSystem
   private specialSkills!: SpecialSkillSystem
@@ -177,6 +181,8 @@ export class RunScene extends Phaser.Scene {
   private currentWaveCount: number | undefined = undefined
   private currentWeaponInfo: EquippedWeaponInfo | null = null
   private currentResumeSnapshot: MidRunSnapshot | null = null
+  private currentSeed: string | null = null
+  private runRandom!: RunRandom
   private shouldAutoStart = false
 
   // Heartbeat persistence
@@ -221,13 +227,13 @@ export class RunScene extends Phaser.Scene {
     console.log("PHASER: RunScene Init", data)
     console.log("[Persistence] Resuming Wave:", data.resumeSnapshot?.currentWave ?? "(fresh run)")
     const incoming: RunSceneData = {
-      stageId: data.stageId ?? pendingRunData?.stageId,
-      difficulty: data.difficulty ?? pendingRunData?.difficulty,
-      waveCount: data.waveCount ?? pendingRunData?.waveCount,
-      equippedWeapon: data.equippedWeapon ?? pendingRunData?.equippedWeapon,
-      resumeSnapshot: data.resumeSnapshot ?? pendingRunData?.resumeSnapshot,
+      stageId: data.stageId,
+      difficulty: data.difficulty,
+      waveCount: data.waveCount,
+      equippedWeapon: data.equippedWeapon,
+      resumeSnapshot: data.resumeSnapshot,
+      seed: data.seed,
     }
-    pendingRunData = null
 
     if (incoming.stageId && incoming.difficulty && incoming.waveCount) {
       this.currentStageId = incoming.stageId
@@ -235,6 +241,7 @@ export class RunScene extends Phaser.Scene {
       this.currentWaveCount = incoming.waveCount
       this.currentWeaponInfo = incoming.equippedWeapon ?? null
       this.currentResumeSnapshot = incoming.resumeSnapshot ?? null
+      this.currentSeed = incoming.seed ?? null
       this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
@@ -294,7 +301,21 @@ export class RunScene extends Phaser.Scene {
 
     this.buildDeathEmitter()
 
+    // One RunRandom per run; a resumed run restores its stream states and drop counters.
+    const wiring = buildRunRandomWiring({
+      seed: this.currentSeed,
+      resumeSnapshot: this.currentResumeSnapshot,
+      autoStart: this.shouldAutoStart,
+    })
+    if (wiring.missingSeed) {
+      console.error("PHASER: run requested without a seed; staying idle")
+      this.shouldAutoStart = false
+      this.currentResumeSnapshot = null
+    }
     this.ledger.seed(this.currentResumeSnapshot?.collectedLoot)
+    const { runSeed } = wiring
+    this.runRandom = wiring.runRandom
+    const streams = this.runRandom.streams
     const onLootCollected: LootCollectedCallback = createLootCollectedHandler({
       ledger: this.ledger,
       isRunLive: () =>
@@ -307,10 +328,15 @@ export class RunScene extends Phaser.Scene {
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
       onLootCollected,
+      runSeed,
+      dropChance: streams.dropChance,
+      initialDropIndices: wiring.dropIndices,
     })
     this.bossDir = new BossDirector(this, this.player, {
       onLootCollected,
-      spawnSpilled: (x, y, item) => this.gearDrops.spawnSpilled(x, y, item),
+      runSeed,
+      initialChestIndex: wiring.chestIndex,
+      spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
     })
 
     this.combat = new CombatSystem({
@@ -318,6 +344,7 @@ export class RunScene extends Phaser.Scene {
       enemies: this.enemies,
       projectiles: this.projectiles,
       bosses: this.bossDir,
+      random: streams.combat,
     })
 
     // When resuming, seed the LevelUpDirector with the saved skill progression
@@ -332,25 +359,28 @@ export class RunScene extends Phaser.Scene {
         }
       : undefined
 
+    this.pauseReasons = new PauseReasons(this, { onTransition: () => this.resetAllInputs() })
     this.levelUpDir = new LevelUpDirector(
       this,
       this.player,
       this.combat,
-      () => {
-        this.resetAllInputs()
-      },
+      streams.levelup,
+      // Nothing to do before resuming: PauseReasons.onTransition already resets the inputs.
+      () => undefined,
       resumeInitState,
       // Snapshot immediately whenever a level-up triggers so the pending offer
       // is persisted before the scene pauses for the card selection UI.
       () => {
         this.saveHeartbeatSnapshot()
-      }
+      },
+      this.pauseReasons
     )
     this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
 
     this.spawner = new SpawnDirector(this, this.enemies, this.player, {
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
+      random: streams.spawn,
       difficulty: this.currentDifficulty,
       bossDir: this.bossDir,
       maxWave: this.currentWaveCount,
@@ -361,7 +391,7 @@ export class RunScene extends Phaser.Scene {
 
     this.specialSkills = new SpecialSkillSystem(this, this.player, this.enemies, this.projectiles, {
       onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
-    })
+    }, streams.skills)
 
     this.victoryCollector = new VictoryCollector({
       xpSystem: this.xpSystem,
@@ -468,6 +498,7 @@ export class RunScene extends Phaser.Scene {
       bosses: this.bossDir,
       onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
       onBossKilled: (boss) => this.onBossKilled(boss),
+      random: this.runRandom.streams.combat,
       onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
     })
 
@@ -604,22 +635,8 @@ export class RunScene extends Phaser.Scene {
       gearDrops: this.gearDrops,
       bossDir: this.bossDir,
       ledger: this.ledger,
+      runRandom: this.runRandom,
     })
-  }
-
-  /**
-   * Fresh-boot entry point used by cmd:restart-run (replay current stage).
-   * Stashes the payload in the module-level carrier so it survives the window
-   * between SHUTDOWN (bridge unsubs cleared) and the next init() call.
-   *
-   * Explicit stop() before start() ensures the SceneManager fully flushes the
-   * old instance — including any paused physics world state — before creating
-   * the new one.
-   */
-  private restartWithData(data: RunSceneData): void {
-    pendingRunData = data
-    this.scene.stop("RunScene")
-    this.scene.start("RunScene", data)
   }
 
   /** Wire all Vue→Phaser command bridge listeners. */
@@ -630,18 +647,6 @@ export class RunScene extends Phaser.Scene {
 
     this.unsubs.push(this.specialSkills.wireCommand())
 
-    const unsubRestart = phaserBridge.on("cmd:restart-run", () => {
-      const restartData = buildRestartRunData({
-        stageId: this.currentStageId,
-        difficulty: this.currentDifficulty,
-        waveCount: this.currentWaveCount,
-        weapon: this.currentWeaponInfo,
-      })
-      if (restartData === null) return
-      this.restartWithData(restartData)
-    })
-    this.unsubs.push(unsubRestart)
-
     const unsubEnd = phaserBridge.on("cmd:end-run", () => {
       if (this.victoryCollector.isCollecting) return
       if (!this.waitingForStart && !this.runEnded) {
@@ -650,24 +655,12 @@ export class RunScene extends Phaser.Scene {
     })
     this.unsubs.push(unsubEnd)
 
-    const unsubPause = phaserBridge.on("cmd:pause", () => {
-      if (this.waitingForStart || this.runEnded || this.victoryCollector.isCollecting) return
-      if (!this.scene.isPaused()) {
-        this.resetAllInputs()
-        this.scene.pause()
-        phaserBridge.emit("run:paused", {})
-      }
-    })
-    this.unsubs.push(unsubPause)
-
-    const unsubResume = phaserBridge.on("cmd:resume", () => {
-      if (this.scene.isPaused()) {
-        this.resetAllInputs()
-        this.scene.resume()
-        phaserBridge.emit("run:resumed", {})
-      }
-    })
-    this.unsubs.push(unsubResume)
+    this.unsubs.push(
+      this.pauseReasons.wireCommands({
+        canPause: () =>
+          !this.waitingForStart && !this.runEnded && !this.victoryCollector.isCollecting,
+      })
+    )
 
     // Dev-only test hooks. Vite removes this block from production builds.
     if (import.meta.env.DEV) {
@@ -687,8 +680,10 @@ export class RunScene extends Phaser.Scene {
           this.bossDir.spawnChest(spawnX, spawnY)
           return
         }
-        const item = event.item ?? createItem({ baseId: rollDebugBaseId(), rarity: "common" })
-        this.gearDrops.spawnDropAt(spawnX, spawnY, item)
+        const item =
+          event.item ??
+          createItem({ id: toItemId(nanoid(10)), baseId: rollDebugBaseId(), rarity: "common" })
+        this.gearDrops.spawnDropAt(spawnX, spawnY, item, this.spawner.currentWave)
       })
       this.unsubs.push(unsubDebugSpawnLoot)
 
@@ -921,7 +916,7 @@ export class RunScene extends Phaser.Scene {
     this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave)
     this.xpSystem.spawnGem(x, y, xp)
     // Gear drop chance: 1% regular, 5% elite
-    this.gearDrops.tryDropFromEnemy(x, y, isElite)
+    this.gearDrops.tryDropFromEnemy(x, y, isElite, this.spawner.currentWave)
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
     // Physics body is disabled immediately inside die(); pool release is deferred
     // until the death animation completes so the sprite finishes playing.
@@ -1197,14 +1192,14 @@ export class RunScene extends Phaser.Scene {
 
     g.fillStyle(0x4e5b2c, 1)
     for (let i = 0; i < 20; i++) {
-      const x = Phaser.Math.Between(0, TILE_SIZE - 2)
-      const y = Phaser.Math.Between(0, TILE_SIZE - 2)
+      const x = Phaser.Math.Between(0, TILE_SIZE - 2) // visual-only random
+      const y = Phaser.Math.Between(0, TILE_SIZE - 2) // visual-only random
       g.fillRect(x, y, 2, 2)
     }
     g.fillStyle(0x6e7a3a, 1)
     for (let i = 0; i < 8; i++) {
-      const x = Phaser.Math.Between(0, TILE_SIZE - 1)
-      const y = Phaser.Math.Between(0, TILE_SIZE - 1)
+      const x = Phaser.Math.Between(0, TILE_SIZE - 1) // visual-only random
+      const y = Phaser.Math.Between(0, TILE_SIZE - 1) // visual-only random
       g.fillRect(x, y, 1, 1)
     }
 

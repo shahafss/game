@@ -1,0 +1,240 @@
+# Gem Survivor — Vision & Architecture
+
+**Status**: Draft, agreed in discussion on 2026-10-14. Not final: open questions are listed in section 10.
+
+**Purpose**: The north star for the beta. Spec Kit features are scoped from this document; when a feature changes a decision here, this document is updated with it.
+
+## 1. Pitch
+
+A survivor-like action game in the spirit of **Survivor!.io**, crossed with the gear and economy depth of **MU Online**. Runs are short, fast survivor-style fights. Between runs the player builds three heroes, chases rare loot, pushes gear to +15, competes on stage leaderboards, and trades with other players. Later, they team up against co-op bosses and fight each other in PvP.
+
+## 2. Design pillars
+
+1. **The run is the core.** Every system feeds back into short, readable survivor-style runs.
+2. **Three heroes, built in parallel.** Mage, Archer and Warrior each have stages and gear they shine in, so building all three pays off.
+3. **RNG loot worth chasing.** Rare drops, rare upgrade materials and random enhancement rolls are the long-term draw. Players who don't pay can earn premium currency by finding and selling rare loot.
+4. **Not pay-to-win.** Money buys convenience, cosmetics and other players' loot, never exclusive combat power. Leaderboards, events and PvP stay fair.
+5. **Respect the player's time.** No daily login rewards, no energy or stamina, no battle pass. Timed events are fine.
+6. **Fair because the server decides.** Anything that can be traded, ranked or bought is owned and checked by the server.
+7. **Cross-platform.** Web, Android and iOS with one account and the same progress everywhere. Consoles may come much later.
+
+## 3. Where we are today (2026-10-14)
+
+- One-player survivor runs in Phaser: 5 stages (Cursed Crypt to Abyssal Throne) with difficulties, waves, bosses, and resuming a run in progress.
+- Three heroes (Warrior, Archer, Mage), each with a special skill, levels 1–50 and its own passive skill tree.
+- Gear has 4 slots (weapon, armor, amulet, ring), 5 rarities, and upgrades to +10 with gold and diamonds. The inventory is shared by all heroes.
+- Currencies are gold and diamonds, plus passive points.
+- Accounts (feature 006): guest and email/password accounts, sessions, email verification and account deletion, on a NestJS + Postgres server on Railway.
+- All progress is stored only on the device. The constitution currently requires offline play (Principle II).
+
+## 4. Game design
+
+### 4.1 Heroes and gear
+
+- Any hero can equip any gear. Each class gets **extra benefits from its own gear**: the Warrior from swords, the Archer from bows, the Mage from staves, and likewise for armor types. Whether the extra benefit is a percentage bonus, an extra effect or a set bonus is decided in that feature's design.
+- New gear slots: **helmet, gloves and boots**, for 7 slots in total.
+- Heroes keep their own levels, skill trees and loadouts. The inventory stays shared.
+
+### 4.2 Upgrades (+0 to +15)
+
+| Levels | Cost | On failure |
+|---|---|---|
+| +1 to +5 | Gold | Materials lost; level unchanged |
+| +6 and +7 | Gold and diamonds | Materials lost; level unchanged |
+| +8 to +10 | Gold and diamonds | Materials lost; chance to drop 1 level |
+| +11 to +15 | Gold, diamonds and rare scrolls | Materials lost; chance to drop 1 level |
+
+- Upgrading is meant to be hard: failure chances and costs rise steeply with level. Exact numbers are decided in that feature's design.
+- An item is **never destroyed** by an upgrade.
+- The success chance is shown before every attempt.
+- Gear starts to **glow from +6**, and the glow grows with each level. Visual design comes later.
+- Gems MUST NOT buy upgrade odds, protection from failure, or upgrade materials directly (see 5.3), because that is the classic pay-to-win hook.
+
+### 4.3 Enhancement
+
+- **Enhancement stones** add random stats or effects to an item, like MU's excellent options. They are rare, and they are **tradeable**.
+- Rerolling, stacking limits and stone types are decided in that feature's design.
+
+### 4.4 Stages and class affinity
+
+- Some stages are easier with a particular class (enemy types, layouts, boss mechanics), which pushes players to build all three heroes.
+- Players may still use any hero on any stage.
+
+### 4.5 Focus targeting
+
+- Heroes auto-target the nearest enemy, as today. The player can also **focus** a specific target: tap it to focus, tap again to clear.
+- A target can be any unit: enemies, bosses, and other players in PvP.
+
+### 4.6 Leaderboards
+
+- **One leaderboard per stage**, open to any hero, with the hero's class shown next to each score. A class filter on the board is a cheap optional extra.
+- **Score**: how fast the stage was cleared and how much damage was taken. Damage counts as a **percentage of max HP**, so tank builds aren't penalized.
+- Only server-checked runs are ranked (see 6.3). Pay-to-win guardrail: no bought combat advantage may count on a leaderboard (see 5.3).
+- Each stage has **two boards**: an all-time board and a seasonal board. A season is the same scores filtered by date range, so seasons cost little to build and give events and new players something to aim for.
+- Later option: **events with fixed loadouts** (everyone gets the same hero and gear), so skill rather than gear decides the winner.
+
+### 4.7 Events
+
+Timed events: new stages, modifiers, boss rushes, and leaderboard seasons. Events, not daily chores, are what bring players back.
+
+### 4.8 Social and trading
+
+- **Friends**, then **guilds**.
+- **Trading**: direct trades first, then an **auction house** priced in gold, diamonds or gems.
+- **Bound items**: each item definition has a flag saying whether it binds to the player when equipped. The default is that **legendary items bind when equipped**; tune it per item during beta. Unequipped items stay tradeable, so lucky drops can still be sold. Stones and scrolls are always tradeable.
+- Guardrails:
+  - an auction house fee, which removes currency and limits inflation,
+  - trade limits for new accounts, against bots and gold farming,
+  - a full trade log on the server.
+
+### 4.9 Multiplayer
+
+- **Co-op first**: 4–5 players against a very strong boss.
+- **PvP later**, in teams of up to 4–5 players.
+- With the expected player count (section 6.6), **asynchronous guild bosses come first**: one shared boss health pool, each member's runs chip away at it, and rewards depend on how much each member contributed. This works with few players online and doesn't wait on separating the run logic from Phaser.
+- **Real-time co-op comes next**: matchmaking within a guild or friends list first, and each player gets their own loot rolls (no fighting over drops).
+- PvP against other players' saved builds controlled by the AI is an option before real-time PvP.
+
+## 5. Economy and monetization
+
+### 5.1 Currencies
+
+| Currency | Earned by | Used for |
+|---|---|---|
+| Gold | Runs | Upgrades, general costs, trading |
+| Diamonds | Runs (rarer) | Upgrades +6 and up, trading |
+| **Gems** (premium) | **Real money (about $1 per gem, sold in bundles)**, or selling loot to other players | Cosmetics, inventory space, buying from other players (temporary buffs on hold, see 5.3) |
+| Materials (scrolls, stones) | Rare drops | Upgrades +11 to +15, enhancement; tradeable |
+
+### 5.2 Rules that never change
+
+- **Gems can never be turned back into real money**, and nothing else can be cashed out either. Cashing out would make the game a gambling or financial service legally.
+- All currency and item changes happen on the server and are logged.
+- Odds for anything random are shown to the player.
+
+### 5.3 What gems may buy
+
+- **Yes**: cosmetics, inventory space, and items from other players (auction house or trades).
+- **Temporary buffs**: **put aside**, to revisit later. Whatever is decided must not decide competition (pillar 4). Drop-rate buffs are the hard case, since more drops means more loot to sell for gems.
+- **No**: upgrade odds or protection, upgrade materials, diamonds or gold bought from the game, combat power that counts in competition. Gems reach gold and diamonds only through other players (trades and the auction house).
+
+### 5.4 Selling gems
+
+- Mobile: Apple and Google in-app purchases (they keep 15–30%). Web: a card payment provider such as Stripe.
+- Gems are tied to the account and work on every platform. App store rules still require gems to be purchasable in-app on mobile.
+- Purchases are checked with the store on the server before gems are credited.
+
+### 5.5 Known risk
+
+Paying for gems and spending them on other players' loot is **pay-to-skip**. Diablo 3's real-money auction house showed this can make finding loot feel pointless. Bound items, auction fees and the rarity of the best items exist to protect the "find it yourself" loop. Tune them in beta.
+
+## 6. Architecture
+
+### 6.1 Always online, the server owns player state
+
+- The game **requires a connection**. The server is the only source of truth for currencies, inventory, gear, upgrades, enhancement, hero levels and skills, unlocked stages, and leaderboard scores.
+- The game sends **actions** (for example "upgrade item X", "equip Y", "run finished: stage, time, damage taken, drops"). The server validates each one, applies it, and returns the new state.
+- The device keeps a **cache** for fast display only. It is never trusted.
+- This replaces the earlier plan of syncing the whole save from the device (see section 9).
+
+### 6.2 Runs
+
+- A run plays on the device. The server starts it (stage, difficulty, hero, loadout, **random seed**) and receives the result at the end.
+- Rewards are granted by the server, within limits it computes from the stage, the time played and the drop tables. A result outside those limits is refused.
+- **Losing the connection during a solo run pauses the game** until the connection returns, then the run continues. Results are never held back on the device.
+- Co-op, PvP and timed events don't pause. The match goes on without a disconnected player; whether and how they can rejoin is decided in each of those features.
+- Nothing is playable offline: without a connection the game shows that one is needed.
+
+### 6.3 Making runs checkable later
+
+- New gameplay code should keep **game rules separate from Phaser's drawing** where it can, so the run logic can later run on the server.
+- Runs record their seed and the player's inputs. Once the logic can run on the server, the server can **replay a leaderboard run** to verify it.
+- Until then, leaderboard runs are checked for plausibility only.
+
+### 6.4 Real-time multiplayer
+
+- Co-op and PvP matches MUST be **run on the server** from the first version. One player's device acting as host is not allowed, because PvP can't trust any single player's device and a host-based co-op would need a rewrite for PvP.
+- This needs the run logic separated from Phaser (6.3). It is the **biggest technical risk** in this plan, so do an early **spike** to estimate the effort before committing to dates.
+
+### 6.5 Platforms
+
+- Web (Netlify) now. Android and iOS through Capacitor (M17). Consoles maybe much later.
+- One account and one server-owned state on every platform.
+
+### 6.6 Hosting, scale and cost
+
+- Expected scale: up to about **100 players in the first year**. Budget: **$60–80 per month**.
+- At this scale, a server-owned economy plus real-time matches is expected to cost about $15–40 per month on Railway, so cost does not limit the architecture. Check before adding paid services (email volume, logging, analytics).
+- A small player base means few players online at once. Prefer features that work with few concurrent players (section 4.9).
+
+### 6.7 Security
+
+- Server-side checks on every action, rate limits, and logs of trades and currency changes.
+- New accounts can't trade until a minimum account age or level.
+- Payment receipts are always checked on the server.
+- **Moderation tools, required before the public test** (not needed for the friends beta):
+  - an admin can freeze or ban an account and remove leaderboard entries,
+  - an admin can look up an account's trade and currency history,
+  - the server automatically flags impossible results into a list for review.
+
+  Admin-only server routes or a simple admin page are enough.
+- The constitution's Principle VII applies to all of it.
+
+## 7. Constitution changes needed
+
+Make these with `/speckit-constitution` before the first feature that depends on them:
+
+- **Principle II (State Ownership & Save Integrity)**: replace "fully playable offline" with "the game requires a connection; the server owns player state". Also redefine what the local save holds: a cache, settings, and possibly a run in progress.
+- Add rules for the server's action API, the economy (no cash-out, odds shown, nothing that decides competition can be bought), and server-run multiplayer.
+- Review Principle I (the bridge) for run logic separated from Phaser (6.3).
+
+## 8. Roadmap (proposed, order not final)
+
+1. **Vision and constitution**: this document, then the constitution amendment.
+2. **Server-owned player state** (replaces the current 007): server-owned inventory, currencies, gear and progress; an action API; runs started and checked by the server; the game requires a connection. **Everyone starts fresh**: progress stored only on devices is not moved into accounts.
+3. **Single-player depth**: helmet, gloves and boots slots; class bonuses; upgrades to +15 with failure rules and rare materials; enhancement stones; stages that favor each class; focus targeting.
+4. **Leaderboards** (per stage, plausibility-checked), then timed events. **Friends beta starts around here.**
+5. **Social**: friends, guilds, direct trading, bound items.
+6. **Gems and moderation**: the store, in-app and web purchases, the auction house with its guardrails, and the moderation tools (6.7). **Public test.**
+7. **Multiplayer**: asynchronous guild bosses; separate run logic from Phaser (the spike is done early); real-time co-op bosses; then PvP.
+8. **M17 mobile packaging** fits in parallel with steps 4–6.
+
+## 9. What happens to feature 007
+
+- Specifying `specs/007-cloud-sync/` (whole-save sync from the device, offline-first) **stopped** at the clarification stage. It conflicts with section 6.1.
+- Its answers carry over to roadmap step 2:
+  - Q1 = always ask the player when two copies of progress conflict.
+  - Q3 = signing out doesn't leave one account's progress on the device for another account.
+- With the server owning state and everyone starting fresh, step 2 has no device-versus-account choice and no move of local saves into accounts.
+- Decide whether step 2 reuses the number 007 (re-specified) or starts as 008.
+
+## 10. Open questions
+
+1. **Temporary buffs for gems**: put aside on 2026-10-14. Decide before the gems feature (roadmap step 6): which buffs exist, and whether drop-rate buffs are allowed (5.3).
+2. **Exact upgrade numbers**: success chances, costs and level-drop chances per level, decided in the upgrade feature (4.2).
+
+Answered on 2026-10-14 and moved into the sections above: failure rules for +6 to +10, bound items, gems for diamonds or gold, offline play, losing the connection mid-run, existing device progress, co-op order, leaderboard seasons, moderation tools.
+
+## 11. Decision log
+
+| Date | Decision |
+|---|---|
+| 2026-10-14 | The game is always online and the server owns all player state; offline play is dropped (needs a constitution amendment). |
+| 2026-10-14 | A paid gem currency is planned (about $1 per gem); loot can be sold to other players for gems; gems never turn back into money. |
+| 2026-10-14 | Gems buy cosmetics and inventory space (temporary buffs later put aside), but nothing that decides competition. |
+| 2026-10-14 | No daily rewards, energy or battle pass; timed events are fine. |
+| 2026-10-14 | Any hero can equip any gear, with class bonuses; new helmet, gloves and boots slots. |
+| 2026-10-14 | Upgrades go to +15; items are never destroyed; at high levels a failure can drop the level by 1. |
+| 2026-10-14 | Stones and scrolls are tradeable; some items bind when equipped. |
+| 2026-10-14 | One leaderboard per stage, open to any hero; score = clear time + damage taken (as % of max HP). |
+| 2026-10-14 | Co-op bosses come before PvP; both run on the server. |
+| 2026-10-14 | Platforms: web, Android, iOS. Beta testers: friends first, then a public test. |
+| 2026-10-14 | Scale is about 100 players in year 1, with a budget of $60–80/month. |
+| 2026-10-14 | Upgrades: no level drop up to +7; from +8 a failure can drop the level by 1. Upgrading is meant to be hard. |
+| 2026-10-14 | Binding is a per-item flag; by default legendary items bind when equipped. |
+| 2026-10-14 | Gems never buy diamonds or gold from the game; only through other players. Gem buffs put aside. |
+| 2026-10-14 | Nothing is playable offline. A solo run pauses when the connection drops; co-op, PvP and timed events don't pause. |
+| 2026-10-14 | Everyone starts fresh in the beta; progress stored only on devices is not moved into accounts. |
+| 2026-10-14 | Asynchronous guild bosses come before real-time co-op. |
+| 2026-10-14 | Each stage has an all-time and a seasonal leaderboard. |
+| 2026-10-14 | Moderation tools (ban or freeze, remove scores, trade history, automatic flags) are required before the public test. |

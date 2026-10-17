@@ -2,6 +2,7 @@ import { defineComponent, ref, computed, onMounted } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
+import { restartRun } from "@/composables/useRunSync"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { rarityPalette } from "@/styles/tokens"
@@ -22,7 +23,7 @@ interface AcquiredSkill {
  *
  * Buttons:
  *   Resume   → cmd:resume  (Phaser unpauses, overlay hides)
- *   Restart  → cmd:restart-run (Phaser restarts from wave 1)
+ *   Restart  → restartRun() (abandons the server run, starts a new one with a new seed)
  *   Surrender → cmd:end-run (ends run with current loot, returns to lobby)
  */
 export const PauseOverlay = defineComponent({
@@ -33,6 +34,8 @@ export const PauseOverlay = defineComponent({
     const collectedItems = computed(() => gameState.state.activeRun?.collectedLoot?.items ?? [])
     const visible = ref(false)
     const acquiredSkills = ref<AcquiredSkill[]>([])
+    const restarting = ref(false)
+    const restartError = ref<string | null>(null)
 
     onMounted(() => {
       bridge.on("run:paused", () => {
@@ -94,20 +97,28 @@ export const PauseOverlay = defineComponent({
       bridge.emit("cmd:resume", {})
     }
 
-    const handleRestart = (): void => {
-      visible.value = false
-      acquiredSkills.value = []
+    const handleRestart = async (): Promise<void> => {
+      if (restarting.value) return
+      restarting.value = true
+      restartError.value = null
       try {
-        bridge.emit("cmd:restart-run", {})
-      } catch (err) {
-        console.error("PauseOverlay: cmd:restart-run handler threw", err)
+        const outcome = await restartRun()
+        if (!outcome.ok) {
+          // The run goes on and stays paused: say why, and let the player resume or try again.
+          restartError.value = outcome.message
+          return
+        }
+        visible.value = false
+        acquiredSkills.value = []
+      } finally {
+        restarting.value = false
       }
     }
 
     const handleSurrender = (): void => {
       visible.value = false
       acquiredSkills.value = []
-      // cmd:end-run triggers RunScene.endRun() → run:ended → useGameplaySync applies the outcome
+      // cmd:end-run triggers RunScene.endRun() → run:ended → useRunSync reports it to the server
       // → RunResultModal displays it
       try {
         bridge.emit("cmd:end-run", {})
@@ -181,6 +192,11 @@ export const PauseOverlay = defineComponent({
               >
                 ↺ Restart
               </button>
+              {restartError.value !== null && (
+                <p class={restartErrorStyle} role="alert" data-testid="pause-restart-error">
+                  {restartError.value}
+                </p>
+              )}
 
               <button
                 type="button"
@@ -352,6 +368,14 @@ const resumeBtnStyle = css(baseBtnStyle, {
     transform: "translateY(-0.125rem)",
     boxShadow: `0 0 1.375rem rgba(106,161,67,0.5)`,
   },
+})
+
+const restartErrorStyle = css({
+  margin: 0,
+  fontSize: fontSize.sm,
+  lineHeight: 1.4,
+  color: colors.warning,
+  textAlign: "center",
 })
 
 const restartBtnStyle = css(baseBtnStyle, {

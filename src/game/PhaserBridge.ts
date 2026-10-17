@@ -151,6 +151,7 @@ class PhaserBridge {
   startRun(event: {
     stageId: StageId
     difficulty: Difficulty
+    seed: string
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
   }): void {
@@ -159,6 +160,7 @@ class PhaserBridge {
     const data = {
       stageId: event.stageId,
       difficulty: event.difficulty,
+      seed: event.seed,
       waveCount: stage?.waveCount,
       resumeSnapshot: event.resumeSnapshot,
       equippedWeapon: event.equippedWeapon,

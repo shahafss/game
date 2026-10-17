@@ -1,10 +1,15 @@
 import type * as Phaser from "phaser"
+import { nanoid } from "nanoid"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { GearDrop } from "@/game/entities/GearDrop"
 import { createItem } from "@/data/itemFactory"
-import { ITEM_CATALOG } from "@/data/items.catalog"
-import type { Item, Rarity } from "@/types/item"
-import type { LootCollectedCallback } from "@/types/save"
+import { createRng, deriveSeed } from "@/data/rng"
+import type { Rng } from "@/data/rng"
+import { GEAR_DROP_CHANCE_ELITE, GEAR_DROP_CHANCE_REGULAR, rollGearDrop } from "@/data/loot.rules"
+import type { Item } from "@/types/item"
+import { toItemId } from "@/types/ids"
+import type { RunClaim } from "@/types/api"
+import type { GearDropIdentity, GearDropKind, LootCollectedCallback } from "@/types/save"
 import {
   CHEST_SPILL_DURATION_MS,
   CHEST_SPILL_MAX_DISTANCE,
@@ -29,22 +34,13 @@ export interface GearDropSystemOptions {
   worldMax: number
   /** Called when a drop reaches the hero (before the pickup flash); reports the one item. */
   onLootCollected: LootCollectedCallback
+  /** The run's seed: the k-th drop of a kind is rolled from it and k (research R3). */
+  runSeed: string
+  /** The run's drop-chance stream: decides only whether a kill drops something. */
+  dropChance: Rng
+  /** Where the drop counters continue on a resumed run. Omitted: both start at 0. */
+  initialDropIndices?: { nextGearDropIndex: number; nextEliteDropIndex: number }
 }
-
-/** 1% drop chance for regular enemies. */
-const DROP_CHANCE_REGULAR = 0.01
-/** 5% drop chance for elite enemies. */
-const DROP_CHANCE_ELITE = 0.05
-
-const catalogKeys = Object.keys(ITEM_CATALOG)
-
-const rollRandomBaseId = (): string => catalogKeys[Math.floor(Math.random() * catalogKeys.length)]
-
-/**
- * Roll a rarity for an elite drop: 60% uncommon, 40% rare.
- * Regular enemy drops are always common (callers don't need to call this).
- */
-const rollEliteRarity = (): Rarity => (Math.random() < 0.6 ? "uncommon" : "rare")
 
 /**
  * GearDropSystem — manages pooled ground-loot gems dropped by enemies.
@@ -59,6 +55,11 @@ const rollEliteRarity = (): Rarity => (Math.random() < 0.6 ? "uncommon" : "rare"
  * it in the run ledger and emits `run:loot-collected`, which useGameplaySync applies to the
  * persistent state on the Vue side), then plays a short flash and is released.
  *
+ * Identity (research R3, R6): every drop stores its kind, index within the kind and wave when it
+ * is created. Picking up a `gear` or `elite` drop reports one claim of that identity; a
+ * `chestSpill` is visual only (its chest claim already granted it), so it reports no claim and
+ * is pulled to the hero as soon as it lands, without waiting for the pickup radius.
+ *
  * Victory: `startVictoryPull()` pulls everything regardless of radius; `collectAllNow()` is the
  * time-cap fallback.
  *
@@ -72,6 +73,10 @@ export class GearDropSystem {
   private readonly worldMin: number
   private readonly worldMax: number
   private readonly onLootCollected: LootCollectedCallback
+  private readonly runSeed: string
+  private readonly dropChance: Rng
+  private nextGearDropIndex: number
+  private nextEliteDropIndex: number
   /** Set by startVictoryPull(): every grounded drop (also one that lands later) is pulled. */
   private victoryPullActive = false
 
@@ -80,6 +85,10 @@ export class GearDropSystem {
     this.worldMin = options.worldMin
     this.worldMax = options.worldMax
     this.onLootCollected = options.onLootCollected
+    this.runSeed = options.runSeed
+    this.dropChance = options.dropChance
+    this.nextGearDropIndex = options.initialDropIndices?.nextGearDropIndex ?? 0
+    this.nextEliteDropIndex = options.initialDropIndices?.nextEliteDropIndex ?? 0
     this.pool = new ObjectPool<GearDrop>(
       () => new GearDrop(scene),
       GEAR_DROP_POOL_CAPACITY,
@@ -111,7 +120,7 @@ export class GearDropSystem {
 
       if (drop.state === "grounded") {
         if (this.victoryPullActive) this.enterVictoryPull(drop, Math.sqrt(distanceSq))
-        else if (distanceSq <= pickupRadiusSq) drop.startPull()
+        else if (drop.dropKind === "chestSpill" || distanceSq <= pickupRadiusSq) drop.startPull()
         else continue
       }
 
@@ -137,31 +146,55 @@ export class GearDropSystem {
     }
   }
 
+  /** The counters of the drops rolled so far; saved in the snapshot so a resume continues them. */
+  getDropIndices(): { nextGearDropIndex: number; nextEliteDropIndex: number } {
+    return {
+      nextGearDropIndex: this.nextGearDropIndex,
+      nextEliteDropIndex: this.nextEliteDropIndex,
+    }
+  }
+
   /**
    * Roll drop chance and spawn a gem if successful. Called by RunScene
    * inside `onEnemyKilled()` with the enemy's world position and elite flag.
    */
-  tryDropFromEnemy(x: number, y: number, isElite: boolean): void {
-    const chance = isElite ? DROP_CHANCE_ELITE : DROP_CHANCE_REGULAR
-    if (Math.random() >= chance) return
+  tryDropFromEnemy(x: number, y: number, isElite: boolean, wave: number): void {
+    const chance = isElite ? GEAR_DROP_CHANCE_ELITE : GEAR_DROP_CHANCE_REGULAR
+    if (this.dropChance() >= chance) return
 
-    const rarity: Rarity = isElite ? rollEliteRarity() : "common"
-    const item = createItem({ baseId: rollRandomBaseId(), rarity })
-    this.spawnDrop(x, y, item)
+    // Regular and elite drops are counted apart; the contents depend only on the seed and index.
+    const dropKind = isElite ? "elite" : "gear"
+    const dropIndex = isElite ? this.nextEliteDropIndex++ : this.nextGearDropIndex++
+    const label = dropKind + ":" + dropIndex
+    const { baseId, rarity } = rollGearDrop(createRng(deriveSeed(this.runSeed, label)).next, isElite)
+    const item = createItem({ id: toItemId(nanoid(10)), baseId, rarity })
+    this.spawnDrop(x, y, item, { dropKind, dropIndex, wave })
   }
 
   /**
    * Allocation-free iterator over uncollected drops on the ground. Used by
    * RunScene's heartbeat serializer to avoid per-drop result objects every 7 s.
    */
-  forEachAliveDrop(cb: (item: Item, x: number, y: number) => void): void {
+  forEachAliveDrop(
+    cb: (
+      item: Item,
+      x: number,
+      y: number,
+      dropKind: GearDropKind,
+      dropIndex: number,
+      wave: number
+    ) => void
+  ): void {
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
       const drop = all[i]
       if (!drop.alive || drop.isCollected || drop.item === null) continue
       // A spilling drop is saved where it will land.
-      if (drop.state === "spilling") cb(drop.item, drop.landingX, drop.landingY)
-      else cb(drop.item, drop.sprite.x, drop.sprite.y)
+      if (drop.state === "spilling") {
+        cb(drop.item, drop.landingX, drop.landingY, drop.dropKind, drop.dropIndex, drop.wave)
+      } else {
+        cb(drop.item, drop.sprite.x, drop.sprite.y, drop.dropKind, drop.dropIndex, drop.wave)
+      }
     }
   }
 
@@ -199,44 +232,57 @@ export class GearDropSystem {
    */
   collectAllNow(): void {
     const remaining: Item[] = []
+    const claims: RunClaim[] = []
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
       const drop = all[i]
       if (!drop.alive || drop.isCollected || drop.item === null) continue
       remaining.push(drop.item)
+      const claim = toClaim(drop)
+      if (claim !== null) claims.push(claim)
       this.pool.release(drop)
     }
     if (remaining.length === 0) return
-    this.onLootCollected({ items: remaining, gold: 0, diamonds: 0 })
+    this.onLootCollected({ claims, items: remaining, gold: 0, diamonds: 0 })
   }
 
-  /** Reconstructs a saved drop directly without re-rolling drop chance. */
-  spawnDropFromSave(x: number, y: number, item: Item): void {
-    this.spawnDrop(x, y, item)
+  /** Reconstructs a saved drop directly without re-rolling drop chance, keeping its identity. */
+  spawnDropFromSave(x: number, y: number, item: Item, identity: GearDropIdentity): void {
+    this.spawnDrop(x, y, item, identity)
   }
 
-  /** Spawns a drop exactly at (x, y) with no random scatter. Dev hook and tests. */
-  spawnDropAt(x: number, y: number, item: Item): void {
+  /**
+   * Spawns a regular drop exactly at (x, y) with no random scatter, as the next `gear` drop of
+   * the run (the counter advances). Dev hook and tests.
+   */
+  spawnDropAt(x: number, y: number, item: Item, wave = 1): void {
     const drop = this.pool.acquire()
     if (!drop) return
-    drop.spawn(x, y, item)
+    drop.spawn(x, y, item, { dropKind: "gear", dropIndex: this.nextGearDropIndex++, wave })
   }
 
   /**
    * Spawns a chest item that flies from (x, y) to a random point `CHEST_SPILL_MIN_DISTANCE`..
-   * `CHEST_SPILL_MAX_DISTANCE` away, clamped to the world. Returns false (spawning nothing)
-   * when the drop pool is full.
+   * `CHEST_SPILL_MAX_DISTANCE` away, clamped to the world. `identity` is the chest's (kind
+   * `chestSpill`, the chest's index and wave). Returns false (spawning nothing) when the drop
+   * pool is full.
    */
-  spawnSpilled(x: number, y: number, item: Item): boolean {
+  spawnSpilled(x: number, y: number, item: Item, identity: GearDropIdentity): boolean {
     const drop = this.pool.acquire()
     if (!drop) return false
-    const angle = Math.random() * Math.PI * 2
+    const angle = Math.random() * Math.PI * 2 // visual-only random
     const distance =
       CHEST_SPILL_MIN_DISTANCE +
-      Math.random() * (CHEST_SPILL_MAX_DISTANCE - CHEST_SPILL_MIN_DISTANCE)
-    const landingX = Math.min(this.worldMax, Math.max(this.worldMin, x + Math.cos(angle) * distance))
-    const landingY = Math.min(this.worldMax, Math.max(this.worldMin, y + Math.sin(angle) * distance))
-    drop.spawn(x, y, item)
+      Math.random() * (CHEST_SPILL_MAX_DISTANCE - CHEST_SPILL_MIN_DISTANCE) // visual-only random
+    const landingX = Math.min(
+      this.worldMax,
+      Math.max(this.worldMin, x + Math.cos(angle) * distance)
+    )
+    const landingY = Math.min(
+      this.worldMax,
+      Math.max(this.worldMin, y + Math.sin(angle) * distance)
+    )
+    drop.spawn(x, y, item, identity)
     drop.startSpill(x, y, landingX, landingY, CHEST_SPILL_DURATION_MS)
     return true
   }
@@ -259,16 +305,28 @@ export class GearDropSystem {
     if (drop.isCollected || item === null) return
     // Collected before the report: the report snapshots the pools, which must not hold this drop.
     drop.state = "collected"
-    this.onLootCollected({ items: [item], gold: 0, diamonds: 0 })
+    const claim = toClaim(drop)
+    this.onLootCollected({
+      claims: claim === null ? [] : [claim],
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+    })
     drop.collect(() => this.pool.release(drop))
   }
 
-  private spawnDrop(x: number, y: number, item: Item): void {
+  private spawnDrop(x: number, y: number, item: Item, identity: GearDropIdentity): void {
     const drop = this.pool.acquire()
     if (!drop) return
     // Slight random scatter so stacked drops are distinguishable
-    const offsetX = (Math.random() - 0.5) * 24
-    const offsetY = (Math.random() - 0.5) * 24
-    drop.spawn(x + offsetX, y + offsetY, item)
+    const offsetX = (Math.random() - 0.5) * 24 // visual-only random
+    const offsetY = (Math.random() - 0.5) * 24 // visual-only random
+    drop.spawn(x + offsetX, y + offsetY, item, identity)
   }
 }
+
+/** The claim for a picked-up drop; a chest spill has none (its chest claim covered it). */
+const toClaim = (drop: GearDrop): RunClaim | null =>
+  drop.dropKind === "chestSpill"
+    ? null
+    : { kind: drop.dropKind, index: drop.dropIndex, wave: drop.wave }

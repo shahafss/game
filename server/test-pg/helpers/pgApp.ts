@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import type { INestApplication } from "@nestjs/common"
 import { Test } from "@nestjs/testing"
 import { PostgreSqlContainer } from "@testcontainers/postgresql"
@@ -7,8 +8,13 @@ import { migrate } from "drizzle-orm/node-postgres/migrator"
 import { Pool } from "pg"
 import request from "supertest"
 import { AppModule } from "../../src/app.module"
+import { AccessTokensService } from "../../src/auth/access-tokens.service"
 import { PASSWORD_HASHER } from "../../src/auth/password"
 import type { PasswordHasher } from "../../src/auth/password"
+import { SessionsService } from "../../src/auth/sessions.service"
+import { ACCOUNT_LIMITS } from "../../src/common/account-throttler.guard"
+import type { AccountLimits } from "../../src/common/account-throttler.guard"
+import { configureApp } from "../../src/configure-app"
 import { CONFIG } from "../../src/config/config"
 import type { AppConfig } from "../../src/config/config"
 import { DB } from "../../src/db/db.module"
@@ -16,7 +22,9 @@ import type { Database } from "../../src/db/db.module"
 import { migrationsConfig } from "../../src/db/migrate"
 import * as schema from "../../src/db/schema"
 import { EMAIL_SENDER, InMemoryEmailSender } from "../../src/email/email-sender"
+import { PlayerStateService } from "../../src/player-core/player-state.service"
 import { fakeHasher } from "../../test/helpers/fakeHasher"
+import type { AccountKind } from "@/types/api"
 
 // Matches the Postgres 17 used in the quickstart. TEST_PG_IMAGE overrides it, for example to use an
 // image that is already pulled when the registry is unreachable.
@@ -25,6 +33,14 @@ const POSTGRES_IMAGE = process.env.TEST_PG_IMAGE ?? "postgres:17-alpine"
 // has a separate pool from DbModule, so the services run on other connections (research R4).
 const TEST_POOL_SIZE = 4
 
+/** A caller signed in with a real access token (see `PgApp.createSession`). */
+export interface PgSession {
+  accountId: string
+  sessionId: string
+  accessToken: string
+  refreshToken: string
+}
+
 export interface PgApp {
   app: INestApplication
   http: ReturnType<typeof request.agent>
@@ -32,12 +48,22 @@ export interface PgApp {
   db: Database
   /** A separate pool for the test itself, for example to hold a row lock in an open transaction. */
   pool: Pool
+  /**
+   * Inserts an account with its starting player state and a session through the services and
+   * returns a signed-in caller (the same as `createTestApp().createSession`).
+   */
+  createSession: (kind: AccountKind) => Promise<PgSession>
   close: () => Promise<void>
 }
 
 export interface PgAppOptions {
   /** Replaces the password hasher; defaults to the cheap fakeHasher. */
   hasher?: PasswordHasher
+  /**
+   * Replaces the per-account request limits (an `AccountLimits` provider). For a spec that sends
+   * thousands of requests from one account; the production limits are never weakened.
+   */
+  accountLimits?: AccountLimits
 }
 
 // One real Postgres container per spec file, with every migration applied by the same migrator
@@ -62,25 +88,60 @@ export async function createPgApp(
     allowedOrigins: ["http://localhost:5173"],
     jwtAccessSecret: "test-secret-test-secret-test-secret-test-secret-",
     trustProxy: 1,
+    rateLimitProfile: "default",
+    devTools: false,
     email: { mode: "console", resendApiKey: null, from: null },
   }
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+  const builder = Test.createTestingModule({ imports: [AppModule.forRoot(config)] })
     .overrideProvider(CONFIG)
     .useValue(config)
     .overrideProvider(PASSWORD_HASHER)
     .useValue(options.hasher ?? fakeHasher)
     .overrideProvider(EMAIL_SENDER)
     .useValue(new InMemoryEmailSender())
-    .compile()
+  if (options.accountLimits)
+    builder.overrideProvider(ACCOUNT_LIMITS).useValue(options.accountLimits)
+  const moduleRef = await builder.compile()
 
   const app = moduleRef.createNestApplication()
+  // The same validation pipe, error filter and CORS rules as main.ts.
+  configureApp(app)
   await app.init()
+  // Specs send several requests at once, each adding a listener to the shared server.
+  app.getHttpServer().setMaxListeners(0)
+
+  const db = app.get<Database>(DB)
+  const sessionsService = app.get(SessionsService)
+  const accessTokens = app.get(AccessTokensService)
+  const playerState = app.get(PlayerStateService)
+  let accountCounter = 0
+  const createSession = async (kind: AccountKind): Promise<PgSession> => {
+    accountCounter += 1
+    const [account] = await db
+      .insert(schema.accounts)
+      .values(
+        kind === "guest"
+          ? { kind, createdAt: new Date() }
+          : {
+              kind,
+              email: `pg-player-${randomUUID()}-${accountCounter}@mail.com`,
+              passwordHash: await fakeHasher.hash("password1"),
+              createdAt: new Date(),
+            }
+      )
+      .returning({ id: schema.accounts.id })
+    await db.transaction((tx) => playerState.createInitial(tx, account.id))
+    const { sessionId, refreshToken } = await sessionsService.create(account.id, kind)
+    const { token } = accessTokens.issue({ accountId: account.id, sessionId, kind })
+    return { accountId: account.id, sessionId, accessToken: token, refreshToken }
+  }
 
   return {
     app,
     http: request.agent(app.getHttpServer()),
-    db: app.get<Database>(DB),
+    db,
     pool,
+    createSession,
     // Closing the app ends the application's own pool (DbModule.onApplicationShutdown).
     close: async () => {
       await app.close()

@@ -2,10 +2,12 @@ import js from "@eslint/js"
 import tseslint from "typescript-eslint"
 import prettierConfig from "eslint-config-prettier"
 
-// Server import boundary (Constitution I, research R3): the server may import only TYPES from
-// the client's @/types/*. Accepted limit: dynamic import() is not checked by this rule.
+// Server import boundary (Constitution I 2.1.0, research R1): the server may import values and
+// types from the client's pure shared folders @/types/* and @/data/* (through the synced copy in
+// src/shared), and nothing else from the client tree. Accepted limit: dynamic import() is not
+// checked by this rule.
 const RELATIVE_SRC_MESSAGE =
-  "Import shared types through @/types, never by relative path into src/."
+  "Import shared rules through @/types or @/data, never by relative path into src/."
 
 // The relative-path rule is anchored to the folder depth of the files it applies to, because a
 // path like ../../src/ is the client tree from server/src/<folder>/ but the server's own tree
@@ -18,13 +20,10 @@ function boundaryOptions(relativeSrcRegex) {
     ],
     patterns: [
       {
-        group: ["@/*", "!@/types/*"],
-        message: "Server code may only import TYPES from @/types (research R3).",
-      },
-      {
-        group: ["@/types/*"],
-        allowTypeImports: true,
-        message: "Use import type for @/types (no value imports, research R3).",
+        // Every @/ import except @/types/* and @/data/* (a regex, because gitignore-style
+        // negation in `group` cannot re-include a child of an excluded folder).
+        regex: "^@/(?!(types|data)/)",
+        message: "Server code may only import from @/types and @/data (research R1).",
       },
       { regex: relativeSrcRegex, message: RELATIVE_SRC_MESSAGE },
     ],
@@ -35,7 +34,16 @@ function boundaryOptions(relativeSrcRegex) {
 const RELATIVE_SRC_REGEX = "^(\\.\\./)+src/"
 
 export default tseslint.config(
-  { ignores: ["dist/**", "node_modules/**", "coverage/**", "drizzle/**"] },
+  {
+    ignores: [
+      "dist/**",
+      "node_modules/**",
+      "coverage/**",
+      "drizzle/**",
+      // Generated copy of the client's src/types and src/data (scripts/sync-shared.mjs).
+      "src/shared/**",
+    ],
+  },
 
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -60,7 +68,7 @@ export default tseslint.config(
         },
       ],
 
-      // No value imports from the client tree, no relative reach into src/, no Vue or Phaser.
+      // Only @/types and @/data from the client tree, no relative reach into src/, no Vue or Phaser.
       "no-restricted-imports": "off",
       "@typescript-eslint/no-restricted-imports": ["error", boundaryOptions(RELATIVE_SRC_REGEX)],
     },

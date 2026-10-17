@@ -57,6 +57,7 @@ describe("POST /auth/refresh", () => {
       "createdAt",
       "email",
       "emailVerified",
+      "hasProgress",
       "id",
       "kind",
     ])

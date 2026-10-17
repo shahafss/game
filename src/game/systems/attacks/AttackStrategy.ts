@@ -6,6 +6,7 @@ import type { Targetable } from "@/game/systems/CombatSystem"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { WeaponType } from "@/types/item"
+import type { Rng } from "@/data/rng"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 
 /**
@@ -23,6 +24,8 @@ export interface AttackContext {
   readonly projectiles: ProjectilePool
   readonly bosses?: { allBosses: readonly Targetable[] }
   readonly stats: BasicAttackStats
+  /** The run's combat stream (crit rolls). */
+  readonly random: Rng
   /** Reports a lethal enemy hit so RunScene can fire death VFX, gold, XP, drops. */
   readonly onEnemyKilled: (enemy: Enemy) => void
   /** Reports a lethal boss hit so RunScene can drop a chest and route loot. */

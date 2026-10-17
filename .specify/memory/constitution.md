@@ -1,23 +1,22 @@
 <!--
 Sync Impact Report
-- Version change: 1.2.0 → 1.2.1 (PATCH: clarifies Principle VII's enumeration rule. Sign-in
-  and password reset must not reveal accounts; registration and upgrade may report a taken email
-  and must be rate-limited. User decision 2026-10-13.)
-- Previous amendment, same day: 1.1.0 → 1.2.0 (MINOR: new principle VII and materially expanded
-  guidance for the backend added by feature 006)
+- Version change: 2.0.0 → 2.1.0 (MINOR: materially expanded guidance in Principle I. The server
+  may import run-time values from the shared pure folders `src/types` and `src/data`, so it can
+  apply the game's own rules. User decision 2026-10-15, feature 007 plan review Q1.)
+- Previous amendment, same day: 1.2.1 → 2.0.0 (MAJOR: Principle II redefined to server-owned
+  player state; new principles VIII Fair Economy and IX Server-Run Multiplayer & Portable Run
+  Logic; see docs/vision.md sections 6, 7 and 11).
 - Modified principles:
-  I. Bridge-Only Boundary: adds the rules for the new `src/api/` client module and for `server/`
-  (type-only imports from `@/types/*`, enforced by server/eslint.config.mjs + boundary.spec.ts).
-  II. State Ownership & Save Integrity: account credentials and auth state are not game
-  progress; they stay out of SaveFileV1 and are persisted only through usePersistence.
-  III. Test-First & Regression Safety: changes under server/ must also pass npm run verify:server.
-- Added sections: Principle VII. Server & Account Security; backend entries in Technology &
-  Platform Constraints.
+  I. Bridge-Only Boundary: server value imports allowed from `@/types/*` and `@/data/*`, which
+  must stay pure; enforcement now names `server/scripts/sync-shared.mjs` and the server's
+  DOM-free typecheck.
+- Added sections: none
 - Removed sections: none
 - Templates: plan-template.md, spec-template.md, tasks-template.md read the constitution at
   runtime; no template edits required (✅ compatible)
-- Follow-up: CLAUDE.md "Commands" should list `npm run verify:server` (feature 006 task T063).
-- Deferred TODOs: none
+- Follow-up TODOs (from 2.0.0, still open; feature 007 tasks cover them):
+  - CLAUDE.md "Core Rules" 2 and plan.md section 16 are outdated (007 T059).
+  - The stopped whole-save sync spec was replaced by specs/007-server-owned-state.
 -->
 
 # Gem Survivor Constitution
@@ -39,32 +38,55 @@ Sync Impact Report
   (including `@vue/*`), `phaser`, composables, components, or anything under `src/game/`.
   Components MUST NOT import `@/api` directly (they go through composables), and `src/data/` and
   `src/types/` MUST NOT import `@/api`.
-- Server code (`server/`) MAY import from the game's source tree only with `import type`, and only
-  from `@/types/*`. No value imports and no other folders.
+- Server code (`server/`) MAY import from the game's source tree only from `@/types/*` and
+  `@/data/*` (values and types). No other folders. Those two folders are the shared rules layer
+  and MUST stay pure: no `vue`/`@vue/*`, `phaser`, DOM or browser globals, no `@/api`,
+  `@/composables`, `@/components` or `@/game`, and no npm dependencies. The server receives them
+  through `server/scripts/sync-shared.mjs`, never through relative imports into `src/`.
 - Enforced by the `no-restricted-imports` rules in `eslint.config.js` (all directions) and
   `tests/unit/ci/boundaryGuard.spec.ts` for the client, and by `server/eslint.config.mjs` and
-  `server/test/boundary.spec.ts` for the server; there are no exemptions (the rules' known blind
+  `server/test/boundary.spec.ts` plus the server's DOM-free typecheck for the server; there are
+  no exemptions (the rules' known blind
   spots, such as dynamic `import()`, are listed in the ESLint configs).
 
-Rationale: a single typed seam keeps the engine replaceable and testable, and it is the
-prerequisite for cloud sync, where every persistent write needs one path.
+Rationale: a single typed seam keeps the engine replaceable and testable, and it gives
+server-owned player state one path for every action the player takes.
 
-### II. State Ownership & Save Integrity
+### II. Server-Owned Player State
 
-- Vue (`useGameState`) owns all persistent meta state: currencies, inventory, hero equipment
-  and progression, skill trees, stages, and the `activeRun` snapshot. Phaser owns ephemeral run
-  state (HP, XP, waves, entities) and reports outcomes through bridge events.
-- Persistence MUST go through `useGameState` and `usePersistence` only.
-- Any change to `SaveFileV1` or `MidRunSnapshot` MUST stay backward compatible: new fields get
-  defaults in `normalizeSave`, existing saves load without loss, and the change ships with
-  round-trip tests. A breaking change requires a `SAVE_VERSION` bump with a migration.
-- The game MUST remain fully playable offline, with no account and with no server reachable;
-  network features are opportunistic add-ons.
-- Account credentials and auth state are not game progress: they MUST stay out of `SaveFileV1`
+- The game requires a connection. The server is the only source of truth for player state:
+  currencies, inventory, gear, upgrades and enhancements, hero levels and XP, skill trees,
+  unlocked stages, and leaderboard scores.
+- The client changes player state only by sending actions (for example "upgrade item X", "equip
+  Y", "run finished with this result"). The server validates each action against the current
+  state (ownership, costs, limits) and applies it or refuses it; the response carries the
+  resulting state. The client MUST NOT send player state for the server to store as given (no
+  whole-save upload).
+- Random outcomes that change player state (drops, upgrade success, enhancement rolls) MUST be
+  decided on the server.
+- The server starts every rewarded run (stage, difficulty, hero, loadout, random seed) and grants
+  its rewards from the reported result, within limits it computes from the stage, the time played
+  and the drop tables. A result outside those limits is refused.
+- Vue (`useGameState`) holds the client's copy of player state, filled from server responses;
+  Phaser owns ephemeral run state (HP, XP, waves, entities) and reports outcomes through bridge
+  events.
+- Local storage on the device holds only a display cache, settings, auth state, and what is
+  needed to resume a run in progress. It is never trusted by the server and never a source of
+  progress.
+- Without a connection the game says a connection is required. A solo run in progress pauses
+  until the connection returns; nothing earned offline counts.
+- Account credentials and auth state are not game progress: they MUST stay out of player state
   and are persisted only through `usePersistence` (the auth record and the `TokenStore`
   interface).
+- Transition: until the server-owned player state feature ships, the existing local save
+  (`SaveFileV1`, `useGameState`, `usePersistence`) keeps its rules: changes stay backward
+  compatible, new fields get defaults in `normalizeSave`, and changes ship with round-trip tests.
+  The beta starts fresh, so the server-owned feature MAY retire `SaveFileV1` without migrating
+  local saves into accounts.
 
-Rationale: players' progress is the product. Silent save loss is the worst possible bug.
+Rationale: paid currency, trading and leaderboards make cheating hurt other players. Only state
+the server owns and checks can be trusted, and players' progress is still the product: losing or
+duplicating it is the worst possible bug.
 
 ### III. Test-First & Regression Safety (NON-NEGOTIABLE)
 
@@ -130,15 +152,61 @@ Rationale: a solo project stays maintainable only if every file earns its place.
   email has an account. Registration and adding an email to a guest MAY report that an email is
   already in use, because the player needs to know; those endpoints MUST be rate-limited.
 
-Rationale: player accounts are the project's first stored personal data; one leak or log line
-can expose them, so the baseline is fixed before the first server code is written.
+- Every state-changing action MUST be atomic (it applies fully or not at all) and safe to retry:
+  a repeated or concurrent request never loses or duplicates items or currency.
+- Every client-facing action MUST be rate-limited per account, with limits that normal play stays
+  well under.
+- Admin and moderation actions (freezing or banning accounts, removing leaderboard entries,
+  correcting balances) MUST be authenticated as admin-only and recorded with who did them and
+  why.
+
+Rationale: player accounts are the project's first stored personal data, and server-owned state
+makes every endpoint a target; one leak, log line or duplication bug can expose players or break
+the economy, so the baseline is fixed before the code is written.
+
+### VIII. Fair Economy
+
+- Nothing in the game can be cashed out: premium currency, items and other currencies MUST NOT be
+  convertible to real money or to anything outside the game.
+- Every currency and item change MUST happen on the server and be recorded in an append-only
+  ledger (account, change, reason, related action, time). Balances must be explainable from it.
+- Real-money purchases MUST be credited only after the server verifies the payment with the store
+  or payment provider.
+- Real money and premium currency MUST NOT buy: combat power that counts in competition
+  (leaderboards, events, PvP); upgrade or enhancement odds or protection; upgrade materials; or
+  diamonds or gold from the game.
+- The odds of every random outcome the player spends currency or materials on (upgrades,
+  enhancements, any random item) MUST be shown before the player commits.
+- The game MUST NOT add daily login rewards, energy or stamina systems, or a battle pass. Timed
+  events are allowed.
+- Leaderboards and competitive rewards MUST rank only runs that the server started and checked.
+
+Rationale: the game is meant to be fair and not pay-to-win; once players trade and spend real
+money, one unchecked path breaks trust in the whole economy.
+
+### IX. Server-Run Multiplayer & Portable Run Logic
+
+- Real-time multiplayer (co-op and PvP) MUST be simulated on the server. No player's device may
+  host a match or decide its outcome.
+- New gameplay rules (damage, targeting, scoring, drop and upgrade rules) MUST be written as pure
+  logic with no Phaser dependency, in `src/data/` or pure helpers, with Phaser only rendering
+  and feeding input, so the rules can later run on the server. Existing Phaser-bound logic is
+  moved out when a feature touches it, not in bulk.
+- Randomness that affects a server-started run's result MUST come from the seed the server
+  provided.
+
+Rationale: co-op and PvP are planned; a device-hosted design would have to be rewritten for PvP,
+and logic that only runs inside Phaser can never be checked or run by the server.
 
 ## Technology & Platform Constraints
 
 - Stack: Vue 3 (TSX) + `@emotion/css` for UI; Phaser 4 (Arcade Physics, WebGL) for gameplay;
   Vite; TypeScript strict; Vitest + happy-dom; Cypress (390×844 mobile viewport).
-- Persistence: Capacitor Preferences with a `localStorage` fallback. Mobile packaging targets
-  Capacitor (iOS/Android, portrait).
+- Persistence on the device: Capacitor Preferences with a `localStorage` fallback; after the
+  server-owned player state feature it holds only cache, settings, auth and run-resume data
+  (Principle II). Mobile packaging targets Capacitor (iOS/Android, portrait), alongside the web
+  build.
+- The client requires a connection to the server; there is no offline mode.
 - One persistent `Phaser.Game` instance, owned by `PhaserBridge`; runs start and stop through
   the SceneManager, never by recreating the game.
 - Client API layer: `src/api/` with `axios`.
@@ -163,10 +231,12 @@ can expose them, so the baseline is fixed before the first server code is writte
 - This constitution supersedes `CLAUDE.md`, `ARCHITECTURE.md`, `.cursor/rules/`, and plan
   documents where they conflict. `CLAUDE.md` holds commands, the verification command, and
   day-to-day guidance.
+- `docs/vision.md` is the product north star: features are scoped from it, and a feature that
+  changes one of its decisions updates it. This constitution wins where they conflict.
 - Every plan's Constitution Check and every review MUST verify compliance with each principle;
   deviations are recorded in Complexity Tracking with justification.
 - Amendments are made with `/speckit-constitution`, include a Sync Impact Report, and bump the
   version: MAJOR for removed or redefined principles, MINOR for new principles or materially
   expanded guidance, PATCH for clarifications.
 
-**Version**: 1.2.1 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-10-13
+**Version**: 2.1.0 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-10-15
