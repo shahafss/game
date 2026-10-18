@@ -104,4 +104,15 @@ describe("createLootCollectedHandler", () => {
 
     expect(deps.ledger.recordItem).toHaveBeenCalledWith(spillItem)
   })
+
+  it("passes debug items through, and omits the field when there are none", () => {
+    const deps = makeDeps(true)
+    const handler = createLootCollectedHandler(deps)
+
+    handler({ claims: [], items: [makeItem("a")], gold: 0, diamonds: 0, debugItems: [{ baseId: "iron_sword", rarity: "rare" }] })
+    handler({ claims: [], items: [makeItem("b")], gold: 0, diamonds: 0 })
+
+    expect(deps.emit.mock.calls[0][0].debugItems).toEqual([{ baseId: "iron_sword", rarity: "rare" }])
+    expect(deps.emit.mock.calls[1][0]).not.toHaveProperty("debugItems")
+  })
 })

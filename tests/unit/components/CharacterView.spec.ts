@@ -156,9 +156,11 @@ describe("CharacterView equipment actions", () => {
 
 describe("CharacterView with an item from a running run", () => {
   it("sends nothing for a locked item and shows the in-run text", async () => {
+    // sameDevice: true, the device that plays the run: on another device the action answers
+    // RUN_ELSEWHERE before the item check (FR-014b, R17).
     seedPlayerState({
       inventory: [sword],
-      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [sword.id] },
+      activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
     })
     const wrapper = mountView()
 

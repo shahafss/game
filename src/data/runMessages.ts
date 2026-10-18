@@ -17,7 +17,7 @@ export const RUN_MESSAGES = {
 
 const NOT_RESUMABLE_MESSAGES: Record<RunNotResumableReason, string> = {
   ended: "That run has already ended.",
-  abandoned: "That run was abandoned.",
+  abandoned: RUN_MESSAGES.endedElsewhere,
   expired: "That run expired after 24 hours without activity.",
   other_device: "That run belongs to another device.",
 }

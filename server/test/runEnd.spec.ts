@@ -796,6 +796,64 @@ describe("POST /runs/:runId/end", () => {
       expect((await stateOf()).gold).toBe(0)
     })
 
+    // Research R17: the end answer says why the run is over, so the client can word its message.
+    describe("reason", () => {
+      const abandon = (runId: string) =>
+        authorized(
+          testApp.http.post(`/runs/${runId}/abandon`).send({ requestId: randomUUID() }),
+          session
+        )
+
+      it("is abandoned for a run that was abandoned", async () => {
+        const run = await startRun()
+        await abandon(run.runId)
+
+        const response = await endRun(run.runId)
+
+        expect(response.status).toBe(409)
+        expect(errorOf(response).code).toBe("RUN_NOT_ACTIVE")
+        expect(errorOf(response).details).toEqual({ reason: "abandoned" })
+      })
+
+      it("is expired for a run that expired", async () => {
+        const run = await startRun()
+        time.advanceMs(DAY_MS + 1)
+
+        const response = await endRun(run.runId)
+
+        expect(errorOf(response).code).toBe("RUN_NOT_ACTIVE")
+        expect(errorOf(response).details).toEqual({ reason: "expired" })
+      })
+
+      it("is the outcome for a run that already ended, unless the requestId matches", async () => {
+        const run = await startRun()
+        const requestId = randomUUID()
+        setElapsed(minMsForVictory(STAGE_1, "normal"))
+        const first = await ended(run.runId, { outcome: "victory", survivedWaves: 10, requestId })
+
+        const other = await endRun(run.runId, { outcome: "death" })
+        const repeat = await ended(run.runId, { outcome: "victory", survivedWaves: 10, requestId })
+
+        expect(other.status).toBe(409)
+        expect(errorOf(other).code).toBe("RUN_NOT_ACTIVE")
+        expect(errorOf(other).details).toEqual({ reason: "victory" })
+        expect(repeat.result).toEqual(first.result)
+      })
+
+      it("is absent when no run row matches", async () => {
+        const run = await startRun()
+        const stranger = await newSession()
+
+        const unknown = await endRun(randomUUID())
+        const foreign = await endRun(run.runId, {}, { who: stranger })
+
+        for (const response of [unknown, foreign]) {
+          expect(errorOf(response).code).toBe("RUN_NOT_ACTIVE")
+          expect(errorOf(response).details).toBeUndefined()
+        }
+      })
+    })
+
     it("answers RUN_NOT_ACTIVE for another account's run and for an unknown run", async () => {
       const run = await startRun()
       const stranger = await newSession()

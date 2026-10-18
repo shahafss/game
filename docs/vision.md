@@ -201,12 +201,12 @@ Make these with `/speckit-constitution` before the first feature that depends on
 
 ## 9. What happens to feature 007
 
-- Specifying `specs/007-cloud-sync/` (whole-save sync from the device, offline-first) **stopped** at the clarification stage. It conflicts with section 6.1.
+- Feature 007 is **server-owned state** (`specs/007-server-owned-state/`), and it has shipped: the server owns player state and runs, every device gets a guest account, and there is no local save. The whole-save sync draft (`specs/007-cloud-sync/`, offline-first) is replaced; it stopped at clarification because it conflicts with section 6.1.
 - Its answers carry over to roadmap step 2:
   - Q1 = always ask the player when two copies of progress conflict.
   - Q3 = signing out doesn't leave one account's progress on the device for another account.
 - With the server owning state and everyone starting fresh, step 2 has no device-versus-account choice and no move of local saves into accounts.
-- Decide whether step 2 reuses the number 007 (re-specified) or starts as 008.
+- Resolved: 007 is server-owned state; the next feature takes the next number.
 
 ## 10. Open questions
 

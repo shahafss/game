@@ -173,6 +173,89 @@ describe("applyServerState", () => {
     expect(game.isItemLocked(toItemId("item-9"))).toBe(false)
   })
 
+  it("is view-only (runElsewhere) only while a run of another device is active", () => {
+    const game = useGameState()
+    expect(game.runElsewhere.value).toBe(false)
+
+    applyServerState(
+      buildPlayerStateDto({
+        activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+      })
+    )
+    expect(game.runElsewhere.value).toBe(true)
+
+    // The device that started the run is not view-only.
+    applyServerState(
+      buildPlayerStateDto({
+        activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [] },
+      })
+    )
+    expect(game.runElsewhere.value).toBe(false)
+
+    applyServerState(
+      buildPlayerStateDto({
+        activeRunRef: { runId: "run-2", sameDevice: false, lockedItemIds: [] },
+      })
+    )
+    expect(game.runElsewhere.value).toBe(true)
+    applyServerState(buildPlayerStateDto({ activeRunRef: null }))
+    expect(game.runElsewhere.value).toBe(false)
+
+    applyServerState(
+      buildPlayerStateDto({
+        activeRunRef: { runId: "run-3", sameDevice: false, lockedItemIds: [] },
+      })
+    )
+    clearState()
+    expect(game.runElsewhere.value).toBe(false)
+  })
+
+  it("shows the server's hero as the shown hero unless a hero is browsed while view-only", () => {
+    const game = useGameState()
+    const otherDevice = { runId: "run-1", sameDevice: false, lockedItemIds: [] }
+    applyServerState(buildPlayerStateDto({ selectedHeroId: "warrior" }))
+    expect(game.shownHeroId.value).toBe("warrior")
+
+    // Browsing is ignored when the lobby is usable.
+    game.browseHero("mage")
+    expect(game.shownHeroId.value).toBe("warrior")
+
+    applyServerState(buildPlayerStateDto({ selectedHeroId: "warrior", activeRunRef: otherDevice }))
+    game.browseHero("mage")
+    expect(game.shownHeroId.value).toBe("mage")
+    // The server's hero (what runs and actions use) is untouched.
+    expect(game.state.selectedHeroId).toBe("warrior")
+
+    // The browsed hero survives a refresh that keeps the lobby view-only, then resets.
+    applyServerState(buildPlayerStateDto({ selectedHeroId: "warrior", activeRunRef: otherDevice }))
+    expect(game.shownHeroId.value).toBe("mage")
+    applyServerState(buildPlayerStateDto({ selectedHeroId: "warrior", activeRunRef: null }))
+    expect(game.shownHeroId.value).toBe("warrior")
+    applyServerState(buildPlayerStateDto({ selectedHeroId: "warrior", activeRunRef: otherDevice }))
+    expect(game.shownHeroId.value).toBe("warrior")
+  })
+
+  it("forgets the browsed hero on clearState", () => {
+    const game = useGameState()
+    applyServerState(
+      buildPlayerStateDto({
+        selectedHeroId: "warrior",
+        activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+      })
+    )
+    game.browseHero("archer")
+
+    clearState()
+    applyServerState(
+      buildPlayerStateDto({
+        selectedHeroId: "warrior",
+        activeRunRef: { runId: "run-2", sameDevice: false, lockedItemIds: [] },
+      })
+    )
+
+    expect(game.shownHeroId.value).toBe("warrior")
+  })
+
   it("updates the locked ids when only the list changes", () => {
     const game = useGameState()
     applyServerState(

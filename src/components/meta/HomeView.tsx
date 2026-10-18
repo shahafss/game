@@ -1,12 +1,14 @@
-import { computed, defineComponent, ref } from "vue"
+import { computed, defineComponent, onMounted, ref } from "vue"
 import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { startRun, useRunSync } from "@/composables/useRunSync"
+import { refreshLobby } from "@/composables/useLobbyRefresh"
 import { useGameState } from "@/composables/useGameState"
 import { useAuth } from "@/composables/useAuth"
 import type { StageId } from "@/types/ids"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { StageCarousel } from "@/components/meta/StageCarousel"
+import { RunActiveElsewhereDialog } from "@/components/meta/RunActiveElsewhereDialog"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
 import { AccountButton } from "@/components/meta/AccountButton"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
@@ -15,9 +17,15 @@ export const HomeView = defineComponent({
   name: "HomeView",
   setup() {
     const stageManager = useStageManager()
-    const { notice, clearNotice } = useRunSync()
+    const { notice, clearNotice, runActive, abandonActiveRunAndStart, dismissRunActive } =
+      useRunSync()
     const gameState = useGameState()
     const { ready } = useAuth()
+
+    // The Home view appears on launch and on every return to it: show what another device did
+    onMounted(() => {
+      void refreshLobby()
+    })
 
     // The stage shown in the carousel, locked or not. START follows it (research R7).
     const viewedStageId = ref<StageId | null>(null)
@@ -41,14 +49,22 @@ export const HomeView = defineComponent({
       startError.value = null
       try {
         // The server run, its seed and the order of cmd:sync-loadout and cmd:start-run are
-        // useRunSync's. A run that is already going elsewhere gets its dialog in T048.
+        // useRunSync's. A run that is already going opens its dialog (below), not an error.
         const outcome = await startRun({
           stageId,
           difficulty: stageManager.selectedDifficulty.value,
         })
-        if (!outcome.ok) startError.value = outcome.message
+        if (!outcome.ok && outcome.kind !== "run-active") startError.value = outcome.message
       } finally {
         starting.value = false
+      }
+    }
+
+    // Abandon retries the start; a refusal of that retry is shown like any start refusal.
+    const handleAbandon = async (): Promise<void> => {
+      const outcome = await abandonActiveRunAndStart()
+      if (!outcome.ok && outcome.kind !== "run-active" && runActive.value === null) {
+        startError.value = outcome.message
       }
     }
 
@@ -57,6 +73,15 @@ export const HomeView = defineComponent({
         <div class={containerStyle} data-testid="home-root">
           {/* The resume offer waits for auth to be ready (research R13) */}
           {gameState.state.activeRun !== null && ready.value && <ResumeRunModal />}
+
+          {runActive.value !== null && (
+            <RunActiveElsewhereDialog
+              busy={runActive.value.busy}
+              error={runActive.value.error}
+              onCancel={dismissRunActive}
+              onAbandon={handleAbandon}
+            />
+          )}
 
           <AccountButton />
 

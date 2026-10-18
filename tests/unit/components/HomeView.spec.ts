@@ -24,14 +24,27 @@ const runSyncMock = vi.hoisted(() => ({
   startRun: vi.fn(),
   resumeRun: vi.fn(),
   surrenderRun: vi.fn(),
+  abandonActiveRunAndStart: vi.fn(),
+  dismissRunActive: vi.fn(),
   notice: { value: null as string | null },
+  runActive: {
+    value: null as null | { runId: string; busy: boolean; error: string | null },
+  },
   clearNotice: vi.fn(),
 }))
+const lobbyRefreshMock = vi.hoisted(() => ({ refreshLobby: vi.fn() }))
+vi.mock("@/composables/useLobbyRefresh", () => lobbyRefreshMock)
 vi.mock("@/composables/useRunSync", () => ({
   startRun: runSyncMock.startRun,
   resumeRun: runSyncMock.resumeRun,
   surrenderRun: runSyncMock.surrenderRun,
-  useRunSync: () => ({ notice: runSyncMock.notice, clearNotice: runSyncMock.clearNotice }),
+  useRunSync: () => ({
+    notice: runSyncMock.notice,
+    clearNotice: runSyncMock.clearNotice,
+    runActive: runSyncMock.runActive,
+    abandonActiveRunAndStart: runSyncMock.abandonActiveRunAndStart,
+    dismissRunActive: runSyncMock.dismissRunActive,
+  }),
 }))
 
 vi.mock("@/composables/useAuth", async () =>
@@ -76,6 +89,10 @@ beforeEach(() => {
   runSyncMock.startRun.mockReset()
   runSyncMock.startRun.mockResolvedValue({ ok: true, runId: "run-1", seed: "seed" })
   runSyncMock.notice.value = null
+  runSyncMock.runActive.value = null
+  runSyncMock.abandonActiveRunAndStart.mockReset()
+  runSyncMock.dismissRunActive.mockReset()
+  lobbyRefreshMock.refreshLobby.mockReset()
 })
 
 afterEach(() => {
@@ -251,5 +268,79 @@ describe("HomeView resume offer and account button", () => {
     await mountedWrapper.get('[data-testid="account-button"]').trigger("click")
 
     expect(authMock.openAccountView).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("HomeView lobby refresh (Story 1 AC 4)", () => {
+  it("refreshes the state each time the Home view appears", () => {
+    mountedWrapper = mount(HomeView)
+    expect(lobbyRefreshMock.refreshLobby).toHaveBeenCalledTimes(1)
+
+    // A tab switch unmounts the view and mounts it again on the way back.
+    mountedWrapper.unmount()
+    mountedWrapper = mount(HomeView)
+    expect(lobbyRefreshMock.refreshLobby).toHaveBeenCalledTimes(2)
+
+    mountedWrapper.unmount()
+    mountedWrapper = mount(HomeView)
+    expect(lobbyRefreshMock.refreshLobby).toHaveBeenCalledTimes(3)
+  })
+})
+
+describe("HomeView run-already-going dialog (Story 5)", () => {
+  it("shows the dialog while useRunSync holds a run-active choice, and hides it otherwise", async () => {
+    mountedWrapper = mount(HomeView)
+    expect(mountedWrapper.find('[data-testid="run-active-dialog"]').exists()).toBe(false)
+
+    runSyncMock.runActive.value = { runId: "other", busy: false, error: null }
+    mountedWrapper.vm.$forceUpdate()
+    await nextTick()
+
+    expect(mountedWrapper.find('[data-testid="run-active-dialog"]').exists()).toBe(true)
+  })
+
+  it("wires Cancel to dismissRunActive and Abandon to abandonActiveRunAndStart", async () => {
+    runSyncMock.runActive.value = { runId: "other", busy: false, error: null }
+    runSyncMock.abandonActiveRunAndStart.mockResolvedValue({ ok: true, runId: "run-2", seed: "s" })
+    mountedWrapper = mount(HomeView)
+
+    await mountedWrapper.get('[data-testid="run-active-cancel"]').trigger("click")
+    expect(runSyncMock.dismissRunActive).toHaveBeenCalledTimes(1)
+
+    await mountedWrapper.get('[data-testid="run-active-abandon"]').trigger("click")
+    expect(runSyncMock.abandonActiveRunAndStart).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not show the run-active refusal (this device's own lost run) as a start error", async () => {
+    runSyncMock.startRun.mockResolvedValueOnce({
+      ok: false,
+      kind: "run-active",
+      message: "x",
+      runId: "other",
+    })
+    mountedWrapper = mount(HomeView)
+    await viewStage(FIRST_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+
+    expect(mountedWrapper.find('[data-testid="start-error"]').exists()).toBe(false)
+  })
+
+  it("shows the run-elsewhere start outcome's text as the start error, and no dialog", async () => {
+    runSyncMock.startRun.mockResolvedValueOnce({
+      ok: false,
+      kind: "run-elsewhere",
+      message: "A run is in progress on another device. Changes are paused until it ends.",
+    })
+    mountedWrapper = mount(HomeView)
+    await viewStage(FIRST_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.get('[data-testid="start-error"]').text()).toBe(
+      "A run is in progress on another device. Changes are paused until it ends."
+    )
+    expect(mountedWrapper.find('[data-testid="run-active-dialog"]').exists()).toBe(false)
   })
 })

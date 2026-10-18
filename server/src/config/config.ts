@@ -65,6 +65,18 @@ function parseRateLimitProfile(
   return "test"
 }
 
+// The dev tools open `/dev/*` routes that hand out currency, so they are an allow-list too:
+// `DEV_TOOLS=1` stops startup unless NODE_ENV is development or test (unset counts as production).
+function parseDevTools(raw: string | undefined, isDevelopmentOrTest: boolean): boolean {
+  if (raw?.trim() !== "1") return false
+  if (!isDevelopmentOrTest) {
+    throw new Error(
+      "Environment variable DEV_TOOLS=1 is allowed only when NODE_ENV is development or test"
+    )
+  }
+  return true
+}
+
 export function loadConfig(env: Env): AppConfig {
   const nodeEnv = env.NODE_ENV
   const databaseUrl = requireVariable(env, "DATABASE_URL")
@@ -108,7 +120,7 @@ export function loadConfig(env: Env): AppConfig {
     jwtAccessSecret,
     trustProxy: parseNonNegativeInteger("TRUST_PROXY", env.TRUST_PROXY, DEFAULT_TRUST_PROXY),
     rateLimitProfile,
-    devTools: env.DEV_TOOLS?.trim() === "1",
+    devTools: parseDevTools(env.DEV_TOOLS, relaxedEmail),
     email,
   }
 }

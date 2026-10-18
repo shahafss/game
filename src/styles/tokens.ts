@@ -96,10 +96,22 @@ export const zIndex = {
   overlay: 30,
   modal: 40,
   account: 42,
-  gate: 45,
+  runElsewhere: 43,
+  runElsewhereConfirm: 44,
+  /** One-time notices (fresh start, guest reminder): above the run-elsewhere banner, which they block while open. */
+  startNotice: 45,
+  gate: 46,
   sessionEnded: 47,
   toast: 50,
 } as const
+
+/**
+ * CSS variables on the document root, set by the run-elsewhere banner only while it shows:
+ * its measured height (layers below it start there) and a zero top inset (the banner itself takes
+ * `env(safe-area-inset-top)`, so the layers it pushes down must not add it again).
+ */
+export const RUN_ELSEWHERE_OFFSET_VARIABLE = "--run-elsewhere-offset"
+export const RUN_ELSEWHERE_TOP_INSET_VARIABLE = "--run-elsewhere-top-inset"
 
 export const shadow = {
   panel: "0 0.625rem 1.875rem rgba(0, 0, 0, 0.55)",

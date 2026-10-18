@@ -1,6 +1,6 @@
 # Implementation Plan: Server-Owned Player State
 
-**Branch**: `007-cloud-sync` | **Date**: 2026-10-15 | **Spec**: [spec.md](spec.md)
+**Branch**: `007-server-owned-state` | **Date**: 2026-10-15 | **Spec**: [spec.md](spec.md)
 
 **Input**: Feature specification from `specs/007-server-owned-state/spec.md`
 
@@ -62,6 +62,8 @@ The server becomes the only source of truth for player state.
 
 **Re-check after Phase 1 and plan review round 1:** all principles pass. The Principle I amendment (T001) was made as 2.1.0 on 2026-10-15. The dev reset keeps the ledger append-only (Principle VIII).
 
+**Re-check 2026-10-18 (FR-014b, FR-014c, R17):** all principles pass. The server enforces the view-only rule (II, VII); components reach it through composables (I); the 15-second interval is installed once and removed on unmount (V); the unused "another device" dialog variant is removed (VI); every change is test-first in T081/T083 (III).
+
 ## Project Structure
 
 ### Documentation (this feature)
@@ -70,7 +72,7 @@ The server becomes the only source of truth for player state.
 specs/007-server-owned-state/
 ├── spec.md
 ├── plan.md              # This file
-├── research.md          # R1–R16 decisions
+├── research.md          # R1–R17 decisions
 ├── data-model.md        # Server tables, shared DTOs, client local records
 ├── quickstart.md        # Run, check, deploy
 ├── contracts/
@@ -114,7 +116,7 @@ src/
 │   └── useEnhancement.ts, usePassiveSkillTree.ts, useStageManager.ts, useEquipWithTransfer.ts, useGameplaySync.ts
 ├── components/
 │   ├── meta/                # ConnectionRequiredScreen, SessionEndedScreen, FreshStartNotice,
-│   │                        # RunActiveElsewhereDialog, GuestReminder; AccountView texts; WelcomeScreen removed
+│   │                        # RunActiveElsewhereDialog, RunElsewhereNotice (R17), GuestReminder; AccountView texts; WelcomeScreen removed
 │   └── game/ReconnectingOverlay.tsx
 ├── game/
 │   ├── scenes/RunScene.ts   # RunRandom streams from seed; claims instead of grants; connection pause

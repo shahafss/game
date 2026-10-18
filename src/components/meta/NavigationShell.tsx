@@ -8,7 +8,15 @@ import { EnhancementView } from "@/components/meta/EnhancementView"
 import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
 import { HeroEnvironment } from "@/components/meta/HeroEnvironment"
-import { colors, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
+import {
+  colors,
+  radius,
+  RUN_ELSEWHERE_TOP_INSET_VARIABLE,
+  shadow,
+  spacing,
+  transition,
+  zIndex,
+} from "@/styles/tokens"
 
 type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
 
@@ -114,7 +122,8 @@ const shellStyle = css({
 
 const currencyBarWrapStyle = css({
   flexShrink: 0,
-  paddingTop: `env(safe-area-inset-top, 0)`,
+  // The run-elsewhere banner takes over the top inset while it shows (it sets this variable)
+  paddingTop: `var(${RUN_ELSEWHERE_TOP_INSET_VARIABLE}, env(safe-area-inset-top, 0))`,
   background: `rgba(20,14,8,0.95)`,
   borderBottom: `0.125rem solid ${colors.border}`,
   zIndex: zIndex.hud,

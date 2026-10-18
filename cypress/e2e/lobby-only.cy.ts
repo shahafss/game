@@ -1,16 +1,15 @@
 /**
  * Lobby-Only Smoke Tests
  * Validates the lobby meta-layer without starting a run.
- * Fastest class of smoke test — covers hero quick-sync and lobby state.
+ * Fastest class of smoke test — covers the hero selection (kept on the server) and lobby state.
  */
 
-import { buildSeedRunSnapshot, buildSeedSave, seedSave } from "../support/storage"
+import { buildSeedRunSnapshot } from "../support/storage"
+import { seedResumableRun, waitForPlayerState } from "../support/server"
 
-const HERO_SYNC_KEY = "gem-survivor.hero"
-
-describe("Lobby — hero selection quick-sync", () => {
+describe("Lobby — hero selection and resume offer", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
   })
 
   const visitLobby = () => {
@@ -18,17 +17,14 @@ describe("Lobby — hero selection quick-sync", () => {
     cy.get('[data-testid="home-root"]').should("be.visible")
   }
 
-  it("persists selected hero synchronously so reload restores it", () => {
+  it("saves the selected hero on the server so a reload restores it", () => {
     visitLobby()
 
     // Click archer hero card
     cy.selectHero("archer")
 
-    // The hero sync key should be written synchronously (no debounce)
-    cy.window().then((win) => {
-      const stored = win.localStorage.getItem(HERO_SYNC_KEY)
-      expect(stored).to.eq("archer")
-    })
+    // The selection is an action on the server (the app applies it at once, the server follows).
+    waitForPlayerState((state) => state.selectedHeroId === "archer", "archer selected")
 
     // Reload and verify hero selection is restored
     cy.reload()
@@ -38,17 +34,20 @@ describe("Lobby — hero selection quick-sync", () => {
     cy.get('[data-testid="hero-card-archer"][aria-pressed="true"]').should("have.length", 1)
   })
 
-  it("does NOT show ResumeRunModal when no activeRun is persisted", () => {
+  it("does NOT show ResumeRunModal when no run is active", () => {
     visitLobby()
     cy.get('[data-testid="resume-run-modal"]').should("not.exist")
+    cy.playerState().then((state) => {
+      expect(state.activeRunRef, "active run on the server").to.equal(null)
+    })
   })
 
-  it("shows ResumeRunModal when activeRun is seeded in localStorage", () => {
-    // Seed a minimal activeRun BEFORE the app boots (research R7b): writing after
-    // cy.visit would race the app's debounced save.
-    const save = buildSeedSave({ activeRun: buildSeedRunSnapshot() })
+  it("shows ResumeRunModal when an active run is seeded", () => {
+    // A real run on the server plus its local record, both seeded BEFORE the app boots
+    // (research R7b): writing after cy.visit would race the app's own writes.
+    seedResumableRun(buildSeedRunSnapshot())
 
-    cy.visit("/", { onBeforeLoad: seedSave(save) })
+    cy.visit("/")
     cy.get('[data-testid="resume-run-modal"]').should("be.visible")
   })
 })

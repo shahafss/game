@@ -1,10 +1,8 @@
 import * as Phaser from "phaser"
-import { nanoid } from "nanoid"
 import { Player } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
 import type { StageId } from "@/types/ids"
-import { toItemId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
@@ -20,8 +18,6 @@ import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/data/loot.rules"
-import { createItem } from "@/data/itemFactory"
-import { ITEM_CATALOG } from "@/data/items.catalog"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type {
   MidRunSnapshot,
@@ -32,6 +28,7 @@ import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
 import { buildRunRandomWiring } from "@/game/util/buildRunRandomWiring"
 import type { RunRandom } from "@/data/runRandom"
 import { buildRunRewards } from "@/game/util/buildRunRewards"
+import { spawnDebugGearDrop } from "@/game/util/spawnDebugGearDrop"
 import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandler"
 import { VictoryCollector } from "@/game/systems/VictoryCollector"
 import { hydrateRunLoot } from "@/game/util/hydrateRunLoot"
@@ -59,12 +56,6 @@ import orcAttackBack from "@/assets/enemies/orc/Back - Attacking.png"
 import orcAttackLeft from "@/assets/enemies/orc/Left - Attacking.png"
 import orcAttackRight from "@/assets/enemies/orc/Right - Attacking.png"
 import orcDeath from "@/assets/enemies/orc/Dying.png"
-
-/** Picks a random catalog base id for the dev-only loot spawn command. */
-const rollDebugBaseId = (): string => {
-  const baseIds = Object.keys(ITEM_CATALOG)
-  return baseIds[Math.floor(Math.random() * baseIds.length)] // dev-only random
-}
 
 interface RunSceneData {
   stageId?: StageId
@@ -680,10 +671,8 @@ export class RunScene extends Phaser.Scene {
           this.bossDir.spawnChest(spawnX, spawnY)
           return
         }
-        const item =
-          event.item ??
-          createItem({ id: toItemId(nanoid(10)), baseId: rollDebugBaseId(), rarity: "common" })
-        this.gearDrops.spawnDropAt(spawnX, spawnY, item, this.spawner.currentWave)
+        const wave = this.spawner.currentWave
+        spawnDebugGearDrop(this.gearDrops, spawnX, spawnY, wave, event.item)
       })
       this.unsubs.push(unsubDebugSpawnLoot)
 

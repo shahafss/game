@@ -59,7 +59,7 @@ export const CharacterView = defineComponent({
      * tiles that haven't actually changed.
      */
     const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
-      () => game.state.heroEquipment[game.state.selectedHeroId] ?? EMPTY_EQUIPPED
+      () => game.state.heroEquipment[game.shownHeroId.value] ?? EMPTY_EQUIPPED
     )
 
     const handleSelect = (item: Item): void => {

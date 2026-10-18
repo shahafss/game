@@ -50,20 +50,74 @@ jobs:
     name: e2e
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # Real database for the server the E2E suite talks to (feature 007, research R14).
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: gem_survivor
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d gem_survivor"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
       - uses: actions/cache@v6
         with:
           path: ~/.cache/Cypress
           key: cypress-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npm ci
       - run: npx cypress verify
+      - run: npm --prefix server ci
+      - run: npm --prefix server run build
+      # Migrations run on server start. The JWT secret is random per run and never committed.
+      # The client reaches the server at http://localhost:3000 (VITE_API_BASE_URL in .env.development).
+      - name: Start the server
+        working-directory: server
+        env:
+          DATABASE_URL: postgres://ci:ci@localhost:5432/gem_survivor
+          ALLOWED_ORIGINS: http://localhost:5173
+          PUBLIC_BASE_URL: http://localhost:5173
+          DEV_TOOLS: "1"
+          RATE_LIMIT_PROFILE: test
+          NODE_ENV: test
+          PORT: "3000"
+        run: |
+          export JWT_ACCESS_SECRET="$(openssl rand -hex 32)"
+          echo "::add-mask::$JWT_ACCESS_SECRET"
+          nohup node dist/main.js > "$RUNNER_TEMP/server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/server.pid"
+      - name: Wait for the server
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl -fsS --max-time 2 http://localhost:3000/health > /dev/null; then exit 0; fi
+            if ! kill -0 "$(cat "$RUNNER_TEMP/server.pid")" 2> /dev/null; then
+              echo "Server exited during startup"
+              cat "$RUNNER_TEMP/server.log"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "Server did not become healthy within 60 seconds"
+          cat "$RUNNER_TEMP/server.log"
+          exit 1
       # The game forces Phaser.WEBGL; headless Electron renders it with software WebGL.
       - run: npm run test:e2e:ci
+      - name: Print the server log
+        if: failure()
+        run: cat "$RUNNER_TEMP/server.log" || true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

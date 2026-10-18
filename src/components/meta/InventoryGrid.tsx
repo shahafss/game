@@ -169,7 +169,7 @@ export const InventoryGrid = defineComponent({
     watchEffect(() => {
       const next = new Set<ItemId>()
       for (const [heroId, heroSlots] of Object.entries(game.state.heroEquipment)) {
-        if (heroId === game.state.selectedHeroId) continue
+        if (heroId === game.shownHeroId.value) continue
         for (const id of Object.values(heroSlots)) {
           if (id) next.add(id as ItemId)
         }

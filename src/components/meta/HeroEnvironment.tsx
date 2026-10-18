@@ -201,7 +201,7 @@ export const HeroEnvironment = defineComponent({
   name: "HeroEnvironment",
   setup() {
     const game = useGameState()
-    const initialHeroId = game.state.selectedHeroId
+    const initialHeroId = game.shownHeroId.value
 
     const layerA: LayerState = {
       heroId: ref(initialHeroId),
@@ -341,14 +341,14 @@ export const HeroEnvironment = defineComponent({
         if (!ready) return
         isHydrating = false
         const front = frontIsA.value ? layerA : layerB
-        if (front.heroId.value !== game.state.selectedHeroId) {
-          front.heroId.value = game.state.selectedHeroId
+        if (front.heroId.value !== game.shownHeroId.value) {
+          front.heroId.value = game.shownHeroId.value
         }
       }
     )
 
     watch(
-      () => game.state.selectedHeroId,
+      () => game.shownHeroId.value,
       (newId, oldId) => {
         if (!oldId || newId === oldId) return
         if (isHydrating) {

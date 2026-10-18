@@ -12,6 +12,10 @@ const TOKENS_KEY = "gem-survivor.tokens.v1"
 const PENDING_LOGOUT_KEY = "gem-survivor.pending-logout.v1"
 const DEVICE_KEY = "gem-survivor.device.v1"
 const ACTIVE_RUN_KEY = "gem-survivor.active-run.v1"
+// Left by versions before feature 007. The save is never parsed or sent anywhere (FR-027): its
+// presence only triggers the fresh-start notice. Nothing reads the hero key anymore.
+const LEGACY_SAVE_KEY = "gem-survivor.save.v1"
+const LEGACY_HERO_KEY = "gem-survivor.hero"
 
 const hasLocalStorage = (): boolean => {
   try {
@@ -293,3 +297,33 @@ export const saveActiveRunRecord = (record: ActiveRunRecordV1): Promise<void> =>
   writeRaw(ACTIVE_RUN_KEY, JSON.stringify(record))
 
 export const clearActiveRunRecord = (): Promise<void> => clearRaw(ACTIVE_RUN_KEY)
+
+// ─── Legacy save (feature 007, FR-027, research R10) ─────────────────────────
+// Storage can throw (private mode, blocked storage): every call here swallows that, so a broken
+// store never blocks the launch. No flag is kept: the notice shows until the save is deleted.
+
+export const hasLegacySave = async (): Promise<boolean> => {
+  try {
+    return (await readRaw(LEGACY_SAVE_KEY)) !== null
+  } catch {
+    return false
+  }
+}
+
+/** Nothing reads this key after feature 007, so it goes at every launch. */
+export const deleteLegacyHeroKey = async (): Promise<void> => {
+  try {
+    await clearRaw(LEGACY_HERO_KEY)
+  } catch {
+    // ignore: a key that cannot be removed is harmless
+  }
+}
+
+export const deleteLegacySave = async (): Promise<void> => {
+  try {
+    await clearRaw(LEGACY_SAVE_KEY)
+  } catch {
+    // ignore: the notice shows again on the next launch
+  }
+  await deleteLegacyHeroKey()
+}

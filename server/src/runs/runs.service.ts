@@ -243,7 +243,14 @@ export class RunsService {
     if (run.deviceKey !== deviceKey) {
       return apiError(409, "RUN_OTHER_DEVICE", "The run belongs to another device.")
     }
-    if (run.status !== "active") return apiError(409, "RUN_NOT_ACTIVE", "The run is not active.")
+    if (run.status !== "active") {
+      // The run's own end_reason tells the client why it is over (research R17).
+      return run.endReason
+        ? apiErrorWithDetails(409, "RUN_NOT_ACTIVE", "The run is not active.", {
+            reason: run.endReason,
+          })
+        : apiError(409, "RUN_NOT_ACTIVE", "The run is not active.")
+    }
 
     const now = this.clock()
     const reported = {

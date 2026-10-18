@@ -108,7 +108,7 @@ export const PauseOverlay = defineComponent({
           restartError.value = outcome.message
           return
         }
-        visible.value = false
+        // The overlay is hidden by the `run:started` handler above.
         acquiredSkills.value = []
       } finally {
         restarting.value = false

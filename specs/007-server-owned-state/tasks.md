@@ -547,17 +547,41 @@ description: "Task list for 007-server-owned-state"
 
 ## Phase 7: User Story 5 - One account on more than one device (P2)
 
-**Goal**: The active-run-elsewhere choice, and a clean end on the original device.
+**Goal**: One active device while a run is going (view-only lobby elsewhere with Abandon run), a synced lobby, and a clean end on the original device.
 
 **Independent Test**: spec.md Story 5 (quickstart scenario 3).
 
-- [ ] T047 [US5] Write failing tests:
+- [X] T047 [US5] Write failing tests:
   - **`tests/unit/components/RunActiveElsewhereDialog.spec.ts`:** Cancel / Abandon, both texts ("in progress on another device" vs. "A run you started earlier on this device can't be resumed."), and the warning that loot from that run which hasn't been saved yet will be lost.
   - **In `useRunSync.spec.ts`:**
     - `startRun` on `RUN_ACTIVE { sameDevice: false }`, or on `{ sameDevice: true }` with no usable local record, opens the dialog.
     - Abandon → `abandonRun`, then a retried start with a new `requestId`. Cancel → nothing.
   - **Lobby refresh (Story 1 AC 4):** the lobby refreshes state on `visibilitychange`/`focus` and when navigating back to the Home view, so changes from another device appear within 5 seconds of the lobby appearing.
-- [ ] T048 [US5] Implement T047: `src/components/meta/RunActiveElsewhereDialog.tsx`, the `useRunSync.ts` handling, and the lobby refresh. The refresh lives in one place (`HomeView.tsx` activation plus a `visibilitychange`/`focus` listener in `App.tsx`), cleaned up on unmount. The "ended on another device" teardown from T039 (`cmd:return-to-lobby`) is reused, not duplicated.
+- [X] T048 [US5] Implement T047: `src/components/meta/RunActiveElsewhereDialog.tsx`, the `useRunSync.ts` handling, and the lobby refresh. The refresh lives in one place (`HomeView.tsx` activation plus a `visibilitychange`/`focus` listener in `App.tsx`), cleaned up on unmount. The "ended on another device" teardown from T039 (`cmd:return-to-lobby`) is reused, not duplicated.
+
+- [X] T081 [US5] Write failing server tests (user decisions 2026-10-18, FR-014b, R17) in `server/test/playerActions.spec.ts` (it already has `DEVICE_KEY` and `OTHER_DEVICE_KEY`): with an active run started under device key A, each of the 8 `POST /player/actions` (equip, unequip, selectHero, selectStage, selectDifficulty, unlockSkillNode, upgradeItem, dismantleItem) from device key B, and with no `X-Device-Key`, is refused `409 RUN_ACTIVE { runId, sameDevice: false }` and changes nothing (state, `version`, ledger); the same actions from A still work (and `ITEM_IN_RUN` still applies to the run's items); after the run ends, is abandoned or expires, B's actions work; a repeated stored `requestId` from B still returns the stored result; abandon from B still works. Also, in `server/test/runEnd.spec.ts` (next to the existing `RUN_NOT_ACTIVE` end tests): `POST /runs/:id/end` on an abandoned run answers `409 RUN_NOT_ACTIVE` with `details: { reason: "abandoned" }`, on an expired one `reason: "expired"`; an end report with a different `requestId` on a run that already ended `victory` answers `reason: "victory"` while the same `requestId` still returns the stored result; with no matching run row, no `reason` (the tests may reference the `RUN_NOT_ACTIVE` detail type before T082 adds it). Also: an action from B that would fail its own checks too (not enough diamonds, unknown item) gets `RUN_ACTIVE`, proving the device check runs first.
+- [X] T082 [US5] Implement T081: move `RunEndReason` from `server/src/db/schema.ts` to `src/types/api.ts` as `RunEndOutcome | "abandoned" | "expired"` (the server imports it through `@/types`), add `RUN_NOT_ACTIVE: { reason?: RunEndReason }` to `ApiErrorDetailsByCode` and update its comment (~110); the `RUN_NOT_ACTIVE` `reason` details set only by `finish()`'s not-active branch, where the run row is already loaded (absent when no row matches); and the device check at the top of the `work` closure in `ActionsService.execute` (using the locked transaction `tx`; not a Nest guard, which can't run there), checked first inside the action's idempotency work closure (after the stored-repeat lookup, so a stored `requestId` still returns its result; refusals are not stored). Report any contract wording gap to the coordinator instead of editing `contracts/`.
+- [X] T083 [US5] Write failing client tests (FR-014b, FR-014c, R17). Grep the tests for `sameDevice: false` and update every fixture whose intent changes (Principle III: state the reason in the test).
+  - **Refusal kind:** add `{ ok: false, kind: "run-elsewhere", message }` to `ActionFailure` (`usePlayerActions.ts`) and `"run-elsewhere"` to `ActionErrorKind` (`playerMessages.ts`), with the accepted `RUN_ELSEWHERE` text; the server code `RUN_ACTIVE` on an action maps to the same text. `useRunSync`'s start gets a `"run-elsewhere"` `RunStartFailureKind` with the same text.
+  - **`usePlayerActions.spec.ts`:** every action is refused locally (no request) while `sameDevice` is false; a locally refused equip or select applies no optimistic change and leaves no pending intent; a server `409 RUN_ACTIVE` on `runAction` and on the selection chain (`runSelectionChain`) shows the same text and calls `refresh()`. **Order of local checks** (R17): the view-only check comes first in every entry point, before any shortcut, then not ready → offline → item in run (FR-010a). The view-only check also comes first in `useEnhancement.upgradeItem`/`dismantleItem` (before their own not-found and max-level refusals), `usePassiveSkillTree.unlockNode` (before its check, which runs against the browsed hero's tree after c2) and `useStageManager.selectStage`. The view-only refusal sets the action's scope notice (`setNotice(scope, RUN_ELSEWHERE)`, like the offline refusal), so callers that ignore the result still show it: test that the equipment, stage and skills notices show it. Cases: `unequip` on an empty slot while view-only is refused with `RUN_ELSEWHERE` (not `{ ok: true }`); `equip`, `upgradeItem`, `dismantleItem` of a run item while view-only answer `RUN_ELSEWHERE`. Tests whose `sameDevice: false` fixtures expect `ITEM_IN_RUN` from an action switch to `sameDevice: true` (the action now answers `RUN_ELSEWHERE` first): `usePlayerActions.spec.ts`, `useEquipWithTransfer.spec.ts`, `useGameState.spec.ts`, `CharacterView.spec.ts` (~158–170, which goes through `requestEquip`). UI tests of the greyed-out tile and its bubble (`InventoryGrid.spec.ts`, `EnhancementView.spec.ts` disabled buttons) keep `sameDevice: false`. The view-only flag is `useGameState().runElsewhere` (R17); test it in `useGameState.spec.ts`.
+  - **`useRunSync.spec.ts`:** `startRun()` is refused locally with `"run-elsewhere"` while `sameDevice` is false; `RUN_ACTIVE { sameDevice: false }` on start, and on the retried start inside `abandonActiveRunAndStart`, refreshes and opens no dialog; `sameDevice: true` without a usable record still opens `RunActiveElsewhereDialog`. The existing abandon-and-start tests that use `sameDevice: false` (~426–574) move to `sameDevice: true` or are replaced by these cases. `abandonOtherDeviceRun()`: success applies the returned state (notice gone); `RUN_NOT_ACTIVE` counts as already gone (refresh); offline is refused locally with the connection text; a connection or rate-limit failure shows its existing text; any other failure shows "Couldn't abandon the run. Try again."; an account change while in flight drops the answer.
+  - **`RunActiveElsewhereDialog.spec.ts`:** only the same-device variant stays; the "another device" text cases are removed, with the reason in the spec (FR-014b replaced them with the notice).
+  - **`RunElsewhereNotice.spec.ts`:** shows only while `activeRunRef.sameDevice` is false; "Abandon run" opens the confirmation with the accepted text; confirming calls `abandonOtherDeviceRun()`; Cancel does nothing; a failure shows the message and keeps the notice.
+  - **`HomeView.spec.ts`:** a `"run-elsewhere"` start outcome shows its text as the start error. The test "does not show the run-active refusal as a start error" (~314–329, `sameDevice: false`) is replaced, because a run on another device now has its own text; the `run-active` (`sameDevice: true`) case keeps showing only the dialog.
+  - **`HeroSelectCarousel.spec.ts`, `StageCarousel.spec.ts`:** while view-only, tapping or swiping moves the carousel and sends no selection; when `activeRunRef` clears (lobby usable), the carousel returns to the server's hero/stage. While view-only, browsing is silent: no request and no notice, the banner is the only notice (user decision 2026-10-18). Outside view-only, every **local** selection refusal (offline, not ready, stale) snaps back to the server's hero/stage: `goToIndex` awaits the outcome. A refusal answered on the spot (`offline`, `not-ready`) that leaves the hero strip on the index it started from also clears `isAnimating` itself, because no `transitionend` follows (test: refused tap, no `transitionend`, connection back, next tap is sent); server and stale refusals (that request reached the server) stay with the `transitionend` path. There is no superseded-intent guard: within one account all callers of a selection chain get the same outcome in the same tick, and a new chain can only start after the earlier one resolved, so a tap-order guard could not change behaviour (Principle VI). `busy` is not a selection refusal kind (only `runAction` returns it). `StageCarousel` gets a watch on the view-only flag for the return when usable (its current watch is only `[isReady, selectedStage]`). The server-refusal snap-back already works (`finishSelectionIntent({ restore: true })`): add it as a lock test, marked "(lock)". Settling on a locked stage (`useStageManager.selectStage` returns `null`) is not a refusal and doesn't snap back.
+  - **Displayed hero (R17):** `useGameState.spec.ts`: `shownHeroId` falls back to `state.selectedHeroId`; `displayedHeroId` resets when `activeRunRef` clears and on `clearState()`; it is never sent. `HeroSelectCarousel.spec.ts`: while view-only, browsing sets `displayedHeroId` and sends nothing. `CharacterView.spec.ts`, `CharacterStatsPanel`/`useCharacterStats.spec.ts`, `EnhancementView.spec.ts`, `HeroEnvironment` (or its existing spec): they show the browsed hero, its gear and its stats while view-only; `HeroSelectCarousel.spec.ts`: a remount on Home starts on the browsed hero, and the strip returns to the server's hero when view-only ends. `useEquipWithTransfer.spec.ts`: while view-only, `requestEquip` refuses with `RUN_ELSEWHERE` for every item and opens no transfer prompt. New `PaperDollView.spec.ts`: the browsed hero's slots and theme while view-only. `InventoryGrid.spec.ts`: the "equipped by another hero" set follows `shownHeroId`. `usePassiveSkillTree.spec.ts` (or `CharacterUpgradesView.spec.ts`): the skill tree shows the browsed hero while view-only. `useRunSync.spec.ts`: run start and the loadout use `state.selectedHeroId`, never the displayed hero.
+  - **Run's items on the view-only device:** the greyed-out tile and its FR-010a bubble on tap stay (`InventoryGrid.spec.ts`); every action shows `RUN_ELSEWHERE`.
+  - **Resume after an abandon elsewhere (`useRunSync.spec.ts` or the `ResumeRunModal` spec):** `RUN_NOT_RESUMABLE { reason: "abandoned" }` shows "This run was ended on another device.".
+  - **Ending record abandoned elsewhere (`useRunSync.spec.ts`):** an `ending` record whose end report gets `RUN_NOT_ACTIVE { reason: "abandoned" }` drops it with "This run was ended on another device."; `reason: "victory"`/`"death"`/`"surrender"` drops it with "Your last run's results were saved."; `reason: "expired"` (or no reason) keeps the expired text.
+  - **New `tests/unit/components/AppRunElsewhere.spec.ts`:** the notice is mounted once in `App.tsx`, shows above every lobby view (Home, Character, Enhancement, skill tree, AccountView), not during a run or over the connection gate, and sign-out and the account screen stay usable.
+  - **`useLobbyRefresh.spec.ts`:** a refresh every 15 s on a fixed interval while the lobby is visible; none while hidden, offline, not loaded or in a run; the interval stops on dispose.
+- [X] T084 [US5] Implement T083, in five implementer runs (one batch, in order: a, b, c, c2, d). Each run makes its own T083 tests green and must not break any test that passed before it; the other runs' new T083 tests may stay red until their run (the full unit gate is green after run d). Test ownership: (a) `usePlayerActions`, `useEquipWithTransfer`, `useEnhancement`, `usePassiveSkillTree` unlock, `useStageManager`, `useRunSync` start/abandon, `HomeView`, `RunActiveElsewhereDialog`, `useGameState.runElsewhere`; (b) `RunElsewhereNotice`, `AppRunElsewhere`; (c) carousels, ending-record and resume messages; (c2) displayed hero (`useGameState` shown hero, `CharacterView`, `CharacterStatsPanel`/`useCharacterStats`, `PaperDollView`, `InventoryGrid`, `EnhancementView`, `HeroEnvironment`, skill tree display); (d) `useLobbyRefresh`.
+  - (a) The view-only flag `runElsewhere` in `useGameState.ts`, and the refusals: `usePlayerActions.ts` (the view-only check first in every entry point, before `unequip`'s empty-slot shortcut and `equip`'s `findItem`; the lock checks at ~377 and ~416–423 move behind the ready and offline checks), `useEquipWithTransfer.ts` (refuse before opening the transfer prompt), `useEnhancement.ts`, `usePassiveSkillTree.ts` (`unlockNode`), `useStageManager.ts` (`selectStage`); the refusal sets the scope notice; `equip`'s `findItem` moves behind the ready and offline checks too, `useRunSync.ts` (`"run-elsewhere"`, `abandonOtherDeviceRun()` reusing the T048 abandon path; remove `RunActiveElsewhereDialog`'s now-unused "another device" variant: `RUN_ACTIVE_TEXTS.otherDevice`, the `sameDevice` prop, `RunActiveChoice.sameDevice`), `playerMessages.ts`, `HomeView.tsx`.
+  - (b) `src/components/meta/RunElsewhereNotice.tsx` (a banner with Emotion object styles; texts in `playerMessages.ts`) and `App.tsx`: mounted when `!inRun && !gateShown`, above `AccountView` and below `SessionEndedScreen`; it pushes the content down rather than covering it, through one shared top offset: a CSS variable set on the root to the banner's measured height (`ResizeObserver`, since the text wraps on narrow phones) while the notice shows, applied to `shellLayerStyle` in `App.tsx` and to `AccountView`'s fixed root. The banner takes over `env(safe-area-inset-top)` (its own top padding), and the pushed-down layers drop their top safe-area padding while it shows, so there's no double gap. New z-index token `runElsewhere: 43` in `src/styles/tokens.ts` (between `account: 42` and `sessionEnded: 47`); the banner's confirmation dialog uses a token above it (`runElsewhereConfirm: 44`). Abandon is disabled while its request is in flight (FR-028). `AppRunElsewhere.spec.ts` asserts the offset is set only while the notice shows. `FreshStartNotice` and `GuestReminder` use a new token `startNotice: 45` above the banner, and `gate` moved to 46 (user decision 2026-10-18).
+  - (c) `HeroSelectCarousel.tsx` and `StageCarousel.tsx`: free movement without selection while view-only, return to the server's choice when usable, snap-back after a local refusal; and the abandoned-ending-record message in `useRunSync.ts` (reuse `RUN_MESSAGES.endedElsewhere`, `RUN_MESSAGES.resultsSaved` and `RUN_MESSAGES.resultsExpired` from `src/data/runMessages.ts`; no new text; `refresh()` after dropping the record), and the resume `RUN_NOT_RESUMABLE { reason: "abandoned" }` mapped to `RUN_MESSAGES.endedElsewhere` by setting `NOT_RESUMABLE_MESSAGES.abandoned` to it in `runMessages.ts` (no special case; the dead "That run was abandoned." text goes). Accepted: a resume answered `abandoned` with no matching run row (for example after a dev reset) also shows it.
+  - (c2) The displayed hero: `useGameState.ts` (`displayedHeroId`, `shownHeroId`, the resets), the hero carousel setting it while view-only, and exactly the display readers R17 lists switched to `shownHeroId` (incl. `useCharacterStats.ts`, `usePassiveSkillTree.ts` and the carousel's own initial index and watch); the action and run readers R17 lists keep `state.selectedHeroId`.
+  - (d) The 15-second interval in `useLobbyRefresh.ts`; the comment in `cypress/support/server.ts` (~31–32) that says `/player` only uses the device key for `sameDevice`; and in `cypress/e2e/restart-weapon.cy.ts` the header (~6) and the "locked while the run is active" comment (~75–78), which must describe 007's restart (a new server run with the account's equipped weapon, which no other device can change during the run, so 001 FR-009 holds).
+  - Use exactly the texts in contracts/client-state.md › "Run on another device"; report a missing text instead of inventing one.
 
 **Checkpoint**: Story 5's independent test passes (quickstart scenario 3).
 
@@ -569,8 +593,8 @@ description: "Task list for 007-server-owned-state"
 
 **Independent Test**: spec.md Story 6 (quickstart scenario 7).
 
-- [ ] T049 [US6] Write failing tests: `tests/unit/components/FreshStartNotice.spec.ts` and `tests/unit/persistence/legacySave.spec.ts`. With `gem-survivor.save.v1` present, the notice shows; dismissing it deletes the key; with no key, no notice; the legacy data is never parsed into state or sent anywhere (assert no API call carries it).
-- [ ] T050 [US6] Implement T049:
+- [X] T049 [US6] Write failing tests: `tests/unit/components/FreshStartNotice.spec.ts` and `tests/unit/persistence/legacySave.spec.ts`. With `gem-survivor.save.v1` present, the notice shows; dismissing it deletes the key; with no key, no notice; the legacy data is never parsed into state or sent anywhere (assert no API call carries it).
+- [X] T050 [US6] Implement T049:
   - `hasLegacySave()` / `deleteLegacySave()` in `usePersistence.ts`. `deleteLegacySave` also removes the old `gem-survivor.hero` key.
   - The `gem-survivor.hero` key is also deleted at every launch (nothing reads it after T024).
   - `src/components/meta/FreshStartNotice.tsx`, shown from `App.tsx` above the lobby, with texts in `src/data/playerMessages.ts`.
@@ -583,22 +607,22 @@ description: "Task list for 007-server-owned-state"
 
 **Purpose**: FR-026 and moving the Cypress suite onto a real server (R13, R14).
 
-- [ ] T051 Write failing tests in `server/test/devTools.spec.ts`, using `AppModule.forRoot` configs with and without dev tools:
+- [X] T051 Write failing tests in `server/test/devTools.spec.ts`, using `AppModule.forRoot` configs with and without dev tools:
   - **With `DEV_TOOLS=1` and `NODE_ENV=test`:**
     - `/dev/player/grant` writes ledger rows with `reason 'dev'`.
     - `/dev/player/reset` returns the starting state by writing reversing `dev` ledger entries (`item_change 'removed'` per item) and deleting the items, runs and claims. It never deletes or updates ledger rows, and `assertLedgerBalanced` holds afterwards.
     - `/dev/runs/:id/claim-debug-item` grants the given item.
   - **Without `DEV_TOOLS`, or with `NODE_ENV` unset or `production`:** `/dev/*` → 404, and `dev: true` → 400.
   - `server/test/config.spec.ts`: `DEV_TOOLS=1` or `RATE_LIMIT_PROFILE=test` with `NODE_ENV` not in `{development, test}` (including unset) stops startup.
-- [ ] T052 Implement `server/src/dev/` (`dev.module.ts`, `dev.controller.ts`), added by `AppModule.forRoot` only when `DevToolsFlag` is true (T029), plus the config check in `server/src/config/config.ts` and `server/.env.example` (`DEV_TOOLS=`, with a comment). Grant and reset increase `player_states.version` by 1 (T069).
-- [ ] T053 [P] Client dev wiring (R13):
+- [X] T052 Implement `server/src/dev/` (`dev.module.ts`, `dev.controller.ts`), added by `AppModule.forRoot` only when `DevToolsFlag` is true (T029), plus the config check in `server/src/config/config.ts` and `server/.env.example` (`DEV_TOOLS=`, with a comment). Grant and reset increase `player_states.version` by 1 (T069).
+- [X] T053 [P] Client dev wiring (R13):
   - `devGrant`, `devReset` and `devClaimDebugItem` in `src/api/runs.ts`.
   - `src/composables/useDevTools.ts` (DEV only): `grant`, `reset`, `claimDebugItem`, applying the returned state. `EnhancementView`'s dev buttons are re-added and call `useDevTools().grant` (components never import `@/api`; gated by `import.meta.env.DEV`).
   - `src/game/scenes/RunScene.ts` `cmd:debug-spawn-loot` handler (around lines 681–692): debug drops with an explicit item go into `run:loot-collected.debugItems`.
   - `cmd:debug-spawn-loot`: a chest gets the next chest index at the current wave, and a gear drop without an item gets the next regular index. Both are claimed normally (the run is a dev run). A drop with an explicit `item` is claimed through `devClaimDebugItem`. Batch 7c review: today `GearDropSystem.spawnDropAt` (called from `RunScene`'s debug handler) makes every debug drop a `gear` drop and uses up the next regular index, even with an explicit `item`, so picking it up sends a `gear:k` claim. Fix it here: an explicit-item drop gets its own identity kind, sends no `gear` claim and doesn't advance the regular counter. Test it in `GearDropSystem.spec.ts`.
   - `cmd:debug-trigger-victory` keeps working, since dev runs skip the victory rules.
   - Tests: `tests/unit/api/runs.spec.ts`, `EnhancementView.spec.ts`, `tests/unit/systems/BossDirector.spec.ts` (debug chest index).
-- [ ] T054 [P] Update `.github/workflows/ci.yml` `e2e` job:
+- [X] T054 [P] Update `.github/workflows/ci.yml` `e2e` job:
   - A `postgres:17-alpine` service.
   - `npm --prefix server ci && npm --prefix server run build`.
   - Start `node dist/main.js` in the background, with:
@@ -608,21 +632,21 @@ description: "Task list for 007-server-owned-state"
     - `ALLOWED_ORIGINS` including the Cypress origin, and `PUBLIC_BASE_URL`.
   - Wait for `/health` (60-second timeout), then `npm run test:e2e:ci`.
   - Update `tests/unit/ci/ciConfig.spec.ts` and `specs/002-ci-merge-gates/contracts/ci-checks.md` together, test first.
-- [ ] T055 Rewrite `cypress/support/storage.ts` and `cypress/support/e2e.ts`:
+- [X] T055 Rewrite `cypress/support/storage.ts` and `cypress/support/e2e.ts`:
   - Remove `seedSave`, `buildSeedSave`, `readSave` and the welcome-seen global hook.
   - Add Cypress helpers (`cypress/support/server.ts`): `cy.newGuestSession()` creates a guest through `POST /auth/guest` and seeds its tokens, `cy.devGrant(...)`, `cy.devReset()`, `cy.playerState()`.
   - Keep `buildSeedRunSnapshot` and `buildSeedTokenSet`.
   - Resume helpers for `boss-resume`, `restart-weapon`, `run-end-flow` and `accounts`: `cy.seedDeviceKey()` (writes `gem-survivor.device.v1`), `cy.startServerRun({ stageId, difficulty, dev: true })` (`POST /runs` with that key), `cy.seedActiveRunRecord({ runId, seed, snapshot })`, and `cy.playerAction(action)` (for example to equip seeded weapons).
   - `npm run typecheck:cypress` green.
-- [ ] T056 Move the existing specs to the real server: `happy-path`, `hero-leveling`, `lobby-only`, `restart-weapon`, `run-end-flow`, `run-loot`, `special-cooldown`, `stage-lock`, `boss-resume`.
+- [X] T056 Move the existing specs to the real server: `happy-path`, `hero-leveling`, `lobby-only`, `restart-weapon`, `run-end-flow`, `run-loot`, `special-cooldown`, `stage-lock`, `boss-resume`.
   - The runs are dev runs (the Vite dev server sets `import.meta.env.DEV`), so the debug commands work as before.
   - Assertions on local saves become assertions on `cy.playerState()`.
   - `run-loot` asserts the chest grant on opening and the automatic pull of spilled items.
   - Check each spec with at most 5 runs of that single spec file, each under a hard timeout (`perl -e 'alarm 120; exec @ARGV' npx cypress run --spec …`). A spec that is flaky in 2 of 5 runs is reported, not investigated further.
-- [ ] T057 Update `cypress/e2e/accounts.cy.ts`: an automatic guest on first launch (real server), sign-in/register/upgrade against the real server, the email-sending paths still stubbed with `cy.intercept` (no real email), the welcome-screen cases removed, and the `hasProgress` warning skip.
-- [ ] T058 [P] New E2E specs:
+- [X] T057 Update `cypress/e2e/accounts.cy.ts`: an automatic guest on first launch (real server), sign-in/register/upgrade against the real server, the email-sending paths still stubbed with `cy.intercept` (no real email), the welcome-screen cases removed, and the `hasProgress` warning skip. When T056 and T057 are done, no spec imports `cypress/support/legacySave.ts` (the T055 compile shim) and it is deleted. Note: the UI register test was dropped because the register form is unreachable now that every device gets a guest (upgrade covers it; register is exercised through the API helper).
+- [X] T058 [P] New E2E specs:
   - `cypress/e2e/connection.cy.ts`: the connection-required screen with the server stopped via an intercept forcing network errors; a mid-run `cmd:connection-lost` pause and recovery with queued claims granted once.
-  - `cypress/e2e/multi-device.cy.ts` (also covers SC-001: two sessions of one account see identical `cy.playerState()` after changes; and device A's claim after B abandoned the run is refused): register an email account through the API and sign in twice to get two sessions; start a run through the API with device key A, then start a run in the UI as device B, see the dialog, abandon, and check that device A's `POST /runs/:id/ping` returns `RUN_NOT_ACTIVE`.
+  - `cypress/e2e/multi-device.cy.ts` (also covers SC-001: two sessions of one account see identical `cy.playerState()` after changes; and device A's claim after B abandoned the run is refused): register an email account through the API and sign in twice to get two sessions; start a run through the API with device key A, then open the lobby in the UI as device B: the `RunElsewhereNotice` shows, an equip and Start run are refused (nothing changes on the server; `cy.playerAction` from B gets `409 RUN_ACTIVE`), abandon from the notice, B's lobby becomes usable, and device A's `POST /runs/:id/ping` returns `RUN_NOT_ACTIVE` (R17). B's `cy.playerAction` uses an explicit second `deviceKey`, so the test proves another key is refused, not only a missing one.
   - `cypress/e2e/fresh-start.cy.ts`: seed the legacy key, see the notice once.
 
 **Checkpoint**: the Cypress suite is green against a real server in CI.
@@ -631,19 +655,19 @@ description: "Task list for 007-server-owned-state"
 
 ## Phase 10: Polish & Cross-Cutting
 
-- [ ] T059 [P] Docs (R16):
+- [X] T059 [P] Docs (R16):
   - `CLAUDE.md` Core Rule 2 → "The server owns player state; Vue (`useGameState`) holds a copy filled from server responses; Phaser owns ephemeral run state."
   - Commands: E2E needs the server with `DEV_TOOLS=1`.
   - `plan.md` section 16.
   - `README.md` sections: shared rules (sync-shared), Railway root directory and watch paths, `DEV_TOOLS`, E2E.
   - `docs/vision.md` section 9 (007 is server-owned state, shipped; the whole-save draft is replaced).
   - `ARCHITECTURE.md` (lines around 35, 50, 68, 92, 94, 127–129, 144 and 164: `SaveFileV1`, local autosave, the hero `localStorage` mirror, "Vue owns meta state", the removed `meta:item-upgraded`/`meta:item-dismantled` events).
-- [ ] T060 Performance and robustness checks (SC-004, SC-005, SC-007), documented in `specs/007-server-owned-state/checklists/performance.md`:
+- [X] T060 Performance and robustness checks (SC-004, SC-005, SC-007), documented in `specs/007-server-owned-state/checklists/performance.md`:
   - **SC-004:** measure lobby action latency against a local server with 300 ms of added round-trip delay (Chrome DevTools throttling or a proxy): time from tap to state applied, over 50 actions. Report the 95th percentile.
   - **SC-005:** run `cypress/e2e/connection.cy.ts`'s cut-and-restore case 20 times in one spec run (a loop inside the test). Every run resumes, and every claim is granted once.
   - **SC-007:** compare the run FPS (`PerformanceOverlay`, the same stage and seed, 60 seconds) with and without claims and pings, in a desktop browser. Within 5% passes. The mid-range-phone measurement is done **by the user** on a real phone (user decision 2026-10-15). List it in the checklist as an open manual check.
   - Report the numbers. If a target fails, report it to the coordinator instead of changing scope.
-- [ ] T061 Final verification: the client gate, `npm run verify:server`, `npm --prefix server run test:pg`, `npm run typecheck:tests`, `npm run typecheck:cypress`, `npm run test:e2e:ci` (with the server running), and a walk through quickstart.md scenarios 1–8. Report each result.
+- [X] T061 Final verification: the client gate, `npm run verify:server`, `npm --prefix server run test:pg`, `npm run typecheck:tests`, `npm run typecheck:cypress`, `npm run test:e2e:ci` (with the server running), and a walk through quickstart.md scenarios 1–8. Report each result.
 
 ---
 
@@ -653,16 +677,17 @@ description: "Task list for 007-server-owned-state"
 - **Phase 1** (T002–T005, plus the review fixes T062–T063) → **Phase 2** (T006–T019) → stories.
 - **US1** (T020–T027) blocks US2: US2 removes the temporary run-side functions T024 keeps.
 - **US2** (T028–T040) blocks US3's run parts (T041–T042) and US5 (T047–T048).
+- **T081–T084** (FR-014b, FR-014c) depend on T047–T048, T055 and T056; T058's `multi-device.cy.ts` depends on them.
 - **US4** (T043–T046) depends on US2 (T039's account-switch path, `useRunSync.ts`, `RunsService`) and T027.
 - **US6** (T049–T050) depends on T026.
-- **Phase 9** depends on all stories. **Phase 10** is last.
+- **Phase 9** depends on all stories, except that T051–T056 ran before T081–T084 (the US5 change of 2026-10-18); T057–T058 run after them. **Phase 10** is last.
 - Within a phase: the test task before its implementation task. Tasks touching the same file run in order.
 
 ### Parallel opportunities
 
 - Phase 1: T004 alongside T002/T003.
 - Phase 2: T006, T009, T010, T016, T017, T018 and T019 touch different files and can be batched together. T007, T008 and T011 follow their tests.
-- Phase 9: T053, T054 and T058 are independent of each other.
+- Phase 9: T053 and T054 are independent of each other. T058 depends on T081–T084 (its `multi-device.cy.ts`).
 
 The coordinator runs batches one at a time, never in parallel (workflow rule); [P] only marks tasks that may share a batch.
 
@@ -681,5 +706,11 @@ The coordinator runs batches one at a time, never in parallel (workflow rule); [
   8. T041–T042
   9. T043–T046
   10. T047–T050
-  11. T051–T058
+  11. T051–T056, then T081–T084 (user decisions 2026-10-18), then T057–T058
   12. T059–T061
+
+---
+
+## Phase 11: Convergence
+
+- [X] T085 Remove `AccountView.tsx`'s unreachable no-account branches (the "Create account" button and register form shown only while `status === "none"`, and any other UI only reachable with no account), or keep a branch with a comment saying how it is reached; update their tests, per FR-019 and Constitution VI (unrequested)

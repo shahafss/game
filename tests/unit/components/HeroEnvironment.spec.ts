@@ -57,3 +57,18 @@ describe("HeroEnvironment hydration", () => {
     expect(sendActionMock).not.toHaveBeenCalled()
   })
 })
+
+describe("HeroEnvironment while a run is on another device (view-only)", () => {
+  it("slides to the browsed hero", async () => {
+    seedPlayerState({ activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] } })
+    mountedWrapper = mount(HeroEnvironment)
+
+    useGameState().browseHero("archer")
+    await nextTick()
+    await nextTick()
+
+    const layerB = mountedWrapper.get('[data-layer="b"]')
+    expect(layerB.attributes("style")).not.toContain("translate3d(100%")
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
+  })
+})

@@ -30,11 +30,12 @@
   - **Newest state wins:** `applyServerState` applies a `PlayerStateDto` only when its `version` is higher than the last applied one (from any source: an action answer, `refresh()`, or a run answer), and `clearState()` resets it. Send order is not used to order answers.
   - `pending: Ref<Set<string>>` lets buttons disable themselves.
   - Refusals map to player-facing text in `src/data/playerMessages.ts`.
+  - **Run on another device (FR-014b, R17):** while `activeRunRef` is set with `sameDevice: false`, every action is refused locally (nothing sent) with the `RUN_ELSEWHERE` text. A server `409 RUN_ACTIVE` refusal of an action shows the same text and calls `refresh()`.
   - **Items in a running run (FR-010a):** items in `activeRunRef.lockedItemIds` are not sent for equip, upgrade or dismantle (a local refusal with the `ITEM_IN_RUN` text). `InventoryGrid` shows them greyed out on both the Character and Enhancement screens, and a tap shows a tooltip-style message explaining that the item belongs to a run that is still going and becomes usable when it ends. A server `ITEM_IN_RUN` refusal (stale state) shows the same text and calls `refresh()`.
 - **`useEnhancement`, `usePassiveSkillTree`, `useStageManager`, `useEquipWithTransfer`** keep their read APIs and call `usePlayerActions` for writes. `previewUpgrade` stays local (it reads the shared brackets), so the odds are shown before confirming (FR-005).
 - **`useRunSync`** replaces the writes in `useGameplaySync`:
   - `startRun()`: calls `POST /runs` (with `dev: true` only when `import.meta.env.DEV`). It applies `StartRunResponse.state`, waits one tick (`await nextTick()`, so the loadout watcher pushes `cmd:sync-loadout` first, per `PhaserBridge.getLoadout()`'s rule), then emits `cmd:start-run`.
-    - On `RUN_ACTIVE` with `sameDevice: false` it shows `RunActiveElsewhereDialog`. With `sameDevice: true` but no usable local record, it shows the same dialog with "A run you started earlier on this device can't be resumed." Abandon calls `abandonRun` and retries with a new `requestId`.
+    - While `activeRunRef` is set with `sameDevice: false`, `startRun()` is refused locally with the `RUN_ELSEWHERE` text (R17). On `RUN_ACTIVE` with `sameDevice: false` (stale state) it calls `refresh()` and shows the same text; the `RunElsewhereNotice` takes over. With `sameDevice: true` but no usable local record, it shows `RunActiveElsewhereDialog` with "A run you started earlier on this device can't be resumed." Abandon calls `abandonRun` and retries with a new `requestId`.
     - Before `POST /runs`: it waits for any pending select intents (so the server's hero is the one shown), and sends any pending claims or end report of an earlier record. If those can't be sent, the start is refused with the connection message.
     - On success it writes `ActiveRunRecordV1`, sets `state.activeRun`, and emits `cmd:start-run` with `{ seed, ... }`.
   - `run:loot-collected`: first appends the claims to `ActiveRunRecordV1.pendingClaims` (persisted at once), then sends `claimLoot` per claim, up to 6 in flight (claims are idempotent, so order doesn't matter).
@@ -47,9 +48,9 @@
   - `run:heartbeat`: saves the snapshot in `ActiveRunRecordV1` (local only, as today).
   - `run:ended`: synchronously sets the record to `status: "ending"` with `pendingEnd` (a new `requestId`) before sending anything. Then it waits for pending claims (at most 3 seconds, so the victory result stays within 005 FR-010b) and calls `endRun`.
     - **On success:** publishes `lastRunResult` from the server's `RunResultDto` (including `loot`) and deletes the record once no claims are pending.
-    - **If the end report can't be sent:** the results screen shows "Saving your results…" and retries. After 15 seconds it falls back to the lobby with "Your last run will be saved when the connection is back." and keeps retrying in the background with the same `requestId`: on reconnect, on visibility return, and at the next launch. When it succeeds, the state is applied with a short "Your last run's results were saved." message. `RUN_NOT_ACTIVE` (expired) drops it with "Your last run expired before its results could be saved."
+    - **If the end report can't be sent:** the results screen shows "Saving your results…" and retries. After 15 seconds it falls back to the lobby with "Your last run will be saved when the connection is back." and keeps retrying in the background with the same `requestId`: on reconnect, on visibility return, and at the next launch. When it succeeds, the state is applied with a short "Your last run's results were saved." message. `RUN_NOT_ACTIVE` drops it: with `reason: "abandoned"` showing "This run was ended on another device.", `victory`/`death`/`surrender` showing "Your last run's results were saved.", otherwise (expired, or no reason) "Your last run expired before its results could be saved." (R17)
     - The end report is dropped like a claim after 3 `INTERNAL` answers in a row (the record is deleted, with the same message). A session code (`SESSION_INVALID`, `SESSION_EXPIRED`) stops the retry loop and keeps the record; the sign-in flow takes over and the report is sent again once signed in.
-    - `RUN_NOT_ACTIVE` on the end report drops it with "Your last run expired before its results could be saved."
+    - `RUN_NOT_ACTIVE` on the end report drops it: `reason: "abandoned"` → "This run was ended on another device."; `victory`/`death`/`surrender` → "Your last run's results were saved."; otherwise (expired, or no reason) → "Your last run expired before its results could be saved." (R17).
     - Pending claims are sent the same way; the server accepts them for 24 hours after the end.
     - A record with `status: "ending"` is never offered for resume.
   - **Account switch mid-run** (sign-in to another account, a new guest): best effort, with the old session before it changes, send the record's pending claims, then `abandonRun`; then the record is deleted. For an `ending` record, the end report is delivered once with the old session instead, and the run is abandoned only if that fails (spec Clarifications). Answers that arrive after the switch are not applied to the new account. After a session ended (a run paused for it), nothing is sent: there is no old session, so the record is dropped and the player returns to the lobby.
@@ -61,6 +62,7 @@
   - Session ended during a run (401 `SESSION_EXPIRED`/`SESSION_INVALID`): the run pauses as for a lost connection and the sign-in screen shows. If the player signs back in to the same account, the run continues. A different account, or a new guest, drops the local run record and returns to the lobby.
   - A ping every 15 seconds while a run is active and not paused.
 - **`useDevTools`** (DEV only): `grant(...)`, `reset()`, `claimDebugItem(runId, item)`, calling the `/dev/*` API and applying the returned state. It's used by `EnhancementView`'s dev buttons and by `useRunSync`.
+- **`useLobbyRefresh`** (T048, FR-014c): `refreshLobby()` on Home mount, window `focus` and `visibilitychange`, and every 15 s on a fixed interval, each only while the page is visible, the state has loaded, the device is online and no run is going; one request in flight at a time; a 2-second gap with one trailing refresh; background refreshes never touch `loadFailed`. `installLobbyRefresh()` in `App` adds the listeners and the interval and removes them on unmount.
 - **`useConnection`**: `status: Ref<"online" | "offline" | "server-unreachable">`, `retry()`. It's installed once in `App`.
 - **`useAuth`** (006) changes:
   - Automatic guest creation (R11).
@@ -89,11 +91,28 @@ Phaser still never imports `src/api` or composables (Principle I).
 | `ReconnectingOverlay` | During a run while connection-lost; no unpause button |
 | `SessionEndedScreen` | Any email session ended (expired or not), or a session ended during a run: "Sign in again" or "Continue as a new guest". An account of unknown kind (no cached account) counts as an email account. **A guest's ended session** (any code, in or out of a run) shows the guest variant instead: "This guest account can't be restored. Its progress is lost." with only "Continue as a new guest" (no sign-in option; signing in stays on the account screen). During a run, "Continue as a new guest" takes the account-switch path after an ended session (the record is dropped, nothing is sent, back to the lobby). `endedReason` is `"guest"` for it |
 | `FreshStartNotice` | Once, when the legacy save key exists (R10) |
-| `RunActiveElsewhereDialog` | Starting a run while another device has one, or this device has one it can't resume: Cancel or Abandon it. The text warns that loot from that run which hasn't been saved yet will be lost |
+| `RunActiveElsewhereDialog` | Starting a run while this device has one it can't resume (`sameDevice: true`, no usable record): Cancel or Abandon it. The text warns that loot from that run which hasn't been saved yet will be lost |
+| `RunElsewhereNotice` | While `activeRunRef.sameDevice` is false (R17): a banner above the lobby, which stays browsable but view-only. "A run is in progress on another device" with "Abandon run", confirmed with the unsaved-loot warning |
 | `GuestReminder` | Once, after the first victory, for a guest with progress; the account screen shows the same text permanently for such guests. "Add email" opens the account screen with the add-email form already open (`openAccountView({ upgrade: true })`) |
 | `WelcomeScreen` | **Removed** |
 
 The account screen's no-account notice ("progress is stored only on this device") is removed, since there's always an account. The guest notice changes to "Your progress is saved to your account. Until you add an email, it can only be used on this device."
+
+**Run on another device (FR-014b, R17), accepted by the user 2026-10-18:**
+
+- Notice title: "Run in progress on another device"
+- Notice body: "You can look around, but changes are paused until that run ends."
+- Notice button: "Abandon run"
+- Confirmation: "Abandon the run on your other device? Abandoning keeps the loot already saved and gives no end-of-run rewards. Loot from that run that hasn't been saved yet will be lost." with "Abandon run" / "Cancel"
+- `RUN_ELSEWHERE` refusal (tapping an action, or Start run): "A run is in progress on another device. Changes are paused until it ends."
+- A failed abandon shows the existing message for its error (connection, rate limit), otherwise "Couldn't abandon the run. Try again."
+- While view-only, the hero and stage carousels move freely and send no selection; when the lobby becomes usable they return to the server's hero and stage. Outside view-only, a locally refused selection (offline, not ready) snaps the carousel back to the server's selection.
+- The run's own items stay greyed out; tapping the greyed tile shows the FR-010a bubble (`ITEM_IN_RUN` text). Every enabled control shows the `RUN_ELSEWHERE` text (the view-only check comes first in every action entry point, before any shortcut); the run's own Upgrade, Dismantle and Equip buttons stay disabled, as today.
+- Resuming a run that another device abandoned (`RUN_NOT_RESUMABLE { reason: "abandoned" }`) shows "This run was ended on another device."
+- An `ending` record whose end report gets `RUN_NOT_ACTIVE` with `reason: "abandoned"` shows "This run was ended on another device."; with `victory`/`death`/`surrender`, "Your last run's results were saved."; otherwise the expired text. The state is refreshed afterwards.
+- Equip with transfer is refused at the first tap, before its transfer prompt opens.
+- While view-only, the Home hero, the Character screen (hero, gear and stats), the Enhancement screen and the skill tree tab show the hero browsed in the carousel (local only, never sent); runs and actions use the server's hero (R17).
+- View-only buttons keep their normal look and refuse on tap with the refusal text (as the offline lobby does, FR-018). The notice shows above every lobby view, `AccountView` included, and not during a run or over the connection gate.
 
 Accepted texts (spec Clarifications):
 

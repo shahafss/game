@@ -21,6 +21,7 @@ import {
 } from "@/composables/useGameState"
 import { useAuth } from "@/composables/useAuth"
 import { useConnection } from "@/composables/useConnection"
+import { useDevTools } from "@/composables/useDevTools"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import {
   clearActiveRunRecord,
@@ -29,13 +30,14 @@ import {
 } from "@/composables/usePersistence"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useRunSession } from "@/composables/useRunSession"
-import { playerMessageFor } from "@/data/playerMessages"
+import { GENERIC_MESSAGE, playerMessageFor, RUN_ELSEWHERE_TEXTS } from "@/data/playerMessages"
 import { notResumableMessage, RUN_MESSAGES } from "@/data/runMessages"
 import { phaserBridge } from "@/game/PhaserBridge"
 import type {
   ApiErrorCode,
   EndRunRequest,
   RunClaim,
+  RunEndReason,
   RunNotResumableReason,
   RunResultDto,
 } from "@/types/api"
@@ -85,11 +87,18 @@ export interface RunSyncResult {
   result: RunResultDto | null
 }
 
-export type RunStartFailureKind = "not-ready" | "busy" | "connection" | "refused" | "run-active"
+export type RunStartFailureKind =
+  | "not-ready"
+  | "busy"
+  | "connection"
+  | "refused"
+  | "run-active"
+  /** a run is in progress on another device: the lobby is view-only (FR-014b) */
+  | "run-elsewhere"
 
 export type StartRunOutcome =
   | { ok: true; runId: string; seed: string }
-  | { ok: false; kind: "run-active"; message: string; runId: string; sameDevice: boolean }
+  | { ok: false; kind: "run-active"; message: string; runId: string }
   | { ok: false; kind: Exclude<RunStartFailureKind, "run-active">; message: string }
 
 export interface StartRunOptions {
@@ -107,17 +116,28 @@ export type SurrenderOutcome =
   | { ok: true; saved: boolean }
   | { ok: false; kind: "no-record"; message: string }
 
-export type DebugItemClaimer = (runId: string, items: DebugItem[]) => Promise<void> | void
-export interface DebugItem {
-  baseId: string
-  rarity: Rarity
-}
-
 // ─── Shared state ────────────────────────────────────────────────────────────
 
 const lastRunResult = ref<RunSyncResult | null>(null)
 /** The newest message the player should read (a fallback, a refusal or a late "saved"). */
 const notice = ref<string | null>(null)
+
+/**
+ * The "a run is already going" choice (Story 5): set when a start was answered `RUN_ACTIVE`, until
+ * the player cancels or the abandon and the retried start are over. `RunActiveElsewhereDialog`
+ * shows it.
+ */
+export interface RunActiveChoice {
+  /** The run on the server that blocks the start. */
+  runId: string
+  /** True while the abandon (and the retried start) is on its way. */
+  busy: boolean
+  /** Why the last abandon failed, or null. */
+  error: string | null
+}
+const runActive = ref<RunActiveChoice | null>(null)
+/** What the retried start needs: the options of the refused start, and the account it was for. */
+let runActiveContext: { options: StartRunOptions; epoch: number } | null = null
 
 /** The local record, once loaded. `undefined` until the first read of this install. */
 let record: ActiveRunRecordV1 | null | undefined
@@ -137,7 +157,6 @@ const claimInternalCounts = new Map<string, number>()
 let endInternalCount = 0
 /** True while `surrenderRun` itself waits for the report: its caller shows the outcome. */
 let surrenderWaiting = false
-let debugItemClaimer: DebugItemClaimer | null = null
 let activeDisposer: (() => void) | null = null
 /** Ping timer, and the state epoch of the run it belongs to (an account switch ends both). */
 let pingTimer: ReturnType<typeof setInterval> | null = null
@@ -399,23 +418,14 @@ const flushClaims = async (): Promise<boolean> => {
   }
 }
 
-const claimDebugItems = (runId: string, items: DebugItem[]): void => {
-  // DEV only (research R13): the server refuses /dev/* anywhere else.
-  if (!import.meta.env.DEV) return
-  if (debugItemClaimer === null) return
-  void Promise.resolve(debugItemClaimer(runId, items)).catch(() => undefined)
-}
-
 /**
- * Hook for the development tools. `useDevTools().claimDebugItem` is T053 and does not exist yet:
- * until it does, nothing claims debug items. T053 replaces this with a direct call.
- * Returns the function that removes the claimer again.
+ * Sends each debug item once, best effort (DEV only, research R13): not a run claim, so it never
+ * enters the persisted queue and is never retried. A failure is a console warning.
  */
-export const registerDebugItemClaimer = (claimer: DebugItemClaimer): (() => void) => {
-  debugItemClaimer = claimer
-  return () => {
-    if (debugItemClaimer === claimer) debugItemClaimer = null
-  }
+const claimDebugItems = (runId: string, items: { baseId: string; rarity: Rarity }[]): void => {
+  if (!import.meta.env.DEV) return
+  const { claimDebugItem } = useDevTools()
+  for (const item of items) void claimDebugItem(runId, item)
 }
 
 // ─── Ping and connection loss (Story 3, research R9) ─────────────────────────
@@ -645,6 +655,15 @@ const dropEnd = (message: string, announce: boolean): void => {
   if (announce) publishUnavailable(message)
 }
 
+/** The text for an end report the server answered `RUN_NOT_ACTIVE`, by the run's end reason. */
+const endNotActiveMessage = (reason: RunEndReason | undefined): string => {
+  if (reason === "abandoned") return RUN_MESSAGES.endedElsewhere
+  if (reason === "victory" || reason === "death" || reason === "surrender") {
+    return RUN_MESSAGES.resultsSaved
+  }
+  return RUN_MESSAGES.resultsExpired
+}
+
 /** One end report attempt. "retry" means it was not delivered and may be sent again. */
 const sendEndOnce = async (
   current: ActiveRunRecordV1,
@@ -683,7 +702,10 @@ const sendEndOnce = async (
   if (isRetryable(error)) return "retry"
   if (error.kind !== "api") return "retry"
   if (error.body.code === "RUN_NOT_ACTIVE") {
-    dropEnd(RUN_MESSAGES.resultsExpired, epoch === getStateEpoch())
+    // The server says why the run was no longer active (R17); no reason reads as expired.
+    const reason = errorDetails(error.body, "RUN_NOT_ACTIVE")?.reason
+    dropEnd(endNotActiveMessage(reason), epoch === getStateEpoch())
+    void refresh()
   } else if (error.body.code === "RUN_OTHER_DEVICE") {
     dropEnd(RUN_MESSAGES.endedElsewhere, epoch === getStateEpoch())
   } else {
@@ -782,10 +804,143 @@ const startFailure = (
 
 /** The lobby's Start run: refused locally while not online (FR-018), nothing is sent. */
 export const startRun = async (options: StartRunOptions = {}): Promise<StartRunOutcome> => {
+  // View-only lobby (FR-014b): refused before anything else, nothing is sent.
+  if (useGameState().runElsewhere.value) {
+    return startFailure("run-elsewhere", playerMessageFor("run-elsewhere"))
+  }
   if (useConnection().status.value !== "online") {
     return startFailure("connection", playerMessageFor("connection-required"))
   }
-  return startRunOnServer(options)
+  const epoch = getStateEpoch()
+  const outcome = await startRunOnServer(options)
+  if (!outcome.ok && outcome.kind === "run-active") openRunActive(outcome, options, epoch)
+  return outcome
+}
+
+const openRunActive = (
+  active: { runId: string },
+  options: StartRunOptions,
+  epoch: number
+): void => {
+  runActiveContext = { options, epoch }
+  runActive.value = { runId: active.runId, busy: false, error: null }
+}
+
+const closeRunActive = (): void => {
+  runActive.value = null
+  runActiveContext = null
+}
+
+/** The dialog's Cancel: nothing is sent. */
+export const dismissRunActive = (): void => {
+  if (runActive.value?.busy) return
+  closeRunActive()
+}
+
+/**
+ * The abandon request shared by the dialog and the view-only notice (T048). The loot the server
+ * already has stays and no end rewards are granted. The returned state is applied; a run that is
+ * no longer active (`RUN_NOT_ACTIVE`) counts as already gone.
+ */
+const abandonOnServer = async (
+  runId: string,
+  epoch: number
+): Promise<{ ok: true; gone: boolean } | { ok: false; error: ApiFailure } | { stale: true }> => {
+  const result = report(await abandonRun(runId, { requestId: randomUuid() }))
+  // The account changed meanwhile: the answer belongs to the old one and is dropped.
+  if (epoch !== getStateEpoch()) return { stale: true }
+  if (result.ok) {
+    applyServerState(result.data.state)
+    return { ok: true, gone: false }
+  }
+  const alreadyGone = result.error.kind === "api" && result.error.body.code === "RUN_NOT_ACTIVE"
+  return alreadyGone ? { ok: true, gone: true } : { ok: false, error: result.error }
+}
+
+/**
+ * The dialog's Abandon: `abandonRun` for the blocking run (the loot the server already has stays,
+ * no end rewards), then the refused start again with a new requestId. A failed abandon keeps the
+ * dialog open with the reason and starts nothing.
+ */
+export const abandonActiveRunAndStart = async (): Promise<StartRunOutcome> => {
+  const choice = runActive.value
+  const context = runActiveContext
+  if (choice === null || context === null || choice.busy) {
+    return startFailure("not-ready", playerMessageFor("not-ready"))
+  }
+  if (context.epoch !== getStateEpoch()) {
+    closeRunActive()
+    return startFailure("not-ready", playerMessageFor("not-ready"))
+  }
+  runActive.value = { ...choice, busy: true, error: null }
+  const abandoned = await abandonOnServer(choice.runId, context.epoch)
+  if ("stale" in abandoned) {
+    // The account changed meanwhile: this choice belonged to the old one.
+    closeRunActive()
+    return startFailure("not-ready", playerMessageFor("not-ready"))
+  }
+  if (!abandoned.ok) {
+    const message = failureMessage(abandoned.error)
+    runActive.value = { ...choice, busy: false, error: message }
+    return startFailure(isNetworkFailure(abandoned.error) ? "connection" : "refused", message)
+  }
+  if (record && record.runId === choice.runId) {
+    // This device's own record of the run it just gave up.
+    setRecord(null)
+    await persist()
+    clearActiveRun()
+  }
+  const started = await startRunOnServer(context.options)
+  if (!started.ok && started.kind === "run-active") {
+    openRunActive(started, context.options, context.epoch)
+  } else {
+    closeRunActive()
+  }
+  return started
+}
+
+export type AbandonOtherDeviceOutcome = { ok: true } | { ok: false; message: string }
+
+/** The abandon request in flight, or null. Identity tells a request from a later one. */
+let abandoningOtherDevice: object | null = null
+
+/**
+ * The view-only notice's "Abandon run" (FR-014b): abandons the run another device is playing. The
+ * returned state clears `activeRunRef`, so the lobby is usable again. Allowed from any device. The
+ * playing device finds out on its next report (R17).
+ */
+export const abandonOtherDeviceRun = async (): Promise<AbandonOtherDeviceOutcome> => {
+  const game = useGameState()
+  const runRef = game.state.activeRunRef
+  if (runRef === null || runRef.sameDevice) {
+    return { ok: false, message: playerMessageFor("not-ready") }
+  }
+  if (abandoningOtherDevice !== null) return { ok: false, message: playerMessageFor("busy") }
+  if (useConnection().status.value !== "online") {
+    return { ok: false, message: playerMessageFor("connection-required") }
+  }
+  const epoch = getStateEpoch()
+  const token = {}
+  abandoningOtherDevice = token
+  try {
+    const abandoned = await abandonOnServer(runRef.runId, epoch)
+    if ("stale" in abandoned) return { ok: false, message: playerMessageFor("not-ready") }
+    if (abandoned.ok) {
+      // The run was already gone: that answer carries no state, so look at what the server has.
+      if (abandoned.gone) void refresh()
+      return { ok: true }
+    }
+    return { ok: false, message: abandonFailureMessage(abandoned.error) }
+  } finally {
+    if (abandoningOtherDevice === token) abandoningOtherDevice = null
+  }
+}
+
+/** A connection or rate-limit failure keeps its own text; anything else is the generic one. */
+const abandonFailureMessage = (failure: ApiFailure): string => {
+  if (isNetworkFailure(failure)) return failureMessage(failure)
+  if (failure.kind === "api" && failure.body.code === "RATE_LIMITED") return failureMessage(failure)
+  return RUN_ELSEWHERE_TEXTS.abandonFailed
 }
 
 // Restart from the pause menu is a run-side action: it skips the lobby's offline guard.
@@ -820,13 +975,18 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
     if (!result.ok) {
       const { error } = result
       const active = error.kind === "api" ? errorDetails(error.body, "RUN_ACTIVE") : undefined
+      if (active && !active.sameDevice) {
+        // Another device's run that this state didn't know about: show the real state, whose
+        // view-only notice takes over. No dialog (FR-014b, R17).
+        void refresh()
+        return startFailure("run-elsewhere", playerMessageFor("run-elsewhere"))
+      }
       if (active) {
         return {
           ok: false,
           kind: "run-active",
-          message: failureMessage(error),
+          message: GENERIC_MESSAGE,
           runId: active.runId,
-          sameDevice: active.sameDevice,
         }
       }
       return startFailure(isNetworkFailure(error) ? "connection" : "refused", failureMessage(error))
@@ -1090,9 +1250,11 @@ const resetModuleState = (): void => {
   endDelivery = null
   clearEndWindow()
   startInFlight = false
+  abandoningOtherDevice = null
   claimInternalCounts.clear()
   endInternalCount = 0
   surrenderWaiting = false
+  closeRunActive()
 }
 
 /**
@@ -1162,6 +1324,10 @@ export const installRunSync = (): (() => void) => {
 export const useRunSync = () => ({
   lastRunResult: readonly(lastRunResult),
   notice: readonly(notice),
+  runActive: readonly(runActive),
+  abandonActiveRunAndStart,
+  abandonOtherDeviceRun,
+  dismissRunActive,
   clearNotice: (): void => {
     notice.value = null
   },

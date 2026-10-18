@@ -282,7 +282,7 @@ export const PaperDollView = defineComponent({
     const activeSlot = ref<EquipSlot | null>(null)
 
     const getEquippedItem = (slot: EquipSlot): Item | undefined => {
-      const heroEquipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+      const heroEquipped = game.state.heroEquipment[game.shownHeroId.value] ?? {}
       const id = heroEquipped[slot]
       if (!id) return undefined
       return (game.state.inventory as Item[]).find((i) => i.id === id)
@@ -307,9 +307,9 @@ export const PaperDollView = defineComponent({
     }
 
     return () => {
-      const { selectedHeroId } = game.state
-      const heroEquipped = game.state.heroEquipment[selectedHeroId] ?? {}
-      const theme = HERO_STAGE_THEMES[selectedHeroId] ?? DEFAULT_THEME
+      const shownHeroId = game.shownHeroId.value
+      const heroEquipped = game.state.heroEquipment[shownHeroId] ?? {}
+      const theme = HERO_STAGE_THEMES[shownHeroId] ?? DEFAULT_THEME
 
       return (
         <div class={containerStyle}>

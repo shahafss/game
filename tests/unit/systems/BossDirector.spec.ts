@@ -455,3 +455,19 @@ describe("BossDirector chest identity and claims", () => {
     ])
   })
 })
+
+describe("BossDirector debug chest (T053)", () => {
+  it("gives a debug-spawned chest the next chest index at the current wave", () => {
+    const { director } = createDirector()
+    director.setWave(7)
+
+    director.spawnChest(10, 10)
+    director.spawnChest(20, 20)
+
+    expect(collectChestIdentities(director)).toEqual([
+      { chestIndex: 0, wave: 7 },
+      { chestIndex: 1, wave: 7 },
+    ])
+    expect(director.getNextChestIndex()).toBe(2)
+  })
+})

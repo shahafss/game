@@ -3,6 +3,8 @@ import type { ApiResult } from "@/api/client"
 import { useStageManager } from "@/composables/useStageManager"
 import { useGameState } from "@/composables/useGameState"
 import { toStageId } from "@/types/ids"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
 import type { PlayerActionResponse } from "@/types/api"
 import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 
@@ -71,5 +73,37 @@ describe("useStageManager has no local unlock writes (T040)", () => {
 
     expect(stages).not.toHaveProperty("evaluateUnlocks")
     expect(stages).not.toHaveProperty("markStageCompleted")
+  })
+})
+
+describe("useStageManager while a run is on another device", () => {
+  const seedViewOnly = (): void => {
+    seedPlayerState({
+      unlockedStages: [STAGE_1, STAGE_2],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+  }
+
+  it("refuses selectStage with RUN_ELSEWHERE, sends nothing and sets the stage notice", async () => {
+    seedViewOnly()
+
+    const outcome = await useStageManager().selectStage(STAGE_2)
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      kind: "run-elsewhere",
+      message: playerMessageFor("run-elsewhere"),
+    })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(usePlayerActions().noticeFor("stage")).toBe(playerMessageFor("run-elsewhere"))
+  })
+
+  it("answers RUN_ELSEWHERE even for a locked stage, before the lock check", async () => {
+    seedViewOnly()
+
+    const outcome = await useStageManager().selectStage(STAGE_3)
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+    expect(sendActionMock).not.toHaveBeenCalled()
   })
 })

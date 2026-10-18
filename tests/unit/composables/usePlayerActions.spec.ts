@@ -1031,10 +1031,12 @@ describe("selections", () => {
 // ─── Items granted by a running run (FR-010a, T074) ──────────────────────────
 
 describe("items in a running run", () => {
+  // sameDevice: true because this is the device that plays the run. On another device every
+  // action answers RUN_ELSEWHERE before the item check (FR-014b), covered further down.
   const seedLocked = (item: Item): void => {
     seedPlayerState({
       inventory: [item],
-      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [item.id] },
+      activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [item.id] },
     })
   }
 
@@ -1088,7 +1090,8 @@ describe("items in a running run", () => {
       ok: true,
       data: buildPlayerStateDto({
         inventory: [sword],
-        activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [sword.id] },
+        // The device that plays the run (sameDevice: true) is the one that gets ITEM_IN_RUN.
+        activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
       }),
     })
     const actions = usePlayerActions()
@@ -1109,6 +1112,201 @@ describe("items in a running run", () => {
     await usePlayerActions().equip(sword.id, "warrior")
 
     expect(useGameState().state.heroEquipment.warrior?.weapon).toBeUndefined()
+    expect(getPlayerStateMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ─── A run on another device (FR-014b, R17, T083) ────────────────────────────
+
+describe("a run on another device", () => {
+  const seedViewOnly = (overrides: Parameters<typeof seedPlayerState>[0] = {}): void => {
+    seedPlayerState({
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+      ...overrides,
+    })
+  }
+  const text = playerMessageFor("run-elsewhere")
+
+  it("has its own text, different from the generic one", () => {
+    expect(text).toBe("A run is in progress on another device. Changes are paused until it ends.")
+    expect(playerMessageFor("RUN_ACTIVE")).toBe(text)
+  })
+
+  it("refuses every action locally and sends nothing", async () => {
+    const sword = makeItem("sword")
+    seedViewOnly({ inventory: [sword], heroEquipment: { warrior: { weapon: sword.id } } })
+    const actions = usePlayerActions()
+
+    const outcomes = await Promise.all([
+      actions.equip(sword.id, "warrior"),
+      actions.unequip("warrior", "weapon"),
+      actions.selectHero("mage"),
+      actions.selectStage(toStageId("stage_2")),
+      actions.selectDifficulty("hard"),
+      actions.unlockSkillNode("node-1"),
+      actions.upgradeItem(sword.id),
+      actions.dismantleItem(sword.id),
+    ])
+
+    for (const outcome of outcomes) {
+      expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere", message: text })
+    }
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(getPlayerStateMock).not.toHaveBeenCalled()
+  })
+
+  it("shows the text in each action's scope notice", async () => {
+    seedViewOnly({ inventory: [makeItem("sword")] })
+    const actions = usePlayerActions()
+
+    await actions.equip(toItemId("sword"), "warrior")
+    await actions.selectHero("mage")
+    await actions.selectStage(toStageId("stage_2"))
+    await actions.unlockSkillNode("node-1")
+    await actions.upgradeItem(toItemId("sword"))
+
+    for (const scope of ["equipment", "hero", "stage", "skills", "enhancement"] as const) {
+      expect(actions.noticeFor(scope)).toBe(text)
+    }
+  })
+
+  it("clears the view-only notices when the lobby is usable again, and only those", async () => {
+    seedPlayerState()
+    const actions = usePlayerActions()
+    sendActionMock.mockResolvedValue(refused(409, "STAGE_LOCKED"))
+    await actions.selectStage(toStageId("stage_2"))
+    const stageNotice = playerMessageFor("STAGE_LOCKED")
+    expect(actions.noticeFor("stage")).toBe(stageNotice)
+    seedPlayerState({
+      version: 1000,
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    await actions.selectHero("mage")
+    expect(actions.noticeFor("hero")).toBe(text)
+
+    seedPlayerState({ version: 1001, activeRunRef: null })
+    await nextTick()
+
+    expect(useGameState().runElsewhere.value).toBe(false)
+    expect(actions.noticeFor("hero")).toBeNull()
+    expect(actions.noticeFor("stage")).toBe(stageNotice)
+  })
+
+  it("refuses unequip of an empty slot instead of reporting success", async () => {
+    seedViewOnly()
+
+    const outcome = await usePlayerActions().unequip("warrior", "weapon")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere", message: text })
+  })
+
+  it("answers RUN_ELSEWHERE, not ITEM_NOT_FOUND, for an item the lobby doesn't know", async () => {
+    seedViewOnly()
+
+    const outcome = await usePlayerActions().equip(toItemId("missing"), "warrior")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+  })
+
+  it("answers RUN_ELSEWHERE, not ITEM_IN_RUN, for the run's own items", async () => {
+    const sword = makeItem("sword")
+    seedViewOnly({
+      inventory: [sword],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [sword.id] },
+    })
+    const actions = usePlayerActions()
+
+    for (const outcome of [
+      await actions.equip(sword.id, "warrior"),
+      await actions.upgradeItem(sword.id),
+      await actions.dismantleItem(sword.id),
+    ]) {
+      expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere", message: text })
+    }
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("applies no optimistic change and leaves no pending intent", async () => {
+    const sword = makeItem("sword")
+    seedViewOnly({ inventory: [sword], version: 5 })
+    const actions = usePlayerActions()
+
+    await actions.equip(sword.id, "warrior")
+    await actions.selectHero("mage")
+
+    expect(useGameState().state.heroEquipment.warrior?.weapon).toBeUndefined()
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
+    expect(actions.isPending("hero")).toBe(false)
+    expect(actions.isPending("equipment")).toBe(false)
+    // No intent is left, so the server's selection shows when the next state arrives.
+    useGameState().applyServerState(buildPlayerStateDto({ selectedHeroId: "mage", version: 6 }))
+    expect(useGameState().state.selectedHeroId).toBe("mage")
+  })
+
+  it("checks the view-only flag before the connection", async () => {
+    seedViewOnly()
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+
+    const outcome = await usePlayerActions().selectHero("mage")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+  })
+
+  it("on the run's own device, checks not ready, then offline, then the run's item lock", async () => {
+    const sword = makeItem("sword")
+    seedPlayerState({
+      inventory: [sword],
+      activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
+    })
+    const actions = usePlayerActions()
+
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+    expect(await actions.equip(sword.id, "warrior")).toMatchObject({ kind: "offline" })
+    expect(await actions.upgradeItem(sword.id)).toMatchObject({ kind: "offline" })
+    expect(await actions.dismantleItem(sword.id)).toMatchObject({ kind: "offline" })
+
+    clearState()
+    expect(await actions.equip(sword.id, "warrior")).toMatchObject({ kind: "not-ready" })
+    expect(await actions.upgradeItem(sword.id)).toMatchObject({ kind: "not-ready" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("shows the same text on a server RUN_ACTIVE and refreshes once", async () => {
+    // A stale lobby: it doesn't know yet that a run started elsewhere.
+    seedPlayerState({ inventory: [makeItem("sword")] })
+    sendActionMock.mockResolvedValue(refused(409, "RUN_ACTIVE"))
+    getPlayerStateMock.mockResolvedValue({
+      ok: true,
+      data: buildPlayerStateDto({
+        activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+      }),
+    })
+    const actions = usePlayerActions()
+
+    const outcome = await actions.dismantleItem(toItemId("sword"))
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "RUN_ACTIVE", message: text })
+    expect(actions.noticeFor("enhancement")).toBe(text)
+    expect(getPlayerStateMock).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(useGameState().runElsewhere.value).toBe(true))
+  })
+
+  it("shows the same text on a server RUN_ACTIVE for a selection, rolls it back and refreshes", async () => {
+    seedPlayerState()
+    sendActionMock.mockResolvedValue(refused(409, "RUN_ACTIVE"))
+    getPlayerStateMock.mockResolvedValue({
+      ok: true,
+      data: buildPlayerStateDto({
+        activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+      }),
+    })
+    const actions = usePlayerActions()
+
+    const outcome = await actions.selectHero("mage")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "RUN_ACTIVE", message: text })
+    expect(actions.noticeFor("hero")).toBe(text)
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
     expect(getPlayerStateMock).toHaveBeenCalledTimes(1)
   })
 })

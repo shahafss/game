@@ -3,6 +3,8 @@ import { nextTick } from "vue"
 import { mount, flushPromises } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { StageCarousel } from "@/components/meta/StageCarousel"
+import { useConnection } from "@/composables/useConnection"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { clearState, useGameState } from "@/composables/useGameState"
 import { playerMessageFor } from "@/data/playerMessages"
 import { STAGES } from "@/data/stages.config"
@@ -11,7 +13,14 @@ import type { PlayerActionResponse } from "@/types/api"
 import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 
 const sendActionMock = vi.hoisted(() => vi.fn())
-vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn() }))
+const getPlayerStateMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: getPlayerStateMock }))
+
+// A local refusal probes GET /health to find out when the server is back; no real request is made.
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  apiRequest: vi.fn(async () => ({ ok: false, error: { kind: "unreachable" } })),
+}))
 
 const answer = (
   overrides: Parameters<typeof buildPlayerStateDto>[0]
@@ -38,8 +47,15 @@ const mockScrollTo = (scrollTo: ReturnType<typeof vi.fn> = vi.fn()): ReturnType<
   return scrollTo
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   sendActionMock.mockReset()
+  getPlayerStateMock.mockReset()
+  // Coming back online refreshes the state (FR-018); let that settle before the test starts.
+  getPlayerStateMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
+  useConnection().reportResult({ ok: true, data: {} })
+  await flushPromises()
+  getPlayerStateMock.mockReset()
+  getPlayerStateMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
   resetPlayerState()
   vi.useFakeTimers({
     toFake: ["requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"],
@@ -404,6 +420,189 @@ describe("StageCarousel selection", () => {
     await flushPromises()
 
     expect(useGameState().state.selectedDifficulty).toBe("normal")
+    expect(wrapper.get('[data-testid="action-notice-stage"]').text()).toBe(
+      playerMessageFor("INVALID_ACTION")
+    )
+  })
+})
+
+// ─── View-only and local refusals (T083 (c), research R17) ───────────────────
+
+const RUN_ON_OTHER_DEVICE = { runId: "run-1", sameDevice: false, lockedItemIds: [] }
+const TWO_STAGES = [STAGES[0].id, STAGES[1].id]
+const THREE_STAGES = [STAGES[0].id, STAGES[1].id, STAGES[2].id]
+const REFUSED: ApiResult<PlayerActionResponse> = {
+  ok: false,
+  error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
+}
+
+const deferredAnswer = () => {
+  let resolve: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+  const promise = new Promise<ApiResult<PlayerActionResponse>>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+/** The left offset of the carousel's last scroll back to a card (the layout is fixed by the tests). */
+const lastScrollLeft = (scrollTo: ReturnType<typeof vi.fn>): number | undefined =>
+  (scrollTo.mock.calls.at(-1)?.[0] as ScrollToOptions | undefined)?.left
+
+describe("StageCarousel while a run is on another device (view-only)", () => {
+  // User decision 2026-10-18 ("Browsing is silent"): the carousel does not call selectStage while
+  // view-only, so no notice shows in the stage scope; the banner is the only notice.
+  it("shows the card it is scrolled to, sends no selection and shows no notice", async () => {
+    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: RUN_ON_OTHER_DEVICE })
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+
+    await scrollToCardIndex(wrapper, 1)
+    await letScrollSettle()
+
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
+    // selectStage would have set the run-elsewhere notice in the stage scope; it was never called.
+    expect(usePlayerActions().noticeFor("stage")).toBeNull()
+    expect(wrapper.find('[data-testid="action-notice-stage"]').exists()).toBe(false)
+  })
+
+  it("returns to the server's stage when the run on the other device is gone", async () => {
+    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: RUN_ON_OTHER_DEVICE })
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+    await scrollToCardIndex(wrapper, 1)
+    await letScrollSettle()
+    const scrollTo = mockScrollTo()
+
+    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: null })
+    await flushPromises()
+
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
+    expect(lastScrollLeft(scrollTo)).toBe(0)
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("StageCarousel selection changes while view-only (user decision A)", () => {
+  it("does not move when the server's stage changes", async () => {
+    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: RUN_ON_OTHER_DEVICE })
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+    await scrollToCardIndex(wrapper, 1)
+    await letScrollSettle()
+    const scrollTo = mockScrollTo()
+
+    seedPlayerState({
+      unlockedStages: THREE_STAGES,
+      selectedStageId: STAGES[2].id,
+      activeRunRef: RUN_ON_OTHER_DEVICE,
+    })
+    await flushPromises()
+
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
+    expect(scrollTo).not.toHaveBeenCalled()
+  })
+})
+
+describe("StageCarousel snap-back after a refused selection", () => {
+  it("goes back to the server's stage when the connection is down", async () => {
+    seedPlayerState({ unlockedStages: TWO_STAGES })
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+    const scrollTo = mockScrollTo()
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+
+    await scrollToCardIndex(wrapper, 1)
+    await letScrollSettle()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
+    expect(lastScrollLeft(scrollTo)).toBe(0)
+  })
+
+  it("does not snap back when it settles on a locked stage", async () => {
+    seedPlayerState({ unlockedStages: [STAGES[0].id] })
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+    const scrollTo = mockScrollTo()
+
+    await scrollToCardIndex(wrapper, 1)
+    await letScrollSettle()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
+    expect(scrollTo).not.toHaveBeenCalled()
+  })
+
+  // There is no "state has not loaded yet" test, unlike the hero carousel: before the state loads
+  // only the first stage is unlocked and selected, so a settle is either on the selected stage
+  // (nothing sent) or on a locked one (a look, covered above). The not-ready refusal cannot be
+  // reached from this carousel (T083).
+
+  // There is no test for an earlier settle being "superseded": the carousel has no such guard.
+  // Every settle of a selection chain gets the same final outcome in the same tick, and an earlier
+  // chain has resolved before a later settle can start, so a guard on the order of settles could
+  // never change what the carousel does (Principle VI; checked by removing it, T083).
+  it("a queued settle replaces a refused one: the carousel ends on the last stage", async () => {
+    seedPlayerState({ unlockedStages: THREE_STAGES })
+    const first = deferredAnswer()
+    sendActionMock
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue(answer({ unlockedStages: THREE_STAGES, selectedStageId: STAGES[2].id }))
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+
+    await scrollToCardIndex(wrapper, 1)
+    await letScrollSettle()
+    await scrollToCardIndex(wrapper, 2)
+    await letScrollSettle()
+    // The first request is refused, the queued second one then goes out and succeeds.
+    first.resolve(REFUSED)
+    await usePlayerActions().settleSelections()
+    await flushPromises()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(2)
+    expect(useGameState().state.selectedStage).toBe(STAGES[2].id)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[2].id)
+  })
+
+  it("(lock) goes back to the stage the state shows when the account changed while the request was out", async () => {
+    seedPlayerState({ unlockedStages: THREE_STAGES })
+    const first = deferredAnswer()
+    sendActionMock.mockReturnValueOnce(first.promise)
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+    await scrollToCardIndex(wrapper, 2)
+    await letScrollSettle()
+
+    // The account changes while the request is in flight (a stale answer). The stage watch fires
+    // on `isReady` and moves the carousel to the blank state's stage; the snap-back after the
+    // stale outcome must leave it there.
+    clearState()
+    first.resolve(answer({ unlockedStages: THREE_STAGES, selectedStageId: STAGES[2].id }))
+    await flushPromises()
+
+    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
+  })
+
+  // (lock) The server-refusal snap-back already works through finishSelectionIntent({ restore });
+  // this keeps it from regressing when local refusals are added.
+  it("(lock) goes back to the server's stage when the server refuses, with the refusal text", async () => {
+    seedPlayerState({ unlockedStages: TWO_STAGES })
+    sendActionMock.mockResolvedValue({
+      ok: false,
+      error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
+    })
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+
+    await scrollToCardIndex(wrapper, 1)
+    await letScrollSettle()
+
+    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
     expect(wrapper.get('[data-testid="action-notice-stage"]').text()).toBe(
       playerMessageFor("INVALID_ACTION")
     )

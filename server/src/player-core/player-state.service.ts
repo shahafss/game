@@ -45,6 +45,14 @@ export class PlayerStateService {
   async createInitial(tx: Database, accountId: string): Promise<void> {
     await tx.insert(playerStates).values({
       accountId,
+      ...this.startingValues(),
+    })
+    await this.ledger.record(tx, [{ accountId, reason: "account_created" }])
+  }
+
+  /** The player-state columns of a new account (also what the dev reset puts back). */
+  startingValues(): Omit<typeof playerStates.$inferInsert, "accountId" | "version"> {
+    return {
       gold: 0,
       diamonds: 0,
       passivePoints: 0,
@@ -57,8 +65,7 @@ export class PlayerStateService {
       skillTree: {},
       progressedAt: null,
       updatedAt: this.clock(),
-    })
-    await this.ledger.record(tx, [{ accountId, reason: "account_created" }])
+    }
   }
 
   /**

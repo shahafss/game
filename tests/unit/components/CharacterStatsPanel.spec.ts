@@ -3,6 +3,7 @@ import { nextTick } from "vue"
 import { mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { CharacterStatsPanel } from "@/components/meta/CharacterStatsPanel"
+import { useGameState } from "@/composables/useGameState"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 
 let mountedWrapper: VueWrapper | null = null
@@ -98,5 +99,24 @@ describe("CharacterStatsPanel level contribution", () => {
     await nextTick()
 
     expect(existsIn(wrapper, "stat-level-hp")).toBe(true)
+  })
+})
+
+describe("CharacterStatsPanel while a run is on another device (view-only)", () => {
+  it("shows the browsed hero's name and stats, not the server's hero", async () => {
+    seedPlayerState({
+      heroXp: { warrior: 4000 },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    const wrapper = mountPanel()
+    expect(wrapper.text()).toContain("Warrior")
+    expect(existsIn(wrapper, "stat-level-hp")).toBe(true)
+
+    useGameState().browseHero("mage")
+    await nextTick()
+
+    expect(wrapper.text()).toContain("Mage")
+    // The unlevelled Mage has no level line, unlike the Warrior.
+    expect(existsIn(wrapper, "stat-level-hp")).toBe(false)
   })
 })

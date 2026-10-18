@@ -8,7 +8,7 @@ import type { Rng } from "@/data/rng"
 import { GEAR_DROP_CHANCE_ELITE, GEAR_DROP_CHANCE_REGULAR, rollGearDrop } from "@/data/loot.rules"
 import type { Item } from "@/types/item"
 import { toItemId } from "@/types/ids"
-import type { RunClaim } from "@/types/api"
+import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
 import type { GearDropIdentity, GearDropKind, LootCollectedCallback } from "@/types/save"
 import {
   CHEST_SPILL_DURATION_MS,
@@ -165,10 +165,7 @@ export class GearDropSystem {
     // Regular and elite drops are counted apart; the contents depend only on the seed and index.
     const dropKind = isElite ? "elite" : "gear"
     const dropIndex = isElite ? this.nextEliteDropIndex++ : this.nextGearDropIndex++
-    const label = dropKind + ":" + dropIndex
-    const { baseId, rarity } = rollGearDrop(createRng(deriveSeed(this.runSeed, label)).next, isElite)
-    const item = createItem({ id: toItemId(nanoid(10)), baseId, rarity })
-    this.spawnDrop(x, y, item, { dropKind, dropIndex, wave })
+    this.spawnDrop(x, y, this.rollDropItem(dropKind, dropIndex), { dropKind, dropIndex, wave })
   }
 
   /**
@@ -233,6 +230,7 @@ export class GearDropSystem {
   collectAllNow(): void {
     const remaining: Item[] = []
     const claims: RunClaim[] = []
+    const debugItems: DevClaimDebugItemRequest[] = []
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
       const drop = all[i]
@@ -240,10 +238,17 @@ export class GearDropSystem {
       remaining.push(drop.item)
       const claim = toClaim(drop)
       if (claim !== null) claims.push(claim)
+      if (drop.dropKind === "debug") debugItems.push(toDebugItem(drop.item))
       this.pool.release(drop)
     }
     if (remaining.length === 0) return
-    this.onLootCollected({ claims, items: remaining, gold: 0, diamonds: 0 })
+    this.onLootCollected({
+      claims,
+      items: remaining,
+      gold: 0,
+      diamonds: 0,
+      ...(debugItems.length > 0 ? { debugItems } : {}),
+    })
   }
 
   /** Reconstructs a saved drop directly without re-rolling drop chance, keeping its identity. */
@@ -252,13 +257,25 @@ export class GearDropSystem {
   }
 
   /**
-   * Spawns a regular drop exactly at (x, y) with no random scatter, as the next `gear` drop of
-   * the run (the counter advances). Dev hook and tests.
+   * Spawns the next regular `gear` drop of the run exactly at (x, y), without the chance roll and
+   * with no random scatter: the counter advances and the item is rolled from the seed, so the
+   * server's claim grants the same item. Dev hook.
    */
-  spawnDropAt(x: number, y: number, item: Item, wave = 1): void {
+  spawnNextRegularDropAt(x: number, y: number, wave: number): void {
+    const dropIndex = this.nextGearDropIndex++
     const drop = this.pool.acquire()
     if (!drop) return
-    drop.spawn(x, y, item, { dropKind: "gear", dropIndex: this.nextGearDropIndex++, wave })
+    drop.spawn(x, y, this.rollDropItem("gear", dropIndex), { dropKind: "gear", dropIndex, wave })
+  }
+
+  /**
+   * Spawns a DEV-only drop with an explicit item exactly at (x, y). It has the `debug` kind: no
+   * claim and the regular counter is untouched; picking it up reports the item in `debugItems`.
+   */
+  spawnDebugItemAt(x: number, y: number, item: Item, wave = 1): void {
+    const drop = this.pool.acquire()
+    if (!drop) return
+    drop.spawn(x, y, item, { dropKind: "debug", dropIndex: 0, wave })
   }
 
   /**
@@ -311,8 +328,19 @@ export class GearDropSystem {
       items: [item],
       gold: 0,
       diamonds: 0,
+      ...(drop.dropKind === "debug" ? { debugItems: [toDebugItem(item)] } : {}),
     })
     drop.collect(() => this.pool.release(drop))
+  }
+
+  /** The item of the k-th `gear` or `elite` drop: it depends only on the seed and the index. */
+  private rollDropItem(dropKind: "gear" | "elite", dropIndex: number): Item {
+    const label = dropKind + ":" + dropIndex
+    const { baseId, rarity } = rollGearDrop(
+      createRng(deriveSeed(this.runSeed, label)).next,
+      dropKind === "elite"
+    )
+    return createItem({ id: toItemId(nanoid(10)), baseId, rarity })
   }
 
   private spawnDrop(x: number, y: number, item: Item, identity: GearDropIdentity): void {
@@ -325,8 +353,13 @@ export class GearDropSystem {
   }
 }
 
-/** The claim for a picked-up drop; a chest spill has none (its chest claim covered it). */
+const toDebugItem = (item: Item): DevClaimDebugItemRequest => ({
+  baseId: item.baseId,
+  rarity: item.rarity,
+})
+
+/** The claim for a picked-up drop; a chest spill and a debug drop have none. */
 const toClaim = (drop: GearDrop): RunClaim | null =>
-  drop.dropKind === "chestSpill"
+  drop.dropKind === "chestSpill" || drop.dropKind === "debug"
     ? null
     : { kind: drop.dropKind, index: drop.dropIndex, wave: drop.wave }

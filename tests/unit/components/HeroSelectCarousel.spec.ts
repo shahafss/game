@@ -1,9 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { nextTick } from "vue"
-import { mount } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { clearState, useGameState } from "@/composables/useGameState"
+import { useConnection } from "@/composables/useConnection"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
 import { HERO_CONFIGS } from "@/data/heroes.config"
@@ -12,12 +13,26 @@ import type { PlayerActionResponse } from "@/types/api"
 import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 
 const sendActionMock = vi.hoisted(() => vi.fn())
-vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn() }))
+const getPlayerStateMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: getPlayerStateMock }))
+
+// A local refusal probes GET /health to find out when the server is back; no real request is made.
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  apiRequest: vi.fn(async () => ({ ok: false, error: { kind: "unreachable" } })),
+}))
 
 let mountedWrapper: VueWrapper | null = null
 
-beforeEach(() => {
+beforeEach(async () => {
   sendActionMock.mockReset()
+  getPlayerStateMock.mockReset()
+  // Coming back online refreshes the state (FR-018); let that settle before the test starts.
+  getPlayerStateMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
+  useConnection().reportResult({ ok: true, data: {} })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  getPlayerStateMock.mockReset()
+  getPlayerStateMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
   resetPlayerState()
 })
 
@@ -263,5 +278,201 @@ describe("HeroSelectCarousel hydration (R7)", () => {
 
     expect(centerHeroId(wrapper)).toBe("archer")
     expect(sendActionMock).not.toHaveBeenCalled()
+  })
+})
+
+// ─── View-only and local refusals (T083 (c), research R17) ───────────────────
+
+const RUN_ON_OTHER_DEVICE = { runId: "run-1", sameDevice: false, lockedItemIds: [] }
+
+describe("HeroSelectCarousel while a run is on another device (view-only)", () => {
+  // User decision 2026-10-18 ("Browsing is silent"): the carousel does not call selectHero while
+  // view-only, so no notice shows in the hero scope; the banner is the only notice.
+  it("moves on a tap, sends no selection and shows no notice", async () => {
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE })
+    const wrapper = mountCarousel()
+
+    await middleCard(wrapper, "mage").trigger("click")
+    await flushPromises()
+
+    expect(centerHeroId(wrapper)).toBe("mage")
+    expect(sendActionMock).not.toHaveBeenCalled()
+    // selectHero would have set the run-elsewhere notice in the hero scope; it was never called.
+    expect(usePlayerActions().noticeFor("hero")).toBeNull()
+    expect(wrapper.find('[data-testid="action-notice-hero"]').exists()).toBe(false)
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
+  })
+
+  it("returns to the server's hero when the run on the other device is gone", async () => {
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE })
+    const wrapper = mountCarousel()
+    await middleCard(wrapper, "mage").trigger("click")
+    await flushPromises()
+    expect(centerHeroId(wrapper)).toBe("mage")
+
+    seedPlayerState({ activeRunRef: null })
+    await flushPromises()
+
+    expect(centerHeroId(wrapper)).toBe("warrior")
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("sets the browsed hero as the displayed hero and sends nothing", async () => {
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE })
+    const wrapper = mountCarousel()
+
+    await middleCard(wrapper, "mage").trigger("click")
+    await flushPromises()
+
+    expect(useGameState().shownHeroId.value).toBe("mage")
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("starts a remounted carousel on the browsed hero", async () => {
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE })
+    const first = mountCarousel()
+    await middleCard(first, "mage").trigger("click")
+    await flushPromises()
+    first.unmount()
+
+    const remounted = mountCarousel()
+
+    expect(centerHeroId(remounted)).toBe("mage")
+  })
+
+  // User decision A: selection changes are ignored while view-only (no watch-driven move).
+  it("ignores a selection change from the server while view-only", async () => {
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE })
+    const wrapper = mountCarousel()
+    await middleCard(wrapper, "mage").trigger("click")
+    await flushPromises()
+
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE, selectedHeroId: "archer" })
+    await flushPromises()
+
+    expect(centerHeroId(wrapper)).toBe("mage")
+  })
+
+  it("ignores the outcome of a selection that was in flight when view-only began", async () => {
+    const reply = deferred()
+    sendActionMock.mockReturnValue(reply.promise)
+    const wrapper = mountCarousel()
+    await middleCard(wrapper, "mage").trigger("click")
+
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE })
+    reply.resolve({
+      ok: false,
+      error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
+    })
+    await flushPromises()
+
+    expect(centerHeroId(wrapper)).toBe("mage")
+  })
+})
+
+describe("HeroSelectCarousel snap-back after a refused selection", () => {
+  // The strip moves at once on a tap. Refusals that never reach the server (nothing changed in the
+  // state, so no state watch fires) must still put it back on the server's hero.
+  it("goes back to the server's hero when the connection is down", async () => {
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+    const wrapper = mountCarousel()
+
+    await middleCard(wrapper, "mage").trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(centerHeroId(wrapper)).toBe("warrior")
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
+  })
+
+  it("goes back to the server's hero when the state has not loaded yet", async () => {
+    clearState()
+    const wrapper = mountCarousel()
+
+    await middleCard(wrapper, "mage").trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(centerHeroId(wrapper)).toBe("warrior")
+  })
+
+  it("goes back to the hero the state shows when the account changed while the request was out", async () => {
+    const reply = deferred()
+    sendActionMock.mockReturnValue(reply.promise)
+    const wrapper = mountCarousel()
+    await middleCard(wrapper, "mage").trigger("click")
+
+    // The account changes while the request is in flight (a stale answer). The state is not ready
+    // again yet, so the state watches do not move the strip: only the snap-back after the stale
+    // outcome can put it back on the blank state's hero.
+    clearState()
+    reply.resolve(answer("mage"))
+    await flushPromises()
+
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
+    expect(centerHeroId(wrapper)).toBe("warrior")
+  })
+
+  // The strip goes forward and back inside one task, so the browser starts no transition and sends
+  // no `transitionend`; the carousel must not wait for one, or every later tap is ignored.
+  it("accepts the next tap after a local refusal whose transition never ended", async () => {
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+    const wrapper = mountCarousel()
+    await middleCard(wrapper, "mage").trigger("click")
+    await flushPromises()
+    expect(centerHeroId(wrapper)).toBe("warrior")
+
+    // No transitionend is dispatched. The connection comes back.
+    getPlayerStateMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
+    useConnection().reportResult({ ok: true, data: {} })
+    await flushPromises()
+    sendActionMock.mockResolvedValue(answer("archer"))
+    await middleCard(wrapper, "archer").trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toEqual({ type: "selectHero", heroId: "archer" })
+    expect(centerHeroId(wrapper)).toBe("archer")
+  })
+
+  it("a queued tap replaces a refused one: the strip ends on the last tap", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] })
+    const first = deferred()
+    sendActionMock.mockReturnValueOnce(first.promise).mockResolvedValue(answer("archer"))
+    const wrapper = mountCarousel()
+
+    await middleCard(wrapper, "mage").trigger("click")
+    await finishTransition(wrapper)
+    await middleCard(wrapper, "archer").trigger("click")
+    await finishTransition(wrapper)
+    // The first request is refused, the queued second one then goes out and succeeds.
+    first.resolve({
+      ok: false,
+      error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
+    })
+    await vi.waitFor(() => expect(sendActionMock).toHaveBeenCalledTimes(2))
+    await usePlayerActions().settleSelections()
+    await flushPromises()
+
+    expect(centerHeroId(wrapper)).toBe("archer")
+    expect(useGameState().state.selectedHeroId).toBe("archer")
+  })
+
+  // (lock) The server-refusal snap-back already works through finishSelectionIntent({ restore });
+  // this keeps it from regressing when local refusals are added.
+  it("(lock) goes back to the server's hero when the server refuses, with the refusal text", async () => {
+    sendActionMock.mockResolvedValue({
+      ok: false,
+      error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
+    })
+    const wrapper = mountCarousel()
+
+    await middleCard(wrapper, "archer").trigger("click")
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="action-notice-hero"]').exists()).toBe(true))
+    await flushPromises()
+
+    expect(centerHeroId(wrapper)).toBe("warrior")
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
   })
 })

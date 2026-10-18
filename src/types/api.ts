@@ -95,10 +95,11 @@ export type ApiErrorCode =
 /** Why a run cannot be resumed (contracts/player-api.md, `RUN_NOT_RESUMABLE`). */
 export type RunNotResumableReason = "ended" | "abandoned" | "expired" | "other_device"
 
-/** The data the two codes that carry any (`details` of `ApiErrorBody`). */
+/** The data the three codes that carry any (`details` of `ApiErrorBody`). */
 export interface ApiErrorDetailsByCode {
   RUN_ACTIVE: { runId: string; sameDevice: boolean }
   RUN_NOT_RESUMABLE: { reason: RunNotResumableReason }
+  RUN_NOT_ACTIVE: { reason?: RunEndReason }
 }
 
 export type ApiErrorDetails = ApiErrorDetailsByCode[keyof ApiErrorDetailsByCode]
@@ -107,7 +108,7 @@ export interface ApiErrorBody {
   code: ApiErrorCode
   message: string
   fields?: Record<string, string>
-  /** Only for `RUN_ACTIVE` and `RUN_NOT_RESUMABLE`; see `ApiErrorDetailsByCode`. */
+  /** Only for `RUN_ACTIVE`, `RUN_NOT_RESUMABLE` and `RUN_NOT_ACTIVE`; see `ApiErrorDetailsByCode`. */
   details?: ApiErrorDetails
 }
 
@@ -230,6 +231,9 @@ export interface RunClaimResponse {
 }
 
 export type RunEndOutcome = "victory" | "death" | "surrender"
+
+/** Why a run is over: the reported outcome, or ended by the server (abandoned, expired). */
+export type RunEndReason = RunEndOutcome | "abandoned" | "expired"
 
 export interface EndRunRequest {
   requestId: string

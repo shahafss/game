@@ -2,7 +2,7 @@ import { computed, defineComponent, ref } from "vue"
 import { css, cx, keyframes } from "@emotion/css"
 import type { Item, Rarity } from "@/types/item"
 import type { ItemId } from "@/types/ids"
-import { MAX_ITEM_LEVEL } from "@/types/item"
+import { MAX_ITEM_LEVEL, RARITIES } from "@/types/item"
 import {
   colors,
   fontSize,
@@ -22,6 +22,8 @@ import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { useEnhancement } from "@/composables/useEnhancement"
 import type { UpgradeResult } from "@/composables/useEnhancement"
 import { usePlayerActions } from "@/composables/usePlayerActions"
+import { useDevTools } from "@/composables/useDevTools"
+import { listItemBases } from "@/data/items.catalog"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 
@@ -39,6 +41,7 @@ export const EnhancementView = defineComponent({
   setup() {
     const gameState = useGameState()
     const enhancement = useEnhancement()
+    const devTools = useDevTools()
     const actions = usePlayerActions()
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
       useEquipWithTransfer()
@@ -152,7 +155,7 @@ export const EnhancementView = defineComponent({
     const isSelectedEquipped = computed<boolean>(() => {
       const item = selectedItem.value
       if (!item) return false
-      const heroEquipped = gameState.state.heroEquipment[gameState.state.selectedHeroId] ?? {}
+      const heroEquipped = gameState.state.heroEquipment[gameState.shownHeroId.value] ?? {}
       return heroEquipped[item.slot] === item.id
     })
 
@@ -190,6 +193,20 @@ export const EnhancementView = defineComponent({
       void toggleEquipFor(item)
     }
 
+    // Developer grants (DEV only): the server writes them to the ledger with reason `dev`.
+    const grantDebugItem = (): void => {
+      const bases = listItemBases()
+      const base = bases[Math.floor(Math.random() * bases.length)] // dev-only random
+      const rarity = RARITIES[Math.floor(Math.random() * RARITIES.length)] // dev-only random
+      void devTools.grant({ items: [{ baseId: base.baseId, rarity }] })
+    }
+    const grantDebugDiamonds = (): void => {
+      void devTools.grant({ diamonds: 25 })
+    }
+    const grantDebugGold = (): void => {
+      void devTools.grant({ gold: 500 })
+    }
+
     return () => {
       const item = selectedItem.value
       const previewValue = preview.value
@@ -219,11 +236,24 @@ export const EnhancementView = defineComponent({
                 <InventoryGrid
                   showControls={true}
                   selectedItemId={selectedItemId.value}
-                  equipped={gameState.state.heroEquipment[gameState.state.selectedHeroId] ?? {}}
+                  equipped={gameState.state.heroEquipment[gameState.shownHeroId.value] ?? {}}
                   onSelect={handleSelect}
                   onEquipToggle={handleCardEquipToggle}
                 />
               </div>
+              {import.meta.env.DEV && (
+                <div class={debugRowStyle}>
+                  <Button variant="ghost" size="sm" onClick={grantDebugItem}>
+                    + Random Item
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
+                    + 25 Diamonds
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugGold}>
+                    + 500 Gold
+                  </Button>
+                </div>
+              )}
             </div>
 
             <aside class={anvilColumnStyle}>
@@ -466,6 +496,14 @@ const inventoryScrollStyle = css({
     background: colors.border,
     borderRadius: radius.pill,
   },
+})
+
+const debugRowStyle = css({
+  display: "flex",
+  gap: spacing.sm,
+  flexWrap: "wrap",
+  paddingTop: spacing.sm,
+  borderTop: `0.125rem dashed ${colors.border}`,
 })
 
 const pulseAnim = keyframes({

@@ -42,6 +42,8 @@ export type ActionFailure =
   | { ok: false; kind: "not-ready"; message: string }
   /** the connection is down: refused locally, nothing was sent */
   | { ok: false; kind: "offline"; message: string }
+  /** a run is in progress on another device: the lobby is view-only, nothing was sent (FR-014b) */
+  | { ok: false; kind: "run-elsewhere"; message: string }
   /** the account changed while the request was in flight; the answer was dropped */
   | { ok: false; kind: "stale"; message: string }
 
@@ -125,7 +127,9 @@ const networkFailure = (
   message: playerMessageFor(kind),
 })
 
-const localFailure = (kind: "busy" | "not-ready" | "stale" | "offline"): ActionFailure => ({
+const localFailure = (
+  kind: "busy" | "not-ready" | "stale" | "offline" | "run-elsewhere"
+): ActionFailure => ({
   ok: false,
   kind,
   // A stale answer means the state is being loaded again, which "not-ready" says.
@@ -133,6 +137,18 @@ const localFailure = (kind: "busy" | "not-ready" | "stale" | "offline"): ActionF
     kind === "stale" ? "not-ready" : kind === "offline" ? "connection-required" : kind
   ),
 })
+
+/**
+ * The view-only check (FR-014b, R17), the first check of every action entry point, before any
+ * shortcut. While a run is on another device the action is refused locally, the message shows in
+ * the action's scope (so callers that ignore the result still show it) and nothing is sent.
+ */
+export const refuseWhileRunElsewhere = (scope: NoticeScope): ActionFailure | null => {
+  if (!useGameState().runElsewhere.value) return null
+  const refusal = localFailure("run-elsewhere")
+  setNotice(scope, refusal.message)
+  return refusal
+}
 
 let healthProbeRunning = false
 
@@ -163,6 +179,20 @@ watch(
   (status, previous) => {
     if (status === "online" && previous !== "online" && useGameState().isReady.value) {
       void refresh()
+    }
+  }
+)
+
+// App-lifetime registration: when the lobby is usable again, the view-only text must not stay on
+// screen. Only the scope notices that show it are cleared; other notices stay.
+watch(
+  () => useGameState().runElsewhere.value,
+  (runElsewhere) => {
+    if (runElsewhere) return
+    const elsewhereText = playerMessageFor("run-elsewhere")
+    const entries = Object.entries(notices.value) as Array<[NoticeScope, string]>
+    for (const [scope, message] of entries) {
+      if (message === elsewhereText) setNotice(scope, null)
     }
   }
 )
@@ -213,6 +243,8 @@ const runAction = async (
 ): Promise<ActionOutcome> => {
   const game = useGameState()
   const scope = ACTION_SCOPES[action.type]
+  const viewOnly = refuseWhileRunElsewhere(scope)
+  if (viewOnly) return viewOnly
   if (!game.isReady.value) return localFailure("not-ready")
   const offline = refuseWhileOffline(scope)
   if (offline) return offline
@@ -245,6 +277,9 @@ const runAction = async (
     if (options.rollback && failed.kind === "network") void refresh()
     // A stale lobby tried to use an item a run granted (FR-010a): look at what the server has.
     if (failed.kind === "refused" && failed.code === "ITEM_IN_RUN") void refresh()
+    // A stale lobby acted while another device's run is going (FR-014b): the refresh brings the
+    // view-only state and its notice.
+    if (failed.kind === "refused" && failed.code === "RUN_ACTIVE") void refresh()
     return failed
   } finally {
     // After an account change the tracking was reset, and this request is no longer in it.
@@ -326,6 +361,9 @@ const runSelectionChain = async (
           finishSelectionIntent(field, { restore: true })
           setNotice(scope, outcome.ok ? null : outcome.message)
           if (!outcome.ok && outcome.kind === "network") void refresh()
+          if (!outcome.ok && outcome.kind === "refused" && outcome.code === "RUN_ACTIVE") {
+            void refresh()
+          }
           break
         }
       }
@@ -347,6 +385,8 @@ const runSelectionChain = async (
 
 const select = (field: SelectionField, value: string): Promise<ActionOutcome> => {
   const game = useGameState()
+  const viewOnly = refuseWhileRunElsewhere(SELECTION_SCOPES[field])
+  if (viewOnly) return Promise.resolve(viewOnly)
   if (!game.isReady.value) return Promise.resolve(localFailure("not-ready"))
   const offline = refuseWhileOffline(SELECTION_SCOPES[field])
   if (offline) return Promise.resolve(offline)
@@ -371,7 +411,20 @@ const select = (field: SelectionField, value: string): Promise<ActionOutcome> =>
 export const usePlayerActions = () => {
   const game = useGameState()
 
+  /**
+   * The checks every item action makes before touching the item, in order (R17): view-only, then
+   * not ready, then offline. The caller checks the item (found, FR-010a lock) after these.
+   */
+  const refuseBeforeItemChecks = (scope: NoticeScope): ActionFailure | null => {
+    const viewOnly = refuseWhileRunElsewhere(scope)
+    if (viewOnly) return viewOnly
+    if (!game.isReady.value) return localFailure("not-ready")
+    return refuseWhileOffline(scope)
+  }
+
   const equip = (itemId: ItemId, heroId: string): Promise<ActionOutcome> => {
+    const refusal = refuseBeforeItemChecks("equipment")
+    if (refusal) return Promise.resolve(refusal)
     const item = game.findItem(itemId)
     if (!item) return Promise.resolve(refusedFailure("ITEM_NOT_FOUND"))
     if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("equipment"))
@@ -388,6 +441,9 @@ export const usePlayerActions = () => {
   }
 
   const unequip = (heroId: string, slot: EquipSlot): Promise<ActionOutcome> => {
+    // Before the empty-slot shortcut: a view-only lobby refuses even a no-op.
+    const viewOnly = refuseWhileRunElsewhere("equipment")
+    if (viewOnly) return Promise.resolve(viewOnly)
     // An empty slot succeeds with no change, so nothing is sent.
     if (game.state.heroEquipment[heroId]?.[slot] === undefined) {
       return Promise.resolve({ ok: true, result: OK_RESULT })
@@ -412,15 +468,19 @@ export const usePlayerActions = () => {
   const unlockSkillNode = (nodeId: string): Promise<ActionOutcome> =>
     runAction({ type: "unlockSkillNode", heroId: game.state.selectedHeroId, nodeId })
 
-  const upgradeItem = (itemId: ItemId): Promise<ActionOutcome> =>
-    game.isItemLocked(itemId)
-      ? Promise.resolve(refuseLockedItem("enhancement"))
-      : runAction({ type: "upgradeItem", itemId })
+  const upgradeItem = (itemId: ItemId): Promise<ActionOutcome> => {
+    const refusal = refuseBeforeItemChecks("enhancement")
+    if (refusal) return Promise.resolve(refusal)
+    if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("enhancement"))
+    return runAction({ type: "upgradeItem", itemId })
+  }
 
-  const dismantleItem = (itemId: ItemId): Promise<ActionOutcome> =>
-    game.isItemLocked(itemId)
-      ? Promise.resolve(refuseLockedItem("enhancement"))
-      : runAction({ type: "dismantleItem", itemId })
+  const dismantleItem = (itemId: ItemId): Promise<ActionOutcome> => {
+    const refusal = refuseBeforeItemChecks("enhancement")
+    if (refusal) return Promise.resolve(refusal)
+    if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("enhancement"))
+    return runAction({ type: "dismantleItem", itemId })
+  }
 
   /** Resolves once no selection request is in flight (a run starts on the hero shown). */
   const settleSelections = async (): Promise<void> => {

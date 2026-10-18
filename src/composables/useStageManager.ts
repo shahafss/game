@@ -2,7 +2,7 @@ import { computed } from "vue"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { useGameState } from "@/composables/useGameState"
-import { usePlayerActions } from "@/composables/usePlayerActions"
+import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 import type { ActionOutcome } from "@/composables/usePlayerActions"
 import { STAGES, getStageById } from "@/data/stages.config"
 
@@ -21,6 +21,9 @@ export const useStageManager = () => {
   const isStageUnlocked = (stageId: StageId): boolean => game.state.unlockedStages.includes(stageId)
 
   const selectStage = async (stageId: StageId): Promise<ActionOutcome | null> => {
+    // The view-only check comes first, before the lock check (R17).
+    const viewOnly = refuseWhileRunElsewhere("stage")
+    if (viewOnly) return viewOnly
     // A locked stage is never sent: the player can look at it, but not select it.
     if (!isStageUnlocked(stageId)) return null
     return actions.selectStage(stageId)

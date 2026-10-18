@@ -39,6 +39,8 @@ All endpoints need `Authorization: Bearer <accessToken>` (006 `AccessTokenGuard`
 | `upgradeItem` | `ITEM_NOT_FOUND`; `ITEM_IN_RUN` 409; `MAX_LEVEL`; `NOT_ENOUGH_DIAMONDS` |
 | `dismantleItem` | `ITEM_NOT_FOUND`; `ITEM_IN_RUN` 409. A dismantled equipped item is unequipped first, as today |
 
+**One active device (FR-014b, R17):** every action above is refused with `409 RUN_ACTIVE { runId, sameDevice: false }` while the account has an active run whose `device_key` isn't this request's `X-Device-Key` (a missing key counts as another device). The check runs first, before the action's own checks, inside the action's transaction. Repeats of an already stored `requestId` still return the stored result. Actions from the run's own device are unaffected (FR-010a still applies).
+
 **What each action changes:**
 - **Equip:** exactly today's `equipItem` rules (`equipment.rules.ts`): the item moves off another hero if needed, and the hero's previous item in that slot is unequipped.
 - **Upgrade:** today's brackets and odds. The server rolls with `crypto.randomInt`, and the roll is recorded in the ledger `details`. The diamonds are always spent, and a demotion follows the bracket's `demoteOnFailure`.
@@ -99,7 +101,7 @@ No body; `X-Device-Key` is required. `200 { runId, seed }` when the run is activ
 - **Dev runs** skip the duration, victory-wave and `killGold` limits (R13), but `survivedWaves` is still capped at the stage's `waveCount`. They write no review flags.
 - **Restart from the pause menu:** the game abandons the current run (`/abandon`; claims kept, no end rewards, as today) and starts a new one (`POST /runs`) with a new seed.
 
-Repeats with the same `requestId` return the stored result. Ending a run that isn't active returns `409 RUN_NOT_ACTIVE`, or the stored result if the `requestId` matches. Rate limit: 60 per hour.
+Repeats with the same `requestId` return the stored result. Ending a run that isn't active returns `409 RUN_NOT_ACTIVE` with `details: { reason? }` (the run's `end_reason`, absent when no run row matches; R17), or the stored result if the `requestId` matches. Rate limit: 60 per hour.
 
 ## `POST /runs/:runId/abandon`
 

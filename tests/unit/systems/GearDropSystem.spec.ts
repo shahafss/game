@@ -81,8 +81,8 @@ afterEach(() => {
 describe("GearDropSystem pickup magnet", () => {
   it("pulls a drop inside the pickup radius and reports it once on arrival", () => {
     const { scene, system, onLootCollected } = createSystem()
-    const item = buildItem()
-    system.spawnDropAt(60, 0, item)
+    system.spawnNextRegularDropAt(60, 0, 1)
+    const [{ item }] = readDrops(system)
     // The pool's constructor resets every drop (killing tweens), so clear those calls first.
     const dropSprite = scene.add.sprite.mock.results
       .map((result) => result.value as { x: number })
@@ -116,7 +116,7 @@ describe("GearDropSystem pickup magnet", () => {
 
   it("collects within LOOT_COLLECT_RADIUS of the hero", () => {
     const { system, onLootCollected } = createSystem()
-    system.spawnDropAt(LOOT_COLLECT_RADIUS - 1, 0, buildItem())
+    system.spawnDebugItemAt(LOOT_COLLECT_RADIUS - 1, 0, buildItem())
 
     system.update(FRAME_MS)
 
@@ -125,7 +125,7 @@ describe("GearDropSystem pickup magnet", () => {
 
   it("leaves a drop outside the radius, and pulls it once the radius grows (FR-022)", () => {
     const { system, player, onLootCollected } = createSystem()
-    system.spawnDropAt(150, 0, buildItem())
+    system.spawnDebugItemAt(150, 0, buildItem())
 
     runFrames(system, 50)
     expect(readDrops(system)[0].x).toBe(150)
@@ -139,7 +139,7 @@ describe("GearDropSystem pickup magnet", () => {
 
   it("keeps homing after the hero moves out of range, and keeps reporting the drop (FR-024)", () => {
     const { system, player, onLootCollected } = createSystem()
-    system.spawnDropAt(60, 0, buildItem())
+    system.spawnDebugItemAt(60, 0, buildItem())
     system.update(FRAME_MS)
 
     player.container.x = -500
@@ -211,7 +211,7 @@ describe("GearDropSystem spill", () => {
   it("refuses to spawn once the 60-drop pool is full", () => {
     const { system } = createSystem()
     for (let count = 0; count < DROP_POOL_CAPACITY; count++) {
-      system.spawnDropAt(500 + count, 500, buildItem())
+      system.spawnDebugItemAt(500 + count, 500, buildItem())
     }
 
     expect(system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)).toBe(false)
@@ -236,7 +236,7 @@ const countFramesUntilCollected = (
 describe("GearDropSystem step clamp", () => {
   it("snaps onto the hero instead of overshooting when a step is longer than the distance", () => {
     const { system, player, onLootCollected } = createSystem()
-    system.spawnDropAt(60, 0, buildItem())
+    system.spawnDebugItemAt(60, 0, buildItem())
     system.update(FRAME_MS)
     // One huge step: speed x dt (320 x 10 s) is far larger than the remaining distance.
     player.container.x = -300
@@ -250,7 +250,7 @@ describe("GearDropSystem step clamp", () => {
 describe("GearDropSystem victory pull", () => {
   it("pulls a far grounded drop regardless of radius and credits it within the target time", () => {
     const { system, onLootCollected } = createSystem()
-    system.spawnDropAt(1000, 0, buildItem())
+    system.spawnDebugItemAt(1000, 0, buildItem())
     system.update(FRAME_MS)
     expect(onLootCollected).not.toHaveBeenCalled()
 
@@ -264,7 +264,7 @@ describe("GearDropSystem victory pull", () => {
 
   it("never pulls slower than the normal magnet speed for a near drop", () => {
     const { system, onLootCollected } = createSystem()
-    system.spawnDropAt(150, 0, buildItem())
+    system.spawnDebugItemAt(150, 0, buildItem())
     system.startVictoryPull()
 
     system.update(FRAME_MS)
@@ -277,7 +277,7 @@ describe("GearDropSystem victory pull", () => {
   it("credits a drop 3000 px away exactly once within the target time plus one frame", () => {
     const { system, onLootCollected } = createSystem()
     const longFrameMs = 33
-    system.spawnDropAt(3000, 0, buildItem())
+    system.spawnDebugItemAt(3000, 0, buildItem())
     system.startVictoryPull()
 
     const frames = countFramesUntilCollected(system, onLootCollected, longFrameMs, MAX_FRAMES)
@@ -309,9 +309,9 @@ describe("GearDropSystem collectAllNow", () => {
   it("reports every remaining item once, including spilling ones, with no drop left alive", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { system, onLootCollected } = createSystem()
-    const grounded = buildItem()
     const spilling = buildItem()
-    system.spawnDropAt(500, 500, grounded)
+    system.spawnNextRegularDropAt(500, 500, 1)
+    const [{ item: grounded }] = readDrops(system)
     system.spawnSpilled(0, 0, spilling, SPILL_IDENTITY)
     const aliveWhenReported: number[] = []
     onLootCollected.mockImplementation(() => aliveWhenReported.push(readDrops(system).length))
@@ -342,8 +342,8 @@ describe("GearDropSystem countAlive", () => {
   it("counts spilling, grounded and pulled drops but not a collected one", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { system, onLootCollected } = createSystem()
-    system.spawnDropAt(500, 500, buildItem())
-    system.spawnDropAt(60, 0, buildItem())
+    system.spawnDebugItemAt(500, 500, buildItem())
+    system.spawnDebugItemAt(60, 0, buildItem())
     system.spawnSpilled(1000, 1000, buildItem(), SPILL_IDENTITY)
     system.update(FRAME_MS)
     expect(system.countAlive()).toBe(3)
@@ -588,5 +588,62 @@ describe("GearDropSystem drop identity and claims", () => {
       { kind: "elite", index: 0, wave: 3 },
     ])
     expect(report.items).toHaveLength(3)
+  })
+})
+
+describe("GearDropSystem debug drops (T053)", () => {
+  it("gives an explicit-item drop the debug kind and leaves the regular counter alone", () => {
+    const { system } = createSystem()
+
+    system.spawnDebugItemAt(500, 500, buildItem(), 7)
+    system.spawnNextRegularDropAt(500, 500, 7)
+
+    expect(readDropIdentities(system)).toEqual([
+      { dropKind: "debug", dropIndex: 0, wave: 7 },
+      { dropKind: "gear", dropIndex: 0, wave: 7 },
+    ])
+    expect(system.getDropIndices().nextGearDropIndex).toBe(1)
+  })
+
+  it("reports a collected debug drop as a debug item with no claim", () => {
+    const { system, onLootCollected } = createSystem()
+    const item = buildItem()
+    system.spawnDebugItemAt(60, 0, item, 3)
+
+    for (let frame = 0; frame < MAX_FRAMES && onLootCollected.mock.calls.length === 0; frame++) {
+      system.update(FRAME_MS)
+    }
+
+    expect(onLootCollected).toHaveBeenCalledTimes(1)
+    expect(onLootCollected).toHaveBeenCalledWith({
+      claims: [],
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+      debugItems: [{ baseId: item.baseId, rarity: item.rarity }],
+    })
+  })
+
+  it("collectAllNow reports debug items and claims only the regular drops", () => {
+    const { system, onLootCollected } = createSystem()
+    const debugItem = buildItem()
+    system.spawnDebugItemAt(500, 500, debugItem, 3)
+    system.spawnNextRegularDropAt(500, 500, 3)
+
+    system.collectAllNow()
+
+    const report = onLootCollected.mock.calls[0][0]
+    expect(report.claims).toEqual([{ kind: "gear", index: 0, wave: 3 }])
+    expect(report.debugItems).toEqual([{ baseId: debugItem.baseId, rarity: debugItem.rarity }])
+  })
+
+  it("rolls a drop without an item from the seed as the next regular drop", () => {
+    const { system } = createSystem()
+    const expected = rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, "gear:0")).next, false)
+
+    system.spawnNextRegularDropAt(500, 500, 2)
+
+    const [drop] = readDrops(system)
+    expect({ baseId: drop.item.baseId, rarity: drop.item.rarity }).toEqual(expected)
   })
 })

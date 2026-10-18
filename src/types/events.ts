@@ -1,11 +1,11 @@
 import type { SkillCard } from "@/types/skills"
-import type { EquipSlot, Item, Rarity, WeaponType } from "@/types/item"
+import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { CharacterStats } from "@/types/character"
 import type { MidRunSnapshot } from "@/types/save"
-import type { RunClaim } from "@/types/api"
+import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
 
 /**
  * Resolved equipped-weapon snapshot piped through cmd:start-run.
@@ -121,7 +121,7 @@ export interface BridgeEventMap {
     gold: number
     diamonds: number
     snapshot: MidRunSnapshot
-    debugItems?: { baseId: string; rarity: Rarity }[]
+    debugItems?: DevClaimDebugItemRequest[]
   }
   "cmd:pause": Record<string, never>
   "cmd:resume": Record<string, never>

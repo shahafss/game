@@ -120,7 +120,6 @@ describe("loadConfig", () => {
     })
   })
 
-  // T029 groundwork. T052 adds the startup refusal for DEV_TOOLS outside development and test.
   describe("DEV_TOOLS (research R13)", () => {
     it("is off unless DEV_TOOLS=1", () => {
       expect(loadConfig(productionEnv({ NODE_ENV: "test" })).devTools).toBe(false)
@@ -135,6 +134,23 @@ describe("loadConfig", () => {
       expect(config.devTools).toBe(true)
       expect(devToolsEnabled(config)).toBe(true)
     })
+
+    it.each(["production", undefined, "staging", ""])(
+      "stops startup with DEV_TOOLS=1 when NODE_ENV is %j (unset counts as production)",
+      (nodeEnv) => {
+        expect(() => loadConfig(productionEnv({ NODE_ENV: nodeEnv, DEV_TOOLS: "1" }))).toThrow(
+          "DEV_TOOLS"
+        )
+      }
+    )
+
+    it.each(["production", undefined, "staging", ""])(
+      "starts without DEV_TOOLS when NODE_ENV is %j",
+      (nodeEnv) => {
+        expect(loadConfig(productionEnv({ NODE_ENV: nodeEnv })).devTools).toBe(false)
+        expect(loadConfig(productionEnv({ NODE_ENV: nodeEnv, DEV_TOOLS: "0" })).devTools).toBe(false)
+      }
+    )
 
     it("is never enabled for any other NODE_ENV, whatever the config says", () => {
       for (const nodeEnv of ["production", undefined, "staging", ""]) {

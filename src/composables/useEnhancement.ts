@@ -4,7 +4,7 @@ import type { CurrencyDelta } from "@/types/currency"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import { getUpgradeBracket } from "@/data/upgrade.config"
 import { useGameState } from "@/composables/useGameState"
-import { usePlayerActions } from "@/composables/usePlayerActions"
+import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 import type { ActionFailure } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
 
@@ -12,7 +12,7 @@ export type UpgradeErrorReason =
   | "item-not-found"
   | "max-level"
   | "insufficient-diamonds"
-  /** the server couldn't be reached, or another action is still running */
+  /** the server couldn't be reached, another action is still running, or the lobby is view-only */
   | "unavailable"
 
 export interface UpgradeSuccess {
@@ -116,6 +116,9 @@ export const useEnhancement = () => {
   }
 
   const upgradeItem = async (itemId: ItemId): Promise<UpgradeResult> => {
+    // The view-only check comes first, before the not-found and max-level refusals (R17).
+    const viewOnly = refuseWhileRunElsewhere("enhancement")
+    if (viewOnly) return { kind: "error", reason: "unavailable", message: viewOnly.message }
     const item = state.findItem(itemId)
     if (!item) {
       return {
@@ -157,6 +160,8 @@ export const useEnhancement = () => {
   }
 
   const dismantleItem = async (itemId: ItemId): Promise<DismantleResult> => {
+    const viewOnly = refuseWhileRunElsewhere("enhancement")
+    if (viewOnly) return { kind: "error", reason: "unavailable", message: viewOnly.message }
     const item = state.findItem(itemId)
     if (!item) {
       return {

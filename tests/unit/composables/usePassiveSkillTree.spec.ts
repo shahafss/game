@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ApiResult } from "@/api/client"
 import { usePassiveSkillTree } from "@/composables/usePassiveSkillTree"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
 import type { ApiErrorCode, PlayerActionResponse } from "@/types/api"
 import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 
@@ -88,5 +90,48 @@ describe("usePassiveSkillTree().unlockNode", () => {
     expect(await tree.unlockNode("no_such_node")).toBe(false)
 
     expect(sendActionMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("usePassiveSkillTree().unlockNode while a run is on another device", () => {
+  it("refuses before its own check, sends nothing and sets the skills notice", async () => {
+    // No passive points, so the node would be refused by the tree's own check on a usable lobby.
+    seedPlayerState({
+      passivePoints: 0,
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+
+    const unlocked = await usePassiveSkillTree().unlockNode("vitality_1")
+
+    expect(unlocked).toBe(false)
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(usePlayerActions().noticeFor("skills")).toBe(playerMessageFor("run-elsewhere"))
+  })
+
+  it("refuses an affordable node too", async () => {
+    seedPlayerState({
+      passivePoints: 3,
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+
+    expect(await usePassiveSkillTree().unlockNode("vitality_1")).toBe(false)
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("usePassiveSkillTree while a run is on another device (view-only)", () => {
+  it("reads the browsed hero's tree, while unlocking keeps the server's hero", () => {
+    seedPlayerState({
+      selectedHeroId: "warrior",
+      skillTree: { mage: { vitality_1: true } },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    const tree = usePassiveSkillTree()
+    expect(tree.isUnlocked("vitality_1")).toBe(false)
+
+    useGameState().browseHero("mage")
+
+    expect(tree.isUnlocked("vitality_1")).toBe(true)
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
   })
 })

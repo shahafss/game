@@ -15,15 +15,21 @@ export type ActionErrorKind =
   | "not-ready"
   /** the connection is down, so the action is refused locally and nothing is sent */
   | "connection-required"
+  /** a run is in progress on another device: the lobby is view-only, so nothing is sent */
+  | "run-elsewhere"
 
-const GENERIC_MESSAGE = "Something went wrong. Try again."
-const UNREACHABLE_MESSAGE =
-  "Can't reach the game server. Check your connection and try again."
+export const GENERIC_MESSAGE = "Something went wrong. Try again."
+const UNREACHABLE_MESSAGE = "Can't reach the game server. Check your connection and try again."
 const SIGNED_OUT_MESSAGE = "You've been signed out. Sign in again."
 
+const RUN_ELSEWHERE_MESSAGE =
+  "A run is in progress on another device. Changes are paused until it ends."
+
 const MESSAGES: Partial<Record<ActionErrorKind, string>> = {
-  ITEM_IN_RUN:
-    "This item was found in a run that's still going. You can use it when the run ends.",
+  ITEM_IN_RUN: "This item was found in a run that's still going. You can use it when the run ends.",
+  // A stale lobby's action refused by the server shows the same text as the local refusal.
+  RUN_ACTIVE: RUN_ELSEWHERE_MESSAGE,
+  "run-elsewhere": RUN_ELSEWHERE_MESSAGE,
   ITEM_NOT_FOUND: "That item is no longer in your inventory.",
   NOT_ENOUGH_DIAMONDS: "Not enough diamonds.",
   NOT_ENOUGH_POINTS: "Not enough passive points.",
@@ -84,3 +90,32 @@ const CONNECTION_SCREEN_TEXTS: Record<ConnectionScreenVariant, ConnectionScreenT
 
 export const connectionScreenTextFor = (variant: ConnectionScreenVariant): ConnectionScreenText =>
   CONNECTION_SCREEN_TEXTS[variant]
+
+/** The choice when a run is already going on the account (feature 007, Story 5, FR-014). */
+export const RUN_ACTIVE_TEXTS = {
+  title: "Run already in progress",
+  thisDevice:
+    "A run you started earlier on this device can't be resumed. You can abandon it and start a new run.",
+  warning:
+    "Abandoning keeps the loot already saved and gives no end-of-run rewards. Loot from that run that hasn't been saved yet will be lost.",
+  cancelLabel: "Cancel",
+  abandonLabel: "Abandon and start",
+} as const
+
+/** Texts of the view-only lobby while a run is on another device (FR-014b, R17). */
+export const RUN_ELSEWHERE_TEXTS = {
+  title: "Run in progress on another device",
+  body: "You can look around, but changes are paused until that run ends.",
+  abandonLabel: "Abandon run",
+  confirmQuestion: "Abandon the run on your other device?",
+  confirmAbandonLabel: "Abandon run",
+  cancelLabel: "Cancel",
+  abandonFailed: "Couldn't abandon the run. Try again.",
+} as const
+
+/** The one-time notice for devices that still hold a pre-007 local save (FR-027, Story 6). */
+export const FRESH_START_TEXTS = {
+  title: "A fresh start",
+  body: "The beta has started fresh, so progress saved on this device before this update was not carried over. From now on your progress is kept in your account.",
+  dismissLabel: "Got it",
+} as const

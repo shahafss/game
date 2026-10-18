@@ -227,10 +227,11 @@ describe("ApiErrorCode", () => {
     expect(body.code).toBe("RUN_ACTIVE")
   })
 
-  it("carries typed details for RUN_ACTIVE and RUN_NOT_RESUMABLE only (T067)", () => {
+  it("carries typed details for RUN_ACTIVE, RUN_NOT_RESUMABLE and RUN_NOT_ACTIVE only (T067, T082)", () => {
     expectTypeOf<ApiErrorDetailsByCode>().toEqualTypeOf<{
       RUN_ACTIVE: { runId: string; sameDevice: boolean }
       RUN_NOT_RESUMABLE: { reason: "ended" | "abandoned" | "expired" | "other_device" }
+      RUN_NOT_ACTIVE: { reason?: "victory" | "death" | "surrender" | "abandoned" | "expired" }
     }>()
     expectTypeOf<ApiErrorBody["details"]>().toEqualTypeOf<ApiErrorDetails | undefined>()
     const active: ApiErrorBody = {

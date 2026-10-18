@@ -75,7 +75,7 @@ export const GuestReminder = defineComponent({
 const overlayStyle = css({
   position: "fixed",
   inset: 0,
-  zIndex: zIndex.modal,
+  zIndex: zIndex.startNotice,
   display: "flex",
   alignItems: "center",
   justifyContent: "center",

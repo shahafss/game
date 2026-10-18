@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { InventoryGrid } from "@/components/meta/InventoryGrid"
+import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
 import { toItemId } from "@/types/ids"
@@ -185,5 +186,22 @@ describe("InventoryGrid with an item from a running run", () => {
     await mountedWrapper.get('[role="button"]').trigger("click")
 
     expect(mountedWrapper.emitted("select")).toHaveLength(1)
+  })
+})
+
+describe("InventoryGrid while a run is on another device (view-only)", () => {
+  it("marks an item as in use by another hero relative to the browsed hero", async () => {
+    seedPlayerState({
+      inventory: [sword],
+      heroEquipment: { warrior: { weapon: sword.id } },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    expect(mountedWrapper.text()).not.toContain("In Use")
+
+    useGameState().browseHero("mage")
+    await flushPromises()
+
+    expect(mountedWrapper.text()).toContain("In Use")
   })
 })

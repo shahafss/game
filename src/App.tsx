@@ -1,6 +1,6 @@
 import { computed, defineComponent, onUnmounted, watch } from "vue"
 import { css } from "@emotion/css"
-import { colors, zIndex } from "@/styles/tokens"
+import { colors, RUN_ELSEWHERE_OFFSET_VARIABLE, zIndex } from "@/styles/tokens"
 import { Battlefield } from "@/components/game/Battlefield"
 import { NavigationShell } from "@/components/meta/NavigationShell"
 import { LevelUpModal } from "@/components/game/LevelUpModal"
@@ -13,11 +13,15 @@ import { installGameplaySync } from "@/composables/useGameplaySync"
 import { installRunSync } from "@/composables/useRunSync"
 import { installAuth, useAuth } from "@/composables/useAuth"
 import { useGameState } from "@/composables/useGameState"
+import { installLobbyRefresh } from "@/composables/useLobbyRefresh"
 import { installConnection } from "@/composables/useConnection"
 import { ConnectionRequiredScreen } from "@/components/meta/ConnectionRequiredScreen"
 import { AccountView } from "@/components/meta/AccountView"
 import { SessionEndedScreen } from "@/components/meta/SessionEndedScreen"
 import { GuestReminder } from "@/components/meta/GuestReminder"
+import { RunElsewhereNotice } from "@/components/meta/RunElsewhereNotice"
+import { FreshStartNotice } from "@/components/meta/FreshStartNotice"
+import { deleteLegacyHeroKey } from "@/composables/usePersistence"
 
 const App = defineComponent({
   name: "App",
@@ -32,6 +36,12 @@ const App = defineComponent({
     onUnmounted(disposeConnection)
     const disposeAuth = installAuth()
     onUnmounted(disposeAuth)
+    // The lobby shows another device's changes when the page comes back (Story 1 AC 4, Story 5 AC 1)
+    const disposeLobbyRefresh = installLobbyRefresh()
+    onUnmounted(disposeLobbyRefresh)
+
+    // Nothing reads the old hero key anymore (feature 007, FR-027)
+    void deleteLegacyHeroKey()
 
     const { inRun, sessionEnded } = useRunSession()
     const { ready, status, available, endedReason, accountViewOpen, closeAccountView } = useAuth()
@@ -104,6 +114,12 @@ const App = defineComponent({
         {/* Account screen — a full-screen layer above the lobby, never inside NavigationShell */}
         {!inRun.value && accountViewOpen.value && <AccountView />}
 
+        {/* View-only banner while a run is on another device — above every lobby view, account screen included */}
+        {!inRun.value && !gateShown.value && <RunElsewhereNotice />}
+
+        {/* One-time fresh-start notice for a device with an old local save — above the lobby only */}
+        {!inRun.value && !gateShown.value && <FreshStartNotice />}
+
         {/* Session-ended choice — above every other layer, also during a run */}
         {sessionEndedShown.value && <SessionEndedScreen />}
 
@@ -156,5 +172,7 @@ const battlefieldLayerStyle = (visible: boolean) =>
 const shellLayerStyle = css({
   position: "absolute",
   inset: 0,
+  // Pushed down by the run-elsewhere banner while it shows
+  top: `var(${RUN_ELSEWHERE_OFFSET_VARIABLE}, 0px)`,
   zIndex: zIndex.hud,
 })

@@ -63,7 +63,9 @@ describe("shared client types", () => {
     expectTypeOf<ApiErrorDetails>().toEqualTypeOf<
       ApiErrorDetailsByCode[keyof ApiErrorDetailsByCode]
     >()
-    expectTypeOf<keyof ApiErrorDetailsByCode>().toEqualTypeOf<"RUN_ACTIVE" | "RUN_NOT_RESUMABLE">()
+    expectTypeOf<keyof ApiErrorDetailsByCode>().toEqualTypeOf<
+      "RUN_ACTIVE" | "RUN_NOT_RESUMABLE" | "RUN_NOT_ACTIVE"
+    >()
     expectTypeOf<ApiErrorDetailsByCode["RUN_ACTIVE"]>().toEqualTypeOf<{
       runId: string
       sameDevice: boolean
@@ -71,5 +73,8 @@ describe("shared client types", () => {
     expectTypeOf<ApiErrorDetailsByCode["RUN_NOT_RESUMABLE"]["reason"]>().toEqualTypeOf<
       "ended" | "abandoned" | "expired" | "other_device"
     >()
+    expectTypeOf<ApiErrorDetailsByCode["RUN_NOT_ACTIVE"]>().toEqualTypeOf<{
+      reason?: "victory" | "death" | "surrender" | "abandoned" | "expired"
+    }>()
   })
 })

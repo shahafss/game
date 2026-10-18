@@ -7,7 +7,15 @@ import { GUEST_LEAVE_WARNING, GUEST_NOTICE } from "@/data/authMessages"
 import { PASSWORD_MAX_LENGTH } from "@/data/authValidation"
 import { useAuth } from "@/composables/useAuth"
 import { inputStyle, labelStyle } from "@/components/meta/authFormStyles"
-import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
+import {
+  colors,
+  fontSize,
+  radius,
+  RUN_ELSEWHERE_OFFSET_VARIABLE,
+  spacing,
+  transition,
+  zIndex,
+} from "@/styles/tokens"
 
 const UNAVAILABLE_TEXT = "Accounts aren't available in this version."
 const EXPIRED_TEXT = "Your session expired. Sign in again."
@@ -412,6 +420,11 @@ export const AccountView = defineComponent({
               Add email
             </button>
           )}
+          {/*
+            Reachable: App keeps this view open when its own sign out, delete or an ended session
+            leaves the device with no account (FR-019). Until the automatic guest exists, or if
+            creating it failed, these two entries are the player's way forward from here.
+          */}
           {status.value === "none" && available.value && (
             <button
               type="button"
@@ -524,6 +537,8 @@ export const AccountView = defineComponent({
 const overlayStyle = css({
   position: "fixed",
   inset: 0,
+  // Pushed down by the run-elsewhere banner while it shows
+  top: `var(${RUN_ELSEWHERE_OFFSET_VARIABLE}, 0px)`,
   zIndex: zIndex.account,
   display: "flex",
   alignItems: "center",

@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ApiResult } from "@/api/client"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
 import { toItemId } from "@/types/ids"
 import type { PlayerActionResponse } from "@/types/api"
 import type { Item } from "@/types/item"
@@ -108,10 +110,12 @@ describe("useEquipWithTransfer", () => {
 
 describe("useEquipWithTransfer with an item from a running run", () => {
   it("refuses a locked item worn by another hero without asking or sending", async () => {
+    // sameDevice: true, the device that plays the run: on another device requestEquip answers
+    // RUN_ELSEWHERE first (FR-014b, R17), tested below.
     seedPlayerState({
       inventory: [sword],
       heroEquipment: { mage: { weapon: sword.id } },
-      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [sword.id] },
+      activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
     })
     const transfer = useEquipWithTransfer()
 
@@ -120,5 +124,25 @@ describe("useEquipWithTransfer with an item from a running run", () => {
     expect(equipped).toBe(false)
     expect(transfer.pendingTransfer.value).toBeNull()
     expect(sendActionMock).not.toHaveBeenCalled()
+  })
+})
+
+describe("useEquipWithTransfer while a run is on another device", () => {
+  it("refuses at the first tap, before the transfer prompt, for every item", async () => {
+    const worn: Item = { ...sword, id: toItemId("sword-2") }
+    seedPlayerState({
+      inventory: [sword, worn],
+      heroEquipment: { mage: { weapon: worn.id } },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [sword.id] },
+    })
+    const transfer = useEquipWithTransfer()
+
+    // An item another hero wears would open the prompt on the run's own device.
+    expect(await transfer.requestEquip(worn.id)).toBe(false)
+    expect(transfer.pendingTransfer.value).toBeNull()
+    // The run's item and a free item answer the same way.
+    expect(await transfer.requestEquip(sword.id)).toBe(false)
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(usePlayerActions().noticeFor("equipment")).toBe(playerMessageFor("run-elsewhere"))
   })
 })

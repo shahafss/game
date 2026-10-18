@@ -21,7 +21,7 @@ Spec terms map to these tables: the spec's "change record" is `ledger_entries`, 
 | `unlocked_stages` | jsonb `StageId[]` | Starts as `[stage_1]`; only grows; changed only by the stage rules |
 | `hero_progression` | jsonb `Record<heroId, { xp }>` | The level is always derived from XP (`heroLevelFromXp`) and never stored |
 | `skill_tree` | jsonb `Record<heroId, Record<nodeId, true>>` | Changed only by `unlockSkillNode` |
-| `progressed_at` | timestamptz, nullable | Set by `LedgerService` on the first ledger change other than `account_created` (earned or spent anything; starting a run alone doesn't count); never cleared; drives `hasProgress` |
+| `progressed_at` | timestamptz, nullable | Set by `LedgerService` on the first ledger change other than `account_created` (earned or spent anything; starting a run alone doesn't count); drives `hasProgress`; only the dev reset (`/dev/player/reset`) clears it (user decision 2026-10-18) |
 | `version` | bigint, `NOT NULL DEFAULT 0` | Increased by 1 in every successful write transaction (every successful action, including no-ops, plus run start, claims, end, abandon, expiry and dev). The row is locked `FOR UPDATE` first, so versions follow the server's real order. A repeated `requestId` changes nothing and doesn't increase it; it returns the stored result with the current state (contracts/player-api.md "Repeats"). |
 | `updated_at` | timestamptz | Set on every change |
 
@@ -154,6 +154,7 @@ Written in the same transaction as the cut-back grant. Reviewing them is a later
 - **`RunClaim`** `{ kind: "gear" | "elite" | "chest", index, wave }`. **`RunClaimResponse`** `{ items: Item[], gold, diamonds, repeat }`. A chest claim returns all of the chest's items, gold and diamonds (R6). `repeat: true` means the grant was already made by an earlier copy of this claim, so the client must not add it again.
 - **`EndRunRequest`** `{ requestId, outcome, survivedWaves, killGold }`. **`RunResultDto`** `{ outcome, survivedWaves, heroXp, killGold, passivePointsEarned, levelBefore, levelAfter, newlyUnlockedStageIds, loot: { items: Item[], gold, diamonds }, capped }`. `loot` is everything the run's claims granted (server ids).
 - **`AccountDto`** (from 006; it's the `account` in `AccountResponse` and `TokenPairResponse`) gains `hasProgress: boolean`.
+- **Error details (2026-10-18, R17):** `ApiErrorDetailsByCode` gains `RUN_NOT_ACTIVE: { reason?: RunEndReason }`; `RunEndReason` (`RunEndOutcome | "abandoned" | "expired"`) moves from `server/src/db/schema.ts` to `src/types/api.ts` next to `RunEndOutcome`, and the server imports it through `@/types`.
 - **New error codes** in `ApiErrorCode`: `RUN_ACTIVE`, `RUN_NOT_RESUMABLE`, `RUN_NOT_ACTIVE`, `RUN_OTHER_DEVICE`, `CLAIM_REFUSED`, `NOT_ENOUGH_DIAMONDS`, `NOT_ENOUGH_POINTS`, `ITEM_NOT_FOUND`, `ITEM_IN_RUN`, `NODE_LOCKED`, `STAGE_LOCKED`, `MAX_LEVEL`, `INVALID_ACTION`.
 
 ## Client local records (`usePersistence`)

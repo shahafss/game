@@ -4,7 +4,7 @@
  *
  * Anti-flake rules enforced here:
  *   - All waits use bridge events or testid visibility (never cy.wait(ms) for game logic)
- *   - The save is seeded BEFORE the app boots (onBeforeLoad), never after cy.visit
+ *   - The account and its gear are set up on the server BEFORE the app boots
  *   - Bridge event listeners are registered BEFORE the action that triggers them
  *   - Mobile viewport (390×844) is set in cypress.config.ts — all assertions are
  *     touch-friendly (no hover-only interactions)
@@ -12,27 +12,29 @@
 
 import type { MidRunSnapshot } from "../../src/types/save"
 import { getBridge } from "../support/bridge"
-import { buildSeedSave, buildWeaponItem, readSave, seedSave } from "../support/storage"
+import type { ItemId } from "../../src/types/ids"
+import { readActiveRunRecord } from "../support/storage"
 
 const KILL_TIMEOUT_MS = 20000
 
-// Strong loadout so Act 3 gets a real kill quickly and deterministically: a bow with huge
-// damage (resolveEquippedWeapon reads it from baseStats.atk) and 520 px range, which reaches
-// enemies early. No change to src/ is needed for this.
-const STRONG_BOW = buildWeaponItem("bow", { baseStats: { atk: 9999, attackSpeed: 2 } })
+// Strong loadout so Act 3 gets a real kill quickly: a legendary bow at level 10 (the maximum
+// item level, which the dev DTO accepts), equipped on the warrior. The hero stands still and the
+// bow reaches enemies early. The kill now depends on enemy HP and is no longer a one-shot.
+const STRONG_BOW_GRANT = { baseId: "dex_bow", rarity: "legendary" as const, level: 10 }
 
 describe("Happy Path — Boot to Resume", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
   })
 
   it("completes the full happy path in one continuous flow", () => {
-    // ── Act 1: Boot (seeded save with the strong bow equipped on the warrior) ─
-    const seededSave = buildSeedSave({
-      inventory: [STRONG_BOW],
-      heroEquipment: { warrior: { weapon: STRONG_BOW.id } },
+    // ── Act 1: Boot (a new account with the strong bow equipped on the warrior) ─
+    cy.devGrant({ items: [STRONG_BOW_GRANT] }).then((state) => {
+      const bow = state.inventory.find((item) => item.baseId === STRONG_BOW_GRANT.baseId)
+      expect(bow, "granted bow").to.not.equal(undefined)
+      cy.playerAction({ type: "equip", itemId: bow?.id as ItemId, heroId: "warrior" })
     })
-    cy.visit("/", { onBeforeLoad: seedSave(seededSave) })
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
 
     // Bridge test hook must be exposed (PhaserBridge exposes it in DEV mode)
@@ -97,9 +99,13 @@ describe("Happy Path — Boot to Resume", () => {
         expect(snapshot.activeUpgrades).to.include(pickedKey)
       })
 
-      // The save must land in storage too (retries: the write is debounced by 250 ms).
+      // The run record in the browser carries the pick too (retries until it is written), and
+      // the server still has the run active.
       cy.window().should((win) => {
-        expect(readSave(win)?.activeRun?.activeUpgrades).to.include(pickedKey)
+        expect(readActiveRunRecord(win)?.snapshot?.activeUpgrades).to.include(pickedKey)
+      })
+      cy.playerState().then((state) => {
+        expect(state.activeRunRef, "active run on the server").to.not.equal(null)
       })
 
       // ── Act 6: Reload & Resume ─────────────────────────────────────────────

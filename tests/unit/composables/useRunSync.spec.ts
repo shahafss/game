@@ -14,14 +14,13 @@ import {
   pauseRunForEndedSession,
   resumeRunAfterSignIn,
   resendPending,
-  registerDebugItemClaimer,
   restartRun,
   resumeRun,
   startRun,
   surrenderRun,
   useRunSync,
 } from "@/composables/useRunSync"
-import { playerMessageFor } from "@/data/playerMessages"
+import { GENERIC_MESSAGE, playerMessageFor } from "@/data/playerMessages"
 import { RUN_MESSAGES } from "@/data/runMessages"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { toItemId, toStageId } from "@/types/ids"
@@ -45,6 +44,7 @@ const runApi = vi.hoisted(() => ({
   resumeRun: vi.fn(),
   endRun: vi.fn(),
   abandonRun: vi.fn(),
+  devClaimDebugItem: vi.fn(),
 }))
 vi.mock("@/api/runs", () => runApi)
 
@@ -420,15 +420,360 @@ describe("startRun", () => {
     expect(await storedRecord()).toBeNull()
   })
 
-  it("reports RUN_ACTIVE with the other run's id and whether it is on this device", async () => {
+  it("reports RUN_ACTIVE on this device's own lost run with its id", async () => {
     install()
     runApi.startRun.mockResolvedValueOnce(
-      refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: false })
+      refused(409, "RUN_ACTIVE", { runId: "lost-run", sameDevice: true })
     )
 
     const outcome = await startRun()
 
-    expect(outcome).toMatchObject({ ok: false, kind: "run-active", runId: "other-run", sameDevice: false })
+    expect(outcome).toMatchObject({ ok: false, kind: "run-active", runId: "lost-run" })
+  })
+})
+
+// ─── A run on another device (FR-014b, R17) ──────────────────────────────────
+
+const seedRunElsewhere = (): void => {
+  seedPlayerState({ activeRunRef: { runId: "other-run", sameDevice: false, lockedItemIds: [] } })
+}
+
+describe("startRun while a run is on another device", () => {
+  it("is refused locally with kind run-elsewhere and sends nothing", async () => {
+    install()
+    seedRunElsewhere()
+    const started = spyOnBridge("cmd:start-run")
+
+    const outcome = await startRun()
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      kind: "run-elsewhere",
+      message: playerMessageFor("run-elsewhere"),
+    })
+    expect(runApi.startRun).not.toHaveBeenCalled()
+    expect(started).not.toHaveBeenCalled()
+    expect(useRunSync().runActive.value).toBeNull()
+  })
+
+  it("view-only wins over offline: answers run-elsewhere and sends nothing", async () => {
+    install()
+    seedRunElsewhere()
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+
+    const outcome = await startRun()
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+    expect(runApi.startRun).not.toHaveBeenCalled()
+  })
+
+  it("on a stale state, RUN_ACTIVE { sameDevice: false } refreshes and opens no dialog", async () => {
+    install()
+    runApi.startRun.mockResolvedValueOnce(
+      refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: false })
+    )
+    playerApi.getPlayerState.mockResolvedValue(
+      ok(
+        buildPlayerStateDto({
+          activeRunRef: { runId: "other-run", sameDevice: false, lockedItemIds: [] },
+        })
+      )
+    )
+    const started = spyOnBridge("cmd:start-run")
+
+    const outcome = await startRun()
+    await settle()
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      kind: "run-elsewhere",
+      message: playerMessageFor("run-elsewhere"),
+    })
+    expect(useRunSync().runActive.value).toBeNull()
+    expect(playerApi.getPlayerState).toHaveBeenCalled()
+    expect(useGameState().runElsewhere.value).toBe(true)
+    expect(started).not.toHaveBeenCalled()
+  })
+})
+
+// ─── A run is already going (Story 5) ────────────────────────────────────────
+
+describe("startRun with a run already going", () => {
+  it("opens the same dialog for a run on this device that has no usable local record", async () => {
+    install()
+    runApi.startRun.mockResolvedValueOnce(
+      refused(409, "RUN_ACTIVE", { runId: "lost-run", sameDevice: true })
+    )
+
+    await startRun()
+
+    expect(useRunSync().runActive.value).toMatchObject({ runId: "lost-run", busy: false, error: null })
+  })
+
+  it("Abandon on this device's own lost run deletes the local record and retries the start", async () => {
+    await saveActiveRunRecord(makeRecord({ runId: "lost-run", snapshot: null }))
+    install()
+    runApi.startRun
+      .mockResolvedValueOnce(refused(409, "RUN_ACTIVE", { runId: "lost-run", sameDevice: true }))
+      .mockImplementationOnce(async () => {
+        recordWhenRetried = await storedRecord()
+        return startResponse("new-run")
+      })
+    let recordWhenRetried: unknown = "not read"
+    await startRun()
+    expect(await storedRecord()).toMatchObject({ runId: "lost-run" })
+
+    const outcome = await useRunSync().abandonActiveRunAndStart()
+
+    expect(outcome).toMatchObject({ ok: true, runId: "new-run" })
+    expect(runApi.abandonRun.mock.calls[0][0]).toBe("lost-run")
+    // The old record was gone before the retried start; the new run then wrote its own.
+    expect(recordWhenRetried).toBeNull()
+    expect(await storedRecord()).toMatchObject({ runId: "new-run" })
+  })
+
+  it("does not open the dialog for other refusals", async () => {
+    install()
+    runApi.startRun.mockResolvedValueOnce(refused(409, "STAGE_LOCKED"))
+
+    await startRun()
+
+    expect(useRunSync().runActive.value).toBeNull()
+  })
+
+  it("Cancel closes the dialog and sends nothing", async () => {
+    install()
+    runApi.startRun.mockResolvedValueOnce(
+      refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: true })
+    )
+    await startRun()
+    const started = spyOnBridge("cmd:start-run")
+
+    useRunSync().dismissRunActive()
+
+    expect(useRunSync().runActive.value).toBeNull()
+    expect(runApi.abandonRun).not.toHaveBeenCalled()
+    expect(runApi.startRun).toHaveBeenCalledTimes(1)
+    expect(started).not.toHaveBeenCalled()
+  })
+
+  it("Abandon calls abandonRun for that run, then retries the start with a new requestId", async () => {
+    install()
+    seedPlayerState({ selectedStageId: toStageId("stage_1"), selectedDifficulty: "hard" })
+    runApi.startRun
+      .mockResolvedValueOnce(refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: true }))
+      .mockResolvedValueOnce(startResponse())
+    await startRun()
+    const started = spyOnBridge("cmd:start-run")
+
+    const outcome = await useRunSync().abandonActiveRunAndStart()
+
+    expect(outcome).toMatchObject({ ok: true, runId: RUN_ID })
+    expect(runApi.abandonRun).toHaveBeenCalledTimes(1)
+    expect(runApi.abandonRun.mock.calls[0][0]).toBe("other-run")
+    const abandonRequestId = runApi.abandonRun.mock.calls[0][1].requestId
+    expect(runApi.startRun).toHaveBeenCalledTimes(2)
+    const firstStart = runApi.startRun.mock.calls[0][0]
+    const retriedStart = runApi.startRun.mock.calls[1][0]
+    expect(retriedStart.requestId).not.toBe(firstStart.requestId)
+    expect(retriedStart.requestId).not.toBe(abandonRequestId)
+    // The retry asks for the same stage and difficulty.
+    expect(retriedStart).toMatchObject({ stageId: firstStart.stageId, difficulty: "hard" })
+    expect(started).toHaveBeenCalledTimes(1)
+    expect(useRunSync().runActive.value).toBeNull()
+  })
+
+  it("keeps the dialog open with the connection message when the abandon cannot be sent, and starts nothing", async () => {
+    install()
+    runApi.startRun.mockResolvedValueOnce(
+      refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: true })
+    )
+    await startRun()
+    runApi.abandonRun.mockResolvedValueOnce(unreachable())
+
+    const outcome = await useRunSync().abandonActiveRunAndStart()
+
+    expect(outcome).toMatchObject({ ok: false, kind: "connection", message: playerMessageFor("unreachable") })
+    expect(useRunSync().runActive.value).toMatchObject({
+      runId: "other-run",
+      busy: false,
+      error: playerMessageFor("unreachable"),
+    })
+    expect(runApi.startRun).toHaveBeenCalledTimes(1)
+  })
+
+  it("treats RUN_NOT_ACTIVE on the abandon as already gone and retries the start", async () => {
+    install()
+    runApi.startRun
+      .mockResolvedValueOnce(refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: true }))
+      .mockResolvedValueOnce(startResponse())
+    await startRun()
+    runApi.abandonRun.mockResolvedValueOnce(refused(409, "RUN_NOT_ACTIVE"))
+
+    const outcome = await useRunSync().abandonActiveRunAndStart()
+
+    expect(outcome.ok).toBe(true)
+    expect(runApi.startRun).toHaveBeenCalledTimes(2)
+  })
+
+  it("closes the dialog and reports the refusal when the retried start fails for another reason", async () => {
+    install()
+    runApi.startRun
+      .mockResolvedValueOnce(refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: true }))
+      .mockResolvedValueOnce(refused(409, "STAGE_LOCKED"))
+    await startRun()
+
+    const outcome = await useRunSync().abandonActiveRunAndStart()
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused" })
+    expect(useRunSync().runActive.value).toBeNull()
+  })
+
+  it("on the retried start, RUN_ACTIVE { sameDevice: false } refreshes and opens no dialog", async () => {
+    install()
+    runApi.startRun
+      .mockResolvedValueOnce(refused(409, "RUN_ACTIVE", { runId: "lost-run", sameDevice: true }))
+      .mockResolvedValueOnce(refused(409, "RUN_ACTIVE", { runId: "newer-run", sameDevice: false }))
+    await startRun()
+    playerApi.getPlayerState.mockClear()
+
+    const outcome = await useRunSync().abandonActiveRunAndStart()
+    await settle()
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+    expect(useRunSync().runActive.value).toBeNull()
+    expect(playerApi.getPlayerState).toHaveBeenCalled()
+  })
+
+  it("does nothing when no dialog is open", async () => {
+    install()
+
+    const outcome = await useRunSync().abandonActiveRunAndStart()
+
+    expect(outcome).toMatchObject({ ok: false, kind: "not-ready" })
+    expect(runApi.abandonRun).not.toHaveBeenCalled()
+  })
+})
+
+// ─── abandonOtherDeviceRun (FR-014b, R17) ────────────────────────────────────
+
+describe("abandonOtherDeviceRun", () => {
+  it("abandons the other device's run and applies the returned state", async () => {
+    install()
+    seedRunElsewhere()
+    runApi.abandonRun.mockResolvedValueOnce(
+      ok({ state: buildPlayerStateDto({ gold: 321, activeRunRef: null }) })
+    )
+
+    const outcome = await useRunSync().abandonOtherDeviceRun()
+
+    expect(outcome).toEqual({ ok: true })
+    expect(runApi.abandonRun.mock.calls[0][0]).toBe("other-run")
+    expect(runApi.abandonRun.mock.calls[0][1]).toEqual({ requestId: expect.any(String) })
+    expect(useGameState().state.gold).toBe(321)
+    expect(useGameState().runElsewhere.value).toBe(false)
+  })
+
+  it("counts RUN_NOT_ACTIVE as already gone and refreshes", async () => {
+    install()
+    seedRunElsewhere()
+    runApi.abandonRun.mockResolvedValueOnce(refused(409, "RUN_NOT_ACTIVE"))
+    playerApi.getPlayerState.mockResolvedValue(ok(buildPlayerStateDto({ activeRunRef: null })))
+
+    const outcome = await useRunSync().abandonOtherDeviceRun()
+    await settle()
+
+    expect(outcome).toEqual({ ok: true })
+    expect(playerApi.getPlayerState).toHaveBeenCalled()
+    expect(useGameState().runElsewhere.value).toBe(false)
+  })
+
+  it("is refused locally while offline, with the connection text, and sends nothing", async () => {
+    install()
+    seedRunElsewhere()
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+
+    const outcome = await useRunSync().abandonOtherDeviceRun()
+
+    expect(outcome).toEqual({ ok: false, message: playerMessageFor("connection-required") })
+    expect(runApi.abandonRun).not.toHaveBeenCalled()
+  })
+
+  it("shows the existing text for a connection failure and a rate limit", async () => {
+    install()
+    seedRunElsewhere()
+    runApi.abandonRun.mockResolvedValueOnce(unreachable())
+    expect(await useRunSync().abandonOtherDeviceRun()).toEqual({
+      ok: false,
+      message: playerMessageFor("unreachable"),
+    })
+
+    useConnection().reportResult({ ok: true, data: {} })
+    runApi.abandonRun.mockResolvedValueOnce(refused(429, "RATE_LIMITED", undefined, 5))
+    expect(await useRunSync().abandonOtherDeviceRun()).toEqual({
+      ok: false,
+      message: playerMessageFor("RATE_LIMITED"),
+    })
+    expect(useGameState().runElsewhere.value).toBe(true)
+  })
+
+  it("shows \"Couldn't abandon the run. Try again.\" for any other failure", async () => {
+    install()
+    seedRunElsewhere()
+    runApi.abandonRun.mockResolvedValueOnce(refused(500, "INTERNAL"))
+
+    const outcome = await useRunSync().abandonOtherDeviceRun()
+
+    expect(outcome).toEqual({ ok: false, message: "Couldn't abandon the run. Try again." })
+    expect(useGameState().runElsewhere.value).toBe(true)
+  })
+
+  it("drops the answer when the account changed while the request was in flight", async () => {
+    install()
+    seedRunElsewhere()
+    const reply = deferred<ApiResult<unknown>>()
+    runApi.abandonRun.mockReturnValueOnce(reply.promise)
+
+    const pending = useRunSync().abandonOtherDeviceRun()
+    clearState()
+    reply.resolve(ok({ state: buildPlayerStateDto({ gold: 999 }) }))
+    const outcome = await pending
+
+    expect(outcome.ok).toBe(false)
+    expect(useGameState().state.gold).not.toBe(999)
+  })
+
+  it("an account change does not let the old request's end reopen the single flight", async () => {
+    install()
+    seedRunElsewhere()
+    const oldReply = deferred<ApiResult<unknown>>()
+    const newReply = deferred<ApiResult<unknown>>()
+    runApi.abandonRun.mockReturnValueOnce(oldReply.promise).mockReturnValueOnce(newReply.promise)
+
+    const oldPending = useRunSync().abandonOtherDeviceRun()
+    disposeSync?.()
+    clearState()
+    install()
+    seedRunElsewhere()
+    const newPending = useRunSync().abandonOtherDeviceRun()
+    oldReply.resolve(ok({ state: buildPlayerStateDto() }))
+    await oldPending
+
+    const third = await useRunSync().abandonOtherDeviceRun()
+
+    expect(third).toEqual({ ok: false, message: playerMessageFor("busy") })
+    expect(runApi.abandonRun).toHaveBeenCalledTimes(2)
+    newReply.resolve(ok({ state: buildPlayerStateDto() }))
+    await newPending
+  })
+
+  it("does nothing when no run is on another device", async () => {
+    install()
+
+    const outcome = await useRunSync().abandonOtherDeviceRun()
+
+    expect(outcome.ok).toBe(false)
+    expect(runApi.abandonRun).not.toHaveBeenCalled()
   })
 })
 
@@ -662,24 +1007,45 @@ describe("claims", () => {
     expect((await storedRecord())?.pendingClaims).toEqual([])
   })
 
-  it("sends claims of the live run to the debug claimer, in development only", async () => {
+  it("claims debug items of the live run through the dev tools, in development only", async () => {
     install()
     await startLiveRun()
-    const claimer = vi.fn()
-    const unregister = registerDebugItemClaimer(claimer)
-    const debugItems = [{ baseId: "iron_sword", rarity: "rare" as const }]
+    runApi.devClaimDebugItem.mockResolvedValue(claimResponse())
+    const debugItems = [
+      { baseId: "iron_sword", rarity: "rare" as const },
+      { baseId: "dex_ring", rarity: "epic" as const },
+    ]
 
     vi.stubEnv("DEV", true)
     emitLoot([], { debugItems })
     await settle()
-    expect(claimer).toHaveBeenCalledWith(RUN_ID, debugItems)
+    expect(runApi.devClaimDebugItem).toHaveBeenCalledTimes(2)
+    expect(runApi.devClaimDebugItem).toHaveBeenCalledWith(RUN_ID, debugItems[0])
+    expect(runApi.devClaimDebugItem).toHaveBeenCalledWith(RUN_ID, debugItems[1])
 
-    claimer.mockClear()
+    runApi.devClaimDebugItem.mockClear()
     vi.stubEnv("DEV", false)
     emitLoot([], { debugItems })
     await settle()
-    expect(claimer).not.toHaveBeenCalled()
-    unregister()
+    expect(runApi.devClaimDebugItem).not.toHaveBeenCalled()
+  })
+
+  it("never queues or retries a failed debug claim", async () => {
+    install()
+    await startLiveRun()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    runApi.devClaimDebugItem.mockResolvedValue(unreachable())
+    vi.stubEnv("DEV", true)
+
+    emitLoot([], { debugItems: [{ baseId: "iron_sword", rarity: "rare" }] })
+    await settle()
+    useConnection().reportResult({ ok: true, data: {} })
+    await settle()
+
+    expect(runApi.devClaimDebugItem).toHaveBeenCalledTimes(1)
+    expect((await storedRecord())?.pendingClaims).toEqual([])
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 })
 
@@ -974,17 +1340,45 @@ describe("end report not delivered", () => {
     expect(await storedRecord()).toBeNull()
   })
 
-  it("drops the report with the expired message on RUN_NOT_ACTIVE", async () => {
+  // Feature 007 T083 (c), R17: the server says why the run is no longer active, so an end that
+  // lost to an abandon on another device is not reported as "expired".
+  it.each([
+    ["abandoned", RUN_MESSAGES.endedElsewhere],
+    ["victory", RUN_MESSAGES.resultsSaved],
+    ["death", RUN_MESSAGES.resultsSaved],
+    ["surrender", RUN_MESSAGES.resultsSaved],
+    ["expired", RUN_MESSAGES.resultsExpired],
+  ] as const)(
+    "drops an ending record whose end got RUN_NOT_ACTIVE with reason %s, and refreshes",
+    async (reason, message) => {
+      install()
+      await startLiveRun()
+      runApi.endRun.mockResolvedValue(refused(409, "RUN_NOT_ACTIVE", { reason }))
+      playerApi.getPlayerState.mockClear()
+
+      emitEnded()
+      await settle()
+
+      expect(useRunSync().notice.value).toBe(message)
+      expect(await storedRecord()).toBeNull()
+      expect(runApi.endRun).toHaveBeenCalledTimes(1)
+      expect(playerApi.getPlayerState).toHaveBeenCalled()
+    }
+  )
+
+  it("drops the report with the expired message and refreshes when the RUN_NOT_ACTIVE end has no reason", async () => {
     install()
     await startLiveRun()
     runApi.endRun.mockResolvedValue(refused(409, "RUN_NOT_ACTIVE"))
+    playerApi.getPlayerState.mockClear()
 
     emitEnded()
     await settle()
 
-    expect(useRunSync().notice.value).toBe("Your last run expired before its results could be saved.")
+    expect(useRunSync().notice.value).toBe(RUN_MESSAGES.resultsExpired)
     expect(await storedRecord()).toBeNull()
     expect(runApi.endRun).toHaveBeenCalledTimes(1)
+    expect(playerApi.getPlayerState).toHaveBeenCalled()
   })
 
   it("never offers an ending record for resume", async () => {
@@ -1063,6 +1457,24 @@ describe("resumeRun", () => {
     expect(await storedRecord()).toBeNull()
     // The dialog is gone with the record, so the reason also stays as the lobby's notice.
     expect(useRunSync().notice.value).toBe(outcome.ok === false ? outcome.message : null)
+  })
+
+  // Feature 007 T083 (c): an abandon on another device reads as "ended elsewhere", not as a
+  // separate "abandoned" text.
+  it("shows the ended-elsewhere text on RUN_NOT_RESUMABLE with reason abandoned", async () => {
+    await saveActiveRunRecord(makeRecord())
+    install()
+    runApi.resumeRun.mockResolvedValueOnce(refused(409, "RUN_NOT_RESUMABLE", { reason: "abandoned" }))
+
+    const outcome = await resumeRun()
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      kind: "not-resumable",
+      reason: "abandoned",
+      message: "This run was ended on another device.",
+    })
+    expect(useRunSync().notice.value).toBe("This run was ended on another device.")
   })
 
   it("re-sends the pending claims of a resumed record", async () => {
@@ -1185,6 +1597,21 @@ describe("restartRun", () => {
     expect(returned).toHaveBeenCalledTimes(1)
     expect(useRunSync().notice.value).toBe(outcome.ok ? null : outcome.message)
     expect(useRunSync().notice.value).toBeTruthy()
+  })
+
+  it("shows the generic text, not the other-device one, when the new start answers RUN_ACTIVE", async () => {
+    install()
+    await startLiveRun()
+    runApi.abandonRun.mockResolvedValue(ok({ state: buildPlayerStateDto() }))
+    runApi.startRun.mockReset()
+    runApi.startRun.mockResolvedValue(
+      refused(409, "RUN_ACTIVE", { runId: "other-run", sameDevice: true })
+    )
+
+    const outcome = await restartRun()
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-active", message: GENERIC_MESSAGE })
+    expect(useRunSync().notice.value).toBe(GENERIC_MESSAGE)
   })
 
   it("leaves the run going when the server cannot be reached", async () => {

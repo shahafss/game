@@ -6,13 +6,17 @@ import { EnhancementView } from "@/components/meta/EnhancementView"
 import { useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { playerMessageFor } from "@/data/playerMessages"
+import { listItemBases } from "@/data/items.catalog"
 import { toItemId } from "@/types/ids"
+import { RARITIES } from "@/types/item"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
 import type { Item } from "@/types/item"
 import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 
 const sendActionMock = vi.hoisted(() => vi.fn())
+const devGrantMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/runs", () => ({ devGrant: devGrantMock }))
 vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn(async () => ({ ok: true, data: buildPlayerStateDto() })) }))
 
 // Heavy children are stubbed. The inventory stub offers one button that selects the first item,
@@ -81,6 +85,7 @@ let mountedWrapper: VueWrapper | null = null
 
 beforeEach(() => {
   sendActionMock.mockReset()
+  devGrantMock.mockReset()
   resetPlayerState()
   // An earlier test may have left the connection down, which refuses every action locally.
   useConnection().reportResult({ ok: true, data: {} })
@@ -102,11 +107,22 @@ const mountWithSelectedSword = async (): Promise<VueWrapper> => {
   return mountedWrapper
 }
 
-// Feature 007 T024: the local grant buttons are deleted ("lobby state is server-owned"). T053
-// brings them back, wired to the dev endpoints, and flips this case.
+// Feature 007 T024 removed the local grant buttons; T053 brings them back, wired to the dev
+// endpoints through useDevTools (components never import `@/api`).
 describe("EnhancementView developer grant buttons", () => {
-  it("renders none of the grant buttons while the dev endpoints aren't wired (T024)", () => {
+  it("renders the grant buttons in development", () => {
     vi.stubEnv("DEV", true)
+    seedPlayerState()
+    mountedWrapper = mount(EnhancementView)
+
+    const text = mountedWrapper.text()
+    for (const label of GRANT_LABELS) {
+      expect(text, label).toContain(label)
+    }
+  })
+
+  it("renders none of them outside development", () => {
+    vi.stubEnv("DEV", false)
     seedPlayerState()
     mountedWrapper = mount(EnhancementView)
 
@@ -114,6 +130,37 @@ describe("EnhancementView developer grant buttons", () => {
     for (const label of GRANT_LABELS) {
       expect(text, label).not.toContain(label)
     }
+  })
+
+  it.each([
+    ["+ 25 Diamonds", { diamonds: 25 }],
+    ["+ 500 Gold", { gold: 500 }],
+  ])("%s asks the dev endpoint for the grant", async (label, request) => {
+    vi.stubEnv("DEV", true)
+    seedPlayerState()
+    devGrantMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto({ gold: 500 }) })
+    mountedWrapper = mount(EnhancementView)
+
+    await buttonWithText(mountedWrapper, label)?.trigger("click")
+    await flushPromises()
+
+    expect(devGrantMock).toHaveBeenCalledWith(request)
+  })
+
+  it("+ Random Item grants one item of a catalog base and rarity", async () => {
+    vi.stubEnv("DEV", true)
+    seedPlayerState()
+    devGrantMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
+    mountedWrapper = mount(EnhancementView)
+
+    await buttonWithText(mountedWrapper, "+ Random Item")?.trigger("click")
+    await flushPromises()
+
+    expect(devGrantMock).toHaveBeenCalledTimes(1)
+    const [request] = devGrantMock.mock.calls[0]
+    expect(request.items).toHaveLength(1)
+    expect(listItemBases().map((base) => base.baseId)).toContain(request.items[0].baseId)
+    expect(RARITIES).toContain(request.items[0].rarity)
   })
 })
 
@@ -252,5 +299,25 @@ describe("EnhancementView with an item from a running run", () => {
     expect(buttonWithText(mountedWrapper, "Upgrade")?.attributes("disabled")).toBeUndefined()
     expect(buttonWithText(mountedWrapper, "Dismantle")?.attributes("disabled")).toBeUndefined()
     expect(buttonWithText(mountedWrapper, "Equip")?.attributes("disabled")).toBeUndefined()
+  })
+})
+
+describe("EnhancementView while a run is on another device (view-only)", () => {
+  it("shows the browsed hero's equipment for the selected item", async () => {
+    seedPlayerState({
+      diamonds: 10,
+      inventory: [sword],
+      heroEquipment: { warrior: { weapon: sword.id } },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(EnhancementView)
+    await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+    expect(buttonWithText(mountedWrapper, "Unequip")).toBeDefined()
+
+    useGameState().browseHero("mage")
+    await flushPromises()
+
+    expect(buttonWithText(mountedWrapper, "Equip")).toBeDefined()
+    expect(buttonWithText(mountedWrapper, "Unequip")).toBeUndefined()
   })
 })

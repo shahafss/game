@@ -27,6 +27,14 @@ vi.mock("@/components/meta/NavigationShell", () => ({
 type RunSyncModule = typeof RunSyncModuleNamespace
 
 const spies = vi.hoisted(() => ({ install: vi.fn(), dispose: vi.fn() }))
+const lobbyRefreshSpies = vi.hoisted(() => ({ install: vi.fn(), dispose: vi.fn() }))
+vi.mock("@/composables/useLobbyRefresh", () => ({
+  refreshLobby: vi.fn(),
+  installLobbyRefresh: () => {
+    lobbyRefreshSpies.install()
+    return lobbyRefreshSpies.dispose
+  },
+}))
 vi.mock("@/composables/useRunSync", async (importOriginal) => {
   const actual = await importOriginal<RunSyncModule>()
   return {
@@ -52,6 +60,8 @@ beforeEach(() => {
   useRunSession().endRun()
   spies.install.mockClear()
   spies.dispose.mockClear()
+  lobbyRefreshSpies.install.mockClear()
+  lobbyRefreshSpies.dispose.mockClear()
   getPlayerStateMock.mockReset()
   getPlayerStateMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
   clearState()
@@ -73,6 +83,18 @@ describe("App run sync", () => {
     mountedWrapper = null
 
     expect(spies.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it("installs the lobby refresh once on mount and removes it on unmount (Story 5)", () => {
+    mountedWrapper = mount(App)
+
+    expect(lobbyRefreshSpies.install).toHaveBeenCalledTimes(1)
+    expect(lobbyRefreshSpies.dispose).not.toHaveBeenCalled()
+
+    mountedWrapper.unmount()
+    mountedWrapper = null
+
+    expect(lobbyRefreshSpies.dispose).toHaveBeenCalledTimes(1)
   })
 
   it("keeps pushing the loadout to Phaser while mounted", () => {

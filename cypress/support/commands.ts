@@ -137,8 +137,23 @@ Cypress.Commands.add("startRun", ({ heroId = "warrior" } = {}) => {
 Cypress.Commands.add("restartRun", () => {
   let started: Promise<BridgeEventMap["run:started"]>
   let firstSnapshot: SnapshotHolder
-  cy.window().then((win) => {
-    getBridge(win).emit("cmd:pause", {})
+  // A level-up offer (or a lost connection) makes the scene ignore `cmd:pause`, so an open offer is
+  // answered first, in the same callback as the emit. `pauseFired` tells a failed wait for the
+  // Restart button apart: the scene never paused, or it paused and the overlay did not show.
+  const pause = { fired: false }
+  cy.window().then({ timeout: LEVEL_UP_TIMEOUT_MS }, (win) =>
+    answerOpenOffer(win).then(() => {
+      getBridge(win).once("run:paused", () => {
+        pause.fired = true
+      })
+      getBridge(win).emit("cmd:pause", {})
+    })
+  )
+  cy.get('[data-testid="pause-restart"]').should(($button) => {
+    expect(
+      $button.length,
+      `pause-restart shown (run:paused ${pause.fired ? "fired" : "did NOT fire"})`
+    ).to.be.greaterThan(0)
   })
   cy.get('[data-testid="pause-restart"]').should("be.visible")
   // Register just before the restart click so only the restarted run's heartbeat is captured.

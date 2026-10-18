@@ -1,7 +1,7 @@
 import { ref } from "vue"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
-import { usePlayerActions } from "@/composables/usePlayerActions"
+import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 
 interface PendingTransfer {
   itemId: ItemId
@@ -19,6 +19,8 @@ export const useEquipWithTransfer = () => {
 
   /** True when the item ended up on the selected hero. A transfer prompt counts as false. */
   const requestEquip = async (itemId: ItemId): Promise<boolean> => {
+    // A run on another device is refused at the first tap, before any transfer prompt (R17).
+    if (refuseWhileRunElsewhere("equipment")) return false
     // A locked item is refused (with its notice) before any transfer prompt.
     if (game.isItemLocked(itemId)) return (await actions.equip(itemId, game.state.selectedHeroId)).ok
     const ownerId = game.findItemOwner(itemId)

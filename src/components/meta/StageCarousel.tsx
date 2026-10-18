@@ -63,8 +63,12 @@ export const StageCarousel = defineComponent({
     })
 
     const stopWatchingSelection = watch(
-      () => [game.isReady.value, game.state.selectedStage] as const,
+      () =>
+        [game.isReady.value, game.state.selectedStage, game.runElsewhere.value] as const,
       () => {
+        // While view-only, selection changes are ignored; the carousel returns to the server's
+        // stage when the lobby becomes usable (this watch also tracks the flag).
+        if (game.runElsewhere.value) return
         if (selectedStageIndex() === currentIndex.value) return
         // Instant, like the first jump on mount: a smooth scroll raises scroll events at the
         // starting card first, and a stalled main thread would settle (and select) it.
@@ -130,17 +134,27 @@ export const StageCarousel = defineComponent({
       settleTimer = null
     }
 
-    const settleScroll = (): void => {
+    const settleScroll = async (): Promise<void> => {
       cancelSettleTimer()
       const index = closestCardIndex()
       if (index === null) return
       viewCard(index)
-      void stageManager.selectStage(stageManager.allStages[index].id)
+      // While view-only the carousel browses silently: no request and no message, the banner is the
+      // only notice (user decision 2026-10-18).
+      if (game.runElsewhere.value) return
+      const outcome = await stageManager.selectStage(stageManager.allStages[index].id)
+      // View-only began while the request was out: outcomes are ignored (user decision A).
+      if (game.runElsewhere.value) return
+      // `null` is a locked stage: looking at it is not a refusal. Any other refusal puts the
+      // carousel back on the server's stage.
+      if (outcome === null || outcome.ok) return
+      if (selectedStageIndex() === currentIndex.value) return
+      showSelectedStage("instant")
     }
 
     const handleScroll = (): void => {
       cancelSettleTimer()
-      settleTimer = setTimeout(settleScroll, SCROLL_SETTLE_MS)
+      settleTimer = setTimeout(() => void settleScroll(), SCROLL_SETTLE_MS)
       if (scrollRaf !== null) cancelAnimationFrame(scrollRaf)
       scrollRaf = requestAnimationFrame(() => {
         scrollRaf = null
@@ -173,7 +187,7 @@ export const StageCarousel = defineComponent({
               ref={scrollTrackRef}
               class={scrollTrackStyle}
               onScroll={handleScroll}
-              onScrollend={settleScroll}
+              onScrollend={() => void settleScroll()}
               data-component="scroll-track"
             >
               {allStages.map((stage, i) => (

@@ -5,7 +5,7 @@ import type { EquippedWeaponInfo } from "@/types/events"
 import type { EnemyArchetype } from "@/data/waves.config"
 import type { RunStreamName } from "@/data/runRandom"
 import type { RngState } from "@/data/rng"
-import type { EndRunRequest, RunClaim } from "@/types/api"
+import type { DevClaimDebugItemRequest, EndRunRequest, RunClaim } from "@/types/api"
 import { toStageId } from "@/types/ids"
 
 export interface EnemySnapshot {
@@ -25,9 +25,11 @@ export interface XpLootSnapshot {
 
 /**
  * What kind of drop a ground item is. `gear` and `elite` drops are claimed on pickup; a
- * `chestSpill` is visual only (its chest claim already granted it) and is pulled to the hero.
+ * `chestSpill` is visual only (its chest claim already granted it) and is pulled to the hero. A
+ * `debug` drop (DEV only, an explicit item) sends no run claim and has no index in the run's
+ * sequence: picking it up reports it in `debugItems` instead.
  */
-export type GearDropKind = "gear" | "elite" | "chestSpill"
+export type GearDropKind = "gear" | "elite" | "chestSpill" | "debug"
 
 /** Names a drop for the server (feature 007, R3): its kind, its index within the kind, its wave. */
 export interface GearDropIdentity {
@@ -74,6 +76,8 @@ export interface RunLootSnapshot {
  */
 export interface LootReport extends RunLootSnapshot {
   claims: ReadonlyArray<RunClaim>
+  /** DEV only: items of picked-up debug drops, granted through the dev endpoint (not a claim). */
+  debugItems?: ReadonlyArray<DevClaimDebugItemRequest>
 }
 
 export type LootCollectedCallback = (loot: LootReport) => void

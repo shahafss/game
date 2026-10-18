@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ApiResult } from "@/api/client"
 import { useEnhancement } from "@/composables/useEnhancement"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { MAX_ITEM_LEVEL } from "@/types/item"
 import { useConnection } from "@/composables/useConnection"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { playerMessageFor } from "@/data/playerMessages"
@@ -227,5 +229,44 @@ describe("useEnhancement().previewUpgrade", () => {
       canAttempt: false,
       reason: "insufficient-diamonds",
     })
+  })
+})
+
+describe("useEnhancement while a run is on another device", () => {
+  const seedViewOnly = (inventory: Item[]): void => {
+    seedPlayerState({
+      diamonds: 100,
+      inventory,
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+  }
+  const text = playerMessageFor("run-elsewhere")
+
+  it("refuses upgrade and dismantle, sends nothing and sets the enhancement notice", async () => {
+    seedViewOnly([makeSword()])
+    const enhancement = useEnhancement()
+
+    expect(await enhancement.upgradeItem(toItemId("sword-1"))).toMatchObject({
+      kind: "error",
+      reason: "unavailable",
+      message: text,
+    })
+    expect(await enhancement.dismantleItem(toItemId("sword-1"))).toMatchObject({
+      kind: "error",
+      reason: "unavailable",
+      message: text,
+    })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(usePlayerActions().noticeFor("enhancement")).toBe(text)
+  })
+
+  it("answers RUN_ELSEWHERE before its own not-found and max-level refusals", async () => {
+    seedViewOnly([makeSword({ id: toItemId("maxed"), level: MAX_ITEM_LEVEL })])
+    const enhancement = useEnhancement()
+
+    expect(await enhancement.upgradeItem(toItemId("maxed"))).toMatchObject({ message: text })
+    expect(await enhancement.upgradeItem(toItemId("missing"))).toMatchObject({ message: text })
+    expect(await enhancement.dismantleItem(toItemId("missing"))).toMatchObject({ message: text })
+    expect(sendActionMock).not.toHaveBeenCalled()
   })
 })

@@ -14,7 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core"
-import type { AccountKind, RunClaim, RunResultDto } from "@/types/api"
+import type { AccountKind, RunClaim, RunEndReason, RunResultDto } from "@/types/api"
 import type { StatBlock } from "@/types/character"
 import type { HeroLoadout } from "@/types/events"
 import type { StageId } from "@/types/ids"
@@ -108,7 +108,6 @@ export const emailTokens = pgTable(
 
 export type ItemSource = "gear_drop" | "chest" | "dev"
 export type RunStatus = "active" | "ended" | "abandoned"
-export type RunEndReason = "victory" | "death" | "surrender" | "abandoned" | "expired"
 export type LedgerItemChange =
   | "created"
   | "upgraded"

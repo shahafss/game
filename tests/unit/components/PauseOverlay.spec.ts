@@ -150,7 +150,10 @@ describe("PauseOverlay skills acquired", () => {
 // pause menu calls useRunSync instead of telling Phaser to restart on its own.
 describe("PauseOverlay restart", () => {
   it("calls restartRun and hides the overlay once the new run has started", async () => {
-    restartRunMock.mockResolvedValue({ ok: true, runId: "run-2", seed: "seed" })
+    restartRunMock.mockImplementation(async () => {
+      phaserBridge.emit("run:started", {})
+      return { ok: true, runId: "run-2", seed: "seed" }
+    })
     const wrapper = await mountPaused()
 
     await wrapper.get('[data-testid="pause-restart"]').trigger("click")
@@ -158,6 +161,20 @@ describe("PauseOverlay restart", () => {
 
     expect(restartRunMock).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="pause-restart"]').exists()).toBe(false)
+  })
+
+  it("stays open when the new run is paused again before restartRun resolves", async () => {
+    restartRunMock.mockImplementation(async () => {
+      phaserBridge.emit("run:started", {})
+      phaserBridge.emit("run:paused", {})
+      return { ok: true, runId: "run-2", seed: "seed" }
+    })
+    const wrapper = await mountPaused()
+
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="pause-restart"]').exists()).toBe(true)
   })
 
   it("keeps the overlay and shows the reason when the run could not be restarted", async () => {

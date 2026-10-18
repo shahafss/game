@@ -6,6 +6,8 @@ import type { VueWrapper } from "@vue/test-utils"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
 import type { RunSyncResult } from "@/composables/useRunSync"
 import { useRunSession } from "@/composables/useRunSession"
+import { zIndex } from "@/styles/tokens"
+import { layerOf } from "../../helpers/layerOf"
 
 vi.mock("@/composables/useAuth", async () =>
   (await import("../../helpers/authStateMock")).authModuleMock()
@@ -85,6 +87,17 @@ describe("GuestReminder", () => {
     expect(reminder.get('[data-testid="guest-reminder"]').text()).toContain(GUEST_NOTICE)
     expect(reminder.find('[data-testid="guest-reminder-add-email"]').exists()).toBe(true)
     expect(reminder.find('[data-testid="guest-reminder-dismiss"]').exists()).toBe(true)
+  })
+
+  it("sits on the start-notice layer, above the run-elsewhere banner and its confirmation", async () => {
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    await winRunAndReturn()
+
+    const layer = layerOf(reminder.get('[data-testid="guest-reminder"]').element)
+    expect(layer).toBe(zIndex.startNotice)
+    expect(zIndex.startNotice).toBeGreaterThan(zIndex.runElsewhereConfirm)
   })
 
   it("waits while the result screen is still up (the run is not left yet)", async () => {

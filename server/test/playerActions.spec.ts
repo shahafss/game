@@ -1046,6 +1046,8 @@ describe("GET /player/state and POST /player/actions", () => {
 
   // T073 (FR-010a): the items an active run's claims granted are locked until the run is over.
   describe("items granted by an active run", () => {
+    // Actions during a run come from the run's device; any other key is refused with RUN_ACTIVE
+    // (FR-014b, T081).
     interface ClaimedItem {
       runId: string
       itemId: string
@@ -1139,12 +1141,25 @@ describe("GET /player/state and POST /player/actions", () => {
       expect(free).toHaveLength(3)
       const [toEquip, toUpgrade, toDismantle] = free
 
-      expect((await postAction({ type: "equip", itemId: toEquip, heroId: "warrior" })).status).toBe(
-        200
-      )
-      expect((await postAction({ type: "upgradeItem", itemId: toUpgrade })).status).toBe(200)
       expect(
-        (await postAction({ type: "dismantleItem", itemId: toDismantle })).status
+        (
+          await postAction(
+            { type: "equip", itemId: toEquip, heroId: "warrior" },
+            { deviceKey: DEVICE_KEY }
+          )
+        ).status
+      ).toBe(200)
+      expect(
+        (await postAction({ type: "upgradeItem", itemId: toUpgrade }, { deviceKey: DEVICE_KEY }))
+          .status
+      ).toBe(200)
+      expect(
+        (
+          await postAction(
+            { type: "dismantleItem", itemId: toDismantle },
+            { deviceKey: DEVICE_KEY }
+          )
+        ).status
       ).toBe(200)
     })
 
@@ -1152,10 +1167,13 @@ describe("GET /player/state and POST /player/actions", () => {
       const { itemId } = await startRunAndClaim()
 
       const responses = await Promise.all([
-        postAction({ type: "unequip", heroId: "warrior", slot: "weapon" }),
-        postAction({ type: "selectHero", heroId: "mage" }),
-        postAction({ type: "selectStage", stageId: "stage_1" }),
-        postAction({ type: "selectDifficulty", difficulty: "hard" }),
+        postAction(
+          { type: "unequip", heroId: "warrior", slot: "weapon" },
+          { deviceKey: DEVICE_KEY }
+        ),
+        postAction({ type: "selectHero", heroId: "mage" }, { deviceKey: DEVICE_KEY }),
+        postAction({ type: "selectStage", stageId: "stage_1" }, { deviceKey: DEVICE_KEY }),
+        postAction({ type: "selectDifficulty", difficulty: "hard" }, { deviceKey: DEVICE_KEY }),
       ])
 
       for (const response of responses) expect(response.status).toBe(200)
@@ -1179,7 +1197,12 @@ describe("GET /player/state and POST /player/actions", () => {
 
       expect(await lockedIdsOf()).toEqual([second.itemId])
       expect(
-        (await postAction({ type: "dismantleItem", itemId: toItemId(first.itemId) })).status
+        (
+          await postAction(
+            { type: "dismantleItem", itemId: toItemId(first.itemId) },
+            { deviceKey: DEVICE_KEY }
+          )
+        ).status
       ).toBe(200)
     })
 
@@ -1210,10 +1233,258 @@ describe("GET /player/state and POST /player/actions", () => {
     it("still reports ITEM_NOT_FOUND, not ITEM_IN_RUN, for an item the account doesn't own", async () => {
       await startRunAndClaim()
 
-      const response = await postAction({ type: "dismantleItem", itemId: toItemId(randomUUID()) })
+      const response = await postAction(
+        { type: "dismantleItem", itemId: toItemId(randomUUID()) },
+        { deviceKey: DEVICE_KEY }
+      )
 
       expect(response.status).toBe(409)
       expect(response.body).toMatchObject({ code: "ITEM_NOT_FOUND" })
+    })
+  })
+
+  // Feature 007 T081 (FR-014b, research R17): while an account has an active run, only the run's
+  // device may change the account.
+  describe("one active device while a run is active", () => {
+    const DAY_MS = 24 * 3_600_000
+
+    const startRun = async (deviceKey: string = DEVICE_KEY): Promise<string> => {
+      const started = await authorized(
+        testApp.http.post("/runs").send({
+          requestId: randomUUID(),
+          stageId: "stage_1",
+          difficulty: "normal",
+        }),
+        session,
+        deviceKey
+      )
+      expect(started.status, JSON.stringify(started.body)).toBe(201)
+      return (started.body as { runId: string }).runId
+    }
+
+    const claimItem = async (runId: string): Promise<string> => {
+      const claimed = await authorized(
+        testApp.http.post(`/runs/${runId}/claims`).send({ kind: "gear", index: 0, wave: 1 }),
+        session,
+        DEVICE_KEY
+      )
+      expect(claimed.status, JSON.stringify(claimed.body)).toBe(200)
+      return (claimed.body as { items: { id: string }[] }).items[0].id
+    }
+
+    // One valid action of each of the 8 types, on items the account owns.
+    const allActions = async (): Promise<PlayerAction[]> => {
+      await grant({
+        diamonds: 50,
+        passivePoints: 3,
+        items: [
+          { baseId: "dex_sword", rarity: "common" },
+          { baseId: "dex_bow", rarity: "common" },
+          { baseId: "dex_staff", rarity: "common" },
+        ],
+      })
+      const [first, second, third] = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto)
+        .inventory
+      return [
+        { type: "equip", itemId: first.id, heroId: "warrior" },
+        { type: "unequip", heroId: "warrior", slot: "weapon" },
+        { type: "selectHero", heroId: "mage" },
+        { type: "selectStage", stageId: toStageId("stage_1") },
+        { type: "selectDifficulty", difficulty: "hard" },
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+        { type: "upgradeItem", itemId: second.id },
+        { type: "dismantleItem", itemId: third.id },
+      ]
+    }
+
+    const snapshot = async () => ({
+      state: (await getState(session, DEVICE_KEY)).body as PlayerStateDto,
+      ledger: (await ledgerOf()).length,
+    })
+
+    const expectRunActive = (
+      response: Test extends PromiseLike<infer R> ? R : never,
+      runId: string
+    ) => {
+      expect(response.status, JSON.stringify(response.body)).toBe(409)
+      expect(response.body).toMatchObject({
+        code: "RUN_ACTIVE",
+        details: { runId, sameDevice: false },
+      })
+    }
+
+    it("refuses every action from another device key with RUN_ACTIVE and changes nothing", async () => {
+      const actions = await allActions()
+      const runId = await startRun()
+      const before = await snapshot()
+
+      for (const action of actions) {
+        expectRunActive(await postAction(action, { deviceKey: OTHER_DEVICE_KEY }), runId)
+      }
+
+      const after = await snapshot()
+      expect(after.state).toEqual(before.state)
+      expect(after.ledger).toBe(before.ledger)
+    })
+
+    it("refuses every action with no X-Device-Key with RUN_ACTIVE and changes nothing", async () => {
+      const actions = await allActions()
+      const runId = await startRun()
+      const before = await snapshot()
+
+      for (const action of actions) expectRunActive(await postAction(action), runId)
+
+      const after = await snapshot()
+      expect(after.state).toEqual(before.state)
+      expect(after.ledger).toBe(before.ledger)
+    })
+
+    it("runs the device check before the action's own checks", async () => {
+      const runId = await startRun()
+
+      // Not enough diamonds (the item exists), an unknown item and an unknown hero.
+      await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      const [sword] = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto).inventory
+      expectRunActive(
+        await postAction(
+          { type: "upgradeItem", itemId: sword.id },
+          { deviceKey: OTHER_DEVICE_KEY }
+        ),
+        runId
+      )
+      expectRunActive(
+        await postAction(
+          { type: "upgradeItem", itemId: toItemId(randomUUID()) },
+          { deviceKey: OTHER_DEVICE_KEY }
+        ),
+        runId
+      )
+      expectRunActive(
+        await postAction(
+          { type: "dismantleItem", itemId: toItemId(randomUUID()) },
+          { deviceKey: OTHER_DEVICE_KEY }
+        ),
+        runId
+      )
+    })
+
+    it("lets the run's own device act, and ITEM_IN_RUN still applies to the run's items", async () => {
+      const runId = await startRun()
+      const itemId = await claimItem(runId)
+
+      const allowed = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: DEVICE_KEY }
+      )
+      const locked = await postAction(
+        { type: "dismantleItem", itemId: toItemId(itemId) },
+        { deviceKey: DEVICE_KEY }
+      )
+
+      expect(allowed.status, JSON.stringify(allowed.body)).toBe(200)
+      expect(locked.status).toBe(409)
+      expect(locked.body).toMatchObject({ code: "ITEM_IN_RUN" })
+    })
+
+    it("lets the run's own device send every action type without RUN_ACTIVE", async () => {
+      const actions = await allActions()
+      await startRun()
+
+      for (const action of actions) {
+        const response = await postAction(action, { deviceKey: DEVICE_KEY })
+        expect(response.body, JSON.stringify(action)).not.toMatchObject({ code: "RUN_ACTIVE" })
+      }
+    })
+
+    it("does not store a refusal: the same requestId works from the run's device", async () => {
+      const runId = await startRun()
+      const requestId = randomUUID()
+      const action: PlayerAction = { type: "selectHero", heroId: "mage" }
+
+      expectRunActive(await postAction(action, { requestId, deviceKey: OTHER_DEVICE_KEY }), runId)
+      const retry = await postAction(action, { requestId, deviceKey: DEVICE_KEY })
+
+      expect(retry.status, JSON.stringify(retry.body)).toBe(200)
+      expect((retry.body as ActionBody).state.selectedHeroId).toBe("mage")
+    })
+
+    it("still returns the stored result of a repeated requestId from another device", async () => {
+      const requestId = randomUUID()
+      const first = await act({ type: "selectHero", heroId: "mage" }, { requestId })
+      await startRun()
+
+      const repeat = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { requestId, deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(repeat.status, JSON.stringify(repeat.body)).toBe(200)
+      expect((repeat.body as ActionBody).result).toEqual(first.result)
+    })
+
+    it("lets another device abandon the run", async () => {
+      const runId = await startRun()
+
+      const abandoned = await authorized(
+        testApp.http.post(`/runs/${runId}/abandon`).send({ requestId: randomUUID() }),
+        session,
+        OTHER_DEVICE_KEY
+      )
+
+      expect(abandoned.status, JSON.stringify(abandoned.body)).toBe(200)
+    })
+
+    it("lets another device act once the run has ended", async () => {
+      const runId = await startRun()
+      await authorized(
+        testApp.http.post(`/runs/${runId}/end`).send({
+          requestId: randomUUID(),
+          outcome: "death",
+          survivedWaves: 1,
+          killGold: 0,
+        }),
+        session,
+        DEVICE_KEY
+      )
+
+      const response = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+    })
+
+    it("lets another device act once the run was abandoned", async () => {
+      const runId = await startRun()
+      await authorized(
+        testApp.http.post(`/runs/${runId}/abandon`).send({ requestId: randomUUID() }),
+        session,
+        OTHER_DEVICE_KEY
+      )
+
+      const response = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+    })
+
+    it("lets another device act once the run has expired", async () => {
+      const runId = await startRun()
+      // The test access token is short-lived; age the run directly instead of moving the clock.
+      await testApp.db
+        .update(runs)
+        .set({ lastActivityAt: new Date(START.getTime() - DAY_MS - 1) })
+        .where(eq(runs.id, runId))
+
+      const response = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
     })
   })
 

@@ -42,9 +42,9 @@ export const CharacterStatsPanel = defineComponent({
     const game = useGameState()
 
     return () => {
-      const hero = getHeroConfig(game.state.selectedHeroId)
+      const hero = getHeroConfig(game.shownHeroId.value)
       const heroName = hero?.name ?? "Character"
-      const accentColor = HERO_ACCENT[game.state.selectedHeroId] ?? colors.accent
+      const accentColor = HERO_ACCENT[game.shownHeroId.value] ?? colors.accent
 
       return (
         <div class={panelStyle}>

@@ -62,23 +62,23 @@ export const useCharacterStats = () => {
   const game = useGameState()
 
   const heroBaseStats = computed(() => {
-    const config = getHeroConfig(game.state.selectedHeroId)
+    const config = getHeroConfig(game.shownHeroId.value)
     return config?.baseStats
   })
 
   const heroSkillTree = computed(
-    () => (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
+    () => (game.state.skillTree[game.shownHeroId.value] ?? {}) as Record<string, boolean>
   )
 
   const heroLevelBonus = computed(() =>
     heroLevelBonusFromXp(
-      game.state.selectedHeroId,
-      game.state.heroProgression[game.state.selectedHeroId]?.xp ?? 0
+      game.shownHeroId.value,
+      game.state.heroProgression[game.shownHeroId.value]?.xp ?? 0
     )
   )
 
   const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
-    () => game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+    () => game.state.heroEquipment[game.shownHeroId.value] ?? {}
   )
 
   /**

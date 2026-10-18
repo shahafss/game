@@ -348,21 +348,24 @@ export const clearState = (): void => {
   serverEquipment = {}
   isReady.value = false
   loadFailed.value = false
+  displayedHeroId.value = null
   for (const handler of clearHandlers) handler()
 }
 
 /**
  * Fetches `GET /player/state` and applies it. Returns false when the request fails or when the
- * account changed while it was in flight (the late answer is dropped).
+ * account changed while it was in flight (the late answer is dropped). A background refresh (the
+ * lobby catching up) never touches `loadFailed`, which the launch screen reads.
  */
-export const refresh = async (): Promise<boolean> => {
+export const refresh = async (options: { background?: boolean } = {}): Promise<boolean> => {
   const epoch = stateEpoch
-  loadFailed.value = false
+  const isBackground = options.background === true
+  if (!isBackground) loadFailed.value = false
   const result = await getPlayerState()
   useConnection().reportResult(result)
   if (epoch !== stateEpoch) return false
   if (!result.ok) {
-    loadFailed.value = true
+    if (!isBackground) loadFailed.value = true
     return false
   }
   applyServerState(result.data)
@@ -495,8 +498,43 @@ const lockedItemIds = computed<ReadonlySet<ItemId>>(
 
 const isItemLocked = (itemId: ItemId): boolean => lockedItemIds.value.has(itemId)
 
+/**
+ * True while an active run belongs to another device (FR-014b, R17): the lobby is view-only, every
+ * action is refused locally and Start run is refused.
+ */
+const runElsewhere = computed<boolean>(
+  () => state.activeRunRef !== null && !state.activeRunRef.sameDevice
+)
+
+/**
+ * The hero the lobby shows while view-only (R17): the one browsed in the hero carousel. Local
+ * only, never sent. It is non-null only while view-only.
+ */
+const displayedHeroId = ref<string | null>(null)
+
+/** The hero the display readers show. Structural: a usable lobby always shows the server's hero. */
+const shownHeroId = computed<string>(() =>
+  runElsewhere.value ? (displayedHeroId.value ?? state.selectedHeroId) : state.selectedHeroId
+)
+
+watch(
+  runElsewhere,
+  (isViewOnly) => {
+    if (!isViewOnly) displayedHeroId.value = null
+  },
+  { flush: "sync" }
+)
+
+/** Called by the hero carousel while view-only. Ignored otherwise. */
+const browseHero = (heroId: string): void => {
+  if (!runElsewhere.value) return
+  if (displayedHeroId.value !== heroId) displayedHeroId.value = heroId
+}
+
 export const useGameState = () => ({
   state: readonly(state),
+  shownHeroId,
+  browseHero,
   isReady,
   loadFailed,
   snapshot: toSnapshot,
@@ -504,6 +542,7 @@ export const useGameState = () => ({
   currentHeroEquipped,
   lockedItemIds,
   isItemLocked,
+  runElsewhere,
   findItem,
   findItemOwner,
   canAfford,

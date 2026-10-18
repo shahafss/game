@@ -27,5 +27,8 @@ export const createLootCollectedHandler =
       gold: loot.gold,
       diamonds: loot.diamonds,
       snapshot: deps.buildSnapshot(),
+      ...(loot.debugItems && loot.debugItems.length > 0
+        ? { debugItems: loot.debugItems.map((debugItem) => ({ ...debugItem })) }
+        : {}),
     })
   }

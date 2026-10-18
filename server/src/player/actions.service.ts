@@ -1,9 +1,9 @@
 import { Inject, Injectable } from "@nestjs/common"
 import { and, eq } from "drizzle-orm"
-import { apiError } from "../common/api-error"
+import { apiError, apiErrorWithDetails } from "../common/api-error"
 import { DB } from "../db/db.module"
 import type { Database } from "../db/db.module"
-import { items, playerStates } from "../db/schema"
+import { items, playerStates, runs } from "../db/schema"
 import type { LedgerItemChange } from "../db/schema"
 import { LedgerService } from "../player-core/ledger.service"
 import { PlayerStateService, itemRowToDto } from "../player-core/player-state.service"
@@ -68,6 +68,7 @@ export class ActionsService {
         requestId,
         "action",
         async () => {
+          await this.requireRunDevice(tx, accountId, deviceKey)
           const outcome = await this.apply(tx, state, requestId, action)
           // One bump per successful action; the row is locked, so versions follow real order.
           await this.playerState.bumpVersion(tx, accountId)
@@ -75,6 +76,25 @@ export class ActionsService {
         }
       )
       return { state: await this.playerState.toDto(accountId, deviceKey, tx), result }
+    })
+  }
+
+  // One active device at a time (FR-014b, research R17): while the account has an active run, only
+  // the run's device may change the account. A missing key counts as another device. This runs
+  // first in the action's work closure, so a stored repeat is answered before it.
+  private async requireRunDevice(
+    tx: Database,
+    accountId: string,
+    deviceKey: string | undefined
+  ): Promise<void> {
+    const [active] = await tx
+      .select({ id: runs.id, deviceKey: runs.deviceKey })
+      .from(runs)
+      .where(and(eq(runs.accountId, accountId), eq(runs.status, "active")))
+    if (!active || active.deviceKey === deviceKey) return
+    return apiErrorWithDetails(409, "RUN_ACTIVE", "A run is in progress on another device.", {
+      runId: active.id,
+      sameDevice: false,
     })
   }
 

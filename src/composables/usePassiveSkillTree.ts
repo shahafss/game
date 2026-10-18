@@ -2,7 +2,7 @@ import { computed } from "vue"
 import { PASSIVE_SKILL_NODES } from "@/data/passiveSkills.config"
 import { canUnlockNode } from "@/data/passiveSkills.rules"
 import { useGameState } from "@/composables/useGameState"
-import { usePlayerActions } from "@/composables/usePlayerActions"
+import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 import type { PassiveSkillNode } from "@/types/skills"
 
 /**
@@ -17,7 +17,7 @@ export const usePassiveSkillTree = () => {
   const actions = usePlayerActions()
 
   const currentHeroTree = computed(
-    () => (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
+    () => (game.state.skillTree[game.shownHeroId.value] ?? {}) as Record<string, boolean>
   )
 
   /** Whether a specific node is already unlocked for the current hero. */
@@ -33,6 +33,8 @@ export const usePassiveSkillTree = () => {
    * UI without pre-checks; a node known to be locked sends nothing).
    */
   const unlockNode = async (id: string): Promise<boolean> => {
+    // The view-only check comes first, before the tree's own check (R17).
+    if (refuseWhileRunElsewhere("skills")) return false
     const check = canUnlockNode(currentHeroTree.value, game.state.passivePoints, id)
     if (!check.ok) return false
     const outcome = await actions.unlockSkillNode(id)
