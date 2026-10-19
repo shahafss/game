@@ -4,6 +4,7 @@ import type { Item, EquipSlot } from "@/types/item"
 import type { CharacterStats, StatKey } from "@/types/character"
 import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
 import { computeCharacterStats } from "@/data/characterStats.rules"
+import { countClassSetPieces } from "@/data/classSet.rules"
 import type { StatsContext } from "@/data/characterStats.rules"
 import { getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
@@ -89,6 +90,7 @@ export const useCharacterStats = () => {
    */
   const _combined = computed(() => {
     const context: StatsContext = {
+      heroId: game.shownHeroId.value,
       inventory: game.state.inventory as readonly Item[],
       equipped: heroEquipped.value,
       skillTree: heroSkillTree.value,
@@ -102,6 +104,22 @@ export const useCharacterStats = () => {
   const breakdown = computed<StatContribution[]>(() => _combined.value.breakdown)
 
   return { stats, breakdown }
+}
+
+/**
+ * How many own-class set pieces the shown hero wears (0-5), for the set line of the Character
+ * screen. Counted once per state change; it does not run the stats computation.
+ */
+export const useClassSetCount = () => {
+  const game = useGameState()
+
+  return computed<number>(() =>
+    countClassSetPieces(
+      game.shownHeroId.value,
+      game.state.inventory as readonly Item[],
+      game.state.heroEquipment[game.shownHeroId.value] ?? {}
+    )
+  )
 }
 
 export type UseCharacterStatsApi = ReturnType<typeof useCharacterStats>

@@ -1,4 +1,4 @@
-import type { GearTheme, ItemBase } from "@/types/item"
+import type { GearTheme, ItemBase, WeaponType } from "@/types/item"
 
 export const ITEM_CATALOG: Readonly<Record<string, ItemBase>> = Object.freeze({
   dex_sword: {
@@ -151,9 +151,34 @@ export const GEAR_THEME_HERO: Readonly<Record<GearTheme, string>> = Object.freez
   cloth: "mage",
 })
 
+/** The hero each weapon type belongs to (feature 009). `none` belongs to no hero. */
+export const WEAPON_TYPE_HERO: Readonly<Partial<Record<WeaponType, string>>> = Object.freeze({
+  sword: "warrior",
+  bow: "archer",
+  staff: "mage",
+})
+
+/** The armor theme of each hero's class set (feature 009); the inverse of GEAR_THEME_HERO. */
+export const HERO_GEAR_THEME: Readonly<Record<string, GearTheme>> = Object.freeze({
+  warrior: "plate",
+  archer: "leather",
+  mage: "cloth",
+})
+
 export type CatalogItemId = keyof typeof ITEM_CATALOG
 
 export const getItemBase = (baseId: string): ItemBase | undefined => ITEM_CATALOG[baseId]
+
+/**
+ * The hero an item belongs to: weapons by weapon type, armor-like gear by theme. Amulets, rings and
+ * unknown base ids belong to no hero.
+ */
+export const getItemClassHero = (baseId: string): string | undefined => {
+  const base = ITEM_CATALOG[baseId]
+  if (!base) return undefined
+  if (base.slot === "weapon") return base.weaponType ? WEAPON_TYPE_HERO[base.weaponType] : undefined
+  return base.theme ? GEAR_THEME_HERO[base.theme] : undefined
+}
 
 export const listItemBases = (): ItemBase[] => Object.values(ITEM_CATALOG)
 

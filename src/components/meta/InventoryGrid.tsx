@@ -19,6 +19,7 @@ import { useInventory, type InventoryFilter, type InventorySort } from "@/compos
 import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
+import { getItemClassHero } from "@/data/items.catalog"
 
 // Maximum visible height for the inventory scroll area (px)
 const GRID_MAX_HEIGHT_PX = 312
@@ -95,6 +96,11 @@ export const InventoryGrid = defineComponent({
       type: Boolean,
       default: false,
     },
+    /** Marks the items of the shown hero's class (Character screen only, feature 009). */
+    showClassMatch: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
     select: (_item: Item) => true,
@@ -140,6 +146,16 @@ export const InventoryGrid = defineComponent({
     const displayItems = computed<Item[]>(() =>
       props.showControls ? inventory.sortedItems.value : props.items
     )
+
+    // The ids of the items that match the shown hero's class; empty unless the marker is on.
+    const classMatchIds = computed<ReadonlySet<ItemId>>(() => {
+      const matching = new Set<ItemId>()
+      if (!props.showClassMatch) return matching
+      for (const item of displayItems.value) {
+        if (getItemClassHero(item.baseId) === game.shownHeroId.value) matching.add(item.id)
+      }
+      return matching
+    })
 
     // Tracks the previous [sel, eq, eqOther] tuple per item so the render
     // function can count how many tiles actually receive changed props.
@@ -319,6 +335,7 @@ export const InventoryGrid = defineComponent({
                       equipped={eq}
                       equippedByOther={eqOther}
                       locked={game.isItemLocked(item.id)}
+                      classMatch={classMatchIds.value.has(item.id)}
                       onActivate={handleTileActivate}
                     />
                   )

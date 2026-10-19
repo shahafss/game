@@ -57,14 +57,20 @@ interface GearPiece {
 }
 
 /**
- * The seven pieces, with the catalog base stats of the contract table (rows 1, 7, 9, 13, 17, 18
- * and 20). Order of equipping: the three new slots first, then the four that existed before.
+ * The seven pieces, with the catalog base stats of the contract table
+ * (specs/008-gear-slots/contracts/gear-catalog.md). Order of equipping: the three new slots first,
+ * then the four that existed before.
+ *
+ * Feature 009 adds class set bonuses (2 own-class pieces raise those pieces by 10%), and this test
+ * expects each equip to move the panel by exactly the item's catalog stats (Constitution III). The
+ * Warrior therefore wears only one own-class piece (the sword): the helmet is Leather Cap and the
+ * armor is Cloth Robe, not the plate pieces.
  */
-const PLATE_HELM: GearPiece = {
+const LEATHER_CAP: GearPiece = {
   slotLabel: "Helmet",
-  baseId: "plate_helm",
-  displayName: "Plate Helm",
-  stats: { hp: 30, def: 2 },
+  baseId: "leather_cap",
+  displayName: "Leather Cap",
+  stats: { hp: 10, moveSpeed: 10, attackSpeed: 0.1 },
 }
 const LEATHER_GLOVES: GearPiece = {
   slotLabel: "Gloves",
@@ -84,11 +90,11 @@ const DEX_SWORD: GearPiece = {
   displayName: "Sword of Dexterity",
   stats: { atk: 12, attackSpeed: 0.25 },
 }
-const PLATE_CUIRASS: GearPiece = {
+const CLOTH_ROBE: GearPiece = {
   slotLabel: "Armor",
-  baseId: "plate_cuirass",
-  displayName: "Plate Cuirass",
-  stats: { hp: 50, def: 5 },
+  baseId: "cloth_robe",
+  displayName: "Cloth Robe",
+  stats: { hp: 20, atk: 4, critChance: 0.08 },
 }
 const VITALITY_AMULET: GearPiece = {
   slotLabel: "Amulet",
@@ -103,11 +109,11 @@ const MIGHT_RING: GearPiece = {
   stats: { atk: 5, hp: 20 },
 }
 const ALL_SEVEN_PIECES: readonly GearPiece[] = [
-  PLATE_HELM,
+  LEATHER_CAP,
   LEATHER_GLOVES,
   CLOTH_SANDALS,
   DEX_SWORD,
-  PLATE_CUIRASS,
+  CLOTH_ROBE,
   VITALITY_AMULET,
   MIGHT_RING,
 ]
@@ -279,7 +285,7 @@ describe("Gear slots", () => {
   it("filters the inventory by slot group", () => {
     cy.devGrant({
       items: [
-        { baseId: "plate_helm", rarity: "common", level: 0 },
+        { baseId: "leather_cap", rarity: "common", level: 0 },
         { baseId: "leather_gloves", rarity: "common", level: 0 },
         { baseId: "cloth_sandals", rarity: "common", level: 0 },
         { baseId: "dex_amulet", rarity: "common", level: 0 },

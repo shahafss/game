@@ -31,8 +31,8 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 
 ### 4.1 Heroes and gear
 
-- Any hero can equip any gear. Each class gets **extra benefits from its own gear**: the Warrior from swords, the Archer from bows, the Mage from staves, and likewise for armor types. Whether the extra benefit is a percentage bonus, an extra effect or a set bonus is decided in that feature's design.
-- Gear slots: **helmet, gloves and boots** shipped in feature 008, for 7 slots in total. Armor-like gear (armor, helmet, gloves, boots) comes in three themes: plate (Warrior), leather (Archer) and cloth (Mage). Amulets and rings are classless. Class bonuses for a hero's own theme are the next feature.
+- Any hero can equip any gear. Each class gets **extra benefits from its own gear**: the Warrior from swords, the Archer from bows, the Mage from staves, and likewise for armor types. The extra benefit is a **set bonus** over the five class slots (weapon, armor, helmet, gloves, boots): wearing 2 pieces of the hero's own class raises those pieces' stats by 10%, 4 pieces by 20% and 5 pieces by 30%. Amulets and rings are classless and never count; the hero–weapon synergies are unchanged.
+- Gear slots: **helmet, gloves and boots** shipped in feature 008, for 7 slots in total. Armor-like gear (armor, helmet, gloves, boots) comes in three themes: plate (Warrior), leather (Archer) and cloth (Mage). Amulets and rings are classless. Class set bonuses for a hero's own theme shipped in feature 009.
 - Heroes keep their own levels, skill trees and loadouts. The inventory stays shared.
 
 ### 4.2 Upgrades (+0 to +15)
@@ -238,3 +238,4 @@ Answered on 2026-10-14 and moved into the sections above: failure rules for +6 t
 | 2026-10-14 | Asynchronous guild bosses come before real-time co-op. |
 | 2026-10-14 | Each stage has an all-time and a seasonal leaderboard. |
 | 2026-10-14 | Moderation tools (ban or freeze, remove scores, trade history, automatic flags) are required before the public test. |
+| 2026-10-19 | Class bonus is a set bonus over weapon, armor, helmet, gloves and boots: 2 own-class pieces +10%, 4 pieces +20%, 5 pieces +30% on those pieces' stats; amulets and rings classless; hero–weapon synergies unchanged (feature 009). |

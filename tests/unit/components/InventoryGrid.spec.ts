@@ -5,6 +5,7 @@ import { InventoryGrid } from "@/components/meta/InventoryGrid"
 import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
+import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
@@ -244,5 +245,52 @@ describe("InventoryGrid item tooltip", () => {
     await flushPromises()
 
     expect(equipButton()).toBeDefined()
+  })
+})
+
+// Feature 009 T010: the class match marker is opt-in (Character screen only) and only on items of
+// the shown hero's class.
+describe("InventoryGrid class match markers", () => {
+  const warriorHelm = createItem({ id: toItemId("helm-1"), baseId: "plate_helm", rarity: "common" })
+  const archerCap = createItem({ id: toItemId("cap-1"), baseId: "leather_cap", rarity: "common" })
+  const amulet = createItem({ id: toItemId("amulet-1"), baseId: "dex_amulet", rarity: "common" })
+
+  beforeEach(() => {
+    seedPlayerState({ inventory: [warriorHelm, archerCap, amulet] })
+  })
+
+  const markerCount = (wrapper: VueWrapper): number =>
+    wrapper.findAll('[data-testid="class-match"]').length
+
+  it("shows no marker without showClassMatch", () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    expect(markerCount(mountedWrapper)).toBe(0)
+  })
+
+  it("marks only the items of the shown hero's class with showClassMatch", () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, showClassMatch: true } })
+
+    expect(mountedWrapper.findAll('[role="button"]')).toHaveLength(3)
+    expect(markerCount(mountedWrapper)).toBe(1)
+    expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
+      "Matches Warrior"
+    )
+  })
+
+  it("follows the shown hero", async () => {
+    seedPlayerState({
+      inventory: [warriorHelm, archerCap, amulet],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, showClassMatch: true } })
+
+    useGameState().browseHero("archer")
+    await flushPromises()
+
+    expect(markerCount(mountedWrapper)).toBe(1)
+    expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
+      "Matches Archer"
+    )
   })
 })

@@ -137,6 +137,7 @@ const toSnapshot = (): GameStateSnapshot => {
     skillTree: { ...state.skillTree },
     highestWave: state.highestWave,
     stats: computeCharacterStats({
+      heroId: state.selectedHeroId,
       inventory,
       equipped,
       skillTree: heroSkillTree,

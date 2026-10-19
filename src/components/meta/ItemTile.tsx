@@ -1,10 +1,12 @@
-import { defineComponent, h, ref, watch, type PropType } from "vue"
+import { computed, defineComponent, h, ref, watch, type PropType } from "vue"
 import { css, cx } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import { colors, getGlowStyle, radius, rarityPalette, spacing, transition } from "@/styles/tokens"
 import { ITEM_ICONS } from "@/components/icons/items"
 import { ITEM_IMAGES } from "@/assets/items"
+import { getItemClassHero } from "@/data/items.catalog"
+import { getHeroConfig } from "@/data/heroes.config"
 
 export const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
   const attrs = {
@@ -70,6 +72,36 @@ export const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
   }
 }
 
+/** The hero name an item of the given base matches, or undefined for an item without a class. */
+export const matchLabelFor = (baseId: string): string | undefined => {
+  const heroId = getItemClassHero(baseId)
+  if (!heroId) return undefined
+  const heroName = getHeroConfig(heroId)?.name
+  return heroName ? `Matches ${heroName}` : undefined
+}
+
+/** Corner badge of an item that belongs to the shown hero's class (feature 009). */
+export const ClassMatchBadge = ({
+  label,
+  inline = false,
+}: {
+  /** Precomputed by the caller (in a `computed`), so the badge does no lookup per render. */
+  label: string | undefined
+  inline?: boolean
+}) => {
+  if (!label) return null
+  return (
+    <span
+      data-testid="class-match"
+      aria-label={label}
+      title={label}
+      class={inline ? classMatchInlineStyle : classMatchBadgeStyle}
+    >
+      ★
+    </span>
+  )
+}
+
 export const ItemTile = defineComponent({
   name: "ItemTile",
   props: {
@@ -79,6 +111,8 @@ export const ItemTile = defineComponent({
     equippedByOther: { type: Boolean, default: false },
     /** Granted by a run that is still going (FR-010a): greyed out, and a tap only explains why. */
     locked: { type: Boolean, default: false },
+    /** The item belongs to the shown hero's class (feature 009): draws a small corner badge. */
+    classMatch: { type: Boolean, default: false },
   },
   emits: {
     activate: (_item: Item, _rect: DOMRect) => true,
@@ -94,6 +128,8 @@ export const ItemTile = defineComponent({
         imgLoaded.value = false
       }
     )
+
+    const matchLabel = computed(() => matchLabelFor(props.item.baseId))
 
     const handleClick = (e: MouseEvent) => {
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -138,6 +174,7 @@ export const ItemTile = defineComponent({
           {props.equipped && <span class={equippedBadgeStyle}>✓</span>}
           {props.equippedByOther && <span class={otherBadgeStyle(pal.fg)}>In Use</span>}
           <span class={gradeBadgeStyle(isMax)}>+{props.item.level}</span>
+          {props.classMatch && <ClassMatchBadge label={matchLabel.value} />}
 
           {props.equippedByOther && <div class={otherOverlayStyle} />}
 
@@ -257,6 +294,25 @@ const gradeBadgeStyle = (isMax: boolean) =>
     color: isMax ? colors.gold : colors.textMuted,
     zIndex: 1,
   })
+
+const classMatchBadgeStyle = css({
+  position: "absolute",
+  bottom: spacing.xxs,
+  right: spacing.xxs,
+  fontSize: "0.625rem",
+  lineHeight: 1,
+  color: colors.gold,
+  textShadow: "0 0 0.25rem rgba(0,0,0,0.8)",
+  zIndex: 2,
+  pointerEvents: "none",
+})
+
+// In a list row the badge sits in the flow instead of the tile corner.
+const classMatchInlineStyle = css({
+  fontSize: "0.75rem",
+  lineHeight: 1,
+  color: colors.gold,
+})
 
 const iconWrapStyle = (fg: string) =>
   css({
