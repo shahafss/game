@@ -41,6 +41,7 @@ export const buildTokenSet = (overrides: Partial<TokenSetV1> = {}): TokenSetV1 =
   accessToken: "access-1",
   accessTokenExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
   refreshToken: "refresh-1",
+  accountId: "account-1",
   ...overrides,
 })
 
@@ -114,8 +115,13 @@ export const pairBody = (overrides: Record<string, unknown> = {}) => ({
     email: null,
     emailVerified: false,
     createdAt: "2026-10-13T10:00:00.000Z",
+    hasProgress: false,
   },
   ...overrides,
 })
 
-export const errorBody = (code: string, message = "server text") => ({ code, message })
+export const errorBody = (code: string, message = "server text", details?: object) => ({
+  code,
+  message,
+  ...(details ? { details } : {}),
+})

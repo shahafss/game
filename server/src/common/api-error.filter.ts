@@ -8,17 +8,31 @@ import type { ApiErrorBody, ApiErrorCode } from "@/types/api"
 const GENERIC_INTERNAL_MESSAGE = "Something went wrong. Try again later."
 const DEFAULT_RETRY_AFTER_SECONDS = "60"
 
-const API_ERROR_CODES: readonly ApiErrorCode[] = [
-  "VALIDATION_FAILED",
-  "EMAIL_TAKEN",
-  "INVALID_CREDENTIALS",
-  "TOKEN_EXPIRED",
-  "SESSION_INVALID",
-  "SESSION_EXPIRED",
-  "NOT_GUEST",
-  "RATE_LIMITED",
-  "INTERNAL",
-]
+// A Record, so adding a code to ApiErrorCode without listing it here fails the typecheck.
+const API_ERROR_CODES: Record<ApiErrorCode, true> = {
+  VALIDATION_FAILED: true,
+  EMAIL_TAKEN: true,
+  INVALID_CREDENTIALS: true,
+  TOKEN_EXPIRED: true,
+  SESSION_INVALID: true,
+  SESSION_EXPIRED: true,
+  NOT_GUEST: true,
+  RATE_LIMITED: true,
+  INTERNAL: true,
+  RUN_ACTIVE: true,
+  RUN_NOT_RESUMABLE: true,
+  RUN_NOT_ACTIVE: true,
+  RUN_OTHER_DEVICE: true,
+  CLAIM_REFUSED: true,
+  NOT_ENOUGH_DIAMONDS: true,
+  NOT_ENOUGH_POINTS: true,
+  ITEM_NOT_FOUND: true,
+  ITEM_IN_RUN: true,
+  NODE_LOCKED: true,
+  STAGE_LOCKED: true,
+  MAX_LEVEL: true,
+  INVALID_ACTION: true,
+}
 
 function isApiErrorBody(value: unknown): value is ApiErrorBody {
   if (typeof value !== "object" || value === null) return false
@@ -26,7 +40,7 @@ function isApiErrorBody(value: unknown): value is ApiErrorBody {
   return (
     typeof candidate.message === "string" &&
     typeof candidate.code === "string" &&
-    (API_ERROR_CODES as readonly string[]).includes(candidate.code)
+    Object.hasOwn(API_ERROR_CODES, candidate.code)
   )
 }
 

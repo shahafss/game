@@ -1,15 +1,25 @@
 import { describe, expectTypeOf, it } from "vitest"
-import type { SaveFileV1 } from "@/types/save"
-import type { AccountDto } from "@/types/api"
+import type { ItemId } from "@/types/ids"
+import type { MidRunSnapshot } from "@/types/save"
+import type {
+  AccountDto,
+  ActionResultDto,
+  ApiErrorBody,
+  ApiErrorCode,
+  ApiErrorDetails,
+  ApiErrorDetailsByCode,
+  PlayerAction,
+  PlayerStateDto,
+} from "@/types/api"
 
 // Compile-time check (FR-030): the server can type its code with the client's shared types.
 // The real assertions run in `npm run typecheck`; at run time this only has to not throw.
 describe("shared client types", () => {
-  it("SaveFileV1 is usable from the server project", () => {
-    expectTypeOf<SaveFileV1>().toHaveProperty("version").toEqualTypeOf<1>()
-    expectTypeOf<SaveFileV1>().toHaveProperty("gold").toEqualTypeOf<number>()
-    expectTypeOf<SaveFileV1>().toHaveProperty("inventory").toBeArray()
-    expectTypeOf<SaveFileV1>().toHaveProperty("activeRun").toBeNullable()
+  // SaveFileV1 is retired (T026); the run snapshot is what stays in src/types/save.ts.
+  it("MidRunSnapshot is usable from the server project", () => {
+    expectTypeOf<MidRunSnapshot>().toHaveProperty("currentWave").toEqualTypeOf<number>()
+    expectTypeOf<MidRunSnapshot>().toHaveProperty("enemies")
+    expectTypeOf<MidRunSnapshot>().toHaveProperty("pendingLevelUpChoices").toBeNullable()
   })
 
   it("AccountDto is usable from the server project", () => {
@@ -19,8 +29,52 @@ describe("shared client types", () => {
       email: null,
       emailVerified: false,
       createdAt: "2026-01-01T00:00:00.000Z",
+      hasProgress: false,
     }
     expectTypeOf(account.kind).toEqualTypeOf<"guest" | "email">()
     expectTypeOf(account.email).toEqualTypeOf<string | null>()
+    expectTypeOf(account.hasProgress).toEqualTypeOf<boolean>()
+  })
+
+  it("the player state, action and result types are usable from the server project", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("activeRunRef")
+    expectTypeOf<NonNullable<PlayerStateDto["activeRunRef"]>["lockedItemIds"]>().toEqualTypeOf<
+      ItemId[]
+    >()
+    expectTypeOf<"ITEM_IN_RUN">().toMatchTypeOf<ApiErrorCode>()
+    expectTypeOf<PlayerStateDto>().toHaveProperty("hasProgress").toEqualTypeOf<boolean>()
+    expectTypeOf<PlayerStateDto>().toHaveProperty("version").toEqualTypeOf<number>()
+    expectTypeOf<PlayerStateDto>().toHaveProperty("gold").toEqualTypeOf<number>()
+    expectTypeOf<PlayerAction["type"]>().toEqualTypeOf<
+      | "equip"
+      | "unequip"
+      | "selectHero"
+      | "selectStage"
+      | "selectDifficulty"
+      | "unlockSkillNode"
+      | "upgradeItem"
+      | "dismantleItem"
+    >()
+    expectTypeOf<ActionResultDto["kind"]>().toEqualTypeOf<"ok" | "upgrade" | "dismantle">()
+  })
+
+  it("the typed error details are usable from the server project (T067)", () => {
+    expectTypeOf<ApiErrorBody["details"]>().toEqualTypeOf<ApiErrorDetails | undefined>()
+    expectTypeOf<ApiErrorDetails>().toEqualTypeOf<
+      ApiErrorDetailsByCode[keyof ApiErrorDetailsByCode]
+    >()
+    expectTypeOf<keyof ApiErrorDetailsByCode>().toEqualTypeOf<
+      "RUN_ACTIVE" | "RUN_NOT_RESUMABLE" | "RUN_NOT_ACTIVE"
+    >()
+    expectTypeOf<ApiErrorDetailsByCode["RUN_ACTIVE"]>().toEqualTypeOf<{
+      runId: string
+      sameDevice: boolean
+    }>()
+    expectTypeOf<ApiErrorDetailsByCode["RUN_NOT_RESUMABLE"]["reason"]>().toEqualTypeOf<
+      "ended" | "abandoned" | "expired" | "other_device"
+    >()
+    expectTypeOf<ApiErrorDetailsByCode["RUN_NOT_ACTIVE"]>().toEqualTypeOf<{
+      reason?: "victory" | "death" | "surrender" | "abandoned" | "expired"
+    }>()
   })
 })

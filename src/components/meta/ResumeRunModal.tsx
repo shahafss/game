@@ -1,14 +1,10 @@
-import { defineComponent } from "vue"
+import { defineComponent, ref } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
-import { useRunSession } from "@/composables/useRunSession"
 import { RunItemsList } from "@/components/game/RunItemsList"
-import { useBridge } from "@/composables/useBridge"
-import { applySurrender } from "@/composables/useGameplaySync"
-import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
+import { resumeRun, surrenderRun } from "@/composables/useRunSync"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
-import type { MidRunSnapshot } from "@/types/save"
 
 const formatElapsed = (ms: number): string => {
   const totalSeconds = Math.floor(ms / 1000)
@@ -21,23 +17,34 @@ export const ResumeRunModal = defineComponent({
   name: "ResumeRunModal",
   setup() {
     const gameState = useGameState()
-    const runSession = useRunSession()
-    const bridge = useBridge()
+    // Set while the server is asked, so a second tap sends nothing.
+    const busy = ref(false)
+    const errorMessage = ref<string | null>(null)
 
-    const handleResume = (snapshot: MidRunSnapshot): void => {
-      const snap = gameState.snapshot()
-      const equippedWeapon = resolveEquippedWeapon(snap.inventory, snap.equipped)
-      runSession.startRun()
-      bridge.emit("cmd:start-run", {
-        stageId: snapshot.stageId,
-        difficulty: snapshot.difficulty,
-        resumeSnapshot: snapshot,
-        equippedWeapon,
-      })
+    // Asks the server first; useRunSync starts Phaser from the stored snapshot on its yes.
+    const handleResume = async (): Promise<void> => {
+      if (busy.value) return
+      busy.value = true
+      errorMessage.value = null
+      try {
+        const outcome = await resumeRun()
+        if (!outcome.ok) errorMessage.value = outcome.message
+      } finally {
+        busy.value = false
+      }
     }
 
-    const handleSurrender = (snapshot: MidRunSnapshot): void => {
-      applySurrender(snapshot)
+    // The server grants the collected gold and the wave XP; this dialog grants nothing.
+    const handleSurrender = async (): Promise<void> => {
+      if (busy.value) return
+      busy.value = true
+      errorMessage.value = null
+      try {
+        const outcome = await surrenderRun()
+        if (!outcome.ok) errorMessage.value = outcome.message
+      } finally {
+        busy.value = false
+      }
     }
 
     return () => {
@@ -102,11 +109,17 @@ export const ResumeRunModal = defineComponent({
               />
             </div>
 
+            {errorMessage.value !== null && (
+              <p class={errorStyle} role="alert" data-testid="resume-run-error">
+                {errorMessage.value}
+              </p>
+            )}
+
             <div class={actionsStyle}>
               <button
                 type="button"
                 class={resumeBtnStyle}
-                onClick={() => handleResume(activeRun)}
+                onClick={handleResume}
                 data-testid="resume-run-confirm"
               >
                 ▶ Resume Run
@@ -114,7 +127,7 @@ export const ResumeRunModal = defineComponent({
               <button
                 type="button"
                 class={surrenderBtnStyle}
-                onClick={() => handleSurrender(activeRun)}
+                onClick={handleSurrender}
                 data-testid="resume-run-surrender"
               >
                 🏳 Surrender & Collect
@@ -128,6 +141,14 @@ export const ResumeRunModal = defineComponent({
 })
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
+
+const errorStyle = css({
+  margin: 0,
+  fontSize: fontSize.sm,
+  lineHeight: 1.4,
+  color: colors.warning,
+  textAlign: "center",
+})
 
 const overlayStyle = css({
   position: "fixed",

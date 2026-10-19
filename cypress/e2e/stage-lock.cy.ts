@@ -7,7 +7,6 @@
 import type { BridgeEventMap } from "../../src/types/events"
 import type { StageId } from "../../src/types/ids"
 import { getBridge } from "../support/bridge"
-import { buildSeedSave, seedSave } from "../support/storage"
 
 const SCROLL_TRACK_SELECTOR = '[data-component="scroll-track"]'
 const START_BUTTON_SELECTOR = '[data-testid="start-battle"]'
@@ -33,10 +32,9 @@ const scrollToCardIndex = (cardIndex: number): void => {
 
 describe("Stage lock — START follows the viewed stage", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
-    cy.visit("/", {
-      onBeforeLoad: seedSave(buildSeedSave({ unlockedStages: [FIRST_STAGE_ID] })),
-    })
+    // A new account has only stage_1 unlocked.
+    cy.newGuestSession()
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
   })
 

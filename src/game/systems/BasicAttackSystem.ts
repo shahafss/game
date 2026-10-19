@@ -11,6 +11,7 @@ import type { BasicAttackStats } from "@/data/basicAttack.config"
 import { cloneBasicAttackStats } from "@/data/basicAttack.config"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
+import type { Rng } from "@/data/rng"
 import { MeleeCleave } from "@/game/systems/attacks/MeleeCleave"
 import { HitscanLightning } from "@/game/systems/attacks/HitscanLightning"
 import { applyHeroWeaponSynergy } from "@/game/systems/HeroWeaponSynergy"
@@ -23,6 +24,8 @@ export interface BasicAttackContext {
   bosses?: { allBosses: readonly Targetable[] }
   onEnemyKilled: (enemy: Enemy) => void
   onBossKilled: (boss: Boss) => void
+  /** The run's combat stream, forwarded to the strategies for crit rolls. */
+  random: Rng
   /** Forwarded to strategies that resolve damage directly (melee, hitscan). */
   onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
 }
@@ -89,6 +92,7 @@ export class BasicAttackSystem {
       projectiles: this.ctx.projectiles,
       bosses: this.ctx.bosses,
       stats: this.stats,
+      random: this.ctx.random,
       onEnemyKilled: this.ctx.onEnemyKilled,
       onBossKilled: this.ctx.onBossKilled,
       onDamageDealt: this.ctx.onDamageDealt,

@@ -1,14 +1,14 @@
-import { computed, defineComponent, ref } from "vue"
+import { computed, defineComponent, onMounted, ref } from "vue"
 import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
-import { useRunSession } from "@/composables/useRunSession"
-import { useBridge } from "@/composables/useBridge"
+import { startRun, useRunSync } from "@/composables/useRunSync"
+import { refreshLobby } from "@/composables/useLobbyRefresh"
 import { useGameState } from "@/composables/useGameState"
 import { useAuth } from "@/composables/useAuth"
 import type { StageId } from "@/types/ids"
-import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { StageCarousel } from "@/components/meta/StageCarousel"
+import { RunActiveElsewhereDialog } from "@/components/meta/RunActiveElsewhereDialog"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
 import { AccountButton } from "@/components/meta/AccountButton"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
@@ -17,10 +17,15 @@ export const HomeView = defineComponent({
   name: "HomeView",
   setup() {
     const stageManager = useStageManager()
-    const runSession = useRunSession()
-    const bridge = useBridge()
+    const { notice, clearNotice, runActive, abandonActiveRunAndStart, dismissRunActive } =
+      useRunSync()
     const gameState = useGameState()
-    const { ready, welcomeSeen } = useAuth()
+    const { ready } = useAuth()
+
+    // The Home view appears on launch and on every return to it: show what another device did
+    onMounted(() => {
+      void refreshLobby()
+    })
 
     // The stage shown in the carousel, locked or not. START follows it (research R7).
     const viewedStageId = ref<StageId | null>(null)
@@ -33,25 +38,49 @@ export const HomeView = defineComponent({
       viewedStageId.value = stageId
     }
 
-    const handleStartBattle = (): void => {
+    // Set while a start request is on its way, so a second tap starts nothing.
+    const starting = ref(false)
+    const startError = ref<string | null>(null)
+
+    const handleStartBattle = async (): Promise<void> => {
       const stageId = viewedStageId.value
-      if (!canStart.value || stageId === null) return
-      const snap = gameState.snapshot()
-      const equippedWeapon = resolveEquippedWeapon(snap.inventory, snap.equipped)
-      runSession.startRun()
-      bridge.emit("cmd:start-run", {
-        stageId,
-        difficulty: stageManager.selectedDifficulty.value,
-        equippedWeapon,
-      })
+      if (!canStart.value || stageId === null || starting.value) return
+      starting.value = true
+      startError.value = null
+      try {
+        // The server run, its seed and the order of cmd:sync-loadout and cmd:start-run are
+        // useRunSync's. A run that is already going opens its dialog (below), not an error.
+        const outcome = await startRun({
+          stageId,
+          difficulty: stageManager.selectedDifficulty.value,
+        })
+        if (!outcome.ok && outcome.kind !== "run-active") startError.value = outcome.message
+      } finally {
+        starting.value = false
+      }
+    }
+
+    // Abandon retries the start; a refusal of that retry is shown like any start refusal.
+    const handleAbandon = async (): Promise<void> => {
+      const outcome = await abandonActiveRunAndStart()
+      if (!outcome.ok && outcome.kind !== "run-active" && runActive.value === null) {
+        startError.value = outcome.message
+      }
     }
 
     return () => {
       return (
         <div class={containerStyle} data-testid="home-root">
-          {/* The resume offer waits for the welcome screen to be dismissed (research R13) */}
-          {gameState.state.activeRun !== null && ready.value && welcomeSeen.value && (
-            <ResumeRunModal />
+          {/* The resume offer waits for auth to be ready (research R13) */}
+          {gameState.state.activeRun !== null && ready.value && <ResumeRunModal />}
+
+          {runActive.value !== null && (
+            <RunActiveElsewhereDialog
+              busy={runActive.value.busy}
+              error={runActive.value.error}
+              onCancel={dismissRunActive}
+              onAbandon={handleAbandon}
+            />
           )}
 
           <AccountButton />
@@ -63,6 +92,21 @@ export const HomeView = defineComponent({
             <StageCarousel onViewedStageChange={handleViewedStageChange} />
           </div>
           <div class={startWrapStyle}>
+            {startError.value !== null && (
+              <p class={messageStyle} role="alert" data-testid="start-error">
+                {startError.value}
+              </p>
+            )}
+            {notice.value !== null && (
+              <p
+                class={messageStyle}
+                role="status"
+                data-testid="run-notice"
+                onClick={clearNotice}
+              >
+                {notice.value}
+              </p>
+            )}
             <button
               type="button"
               class={startBtnStyle(canStart.value)}
@@ -103,9 +147,19 @@ const heroSelectCarouselContainerStyle = css({
   width: "100%",
 })
 
+const messageStyle = css({
+  margin: 0,
+  fontSize: fontSize.md,
+  lineHeight: 1.5,
+  color: colors.warning,
+  textAlign: "center",
+})
+
 const startWrapStyle = css({
   display: "flex",
-  justifyContent: "center",
+  flexDirection: "column",
+  alignItems: "center",
+  gap: spacing.sm,
   width: "100%",
   paddingBottom: spacing.sm,
 })

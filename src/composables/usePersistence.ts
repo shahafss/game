@@ -1,13 +1,21 @@
 import { Preferences } from "@capacitor/preferences"
-import type { SaveFile, SaveFileV1 } from "@/types/save"
 import type { AccountDto } from "@/types/api"
-import type { AuthRecordV1, TokenSetV1, TokenStore } from "@/types/auth"
-import { createEmptySave, isSaveFileV1, normalizeSave } from "@/types/save"
+import type { AuthRecordV1, DeviceRecordV1, TokenSetV1, TokenStore } from "@/types/auth"
+import { isUuid, randomUuid } from "@/api/uuid"
+import { assertValidRngState } from "@/data/rng"
+import { RUN_STREAM_NAMES } from "@/data/runRandom"
+import type { EndRunRequest, RunClaim, RunEndOutcome } from "@/types/api"
+import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
 
-const SAVE_KEY = "gem-survivor.save.v1"
 const AUTH_KEY = "gem-survivor.auth.v1"
 const TOKENS_KEY = "gem-survivor.tokens.v1"
 const PENDING_LOGOUT_KEY = "gem-survivor.pending-logout.v1"
+const DEVICE_KEY = "gem-survivor.device.v1"
+const ACTIVE_RUN_KEY = "gem-survivor.active-run.v1"
+// Left by versions before feature 007. The save is never parsed or sent anywhere (FR-027): its
+// presence only triggers the fresh-start notice. Nothing reads the hero key anymore.
+const LEGACY_SAVE_KEY = "gem-survivor.save.v1"
+const LEGACY_HERO_KEY = "gem-survivor.hero"
 
 const hasLocalStorage = (): boolean => {
   try {
@@ -53,84 +61,10 @@ const clearRaw = async (key: string): Promise<void> => {
   }
 }
 
-export const loadSave = async (): Promise<SaveFileV1> => {
-  const raw = await readRaw(SAVE_KEY)
-  if (raw === null) return createEmptySave()
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    if (isSaveFileV1(parsed)) return normalizeSave(parsed)
-  } catch {
-    // fall through to empty save
-  }
-  return createEmptySave()
-}
-
-export const persistSave = async (save: SaveFile): Promise<void> => {
-  const serialized = JSON.stringify(save)
-  await writeRaw(SAVE_KEY, serialized)
-}
-
-export const wipeSave = async (): Promise<void> => {
-  await clearRaw(SAVE_KEY)
-}
-
-export interface DebouncedSaver {
-  /**
-   * Stage a save. Accepts a builder thunk so the (potentially expensive)
-   * snapshot is only constructed once at flush time, even when schedule()
-   * is called many times within the debounce window — e.g. during a flurry
-   * of equip/unequip operations.
-   */
-  schedule: (build: () => SaveFile) => void
-  flush: () => Promise<void>
-  cancel: () => void
-}
-
-export const createDebouncedSaver = (delayMs = 250): DebouncedSaver => {
-  let timer: ReturnType<typeof setTimeout> | null = null
-  let pendingBuild: (() => SaveFile) | null = null
-  let flushing: Promise<void> | null = null
-
-  const runFlush = async (): Promise<void> => {
-    if (pendingBuild === null) return
-    const build = pendingBuild
-    pendingBuild = null
-    await persistSave(build())
-  }
-
-  const schedule = (build: () => SaveFile): void => {
-    pendingBuild = build
-    if (timer !== null) return
-    timer = setTimeout(() => {
-      timer = null
-      flushing = runFlush()
-    }, delayMs)
-  }
-
-  const flush = async (): Promise<void> => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
-    }
-    if (flushing) await flushing
-    await runFlush()
-  }
-
-  const cancel = (): void => {
-    if (timer !== null) {
-      clearTimeout(timer)
-      timer = null
-    }
-    pendingBuild = null
-  }
-
-  return { schedule, flush, cancel }
-}
-
 // ─── Auth record and token store (feature 006, research R11) ─────────────────
 // The auth record is non-secret UI state. The token set is secret and is only reached through
 // the TokenStore interface, so M17 can replace this implementation with Keychain/Keystore.
-// wipeSave() touches none of these keys.
+// The player's progress is not stored here at all: it lives on the server (feature 007).
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0
@@ -140,7 +74,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const createDefaultAuthRecord = (): AuthRecordV1 => ({
   version: 1,
-  welcomeSeen: false,
+  guestReminderSeen: false,
   account: null,
   endedReason: null,
 })
@@ -154,6 +88,8 @@ const normalizeAccount = (value: unknown): AccountDto | null => {
     email: typeof value.email === "string" ? value.email : null,
     emailVerified: value.emailVerified === true,
     createdAt: typeof value.createdAt === "string" ? value.createdAt : "",
+    // Unknown counts as progress, so a guest is never mistaken for an unused account (R11).
+    hasProgress: typeof value.hasProgress === "boolean" ? value.hasProgress : true,
   }
 }
 
@@ -161,9 +97,15 @@ export const normalizeAuthRecord = (value: unknown): AuthRecordV1 => {
   if (!isRecord(value)) return createDefaultAuthRecord()
   return {
     version: 1,
-    welcomeSeen: value.welcomeSeen === true,
+    // A `welcomeSeen` left by feature 006 is ignored here, and so dropped on the next write.
+    guestReminderSeen: value.guestReminderSeen === true,
     account: normalizeAccount(value.account),
-    endedReason: value.endedReason === "expired" ? "expired" : null,
+    endedReason:
+      value.endedReason === "expired" ||
+      value.endedReason === "invalid" ||
+      value.endedReason === "guest"
+        ? value.endedReason
+        : null,
   }
 }
 
@@ -173,7 +115,9 @@ export const normalizeTokenSet = (value: unknown): TokenSetV1 | null => {
   if (!isNonEmptyString(accessToken) || !isNonEmptyString(refreshToken)) return null
   if (!isNonEmptyString(accessTokenExpiresAt)) return null
   if (Number.isNaN(Date.parse(accessTokenExpiresAt))) return null
-  return { version: 1, accessToken, accessTokenExpiresAt, refreshToken }
+  // A set saved before `accountId` existed loads as unknown and gains the id on its next refresh.
+  const accountId = isNonEmptyString(value.accountId) ? value.accountId : null
+  return { version: 1, accessToken, accessTokenExpiresAt, refreshToken, accountId }
 }
 
 const parseJson = (raw: string | null): unknown => {
@@ -215,3 +159,171 @@ export const createPreferencesTokenStore = (): TokenStore => ({
     return pending
   },
 })
+
+// ─── Device record (feature 007, data-model.md) ──────────────────────────────
+// Made once per install. It only tells this install's runs from another device's.
+
+const normalizeDeviceRecord = (value: unknown): DeviceRecordV1 | null => {
+  if (!isRecord(value) || value.version !== 1 || !isUuid(value.deviceKey)) return null
+  return { version: 1, deviceKey: value.deviceKey }
+}
+
+let deviceRecordInFlight: Promise<DeviceRecordV1> | null = null
+
+const readOrCreateDeviceRecord = async (): Promise<DeviceRecordV1> => {
+  const stored = normalizeDeviceRecord(parseJson(await readRaw(DEVICE_KEY)))
+  if (stored !== null) return stored
+  const created: DeviceRecordV1 = { version: 1, deviceKey: randomUuid() }
+  await writeRaw(DEVICE_KEY, JSON.stringify(created))
+  return created
+}
+
+/**
+ * The device record, created on first use. A missing or damaged record is replaced by a new one.
+ * Calls made at the same time share one creation, so a tab never ends up with two keys.
+ */
+export const loadOrCreateDeviceRecord = (): Promise<DeviceRecordV1> => {
+  if (deviceRecordInFlight === null) {
+    deviceRecordInFlight = readOrCreateDeviceRecord().finally(() => {
+      deviceRecordInFlight = null
+    })
+  }
+  return deviceRecordInFlight
+}
+
+// ─── Active run record (feature 007, data-model.md, research R6 and R10) ─────
+// The one run this device is playing, or still has to report. It is the only gameplay data kept on
+// the device, and it holds nothing the server does not already own except what is not yet sent.
+
+const isNonNegativeInteger = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value)
+
+const isRunClaim = (value: unknown): value is RunClaim =>
+  isRecord(value) &&
+  (value.kind === "gear" || value.kind === "elite" || value.kind === "chest") &&
+  isNonNegativeInteger(value.index) &&
+  isNonNegativeInteger(value.wave)
+
+const isRunEndOutcome = (value: unknown): value is RunEndOutcome =>
+  value === "victory" || value === "death" || value === "surrender"
+
+const isEndRunRequest = (value: unknown): value is EndRunRequest =>
+  isRecord(value) &&
+  isNonEmptyString(value.requestId) &&
+  isRunEndOutcome(value.outcome) &&
+  isNonNegativeInteger(value.survivedWaves) &&
+  isFiniteNumber(value.killGold) &&
+  value.killGold >= 0
+
+const hasValidRngStreams = (value: unknown): boolean => {
+  if (!isRecord(value)) return false
+  try {
+    for (const name of RUN_STREAM_NAMES) assertValidRngState(value[name])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Checks the parts of a snapshot a restore reads. The seeding fields are required: without them
+ * `RunScene` could not continue the run's numbers, so such a record is not resumable.
+ */
+const isMidRunSnapshot = (value: unknown): value is MidRunSnapshot => {
+  if (!isRecord(value)) return false
+  const { heroPosition } = value
+  return (
+    isNonEmptyString(value.stageId) &&
+    isNonEmptyString(value.difficulty) &&
+    isFiniteNumber(value.elapsedTime) &&
+    isRecord(heroPosition) &&
+    isFiniteNumber(heroPosition.x) &&
+    isFiniteNumber(heroPosition.y) &&
+    isFiniteNumber(value.currentHp) &&
+    isFiniteNumber(value.currentXp) &&
+    isNonNegativeInteger(value.currentLevel) &&
+    isFiniteNumber(value.collectedGold) &&
+    isNonNegativeInteger(value.currentWave) &&
+    Array.isArray(value.activeUpgrades) &&
+    Array.isArray(value.enemies) &&
+    Array.isArray(value.loot) &&
+    (value.pendingLevelUpChoices === null || Array.isArray(value.pendingLevelUpChoices)) &&
+    hasValidRngStreams(value.rngState) &&
+    isNonNegativeInteger(value.nextGearDropIndex) &&
+    isNonNegativeInteger(value.nextEliteDropIndex) &&
+    isNonNegativeInteger(value.nextChestIndex)
+  )
+}
+
+/** The record if it is valid, otherwise null (the caller then deletes it and resumes nothing). */
+export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | null => {
+  if (!isRecord(value) || value.version !== 1) return null
+  const { accountId, runId, seed, status, snapshot, pendingClaims, confirmedClaimKeys, pendingEnd } =
+    value
+  if (!isNonEmptyString(accountId) || !isNonEmptyString(runId) || !isNonEmptyString(seed)) {
+    return null
+  }
+  if (status !== "running" && status !== "ending") return null
+  if (snapshot !== null && !isMidRunSnapshot(snapshot)) return null
+  if (!Array.isArray(pendingClaims) || !pendingClaims.every(isRunClaim)) return null
+  if (!Array.isArray(confirmedClaimKeys) || !confirmedClaimKeys.every(isNonEmptyString)) return null
+  if (pendingEnd !== null && !isEndRunRequest(pendingEnd)) return null
+  return {
+    version: 1,
+    accountId,
+    runId,
+    seed,
+    status,
+    snapshot,
+    pendingClaims,
+    confirmedClaimKeys,
+    pendingEnd,
+  }
+}
+
+/** The stored record, or null when there is none or it is damaged (a damaged one is deleted). */
+export const loadActiveRunRecord = async (): Promise<ActiveRunRecordV1 | null> => {
+  const raw = await readRaw(ACTIVE_RUN_KEY)
+  if (raw === null) return null
+  const record = normalizeActiveRunRecord(parseJson(raw))
+  if (record === null) await clearRaw(ACTIVE_RUN_KEY)
+  return record
+}
+
+export const saveActiveRunRecord = (record: ActiveRunRecordV1): Promise<void> =>
+  writeRaw(ACTIVE_RUN_KEY, JSON.stringify(record))
+
+export const clearActiveRunRecord = (): Promise<void> => clearRaw(ACTIVE_RUN_KEY)
+
+// ─── Legacy save (feature 007, FR-027, research R10) ─────────────────────────
+// Storage can throw (private mode, blocked storage): every call here swallows that, so a broken
+// store never blocks the launch. No flag is kept: the notice shows until the save is deleted.
+
+export const hasLegacySave = async (): Promise<boolean> => {
+  try {
+    return (await readRaw(LEGACY_SAVE_KEY)) !== null
+  } catch {
+    return false
+  }
+}
+
+/** Nothing reads this key after feature 007, so it goes at every launch. */
+export const deleteLegacyHeroKey = async (): Promise<void> => {
+  try {
+    await clearRaw(LEGACY_HERO_KEY)
+  } catch {
+    // ignore: a key that cannot be removed is harmless
+  }
+}
+
+export const deleteLegacySave = async (): Promise<void> => {
+  try {
+    await clearRaw(LEGACY_SAVE_KEY)
+  } catch {
+    // ignore: the notice shows again on the next launch
+  }
+  await deleteLegacyHeroKey()
+}

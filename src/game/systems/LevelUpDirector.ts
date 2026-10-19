@@ -5,7 +5,9 @@ import { SKILL_CATALOG } from "@/data/skills.catalog"
 import { toSkillCardId } from "@/types/ids"
 import type { Player } from "@/game/entities/Player"
 import type { SkillCard } from "@/types/skills"
+import type { Rng } from "@/data/rng"
 import type { WeaponRegistry } from "@/game/systems/CombatSystem"
+import { PauseReasons } from "@/game/systems/PauseReasons"
 
 /** XP required = XP_BASE × XP_GROWTH^(level-1)  (level 1 → 10 xp) */
 const XP_BASE = 10
@@ -20,9 +22,10 @@ const OFFER_COUNT = 3
  *
  * Flow:
  *   XpSystem.collectGem → addXp(n) → threshold met → triggerLevelUp()
- *   → scene.pause() + run:levelup-offer
+ *   → pause reason "levelUp" + run:levelup-offer
  *   → Vue LevelUpModal → cmd:select-levelup-card
- *   → applySkill() → level++ → scene.resume() + run:levelup-applied
+ *   → applySkill() → level++ → clears "levelUp" (the scene resumes only if no other pause
+ *     reason is set) + run:levelup-applied
  *
  * Skill levelling (M11):
  *   pickedSkills tracks which cardKeys have been picked and at what level.
@@ -32,9 +35,10 @@ const OFFER_COUNT = 3
  *   emits run:skill-mega + run:weapons-changed.
  */
 export class LevelUpDirector {
-  private readonly scene: Phaser.Scene
+  private readonly pauseReasons: PauseReasons
   private readonly player: Player
   private readonly weaponRegistry: WeaponRegistry
+  private readonly random: Rng
   private readonly onBeforeResume: () => void
   private readonly onLevelUpTriggered?: () => void
 
@@ -56,6 +60,7 @@ export class LevelUpDirector {
     scene: Phaser.Scene,
     player: Player,
     weaponRegistry: WeaponRegistry,
+    random: Rng,
     onBeforeResume: () => void,
     initialState?: {
       level: number
@@ -63,11 +68,13 @@ export class LevelUpDirector {
       upgrades: ReadonlyArray<string>
       pendingChoiceKeys?: ReadonlyArray<string> | null
     },
-    onLevelUpTriggered?: () => void
+    onLevelUpTriggered?: () => void,
+    pauseReasons?: PauseReasons
   ) {
-    this.scene = scene
+    this.pauseReasons = pauseReasons ?? new PauseReasons(scene)
     this.player = player
     this.weaponRegistry = weaponRegistry
+    this.random = random
     this.onBeforeResume = onBeforeResume
     this.onLevelUpTriggered = onLevelUpTriggered
 
@@ -189,7 +196,7 @@ export class LevelUpDirector {
       return
     }
 
-    this.scene.scene.pause()
+    this.pauseReasons.set("levelUp")
     phaserBridge.emit("run:levelup-offer", { cards })
   }
 
@@ -210,7 +217,7 @@ export class LevelUpDirector {
     // is persisted atomically with the correct game state.
     this.onLevelUpTriggered?.()
 
-    this.scene.scene.pause()
+    this.pauseReasons.set("levelUp")
     phaserBridge.emit("run:levelup-offer", { cards })
   }
 
@@ -241,7 +248,7 @@ export class LevelUpDirector {
     phaserBridge.emit("run:levelup-applied", { cardKey })
     this.emitXpNow()
     this.onBeforeResume()
-    this.scene.scene.resume()
+    this.pauseReasons.clear("levelUp")
   }
 
   private applySkill(cardKey: string, silent = false): void {
@@ -377,7 +384,7 @@ export class LevelUpDirector {
 
     for (let i = 0; i < count && pool.length > 0; i++) {
       const totalWeight = pool.reduce((sum, c) => sum + c.weight, 0)
-      let roll = Math.random() * totalWeight
+      let roll = this.random() * totalWeight
 
       for (let j = 0; j < pool.length; j++) {
         roll -= pool[j].weight

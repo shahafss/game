@@ -1,19 +1,24 @@
 /**
  * Run loot — whole-run ledger and reload-safe grants (feature 005).
  * Items are spawned with known ids (never count items: natural enemy drops can be collected
- * while a spec runs) and matched by `id`.
+ * while a spec runs) and matched by `id` in the run's own ledger and lists. The player's state
+ * lives on the server (feature 007): an item spawned with an explicit item is a debug drop, which
+ * the server grants as a new item with its own id (`POST /dev/runs/:id/claim-debug-item`, not
+ * idempotent), so the server side is matched by base and rarity. A drop spawned without an item
+ * and a chest are claimed normally (`POST /runs/:id/claims`) and granted by the server from the
+ * run's seed. Exactness comes from counting requests: `spyOnClaims` records every claim request
+ * and response, so "granted once" means one request and the server holding what the responses
+ * said, independent of natural drops.
  */
 
 import type { BridgeEventMap } from "../../src/types/events"
 import type { MidRunSnapshot } from "../../src/types/save"
 import { getBridge } from "../support/bridge"
-import {
-  buildGearItem,
-  buildSeedRunSnapshot,
-  buildSeedSave,
-  readSave,
-  seedSave,
-} from "../support/storage"
+import { buildGearItem, buildSeedRunSnapshot, readActiveRunRecord } from "../support/storage"
+import type { DevClaimDebugItemRequest, RunClaim, RunClaimResponse } from "../../src/types/api"
+import type { ItemId } from "../../src/types/ids"
+import type { Item } from "../../src/types/item"
+import { seedResumableRun, waitForPlayerState } from "../support/server"
 
 const RUN_ENDED_TIMEOUT_MS = 10000
 const CHEST_POSITION_TOLERANCE_PX = 1
@@ -22,40 +27,165 @@ const HERO_POSITION_TOLERANCE_PX = 5
 // Outside the 80 px pickup radius, so the chest stays closed while the spec runs.
 const FAR_CHEST_OFFSET_PX = 250
 
+const CLAIM_WAIT_MS = 15000
+// A chest spills 2-3 items.
+const MIN_CHEST_ITEMS = 2
+const MAX_CHEST_ITEMS = 3
+
+interface ItemKind {
+  baseId: string
+  rarity: string
+}
+
+const isSameKind = (first: ItemKind, second: ItemKind): boolean =>
+  first.baseId === second.baseId && first.rarity === second.rarity
+
+/** How many items of this base and rarity an inventory holds. */
+const countKind = (inventory: ReadonlyArray<ItemKind>, item: ItemKind): number =>
+  inventory.filter((owned) => isSameKind(owned, item)).length
+
+interface ClaimRecord {
+  request: RunClaim
+  response: RunClaimResponse
+}
+
+/** Every claim request the app sent to the server since the spy was set up. */
+interface ClaimSpy {
+  /** Bodies of `claim-debug-item` requests (a resend would create a second item). */
+  debugRequests: DevClaimDebugItemRequest[]
+  /** Normal claims that got a response. */
+  claims: ClaimRecord[]
+}
+
+/** Records (without stubbing) the debug-item and normal claim requests. Call before the run starts. */
+const spyOnClaims = (): ClaimSpy => {
+  const spy: ClaimSpy = { debugRequests: [], claims: [] }
+  cy.intercept("POST", "**/dev/runs/*/claim-debug-item", (request) => {
+    spy.debugRequests.push(request.body as DevClaimDebugItemRequest)
+  })
+  cy.intercept("POST", "**/runs/*/claims", (request) => {
+    const claimRequest = request.body as RunClaim
+    request.continue((response) => {
+      const body = response.body as Partial<RunClaimResponse> | undefined
+      if (body !== undefined && Array.isArray(body.items)) {
+        spy.claims.push({ request: claimRequest, response: body as RunClaimResponse })
+      }
+    })
+  })
+  return spy
+}
+
+/** Every item the server granted through claims: a repeated claim answers with the same ids, kept once. */
+const claimedItems = (spy: ClaimSpy): Item[] => {
+  const byId = new Map<string, Item>()
+  spy.claims.forEach((claim) => claim.response.items.forEach((item) => byId.set(item.id, item)))
+  return [...byId.values()]
+}
+
+const chestClaims = (spy: ClaimSpy): ClaimRecord[] =>
+  spy.claims.filter((claim) => claim.request.kind === "chest")
+
+/** What the server must hold of this base and rarity: the baseline, one per debug request, plus claimed items. */
+const expectedServerCount = (
+  spy: ClaimSpy,
+  baselineInventory: ReadonlyArray<ItemKind>,
+  item: ItemKind
+): number =>
+  countKind(baselineInventory, item) +
+  spy.debugRequests.filter((request) => isSameKind(request, item)).length +
+  countKind(claimedItems(spy), item)
+
+/** The player's gold and inventory when a test begins; read it with `readBaseline`. */
+interface Baseline {
+  gold: number
+  inventory: ReadonlyArray<Item>
+}
+
+const readBaseline = (): Baseline => {
+  const baseline: Baseline = { gold: 0, inventory: [] }
+  cy.playerState().then((state) => {
+    baseline.gold = state.gold
+    baseline.inventory = state.inventory
+  })
+  return baseline
+}
+
+/** Waits until the spy saw this many debug-item requests, then checks it is exactly that many. */
+const waitForDebugRequests = (spy: ClaimSpy, count: number): void => {
+  cy.wrap(spy, { timeout: CLAIM_WAIT_MS }).should((recorded) => {
+    expect(recorded.debugRequests, "claim-debug-item requests").to.have.length(count)
+  })
+}
+
+/** Waits for the chests' claims; yields nothing, read them with `chestClaims`. */
+const waitForChestClaims = (spy: ClaimSpy, count: number): void => {
+  cy.wrap(spy, { timeout: CLAIM_WAIT_MS }).should((recorded) => {
+    expect(chestClaims(recorded), "answered chest claims").to.have.length(count)
+  })
+}
+
 describe("Run loot — ledger and reload-safe grants", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
   })
 
   it("keeps the whole-run loot across a reload and reports it in the run result", () => {
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave()) })
+    const claimSpy = spyOnClaims()
+    const baseline = readBaseline()
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
 
-    // A gear drop at the hero is collected at once (inside the collect radius); wait for it to reach the stored inventory.
+    // A gear drop at the hero is collected at once (inside the collect radius); wait for the
+    // server to grant it (a debug item: matched by base and rarity).
     const ledgerItem = buildGearItem("e2e-ledger")
     cy.spawnLoot("gear", 0, 0, ledgerItem)
-    cy.window().should((win) => {
-      const inventoryIds = (readSave(win)?.inventory ?? []).map((item) => item.id as string)
-      expect(inventoryIds, "stored inventory ids").to.include("e2e-ledger")
+    waitForDebugRequests(claimSpy, 1)
+    cy.then(() => {
+      expect(claimSpy.debugRequests[0], "the debug item that was sent").to.deep.equal({
+        baseId: ledgerItem.baseId,
+        rarity: ledgerItem.rarity,
+      })
     })
+    waitForPlayerState(
+      (state) =>
+        countKind(state.inventory, ledgerItem) ===
+        expectedServerCount(claimSpy, baseline.inventory, ledgerItem),
+      "the ledger item in the server inventory"
+    )
 
     // Only chests grant gold mid-run (kill gold is applied at run end), so a rise is the chest's.
-    const gold = { before: 0, chest: 0 }
-    cy.window().then((win) => {
-      gold.before = readSave(win)?.gold ?? 0
+    // The chest claim grants the whole chest on opening: its gold and all of its spilled items.
+    const before = { gold: 0 }
+    const gold = { chest: 0 }
+    cy.playerState().then((state) => {
+      before.gold = state.gold
     })
     cy.spawnLoot("chest", 0, 0)
-    cy.window().should((win) => {
-      const storedGold = readSave(win)?.gold ?? 0
-      expect(storedGold, "stored gold after the chest opened").to.be.greaterThan(gold.before)
-      gold.chest = storedGold - gold.before
+    waitForChestClaims(claimSpy, 1)
+    cy.then(() => {
+      const [chestClaim] = chestClaims(claimSpy)
+      gold.chest = chestClaim.response.gold
+      expect(chestClaim.response.repeat, "the chest claim is the first of its kind").to.equal(false)
+      expect(chestClaim.response.items.length, "items the chest claim granted").to.be.within(
+        MIN_CHEST_ITEMS,
+        MAX_CHEST_ITEMS
+      )
+      expect(gold.chest, "gold the chest claim granted").to.be.greaterThan(0)
+      waitForPlayerState(
+        (state) =>
+          state.gold === before.gold + chestClaim.response.gold &&
+          chestClaim.response.items.every((granted) =>
+            state.inventory.some((owned) => owned.id === granted.id)
+          ),
+        "the chest's gold and all of its items on the server"
+      )
     })
 
     // The ledger is part of the stored run.
     cy.waitForHeartbeat()
     cy.window().should((win) => {
-      const collected = readSave(win)?.activeRun?.collectedLoot
+      const collected = readActiveRunRecord(win)?.snapshot?.collectedLoot
       expect(collected, "stored collectedLoot").to.not.equal(undefined)
       const itemIds = (collected?.items ?? []).map((item) => item.id as string)
       expect(itemIds, "stored collectedLoot item ids").to.include("e2e-ledger")
@@ -87,6 +217,22 @@ describe("Run loot — ledger and reload-safe grants", () => {
     cy.get('[data-testid="run-result-return"]').click()
     cy.get('[data-testid="home-root"]').should("be.visible")
 
+    // The server ended the run and keeps what it granted.
+    waitForPlayerState(
+      (state) =>
+        state.activeRunRef === null &&
+        countKind(state.inventory, ledgerItem) ===
+          expectedServerCount(claimSpy, baseline.inventory, ledgerItem),
+      "no active run and exactly the granted ledger items"
+    )
+    // Nothing was sent twice, not even on the resume.
+    cy.then(() => {
+      expect(claimSpy.debugRequests, "claim-debug-item requests in the whole test").to.have.length(
+        1
+      )
+      expect(chestClaims(claimSpy), "chest claims in the whole test").to.have.length(1)
+    })
+
     // A new run starts with an empty ledger.
     cy.startRun({ heroId: "warrior" })
     cy.get("@startSnapshot").then((snapshotRaw) => {
@@ -102,11 +248,11 @@ describe("Run loot — ledger and reload-safe grants", () => {
 
 describe("Run loot — chest persistence", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
   })
 
   it("keeps an unopened chest across a reload at the same position", () => {
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave()) })
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
 
@@ -115,7 +261,7 @@ describe("Run loot — chest persistence", () => {
 
     const savedChest = { x: 0, y: 0 }
     cy.window().should((win) => {
-      const storedChests = (readSave(win)?.activeRun?.loot ?? []).filter(
+      const storedChests = (readActiveRunRecord(win)?.snapshot?.loot ?? []).filter(
         (entry) => entry.type === "chest"
       )
       expect(storedChests, "stored chest entries").to.have.length(1)
@@ -138,7 +284,8 @@ describe("Run loot — chest persistence", () => {
   it("resumes a run saved before the run ledger existed (SC-005)", () => {
     const preLedgerRun = buildSeedRunSnapshot()
     expect(preLedgerRun.collectedLoot, "seeded run has no ledger").to.equal(undefined)
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave({ activeRun: preLedgerRun })) })
+    seedResumableRun(preLedgerRun)
+    cy.visit("/")
     cy.get('[data-testid="resume-run-modal"]').should("be.visible")
     cy.get('[data-testid="resume-run-confirm"]').click()
     cy.get('[data-testid="game-canvas"]').should("be.visible")
@@ -148,12 +295,13 @@ describe("Run loot — chest persistence", () => {
 
 describe("Run loot — hero position", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
   })
 
   it("puts the hero back at the saved position on resume", () => {
     const savedRun = buildSeedRunSnapshot({ heroPosition: { x: 400, y: 300 } })
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave({ activeRun: savedRun })) })
+    seedResumableRun(savedRun)
+    cy.visit("/")
     cy.get('[data-testid="resume-run-modal"]').should("be.visible")
 
     // Captured before the click; beginRun() emits this heartbeat before run:started.
@@ -204,12 +352,13 @@ describe("Run loot — camera on resume", () => {
   }
 
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
   })
 
   it("starts the camera on the restored hero instead of the map centre", () => {
     const savedRun = buildSeedRunSnapshot({ heroPosition: { x: 400, y: 300 } })
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave({ activeRun: savedRun })) })
+    seedResumableRun(savedRun)
+    cy.visit("/")
     cy.get('[data-testid="resume-run-modal"]').should("be.visible")
 
     // Read the camera inside the first heartbeat: beginRun() emits it right after placing the
@@ -272,15 +421,19 @@ describe("Run loot — pickup magnet", () => {
   const gearIdsIn = (snapshot: MidRunSnapshot): string[] =>
     snapshot.loot.flatMap((entry) => (entry.type === "gear" ? [entry.item.id as string] : []))
 
+  let claimSpy: ClaimSpy
+
   beforeEach(() => {
-    cy.clearLocalStorage()
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave()) })
+    cy.newGuestSession()
+    claimSpy = spyOnClaims()
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
   })
 
   it("pulls gear inside the pickup radius to the hero and stores it", () => {
     const near = buildGearItem("e2e-near")
+    const baseline = readBaseline()
     const events = recordLootEvents()
 
     cy.spawnLoot("gear", NEAR_OFFSET_PX, 0, near)
@@ -288,10 +441,14 @@ describe("Run loot — pickup magnet", () => {
     cy.wrap(events, { timeout: MAGNET_WAIT_MS }).should((recorded) => {
       expect(collectedIds(recorded), "collected item ids").to.include("e2e-near")
     })
-    cy.window().should((win) => {
-      const inventoryIds = (readSave(win)?.inventory ?? []).map((item) => item.id as string)
-      expect(inventoryIds, "stored inventory ids").to.include("e2e-near")
-    })
+    // The server grants the debug item (a new item with its own id: matched by base and rarity).
+    waitForDebugRequests(claimSpy, 1)
+    waitForPlayerState(
+      (state) =>
+        countKind(state.inventory, near) ===
+        expectedServerCount(claimSpy, baseline.inventory, near),
+      "the near item in the server inventory"
+    )
   })
 
   it("leaves gear outside the pickup radius on the ground", () => {
@@ -324,8 +481,10 @@ describe("Run loot — pickup magnet", () => {
       baseline.chestY = snapshot.heroPosition.y
     })
     const events = recordLootEvents()
+    const before = readBaseline()
 
     cy.spawnLoot("chest", NEAR_OFFSET_PX, 0)
+    waitForChestClaims(claimSpy, 1)
 
     cy.wrap(events, { timeout: MAGNET_WAIT_MS }).should((recorded) => {
       expect(
@@ -340,9 +499,7 @@ describe("Run loot — pickup magnet", () => {
       expect(chestEntries, "chest entries in the chest's snapshot").to.have.length(0)
 
       const spilledGear = chestEvent.snapshot.loot.flatMap((entry) =>
-        entry.type === "gear" && !baseline.gearIds.includes(entry.item.id as string)
-          ? [entry]
-          : []
+        entry.type === "gear" && !baseline.gearIds.includes(entry.item.id as string) ? [entry] : []
       )
       const spilledCount = spilledGear.length + chestEvent.items.length
       expect(spilledCount, "spilled items").to.be.within(MIN_SPILLED_ITEMS, MAX_SPILLED_ITEMS)
@@ -352,6 +509,24 @@ describe("Run loot — pickup magnet", () => {
           PICKUP_RADIUS_PX + SPILL_POSITION_TOLERANCE_PX
         )
       })
+
+      // The server granted the whole chest when it opened: its gold and every spilled item (the
+      // spill is visual only and is pulled to the hero without a claim of its own). Only chests
+      // grant gold mid-run, so the gold is exact.
+      const [chestClaim] = chestClaims(claimSpy)
+      expect(chestClaims(claimSpy), "chest claims").to.have.length(1)
+      expect(chestClaim.response.repeat, "the chest claim is the first of its kind").to.equal(false)
+      expect(chestClaim.response.items.length, "items the chest claim granted").to.equal(
+        spilledCount
+      )
+      waitForPlayerState(
+        (state) =>
+          state.gold === before.gold + chestEvent.gold &&
+          chestClaim.response.items.every((granted) =>
+            state.inventory.some((owned) => owned.id === granted.id)
+          ),
+        "the chest's gold and its spilled items on the server"
+      )
     })
   })
 })
@@ -374,9 +549,14 @@ describe("Run loot — victory auto-collect", () => {
     pausedSinceVictory: number
   }
 
+  let claimSpy: ClaimSpy
+  let baseline: Baseline
+
   beforeEach(() => {
-    cy.clearLocalStorage()
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave()) })
+    cy.newGuestSession()
+    claimSpy = spyOnClaims()
+    baseline = readBaseline()
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
   })
@@ -426,18 +606,17 @@ describe("Run loot — victory auto-collect", () => {
       getBridge(win).emit("cmd:pause", {})
     })
 
-    cy.wrap(observation, { timeout: RUN_ENDED_TIMEOUT_MS })
-      .its("ended")
-      .should("not.equal", null)
+    cy.wrap(observation, { timeout: RUN_ENDED_TIMEOUT_MS }).its("ended").should("not.equal", null)
     cy.then(() => {
       const ended = observation.ended
       if (ended === null || observation.startedAt === null || observation.endedAt === null) {
         throw new Error("victory did not complete")
       }
       expect(ended.victory, "run:ended victory flag").to.equal(true)
-      expect(observation.endedAt - observation.startedAt, "wall-clock ms to run:ended").to.be.at.most(
-        VICTORY_MAX_WALL_CLOCK_MS
-      )
+      expect(
+        observation.endedAt - observation.startedAt,
+        "wall-clock ms to run:ended"
+      ).to.be.at.most(VICTORY_MAX_WALL_CLOCK_MS)
 
       const chestEvent = observation.lootEvents.find((event) => event.gold > 0)
       if (chestEvent === undefined) throw new Error("the chest never reported its gold")
@@ -463,25 +642,42 @@ describe("Run loot — victory auto-collect", () => {
       expect(victoryItemReports, "reports containing e2e-victory").to.have.length(1)
       expect(victoryItemReports[0].items, "items in the e2e-victory report").to.have.length(1)
 
-      expect(observation.levelUpOffersSinceVictory, "level-up offers during the collect").to.equal(0)
+      expect(observation.levelUpOffersSinceVictory, "level-up offers during the collect").to.equal(
+        0
+      )
       expect(observation.pausedSinceVictory, "run:paused during the collect").to.equal(0)
 
-      cy.window().should((win) => {
-        const save = readSave(win)
-        expect(save?.activeRun, "stored activeRun").to.equal(null)
-        const inventoryIds = (save?.inventory ?? []).map((item) => item.id as string)
-        expectedIds.forEach((expectedId) => {
-          const occurrences = inventoryIds.filter((storedId) => storedId === expectedId).length
-          expect(occurrences, `stored inventory copies of ${expectedId}`).to.equal(1)
-        })
-      })
+      // The run is over on the server and holds exactly what was granted: one debug item (one
+      // request) and the claims' items, the chest's among them. Natural drops are in the claims.
+      expect(claimSpy.debugRequests, "claim-debug-item requests").to.deep.equal([
+        { baseId: victoryItem.baseId, rarity: victoryItem.rarity },
+      ])
+      const [chestClaim] = chestClaims(claimSpy)
+      expect(chestClaims(claimSpy), "chest claims").to.have.length(1)
+      expect(chestClaim.response.repeat, "the chest claim is the first of its kind").to.equal(false)
+      expect(chestClaim.response.items.length, "items the chest claim granted").to.be.within(
+        MIN_CHEST_ITEMS,
+        MAX_CHEST_ITEMS
+      )
+      waitForPlayerState(
+        (state) =>
+          state.activeRunRef === null &&
+          state.inventory.length ===
+            baseline.inventory.length +
+              claimSpy.debugRequests.length +
+              claimedItems(claimSpy).length &&
+          chestClaim.response.items.every((granted) =>
+            state.inventory.some((owned) => owned.id === granted.id)
+          ),
+        "the run ended with the whole haul on the server"
+      )
     })
   })
 })
 
 describe("Run loot — lists and whole-run result", () => {
   const COLLECTED_WAIT_MS = 10000
-  // Far above the level-50 threshold; the save normalizer derives the level from the xp.
+  // Far above the level-50 threshold; the server derives the level from the xp.
   const MAX_LEVEL_HERO_XP = 100000000
   const PAUSE_LIST = '[data-testid="run-items-list"]'
   // Inside the 80 px pickup radius, so the magnet collects it.
@@ -490,6 +686,12 @@ describe("Run loot — lists and whole-run result", () => {
   const GROUND_GEAR_DX = 200
 
   const itemRow = (itemId: string): string => `[data-item-id="${itemId}"]`
+  const DEBUG_ITEM_IDS = ["e2e-a", "e2e-b", "e2e-c"]
+  const kindKey = (item: ItemKind): string => `${item.baseId}:${item.rarity}`
+  const displayName = (item: Item): string => item.baseId.replace(/_/g, " ")
+
+  let claimSpy: ClaimSpy
+  let baseline: Baseline
 
   /** Registers the listener now; the returned promise resolves on the grant that reports `itemId`. */
   const watchCollected = (win: Window, itemId: string): Promise<void> =>
@@ -509,6 +711,23 @@ describe("Run loot — lists and whole-run result", () => {
       collected = watchCollected(win, itemId)
     })
     cy.spawnLoot("gear", NEAR_GEAR_DX, 0, buildGearItem(itemId))
+    cy.then(() => cy.wrap(collected, { timeout: COLLECTED_WAIT_MS }))
+  }
+
+  /** Spawns a drop without an item (claimed normally) next to the hero and waits for its claim. */
+  const collectClaimedGear = (): void => {
+    let collected: Promise<void>
+    cy.window().then((win) => {
+      collected = new Promise<void>((resolve) => {
+        const stop = getBridge(win).on("run:loot-collected", (event) => {
+          if (event.claims.some((claim) => claim.kind === "gear")) {
+            stop()
+            resolve()
+          }
+        })
+      })
+    })
+    cy.spawnLoot("gear", NEAR_GEAR_DX, 0)
     cy.then(() => cy.wrap(collected, { timeout: COLLECTED_WAIT_MS }))
   }
 
@@ -532,13 +751,20 @@ describe("Run loot — lists and whole-run result", () => {
   }
 
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
+    claimSpy = spyOnClaims()
     // A max-level hero keeps the long, paused-and-reloaded run alive.
-    cy.visit("/", {
-      onBeforeLoad: seedSave(
-        buildSeedSave({ heroProgression: { warrior: { xp: MAX_LEVEL_HERO_XP, level: 50 } } })
-      ),
+    // A legendary level-10 vest (equipped) adds the HP the run needs to outlast the pauses.
+    cy.devGrant({
+      heroXp: { warrior: MAX_LEVEL_HERO_XP },
+      items: [{ baseId: "dex_vest", rarity: "legendary", level: 10 }],
+    }).then((state) => {
+      const vest = state.inventory.find((item) => item.rarity === "legendary")
+      expect(vest, "granted vest").to.not.equal(undefined)
+      cy.playerAction({ type: "equip", itemId: vest?.id as ItemId, heroId: "warrior" })
     })
+    baseline = readBaseline()
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
   })
@@ -554,6 +780,8 @@ describe("Run loot — lists and whole-run result", () => {
     // Reload safety (FR-018, SC-006): reload right after the grant, without waiting for the
     // debounce or a heartbeat; the save-on-hide flush must keep the item (FR-025).
     collectGear("e2e-c")
+    // The debug grant is a request of its own; it has left before the page goes away.
+    waitForDebugRequests(claimSpy, DEBUG_ITEM_IDS.length)
     cy.reload()
     cy.get('[data-testid="resume-run-modal"]').should("be.visible")
     ;["e2e-a", "e2e-b", "e2e-c"].forEach((itemId) => {
@@ -578,10 +806,16 @@ describe("Run loot — lists and whole-run result", () => {
     openPause()
     expectListed(["e2e-a", "e2e-b", "e2e-c"])
 
-    // FR-009 lock: loot still on the ground when the run ends is not part of the result.
+    // A drop claimed normally: the server grants it, so the result screen lists it.
     resumeFromPause()
     cy.answerLevelUpIfOpen()
-    cy.spawnLoot("gear", GROUND_GEAR_DX, 0, buildGearItem("e2e-ground"))
+    collectClaimedGear()
+
+    // FR-009 lock: loot still on the ground when the run ends is not part of the result.
+    // The ground item is legendary, so no natural drop can be mistaken for it on the server.
+    cy.answerLevelUpIfOpen()
+    const groundItem: Item = { ...buildGearItem("e2e-ground"), rarity: "legendary" }
+    cy.spawnLoot("gear", GROUND_GEAR_DX, 0, groundItem)
     openPause()
     let ended: Promise<BridgeEventMap["run:ended"]>
     cy.window().then((win) => {
@@ -602,23 +836,61 @@ describe("Run loot — lists and whole-run result", () => {
       expect(rewardIds, "run:ended reward ids").to.not.include("e2e-ground")
     })
 
-    cy.window().should((win) => {
-      const inventoryIds = (readSave(win)?.inventory ?? []).map((item) => item.id as string)
-      ;["e2e-a", "e2e-b", "e2e-c"].forEach((itemId) => {
-        expect(
-          inventoryIds.filter((storedId) => storedId === itemId),
-          `stored inventory copies of ${itemId}`
-        ).to.have.length(1)
-      })
-      expect(inventoryIds, "stored inventory ids").to.not.include("e2e-ground")
+    // The server holds exactly the three debug items (one request each, also after the reload and
+    // the resume) and the claimed items; the ground item was never sent, so never granted.
+    cy.then(() => {
+      expect(claimSpy.debugRequests.map(kindKey).sort(), "claim-debug-item requests").to.deep.equal(
+        DEBUG_ITEM_IDS.map((itemId) => kindKey(buildGearItem(itemId))).sort()
+      )
+      expect(
+        claimSpy.debugRequests.some((request) => isSameKind(request, groundItem)),
+        "a claim-debug-item request for the ground item"
+      ).to.equal(false)
+      expect(
+        claimedItems(claimSpy).some((item) => isSameKind(item, groundItem)),
+        "a normal claim that granted the ground item's kind"
+      ).to.equal(false)
     })
+    waitForPlayerState(
+      (state) =>
+        state.activeRunRef === null &&
+        DEBUG_ITEM_IDS.every((itemId) => {
+          const debugItem = buildGearItem(itemId)
+          return (
+            countKind(state.inventory, debugItem) ===
+            expectedServerCount(claimSpy, baseline.inventory, debugItem)
+          )
+        }) &&
+        countKind(state.inventory, groundItem) === countKind(baseline.inventory, groundItem),
+      "no active run, the three debug items once each and no ground item"
+    )
 
+    // The result screen shows what the server's claims granted (a debug item is not a run
+    // claim, so the claimed drop above stands in for the old name check of e2e-a, e2e-b, e2e-c).
     cy.get('[data-testid="run-result-modal"]').should("be.visible")
-    ;["e2e-a", "e2e-b", "e2e-c"].forEach((itemId) => {
-      const itemName = buildGearItem(itemId).baseId.replace(/_/g, " ")
-      cy.get('[data-testid="run-result-modal"]').should("contain.text", itemName)
+    cy.get('[data-testid="run-result-items"]').should(($grid) => {
+      const granted = claimedItems(claimSpy)
+      expect(granted.length, "items the claims granted").to.be.at.least(1)
+      granted.forEach((item) => {
+        expect($grid.text(), `result items include ${item.id}`).to.contain(displayName(item))
+      })
+      expect($grid.children().length, "cards in the result").to.equal(granted.length)
+      const legendaryCards = $grid
+        .children()
+        .filter((_index, card) => card.textContent?.includes("Legendary") === true)
+      expect(legendaryCards.length, "legendary cards in the result").to.equal(
+        granted.filter((item) => item.rarity === "legendary").length
+      )
     })
   })
+})
+
+describe("Run loot — result with many items", () => {
+  // Enough chests for well over 15 items (a chest spills 2-3).
+  const CHEST_COUNT = 8
+  const MANY_ITEMS = 15
+  const CHEST_SPACING_PX = 4
+
   const RESULT_VIEWPORTS = [
     { name: "portrait phone 390x844", width: 390, height: 844 },
     // Short screen: the panel is taller than the room, so only auto-margin centring keeps its top reachable.
@@ -627,24 +899,40 @@ describe("Run loot — lists and whole-run result", () => {
 
   RESULT_VIEWPORTS.forEach(({ name, width, height }) => {
     it(`keeps the Stage Cleared title and the action button reachable with many items (${name})`, () => {
-      const MANY_ITEMS = 15
+      cy.newGuestSession()
+      const claimSpy = spyOnClaims()
       cy.viewport(width, height)
-      cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave()) })
+      cy.visit("/")
       cy.get('[data-testid="home-root"]').should("be.visible")
       cy.startRun({ heroId: "warrior" })
 
-      const items = Array.from({ length: MANY_ITEMS }, (_, index) =>
-        buildGearItem(`e2e-many-${index}`)
-      )
+      // The result screen shows what the server granted for the run's claims, so the items come
+      // from chests (claimed normally): all of them are opened at once next to the hero.
+      cy.answerLevelUpIfOpen()
       cy.window().then((win) => {
-        getBridge(win).emit("run:ended", {
-          survivedWaves: 5,
-          victory: true,
-          stageId: null,
-          killGold: 0,
-          rewards: { currency: {}, items, xp: 0 },
-        })
+        for (let chestIndex = 0; chestIndex < CHEST_COUNT; chestIndex++) {
+          getBridge(win).emit("cmd:debug-spawn-loot", {
+            kind: "chest",
+            dx: chestIndex * CHEST_SPACING_PX,
+            dy: 0,
+          })
+        }
       })
+      // A spawn that a pause swallowed would leave a chest claim missing and fail here, loudly.
+      waitForChestClaims(claimSpy, CHEST_COUNT)
+      cy.then(() => {
+        const granted = chestClaims(claimSpy).flatMap((claim) => claim.response.items)
+        expect(granted.length, "items the chest claims granted").to.be.greaterThan(MANY_ITEMS)
+        chestClaims(claimSpy).forEach((claim) => {
+          expect(claim.response.repeat, "a chest claim made its grant before").to.equal(false)
+        })
+        waitForPlayerState(
+          (state) => granted.every((item) => state.inventory.some((owned) => owned.id === item.id)),
+          "every chest item on the server"
+        )
+      })
+
+      cy.triggerVictory()
 
       cy.get('[data-testid="run-result-modal"]').should("be.visible")
       cy.contains("h2", "Stage Cleared")

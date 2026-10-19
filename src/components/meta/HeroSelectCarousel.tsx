@@ -1,6 +1,8 @@
 import { defineComponent, ref, computed, nextTick, watch } from "vue"
 import { css, cx, keyframes } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { HERO_CONFIGS, heroLevelProgress } from "@/data/heroes.config"
 import { colors, radius, spacing, transition } from "@/styles/tokens"
 
@@ -78,6 +80,7 @@ export const HeroSelectCarousel = defineComponent({
   name: "HeroSelectCarousel",
   setup() {
     const game = useGameState()
+    const actions = usePlayerActions()
 
     // Level and XP progress per hero; the render function only reads this map.
     const heroViews = computed<Record<string, HeroCardView>>(() => {
@@ -96,7 +99,7 @@ export const HeroSelectCarousel = defineComponent({
 
     const initialIdx = Math.max(
       0,
-      HERO_CONFIGS.findIndex((h) => h.id === game.state.selectedHeroId)
+      HERO_CONFIGS.findIndex((h) => h.id === game.shownHeroId.value)
     )
 
     // Points into displayItems; kept in the middle copy (N … 2N-1)
@@ -111,28 +114,59 @@ export const HeroSelectCarousel = defineComponent({
     // Derivation: center index i → translateX = (1 - i) / TOTAL * 100%
     const translatePct = computed(() => `${((1 - currentIndex.value) / TOTAL) * 100}%`)
 
-    function goToIndex(i: number): void {
+    // Moves the strip to the shown hero (the server's hero, or the browsed one while view-only)
+    // with the normal transition. Does nothing when the strip is already on it (no transition
+    // would end, so `isAnimating` would stay set).
+    function showServerHero(): void {
+      const shownHeroId = game.shownHeroId.value
+      const heroIdx = HERO_CONFIGS.findIndex((hero) => hero.id === shownHeroId)
+      if (heroIdx < 0) return
+      if (displayItems[currentIndex.value].id === shownHeroId) return
+      isAnimating.value = true
+      withTransition.value = true
+      currentIndex.value = N + heroIdx
+    }
+
+    async function goToIndex(i: number): Promise<void> {
       if (i === currentIndex.value || isAnimating.value) return
+      const indexBeforeTap = currentIndex.value
       isAnimating.value = true
       withTransition.value = true
       currentIndex.value = i
-      game.setSelectedHero(displayItems[i].id)
+      // While view-only the strip browses silently: the browsed hero is shown locally, nothing is
+      // sent and there is no message, the banner is the only notice (user decision 2026-10-18).
+      if (game.runElsewhere.value) {
+        game.browseHero(displayItems[i].id)
+        return
+      }
+      // Shows the hero at once; the server confirms it, last intent wins (R7).
+      const outcome = await actions.selectHero(displayItems[i].id)
+      // View-only began while the request was out: outcomes are ignored (user decision A).
+      if (outcome.ok || game.runElsewhere.value) return
+      // A refusal that never reaches the server (offline, not ready, stale) leaves the state
+      // unchanged, so no state watch fires: put the strip back on the server's hero. A server
+      // refusal already snaps back through the selection watch.
+      showServerHero()
+      // A refusal answered on the spot (offline, not ready) that leaves the strip on the index it
+      // started from started no transition, so no `transitionend` will clear the flag; clear it
+      // here or every later tap is ignored. A server or stale refusal (that request did reach the
+      // server, and the state watch or hydration moves the strip) stays with `transitionend`.
+      const answeredOnTheSpot = outcome.kind === "offline" || outcome.kind === "not-ready"
+      if (answeredOnTheSpot && currentIndex.value === indexBeforeTap) isAnimating.value = false
     }
 
-    // When hydration completes, silently jump the strip to the correct hero position.
-    // The sync read usually makes this a no-op; it only fires if async storage
-    // (Capacitor Preferences) had a different hero than localStorage.
+    // When the state arrives (hydration), silently jump the strip to the server's hero. This only
+    // reads state: hydration never sends an action (R7).
     watch(
       () => game.isReady.value,
       (ready) => {
         if (!ready) return
-        const heroIdx = HERO_CONFIGS.findIndex((h) => h.id === game.state.selectedHeroId)
+        const heroIdx = HERO_CONFIGS.findIndex((h) => h.id === game.shownHeroId.value)
         const targetIndex = N + Math.max(0, heroIdx)
         if (currentIndex.value === targetIndex) return
         isAnimating.value = false
         withTransition.value = false
         currentIndex.value = targetIndex
-        game.setSelectedHero(displayItems[targetIndex].id)
         nextTick(() => {
           void stripRef.value?.offsetHeight
           requestAnimationFrame(() => {
@@ -141,6 +175,28 @@ export const HeroSelectCarousel = defineComponent({
             })
           })
         })
+      }
+    )
+
+    // The shown hero can change without a tap: a refused selection goes back, a fresh state
+    // arrives, or view-only ends and the browsed hero resets. Move the strip to it with the normal
+    // transition. A tap already moved the strip, so it finds the strip on the hero and does
+    // nothing. While view-only, selection changes are ignored (user decision A).
+    watch(
+      () => game.shownHeroId.value,
+      () => {
+        if (!game.isReady.value || game.runElsewhere.value) return
+        showServerHero()
+      }
+    )
+
+    // While view-only the strip browses freely. When the lobby is usable again it goes back to the
+    // server's hero, which has not changed, so the watch above does not fire.
+    watch(
+      () => game.runElsewhere.value,
+      (runElsewhere) => {
+        if (runElsewhere || !game.isReady.value) return
+        showServerHero()
       }
     )
 
@@ -182,7 +238,11 @@ export const HeroSelectCarousel = defineComponent({
       const freeze = !withTransition.value
 
       return (
-        <div class={viewportStyle} data-component="hero-select-carousel">
+        <div
+          class={viewportStyle}
+          data-component="hero-select-carousel"
+          data-pending={actions.isPending("hero")}
+        >
           <div
             ref={stripRef}
             class={stripStyle}
@@ -210,7 +270,7 @@ export const HeroSelectCarousel = defineComponent({
                   <button
                     type="button"
                     class={cx(cardStyle(theme, isCenter, freeze), isCenter ? glowCenterClass : "")}
-                    onClick={() => goToIndex(i)}
+                    onClick={() => void goToIndex(i)}
                     aria-label={`Select ${hero.name}`}
                     aria-pressed={isCenter}
                     tabindex={isCenter ? 0 : -1}
@@ -265,6 +325,7 @@ export const HeroSelectCarousel = defineComponent({
               )
             })}
           </div>
+          <PlayerActionNotice scope="hero" />
         </div>
       )
     }

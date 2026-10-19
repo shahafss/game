@@ -1,39 +1,28 @@
 import { computed, reactive, readonly, ref, toRaw, watch } from "vue"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
+import { toStageId } from "@/types/ids"
 import type { CurrencyDelta } from "@/types/currency"
 import type { CharacterStats } from "@/types/character"
-import type { SaveFileV1, HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
-import { createEmptySave, DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
+import type { HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
+import { DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
+import type { ActiveRunRefDto, PlayerStateDto } from "@/types/api"
 import type { Difficulty } from "@/types/stages"
 import { ITEM_CATALOG } from "@/data/items.catalog"
-import { createItem, type CreateItemOptions } from "@/data/itemFactory"
+import type { HeroEquipment } from "@/data/equipment.rules"
 import {
   getHeroConfig,
-  heroLevelFromXp,
   heroLevelBonusFromXp,
   DEFAULT_HERO_ID,
 } from "@/data/heroes.config"
-import { loadSave, persistSave, wipeSave, createDebouncedSaver } from "@/composables/usePersistence"
+import { getPlayerState } from "@/api/player"
 import { computeCharacterStats } from "@/composables/useCharacterStats"
+import { useConnection } from "@/composables/useConnection"
 
-// ─── Hero quick-sync ──────────────────────────────────────────────────────────
-// A dedicated synchronous localStorage key for selectedHeroId only.
-// The full save uses Capacitor Preferences (async), which means components
-// that mount before hydration completes always saw DEFAULT_HERO_ID.
-// This key is written on every hero change and read synchronously at module
-// init, so the initial reactive state is correct before any component mounts.
-
-const HERO_SYNC_KEY = "gem-survivor.hero"
-
-function readHeroSync(): string {
-  if (typeof window === "undefined") return DEFAULT_HERO_ID
-  try {
-    return window.localStorage?.getItem(HERO_SYNC_KEY) ?? DEFAULT_HERO_ID
-  } catch {
-    return DEFAULT_HERO_ID
-  }
-}
+// The in-memory copy of the player's server-owned state (feature 007, research R8, Principle II).
+// Nothing is saved on the device: the server fills this copy (`applyServerState`, `refresh`) and
+// the lobby changes it only through `usePlayerActions`. The run-side writers further down are
+// temporary, in-memory only, and go away when the server takes over the run (T040).
 
 interface GameStateContainer {
   gold: number
@@ -47,11 +36,14 @@ interface GameStateContainer {
   /** heroId → nodeId → unlocked */
   skillTree: Record<string, Record<string, boolean>>
   highestWave: number
-  updatedAt: number
   unlockedStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
+  /** The in-memory copy of the current run's snapshot (the client's own, not the server's). */
   activeRun: MidRunSnapshot | null
+  /** The server's active run for this account, with whether this device started it. */
+  activeRunRef: ActiveRunRefDto | null
+  hasProgress: boolean
 }
 
 interface GameStateSnapshot {
@@ -74,22 +66,56 @@ interface GameStateSnapshot {
 
 type Listener = (snapshot: GameStateSnapshot) => void
 
-const initial: GameStateContainer = {
-  ...createEmptySave(),
+/** A new account's state, before the server has said anything. */
+const createBlankState = (): GameStateContainer => ({
+  gold: 0,
+  diamonds: 0,
   passivePoints: 0,
-  selectedHeroId: readHeroSync(),
+  inventory: [],
+  heroEquipment: {},
+  selectedHeroId: DEFAULT_HERO_ID,
   heroProgression: {},
   skillTree: {},
+  highestWave: 0,
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
   activeRun: null,
-}
+  activeRunRef: null,
+  hasProgress: false,
+})
 
-const state = reactive<GameStateContainer>(initial)
+const state = reactive<GameStateContainer>(createBlankState())
+/** True once the server's state for the signed-in account has been applied. */
 const isReady = ref(false)
+/** True after a state fetch failed and until the next fetch starts (the connection screen's Retry). */
+const loadFailed = ref(false)
 const listeners = new Set<Listener>()
-const saver = createDebouncedSaver(250)
+
+/**
+ * Bumped by `clearState`. A request that started under an older epoch belongs to an account that
+ * is gone, so its answer is dropped (FR-021, FR-023).
+ */
+let stateEpoch = 0
+/**
+ * The version of the last state applied (-1: none yet). A state is applied only when its version is
+ * higher, from any source, so the newest state wins whatever the order of requests and answers
+ * (spec Clarifications "newest state wins").
+ */
+let lastAppliedVersion = -1
+/** For usePlayerActions only: not part of what `useGameState()` hands out. */
+export const getStateEpoch = (): number => stateEpoch
+
+const clearHandlers = new Set<() => void>()
+
+/**
+ * For usePlayerActions only. Calls `handler` whenever the state is cleared, so a caller that
+ * tracks requests in flight can forget them: their answers will be dropped anyway. The handlers
+ * live for the whole app (module-level registrations), so there is no way to remove one.
+ */
+export const onStateCleared = (handler: () => void): void => {
+  clearHandlers.add(handler)
+}
 
 const toSnapshot = (): GameStateSnapshot => {
   const inventory = state.inventory.map((item) => ({
@@ -126,31 +152,6 @@ const toSnapshot = (): GameStateSnapshot => {
   }
 }
 
-const toSaveFile = (): SaveFileV1 => ({
-  version: 1,
-  gold: state.gold,
-  diamonds: state.diamonds,
-  passivePoints: state.passivePoints,
-  inventory: toRaw(state.inventory).map((item) => ({
-    ...toRaw(item),
-    baseStats: { ...toRaw(item.baseStats) },
-  })),
-  heroEquipment: Object.fromEntries(
-    Object.entries(toRaw(state.heroEquipment)).map(([heroId, slots]) => [heroId, { ...slots }])
-  ),
-  selectedHeroId: state.selectedHeroId,
-  heroProgression: { ...toRaw(state.heroProgression) },
-  skillTree: { ...toRaw(state.skillTree) },
-  highestWave: state.highestWave,
-  updatedAt: Date.now(),
-  unlockedStages: [...toRaw(state.unlockedStages)],
-  selectedStage: state.selectedStage,
-  selectedDifficulty: state.selectedDifficulty,
-  activeRun: state.activeRun
-    ? { ...state.activeRun, heroPosition: { ...state.activeRun.heroPosition } }
-    : null,
-})
-
 const notifyListeners = (): void => {
   if (listeners.size === 0) return
   const snap = toSnapshot()
@@ -160,82 +161,248 @@ const notifyListeners = (): void => {
 /**
  * IMPORTANT — Reactivity contract:
  *
- * The previous version watched `() => toSaveFile()`, but `toSaveFile()`
- * uses `toRaw(state.equipped)` / `toRaw(state.inventory)` to build the
- * snapshot. `toRaw` strips the Proxy, so Vue never *tracks* per-key
- * property accesses on the reactive sources. The result: inner
- * mutations like `state.equipped[slot] = id` (i.e. equip/unequip) did
- * NOT re-fire the watcher, so subscribed Phaser systems never learned
- * about gear changes.
+ * Watch the reactive `state` object directly with `deep: true`. Vue then traverses every nested
+ * reactive node (state.heroEquipment, state.inventory[i].*, …) and registers a dependency on each,
+ * so any change, including a single key of a hero's slot map, notifies the subscribers that drive
+ * `Player.updateAppearance()` and the loadout push to Phaser.
  *
- * Fix: watch the reactive `state` object directly with `deep: true`.
- * Vue then traverses every nested reactive node (state.equipped,
- * state.inventory[i].*, …) and registers a dependency on each. Now any
- * mutation — including a single key on `state.equipped` — triggers the
- * subscriber notification path that drives `Player.updateAppearance()`.
- */
-/**
- * Single deep-reactive watcher that schedules the save and pings listeners
- * on any state mutation. We pass a thunk to `saver.schedule()` so the (O(N)
- * inventory) `toSaveFile()` snapshot is only built once at flush time —
- * a rapid burst of equip/unequip clicks no longer pays for N copies of the
- * full save object inside the 250 ms debounce window. notifyListeners()
- * short-circuits when the subscriber set is empty, but that no longer
- * happens in the app: useGameplaySync subscribes for the app's lifetime to
- * push the hero loadout to Phaser, so there is always at least one subscriber.
- * The dev PerformanceOverlay "SUB" counter therefore rests at 1 in the lobby;
- * that is the sync, not a leak.
+ * Nobody is notified before the first state arrives (`isReady`): the blank state is not the
+ * player's. useGameplaySync subscribes for the app's lifetime, so there is always one subscriber;
+ * the dev PerformanceOverlay "SUB" counter therefore rests at 1 in the lobby (not a leak).
  */
 watch(
   state,
   () => {
     if (!isReady.value) return
-    saver.schedule(toSaveFile)
     notifyListeners()
   },
   { deep: true }
 )
 
-// Write hero selection synchronously on every change — no debounce.
-// This ensures the next reload has the correct hero before async hydration resolves.
-watch(
-  () => state.selectedHeroId,
-  (heroId) => {
-    try {
-      window?.localStorage?.setItem(HERO_SYNC_KEY, heroId)
-    } catch {
-      // ignore (SSR or storage quota exceeded)
+// A new account whose state equals the blank one changes nothing in `state`, but the previous
+// account's loadout must still leave the subscribers.
+watch(isReady, (ready) => {
+  if (ready) notifyListeners()
+})
+
+// ─── Applying the server's state ─────────────────────────────────────────────
+
+const definedKeys = (value: object): string[] =>
+  Object.keys(value).filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+
+const isDeepEqual = (left: unknown, right: unknown): boolean => {
+  if (left === right) return true
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) {
+    return false
+  }
+  if (Array.isArray(left) !== Array.isArray(right)) return false
+  const leftKeys = definedKeys(left)
+  if (leftKeys.length !== definedKeys(right).length) return false
+  return leftKeys.every((key) =>
+    isDeepEqual((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key])
+  )
+}
+
+/** The lobby selections the player can change; the three that are last-intent-wins (R7). */
+export type SelectionField = "hero" | "stage" | "difficulty"
+const SELECTION_FIELDS: readonly SelectionField[] = ["hero", "stage", "difficulty"]
+
+/** A selection the player made that the server hasn't confirmed yet. */
+const selectionIntents: Partial<Record<SelectionField, string>> = {}
+/** What the server last said, for rolling a refused selection back. */
+let serverSelections: Record<SelectionField, string> = {
+  hero: DEFAULT_HERO_ID,
+  stage: DEFAULT_STAGE_ID,
+  difficulty: DEFAULT_DIFFICULTY,
+}
+/** The equipment the server last said, for rolling a refused equip back. */
+let serverEquipment: HeroEquipment = {}
+
+const writeSelection = (field: SelectionField, value: string): void => {
+  switch (field) {
+    case "hero":
+      if (state.selectedHeroId !== value) state.selectedHeroId = value
+      return
+    case "stage":
+      if (state.selectedStage !== value) state.selectedStage = toStageId(value)
+      return
+    case "difficulty":
+      if (state.selectedDifficulty !== value) state.selectedDifficulty = value as Difficulty
+  }
+}
+
+/** Replaces an array's items in place, only when they differ. */
+const replaceArrayIfChanged = <Entry>(target: Entry[], next: readonly Entry[]): void => {
+  if (isDeepEqual(toRaw(target), next)) return
+  target.splice(0, target.length, ...next)
+}
+
+/**
+ * Brings `target` to `next` key by key, so entries that did not change keep their identity and
+ * their readers are not notified.
+ */
+const reconcileRecord = <Value>(
+  target: Record<string, Value>,
+  next: Readonly<Record<string, Value>>
+): void => {
+  for (const key of Object.keys(target)) {
+    if (!(key in next)) delete target[key]
+  }
+  for (const [key, value] of Object.entries(next)) {
+    if (!isDeepEqual(toRaw(target[key]), value)) target[key] = structuredClone(value)
+  }
+}
+
+const reconcileInventory = (next: readonly Item[]): void => {
+  const existingById = new Map(state.inventory.map((item) => [item.id, item]))
+  const merged = next.map((item) => {
+    const existing = existingById.get(item.id)
+    if (existing && isDeepEqual(toRaw(existing), item)) return existing
+    return { ...item, baseStats: { ...item.baseStats } }
+  })
+  const unchanged =
+    merged.length === state.inventory.length &&
+    merged.every((item, index) => item === state.inventory[index])
+  if (!unchanged) state.inventory.splice(0, state.inventory.length, ...merged)
+}
+
+/**
+ * Writes `next` (an equipment layout) into the reactive `heroEquipment` slot by slot, so only the
+ * slots that actually changed notify their readers. The `heroEquipment` object and the hero slot
+ * maps keep their identity, which keeps `currentHeroEquipped` and the components' slot-map
+ * computeds from handing out a new object on every change.
+ */
+const writeEquipmentChanges = (next: Readonly<HeroEquipment>): void => {
+  const heroIds = new Set([...Object.keys(state.heroEquipment), ...Object.keys(next)])
+  for (const heroId of heroIds) {
+    const nextSlots = next[heroId] ?? {}
+    const currentSlots = state.heroEquipment[heroId]
+    if (!currentSlots) {
+      if (Object.keys(nextSlots).length > 0) state.heroEquipment[heroId] = { ...nextSlots }
+      continue
+    }
+    for (const slot of Object.keys(currentSlots) as EquipSlot[]) {
+      if (nextSlots[slot] === undefined) delete currentSlots[slot]
+    }
+    for (const slot of Object.keys(nextSlots) as EquipSlot[]) {
+      if (currentSlots[slot] !== nextSlots[slot]) currentSlots[slot] = nextSlots[slot]
     }
   }
-)
+}
 
-const hydrate = async (): Promise<void> => {
-  const save = await loadSave()
-  state.gold = save.gold
-  state.diamonds = save.diamonds
-  state.passivePoints = save.passivePoints ?? 0
-  state.inventory.splice(0, state.inventory.length, ...save.inventory)
-  state.heroEquipment = { ...save.heroEquipment }
-  state.selectedHeroId = save.selectedHeroId ?? DEFAULT_HERO_ID
-  state.heroProgression = { ...save.heroProgression }
-  state.skillTree = { ...save.skillTree }
-  state.highestWave = save.highestWave
-  state.updatedAt = save.updatedAt
-  state.unlockedStages =
-    save.unlockedStages.length > 0 ? [...save.unlockedStages] : [DEFAULT_STAGE_ID]
-  state.selectedStage = save.selectedStage ?? DEFAULT_STAGE_ID
-  state.selectedDifficulty = save.selectedDifficulty ?? DEFAULT_DIFFICULTY
-  state.activeRun = save.activeRun ?? null
+/**
+ * Replaces the state with what the server says. The DTO's names are mapped onto the state's
+ * (`selectedStageId` → `selectedStage`). Anything that did not change is left alone, so a repeat
+ * of the same state notifies nobody. A selection with a newer pending intent keeps the intent's
+ * value (R7): an older answer never overwrites it. A state whose version is not higher than the
+ * last applied one is ignored. Returns whether the state was applied.
+ */
+export const applyServerState = (dto: PlayerStateDto): boolean => {
+  if (dto.version <= lastAppliedVersion) return false
+  lastAppliedVersion = dto.version
+  state.gold = dto.gold
+  state.diamonds = dto.diamonds
+  state.passivePoints = dto.passivePoints
+  state.highestWave = dto.highestWave
+  state.hasProgress = dto.hasProgress
+
+  serverSelections = {
+    hero: dto.selectedHeroId,
+    stage: dto.selectedStageId,
+    difficulty: dto.selectedDifficulty,
+  }
+  for (const field of SELECTION_FIELDS) {
+    if (selectionIntents[field] === undefined) writeSelection(field, serverSelections[field])
+  }
+
+  replaceArrayIfChanged(state.unlockedStages, dto.unlockedStages)
+  reconcileRecord(state.heroProgression, dto.heroProgression)
+  reconcileRecord(state.skillTree, dto.skillTree)
+  reconcileInventory(dto.inventory)
+  serverEquipment = structuredClone(dto.heroEquipment)
+  writeEquipmentChanges(dto.heroEquipment)
+
+  if (!isDeepEqual(toRaw(state.activeRunRef), dto.activeRunRef)) {
+    state.activeRunRef = dto.activeRunRef ? { ...dto.activeRunRef } : null
+  }
   isReady.value = true
+  return true
 }
 
-let hydratePromise: Promise<void> | null = null
-const ensureHydrated = (): Promise<void> => {
-  if (!hydratePromise) hydratePromise = hydrate()
-  return hydratePromise
+/**
+ * Forgets everything, for an account change (FR-021, FR-023). The state is not ready again until
+ * the new account's state is applied, and answers to requests sent before this call are dropped.
+ */
+export const clearState = (): void => {
+  stateEpoch += 1
+  lastAppliedVersion = -1
+  selectionIntents.hero = undefined
+  selectionIntents.stage = undefined
+  selectionIntents.difficulty = undefined
+  Object.assign(state, createBlankState())
+  serverSelections = {
+    hero: DEFAULT_HERO_ID,
+    stage: DEFAULT_STAGE_ID,
+    difficulty: DEFAULT_DIFFICULTY,
+  }
+  serverEquipment = {}
+  isReady.value = false
+  loadFailed.value = false
+  displayedHeroId.value = null
+  for (const handler of clearHandlers) handler()
 }
 
-void ensureHydrated()
+/**
+ * Fetches `GET /player/state` and applies it. Returns false when the request fails or when the
+ * account changed while it was in flight (the late answer is dropped). A background refresh (the
+ * lobby catching up) never touches `loadFailed`, which the launch screen reads.
+ */
+export const refresh = async (options: { background?: boolean } = {}): Promise<boolean> => {
+  const epoch = stateEpoch
+  const isBackground = options.background === true
+  if (!isBackground) loadFailed.value = false
+  const result = await getPlayerState()
+  useConnection().reportResult(result)
+  if (epoch !== stateEpoch) return false
+  if (!result.ok) {
+    if (!isBackground) loadFailed.value = true
+    return false
+  }
+  applyServerState(result.data)
+  return true
+}
+
+// ─── Optimistic changes (usePlayerActions only; not on the object useGameState() returns) ──
+
+/** Shows a selection at once and keeps it against older server answers until it is finished. */
+export const setSelectionIntent = (field: SelectionField, value: string): void => {
+  selectionIntents[field] = value
+  writeSelection(field, value)
+}
+
+/**
+ * Ends a selection's pending intent. `restore` goes back to the value the server last confirmed
+ * (the selection was refused); otherwise the intent's value is what the server has now.
+ */
+export const finishSelectionIntent = (
+  field: SelectionField,
+  options: { restore?: boolean } = {}
+): void => {
+  selectionIntents[field] = undefined
+  if (options.restore) writeSelection(field, serverSelections[field])
+}
+
+/** Shows an equipment change before the server confirms it. */
+export const writeOptimisticEquipment = (next: Readonly<HeroEquipment>): void => {
+  writeEquipmentChanges(next)
+}
+
+/** Goes back to the equipment the server last confirmed (the change was refused). */
+export const restoreServerEquipment = (): void => {
+  writeEquipmentChanges(serverEquipment)
+}
+
+// ─── Reads ────────────────────────────────────────────────────────────────────
 
 export const findItem = (itemId: ItemId): Item | undefined =>
   state.inventory.find((item) => item.id === itemId)
@@ -246,62 +413,6 @@ export const canAfford = (delta: CurrencyDelta): boolean => {
   return state.gold >= goldCost && state.diamonds >= diamondCost
 }
 
-const clampAtZero = (n: number): number => (n < 0 ? 0 : n)
-
-export const addCurrency = (delta: CurrencyDelta): void => {
-  state.gold = clampAtZero(state.gold + (delta.gold ?? 0))
-  state.diamonds = clampAtZero(state.diamonds + (delta.diamonds ?? 0))
-}
-
-export const spendCurrency = (cost: CurrencyDelta): boolean => {
-  if (!canAfford(cost)) return false
-  addCurrency({
-    gold: -(cost.gold ?? 0),
-    diamonds: -(cost.diamonds ?? 0),
-  })
-  return true
-}
-
-export const addItem = (item: Item): void => {
-  state.inventory.push(item)
-}
-
-export const addNewItem = (options: CreateItemOptions): Item => {
-  const item = createItem(options)
-  addItem(item)
-  return item
-}
-
-export const removeItem = (itemId: ItemId): Item | undefined => {
-  const index = state.inventory.findIndex((candidate) => candidate.id === itemId)
-  if (index < 0) return undefined
-  for (const heroSlots of Object.values(state.heroEquipment)) {
-    for (const slot of Object.keys(heroSlots) as EquipSlot[]) {
-      if (heroSlots[slot] === itemId) {
-        delete heroSlots[slot]
-      }
-    }
-  }
-  const [removed] = state.inventory.splice(index, 1)
-  return removed
-}
-
-export const updateItem = (
-  itemId: ItemId,
-  patch: Partial<Pick<Item, "level" | "investedDiamonds">>
-): Item | undefined => {
-  const item = state.inventory.find((candidate) => candidate.id === itemId)
-  if (!item) return undefined
-  if (patch.level !== undefined) item.level = patch.level
-  if (patch.investedDiamonds !== undefined) item.investedDiamonds = patch.investedDiamonds
-  return item
-}
-
-export type EquipResult =
-  | { success: true }
-  | { success: false; conflict: false }
-  | { success: false; conflict: true; ownerId: string }
-
 export const findItemOwner = (itemId: ItemId): string | null => {
   for (const [heroId, heroSlots] of Object.entries(state.heroEquipment)) {
     for (const id of Object.values(heroSlots)) {
@@ -311,152 +422,35 @@ export const findItemOwner = (itemId: ItemId): string | null => {
   return null
 }
 
-export const equipItem = (itemId: ItemId, force = false): EquipResult => {
-  const item = findItem(itemId)
-  if (!item) return { success: false, conflict: false }
+// ─── Run state (useRunSync only; not on the object useGameState() returns) ────────────────
+// Nothing here grants anything on its own: a run's grants are the server's answers.
 
-  const ownerId = findItemOwner(itemId)
-  if (ownerId !== null && ownerId !== state.selectedHeroId) {
-    if (!force) return { success: false, conflict: true, ownerId }
-    const ownerSlots = state.heroEquipment[ownerId]
-    if (ownerSlots && ownerSlots[item.slot] === itemId) {
-      delete ownerSlots[item.slot]
-    }
-  }
-
-  const heroId = state.selectedHeroId
-  if (!state.heroEquipment[heroId]) {
-    state.heroEquipment[heroId] = {}
-  }
-  // Idempotency guard: skip mutation if already equipped in the same slot.
-  if (state.heroEquipment[heroId][item.slot] === itemId) return { success: true }
-  state.heroEquipment[heroId][item.slot] = itemId
-  return { success: true }
-}
-
-export const unequipSlot = (slot: EquipSlot): void => {
-  const heroSlots = state.heroEquipment[state.selectedHeroId]
-  // Idempotency guard: skip mutation if slot is already empty.
-  if (!heroSlots || heroSlots[slot] === undefined) return
-  delete heroSlots[slot]
-}
-
-export const recordHighestWave = (wave: number): void => {
-  if (wave > state.highestWave) state.highestWave = wave
-}
+const clampAtZero = (n: number): number => (n < 0 ? 0 : n)
 
 /**
- * Apply loot rewards earned during a run directly to persistent state.
- * Applied by useGameplaySync when it receives a `run:loot-collected` bridge event, in the same
- * synchronous handler that stores the run snapshot.
- * Items are appended to inventory; currency is added (never goes below 0).
+ * Merges what the server granted for one loot claim (useRunSync only; stays after T040). Items are
+ * de-duplicated by id, and a new item joins the active run's locked items (FR-010a) until the
+ * server's next state says so itself. The next server state replaces all of it.
  */
-export const grantLoot = (items: Item[], gold: number, diamonds: number): void => {
+export const mergeRunGrant = (items: Item[], gold: number, diamonds: number): void => {
   for (const item of items) {
+    if (state.inventory.some((owned) => owned.id === item.id)) continue
     state.inventory.push(item)
+    if (state.activeRunRef !== null && !state.activeRunRef.lockedItemIds.includes(item.id)) {
+      state.activeRunRef.lockedItemIds.push(item.id)
+    }
   }
   state.gold = clampAtZero(state.gold + gold)
   state.diamonds = clampAtZero(state.diamonds + diamonds)
 }
 
-export const grantPassivePoints = (amount: number): void => {
-  if (amount <= 0) return
-  state.passivePoints = clampAtZero(state.passivePoints + amount)
-}
-
-export const spendPassivePoints = (amount: number): boolean => {
-  if (state.passivePoints < amount) return false
-  state.passivePoints = clampAtZero(state.passivePoints - amount)
-  return true
-}
-
-export const setSkillNodeUnlocked = (heroId: string, nodeId: string): void => {
-  if (!state.skillTree[heroId]) {
-    state.skillTree[heroId] = {}
-  }
-  state.skillTree[heroId][nodeId] = true
-}
-
-export const setSelectedHero = (heroId: string): void => {
-  state.selectedHeroId = heroId
-}
-
-export const addHeroXp = (heroId: string, amount: number): void => {
-  if (!Number.isFinite(amount) || amount <= 0) return
-  const current = state.heroProgression[heroId] ?? { xp: 0, level: 1 }
-  const newXp = current.xp + amount
-  state.heroProgression[heroId] = {
-    xp: newXp,
-    level: heroLevelFromXp(newXp),
-  }
-}
-
-export const setSelectedStage = (stageId: StageId): void => {
-  state.selectedStage = stageId
-}
-
-export const setSelectedDifficulty = (difficulty: Difficulty): void => {
-  state.selectedDifficulty = difficulty
-}
-
-export const unlockStage = (stageId: StageId): void => {
-  if (!state.unlockedStages.includes(stageId)) {
-    state.unlockedStages.push(stageId)
-  }
-}
-
-export const resetProgress = async (): Promise<void> => {
-  state.gold = 0
-  state.diamonds = 0
-  state.passivePoints = 0
-  state.inventory.splice(0, state.inventory.length)
-  state.heroEquipment = {}
-  state.selectedHeroId = DEFAULT_HERO_ID
-  state.heroProgression = {}
-  state.skillTree = {}
-  state.highestWave = 0
-  state.updatedAt = Date.now()
-  state.unlockedStages = [DEFAULT_STAGE_ID]
-  state.selectedStage = DEFAULT_STAGE_ID
-  state.selectedDifficulty = DEFAULT_DIFFICULTY
-  state.activeRun = null
-  await wipeSave()
-}
-
+/** The run snapshot the lobby offers to resume (kept in step with the local run record). */
 export const setActiveRun = (snapshot: MidRunSnapshot): void => {
   state.activeRun = snapshot
 }
 
 export const clearActiveRun = (): void => {
   state.activeRun = null
-}
-
-export const flushSave = async (): Promise<void> => {
-  await saver.flush()
-  await persistSave(toSaveFile())
-}
-
-/**
- * Flush the pending save when the page is hidden or closed (FR-025). Does nothing
- * before hydration so a not-yet-loaded save is never overwritten with defaults.
- * Returns a disposer that removes both listeners.
- */
-export const installSaveOnHide = (target: Window = window): (() => void) => {
-  const handlePageHide = (): void => {
-    if (!isReady.value) return
-    void flushSave()
-  }
-  const handleVisibilityChange = (): void => {
-    if (target.document.visibilityState !== "hidden") return
-    if (!isReady.value) return
-    void flushSave()
-  }
-  target.addEventListener("pagehide", handlePageHide)
-  target.addEventListener("visibilitychange", handleVisibilityChange)
-  return () => {
-    target.removeEventListener("pagehide", handlePageHide)
-    target.removeEventListener("visibilitychange", handleVisibilityChange)
-  }
 }
 
 /**
@@ -494,39 +488,69 @@ const currentHeroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
   () => state.heroEquipment[state.selectedHeroId] ?? {}
 )
 
+/**
+ * The items the account's running run granted (FR-010a). They can't be equipped, upgraded or
+ * dismantled until the run ends; the set is rebuilt only when the server's list changes.
+ */
+const lockedItemIds = computed<ReadonlySet<ItemId>>(
+  () => new Set(state.activeRunRef?.lockedItemIds ?? [])
+)
+
+const isItemLocked = (itemId: ItemId): boolean => lockedItemIds.value.has(itemId)
+
+/**
+ * True while an active run belongs to another device (FR-014b, R17): the lobby is view-only, every
+ * action is refused locally and Start run is refused.
+ */
+const runElsewhere = computed<boolean>(
+  () => state.activeRunRef !== null && !state.activeRunRef.sameDevice
+)
+
+/**
+ * The hero the lobby shows while view-only (R17): the one browsed in the hero carousel. Local
+ * only, never sent. It is non-null only while view-only.
+ */
+const displayedHeroId = ref<string | null>(null)
+
+/** The hero the display readers show. Structural: a usable lobby always shows the server's hero. */
+const shownHeroId = computed<string>(() =>
+  runElsewhere.value ? (displayedHeroId.value ?? state.selectedHeroId) : state.selectedHeroId
+)
+
+watch(
+  runElsewhere,
+  (isViewOnly) => {
+    if (!isViewOnly) displayedHeroId.value = null
+  },
+  { flush: "sync" }
+)
+
+/** Called by the hero carousel while view-only. Ignored otherwise. */
+const browseHero = (heroId: string): void => {
+  if (!runElsewhere.value) return
+  if (displayedHeroId.value !== heroId) displayedHeroId.value = heroId
+}
+
 export const useGameState = () => ({
   state: readonly(state),
+  shownHeroId,
+  browseHero,
   isReady,
+  loadFailed,
   snapshot: toSnapshot,
   catalogBaseIds,
   currentHeroEquipped,
+  lockedItemIds,
+  isItemLocked,
+  runElsewhere,
   findItem,
   findItemOwner,
   canAfford,
-  addCurrency,
-  spendCurrency,
-  addItem,
-  addNewItem,
-  removeItem,
-  updateItem,
-  equipItem,
-  unequipSlot,
-  grantLoot,
-  recordHighestWave,
-  grantPassivePoints,
-  spendPassivePoints,
-  setSkillNodeUnlocked,
-  setSelectedHero,
-  addHeroXp,
-  setSelectedStage,
-  setSelectedDifficulty,
-  unlockStage,
-  resetProgress,
-  flushSave,
-  installSaveOnHide,
+  applyServerState,
+  clearState,
+  refresh,
   subscribe,
   getSubscriberCount,
-  awaitHydration: ensureHydrated,
   setActiveRun,
   clearActiveRun,
 })

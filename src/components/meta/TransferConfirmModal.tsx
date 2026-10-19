@@ -2,6 +2,7 @@ import { defineComponent } from "vue"
 import { css } from "@emotion/css"
 import { getHeroConfig } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
 
 export const TransferConfirmModal = defineComponent({
@@ -15,6 +16,7 @@ export const TransferConfirmModal = defineComponent({
   },
   setup(props, { emit }) {
     const game = useGameState()
+    const actions = usePlayerActions()
 
     return () => {
       const ownerConfig = getHeroConfig(props.ownerId)
@@ -34,7 +36,13 @@ export const TransferConfirmModal = defineComponent({
               <button type="button" class={cancelBtnStyle} onClick={() => emit("cancel")}>
                 Cancel
               </button>
-              <button type="button" class={confirmBtnStyle} onClick={() => emit("confirm")}>
+              <button
+                type="button"
+                class={confirmBtnStyle}
+                disabled={actions.isPending("equipment")}
+                data-pending={actions.isPending("equipment")}
+                onClick={() => emit("confirm")}
+              >
                 Transfer
               </button>
             </div>

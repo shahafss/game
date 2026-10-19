@@ -10,8 +10,8 @@ vi.mock("@/composables/useAuth", async () =>
 
 import { AccountView } from "@/components/meta/AccountView"
 
-const NO_ACCOUNT_NOTICE =
-  "Your progress is stored only on this device and is not saved to the cloud."
+const GUEST_NOTICE =
+  "Your progress is saved to your account. Until you add an email, it can only be used on this device."
 const CLOUD_CLAIM_PATTERN = /backed up|saved to the cloud|synced/i
 
 const guestAccount: AccountDto = {
@@ -20,6 +20,7 @@ const guestAccount: AccountDto = {
   email: null,
   emailVerified: false,
   createdAt: "2026-10-13T10:00:00.000Z",
+  hasProgress: false,
 }
 const emailAccount: AccountDto = {
   ...guestAccount,
@@ -45,19 +46,22 @@ afterEach(() => {
 })
 
 describe("AccountView without an account", () => {
-  it("shows the no-account notice and nothing about the cloud beyond it", () => {
+  // Feature 007 T045 (contracts/client-state.md): there is always an account, so the old
+  // "progress is stored only on this device" notice is gone.
+  it("shows no notice about progress stored only on this device, and nothing about the cloud", () => {
     const wrapper = mountView()
 
     expect(wrapper.find('[data-testid="account-view"]').exists()).toBe(true)
-    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
-    expect(wrapper.text().replace(NO_ACCOUNT_NOTICE, "")).not.toMatch(CLOUD_CLAIM_PATTERN)
+    expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("stored only on this device")
+    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
   })
 
   it("adds 'Accounts aren't available in this version.' when no server is configured", () => {
     authMock.available.value = false
     const wrapper = mountView()
 
-    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
+    expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
     expect(wrapper.text()).toContain("Accounts aren't available in this version.")
   })
 
@@ -95,10 +99,10 @@ describe("AccountView without an account, unavailable and expired", () => {
     authMock.endedReason.value = "expired"
     const wrapper = mountView()
 
-    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
+    expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="account-ended-notice"]').exists()).toBe(true)
     expect(wrapper.text()).toContain("Accounts aren't available in this version.")
-    expect(wrapper.text().replace(NO_ACCOUNT_NOTICE, "")).not.toMatch(CLOUD_CLAIM_PATTERN)
+    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
   })
 })
 
@@ -120,7 +124,7 @@ describe("AccountView with a known account", () => {
     authMock.account.value = guestAccount
     const wrapper = mountView()
 
-    expect(wrapper.text()).toContain("You're playing as a guest.")
+    expect(wrapper.text()).toContain("Until you add an email, it can only be used on this device.")
     expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
   })
 
@@ -174,9 +178,7 @@ describe("AccountView guest actions", () => {
     authMock.account.value = guestAccount
     const wrapper = mountView()
 
-    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(
-      "You're playing as a guest. This account is tied to this device. Add an email to keep it safe."
-    )
+    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(GUEST_NOTICE)
     expect(wrapper.find('[data-testid="account-guest"]').exists()).toBe(false)
   })
 
@@ -216,6 +218,24 @@ describe("AccountView upgrade entry", () => {
     expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Add email")
     expect(wrapper.find('[data-testid="account-upgrade"]').exists()).toBe(false)
+  })
+
+  it("opens with the add-email form already open when the reminder asked for it (FR-019b)", () => {
+    guestSetup()
+    authMock.openAccountView({ upgrade: true })
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Add email")
+  })
+
+  it("opens plain, with the form closed, when the account button opened it", () => {
+    guestSetup()
+    authMock.openAccountView()
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="account-upgrade"]').exists()).toBe(true)
   })
 
   it("does not offer account-upgrade without a guest account", () => {
@@ -312,7 +332,7 @@ describe("AccountView upgrade entry", () => {
 })
 
 describe("AccountView sign-in entry", () => {
-  const GUEST_WARNING = "This guest account can't be recovered once you leave it. Continue?"
+  const GUEST_WARNING = "This guest account's progress will be lost once you leave it. Continue?"
   const guestSetup = () => {
     authMock.status.value = "guest"
     authMock.account.value = guestAccount
@@ -391,6 +411,80 @@ describe("AccountView sign-in entry", () => {
     expect(wrapper.find('[data-testid="confirm-upgrade-first"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="confirm-accept"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
+  })
+
+  // Feature 007 T045 (FR-019a): the warning is skipped only for a guest that is known to be unused.
+  it("skips the guest warning for a guest known to have no progress, and opens the sign-in form", async () => {
+    guestSetup()
+    authMock.hasProgress.value = false
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Sign in")
+  })
+
+  it("signs in without any warning from an unused guest", async () => {
+    guestSetup()
+    authMock.hasProgress.value = false
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    await fillAndSubmit(wrapper)
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(authMock.signIn).toHaveBeenCalledWith("Player@Mail.com", "password1")
+  })
+
+  it("skips the warning on submit as well, when the sign-in form was reached through 'Sign in instead'", async () => {
+    guestSetup()
+    authMock.hasProgress.value = false
+    authMock.upgrade.mockImplementation(async () => {
+      authMock.lastError.value = "EMAIL_TAKEN"
+      return false
+    })
+    const wrapper = mountView()
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
+    await fillAndSubmit(wrapper)
+    await wrapper.get('[data-testid="auth-switch-signin"]').trigger("click")
+
+    await fillAndSubmit(wrapper)
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
+    expect(authMock.signIn).toHaveBeenCalledTimes(1)
+  })
+
+  it("shows the warning, with the progress text, for a guest with progress", async () => {
+    guestSetup()
+    authMock.hasProgress.value = true
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    expect(wrapper.get('[data-testid="confirm-dialog"]').text()).toContain("progress will be lost")
+  })
+
+  it("shows the warning for a guest that just finished a run (the state says true, the account says false)", async () => {
+    // The account cached on the device still says false; useAuth's hasProgress follows the state.
+    guestSetup()
+    authMock.account.value = { ...guestAccount, hasProgress: false }
+    authMock.hasProgress.value = true
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
+  })
+
+  it("shows the warning for a session of unknown kind, whose progress is unknown", async () => {
+    authMock.status.value = "unknown"
+    authMock.hasProgress.value = true
+    const wrapper = mountView()
+
+    await wrapper.get('[data-testid="account-signin"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(true)
   })
 
   it("Cancel keeps the guest and opens nothing", async () => {
@@ -1138,7 +1232,7 @@ describe("AccountView delete account (US9)", () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
-    expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(NO_ACCOUNT_NOTICE)
+    expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="account-delete"]').exists()).toBe(false)
   })
 

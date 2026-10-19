@@ -8,7 +8,7 @@ import {
   onUnmounted,
   type PropType,
 } from "vue"
-import { css } from "@emotion/css"
+import { css, cx } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
@@ -16,6 +16,8 @@ import { ItemTile } from "@/components/meta/ItemTile"
 import { ItemTooltip, TOOLTIP_WIDTH_PX } from "@/components/meta/ItemTooltip"
 import { useInventory, type InventoryFilter, type InventorySort } from "@/composables/useInventory"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
 
 // Maximum visible height for the inventory scroll area (px)
 const GRID_MAX_HEIGHT_PX = 312
@@ -24,6 +26,12 @@ const GRID_MAX_HEIGHT_PX = 312
 
 const TOOLTIP_GAP = 8
 const TOOLTIP_H_EST = 360
+
+// The "found in a run that's still going" bubble beside a locked tile (FR-010a).
+const LOCKED_BUBBLE_WIDTH_PX = 220
+const LOCKED_BUBBLE_MS = 4000
+// Estimated height of the message (two or three lines of small text plus padding).
+const LOCKED_BUBBLE_HEIGHT_PX = 64
 
 const FILTER_OPTIONS: { value: InventoryFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -94,12 +102,38 @@ export const InventoryGrid = defineComponent({
   setup(props, { emit }) {
     const inventory = useInventory()
     const game = useGameState()
+    const actions = usePlayerActions()
 
     // ── Tooltip state ────────────────────────────────────────────────────────
     const rootRef = ref<HTMLElement | null>(null)
     const tooltipContainerRef = ref<HTMLElement | null>(null)
     const activeItemId = ref<ItemId | null>(null)
     const activeAnchorRect = ref<DOMRect | null>(null)
+
+    // ── Locked-tile message (FR-010a) ────────────────────────────────────────
+    const lockedBubble = ref<{ left: number; top: number } | null>(null)
+    let lockedBubbleTimer: ReturnType<typeof setTimeout> | null = null
+
+    const closeLockedBubble = () => {
+      if (lockedBubbleTimer !== null) clearTimeout(lockedBubbleTimer)
+      lockedBubbleTimer = null
+      if (lockedBubble.value !== null) lockedBubble.value = null
+    }
+
+    const showLockedBubble = (rect: DOMRect) => {
+      const maxLeft = window.innerWidth - LOCKED_BUBBLE_WIDTH_PX - TOOLTIP_GAP
+      const fitsBelow =
+        rect.bottom + TOOLTIP_GAP + LOCKED_BUBBLE_HEIGHT_PX <= window.innerHeight
+      const top = fitsBelow
+        ? rect.bottom + TOOLTIP_GAP
+        : Math.max(TOOLTIP_GAP, rect.top - TOOLTIP_GAP - LOCKED_BUBBLE_HEIGHT_PX)
+      lockedBubble.value = {
+        left: Math.max(TOOLTIP_GAP, Math.min(rect.left, maxLeft)),
+        top,
+      }
+      if (lockedBubbleTimer !== null) clearTimeout(lockedBubbleTimer)
+      lockedBubbleTimer = setTimeout(closeLockedBubble, LOCKED_BUBBLE_MS)
+    }
 
     // ── Derived item list ────────────────────────────────────────────────────
     const displayItems = computed<Item[]>(() =>
@@ -120,20 +154,22 @@ export const InventoryGrid = defineComponent({
 
     const isEquipped = (item: Item): boolean => props.equipped[item.slot] === item.id
 
-    // A plain computed here creates a new Set on every heroEquipment mutation —
-    // including the selected hero's own equip actions, even though those cannot
-    // change which items OTHER heroes have equipped. The new Set reference alone
-    // marks InventoryGrid's render as stale and contributes to the render storm.
+    // Equip and unequip (optimistic changes and server states alike) write only the changed slots
+    // (heroEquipment[heroId][slot]), so the selected hero's own equip actions leave this effect's
+    // slot dependencies alone (it skips the selected hero's slots below; only a hero's very first
+    // equip adds its record). It still re-runs when another hero's slots or the selected hero
+    // change, and a plain computed would then create a new Set even when the contents are
+    // the same. A new Set reference alone marks InventoryGrid's render as stale and contributes
+    // to the render storm.
     //
     // Fix: watchEffect builds the candidate Set, then only writes to the
-    // shallowRef when the SET CONTENTS actually differ. The shallowRef's value
-    // stays reference-stable across selected-hero equip actions, so InventoryGrid
-    // is not scheduled for an extra render from this dep alone.
+    // shallowRef when the SET CONTENTS actually differ, so its value stays
+    // reference-stable and InventoryGrid is not scheduled for an extra render from this dep alone.
     const equippedByOtherIds = shallowRef(new Set<ItemId>())
     watchEffect(() => {
       const next = new Set<ItemId>()
       for (const [heroId, heroSlots] of Object.entries(game.state.heroEquipment)) {
-        if (heroId === game.state.selectedHeroId) continue
+        if (heroId === game.shownHeroId.value) continue
         for (const id of Object.values(heroSlots)) {
           if (id) next.add(id as ItemId)
         }
@@ -158,6 +194,13 @@ export const InventoryGrid = defineComponent({
     }
 
     const handleTileActivate = (item: Item, rect: DOMRect) => {
+      if (game.isItemLocked(item.id)) {
+        // Nothing is selected or equipped; the tap only explains why.
+        closeTooltip()
+        showLockedBubble(rect)
+        return
+      }
+      closeLockedBubble()
       if (activeItemId.value === item.id) {
         closeTooltip()
       } else {
@@ -172,7 +215,8 @@ export const InventoryGrid = defineComponent({
       closeTooltip()
     }
 
-    const handleDocMouseDown = (e: MouseEvent) => {
+    const handleDocMouseDown = (e: Event) => {
+      closeLockedBubble()
       const target = e.target as Node
       if (rootRef.value?.contains(target) || tooltipContainerRef.value?.contains(target)) return
       closeTooltip()
@@ -181,15 +225,21 @@ export const InventoryGrid = defineComponent({
     // ── Lifecycle ────────────────────────────────────────────────────────────
     onMounted(() => {
       document.addEventListener("mousedown", handleDocMouseDown)
+      document.addEventListener("touchstart", handleDocMouseDown, { passive: true })
     })
 
     onUnmounted(() => {
       document.removeEventListener("mousedown", handleDocMouseDown)
+      document.removeEventListener("touchstart", handleDocMouseDown)
+      closeLockedBubble()
     })
 
     // ── Render ───────────────────────────────────────────────────────────────
     return () => {
       const devT = import.meta.env.DEV ? performance.now() : 0
+      // While an equipment request is in flight the tiles look disabled (FR-028). Taps are still
+      // heard: a tap during the wait shows the "please wait" notice instead of doing nothing.
+      const equipmentPending = actions.isPending("equipment")
       let changedTileCount = 0
 
       const items = displayItems.value
@@ -200,7 +250,12 @@ export const InventoryGrid = defineComponent({
       const pos = active && rect ? computePositions(rect, dual) : null
 
       const result = (
-        <div ref={rootRef} class={wrapperStyle}>
+        <div
+          ref={rootRef}
+          class={wrapperStyle}
+          data-component="inventory-grid"
+          data-pending={equipmentPending}
+        >
           {props.showControls && (
             <div class={controlsStyle}>
               <div class={filterRowStyle}>
@@ -235,7 +290,12 @@ export const InventoryGrid = defineComponent({
           {items.length === 0 ? (
             <div class={emptyStyle}>{props.emptyLabel}</div>
           ) : (
-            <div class={gridScrollContainerStyle}>
+            <div
+              class={cx(gridScrollContainerStyle, equipmentPending && pendingTilesStyle)}
+              data-component="inventory-tiles"
+              data-pending={equipmentPending}
+              aria-disabled={equipmentPending}
+            >
               <div class={gridStyle}>
                 {items.map((item) => {
                   const sel = item.id === activeItemId.value
@@ -257,11 +317,23 @@ export const InventoryGrid = defineComponent({
                       selected={sel}
                       equipped={eq}
                       equippedByOther={eqOther}
+                      locked={game.isItemLocked(item.id)}
                       onActivate={handleTileActivate}
                     />
                   )
                 })}
               </div>
+            </div>
+          )}
+
+          {lockedBubble.value && (
+            <div
+              role="status"
+              data-component="locked-item-message"
+              class={lockedBubbleStyle}
+              style={{ left: `${lockedBubble.value.left}px`, top: `${lockedBubble.value.top}px` }}
+            >
+              {playerMessageFor("ITEM_IN_RUN")}
             </div>
           )}
 
@@ -310,6 +382,28 @@ export const InventoryGrid = defineComponent({
 })
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
+
+// Only the tiles look disabled; the filter and sort controls stay usable.
+const pendingTilesStyle = css({
+  opacity: 0.55,
+  cursor: "progress",
+})
+
+const lockedBubbleStyle = css({
+  position: "fixed",
+  zIndex: 60,
+  width: `${LOCKED_BUBBLE_WIDTH_PX}px`,
+  padding: `${spacing.xs} ${spacing.sm}`,
+  fontSize: fontSize.xs,
+  lineHeight: 1.4,
+  color: colors.text,
+  background: "rgba(24, 16, 9, 0.96)",
+  border: `0.125rem solid ${colors.accent}`,
+  borderRadius: radius.md,
+  boxShadow: "0 0.25rem 1rem rgba(0, 0, 0, 0.5)",
+  pointerEvents: "none",
+  transform: "translateZ(0)",
+})
 
 const wrapperStyle = css({
   display: "flex",

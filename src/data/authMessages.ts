@@ -20,6 +20,20 @@ const MESSAGES: Partial<Record<AuthErrorKind, string>> = {
   SESSION_INVALID: "You've been signed out. Sign in again.",
 }
 
+/**
+ * Feature 007, FR-019b: the guest notice on the account screen, and the text of the one-time
+ * reminder after the first victory.
+ */
+export const GUEST_NOTICE =
+  "Your progress is saved to your account. Until you add an email, it can only be used on this device."
+
+/** FR-019a: shown before a guest with progress signs in to another account. */
+export const GUEST_LEAVE_WARNING =
+  "This guest account's progress will be lost once you leave it. Continue?"
+
+/** FR-021: shown when a guest's session ended; a guest can't be restored. */
+export const GUEST_LOST_MESSAGE = "This guest account can't be restored. Its progress is lost."
+
 export type AuthMessageContext = "delete"
 
 // Account deletion asks for the password only, so a wrong one doesn't mention the email.

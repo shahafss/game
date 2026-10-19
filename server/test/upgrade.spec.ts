@@ -3,7 +3,7 @@ import { eq } from "drizzle-orm"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { PASSWORD_HASHER } from "../src/auth/password"
 import type { PasswordHasher } from "../src/auth/password"
-import { accounts, sessions } from "../src/db/schema"
+import { accounts, ledgerEntries, playerStates, sessions } from "../src/db/schema"
 import { EMAIL_SENDER } from "../src/email/email-sender"
 import type { EmailSender } from "../src/email/email-sender"
 import { fakeHasher } from "./helpers/fakeHasher"
@@ -54,6 +54,34 @@ describe("POST /auth/upgrade", () => {
       .send(body)
 
   const validBody = { email: " New@Mail.com ", password: "password1" }
+
+  it("keeps the guest's player state and ledger unchanged", async () => {
+    const guest = await testApp.createSession("guest")
+    const stateBefore = await testApp.db
+      .select()
+      .from(playerStates)
+      .where(eq(playerStates.accountId, guest.accountId))
+    const ledgerBefore = await testApp.db
+      .select()
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.accountId, guest.accountId))
+    expect(stateBefore).toHaveLength(1)
+
+    await upgrade(guest, validBody).expect(200)
+
+    expect(
+      await testApp.db
+        .select()
+        .from(playerStates)
+        .where(eq(playerStates.accountId, guest.accountId))
+    ).toEqual(stateBefore)
+    expect(
+      await testApp.db
+        .select()
+        .from(ledgerEntries)
+        .where(eq(ledgerEntries.accountId, guest.accountId))
+    ).toEqual(ledgerBefore)
+  })
 
   it("turns a guest into an email account with the same id and session", async () => {
     const guest = await testApp.createSession("guest")

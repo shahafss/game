@@ -1,0 +1,263 @@
+import { describe, expect, expectTypeOf, it } from "vitest"
+import type {
+  AbandonRunRequest,
+  AccountDto,
+  ActionResultDto,
+  ApiErrorBody,
+  ApiErrorCode,
+  ApiErrorDetails,
+  ApiErrorDetailsByCode,
+  EndRunRequest,
+  PlayerAction,
+  PlayerStateDto,
+  ResumeRunResponse,
+  RunClaim,
+  RunClaimResponse,
+  RunResultDto,
+  StartRunRequest,
+  StartRunResponse,
+} from "@/types/api"
+import type { HeroLoadout } from "@/types/events"
+import type { Item } from "@/types/item"
+import { toItemId, toStageId } from "@/types/ids"
+import type { ItemId } from "@/types/ids"
+
+// Feature 007 T012: compile-time fixtures for the shared player and run types (data-model.md,
+// "Shared types"). The assertions are checked by `npm run typecheck:tests`; at run time the
+// fixtures only have to be well-formed.
+
+const STAGE_1 = toStageId("stage_1")
+
+const sword: Item = {
+  id: toItemId("item-1"),
+  baseId: "dex_sword",
+  slot: "weapon",
+  rarity: "common",
+  level: 0,
+  baseStats: { atk: 12, attackSpeed: 0.25 },
+  investedDiamonds: 0,
+  weaponType: "sword",
+}
+
+const playerState: PlayerStateDto = {
+  gold: 10,
+  diamonds: 2,
+  passivePoints: 1,
+  highestWave: 3,
+  selectedHeroId: "warrior",
+  selectedStageId: STAGE_1,
+  selectedDifficulty: "normal",
+  unlockedStages: [STAGE_1],
+  heroProgression: { warrior: { xp: 120, level: 2 } },
+  skillTree: { warrior: { vitality_1: true } },
+  inventory: [sword],
+  heroEquipment: { warrior: { weapon: sword.id } },
+  activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
+  hasProgress: true,
+  version: 7,
+}
+
+describe("PlayerStateDto", () => {
+  it("has the API field names from the data model", () => {
+    expectTypeOf(playerState.selectedStageId).toEqualTypeOf<typeof STAGE_1>()
+    expectTypeOf(playerState.inventory).toEqualTypeOf<Item[]>()
+    expectTypeOf(playerState.hasProgress).toEqualTypeOf<boolean>()
+    expectTypeOf(playerState.version).toEqualTypeOf<number>()
+    expectTypeOf(playerState.heroProgression).toEqualTypeOf<
+      Record<string, { xp: number; level: number }>
+    >()
+    expectTypeOf(playerState.activeRunRef).toEqualTypeOf<{
+      runId: string
+      sameDevice: boolean
+      lockedItemIds: ItemId[]
+    } | null>()
+    expect(playerState.activeRunRef?.sameDevice).toBe(true)
+  })
+
+  it("has activeRunRef and no activeRun (the client keeps its own activeRun snapshot)", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("activeRunRef")
+    expectTypeOf<PlayerStateDto>().not.toHaveProperty("activeRun")
+  })
+})
+
+describe("PlayerAction", () => {
+  it("is the union of the eight action types", () => {
+    expectTypeOf<PlayerAction["type"]>().toEqualTypeOf<
+      | "equip"
+      | "unequip"
+      | "selectHero"
+      | "selectStage"
+      | "selectDifficulty"
+      | "unlockSkillNode"
+      | "upgradeItem"
+      | "dismantleItem"
+    >()
+  })
+
+  it("carries each action's own fields", () => {
+    const actions: PlayerAction[] = [
+      { type: "equip", itemId: sword.id, heroId: "warrior" },
+      { type: "unequip", heroId: "warrior", slot: "weapon" },
+      { type: "selectHero", heroId: "mage" },
+      { type: "selectStage", stageId: STAGE_1 },
+      { type: "selectDifficulty", difficulty: "hard" },
+      { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+      { type: "upgradeItem", itemId: sword.id },
+      { type: "dismantleItem", itemId: sword.id },
+    ]
+    expect(actions).toHaveLength(8)
+    expectTypeOf<Extract<PlayerAction, { type: "unequip" }>["slot"]>().toEqualTypeOf<
+      "weapon" | "armor" | "amulet" | "ring"
+    >()
+  })
+
+  it("rejects an unknown action type", () => {
+    // @ts-expect-error "sellItem" is not a player action
+    const unknownAction: PlayerAction = { type: "sellItem", itemId: sword.id }
+    expect(unknownAction.type).toBe("sellItem")
+  })
+})
+
+describe("ActionResultDto", () => {
+  it("narrows by kind", () => {
+    const results: ActionResultDto[] = [
+      { kind: "ok" },
+      {
+        kind: "upgrade",
+        success: false,
+        previousLevel: 4,
+        newLevel: 3,
+        leveledDown: true,
+        diamondsSpent: 2,
+      },
+      { kind: "dismantle", refund: { gold: 74, diamonds: 3 } },
+    ]
+    for (const result of results) {
+      if (result.kind === "upgrade") {
+        expectTypeOf(result.leveledDown).toEqualTypeOf<boolean>()
+        expectTypeOf(result.diamondsSpent).toEqualTypeOf<number>()
+      } else if (result.kind === "dismantle") {
+        expectTypeOf(result.refund).toEqualTypeOf<{ gold: number; diamonds: number }>()
+      }
+    }
+    expect(results.map((result) => result.kind)).toEqual(["ok", "upgrade", "dismantle"])
+  })
+})
+
+describe("run types", () => {
+  it("StartRunRequest takes an optional dev flag; StartRunResponse carries the loadout and state", () => {
+    const request: StartRunRequest = {
+      requestId: "r-1",
+      stageId: STAGE_1,
+      difficulty: "normal",
+    }
+    const devRequest: StartRunRequest = { ...request, dev: true }
+    expectTypeOf(devRequest.dev).toEqualTypeOf<boolean | undefined>()
+
+    expectTypeOf<StartRunResponse>().toHaveProperty("runId").toEqualTypeOf<string>()
+    expectTypeOf<StartRunResponse>().toHaveProperty("seed").toEqualTypeOf<string>()
+    expectTypeOf<StartRunResponse>().toHaveProperty("loadout").toEqualTypeOf<HeroLoadout>()
+    expectTypeOf<StartRunResponse>().toHaveProperty("state").toEqualTypeOf<PlayerStateDto>()
+  })
+
+  it("RunClaim has a kind, an index and a wave; RunClaimResponse says if it was a repeat", () => {
+    const claim: RunClaim = { kind: "chest", index: 0, wave: 5 }
+    expectTypeOf(claim.kind).toEqualTypeOf<"gear" | "elite" | "chest">()
+    expectTypeOf<RunClaimResponse>().toEqualTypeOf<{
+      items: Item[]
+      gold: number
+      diamonds: number
+      repeat: boolean
+    }>()
+  })
+
+  it("EndRunRequest and RunResultDto have the end-report fields", () => {
+    const request: EndRunRequest = {
+      requestId: "r-2",
+      outcome: "victory",
+      survivedWaves: 10,
+      killGold: 500,
+    }
+    expectTypeOf(request.outcome).toEqualTypeOf<"victory" | "death" | "surrender">()
+
+    const result: RunResultDto = {
+      outcome: "death",
+      survivedWaves: 4,
+      heroXp: 40,
+      killGold: 90,
+      passivePointsEarned: 0,
+      levelBefore: 1,
+      levelAfter: 1,
+      newlyUnlockedStageIds: [],
+      loot: { items: [], gold: 0, diamonds: 0 },
+      capped: false,
+    }
+    expectTypeOf(result.loot).toEqualTypeOf<{ items: Item[]; gold: number; diamonds: number }>()
+    expectTypeOf(result.capped).toEqualTypeOf<boolean>()
+    expect(result.loot.items).toEqual([])
+  })
+
+  it("AbandonRunRequest and ResumeRunResponse", () => {
+    const abandon: AbandonRunRequest = { requestId: "r-3" }
+    const resume: ResumeRunResponse = { runId: "run-1", seed: "00112233445566778899aabbccddeeff" }
+    expect(abandon.requestId).toBe("r-3")
+    expect(resume.runId).toBe("run-1")
+  })
+})
+
+describe("ApiErrorCode", () => {
+  it("includes the 007 codes", () => {
+    const codes: ApiErrorCode[] = [
+      "RUN_ACTIVE",
+      "RUN_NOT_RESUMABLE",
+      "RUN_NOT_ACTIVE",
+      "RUN_OTHER_DEVICE",
+      "CLAIM_REFUSED",
+      "NOT_ENOUGH_DIAMONDS",
+      "NOT_ENOUGH_POINTS",
+      "ITEM_NOT_FOUND",
+      "ITEM_IN_RUN",
+      "NODE_LOCKED",
+      "STAGE_LOCKED",
+      "MAX_LEVEL",
+      "INVALID_ACTION",
+    ]
+    const body: ApiErrorBody = { code: codes[0], message: "A run is already active." }
+    expect(codes).toHaveLength(13)
+    expect(body.code).toBe("RUN_ACTIVE")
+  })
+
+  it("carries typed details for RUN_ACTIVE, RUN_NOT_RESUMABLE and RUN_NOT_ACTIVE only (T067, T082)", () => {
+    expectTypeOf<ApiErrorDetailsByCode>().toEqualTypeOf<{
+      RUN_ACTIVE: { runId: string; sameDevice: boolean }
+      RUN_NOT_RESUMABLE: { reason: "ended" | "abandoned" | "expired" | "other_device" }
+      RUN_NOT_ACTIVE: { reason?: "victory" | "death" | "surrender" | "abandoned" | "expired" }
+    }>()
+    expectTypeOf<ApiErrorBody["details"]>().toEqualTypeOf<ApiErrorDetails | undefined>()
+    const active: ApiErrorBody = {
+      code: "RUN_ACTIVE",
+      message: "A run is already active.",
+      details: { runId: "run-1", sameDevice: false },
+    }
+    const notResumable: ApiErrorBody = {
+      code: "RUN_NOT_RESUMABLE",
+      message: "The run cannot be resumed.",
+      details: { reason: "expired" },
+    }
+    const unknownReason: ApiErrorBody = {
+      code: "RUN_NOT_RESUMABLE",
+      message: "x",
+      // @ts-expect-error "stale" is not a reason a run can be not resumable for
+      details: { reason: "stale" },
+    }
+    expect(active.details).toEqual({ runId: "run-1", sameDevice: false })
+    expect(notResumable.details).toEqual({ reason: "expired" })
+    expect(unknownReason.code).toBe("RUN_NOT_RESUMABLE")
+  })
+})
+
+describe("AccountDto", () => {
+  it("has hasProgress", () => {
+    expectTypeOf<AccountDto>().toHaveProperty("hasProgress").toEqualTypeOf<boolean>()
+  })
+})

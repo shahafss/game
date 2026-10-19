@@ -7,12 +7,19 @@
     "node": ">=22"
   },
   "scripts": {
+    "prestart:dev": "node scripts/sync-shared.mjs",
     "start:dev": "nest start --watch",
+    "prebuild": "node scripts/sync-shared.mjs",
     "build": "nest build",
+    "postbuild": "node scripts/check-build.mjs",
     "start:prod": "node dist/main.js",
+    "prelint": "node scripts/sync-shared.mjs",
     "lint": "eslint src test test-pg",
+    "pretypecheck": "node scripts/sync-shared.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "pretest": "node scripts/sync-shared.mjs",
     "test": "vitest run",
+    "pretest:pg": "node scripts/sync-shared.mjs",
     "test:pg": "vitest run -c vitest.pg.config.mts",
     "verify": "npm run lint && npm run typecheck && npm run build && npm test",
     "db:generate": "drizzle-kit generate"

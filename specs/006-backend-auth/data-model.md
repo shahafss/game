@@ -158,6 +158,7 @@ interface TokenSetV1 {
   accessToken: string
   accessTokenExpiresAt: string    // ISO 8601, computed on the device: receive time + accessTokenExpiresIn
   refreshToken: string
+  accountId: string | null        // (feature 007, FR-023) written together with the tokens, from the response's account.id; null = a legacy set saved before this field, which loads as unknown and gains the id on its next refresh
 }
 
 interface TokenStore {            // FR-032; M17 swaps the implementation for Keychain/Keystore

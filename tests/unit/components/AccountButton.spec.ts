@@ -16,6 +16,7 @@ const emailAccount: AccountDto = {
   email: "player@mail.com",
   emailVerified: false,
   createdAt: "2026-10-13T10:00:00.000Z",
+  hasProgress: false,
 }
 
 let mountedWrapper: VueWrapper | null = null

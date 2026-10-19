@@ -7,7 +7,8 @@
 
 import type { MidRunSnapshot } from "../../src/types/save"
 import { getBridge } from "../support/bridge"
-import { buildSeedRunSnapshot, buildSeedSave, seedSave } from "../support/storage"
+import { buildSeedRunSnapshot } from "../support/storage"
+import { seedResumableRun } from "../support/server"
 
 const BOSS_WAVE = 10
 const SAVED_BOSS_HP = 500
@@ -17,7 +18,7 @@ const BOSS_OFFSET_PX = 300
 
 describe("Boss resume", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
   })
 
   it("restores a saved boss with its hp and keeps the boss wave", () => {
@@ -34,7 +35,8 @@ describe("Boss resume", () => {
         },
       ],
     })
-    cy.visit("/", { onBeforeLoad: seedSave(buildSeedSave({ activeRun: savedRun })) })
+    seedResumableRun(savedRun)
+    cy.visit("/")
     cy.get('[data-testid="resume-run-modal"]').should("be.visible")
 
     let started: Promise<unknown>

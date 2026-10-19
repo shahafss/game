@@ -2,7 +2,8 @@ import { defineComponent, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
-import { useRunResult } from "@/composables/useGameplaySync"
+import { useRunSync } from "@/composables/useRunSync"
+import { getStageById } from "@/data/stages.config"
 import {
   colors,
   fontSize,
@@ -17,19 +18,22 @@ import {
 /**
  * RunResultModal — full-screen post-run summary.
  *
- * Shows itself when `useGameplaySync` publishes a new `lastRunResult`. Displays:
- *   - Waves survived badge
- *   - List of items collected from chests (rarity-coloured)
+ * Shows itself when `useRunSync` publishes a new `lastRunResult`. While the end report is on its
+ * way it says "Saving your results…"; once the server answers it displays the server's numbers
+ * (`RunResultDto`):
+ *   - Waves survived badge, level-up and unlocked stages
+ *   - The run's loot (`RunResultDto.loot`, rarity-coloured items)
  *   - Gold and Diamond totals
- * The modal is display-only: every persistent write for the run was already applied by
- * useGameplaySync, and no user action here grants currency.
+ * The modal is display-only: the server granted everything, and no user action here grants
+ * currency. "unavailable" (the report was deferred) hides it: useRunSync already went back to the
+ * lobby.
  */
 export const RunResultModal = defineComponent({
   name: "RunResultModal",
   setup() {
     const bridge = useBridge()
     const runSession = useRunSession()
-    const { lastRunResult } = useRunResult()
+    const { lastRunResult } = useRunSync()
     const visible = ref(false)
 
     watch(lastRunResult, (result, previous) => {
@@ -61,19 +65,40 @@ export const RunResultModal = defineComponent({
     }
 
     return () => {
-      const result = lastRunResult.value
-      if (!visible.value || result === null) return null
+      const published = lastRunResult.value
+      if (!visible.value || published === null || published.phase === "unavailable") return null
 
-      const {
-        survivedWaves,
-        items,
-        gold,
-        diamonds,
-        passivePointsEarned,
-        victory,
-        levelUpTo,
-        newlyUnlockedStageNames: unlocked,
-      } = result
+      if (published.phase === "saving" || published.result === null) {
+        return (
+          <div class={overlayStyle} data-testid="run-result-modal">
+            <div class={panelStyle}>
+              <div class={headerStyle}>
+                {published.victory ? (
+                  <div class={victoryBadgeStyle}>★ VICTORY!</div>
+                ) : (
+                  <div class={defeatedBadgeStyle}>☠ RUN ENDED</div>
+                )}
+                <p class={savingStyle} role="status" data-testid="run-result-saving">
+                  Saving your results…
+                </p>
+              </div>
+            </div>
+          </div>
+        )
+      }
+
+      const { victory } = published
+      const dto = published.result
+      const survivedWaves = dto.survivedWaves
+      const items = dto.loot.items
+      // The run's gold: what the claims granted plus the kill gold the server paid at the end.
+      const gold = dto.loot.gold + dto.killGold
+      const diamonds = dto.loot.diamonds
+      const passivePointsEarned = dto.passivePointsEarned
+      const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
+      const unlocked = dto.newlyUnlockedStageIds.map(
+        (stageId) => getStageById(stageId)?.name ?? stageId
+      )
 
       return (
         <div class={overlayStyle} data-testid="run-result-modal">
@@ -147,6 +172,12 @@ export const RunResultModal = defineComponent({
               )}
             </div>
 
+            {dto.capped && (
+              <p class={cappedStyle} role="status" data-testid="run-result-capped">
+                This run couldn't be fully verified.
+              </p>
+            )}
+
             {/* ── Newly unlocked stages ── */}
             {unlocked.length > 0 && (
               <div class={unlockedSectionStyle}>
@@ -214,6 +245,21 @@ const headerStyle = css({
   gap: spacing.md,
   textAlign: "center",
   width: "100%",
+})
+
+const savingStyle = css({
+  margin: 0,
+  fontSize: fontSize.lg,
+  fontWeight: 700,
+  color: colors.parchment,
+})
+
+const cappedStyle = css({
+  margin: 0,
+  fontSize: fontSize.sm,
+  lineHeight: 1.4,
+  color: colors.warning,
+  textAlign: "center",
 })
 
 const defeatedBadgeStyle = css({

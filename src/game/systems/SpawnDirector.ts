@@ -1,21 +1,21 @@
 import type * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { buildWaveDefinition, isBossWaveNumber, scaleEnemyStats } from "@/data/waves.config"
+import {
+  BREAK_DURATION_MS,
+  MAX_BATCH,
+  effectiveWaveDefinition,
+  isBossWaveNumber,
+  scaleEnemyStats,
+} from "@/data/waves.config"
 import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
 import type { BossDirector } from "@/game/systems/BossDirector"
+import type { Rng } from "@/data/rng"
 import type { Difficulty } from "@/types/stages"
 
-const BREAK_DURATION_MS = 3_000
 const WORLD_PAD = 48
 const MIN_SPAWN_DIST = 220
-const MAX_BATCH = 5
-
-// Hard difficulty multipliers applied on top of the base wave definition.
-const HARD_QUANTITY_MULTIPLIER = 5
-const HARD_INTERVAL_MULTIPLIER = 0.4 // faster spawning (60 % reduction)
-const HARD_INTERVAL_MIN_MS = 60
 
 // Elite tint & scale multiplier applied after Enemy.spawn().
 // spawn() always resets to ORC_SCALE first, so multiplying scaleX here is safe.
@@ -28,6 +28,8 @@ type WavePhase = "spawning" | "waiting" | "break"
 export interface SpawnDirectorOptions {
   worldMin: number
   worldMax: number
+  /** The run's spawn stream: archetype picks and spawn edges. */
+  random: Rng
   difficulty?: Difficulty
   /** Optional BossDirector — wired in RunScene after both are created. */
   bossDir?: BossDirector
@@ -72,6 +74,7 @@ export class SpawnDirector {
   private readonly player: Player
   private readonly worldMin: number
   private readonly worldMax: number
+  private readonly random: Rng
   private readonly difficulty: Difficulty
   private readonly bossDir?: BossDirector
   private readonly maxWave?: number
@@ -93,6 +96,7 @@ export class SpawnDirector {
     this.player = player
     this.worldMin = opts.worldMin
     this.worldMax = opts.worldMax
+    this.random = opts.random
     this.difficulty = opts.difficulty ?? "normal"
     this.bossDir = opts.bossDir
     this.maxWave = opts.maxWave
@@ -141,15 +145,7 @@ export class SpawnDirector {
 
   private beginWave(wave: number): void {
     this.waveNumber = wave
-    const def = buildWaveDefinition(wave)
-
-    if (this.difficulty === "hard") {
-      def.quantity = def.quantity * HARD_QUANTITY_MULTIPLIER
-      def.spawnIntervalMs = Math.max(
-        HARD_INTERVAL_MIN_MS,
-        Math.round(def.spawnIntervalMs * HARD_INTERVAL_MULTIPLIER)
-      )
-    }
+    const def = effectiveWaveDefinition(wave, this.difficulty)
 
     this.totalForWave = def.quantity
     this.spawnIntervalMs = def.spawnIntervalMs
@@ -241,7 +237,7 @@ export class SpawnDirector {
     const comp = this.waveComposition
     let total = 0
     for (let i = 0; i < comp.length; i++) total += comp[i].weight
-    let roll = Math.random() * total
+    let roll = this.random() * total
     for (let i = 0; i < comp.length; i++) {
       roll -= comp[i].weight
       if (roll <= 0) return comp[i].archetype
@@ -261,25 +257,25 @@ export class SpawnDirector {
     const vt = cam.worldView.top - margin
     const vb = cam.worldView.bottom + margin
 
-    const edge = Math.floor(Math.random() * 4)
+    const edge = Math.floor(this.random() * 4)
     let x: number
     let y: number
     switch (edge) {
       case 0:
-        x = vl + Math.random() * (vr - vl)
+        x = vl + this.random() * (vr - vl)
         y = vt
         break
       case 1:
         x = vr
-        y = vt + Math.random() * (vb - vt)
+        y = vt + this.random() * (vb - vt)
         break
       case 2:
-        x = vl + Math.random() * (vr - vl)
+        x = vl + this.random() * (vr - vl)
         y = vb
         break
       default:
         x = vl
-        y = vt + Math.random() * (vb - vt)
+        y = vt + this.random() * (vb - vt)
     }
 
     x = Math.min(Math.max(x, this.worldMin + WORLD_PAD), this.worldMax - WORLD_PAD)

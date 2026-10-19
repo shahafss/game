@@ -8,6 +8,7 @@ import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { BossDirector } from "@/game/systems/BossDirector"
 import type { Player } from "@/game/entities/Player"
 import type { SpawnDirectorOptions } from "@/game/systems/SpawnDirector"
+import { makeTestRng } from "../../helpers/runRandomFixture"
 
 // ─── Wave timing constants (derived from waves.config formula) ────────────────
 // Wave 1: quantity = 20 + 1*6 = 26, spawnIntervalMs = max(120, 800-25) = 775ms
@@ -73,6 +74,7 @@ const makeSpawnDirector = (opts: MakeSpawnDirectorOpts = {}) => {
     {
       worldMin: -1000,
       worldMax: 1000,
+      random: makeTestRng("spawn"),
       difficulty: opts.difficulty ?? "normal",
       maxWave: opts.maxWave,
       onVictory,
@@ -275,10 +277,10 @@ describe("SpawnDirector — difficulty scaling", () => {
     const player = createSpawnPlayerStub() as unknown as Player
 
     const normalDir = new SpawnDirector(makeScene(), normalPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, difficulty: "normal",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "normal",
     })
     const hardDir = new SpawnDirector(makeScene(), hardPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, difficulty: "hard",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "hard",
     })
 
     normalDir.update(400)
@@ -300,10 +302,10 @@ describe("SpawnDirector — difficulty scaling", () => {
     const player = createSpawnPlayerStub() as unknown as Player
 
     const normalDir = new SpawnDirector(makeScene(), normalPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, difficulty: "normal",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "normal",
     })
     const hardDir = new SpawnDirector(makeScene(), hardPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, difficulty: "hard",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "hard",
     })
 
     // Tick in 100ms steps for 30 seconds — long enough to exhaust both waves
@@ -317,5 +319,99 @@ describe("SpawnDirector — difficulty scaling", () => {
 
     // Wave 1 normal = 26, hard = 130 — hard must have acquired at least 3× more
     expect(hardCount).toBeGreaterThan(normalCount * 2)
+  })
+})
+
+// Balance lock (feature 007 T008, SC-006): the batch size, the hard-mode multipliers and the
+// minimum hard interval, written against the constants as they were inside SpawnDirector. They run
+// unchanged after the constants moved to src/data/waves.config.ts.
+describe("SpawnDirector — spawn rules (lock)", () => {
+  const countAcquires = (pool: ReturnType<typeof createSpawnEnemyPool>): number =>
+    (pool.acquire as ReturnType<typeof vi.fn>).mock.calls.length
+
+  const createDirector = (difficulty: "normal" | "hard", initialWave: number) => {
+    // One enemy stays alive, so the wave never ends and the next one never begins.
+    const enemyPool = createSpawnEnemyPool({ current: 1 })
+    const spawnBoss = vi.fn()
+    const bossDir = { setWave: vi.fn(), countAlive: vi.fn(() => 0), spawnBoss }
+    const director = new SpawnDirector(
+      makeSceneWithWorldView() as unknown as Phaser.Scene,
+      enemyPool as unknown as EnemyPool,
+      createSpawnPlayerStub() as unknown as Player,
+      {
+        worldMin: -1000,
+        worldMax: 1000,
+        random: makeTestRng("spawn"),
+        difficulty,
+        initialWave,
+        bossDir: bossDir as unknown as BossDirector,
+      }
+    )
+    return { director, enemyPool, spawnBoss }
+  }
+
+  it("spawns at most 5 enemies per tick", () => {
+    const { director, enemyPool } = createDirector("normal", 1)
+
+    director.update(775) // wave 1 interval
+
+    expect(countAcquires(enemyPool)).toBe(5)
+  })
+
+  it("spawns the last batch of a wave with only the remaining enemies", () => {
+    const { director, enemyPool } = createDirector("normal", 1)
+
+    for (let tick = 0; tick < 6; tick++) director.update(775) // 26 enemies = 5 batches of 5 + 1
+
+    expect(countAcquires(enemyPool)).toBe(26)
+  })
+
+  it("hard wave 1: first batch at 310 ms, not at 309 ms", () => {
+    const early = createDirector("hard", 1)
+    const onTime = createDirector("hard", 1)
+
+    early.director.update(309)
+    onTime.director.update(310)
+
+    expect(countAcquires(early.enemyPool)).toBe(0)
+    expect(countAcquires(onTime.enemyPool)).toBe(5)
+  })
+
+  it("hard wave 1 spawns exactly 130 enemies (5 x 26)", () => {
+    const { director, enemyPool } = createDirector("hard", 1)
+
+    for (let tick = 0; tick < 100; tick++) director.update(310)
+
+    expect(countAcquires(enemyPool)).toBe(130)
+  })
+
+  it("hard never goes below a 60 ms interval", () => {
+    // wave 29: normal interval is clamped to 120 ms; 120 * 0.4 = 48, raised to 60
+    const early = createDirector("hard", 29)
+    const onTime = createDirector("hard", 29)
+
+    early.director.update(59)
+    onTime.director.update(60)
+
+    expect(countAcquires(early.enemyPool)).toBe(0)
+    expect(countAcquires(onTime.enemyPool)).toBe(5)
+  })
+
+  it("hard boss wave spawns 5 bosses at a 60 ms interval", () => {
+    const { director, spawnBoss } = createDirector("hard", 10)
+
+    director.update(59)
+    expect(spawnBoss).not.toHaveBeenCalled()
+    director.update(1)
+
+    expect(spawnBoss).toHaveBeenCalledTimes(5)
+  })
+
+  it("normal boss wave spawns 1 boss", () => {
+    const { director, spawnBoss } = createDirector("normal", 10)
+
+    director.update(1)
+
+    expect(spawnBoss).toHaveBeenCalledTimes(1)
   })
 })

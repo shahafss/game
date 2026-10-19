@@ -4,6 +4,7 @@ import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { ItemTile } from "@/components/meta/ItemTile"
@@ -276,11 +277,12 @@ export const PaperDollView = defineComponent({
     const { itemsForSlot } = useInventory()
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
       useEquipWithTransfer()
+    const actions = usePlayerActions()
 
     const activeSlot = ref<EquipSlot | null>(null)
 
     const getEquippedItem = (slot: EquipSlot): Item | undefined => {
-      const heroEquipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+      const heroEquipped = game.state.heroEquipment[game.shownHeroId.value] ?? {}
       const id = heroEquipped[slot]
       if (!id) return undefined
       return (game.state.inventory as Item[]).find((i) => i.id === id)
@@ -290,22 +292,24 @@ export const PaperDollView = defineComponent({
       activeSlot.value = slot
     }
 
+    // The change shows at once and the server confirms it; a refusal puts it back and the
+    // equipment notice of the screen says why (feature 007).
     const handleEquip = (itemId: ItemId): void => {
-      requestEquip(itemId)
+      void requestEquip(itemId)
       activeSlot.value = null
     }
 
     const handleUnequip = (): void => {
       if (activeSlot.value) {
-        game.unequipSlot(activeSlot.value)
+        void actions.unequip(game.state.selectedHeroId, activeSlot.value)
       }
       activeSlot.value = null
     }
 
     return () => {
-      const { selectedHeroId } = game.state
-      const heroEquipped = game.state.heroEquipment[selectedHeroId] ?? {}
-      const theme = HERO_STAGE_THEMES[selectedHeroId] ?? DEFAULT_THEME
+      const shownHeroId = game.shownHeroId.value
+      const heroEquipped = game.state.heroEquipment[shownHeroId] ?? {}
+      const theme = HERO_STAGE_THEMES[shownHeroId] ?? DEFAULT_THEME
 
       return (
         <div class={containerStyle}>
@@ -375,7 +379,7 @@ export const PaperDollView = defineComponent({
           {pendingTransfer.value && (
             <TransferConfirmModal
               ownerId={pendingTransfer.value.ownerId}
-              onConfirm={confirmTransfer}
+              onConfirm={() => void confirmTransfer()}
               onCancel={cancelTransfer}
             />
           )}

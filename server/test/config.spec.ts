@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { devToolsEnabled } from "../src/common/dev-tools-flag"
 import { loadConfig } from "../src/config/config"
 
 const SECRET = "x".repeat(32)
@@ -88,5 +89,74 @@ describe("loadConfig", () => {
     expect(() => loadConfig(productionEnv({ JWT_ACCESS_SECRET: "short" }))).toThrow(
       "JWT_ACCESS_SECRET"
     )
+  })
+
+  describe("RATE_LIMIT_PROFILE (research R12)", () => {
+    it("defaults to the production limits", () => {
+      expect(loadConfig(productionEnv()).rateLimitProfile).toBe("default")
+      expect(loadConfig(productionEnv({ RATE_LIMIT_PROFILE: "default" })).rateLimitProfile).toBe(
+        "default"
+      )
+    })
+
+    it.each(["development", "test"])("accepts the test profile in %s", (nodeEnv) => {
+      const config = loadConfig(productionEnv({ NODE_ENV: nodeEnv, RATE_LIMIT_PROFILE: "test" }))
+      expect(config.rateLimitProfile).toBe("test")
+    })
+
+    it.each(["production", undefined, "staging", ""])(
+      "refuses the test profile when NODE_ENV is %j (unset counts as production)",
+      (nodeEnv) => {
+        expect(() =>
+          loadConfig(productionEnv({ NODE_ENV: nodeEnv, RATE_LIMIT_PROFILE: "test" }))
+        ).toThrow("RATE_LIMIT_PROFILE")
+      }
+    )
+
+    it.each(["fast", "TEST", "1"])("refuses the unknown profile %j", (profile) => {
+      expect(() =>
+        loadConfig(productionEnv({ NODE_ENV: "test", RATE_LIMIT_PROFILE: profile }))
+      ).toThrow("RATE_LIMIT_PROFILE")
+    })
+  })
+
+  describe("DEV_TOOLS (research R13)", () => {
+    it("is off unless DEV_TOOLS=1", () => {
+      expect(loadConfig(productionEnv({ NODE_ENV: "test" })).devTools).toBe(false)
+      expect(loadConfig(productionEnv({ NODE_ENV: "test", DEV_TOOLS: "0" })).devTools).toBe(false)
+      expect(loadConfig(productionEnv({ NODE_ENV: "test", DEV_TOOLS: "true" })).devTools).toBe(
+        false
+      )
+    })
+
+    it.each(["development", "test"])("is on with DEV_TOOLS=1 in %s", (nodeEnv) => {
+      const config = loadConfig(productionEnv({ NODE_ENV: nodeEnv, DEV_TOOLS: "1" }))
+      expect(config.devTools).toBe(true)
+      expect(devToolsEnabled(config)).toBe(true)
+    })
+
+    it.each(["production", undefined, "staging", ""])(
+      "stops startup with DEV_TOOLS=1 when NODE_ENV is %j (unset counts as production)",
+      (nodeEnv) => {
+        expect(() => loadConfig(productionEnv({ NODE_ENV: nodeEnv, DEV_TOOLS: "1" }))).toThrow(
+          "DEV_TOOLS"
+        )
+      }
+    )
+
+    it.each(["production", undefined, "staging", ""])(
+      "starts without DEV_TOOLS when NODE_ENV is %j",
+      (nodeEnv) => {
+        expect(loadConfig(productionEnv({ NODE_ENV: nodeEnv })).devTools).toBe(false)
+        expect(loadConfig(productionEnv({ NODE_ENV: nodeEnv, DEV_TOOLS: "0" })).devTools).toBe(false)
+      }
+    )
+
+    it("is never enabled for any other NODE_ENV, whatever the config says", () => {
+      for (const nodeEnv of ["production", undefined, "staging", ""]) {
+        expect(devToolsEnabled({ nodeEnv, devTools: true })).toBe(false)
+      }
+      expect(devToolsEnabled({ nodeEnv: "test", devTools: false })).toBe(false)
+    })
   })
 })

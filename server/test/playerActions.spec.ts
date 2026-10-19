@@ -1,0 +1,1549 @@
+import { randomUUID } from "node:crypto"
+import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { and, eq } from "drizzle-orm"
+import type { Test } from "supertest"
+import { items, ledgerEntries, playerStates, runs } from "../src/db/schema"
+import { LedgerService } from "../src/player-core/ledger.service"
+import { ROLL_SOURCE } from "../src/player/roll-source"
+import { createMovableClock } from "./helpers/fixtures"
+import { assertLedgerBalanced, grantForTest } from "./helpers/ledger"
+import { createTestApp } from "./helpers/testApp"
+import type { TestApp, TestSession } from "./helpers/testApp"
+import { BASE_CHARACTER_STATS } from "@/types/character"
+import { computeDismantleRefund } from "@/data/upgrade.config"
+import { MAX_ITEM_LEVEL } from "@/types/item"
+import type { EquipSlot } from "@/types/item"
+import type { ActionResultDto, ApiErrorCode, PlayerAction, PlayerStateDto } from "@/types/api"
+import { toItemId, toStageId } from "@/types/ids"
+
+// Feature 007 T020 (contracts/player-api.md): GET /player/state and POST /player/actions.
+
+const START = new Date("2026-10-15T10:00:00.000Z")
+const DEVICE_KEY = "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5c"
+const OTHER_DEVICE_KEY = "6f1d7a52-3c0b-4a58-8b8e-0d2f4c6a8e10"
+const STAGE_2 = toStageId("stage_2")
+
+interface ActionBody {
+  state: PlayerStateDto
+  result: ActionResultDto
+}
+
+describe("GET /player/state and POST /player/actions", () => {
+  let testApp: TestApp
+  let time: ReturnType<typeof createMovableClock>
+  let session: TestSession
+  // The upgrade rolls the next requests will use, in order. Using one that was not scripted fails.
+  let scriptedRolls: number[]
+  const usedAccounts: string[] = []
+
+  beforeEach(async () => {
+    time = createMovableClock(START)
+    scriptedRolls = []
+    testApp = await createTestApp({
+      clock: time.clock,
+      overrides: [
+        {
+          token: ROLL_SOURCE,
+          value: () => {
+            const roll = scriptedRolls.shift()
+            if (roll === undefined) throw new Error("An upgrade roll was drawn but not scripted")
+            return roll
+          },
+        },
+      ],
+    })
+    usedAccounts.length = 0
+    session = await newSession()
+  })
+
+  afterEach(async () => {
+    for (const accountId of usedAccounts) await assertLedgerBalanced(testApp.db, accountId)
+    await testApp.close()
+  })
+
+  const newSession = async (): Promise<TestSession> => {
+    const created = await testApp.createSession("guest")
+    usedAccounts.push(created.accountId)
+    return created
+  }
+
+  const authorized = (request: Test, who: TestSession, deviceKey?: string): Test => {
+    request.set("Authorization", `Bearer ${who.accessToken}`)
+    if (deviceKey !== undefined) request.set("X-Device-Key", deviceKey)
+    return request
+  }
+
+  const getState = (who: TestSession = session, deviceKey?: string): Test =>
+    authorized(testApp.http.get("/player/state"), who, deviceKey)
+
+  const postAction = (
+    action: unknown,
+    options: { requestId?: string; who?: TestSession; deviceKey?: string } = {}
+  ): Test =>
+    authorized(
+      testApp.http.post("/player/actions").send({
+        requestId: options.requestId ?? randomUUID(),
+        action,
+      }),
+      options.who ?? session,
+      options.deviceKey
+    )
+
+  // Sends an action that must succeed and returns its body.
+  const act = async (
+    action: PlayerAction,
+    options: { requestId?: string; who?: TestSession } = {}
+  ): Promise<ActionBody> => {
+    const response = await postAction(action, options)
+    expect(response.status, JSON.stringify(response.body)).toBe(200)
+    return response.body as ActionBody
+  }
+
+  const expectRefused = async (
+    action: unknown,
+    status: number,
+    code: ApiErrorCode
+  ): Promise<void> => {
+    const response = await postAction(action)
+    expect(response.status, JSON.stringify(response.body)).toBe(status)
+    expect(response.body).toMatchObject({ code })
+  }
+
+  const grant = (spec: Parameters<typeof grantForTest>[2], who: TestSession = session) =>
+    grantForTest(testApp.db, who.accountId, spec, time.clock)
+
+  const ledgerOf = async (who: TestSession = session) =>
+    testApp.db.select().from(ledgerEntries).where(eq(ledgerEntries.accountId, who.accountId))
+
+  const stateRow = async (who: TestSession = session) => {
+    const [row] = await testApp.db
+      .select()
+      .from(playerStates)
+      .where(eq(playerStates.accountId, who.accountId))
+    return row
+  }
+
+  const itemRow = async (itemId: string) => {
+    const [row] = await testApp.db.select().from(items).where(eq(items.id, itemId))
+    return row
+  }
+
+  describe("GET /player/state", () => {
+    it("refuses a request without an access token", async () => {
+      const response = await testApp.http.get("/player/state")
+
+      expect(response.status).toBe(401)
+      expect(response.body).toMatchObject({ code: "SESSION_INVALID" })
+    })
+
+    it("answers with the starting state of a new account", async () => {
+      const response = await getState()
+
+      expect(response.status).toBe(200)
+      expect(response.body).toEqual({
+        gold: 0,
+        diamonds: 0,
+        passivePoints: 0,
+        highestWave: 0,
+        selectedHeroId: "warrior",
+        selectedStageId: "stage_1",
+        selectedDifficulty: "normal",
+        unlockedStages: ["stage_1"],
+        heroProgression: {},
+        skillTree: {},
+        inventory: [],
+        heroEquipment: {},
+        activeRunRef: null,
+        hasProgress: false,
+        version: 0,
+      })
+    })
+
+    it("reports hasProgress once the account earned or spent anything", async () => {
+      await grant({ diamonds: 3 })
+
+      const response = await getState()
+
+      expect((response.body as PlayerStateDto).hasProgress).toBe(true)
+    })
+
+    describe("activeRunRef and X-Device-Key", () => {
+      let runId: string
+
+      beforeEach(async () => {
+        runId = randomUUID()
+        await testApp.db.insert(runs).values({
+          id: runId,
+          accountId: session.accountId,
+          status: "active",
+          heroId: "warrior",
+          loadout: { heroId: "warrior", stats: BASE_CHARACTER_STATS, inventory: [], equipped: {} },
+          stageId: toStageId("stage_1"),
+          difficulty: "normal",
+          seed: "0123456789abcdef0123456789abcdef",
+          deviceKey: DEVICE_KEY,
+          dev: false,
+          startedAt: START,
+          lastActivityAt: START,
+        })
+      })
+
+      it("is sameDevice when the header equals the run's device key", async () => {
+        const response = await getState(session, DEVICE_KEY)
+
+        expect((response.body as PlayerStateDto).activeRunRef).toEqual({
+          runId,
+          sameDevice: true,
+          lockedItemIds: [],
+        })
+      })
+
+      it("is not sameDevice for another device key", async () => {
+        const response = await getState(session, OTHER_DEVICE_KEY)
+
+        expect((response.body as PlayerStateDto).activeRunRef).toEqual({
+          runId,
+          sameDevice: false,
+          lockedItemIds: [],
+        })
+      })
+
+      it("is not sameDevice without the header", async () => {
+        const response = await getState()
+
+        expect(response.status).toBe(200)
+        expect((response.body as PlayerStateDto).activeRunRef).toEqual({
+          runId,
+          sameDevice: false,
+          lockedItemIds: [],
+        })
+      })
+
+      it("also tells sameDevice in the state an action returns", async () => {
+        const response = await postAction(
+          { type: "selectDifficulty", difficulty: "hard" },
+          {
+            deviceKey: DEVICE_KEY,
+          }
+        )
+
+        expect((response.body as ActionBody).state.activeRunRef).toEqual({
+          runId,
+          sameDevice: true,
+          lockedItemIds: [],
+        })
+      })
+    })
+
+    it.each([
+      ["a word", "not-a-uuid"],
+      ["a uuid with an extra character", "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5cX"],
+      ["an empty value", ""],
+    ])("rejects an X-Device-Key that is %s with 400 VALIDATION_FAILED", async (_label, key) => {
+      const response = await getState(session, key)
+
+      expect(response.status).toBe(400)
+      expect(response.body).toMatchObject({ code: "VALIDATION_FAILED" })
+    })
+
+    it("accepts a request with no X-Device-Key", async () => {
+      expect((await getState()).status).toBe(200)
+    })
+  })
+
+  describe("request validation", () => {
+    it("refuses a request without an access token", async () => {
+      const response = await testApp.http
+        .post("/player/actions")
+        .send({ requestId: randomUUID(), action: { type: "selectHero", heroId: "mage" } })
+
+      expect(response.status).toBe(401)
+    })
+
+    it("rejects an X-Device-Key that is not a uuid with 400 VALIDATION_FAILED", async () => {
+      const response = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: "not-a-uuid" }
+      )
+
+      expect(response.status).toBe(400)
+      expect(response.body).toMatchObject({ code: "VALIDATION_FAILED" })
+    })
+
+    it.each([
+      ["no requestId", { action: { type: "selectHero", heroId: "mage" } }],
+      [
+        "a requestId that is not a uuid",
+        { requestId: "r-1", action: { type: "selectHero", heroId: "mage" } },
+      ],
+      ["no action", { requestId: randomUUID() }],
+      [
+        "an unknown field",
+        { requestId: randomUUID(), action: { type: "selectHero", heroId: "mage" }, extra: 1 },
+      ],
+      ["an action without a type", { requestId: randomUUID(), action: { heroId: "mage" } }],
+      [
+        "an unknown action type",
+        { requestId: randomUUID(), action: { type: "sellItem", itemId: randomUUID() } },
+      ],
+      [
+        "an action with a field of another type",
+        {
+          requestId: randomUUID(),
+          action: { type: "selectHero", heroId: "mage", itemId: randomUUID() },
+        },
+      ],
+      [
+        "a missing action field",
+        { requestId: randomUUID(), action: { type: "equip", heroId: "mage" } },
+      ],
+      [
+        "an itemId that is not a uuid",
+        { requestId: randomUUID(), action: { type: "upgradeItem", itemId: "item-1" } },
+      ],
+      [
+        "a heroId that is not a string",
+        { requestId: randomUUID(), action: { type: "selectHero", heroId: 7 } },
+      ],
+    ])("rejects %s with 400 VALIDATION_FAILED", async (_label, body) => {
+      const response = await authorized(testApp.http.post("/player/actions").send(body), session)
+
+      expect(response.status, JSON.stringify(response.body)).toBe(400)
+      expect(response.body).toMatchObject({ code: "VALIDATION_FAILED" })
+    })
+  })
+
+  describe("selectHero, selectStage and selectDifficulty", () => {
+    it("selectHero changes the selected hero", async () => {
+      const { state, result } = await act({ type: "selectHero", heroId: "mage" })
+
+      expect(result).toEqual({ kind: "ok" })
+      expect(state.selectedHeroId).toBe("mage")
+      expect((await stateRow()).selectedHeroId).toBe("mage")
+    })
+
+    it("selectHero refuses an unknown hero with 400 INVALID_ACTION", async () => {
+      await expectRefused({ type: "selectHero", heroId: "necromancer" }, 400, "INVALID_ACTION")
+
+      expect((await stateRow()).selectedHeroId).toBe("warrior")
+    })
+
+    it("selectStage selects an unlocked stage", async () => {
+      await testApp.db
+        .update(playerStates)
+        .set({ unlockedStages: [toStageId("stage_1"), STAGE_2] })
+        .where(eq(playerStates.accountId, session.accountId))
+
+      const { state, result } = await act({ type: "selectStage", stageId: STAGE_2 })
+
+      expect(result).toEqual({ kind: "ok" })
+      expect(state.selectedStageId).toBe(STAGE_2)
+    })
+
+    it("selectStage refuses a locked stage with 409 STAGE_LOCKED", async () => {
+      await expectRefused({ type: "selectStage", stageId: STAGE_2 }, 409, "STAGE_LOCKED")
+
+      expect((await stateRow()).selectedStageId).toBe("stage_1")
+    })
+
+    it("selectStage refuses an unknown stage with 400 INVALID_ACTION", async () => {
+      await expectRefused({ type: "selectStage", stageId: "stage_99" }, 400, "INVALID_ACTION")
+    })
+
+    it("selectDifficulty changes the difficulty", async () => {
+      const { state, result } = await act({ type: "selectDifficulty", difficulty: "hard" })
+
+      expect(result).toEqual({ kind: "ok" })
+      expect(state.selectedDifficulty).toBe("hard")
+    })
+
+    it("selectDifficulty refuses an unknown difficulty with 400 INVALID_ACTION", async () => {
+      await expectRefused(
+        { type: "selectDifficulty", difficulty: "nightmare" },
+        400,
+        "INVALID_ACTION"
+      )
+    })
+
+    it("writes no ledger entry for a selection", async () => {
+      await act({ type: "selectHero", heroId: "mage" })
+      await act({ type: "selectDifficulty", difficulty: "hard" })
+
+      expect((await ledgerOf()).map((entry) => entry.reason)).toEqual(["account_created"])
+      expect((await getState()).body.hasProgress).toBe(false)
+    })
+  })
+
+  describe("equip and unequip", () => {
+    const equipped = (state: PlayerStateDto, heroId: string, slot: EquipSlot) =>
+      state.heroEquipment[heroId]?.[slot]
+
+    it("equip puts the item on the hero", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+
+      const { state, result } = await act({
+        type: "equip",
+        itemId: toItemId(swordId),
+        heroId: "warrior",
+      })
+
+      expect(result).toEqual({ kind: "ok" })
+      expect(equipped(state, "warrior", "weapon")).toBe(swordId)
+      expect((await itemRow(swordId)).equippedHeroId).toBe("warrior")
+    })
+
+    it("equip moves an item that another hero wears", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+
+      const { state } = await act({ type: "equip", itemId: toItemId(swordId), heroId: "mage" })
+
+      expect(equipped(state, "mage", "weapon")).toBe(swordId)
+      expect(equipped(state, "warrior", "weapon")).toBeUndefined()
+      expect((await itemRow(swordId)).equippedHeroId).toBe("mage")
+    })
+
+    it("equip unequips the hero's previous item in that slot", async () => {
+      const [swordId, bowId] = await grant({
+        items: [
+          { baseId: "dex_sword", rarity: "common" },
+          { baseId: "dex_bow", rarity: "common" },
+        ],
+      })
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+
+      const { state } = await act({ type: "equip", itemId: toItemId(bowId), heroId: "warrior" })
+
+      expect(equipped(state, "warrior", "weapon")).toBe(bowId)
+      expect((await itemRow(swordId)).equippedHeroId).toBeNull()
+      expect(state.inventory.map((item) => item.id).sort()).toEqual([swordId, bowId].sort())
+    })
+
+    it("equip of an item the hero already wears changes nothing", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+
+      const { state, result } = await act({
+        type: "equip",
+        itemId: toItemId(swordId),
+        heroId: "warrior",
+      })
+
+      expect(result).toEqual({ kind: "ok" })
+      expect(equipped(state, "warrior", "weapon")).toBe(swordId)
+    })
+
+    it("equip refuses an item the account does not own with 409 ITEM_NOT_FOUND", async () => {
+      await expectRefused(
+        { type: "equip", itemId: randomUUID(), heroId: "warrior" },
+        409,
+        "ITEM_NOT_FOUND"
+      )
+    })
+
+    it("equip refuses another account's item with 409 ITEM_NOT_FOUND", async () => {
+      const other = await newSession()
+      const [foreignItemId] = await grant(
+        { items: [{ baseId: "dex_sword", rarity: "common" }] },
+        other
+      )
+
+      await expectRefused(
+        { type: "equip", itemId: foreignItemId, heroId: "warrior" },
+        409,
+        "ITEM_NOT_FOUND"
+      )
+
+      expect((await itemRow(foreignItemId)).equippedHeroId).toBeNull()
+    })
+
+    it("equip refuses an unknown hero with 400 INVALID_ACTION", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+
+      await expectRefused(
+        { type: "equip", itemId: swordId, heroId: "necromancer" },
+        400,
+        "INVALID_ACTION"
+      )
+
+      expect((await itemRow(swordId)).equippedHeroId).toBeNull()
+    })
+
+    it("unequip empties the slot", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+
+      const { state, result } = await act({
+        type: "unequip",
+        heroId: "warrior",
+        slot: "weapon",
+      })
+
+      expect(result).toEqual({ kind: "ok" })
+      expect(equipped(state, "warrior", "weapon")).toBeUndefined()
+      expect(state.inventory).toHaveLength(1)
+      expect((await itemRow(swordId)).equippedHeroId).toBeNull()
+    })
+
+    it("unequip of an empty slot succeeds with no change", async () => {
+      const before = (await getState()).body as PlayerStateDto
+
+      const { state, result } = await act({ type: "unequip", heroId: "warrior", slot: "ring" })
+
+      expect(result).toEqual({ kind: "ok" })
+      // Nothing changes but the version, which counts every successful action (T069).
+      expect(state).toEqual({ ...before, version: before.version + 1 })
+    })
+
+    it("unequip refuses an unknown hero with 400 INVALID_ACTION", async () => {
+      await expectRefused(
+        { type: "unequip", heroId: "necromancer", slot: "weapon" },
+        400,
+        "INVALID_ACTION"
+      )
+    })
+
+    it("unequip refuses an unknown slot with 400 INVALID_ACTION", async () => {
+      await expectRefused(
+        { type: "unequip", heroId: "warrior", slot: "boots" },
+        400,
+        "INVALID_ACTION"
+      )
+    })
+
+    it("writes no ledger entry for equipment changes", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      const entriesBefore = (await ledgerOf()).length
+
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+      await act({ type: "unequip", heroId: "warrior", slot: "weapon" })
+
+      expect(await ledgerOf()).toHaveLength(entriesBefore)
+    })
+  })
+
+  describe("unlockSkillNode", () => {
+    it("spends the node's points, unlocks it and writes a skill_node ledger entry", async () => {
+      await grant({ passivePoints: 3 })
+      const requestId = randomUUID()
+
+      const { state, result } = await act(
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+        { requestId }
+      )
+
+      expect(result).toEqual({ kind: "ok" })
+      expect(state.skillTree).toEqual({ warrior: { vitality_1: true } })
+      expect(state.passivePoints).toBe(2)
+      const entry = (await ledgerOf()).find((row) => row.reason === "skill_node")
+      expect(entry).toMatchObject({
+        passivePointsDelta: -1,
+        goldDelta: 0,
+        diamondsDelta: 0,
+        requestId,
+        details: { heroId: "warrior", nodeId: "vitality_1" },
+      })
+    })
+
+    it("unlocks a node that needs prerequisites once they are unlocked", async () => {
+      await grant({ passivePoints: 5 })
+      await act({ type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" })
+
+      const { state } = await act({
+        type: "unlockSkillNode",
+        heroId: "warrior",
+        nodeId: "iron_body",
+      })
+
+      expect(state.skillTree.warrior).toEqual({ vitality_1: true, iron_body: true })
+      expect(state.passivePoints).toBe(3)
+    })
+
+    it("keeps each hero's tree on its own", async () => {
+      await grant({ passivePoints: 2 })
+      await act({ type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" })
+
+      const { state } = await act({ type: "unlockSkillNode", heroId: "mage", nodeId: "vitality_1" })
+
+      expect(state.skillTree).toEqual({
+        warrior: { vitality_1: true },
+        mage: { vitality_1: true },
+      })
+    })
+
+    it("refuses an unknown node with 400 INVALID_ACTION", async () => {
+      await grant({ passivePoints: 3 })
+
+      await expectRefused(
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "nope" },
+        400,
+        "INVALID_ACTION"
+      )
+    })
+
+    it("refuses an unknown hero with 400 INVALID_ACTION", async () => {
+      await grant({ passivePoints: 3 })
+
+      await expectRefused(
+        { type: "unlockSkillNode", heroId: "necromancer", nodeId: "vitality_1" },
+        400,
+        "INVALID_ACTION"
+      )
+    })
+
+    it("refuses an already unlocked node with 409 NODE_LOCKED", async () => {
+      await grant({ passivePoints: 3 })
+      await act({ type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" })
+
+      await expectRefused(
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+        409,
+        "NODE_LOCKED"
+      )
+
+      expect((await stateRow()).passivePoints).toBe(2)
+    })
+
+    it("refuses a node whose prerequisites are missing with 409 NODE_LOCKED", async () => {
+      await grant({ passivePoints: 5 })
+
+      await expectRefused(
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "iron_body" },
+        409,
+        "NODE_LOCKED"
+      )
+
+      expect((await stateRow()).passivePoints).toBe(5)
+    })
+
+    it("refuses with 409 NOT_ENOUGH_POINTS when the points do not cover the cost", async () => {
+      await expectRefused(
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+        409,
+        "NOT_ENOUGH_POINTS"
+      )
+
+      expect((await stateRow()).skillTree).toEqual({})
+    })
+
+    it("a refusal leaves no ledger entry", async () => {
+      await grant({ passivePoints: 1 })
+      const entriesBefore = await ledgerOf()
+
+      await expectRefused(
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "iron_body" },
+        409,
+        "NODE_LOCKED"
+      )
+
+      expect(await ledgerOf()).toHaveLength(entriesBefore.length)
+    })
+  })
+
+  describe("upgradeItem", () => {
+    it("succeeds at a bracket with a certain chance and spends the diamonds", async () => {
+      const [swordId] = await grant({
+        diamonds: 10,
+        items: [{ baseId: "dex_sword", rarity: "common", level: 0 }],
+      })
+      scriptedRolls = [0.99]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toEqual({
+        kind: "upgrade",
+        success: true,
+        previousLevel: 0,
+        newLevel: 1,
+        leveledDown: false,
+        diamondsSpent: 1,
+      })
+      expect(state.diamonds).toBe(9)
+      expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({
+        level: 1,
+        investedDiamonds: 1,
+      })
+    })
+
+    it("succeeds when the roll is below the bracket's chance", async () => {
+      const [swordId] = await grant({
+        diamonds: 10,
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
+      })
+      scriptedRolls = [0.5]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({
+        kind: "upgrade",
+        success: true,
+        previousLevel: 3,
+        newLevel: 4,
+      })
+      expect(state.diamonds).toBe(8)
+    })
+
+    it("fails when the roll equals the chance and demotes the item as the bracket says", async () => {
+      const [swordId] = await grant({
+        diamonds: 10,
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
+      })
+      scriptedRolls = [0.9]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toEqual({
+        kind: "upgrade",
+        success: false,
+        previousLevel: 3,
+        newLevel: 2,
+        leveledDown: true,
+        diamondsSpent: 2,
+      })
+      // The diamonds are spent either way and count as invested.
+      expect(state.diamonds).toBe(8)
+      expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({
+        level: 2,
+        investedDiamonds: 2,
+      })
+    })
+
+    it.each([
+      ["a success", 0.1, "upgraded", { fromLevel: 6, toLevel: 7 }],
+      ["a failure that demotes", 0.7, "downgraded", { fromLevel: 6, toLevel: 5 }],
+    ])("records %s in the ledger with the roll", async (_label, roll, itemChange, levels) => {
+      const [swordId] = await grant({
+        diamonds: 10,
+        items: [{ baseId: "dex_sword", rarity: "epic", level: 6 }],
+      })
+      scriptedRolls = [roll]
+      const requestId = randomUUID()
+
+      await act({ type: "upgradeItem", itemId: toItemId(swordId) }, { requestId })
+
+      const entry = (await ledgerOf()).find((row) => row.reason === "upgrade")
+      expect(entry).toMatchObject({
+        diamondsDelta: -4,
+        goldDelta: 0,
+        itemId: swordId,
+        itemChange,
+        requestId,
+        details: { ...levels, roll },
+      })
+    })
+
+    it("refuses an item the account does not own with 409 ITEM_NOT_FOUND", async () => {
+      await expectRefused({ type: "upgradeItem", itemId: randomUUID() }, 409, "ITEM_NOT_FOUND")
+    })
+
+    it("refuses an item at the maximum level with 409 MAX_LEVEL", async () => {
+      const [swordId] = await grant({
+        diamonds: 50,
+        items: [{ baseId: "dex_sword", rarity: "legendary", level: MAX_ITEM_LEVEL }],
+      })
+
+      await expectRefused({ type: "upgradeItem", itemId: swordId }, 409, "MAX_LEVEL")
+
+      expect((await stateRow()).diamonds).toBe(50)
+    })
+
+    it("refuses with 409 NOT_ENOUGH_DIAMONDS and changes nothing", async () => {
+      const [swordId] = await grant({
+        diamonds: 1,
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
+      })
+      const entriesBefore = await ledgerOf()
+
+      await expectRefused({ type: "upgradeItem", itemId: swordId }, 409, "NOT_ENOUGH_DIAMONDS")
+
+      expect((await stateRow()).diamonds).toBe(1)
+      expect(await itemRow(swordId)).toMatchObject({ level: 3, investedDiamonds: 0 })
+      expect(await ledgerOf()).toHaveLength(entriesBefore.length)
+    })
+  })
+
+  describe("dismantleItem", () => {
+    it("removes the item, pays the refund and writes a dismantle ledger entry", async () => {
+      const [swordId] = await grant({
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 2 }],
+      })
+      await testApp.db.update(items).set({ investedDiamonds: 6 }).where(eq(items.id, swordId))
+      const refund = computeDismantleRefund("rare", 2, 6)
+      const requestId = randomUUID()
+
+      const { state, result } = await act(
+        { type: "dismantleItem", itemId: toItemId(swordId) },
+        { requestId }
+      )
+
+      expect(result).toEqual({ kind: "dismantle", refund })
+      expect(refund.diamonds).toBe(4)
+      expect(state.gold).toBe(refund.gold)
+      expect(state.diamonds).toBe(refund.diamonds)
+      expect(state.inventory).toEqual([])
+      expect(await itemRow(swordId)).toBeUndefined()
+      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
+      expect(entry).toMatchObject({
+        goldDelta: refund.gold,
+        diamondsDelta: refund.diamonds,
+        itemId: swordId,
+        itemChange: "dismantled",
+        requestId,
+        details: { baseId: "dex_sword", rarity: "rare", level: 2 },
+      })
+    })
+
+    it("unequips a dismantled item that a hero wears", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+
+      const { state } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
+
+      expect(state.heroEquipment.warrior?.weapon).toBeUndefined()
+      expect(state.inventory).toEqual([])
+    })
+
+    it("refuses an item that is gone with 409 ITEM_NOT_FOUND", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      await act({ type: "dismantleItem", itemId: toItemId(swordId) })
+
+      await expectRefused({ type: "dismantleItem", itemId: swordId }, 409, "ITEM_NOT_FOUND")
+    })
+
+    it("refuses another account's item with 409 ITEM_NOT_FOUND", async () => {
+      const other = await newSession()
+      const [foreignItemId] = await grant(
+        { items: [{ baseId: "dex_sword", rarity: "common" }] },
+        other
+      )
+
+      await expectRefused({ type: "dismantleItem", itemId: foreignItemId }, 409, "ITEM_NOT_FOUND")
+
+      expect(await itemRow(foreignItemId)).toBeDefined()
+    })
+  })
+
+  // T068: item ids are matched the same way on every action, whatever the case of the UUID.
+  describe("upper-case item ids", () => {
+    it("are accepted by equip, upgrade and dismantle", async () => {
+      const [swordId, bowId] = await grant({
+        diamonds: 10,
+        items: [
+          { baseId: "dex_sword", rarity: "rare", level: 3 },
+          { baseId: "dex_sword", rarity: "common" },
+        ],
+      })
+      scriptedRolls = [0.5]
+
+      const equipped = await postAction({
+        type: "equip",
+        itemId: swordId.toUpperCase(),
+        heroId: "warrior",
+      })
+      expect(equipped.status, JSON.stringify(equipped.body)).toBe(200)
+      expect((equipped.body as ActionBody).state.heroEquipment.warrior?.weapon).toBe(swordId)
+
+      const upgraded = await postAction({ type: "upgradeItem", itemId: swordId.toUpperCase() })
+      expect(upgraded.status, JSON.stringify(upgraded.body)).toBe(200)
+      expect((upgraded.body as ActionBody).result).toMatchObject({ kind: "upgrade", newLevel: 4 })
+
+      const dismantled = await postAction({ type: "dismantleItem", itemId: bowId.toUpperCase() })
+      expect(dismantled.status, JSON.stringify(dismantled.body)).toBe(200)
+      expect(await itemRow(bowId)).toBeUndefined()
+    })
+  })
+
+  // T069 (spec Clarifications "newest state wins"): every transaction that changes the player's
+  // state increases player_states.version by exactly 1, so the client can order answers.
+  describe("state version", () => {
+    const versionOf = async (): Promise<number> => Number((await stateRow()).version)
+
+    const SWORD = { baseId: "dex_sword", rarity: "rare" as const, level: 3 }
+
+    const unlockStage2 = () =>
+      testApp.db
+        .update(playerStates)
+        .set({ unlockedStages: [toStageId("stage_1"), STAGE_2] })
+        .where(eq(playerStates.accountId, session.accountId))
+
+    it("starts at 0 for a new account and is part of GET /player/state", async () => {
+      const response = await getState()
+
+      expect(response.status).toBe(200)
+      expect((response.body as PlayerStateDto).version).toBe(0)
+    })
+
+    it.each([
+      [
+        "equip",
+        async () => {
+          const [swordId] = await grant({ items: [SWORD] })
+          return { type: "equip", itemId: toItemId(swordId), heroId: "warrior" } as PlayerAction
+        },
+      ],
+      [
+        "unequip",
+        async () => {
+          const [swordId] = await grant({ items: [SWORD] })
+          await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+          return { type: "unequip", heroId: "warrior", slot: "weapon" } as PlayerAction
+        },
+      ],
+      ["selectHero", async () => ({ type: "selectHero", heroId: "mage" }) as PlayerAction],
+      [
+        "selectStage",
+        async () => {
+          await unlockStage2()
+          return { type: "selectStage", stageId: STAGE_2 } as PlayerAction
+        },
+      ],
+      [
+        "selectDifficulty",
+        async () => ({ type: "selectDifficulty", difficulty: "hard" }) as PlayerAction,
+      ],
+      [
+        "unlockSkillNode",
+        async () => {
+          await grant({ passivePoints: 3 })
+          return { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" } as PlayerAction
+        },
+      ],
+      [
+        "upgradeItem",
+        async () => {
+          const [swordId] = await grant({ diamonds: 10, items: [SWORD] })
+          scriptedRolls = [0.5]
+          return { type: "upgradeItem", itemId: toItemId(swordId) } as PlayerAction
+        },
+      ],
+      [
+        "dismantleItem",
+        async () => {
+          const [swordId] = await grant({ items: [SWORD] })
+          return { type: "dismantleItem", itemId: toItemId(swordId) } as PlayerAction
+        },
+      ],
+    ])("%s increases the version by exactly 1 and returns the new one", async (_name, prepare) => {
+      const action = await prepare()
+      const before = await versionOf()
+
+      const { state } = await act(action)
+
+      expect(await versionOf()).toBe(before + 1)
+      expect(state.version).toBe(before + 1)
+    })
+
+    it("counts every action one by one", async () => {
+      await act({ type: "selectHero", heroId: "mage" })
+      await act({ type: "selectHero", heroId: "archer" })
+      const { state } = await act({ type: "selectDifficulty", difficulty: "hard" })
+
+      expect(state.version).toBe(3)
+    })
+
+    it("a refusal leaves the version alone", async () => {
+      const before = await versionOf()
+
+      await expectRefused({ type: "selectHero", heroId: "necromancer" }, 400, "INVALID_ACTION")
+      await expectRefused({ type: "selectStage", stageId: STAGE_2 }, 409, "STAGE_LOCKED")
+
+      expect(await versionOf()).toBe(before)
+    })
+
+    it("a repeated requestId leaves the version alone and answers with the same version", async () => {
+      const requestId = randomUUID()
+      const first = await act({ type: "selectHero", heroId: "mage" }, { requestId })
+
+      const repeat = await act({ type: "selectHero", heroId: "mage" }, { requestId })
+
+      expect(repeat.state.version).toBe(first.state.version)
+      expect(await versionOf()).toBe(first.state.version)
+    })
+  })
+
+  describe("repeated requests (idempotency)", () => {
+    it("returns the stored result of a repeated upgrade and spends the diamonds once", async () => {
+      const [swordId] = await grant({
+        diamonds: 10,
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
+      })
+      scriptedRolls = [0.95]
+      const requestId = randomUUID()
+      const action: PlayerAction = { type: "upgradeItem", itemId: toItemId(swordId) }
+
+      const first = await act(action, { requestId })
+      const second = await act(action, { requestId })
+
+      expect(second.result).toEqual(first.result)
+      expect(second.state).toEqual(first.state)
+      expect(scriptedRolls).toEqual([])
+      const upgrades = (await ledgerOf()).filter((row) => row.reason === "upgrade")
+      expect(upgrades).toHaveLength(1)
+      expect((await stateRow()).diamonds).toBe(8)
+    })
+
+    it("returns the stored result with the current state", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      const requestId = randomUUID()
+      const dismantle: PlayerAction = { type: "dismantleItem", itemId: toItemId(swordId) }
+      const first = await act(dismantle, { requestId })
+      await act({ type: "selectHero", heroId: "mage" })
+
+      const repeat = await act(dismantle, { requestId })
+
+      expect(repeat.result).toEqual(first.result)
+      expect(repeat.state.selectedHeroId).toBe("mage")
+      expect(repeat.state.gold).toBe(first.state.gold)
+      expect((await ledgerOf()).filter((row) => row.reason === "dismantle")).toHaveLength(1)
+    })
+
+    it("does not store a refusal, so the same request can be sent again", async () => {
+      const [swordId] = await grant({
+        diamonds: 0,
+        items: [{ baseId: "dex_sword", rarity: "common", level: 0 }],
+      })
+      const requestId = randomUUID()
+      const action: PlayerAction = { type: "upgradeItem", itemId: toItemId(swordId) }
+      const refused = await postAction(action, { requestId })
+      expect(refused.status).toBe(409)
+      await grant({ diamonds: 5 })
+      scriptedRolls = [0.1]
+
+      const retried = await act(action, { requestId })
+
+      expect(retried.result).toMatchObject({ kind: "upgrade", success: true })
+    })
+
+    it("keeps the request ids of two accounts apart", async () => {
+      const other = await newSession()
+      const requestId = randomUUID()
+
+      await act({ type: "selectHero", heroId: "mage" }, { requestId })
+      const second = await act({ type: "selectHero", heroId: "archer" }, { requestId, who: other })
+
+      expect(second.state.selectedHeroId).toBe("archer")
+      expect((await stateRow(other)).selectedHeroId).toBe("archer")
+    })
+
+    it("only rows for this account exist after a repeat", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      const requestId = randomUUID()
+      await act({ type: "dismantleItem", itemId: toItemId(swordId) }, { requestId })
+      await act({ type: "dismantleItem", itemId: toItemId(swordId) }, { requestId })
+
+      const dismantled = await testApp.db
+        .select()
+        .from(ledgerEntries)
+        .where(
+          and(
+            eq(ledgerEntries.accountId, session.accountId),
+            eq(ledgerEntries.requestId, requestId)
+          )
+        )
+      expect(dismantled).toHaveLength(1)
+    })
+  })
+
+  // T073 (FR-010a): the items an active run's claims granted are locked until the run is over.
+  describe("items granted by an active run", () => {
+    // Actions during a run come from the run's device; any other key is refused with RUN_ACTIVE
+    // (FR-014b, T081).
+    interface ClaimedItem {
+      runId: string
+      itemId: string
+    }
+
+    // Starts a run for `who` and claims one regular drop, which grants one new item.
+    const startRunAndClaim = async (who: TestSession = session): Promise<ClaimedItem> => {
+      const started = await authorized(
+        testApp.http.post("/runs").send({
+          requestId: randomUUID(),
+          stageId: "stage_1",
+          difficulty: "normal",
+        }),
+        who,
+        DEVICE_KEY
+      )
+      expect(started.status, JSON.stringify(started.body)).toBe(201)
+      const runId = (started.body as { runId: string }).runId
+      const claimed = await authorized(
+        testApp.http.post(`/runs/${runId}/claims`).send({ kind: "gear", index: 0, wave: 1 }),
+        who,
+        DEVICE_KEY
+      )
+      expect(claimed.status, JSON.stringify(claimed.body)).toBe(200)
+      return { runId, itemId: (claimed.body as { items: { id: string }[] }).items[0].id }
+    }
+
+    const lockedIdsOf = async (who: TestSession = session): Promise<string[] | undefined> =>
+      ((await getState(who, DEVICE_KEY)).body as PlayerStateDto).activeRunRef?.lockedItemIds
+
+    const lockedActions = (itemId: string): PlayerAction[] => [
+      { type: "equip", itemId: toItemId(itemId), heroId: "warrior" },
+      { type: "upgradeItem", itemId: toItemId(itemId) },
+      { type: "dismantleItem", itemId: toItemId(itemId) },
+    ]
+
+    it("lists the granted item in activeRunRef.lockedItemIds", async () => {
+      const { itemId } = await startRunAndClaim()
+
+      expect(await lockedIdsOf()).toEqual([itemId])
+    })
+
+    it("lists nothing for a run that has claimed nothing", async () => {
+      await authorized(
+        testApp.http.post("/runs").send({
+          requestId: randomUUID(),
+          stageId: "stage_1",
+          difficulty: "normal",
+        }),
+        session,
+        DEVICE_KEY
+      )
+
+      expect(await lockedIdsOf()).toEqual([])
+    })
+
+    it("refuses equip, upgrade and dismantle of the item with ITEM_IN_RUN and changes nothing", async () => {
+      const { itemId } = await startRunAndClaim()
+      await grant({ diamonds: 5 })
+      const before = (await getState(session, DEVICE_KEY)).body as PlayerStateDto
+      const ledgerBefore = (await ledgerOf()).length
+
+      for (const action of lockedActions(itemId)) {
+        const response = await postAction(action, { deviceKey: DEVICE_KEY })
+        expect(response.status, JSON.stringify(action)).toBe(409)
+        expect(response.body).toMatchObject({ code: "ITEM_IN_RUN" })
+      }
+
+      const after = (await getState(session, DEVICE_KEY)).body as PlayerStateDto
+      expect(after.version).toBe(before.version)
+      expect(after.inventory).toEqual(before.inventory)
+      expect(after.heroEquipment).toEqual(before.heroEquipment)
+      expect(after.diamonds).toBe(5)
+      expect(await ledgerOf()).toHaveLength(ledgerBefore)
+      expect((await itemRow(itemId)).equippedHeroId).toBeNull()
+    })
+
+    it("lets the account's other items be equipped, upgraded and dismantled", async () => {
+      const { itemId: lockedId } = await startRunAndClaim()
+      await grant({
+        diamonds: 5,
+        items: [
+          { baseId: "dex_sword", rarity: "common" },
+          { baseId: "dex_bow", rarity: "common" },
+          { baseId: "dex_staff", rarity: "common" },
+        ],
+      })
+      scriptedRolls.push(0)
+      const owned = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto).inventory
+      const free = owned.map((item) => item.id).filter((id) => id !== lockedId)
+      expect(free).toHaveLength(3)
+      const [toEquip, toUpgrade, toDismantle] = free
+
+      expect(
+        (
+          await postAction(
+            { type: "equip", itemId: toEquip, heroId: "warrior" },
+            { deviceKey: DEVICE_KEY }
+          )
+        ).status
+      ).toBe(200)
+      expect(
+        (await postAction({ type: "upgradeItem", itemId: toUpgrade }, { deviceKey: DEVICE_KEY }))
+          .status
+      ).toBe(200)
+      expect(
+        (
+          await postAction(
+            { type: "dismantleItem", itemId: toDismantle },
+            { deviceKey: DEVICE_KEY }
+          )
+        ).status
+      ).toBe(200)
+    })
+
+    it("leaves unequip and the select actions alone", async () => {
+      const { itemId } = await startRunAndClaim()
+
+      const responses = await Promise.all([
+        postAction(
+          { type: "unequip", heroId: "warrior", slot: "weapon" },
+          { deviceKey: DEVICE_KEY }
+        ),
+        postAction({ type: "selectHero", heroId: "mage" }, { deviceKey: DEVICE_KEY }),
+        postAction({ type: "selectStage", stageId: "stage_1" }, { deviceKey: DEVICE_KEY }),
+        postAction({ type: "selectDifficulty", difficulty: "hard" }, { deviceKey: DEVICE_KEY }),
+      ])
+
+      for (const response of responses) expect(response.status).toBe(200)
+      expect(await lockedIdsOf()).toEqual([itemId])
+    })
+
+    it("does not lock an item of an earlier run that has ended", async () => {
+      const first = await startRunAndClaim()
+      await authorized(
+        testApp.http.post(`/runs/${first.runId}/end`).send({
+          requestId: randomUUID(),
+          outcome: "death",
+          survivedWaves: 1,
+          killGold: 0,
+        }),
+        session,
+        DEVICE_KEY
+      )
+      const second = await startRunAndClaim()
+      expect(second.itemId).not.toBe(first.itemId)
+
+      expect(await lockedIdsOf()).toEqual([second.itemId])
+      expect(
+        (
+          await postAction(
+            { type: "dismantleItem", itemId: toItemId(first.itemId) },
+            { deviceKey: DEVICE_KEY }
+          )
+        ).status
+      ).toBe(200)
+    })
+
+    it("locks nothing of another account's run", async () => {
+      const other = await newSession()
+      const { itemId } = await startRunAndClaim(other)
+      await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      const [ownSword] = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto).inventory
+
+      expect(await lockedIdsOf()).toBeUndefined()
+      expect((await postAction({ type: "dismantleItem", itemId: ownSword.id })).status).toBe(200)
+      expect(await lockedIdsOf(other)).toEqual([itemId])
+    })
+
+    it("does not list an item that no longer exists", async () => {
+      // A locked id must always be in the inventory. Only a dev reset can remove a locked item.
+      const { itemId } = await startRunAndClaim()
+      await testApp.db.transaction(async (tx) => {
+        await testApp.app.get(LedgerService).record(tx, [
+          { accountId: session.accountId, reason: "dev", itemId, itemChange: "removed" },
+        ])
+        await tx.delete(items).where(eq(items.id, itemId))
+      })
+
+      expect(await lockedIdsOf()).toEqual([])
+    })
+
+    it("still reports ITEM_NOT_FOUND, not ITEM_IN_RUN, for an item the account doesn't own", async () => {
+      await startRunAndClaim()
+
+      const response = await postAction(
+        { type: "dismantleItem", itemId: toItemId(randomUUID()) },
+        { deviceKey: DEVICE_KEY }
+      )
+
+      expect(response.status).toBe(409)
+      expect(response.body).toMatchObject({ code: "ITEM_NOT_FOUND" })
+    })
+  })
+
+  // Feature 007 T081 (FR-014b, research R17): while an account has an active run, only the run's
+  // device may change the account.
+  describe("one active device while a run is active", () => {
+    const DAY_MS = 24 * 3_600_000
+
+    const startRun = async (deviceKey: string = DEVICE_KEY): Promise<string> => {
+      const started = await authorized(
+        testApp.http.post("/runs").send({
+          requestId: randomUUID(),
+          stageId: "stage_1",
+          difficulty: "normal",
+        }),
+        session,
+        deviceKey
+      )
+      expect(started.status, JSON.stringify(started.body)).toBe(201)
+      return (started.body as { runId: string }).runId
+    }
+
+    const claimItem = async (runId: string): Promise<string> => {
+      const claimed = await authorized(
+        testApp.http.post(`/runs/${runId}/claims`).send({ kind: "gear", index: 0, wave: 1 }),
+        session,
+        DEVICE_KEY
+      )
+      expect(claimed.status, JSON.stringify(claimed.body)).toBe(200)
+      return (claimed.body as { items: { id: string }[] }).items[0].id
+    }
+
+    // One valid action of each of the 8 types, on items the account owns.
+    const allActions = async (): Promise<PlayerAction[]> => {
+      await grant({
+        diamonds: 50,
+        passivePoints: 3,
+        items: [
+          { baseId: "dex_sword", rarity: "common" },
+          { baseId: "dex_bow", rarity: "common" },
+          { baseId: "dex_staff", rarity: "common" },
+        ],
+      })
+      const [first, second, third] = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto)
+        .inventory
+      return [
+        { type: "equip", itemId: first.id, heroId: "warrior" },
+        { type: "unequip", heroId: "warrior", slot: "weapon" },
+        { type: "selectHero", heroId: "mage" },
+        { type: "selectStage", stageId: toStageId("stage_1") },
+        { type: "selectDifficulty", difficulty: "hard" },
+        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+        { type: "upgradeItem", itemId: second.id },
+        { type: "dismantleItem", itemId: third.id },
+      ]
+    }
+
+    const snapshot = async () => ({
+      state: (await getState(session, DEVICE_KEY)).body as PlayerStateDto,
+      ledger: (await ledgerOf()).length,
+    })
+
+    const expectRunActive = (
+      response: Test extends PromiseLike<infer R> ? R : never,
+      runId: string
+    ) => {
+      expect(response.status, JSON.stringify(response.body)).toBe(409)
+      expect(response.body).toMatchObject({
+        code: "RUN_ACTIVE",
+        details: { runId, sameDevice: false },
+      })
+    }
+
+    it("refuses every action from another device key with RUN_ACTIVE and changes nothing", async () => {
+      const actions = await allActions()
+      const runId = await startRun()
+      const before = await snapshot()
+
+      for (const action of actions) {
+        expectRunActive(await postAction(action, { deviceKey: OTHER_DEVICE_KEY }), runId)
+      }
+
+      const after = await snapshot()
+      expect(after.state).toEqual(before.state)
+      expect(after.ledger).toBe(before.ledger)
+    })
+
+    it("refuses every action with no X-Device-Key with RUN_ACTIVE and changes nothing", async () => {
+      const actions = await allActions()
+      const runId = await startRun()
+      const before = await snapshot()
+
+      for (const action of actions) expectRunActive(await postAction(action), runId)
+
+      const after = await snapshot()
+      expect(after.state).toEqual(before.state)
+      expect(after.ledger).toBe(before.ledger)
+    })
+
+    it("runs the device check before the action's own checks", async () => {
+      const runId = await startRun()
+
+      // Not enough diamonds (the item exists), an unknown item and an unknown hero.
+      await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      const [sword] = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto).inventory
+      expectRunActive(
+        await postAction(
+          { type: "upgradeItem", itemId: sword.id },
+          { deviceKey: OTHER_DEVICE_KEY }
+        ),
+        runId
+      )
+      expectRunActive(
+        await postAction(
+          { type: "upgradeItem", itemId: toItemId(randomUUID()) },
+          { deviceKey: OTHER_DEVICE_KEY }
+        ),
+        runId
+      )
+      expectRunActive(
+        await postAction(
+          { type: "dismantleItem", itemId: toItemId(randomUUID()) },
+          { deviceKey: OTHER_DEVICE_KEY }
+        ),
+        runId
+      )
+    })
+
+    it("lets the run's own device act, and ITEM_IN_RUN still applies to the run's items", async () => {
+      const runId = await startRun()
+      const itemId = await claimItem(runId)
+
+      const allowed = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: DEVICE_KEY }
+      )
+      const locked = await postAction(
+        { type: "dismantleItem", itemId: toItemId(itemId) },
+        { deviceKey: DEVICE_KEY }
+      )
+
+      expect(allowed.status, JSON.stringify(allowed.body)).toBe(200)
+      expect(locked.status).toBe(409)
+      expect(locked.body).toMatchObject({ code: "ITEM_IN_RUN" })
+    })
+
+    it("lets the run's own device send every action type without RUN_ACTIVE", async () => {
+      const actions = await allActions()
+      await startRun()
+
+      for (const action of actions) {
+        const response = await postAction(action, { deviceKey: DEVICE_KEY })
+        expect(response.body, JSON.stringify(action)).not.toMatchObject({ code: "RUN_ACTIVE" })
+      }
+    })
+
+    it("does not store a refusal: the same requestId works from the run's device", async () => {
+      const runId = await startRun()
+      const requestId = randomUUID()
+      const action: PlayerAction = { type: "selectHero", heroId: "mage" }
+
+      expectRunActive(await postAction(action, { requestId, deviceKey: OTHER_DEVICE_KEY }), runId)
+      const retry = await postAction(action, { requestId, deviceKey: DEVICE_KEY })
+
+      expect(retry.status, JSON.stringify(retry.body)).toBe(200)
+      expect((retry.body as ActionBody).state.selectedHeroId).toBe("mage")
+    })
+
+    it("still returns the stored result of a repeated requestId from another device", async () => {
+      const requestId = randomUUID()
+      const first = await act({ type: "selectHero", heroId: "mage" }, { requestId })
+      await startRun()
+
+      const repeat = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { requestId, deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(repeat.status, JSON.stringify(repeat.body)).toBe(200)
+      expect((repeat.body as ActionBody).result).toEqual(first.result)
+    })
+
+    it("lets another device abandon the run", async () => {
+      const runId = await startRun()
+
+      const abandoned = await authorized(
+        testApp.http.post(`/runs/${runId}/abandon`).send({ requestId: randomUUID() }),
+        session,
+        OTHER_DEVICE_KEY
+      )
+
+      expect(abandoned.status, JSON.stringify(abandoned.body)).toBe(200)
+    })
+
+    it("lets another device act once the run has ended", async () => {
+      const runId = await startRun()
+      await authorized(
+        testApp.http.post(`/runs/${runId}/end`).send({
+          requestId: randomUUID(),
+          outcome: "death",
+          survivedWaves: 1,
+          killGold: 0,
+        }),
+        session,
+        DEVICE_KEY
+      )
+
+      const response = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+    })
+
+    it("lets another device act once the run was abandoned", async () => {
+      const runId = await startRun()
+      await authorized(
+        testApp.http.post(`/runs/${runId}/abandon`).send({ requestId: randomUUID() }),
+        session,
+        OTHER_DEVICE_KEY
+      )
+
+      const response = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+    })
+
+    it("lets another device act once the run has expired", async () => {
+      const runId = await startRun()
+      // The test access token is short-lived; age the run directly instead of moving the clock.
+      await testApp.db
+        .update(runs)
+        .set({ lastActivityAt: new Date(START.getTime() - DAY_MS - 1) })
+        .where(eq(runs.id, runId))
+
+      const response = await postAction(
+        { type: "selectHero", heroId: "mage" },
+        { deviceKey: OTHER_DEVICE_KEY }
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+    })
+  })
+
+  describe("per-account and per-IP rate limits", () => {
+    it("refuses the 121st action of a minute with 429 RATE_LIMITED and Retry-After", async () => {
+      for (let attempt = 0; attempt < 120; attempt++) {
+        const response = await postAction({ type: "selectDifficulty", difficulty: "hard" })
+        expect(response.status).toBe(200)
+      }
+
+      const refused = await postAction({ type: "selectDifficulty", difficulty: "hard" })
+
+      expect(refused.status).toBe(429)
+      expect(refused.body).toMatchObject({ code: "RATE_LIMITED" })
+      expect(Number(refused.headers["retry-after"])).toBeGreaterThan(0)
+    })
+
+    it("lets the action limit start again when the minute is over", async () => {
+      for (let attempt = 0; attempt < 120; attempt++) {
+        await postAction({ type: "selectDifficulty", difficulty: "hard" })
+      }
+      time.advanceMs(61_000)
+
+      const response = await postAction({ type: "selectDifficulty", difficulty: "hard" })
+
+      expect(response.status).toBe(200)
+    })
+
+    it("refuses the 61st state read of a minute with 429 RATE_LIMITED", async () => {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        expect((await getState()).status).toBe(200)
+      }
+
+      const refused = await getState()
+
+      expect(refused.status).toBe(429)
+      expect(refused.body).toMatchObject({ code: "RATE_LIMITED" })
+      expect(Number(refused.headers["retry-after"])).toBeGreaterThan(0)
+    })
+
+    it("counts each account on its own", async () => {
+      const other = await newSession()
+      for (let attempt = 0; attempt < 60; attempt++) await getState()
+
+      expect((await getState()).status).toBe(429)
+      expect((await getState(other)).status).toBe(200)
+    })
+
+    it("does not refuse 121 requests from one IP in a minute (the IP backstop is 1,200)", async () => {
+      const callers = [session, await newSession(), await newSession()]
+      let refused = 0
+      for (let round = 0; round < 41; round++) {
+        for (const caller of callers) {
+          const response = await getState(caller).set("X-Forwarded-For", "10.9.9.9")
+          if (response.status !== 200) refused += 1
+        }
+      }
+
+      expect(refused).toBe(0)
+    })
+  })
+})

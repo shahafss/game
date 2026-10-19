@@ -1,6 +1,8 @@
 import { defineComponent, ref, computed } from "vue"
 import { css } from "@emotion/css"
 import { usePassiveSkillTree } from "@/composables/usePassiveSkillTree"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { PASSIVE_SKILL_NODES, TREE_CANVAS } from "@/data/passiveSkills.config"
 import type { PassiveSkillNode } from "@/types/skills"
 import { colors, fontSize, radius, spacing, shadow, transition } from "@/styles/tokens"
@@ -50,6 +52,7 @@ export const CharacterUpgradesView = defineComponent({
   name: "CharacterUpgradesView",
   setup() {
     const tree = usePassiveSkillTree()
+    const actions = usePlayerActions()
     const selectedId = ref<string | null>(null)
 
     const selectedNode = computed<PassiveSkillNode | null>(() => {
@@ -67,9 +70,9 @@ export const CharacterUpgradesView = defineComponent({
       selectedId.value = selectedId.value === id ? null : id
     }
 
-    const handleUnlock = (): void => {
+    const handleUnlock = async (): Promise<void> => {
       if (!selectedId.value) return
-      const success = tree.unlockNode(selectedId.value)
+      const success = await tree.unlockNode(selectedId.value)
       if (success) {
         selectedId.value = null
       }
@@ -205,10 +208,18 @@ export const CharacterUpgradesView = defineComponent({
                   )}
 
                   {state === "available" && (
-                    <button type="button" class={unlockButtonStyle} onClick={handleUnlock}>
+                    <button
+                      type="button"
+                      class={unlockButtonStyle}
+                      disabled={actions.isPending("skills")}
+                      aria-busy={actions.isPending("skills")}
+                      data-pending={actions.isPending("skills")}
+                      onClick={handleUnlock}
+                    >
                       Unlock — {node.cost} {node.cost === 1 ? "point" : "points"}
                     </button>
                   )}
+                  <PlayerActionNotice scope="skills" />
 
                   {state === "locked" && (
                     <p class={lockedReasonStyle}>
@@ -525,6 +536,7 @@ const unlockButtonStyle = css({
     boxShadow: "0 0 2rem rgba(212,165,72,0.6)",
   },
   "&:active": { transform: "translateY(0)" },
+  "&:disabled": { opacity: 0.5, cursor: "not-allowed", transform: "none" },
 })
 
 const lockedReasonStyle = css({

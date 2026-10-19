@@ -1,18 +1,29 @@
 import type * as Phaser from "phaser"
+import { nanoid } from "nanoid"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Boss } from "@/game/entities/Boss"
 import { Chest } from "@/game/entities/Chest"
-import { rollChestLoot } from "@/game/systems/LootSystem"
+import { createItem } from "@/data/itemFactory"
+import { rollChestLoot } from "@/data/loot.rules"
+import { createRng, deriveSeed } from "@/data/rng"
 import { scaleEnemyStats } from "@/data/waves.config"
 import type { Player } from "@/game/entities/Player"
+import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
-import type { LootCollectedCallback } from "@/types/save"
+import type { ChestIdentity, GearDropIdentity, LootCollectedCallback } from "@/types/save"
 
 export interface BossDirectorOptions {
-  /** Called after a chest finished opening and was released; reports gold, diamonds and any item that was not spilled. */
+  /**
+   * Called after a chest finished opening and was released; reports the chest's one claim, its
+   * gold, diamonds and any item that was not spilled.
+   */
   onLootCollected: LootCollectedCallback
   /** Spawns a chest item as a ground drop at (x, y); false when the drop pool is full. */
-  spawnSpilled: (x: number, y: number, item: Item) => boolean
+  spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean
+  /** The run's seed: the k-th chest is rolled from it and k (research R3). */
+  runSeed: string
+  /** Where the chest counter continues on a resumed run. Omitted: it starts at 0. */
+  initialChestIndex?: number
 }
 
 const BOSS_POOL_CAPACITY = 5
@@ -45,9 +56,11 @@ export class BossDirector {
   private currentWave = 1
   private readonly options: BossDirectorOptions
   private particlesEnabled = true
+  private nextChestIndex: number
 
   constructor(scene: Phaser.Scene, player: Player, options: BossDirectorOptions) {
     this.options = options
+    this.nextChestIndex = options.initialChestIndex ?? 0
     this.scene = scene
     this.player = player
     this.bossGroup = scene.physics.add.group()
@@ -62,11 +75,7 @@ export class BossDirector {
       "BossPool"
     )
 
-    this.chestPool = new ObjectPool<Chest>(
-      () => new Chest(scene),
-      CHEST_POOL_CAPACITY,
-      "ChestPool"
-    )
+    this.chestPool = new ObjectPool<Chest>(() => new Chest(scene), CHEST_POOL_CAPACITY, "ChestPool")
 
     // Boss death particle burst — reddish-orange to contrast enemy green bursts
     this.deathEmitter = scene.add.particles(0, 0, FX_PARTICLE_KEY, {
@@ -83,6 +92,11 @@ export class BossDirector {
   }
 
   // ─── Public API (called by RunScene / SpawnDirector) ─────────────────────
+
+  /** The counter of the chests rolled so far; saved in the snapshot so a resume continues it. */
+  getNextChestIndex(): number {
+    return this.nextChestIndex
+  }
 
   setWave(wave: number): void {
     this.currentWave = wave
@@ -169,13 +183,13 @@ export class BossDirector {
    * playing. Used by
    * RunScene's heartbeat serializer to avoid per-chest result objects every 7 s.
    */
-  forEachAliveChest(cb: (x: number, y: number) => void): void {
+  forEachAliveChest(cb: (x: number, y: number, chestIndex: number, wave: number) => void): void {
     const all = this.chestPool.all
     for (let i = 0; i < all.length; i++) {
       const chest = all[i]
       // alive = rewards not granted yet; an opening chest is restored closed (research R5).
       if (!chest.alive) continue
-      cb(chest.sprite.x, chest.sprite.y)
+      cb(chest.sprite.x, chest.sprite.y, chest.chestIndex, chest.wave)
     }
   }
 
@@ -226,11 +240,19 @@ export class BossDirector {
     return n
   }
 
-  /** Reconstructs a saved chest at the given position (skips the boss-death pop-in tween). */
-  spawnChest(x: number, y: number): void {
+  /**
+   * Places a closed chest at (x, y) without the boss-death pop-in tween. A resume passes the saved
+   * identity (the counter stays as restored); without one the chest is the next of the run, in
+   * the current wave (dev hook).
+   */
+  spawnChest(x: number, y: number, identity?: ChestIdentity): void {
     const chest = this.chestPool.acquire()
     if (!chest) return
-    chest.spawn(x, y)
+    chest.spawn(
+      x,
+      y,
+      identity ?? { chestIndex: this.nextChestIndex++, wave: this.currentWave }
+    )
   }
 
   /** Releases every alive boss (chests stay). Dev hook for cmd:debug-trigger-victory. */
@@ -260,7 +282,10 @@ export class BossDirector {
    */
   private grantChestRewards(chest: Chest): void {
     if (!chest.alive) return
-    const rewards = rollChestLoot(this.currentWave, true)
+    // The chest keeps the index and wave it got when its boss died (research R3).
+    const { chestIndex, wave } = chest
+    const chestRng = createRng(deriveSeed(this.options.runSeed, "chest:" + chestIndex))
+    const rewards = rollChestLoot(wave, true, chestRng.next)
     const chestX = chest.sprite.x
     const chestY = chest.sprite.y
 
@@ -268,10 +293,17 @@ export class BossDirector {
     this.chestPool.release(chest)
 
     const refusedItems: Item[] = []
-    for (const item of rewards.items) {
-      if (!this.options.spawnSpilled(chestX, chestY, item)) refusedItems.push(item)
+    for (const roll of rewards.items) {
+      const item = createItem({
+        id: toItemId(nanoid(10)),
+        baseId: roll.baseId,
+        rarity: roll.rarity,
+      })
+      const spillIdentity: GearDropIdentity = { dropKind: "chestSpill", dropIndex: chestIndex, wave }
+      if (!this.options.spawnSpilled(chestX, chestY, item, spillIdentity)) refusedItems.push(item)
     }
     this.options.onLootCollected({
+      claims: [{ kind: "chest", index: chestIndex, wave }],
       items: refusedItems,
       gold: rewards.gold,
       diamonds: rewards.diamonds,
@@ -281,7 +313,7 @@ export class BossDirector {
   private dropChest(x: number, y: number): void {
     const chest = this.chestPool.acquire()
     if (!chest) return
-    chest.spawn(x, y)
+    chest.spawn(x, y, { chestIndex: this.nextChestIndex++, wave: this.currentWave })
 
     // Chest pop-in
     chest.sprite.setScale(0.15)

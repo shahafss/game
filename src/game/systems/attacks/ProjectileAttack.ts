@@ -41,7 +41,7 @@ export class ProjectileAttack implements AttackStrategy {
     const dy = target.sprite.y - origin.y
     const baseAngle = Math.atan2(dy, dx)
 
-    const crit = Math.random() < player.critChance
+    const crit = ctx.random() < player.critChance
     const damage = Math.max(
       1,
       Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))

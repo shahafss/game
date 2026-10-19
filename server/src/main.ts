@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { NestFactory } from "@nestjs/core"
 import { AppModule } from "./app.module"
 import { configureApp } from "./configure-app"
-import { CONFIG, loadConfig } from "./config/config"
+import { loadConfig } from "./config/config"
 import type { AppConfig } from "./config/config"
 import { migrate } from "drizzle-orm/node-postgres/migrator"
 import type { NodePgDatabase } from "drizzle-orm/node-postgres"
@@ -19,15 +19,15 @@ async function bootstrap(): Promise<void> {
   if (existsSync(envFile)) process.loadEnvFile(envFile)
 
   // Fail with a clear message before Nest starts (a Nest startup error would abort the process).
+  let config: AppConfig
   try {
-    loadConfig(process.env)
+    config = loadConfig(process.env)
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Invalid configuration")
     process.exit(1)
   }
 
-  const app = await NestFactory.create(AppModule)
-  const config = app.get<AppConfig>(CONFIG)
+  const app = await NestFactory.create(AppModule.forRoot(config))
   await migrate(app.get<NodePgDatabase<typeof schema>>(DB), migrationsConfig)
   configureApp(app)
   app.enableShutdownHooks()

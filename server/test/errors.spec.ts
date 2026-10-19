@@ -1,7 +1,9 @@
-import { Body, Controller, Get, Logger, Post, UseGuards } from "@nestjs/common"
+import { Body, Controller, Get, Logger, Param, Post, UseGuards } from "@nestjs/common"
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler"
 import { IsEmail } from "class-validator"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { apiError, apiErrorWithDetails } from "../src/common/api-error"
+import type { ApiErrorCode } from "@/types/api"
 import { createTestApp, type TestApp } from "./helpers/testApp"
 
 class EmailBody {
@@ -43,6 +45,26 @@ class TestOnlyController {
   @Get("drizzle-error")
   throwDrizzleError(): never {
     throw new DrizzleQueryError(new DatabaseError())
+  }
+
+  @Get("coded/:code")
+  throwCoded(@Param("code") code: string): never {
+    return apiError(409, code as ApiErrorCode, "A coded refusal.")
+  }
+
+  @Get("run-active")
+  throwRunActive(): never {
+    return apiErrorWithDetails(409, "RUN_ACTIVE", "A run is already active.", {
+      runId: "11111111-1111-4111-8111-111111111111",
+      sameDevice: true,
+    })
+  }
+
+  @Get("run-not-resumable")
+  throwRunNotResumable(): never {
+    return apiErrorWithDetails(409, "RUN_NOT_RESUMABLE", "The run cannot be resumed.", {
+      reason: "other_device",
+    })
   }
 
   @Get("limited")
@@ -98,6 +120,45 @@ describe("HTTP plumbing", () => {
     expect(raw).not.toContain("stack")
   })
 
+  it.each([
+    "RUN_ACTIVE",
+    "RUN_NOT_RESUMABLE",
+    "RUN_NOT_ACTIVE",
+    "RUN_OTHER_DEVICE",
+    "CLAIM_REFUSED",
+    "NOT_ENOUGH_DIAMONDS",
+    "NOT_ENOUGH_POINTS",
+    "ITEM_NOT_FOUND",
+    "NODE_LOCKED",
+    "STAGE_LOCKED",
+    "MAX_LEVEL",
+    "INVALID_ACTION",
+  ])("passes the %s error code through unchanged", async (code) => {
+    const response = await testApp.http.get(`/__test/coded/${code}`)
+    expect(response.status).toBe(409)
+    expect(response.body).toEqual({ code, message: "A coded refusal." })
+  })
+
+  it("passes the typed details of RUN_ACTIVE through unchanged (T067)", async () => {
+    const response = await testApp.http.get("/__test/run-active")
+    expect(response.status).toBe(409)
+    expect(response.body).toEqual({
+      code: "RUN_ACTIVE",
+      message: "A run is already active.",
+      details: { runId: "11111111-1111-4111-8111-111111111111", sameDevice: true },
+    })
+  })
+
+  it("passes the typed details of RUN_NOT_RESUMABLE through unchanged (T067)", async () => {
+    const response = await testApp.http.get("/__test/run-not-resumable")
+    expect(response.status).toBe(409)
+    expect(response.body).toEqual({
+      code: "RUN_NOT_RESUMABLE",
+      message: "The run cannot be resumed.",
+      details: { reason: "other_device" },
+    })
+  })
+
   it("rejects an invalid body with 400 VALIDATION_FAILED and per-field messages", async () => {
     const response = await testApp.http.post("/__test/validate").send({ email: "x", extra: 1 })
     expect(response.status).toBe(400)
@@ -124,6 +185,16 @@ describe("HTTP plumbing", () => {
       .set("Access-Control-Request-Method", "GET")
       .set("Access-Control-Request-Headers", "Authorization")
     expect(response.headers["access-control-allow-origin"]).toBe(ALLOWED_ORIGIN)
+    expect(response.headers["access-control-allow-headers"]).toContain("Authorization")
+  })
+
+  it("allows the X-Device-Key header on a CORS preflight (T021)", async () => {
+    const response = await testApp.http
+      .options("/player/state")
+      .set("Origin", ALLOWED_ORIGIN)
+      .set("Access-Control-Request-Method", "GET")
+      .set("Access-Control-Request-Headers", "Authorization, X-Device-Key")
+    expect(response.headers["access-control-allow-headers"]).toMatch(/x-device-key/i)
     expect(response.headers["access-control-allow-headers"]).toContain("Authorization")
   })
 

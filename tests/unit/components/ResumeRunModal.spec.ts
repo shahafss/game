@@ -1,20 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { mount } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
-import {
-  recordHighestWave,
-  resetProgress,
-  setActiveRun,
-  useGameState,
-} from "@/composables/useGameState"
+import { setActiveRun, useGameState } from "@/composables/useGameState"
+import { resetPlayerState } from "../../helpers/playerStateFixture"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { toStageId } from "@/types/ids"
+import { toStageId, toItemId } from "@/types/ids"
+import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import { SKILL_CATALOG } from "@/data/skills.catalog"
-import { normalizeSave } from "@/types/save"
 import type { MidRunSnapshot } from "@/types/save"
+import { buildRunRandomFields } from "../../helpers/runRandomFixture"
 
 const makeSnapshot = (): MidRunSnapshot => ({
   stageId: toStageId("stage_1"),
@@ -30,12 +27,20 @@ const makeSnapshot = (): MidRunSnapshot => ({
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
+  ...buildRunRandomFields(),
 })
+
+const runSyncMock = vi.hoisted(() => ({ resumeRun: vi.fn(), surrenderRun: vi.fn() }))
+vi.mock("@/composables/useRunSync", () => runSyncMock)
 
 let mountedWrapper: VueWrapper | null = null
 
-beforeEach(async () => {
-  await resetProgress()
+beforeEach(() => {
+  resetPlayerState()
+  runSyncMock.resumeRun.mockReset()
+  runSyncMock.resumeRun.mockResolvedValue({ ok: true })
+  runSyncMock.surrenderRun.mockReset()
+  runSyncMock.surrenderRun.mockResolvedValue({ ok: true, saved: true })
 })
 
 afterEach(() => {
@@ -43,33 +48,73 @@ afterEach(() => {
   mountedWrapper = null
 })
 
-describe("ResumeRunModal surrender", () => {
-  it("collects the gold and wave XP, clears the run and keeps the highest wave", async () => {
+describe("ResumeRunModal resume and surrender", () => {
+  it("resumes through useRunSync and emits nothing itself", async () => {
+    setActiveRun(makeSnapshot())
+    const startRunListener = vi.fn()
+    const unsubscribe = phaserBridge.on("cmd:start-run", startRunListener)
+    mountedWrapper = mount(ResumeRunModal)
+
+    await mountedWrapper.get('[data-testid="resume-run-confirm"]').trigger("click")
+    await flushPromises()
+    unsubscribe()
+
+    expect(runSyncMock.resumeRun).toHaveBeenCalledTimes(1)
+    expect(startRunListener).not.toHaveBeenCalled()
+  })
+
+  it("shows why the run could not be resumed and offers the dialog again", async () => {
+    runSyncMock.resumeRun.mockResolvedValue({ ok: false, kind: "connection", message: "No connection." })
+    setActiveRun(makeSnapshot())
+    mountedWrapper = mount(ResumeRunModal)
+
+    await mountedWrapper.get('[data-testid="resume-run-confirm"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.get('[data-testid="resume-run-error"]').text()).toBe("No connection.")
+    expect(mountedWrapper.find('[data-testid="resume-run-confirm"]').exists()).toBe(true)
+  })
+
+  it("surrenders through useRunSync: the server grants the gold and XP, nothing is granted here", async () => {
     const game = useGameState()
-    const heroId = game.state.selectedHeroId
-    recordHighestWave(7)
     setActiveRun(makeSnapshot())
     const goldBefore = game.state.gold
-    const xpBefore = game.state.heroProgression[heroId]?.xp ?? 0
     const startRunListener = vi.fn()
     const unsubscribe = phaserBridge.on("cmd:start-run", startRunListener)
     mountedWrapper = mount(ResumeRunModal)
 
     await mountedWrapper.get('[data-testid="resume-run-surrender"]').trigger("click")
+    await flushPromises()
     unsubscribe()
 
-    expect(game.state.gold).toBe(goldBefore + 100)
-    expect(game.state.heroProgression[heroId]?.xp ?? 0).toBe(xpBefore + 150)
-    expect(game.state.activeRun).toBeNull()
-    expect(game.state.highestWave).toBe(7)
+    expect(runSyncMock.surrenderRun).toHaveBeenCalledTimes(1)
+    expect(game.state.gold).toBe(goldBefore)
     expect(startRunListener).not.toHaveBeenCalled()
+  })
+
+  it("ignores a second tap while an answer is on its way", async () => {
+    runSyncMock.resumeRun.mockReturnValue(new Promise(() => undefined))
+    setActiveRun(makeSnapshot())
+    mountedWrapper = mount(ResumeRunModal)
+    const button = mountedWrapper.get('[data-testid="resume-run-confirm"]')
+
+    await button.trigger("click")
+    await button.trigger("click")
+    await mountedWrapper.get('[data-testid="resume-run-surrender"]').trigger("click")
+
+    expect(runSyncMock.resumeRun).toHaveBeenCalledTimes(1)
+    expect(runSyncMock.surrenderRun).not.toHaveBeenCalled()
   })
 })
 
 describe("ResumeRunModal items and skills", () => {
   const EMPTY_TEXT = "No items yet — keep exploring!"
   const buildItem = (catalogIndex: number) =>
-    createItem({ baseId: Object.keys(ITEM_CATALOG)[catalogIndex], rarity: "common" })
+    createItem({
+      id: toItemId(nanoid(10)),
+      baseId: Object.keys(ITEM_CATALOG)[catalogIndex],
+      rarity: "common",
+    })
 
   it("lists the items of the saved ledger", () => {
     const first = buildItem(0)
@@ -84,10 +129,27 @@ describe("ResumeRunModal items and skills", () => {
     expect(rows.map((row) => row.attributes("data-item-id"))).toEqual([first.id, second.id])
   })
 
-  it("shows the empty text for a pre-005 snapshot without a ledger", () => {
-    const normalized = normalizeSave({ activeRun: makeSnapshot() })
-    if (normalized.activeRun === null) throw new Error("activeRun was dropped")
-    setActiveRun(normalized.activeRun)
+  // T034 (lock): the dialog shows the wave, the kill gold so far and the ledger's items together.
+  it("shows the wave, the gold collected so far and the ledger's items", () => {
+    const first = buildItem(0)
+    setActiveRun({
+      ...makeSnapshot(),
+      collectedLoot: { items: [first], gold: 40, diamonds: 2 },
+    })
+    mountedWrapper = mount(ResumeRunModal)
+
+    const text = mountedWrapper.text()
+    expect(text).toContain("Wave3")
+    expect(text).toContain("Gold100")
+    expect(
+      mountedWrapper.findAll('[data-testid="run-item"]').map((row) => row.attributes("data-item-id"))
+    ).toEqual([first.id])
+  })
+
+  // The snapshot has no `collectedLoot` (optional since 005). The save normalizer that used to fill
+  // it in is retired with SaveFileV1 (T026); the modal itself must cope.
+  it("shows the empty text for a snapshot without a ledger", () => {
+    setActiveRun(makeSnapshot())
     mountedWrapper = mount(ResumeRunModal)
 
     expect(mountedWrapper.findAll('[data-testid="run-item"]')).toHaveLength(0)

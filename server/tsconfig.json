@@ -6,6 +6,9 @@
     "module": "commonjs",
     "moduleResolution": "node10",
     "target": "es2023",
+    // No DOM: the shared rules layer in src/shared must not use browser globals (research R1).
+    "lib": ["es2023"],
+    "types": ["node"],
     "noEmit": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
@@ -13,7 +16,8 @@
     // revisit on the TypeScript upgrade.
     "baseUrl": ".",
     "paths": {
-      "@/*": ["../src/*"]
+      // Synced copy of the client's src/types and src/data (scripts/sync-shared.mjs).
+      "@/*": ["./src/shared/*"]
     }
   },
   "include": [

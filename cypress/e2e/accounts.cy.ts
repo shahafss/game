@@ -1,127 +1,106 @@
 /**
- * Accounts — no account (US1, feature 006).
- * The client never needs a running server: every request to the API base URL is stubbed.
+ * Accounts (features 006 and 007).
+ * The client talks to the real local server (DEV_TOOLS=1, RATE_LIMIT_PROFILE=test). Only the two
+ * paths that send an email (resend verification, password reset) are stubbed with `cy.intercept`,
+ * so no real email goes out. Every account is created by the spec itself.
  */
 
-import {
-  AUTH_STORAGE_KEY,
-  TOKENS_STORAGE_KEY,
-  buildSeedAuthRecord,
-  buildSeedRunSnapshot,
-  buildSeedSave,
-  buildSeedTokenSet,
-  seedAuth,
-  seedSave,
-} from "../support/storage"
+import { AUTH_STORAGE_KEY, TOKENS_STORAGE_KEY } from "../support/storage"
 import type { AuthRecordV1, TokenSetV1 } from "../../src/types/auth"
-import type { AccountDto, TokenPairResponse } from "../../src/types/api"
 
-const API_BASE_URL = "http://localhost:3000"
-const NO_ACCOUNT_NOTICE =
-  "Your progress is stored only on this device and is not saved to the cloud."
+const API_BASE_URL = String(Cypress.env("apiBaseUrl") ?? "http://localhost:3000")
+const GUEST_NOTICE =
+  "Your progress is saved to your account. Until you add an email, it can only be used on this device."
+const PASSWORD = "e2e-password-1234"
+const WRONG_PASSWORD = "not-the-password-99"
 const HANGING_REPLY_DELAY_MS = 60_000
+const EXPIRED_ACCESS_TOKEN_AT = "2020-01-01T00:00:00.000Z"
+const GRANTED_GOLD = 500
 
-const failOnUnexpectedApiCall = (): void => {
-  cy.intercept({ url: `${API_BASE_URL}/**` }, () => {
-    throw new Error("unexpected API call")
-  })
+const newEmail = (): string => `e2e-${crypto.randomUUID()}@example.com`
+
+const readTokens = (win: Window): TokenSetV1 | null => {
+  const stored = win.localStorage.getItem(TOKENS_STORAGE_KEY)
+  return stored === null ? null : (JSON.parse(stored) as TokenSetV1)
 }
 
-describe("Accounts — no account (US1)", () => {
+const readAuthRecord = (win: Window): AuthRecordV1 | null => {
+  const stored = win.localStorage.getItem(AUTH_STORAGE_KEY)
+  return stored === null ? null : (JSON.parse(stored) as AuthRecordV1)
+}
+
+const openAccountView = (): void => {
+  cy.get('[data-testid="home-root"]').should("be.visible")
+  cy.get('[data-testid="account-button"]').click()
+  cy.get('[data-testid="account-view"]').should("be.visible")
+}
+
+const fillCredentials = (email: string, password: string): void => {
+  cy.get('[data-testid="auth-email"]').type(email)
+  cy.get('[data-testid="auth-email"]').should("have.value", email)
+  cy.get('[data-testid="auth-password"]').type(password)
+  cy.get('[data-testid="auth-password"]').should("have.value", password)
+}
+
+describe("Accounts — first launch (US1, FR-019)", () => {
   beforeEach(() => {
     cy.clearLocalStorage()
   })
 
-  it("shows the welcome screen once and remembers that it was dismissed", () => {
-    failOnUnexpectedApiCall()
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({ record: buildSeedAuthRecord({ welcomeSeen: false }) }),
-    })
-    cy.get('[data-testid="welcome-screen"]').should("be.visible")
-
-    cy.get('[data-testid="welcome-skip"]').click()
-    cy.get('[data-testid="welcome-screen"]').should("not.exist")
+  it("creates one guest by itself on first launch and reuses it after a reload", () => {
+    cy.intercept("POST", `${API_BASE_URL}/auth/guest`).as("guest")
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.get('[data-testid="welcome-screen"]').should("not.exist")
+    cy.get("@guest.all").should("have.length", 1)
+
+    let firstAccountId = ""
+    cy.window().then((win) => {
+      const tokens = readTokens(win)
+      expect(tokens, "stored tokens").to.not.equal(null)
+      firstAccountId = (tokens as TokenSetV1).accountId ?? ""
+    })
 
     cy.reload()
     cy.get('[data-testid="home-root"]').should("be.visible")
-    cy.get('[data-testid="welcome-screen"]').should("not.exist")
     cy.window().then((win) => {
-      const stored = win.localStorage.getItem(AUTH_STORAGE_KEY)
-      expect(stored).to.not.equal(null)
-      expect((JSON.parse(stored as string) as AuthRecordV1).welcomeSeen).to.equal(true)
+      expect((readTokens(win) as TokenSetV1).accountId, "same account after reload").to.equal(
+        firstAccountId
+      )
     })
+    cy.get("@guest.all").should("have.length", 1)
   })
 
-  it("opens a full-screen account view with the no-account notice and closes it", () => {
-    failOnUnexpectedApiCall()
+  it("opens a full-screen account view for the guest and closes it", () => {
     cy.visit("/")
-    cy.get('[data-testid="home-root"]').should("be.visible")
-
-    cy.get('[data-testid="account-button"]').click()
-    cy.get('[data-testid="account-view"]')
-      .should("be.visible")
-      .then(($view) => {
-        const box = $view[0].getBoundingClientRect()
-        expect(box.left).to.equal(0)
-        expect(box.top).to.equal(0)
-        expect(box.width).to.equal(Cypress.config("viewportWidth"))
-        expect(box.height).to.equal(Cypress.config("viewportHeight"))
-      })
-    cy.get('[data-testid="account-notice"]').should("have.text", NO_ACCOUNT_NOTICE)
+    openAccountView()
+    cy.get('[data-testid="account-view"]').then(($view) => {
+      const box = $view[0].getBoundingClientRect()
+      expect(box.left).to.equal(0)
+      expect(box.top).to.equal(0)
+      expect(box.width).to.equal(Cypress.config("viewportWidth"))
+      expect(box.height).to.equal(Cypress.config("viewportHeight"))
+    })
+    cy.get('[data-testid="account-status"]').should("have.text", "Guest")
+    cy.get('[data-testid="account-notice"]').should("have.text", GUEST_NOTICE)
+    cy.get('[data-testid="account-signout"]').should("not.exist")
 
     cy.get('[data-testid="account-close"]').click()
     cy.get('[data-testid="account-view"]').should("not.exist")
     cy.get('[data-testid="home-root"]').should("be.visible")
   })
 
-  it("offers the saved run only after the welcome screen is dismissed", () => {
-    failOnUnexpectedApiCall()
-    cy.visit("/", {
-      onBeforeLoad: (win) => {
-        seedAuth({ record: buildSeedAuthRecord({ welcomeSeen: false }) })(win)
-        seedSave(buildSeedSave({ activeRun: buildSeedRunSnapshot() }))(win)
-      },
-    })
-    cy.get('[data-testid="welcome-screen"]').should("be.visible")
-    cy.get('[data-testid="resume-run-modal"]').should("not.exist")
-
-    cy.get('[data-testid="welcome-skip"]').click()
-    cy.get('[data-testid="resume-run-modal"]').should("be.visible")
-  })
-
   it("starts a run while the account request hangs (FR-027)", () => {
-    // Registered first: the /auth/me intercept below is the later one and wins for that route.
-    failOnUnexpectedApiCall()
-    cy.intercept("GET", `${API_BASE_URL}/auth/me`, (request) => {
-      request.reply({
-        delay: HANGING_REPLY_DELAY_MS,
-        statusCode: 200,
-        body: {
-          account: {
-            id: "account-1",
-            kind: "guest",
-            email: null,
-            emailVerified: false,
-            createdAt: "2026-10-13T10:00:00.000Z",
-          },
-        },
-      })
-    }).as("me")
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({
-        record: buildSeedAuthRecord({
-          account: {
-            id: "account-1",
-            kind: "guest",
-            email: null,
-            emailVerified: false,
-            createdAt: "2026-10-13T10:00:00.000Z",
-          },
-        }),
-        tokens: buildSeedTokenSet(),
-      }),
+    cy.newGuestSession().then((guest) => {
+      cy.intercept("GET", `${API_BASE_URL}/auth/me`, (request) => {
+        request.reply({
+          delay: HANGING_REPLY_DELAY_MS,
+          statusCode: 200,
+          body: { account: guest.account },
+        })
+      }).as("me")
     })
+    cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     // The request is sent but its reply is still delayed: the app must not wait for it.
     cy.get("@me.all").should("have.length", 1)
@@ -131,210 +110,91 @@ describe("Accounts — no account (US1)", () => {
   })
 })
 
-const GUEST_ACCOUNT: AccountDto = {
-  id: "account-guest-1",
-  kind: "guest",
-  email: null,
-  emailVerified: false,
-  createdAt: "2026-10-13T10:00:00.000Z",
-}
-
-const GUEST_PAIR: TokenPairResponse = {
-  accessToken: "fixture-guest-access",
-  accessTokenExpiresIn: 600,
-  refreshToken: "fixture-guest-refresh",
-  account: GUEST_ACCOUNT,
-}
-
-const EXPIRED_ACCESS_TOKEN_AT = "2020-01-01T00:00:00.000Z"
-
-describe("Accounts — guest (US2)", () => {
+describe("Accounts — session (US2)", () => {
   beforeEach(() => {
     cy.clearLocalStorage()
   })
 
-  it("creates one remembered guest and reuses it after a reload", () => {
-    cy.intercept("POST", `${API_BASE_URL}/auth/guest`, { statusCode: 201, body: GUEST_PAIR }).as(
-      "guest"
-    )
-    cy.intercept("GET", `${API_BASE_URL}/auth/me`, {
-      statusCode: 200,
-      body: { account: GUEST_ACCOUNT },
-    }).as("me")
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({ record: buildSeedAuthRecord({ welcomeSeen: false }) }),
-    })
-
-    cy.get('[data-testid="welcome-guest"]').click()
-    cy.get('[data-testid="welcome-screen"]').should("not.exist")
-    cy.get('[data-testid="home-root"]').should("be.visible")
-    cy.window().then((win) => {
-      const record = JSON.parse(
-        win.localStorage.getItem(AUTH_STORAGE_KEY) as string
-      ) as AuthRecordV1
-      expect(record.account).to.deep.equal(GUEST_ACCOUNT)
-      expect(record.welcomeSeen).to.equal(true)
-      const tokens = JSON.parse(
-        win.localStorage.getItem(TOKENS_STORAGE_KEY) as string
-      ) as TokenSetV1
-      expect(tokens.refreshToken).to.equal(GUEST_PAIR.refreshToken)
-    })
-
-    cy.reload()
-    cy.get('[data-testid="home-root"]').should("be.visible")
-    cy.get('[data-testid="welcome-screen"]').should("not.exist")
-    cy.get("@me.all").should("have.length", 1)
-    cy.get("@me")
-      .its("request.headers.authorization")
-      .should("equal", `Bearer ${GUEST_PAIR.accessToken}`)
-    cy.get("@guest.all").should("have.length", 1)
-  })
-
   it("refreshes an expired access token before loading the account", () => {
-    const refreshedPair: TokenPairResponse = {
-      ...GUEST_PAIR,
-      accessToken: "fixture-refreshed-access",
-      refreshToken: "fixture-refreshed-refresh",
-    }
     const callOrder: string[] = []
+    cy.registerEmailAccount().then((account) => {
+      cy.useSession({
+        ...account,
+        tokens: { ...account.tokens, accessTokenExpiresAt: EXPIRED_ACCESS_TOKEN_AT },
+      })
+    })
     cy.intercept("POST", `${API_BASE_URL}/auth/refresh`, (request) => {
       callOrder.push("refresh")
-      request.reply({ statusCode: 200, body: refreshedPair })
+      request.continue()
     }).as("refresh")
     cy.intercept("GET", `${API_BASE_URL}/auth/me`, (request) => {
       callOrder.push("me")
-      request.reply({ statusCode: 200, body: { account: GUEST_ACCOUNT } })
+      request.continue()
     }).as("me")
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({
-        record: buildSeedAuthRecord({ account: GUEST_ACCOUNT }),
-        tokens: buildSeedTokenSet({ accessTokenExpiresAt: EXPIRED_ACCESS_TOKEN_AT }),
-      }),
-    })
+    cy.visit("/")
 
-    cy.get("@me.all").should("have.length", 1)
-    cy.get("@refresh.all")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.get("@refresh.all").should("have.length", 1)
+    cy.get("@me.all")
       .should("have.length", 1)
       .then(() => {
         expect(callOrder).to.deep.equal(["refresh", "me"])
       })
-    cy.window().then((win) => {
-      const tokens = JSON.parse(
-        win.localStorage.getItem(TOKENS_STORAGE_KEY) as string
-      ) as TokenSetV1
-      expect(tokens.refreshToken).to.equal(refreshedPair.refreshToken)
-    })
+    cy.get("@refresh").its("response.statusCode").should("equal", 200)
   })
 
-  it("shows the expired-session notice when the refresh is rejected", () => {
-    const emailAccount: AccountDto = {
-      ...GUEST_ACCOUNT,
-      kind: "email",
-      email: "player@mail.com",
-    }
+  it("shows the session-ended choice when the refresh is rejected", () => {
+    cy.registerEmailAccount().then((account) => {
+      cy.useSession({
+        ...account,
+        tokens: { ...account.tokens, accessTokenExpiresAt: EXPIRED_ACCESS_TOKEN_AT },
+      })
+    })
+    // The email path of a rejected session is a stub: the real server would accept the token.
     cy.intercept("POST", `${API_BASE_URL}/auth/refresh`, {
       statusCode: 401,
       body: { code: "SESSION_EXPIRED", message: "The session has expired." },
     }).as("refresh")
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({
-        record: buildSeedAuthRecord({ account: emailAccount }),
-        tokens: buildSeedTokenSet({ accessTokenExpiresAt: EXPIRED_ACCESS_TOKEN_AT }),
-      }),
-    })
-    cy.get('[data-testid="home-root"]').should("be.visible")
-    cy.get("@refresh.all").should("have.length", 1)
+    cy.visit("/")
 
-    cy.get('[data-testid="account-button"]').click()
-    cy.get('[data-testid="account-ended-notice"]').should(
-      "have.text",
-      "Your session expired. Sign in again."
-    )
-    cy.get('[data-testid="account-guest"]').should("be.visible")
+    cy.get("@refresh.all").should("have.length", 1)
+    cy.get('[data-testid="session-ended"]').should("be.visible")
+    cy.get('[data-testid="session-ended-signin"]').should("be.visible")
     cy.window().then((win) => {
       expect(win.localStorage.getItem(TOKENS_STORAGE_KEY)).to.equal(null)
-      const record = JSON.parse(
-        win.localStorage.getItem(AUTH_STORAGE_KEY) as string
-      ) as AuthRecordV1
-      expect(record.account).to.equal(null)
+      expect((readAuthRecord(win) as AuthRecordV1).account).to.equal(null)
     })
-  })
-
-  it("keeps the welcome screen and offers play without account when the server is unreachable", () => {
-    cy.intercept("POST", `${API_BASE_URL}/auth/guest`, { forceNetworkError: true }).as("guest")
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({ record: buildSeedAuthRecord({ welcomeSeen: false }) }),
-    })
-
-    cy.get('[data-testid="welcome-guest"]').click()
-    cy.get('[data-testid="auth-error"]')
-      .should("be.visible")
-      .invoke("text")
-      .should("match", /offline|Can't reach the server/i)
-    cy.get('[data-testid="welcome-screen"]').should("be.visible")
-
-    cy.get('[data-testid="welcome-skip"]').click()
-    cy.get('[data-testid="welcome-screen"]').should("not.exist")
-    cy.get('[data-testid="home-root"]').should("be.visible")
   })
 })
 
 describe("Accounts — sign in (US4)", () => {
-  const SIGNED_IN_ACCOUNT: AccountDto = {
-    id: "account-email-1",
-    kind: "email",
-    email: "player@mail.com",
-    emailVerified: false,
-    createdAt: "2026-10-13T10:00:00.000Z",
-  }
-  const SIGNED_IN_PAIR: TokenPairResponse = {
-    accessToken: "fixture-signin-access",
-    accessTokenExpiresIn: 600,
-    refreshToken: "fixture-signin-refresh",
-    account: SIGNED_IN_ACCOUNT,
-  }
-
   beforeEach(() => {
     cy.clearLocalStorage()
   })
 
   it("shows a generic error for wrong credentials, then signs in", () => {
-    cy.intercept("POST", `${API_BASE_URL}/auth/login`, {
-      statusCode: 401,
-      body: { code: "INVALID_CREDENTIALS", message: "Invalid credentials." },
-    }).as("loginFailed")
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({ record: buildSeedAuthRecord({ welcomeSeen: true }) }),
-    })
-    cy.get('[data-testid="account-button"]').click()
-    cy.get('[data-testid="account-signin"]').click()
+    cy.registerEmailAccount().then((account) => {
+      cy.visit("/")
+      openAccountView()
+      cy.get('[data-testid="account-signin"]').click()
 
-    cy.get('[data-testid="auth-email"]').type("player@mail.com")
-    cy.get('[data-testid="auth-email"]').should("have.value", "player@mail.com")
-    cy.get('[data-testid="auth-password"]').type("password1")
-    cy.get('[data-testid="auth-password"]').should("have.value", "password1")
-    cy.get('[data-testid="auth-submit"]').click()
-    cy.get('[data-testid="auth-error"]').should("have.text", "Email or password is incorrect.")
+      fillCredentials(account.email, WRONG_PASSWORD)
+      cy.get('[data-testid="auth-submit"]').click()
+      cy.get('[data-testid="auth-error"]').should("have.text", "Email or password is incorrect.")
 
-    cy.intercept("POST", `${API_BASE_URL}/auth/login`, {
-      statusCode: 200,
-      body: SIGNED_IN_PAIR,
-    }).as("loginOk")
-    cy.get('[data-testid="auth-submit"]').click()
-    cy.get("@loginOk.all").should("have.length", 1)
-    cy.get('[data-testid="account-status"]').should("have.text", "player@mail.com")
-    cy.window().then((win) => {
-      const tokens = JSON.parse(
-        win.localStorage.getItem(TOKENS_STORAGE_KEY) as string
-      ) as TokenSetV1
-      expect(tokens.refreshToken).to.equal(SIGNED_IN_PAIR.refreshToken)
+      cy.get('[data-testid="auth-password"]').clear()
+      cy.get('[data-testid="auth-password"]').type(account.password)
+      cy.get('[data-testid="auth-submit"]').click()
+      cy.get('[data-testid="account-status"]').should("have.text", account.email)
+      cy.window().then((win) => {
+        expect((readTokens(win) as TokenSetV1).accountId).to.equal(account.accountId)
+      })
     })
   })
 
   it("lets the password field keep spaces, arrow-key edits and every letter after a run ended (T068)", () => {
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({ record: buildSeedAuthRecord({ welcomeSeen: true }) }),
-    })
+    cy.newGuestSession()
+    cy.visit("/")
     // A run captures the arrow keys and space; ending it must release them.
     cy.startRun()
     cy.get('[data-testid="hud-pause"]').click()
@@ -344,124 +204,149 @@ describe("Accounts — sign in (US4)", () => {
 
     cy.get('[data-testid="account-button"]').click()
     cy.get('[data-testid="account-signin"]').click()
+    // This guest has played a run, so a progress warning may come first.
+    cy.get("body").then(($body) => {
+      if ($body.find('[data-testid="confirm-accept"]').length > 0) {
+        cy.get('[data-testid="confirm-accept"]').click()
+      }
+    })
     cy.get('[data-testid="auth-password"]').type("a b{leftarrow}{leftarrow}X{rightarrow}wasd")
     cy.get('[data-testid="auth-password"]').should("have.value", "aX wasdb")
   })
+
+  it("skips the guest warning when the guest has no progress (FR-019a)", () => {
+    cy.newGuestSession()
+    cy.playerState().then((state) => {
+      expect(state.hasProgress, "fresh guest has no progress").to.equal(false)
+    })
+    cy.visit("/")
+    openAccountView()
+
+    cy.get('[data-testid="account-signin"]').click()
+    cy.get('[data-testid="confirm-dialog"]').should("not.exist")
+    cy.get('[data-testid="auth-email"]').should("be.visible")
+  })
+
+  it("warns a guest with progress before the sign-in form opens (FR-019a)", () => {
+    cy.newGuestSession()
+    cy.devGrant({ gold: GRANTED_GOLD })
+    cy.playerState().then((state) => {
+      expect(state.hasProgress, "granted guest has progress").to.equal(true)
+    })
+    cy.visit("/")
+    openAccountView()
+
+    cy.get('[data-testid="account-signin"]').click()
+    cy.get('[data-testid="confirm-dialog"]').should("be.visible")
+    cy.get('[data-testid="auth-email"]').should("not.exist")
+    cy.get('[data-testid="confirm-accept"]').click()
+    cy.get('[data-testid="auth-email"]').should("be.visible")
+  })
 })
 
-describe("Accounts — upgrade, register, sign out, delete (US3/US5/US8/US9)", () => {
-  const EMAIL_ADDRESS = "player@mail.com"
-  const PASSWORD = "password1"
-  const EMAIL_ACCOUNT: AccountDto = {
-    id: "account-email-2",
-    kind: "email",
-    email: EMAIL_ADDRESS,
-    emailVerified: false,
-    createdAt: "2026-10-13T10:00:00.000Z",
-  }
-
-  const stubMe = (account: AccountDto): void => {
-    cy.intercept("GET", `${API_BASE_URL}/auth/me`, {
-      statusCode: 200,
-      body: { account },
-    }).as("me")
-  }
-
-  const visitWithAccount = (account: AccountDto): void => {
-    stubMe(account)
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({
-        record: buildSeedAuthRecord({ account, welcomeSeen: true }),
-        tokens: buildSeedTokenSet(),
-      }),
-    })
-    cy.get('[data-testid="home-root"]').should("be.visible")
-    cy.get('[data-testid="account-button"]').click()
-  }
-
+describe("Accounts — upgrade, sign out, delete (US3/US8/US9)", () => {
   beforeEach(() => {
     cy.clearLocalStorage()
   })
 
   it("upgrades a guest to an email account that is not verified yet (US3)", () => {
-    failOnUnexpectedApiCall()
-    cy.intercept("POST", `${API_BASE_URL}/auth/upgrade`, {
-      statusCode: 200,
-      body: {
-        accessToken: "fixture-upgraded-access",
-        accessTokenExpiresIn: 600,
-        account: { ...GUEST_ACCOUNT, kind: "email", email: EMAIL_ADDRESS },
-      },
-    }).as("upgrade")
-    visitWithAccount(GUEST_ACCOUNT)
+    const email = newEmail()
+    cy.newGuestSession().then((guest) => {
+      cy.visit("/")
+      openAccountView()
 
-    cy.get('[data-testid="account-upgrade"]').click()
-    cy.get('[data-testid="auth-email"]').type(EMAIL_ADDRESS)
-    cy.get('[data-testid="auth-password"]').type(PASSWORD)
-    cy.get('[data-testid="auth-submit"]').click()
+      cy.get('[data-testid="account-upgrade"]').click()
+      fillCredentials(email, PASSWORD)
+      cy.get('[data-testid="auth-submit"]').click()
 
-    cy.get("@upgrade.all").should("have.length", 1)
-    cy.get('[data-testid="account-status"]').should("have.text", EMAIL_ADDRESS)
-    cy.get('[data-testid="account-notice"]').should("have.text", "Not verified")
-  })
-
-  it("registers an email account from the no-account state (US5)", () => {
-    failOnUnexpectedApiCall()
-    cy.intercept("POST", `${API_BASE_URL}/auth/register`, {
-      statusCode: 201,
-      body: {
-        accessToken: "fixture-registered-access",
-        accessTokenExpiresIn: 600,
-        refreshToken: "fixture-registered-refresh",
-        account: EMAIL_ACCOUNT,
-      } satisfies TokenPairResponse,
-    }).as("register")
-    cy.visit("/", {
-      onBeforeLoad: seedAuth({ record: buildSeedAuthRecord({ welcomeSeen: true }) }),
+      cy.get('[data-testid="account-status"]').should("have.text", email)
+      cy.get('[data-testid="account-notice"]').should("have.text", "Not verified")
+      // An upgrade keeps the account and its progress.
+      cy.window().then((win) => {
+        expect((readTokens(win) as TokenSetV1).accountId).to.equal(guest.accountId)
+        expect((readAuthRecord(win) as AuthRecordV1).account?.kind).to.equal("email")
+      })
     })
-    cy.get('[data-testid="account-button"]').click()
-
-    cy.get('[data-testid="account-register"]').click()
-    cy.get('[data-testid="auth-email"]').type(EMAIL_ADDRESS)
-    cy.get('[data-testid="auth-password"]').type(PASSWORD)
-    cy.get('[data-testid="auth-submit"]').click()
-
-    cy.get("@register.all").should("have.length", 1)
-    cy.get('[data-testid="account-status"]').should("have.text", EMAIL_ADDRESS)
   })
 
-  it("signs an email account out without creating a guest (US8)", () => {
-    failOnUnexpectedApiCall()
-    cy.intercept("POST", `${API_BASE_URL}/auth/guest`, { statusCode: 201, body: GUEST_PAIR }).as(
-      "guest"
+  it("sends the verification email and the password reset only through stubs", () => {
+    cy.intercept("POST", `${API_BASE_URL}/auth/verification/resend`, { statusCode: 204 }).as(
+      "resend"
     )
-    cy.intercept("POST", `${API_BASE_URL}/auth/logout`, { statusCode: 204 }).as("logout")
-    visitWithAccount(EMAIL_ACCOUNT)
+    cy.intercept("POST", `${API_BASE_URL}/auth/password-reset/request`, { statusCode: 204 }).as(
+      "reset"
+    )
+    cy.registerEmailAccount().then((account) => {
+      cy.useSession(account)
+      cy.visit("/")
+      openAccountView()
 
-    cy.get('[data-testid="account-signout"]').click()
+      cy.get('[data-testid="account-resend"]').click()
+      cy.get("@resend.all").should("have.length", 1)
+      cy.get('[data-testid="account-signout"]').click()
 
-    cy.get('[data-testid="account-notice"]').should("have.text", NO_ACCOUNT_NOTICE)
-    cy.get("@logout.all").should("have.length", 1)
-    cy.get("@guest.all").should("have.length", 0)
+      cy.get('[data-testid="account-signin"]').click()
+      cy.get('[data-testid="auth-forgot"]').click()
+      cy.get('[data-testid="forgot-form"]').should("be.visible")
+      cy.get('[data-testid="auth-email"]').type(account.email)
+      cy.get('[data-testid="auth-submit"]').click()
+      cy.get("@reset.all").should("have.length", 1)
+      cy.get('[data-testid="forgot-sent"]').should("be.visible")
+    })
+  })
+
+  it("signs an email account out and gives the device a new guest (US8)", () => {
+    cy.intercept("POST", `${API_BASE_URL}/auth/guest`).as("guest")
+    cy.intercept("POST", `${API_BASE_URL}/auth/logout`).as("logout")
+    cy.registerEmailAccount().then((account) => {
+      cy.useSession(account)
+      cy.visit("/")
+      openAccountView()
+
+      cy.get('[data-testid="account-signout"]').click()
+
+      cy.get('[data-testid="account-status"]').should("have.text", "Guest")
+      cy.get("@logout.all").should("have.length", 1)
+      cy.get("@guest.all").should("have.length", 1)
+      cy.window().then((win) => {
+        expect((readTokens(win) as TokenSetV1).accountId, "a different account").to.not.equal(
+          account.accountId
+        )
+      })
+    })
   })
 
   it("deletes an email account after the password is entered (US9)", () => {
-    failOnUnexpectedApiCall()
-    cy.intercept("POST", `${API_BASE_URL}/auth/account/delete`, { statusCode: 204 }).as("delete")
-    visitWithAccount(EMAIL_ACCOUNT)
+    cy.intercept("POST", `${API_BASE_URL}/auth/account/delete`).as("delete")
+    cy.registerEmailAccount().then((account) => {
+      cy.useSession(account)
+      cy.visit("/")
+      openAccountView()
 
-    cy.get('[data-testid="account-delete"]').click()
-    cy.get('[data-testid="delete-password"]').type(PASSWORD)
-    cy.get('[data-testid="confirm-accept"]').click()
+      cy.get('[data-testid="account-delete"]').click()
+      cy.get('[data-testid="delete-password"]').type(account.password)
+      cy.get('[data-testid="confirm-accept"]').click()
 
-    cy.get("@delete.all").should("have.length", 1)
-    cy.get("@delete").its("request.body").should("deep.equal", { password: PASSWORD })
-    cy.get('[data-testid="account-notice"]').should("have.text", NO_ACCOUNT_NOTICE)
+      cy.get("@delete.all").should("have.length", 1)
+      cy.get("@delete").its("response.statusCode").should("equal", 204)
+      // The device gets a new guest.
+      cy.get('[data-testid="account-status"]').should("have.text", "Guest")
+      // The account is gone: its credentials are refused now.
+      cy.request({
+        method: "POST",
+        url: `${API_BASE_URL}/auth/login`,
+        body: { email: account.email, password: account.password },
+        failOnStatusCode: false,
+      })
+        .its("status")
+        .should("equal", 401)
+    })
   })
 
   it("offers a guest no sign-out button (FR-020)", () => {
-    failOnUnexpectedApiCall()
-    visitWithAccount(GUEST_ACCOUNT)
+    cy.newGuestSession()
+    cy.visit("/")
+    openAccountView()
 
     cy.get('[data-testid="account-status"]').should("have.text", "Guest")
     cy.get('[data-testid="account-signout"]').should("not.exist")

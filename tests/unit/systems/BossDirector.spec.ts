@@ -1,34 +1,44 @@
 import { beforeAll, describe, it, expect, vi } from "vitest"
 import type { Item } from "@/types/item"
+import type { GearDropIdentity } from "@/types/save"
 import type { BossDirector as BossDirectorType } from "@/game/systems/BossDirector"
-import type { rollChestLoot as rollChestLootType } from "@/game/systems/LootSystem"
+import type * as LootRules from "@/data/loot.rules"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
 import { scaleEnemyStats } from "@/data/waves.config"
+import { createRng, deriveSeed } from "@/data/rng"
+import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 
-vi.mock("@/game/systems/LootSystem", () => ({ rollChestLoot: vi.fn() }))
+vi.mock("@/data/loot.rules", async (importOriginal) => ({
+  ...(await importOriginal<typeof LootRules>()),
+  rollChestLoot: vi.fn(),
+}))
 
-// tests/setup.ts imports PhaserBridge -> RunScene -> BossDirector -> LootSystem, so the real
+// tests/setup.ts imports PhaserBridge -> RunScene -> BossDirector -> loot.rules, so the real
 // modules are already cached when this file's mock is registered. Reset the module cache and
 // load BossDirector (and the mocked rollChestLoot) fresh.
 let BossDirector: typeof BossDirectorType
-let rollChestLoot: typeof rollChestLootType
+let rollChestLoot: typeof LootRules.rollChestLoot
 
 beforeAll(async () => {
   vi.resetModules()
   BossDirector = (await import("@/game/systems/BossDirector")).BossDirector
-  rollChestLoot = (await import("@/game/systems/LootSystem")).rollChestLoot
+  rollChestLoot = (await import("@/data/loot.rules")).rollChestLoot
 })
 
-const SPILLED_ITEM_A = { id: "spill-a" } as unknown as Item
-const SPILLED_ITEM_B = { id: "spill-b" } as unknown as Item
+// The rules return rolls, not items: BossDirector creates the items and gives each its own id.
+const ROLL_A = { baseId: "dex_sword", rarity: "rare" } as const
+const ROLL_B = { baseId: "dex_ring", rarity: "epic" } as const
+const SPILLED_ITEM_A = expect.objectContaining({ baseId: ROLL_A.baseId, rarity: ROLL_A.rarity })
+const SPILLED_ITEM_B = expect.objectContaining({ baseId: ROLL_B.baseId, rarity: ROLL_B.rarity })
+const isItemB = (item: Item): boolean => item.baseId === ROLL_B.baseId
 const CHEST_GOLD = 90
 const CHEST_DIAMONDS = 3
 const FRAME_MS = 16
 
 const createDirector = () => {
-  const options = { onLootCollected: vi.fn(), spawnSpilled: vi.fn(() => true) }
+  const options = { onLootCollected: vi.fn(), spawnSpilled: vi.fn(() => true), runSeed: TEST_RUN_SEED }
   const director = new BossDirector(
     createSceneStub() as unknown as Phaser.Scene,
     createPlayerStub() as unknown as Player,
@@ -40,6 +50,12 @@ const createDirector = () => {
 const collectChests = (director: BossDirectorType): Array<{ x: number; y: number }> => {
   const found: Array<{ x: number; y: number }> = []
   director.forEachAliveChest((x, y) => found.push({ x, y }))
+  return found
+}
+
+const collectChestIdentities = (director: BossDirectorType) => {
+  const found: Array<{ chestIndex: number; wave: number }> = []
+  director.forEachAliveChest((_x, _y, chestIndex, wave) => found.push({ chestIndex, wave }))
   return found
 }
 
@@ -95,15 +111,23 @@ describe("BossDirector restoreBoss", () => {
   })
 })
 
-const createHeldDirector = (spawnSpilled: (x: number, y: number, item: Item) => boolean) => {
+const createHeldDirector = (
+  spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean,
+  initialChestIndex?: number
+) => {
   vi.mocked(rollChestLoot).mockReturnValue({
-    items: [SPILLED_ITEM_A, SPILLED_ITEM_B],
+    items: [ROLL_A, ROLL_B],
     gold: CHEST_GOLD,
     diamonds: CHEST_DIAMONDS,
   })
   const scene = createSceneStub({ holdTweens: true })
   const player = createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 })
-  const options = { onLootCollected: vi.fn(), spawnSpilled: vi.fn(spawnSpilled) }
+  const options = {
+    onLootCollected: vi.fn(),
+    spawnSpilled: vi.fn(spawnSpilled),
+    runSeed: TEST_RUN_SEED,
+    initialChestIndex,
+  }
   const director = new BossDirector(
     scene as unknown as Phaser.Scene,
     player as unknown as Player,
@@ -168,11 +192,12 @@ describe("BossDirector chest proximity opening", () => {
     scene.tweens.__completeHeld()
 
     expect(options.spawnSpilled.mock.calls).toEqual([
-      [60, 0, SPILLED_ITEM_A],
-      [60, 0, SPILLED_ITEM_B],
+      [60, 0, SPILLED_ITEM_A, { dropKind: "chestSpill", dropIndex: 0, wave: 1 }],
+      [60, 0, SPILLED_ITEM_B, { dropKind: "chestSpill", dropIndex: 0, wave: 1 }],
     ])
     expect(options.onLootCollected).toHaveBeenCalledTimes(1)
     expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: expect.any(Number), wave: 1 }],
       items: [],
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
@@ -184,9 +209,7 @@ describe("BossDirector chest proximity opening", () => {
   })
 
   it("grants items the full drop pool refused in the same report (plan review C1)", () => {
-    const { director, options, scene } = createHeldDirector(
-      (_x, _y, item) => item !== SPILLED_ITEM_B
-    )
+    const { director, options, scene } = createHeldDirector((_x, _y, item) => !isItemB(item))
     director.spawnChest(60, 0)
     director.update(FRAME_MS)
 
@@ -194,6 +217,7 @@ describe("BossDirector chest proximity opening", () => {
 
     expect(options.onLootCollected).toHaveBeenCalledTimes(1)
     expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: 0, wave: 1 }],
       items: [SPILLED_ITEM_B],
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
@@ -228,6 +252,7 @@ describe("BossDirector victory opening", () => {
     expect(director.countAliveChests()).toBe(0)
     expect(options.onLootCollected).toHaveBeenCalledTimes(2)
     expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: expect.any(Number), wave: 1 }],
       items: [],
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
@@ -240,15 +265,209 @@ describe("BossDirector victory opening", () => {
   })
 
   it("completeOpeningNow reports items the drop pool refused", () => {
-    const { director, options } = createHeldDirector((_x, _y, item) => item !== SPILLED_ITEM_B)
+    const { director, options } = createHeldDirector((_x, _y, item) => !isItemB(item))
     director.spawnChest(1500, -1500)
 
     director.completeOpeningNow()
 
     expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: 0, wave: 1 }],
       items: [SPILLED_ITEM_B],
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
     })
+  })
+})
+
+// Feature 007 T008. Carried over from LootSystem.spec.ts (T063): rollChestLoot used to create the
+// items, so it was tested that every chest item got its own id. The rules now return only rolls,
+// and BossDirector creates the items, so the same guarantee is tested here.
+describe("BossDirector chest items", () => {
+  const openChestAt = (
+    director: BossDirectorType,
+    scene: { tweens: { __completeHeld: () => void } }
+  ) => {
+    director.spawnChest(60, 0)
+    director.update(FRAME_MS)
+    scene.tweens.__completeHeld()
+  }
+
+  it("rolls with the chest wave as a boss chest and creates real items from the rolls", () => {
+    const { director, options, scene } = createHeldDirector(() => true)
+    director.setWave(10)
+
+    openChestAt(director, scene)
+
+    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function))
+    const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
+    expect(spilled).toHaveLength(2)
+    expect(spilled[0]).toMatchObject({
+      baseId: ROLL_A.baseId,
+      slot: "weapon",
+      rarity: ROLL_A.rarity,
+      level: 0,
+    })
+  })
+
+  it("rolls the k-th chest from a stream derived from the seed and k, and counts the chests", () => {
+    const { director, scene } = createHeldDirector(() => true)
+    director.setWave(10)
+    expect(director.getNextChestIndex()).toBe(0)
+
+    openChestAt(director, scene)
+    openChestAt(director, scene)
+
+    expect(director.getNextChestIndex()).toBe(2)
+    const rollRngs = vi.mocked(rollChestLoot).mock.calls.map(([, , rng]) => rng)
+    const expectedFirst = createRng(deriveSeed(TEST_RUN_SEED, "chest:0")).next
+    const expectedSecond = createRng(deriveSeed(TEST_RUN_SEED, "chest:1")).next
+    expect(rollRngs[0]()).toBe(expectedFirst())
+    expect(rollRngs[1]()).toBe(expectedSecond())
+  })
+
+  it("continues the chest counter from initialChestIndex on a resume", () => {
+    const { director, scene } = createHeldDirector(() => true, 3)
+    director.setWave(10)
+    expect(director.getNextChestIndex()).toBe(3)
+
+    openChestAt(director, scene)
+
+    expect(director.getNextChestIndex()).toBe(4)
+    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[2]
+    const expectedRng = createRng(deriveSeed(TEST_RUN_SEED, "chest:3")).next
+    expect(rollRng?.()).toBe(expectedRng())
+  })
+
+  it("gives every item from one chest a distinct, non-empty id", () => {
+    vi.mocked(rollChestLoot).mockReturnValue({
+      items: [ROLL_A, ROLL_A, ROLL_A],
+      gold: CHEST_GOLD,
+      diamonds: CHEST_DIAMONDS,
+    })
+    const scene = createSceneStub({ holdTweens: true })
+    const options = {
+      onLootCollected: vi.fn(),
+      spawnSpilled: vi.fn((_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true),
+      runSeed: TEST_RUN_SEED,
+    }
+    const director = new BossDirector(
+      scene as unknown as Phaser.Scene,
+      createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 }) as unknown as Player,
+      options
+    )
+
+    openChestAt(director, scene)
+
+    const ids = options.spawnSpilled.mock.calls.map(([, , item]) => item.id as string)
+    expect(ids).toHaveLength(3)
+    expect(ids.every((id) => id.length > 0)).toBe(true)
+    expect(new Set(ids).size).toBe(3)
+  })
+
+  it("gives the items of two chests distinct ids", () => {
+    const { director, options, scene } = createHeldDirector(() => true)
+
+    openChestAt(director, scene)
+    openChestAt(director, scene)
+
+    const ids = options.spawnSpilled.mock.calls.map(([, , item]) => item.id as string)
+    expect(ids).toHaveLength(4)
+    expect(new Set(ids).size).toBe(4)
+  })
+})
+
+// Feature 007 T037: a chest gets its index and the wave the boss died in when it drops, and the
+// claim sent on opening names that chest, not whatever wave the run is in later (research R3, R6).
+describe("BossDirector chest identity and claims", () => {
+  const killBossAt = (director: BossDirectorType, wave: number) => {
+    director.setWave(wave)
+    director.spawnBoss(0, 0)
+    const boss = director.allBosses.filter((candidate) => candidate.alive)[0]
+    director.onBossKilled(boss, 300, 300)
+  }
+
+  it("stores chestIndex = k and the death wave when the boss dies", () => {
+    const { director } = createHeldDirector(() => true)
+
+    killBossAt(director, 10)
+    killBossAt(director, 20)
+
+    expect(collectChestIdentities(director)).toEqual([
+      { chestIndex: 0, wave: 10 },
+      { chestIndex: 1, wave: 20 },
+    ])
+    expect(director.getNextChestIndex()).toBe(2)
+  })
+
+  it("rolls and claims with the death wave and index, not the wave at opening", () => {
+    const { director, options, scene } = createHeldDirector(() => true, 5)
+    killBossAt(director, 10)
+    director.setWave(14)
+    scene.tweens.killTweensOf.mockClear()
+
+    director.openAllChests()
+    scene.tweens.__completeHeld()
+
+    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function))
+    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[2]
+    expect(rollRng?.()).toBe(createRng(deriveSeed(TEST_RUN_SEED, "chest:5")).next())
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
+    expect(options.onLootCollected.mock.calls[0][0].claims).toEqual([
+      { kind: "chest", index: 5, wave: 10 },
+    ])
+  })
+
+  it("emits exactly one chest claim per chest, however it opens", () => {
+    const { director, options } = createHeldDirector(() => true)
+    killBossAt(director, 10)
+
+    director.completeOpeningNow()
+    director.completeOpeningNow()
+
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
+    expect(options.onLootCollected.mock.calls[0][0].claims).toHaveLength(1)
+  })
+
+  it("spills items as chestSpill drops of the chest's index and wave", () => {
+    const { director, options } = createHeldDirector(() => true, 2)
+    killBossAt(director, 10)
+    director.setWave(11)
+
+    director.completeOpeningNow()
+
+    expect(options.spawnSpilled).toHaveBeenCalledTimes(2)
+    for (const call of options.spawnSpilled.mock.calls) {
+      expect(call[3]).toEqual({ dropKind: "chestSpill", dropIndex: 2, wave: 10 })
+    }
+  })
+
+  it("restores a saved chest with its identity without moving the counter", () => {
+    const { director, options } = createHeldDirector(() => true, 8)
+    director.setWave(30)
+
+    director.spawnChest(10, 10, { chestIndex: 3, wave: 10 })
+
+    expect(collectChestIdentities(director)).toEqual([{ chestIndex: 3, wave: 10 }])
+    expect(director.getNextChestIndex()).toBe(8)
+    director.completeOpeningNow()
+    expect(options.onLootCollected.mock.calls[0][0].claims).toEqual([
+      { kind: "chest", index: 3, wave: 10 },
+    ])
+  })
+})
+
+describe("BossDirector debug chest (T053)", () => {
+  it("gives a debug-spawned chest the next chest index at the current wave", () => {
+    const { director } = createDirector()
+    director.setWave(7)
+
+    director.spawnChest(10, 10)
+    director.spawnChest(20, 20)
+
+    expect(collectChestIdentities(director)).toEqual([
+      { chestIndex: 0, wave: 7 },
+      { chestIndex: 1, wave: 7 },
+    ])
+    expect(director.getNextChestIndex()).toBe(2)
   })
 })

@@ -2,10 +2,18 @@ import type { ItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import { MAX_ITEM_LEVEL } from "@/types/item"
-import { getUpgradeBracket, computeDismantleRefund } from "@/data/upgrade.config"
+import { getUpgradeBracket } from "@/data/upgrade.config"
 import { useGameState } from "@/composables/useGameState"
+import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
+import type { ActionFailure } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
 
-export type UpgradeErrorReason = "item-not-found" | "max-level" | "insufficient-diamonds"
+export type UpgradeErrorReason =
+  | "item-not-found"
+  | "max-level"
+  | "insufficient-diamonds"
+  /** the server couldn't be reached, another action is still running, or the lobby is view-only */
+  | "unavailable"
 
 export interface UpgradeSuccess {
   kind: "success"
@@ -27,6 +35,8 @@ export interface UpgradeFailure {
 export interface UpgradeError {
   kind: "error"
   reason: UpgradeErrorReason
+  /** Player-facing text (src/data/playerMessages.ts). */
+  message: string
 }
 
 export type UpgradeResult = UpgradeSuccess | UpgradeFailure | UpgradeError
@@ -39,7 +49,8 @@ export interface DismantleSuccess {
 
 export interface DismantleError {
   kind: "error"
-  reason: "item-not-found"
+  reason: "item-not-found" | "unavailable"
+  message: string
 }
 
 export type DismantleResult = DismantleSuccess | DismantleError
@@ -54,15 +65,28 @@ export interface UpgradePreview {
   nextLevel: number
 }
 
-type Rng = () => number
-
-export interface UseEnhancementOptions {
-  rng?: Rng
+const upgradeErrorReason = (failure: ActionFailure): UpgradeErrorReason => {
+  if (failure.kind !== "refused") return "unavailable"
+  switch (failure.code) {
+    case "MAX_LEVEL":
+      return "max-level"
+    case "NOT_ENOUGH_DIAMONDS":
+      return "insufficient-diamonds"
+    case "ITEM_NOT_FOUND":
+      return "item-not-found"
+    default:
+      return "unavailable"
+  }
 }
 
-export const useEnhancement = (options: UseEnhancementOptions = {}) => {
-  const rng = options.rng ?? Math.random
+/**
+ * Upgrades and dismantles go through the server, which rolls the odds and decides (FR-005).
+ * `previewUpgrade` stays local: it reads the shared brackets, so the player sees the odds before
+ * confirming.
+ */
+export const useEnhancement = () => {
   const state = useGameState()
+  const actions = usePlayerActions()
 
   const previewUpgrade = (itemId: ItemId): UpgradePreview | null => {
     const item = state.findItem(itemId)
@@ -91,65 +115,76 @@ export const useEnhancement = (options: UseEnhancementOptions = {}) => {
     }
   }
 
-  const upgradeItem = (itemId: ItemId): UpgradeResult => {
+  const upgradeItem = async (itemId: ItemId): Promise<UpgradeResult> => {
+    // The view-only check comes first, before the not-found and max-level refusals (R17).
+    const viewOnly = refuseWhileRunElsewhere("enhancement")
+    if (viewOnly) return { kind: "error", reason: "unavailable", message: viewOnly.message }
     const item = state.findItem(itemId)
-    if (!item) return { kind: "error", reason: "item-not-found" }
-    if (item.level >= MAX_ITEM_LEVEL) {
-      return { kind: "error", reason: "max-level" }
-    }
-    const bracket = getUpgradeBracket(item.level)
-    if (!bracket) return { kind: "error", reason: "max-level" }
-
-    if (!state.spendCurrency({ diamonds: bracket.diamondCost })) {
-      return { kind: "error", reason: "insufficient-diamonds" }
-    }
-
-    const previousLevel = item.level
-    const newInvested = item.investedDiamonds + bracket.diamondCost
-    const rolled = rng()
-
-    if (rolled < bracket.successChance) {
-      const newLevel = previousLevel + 1
-      state.updateItem(item.id, {
-        level: newLevel,
-        investedDiamonds: newInvested,
-      })
+    if (!item) {
       return {
-        kind: "success",
-        itemId: item.id,
-        previousLevel,
-        newLevel,
-        diamondsSpent: bracket.diamondCost,
+        kind: "error",
+        reason: "item-not-found",
+        message: playerMessageFor("ITEM_NOT_FOUND"),
       }
     }
+    if (item.level >= MAX_ITEM_LEVEL) {
+      return { kind: "error", reason: "max-level", message: playerMessageFor("MAX_LEVEL") }
+    }
 
-    const leveledDown = bracket.demoteOnFailure && previousLevel > 0
-    const newLevel = leveledDown ? previousLevel - 1 : previousLevel
-    state.updateItem(item.id, {
-      level: newLevel,
-      investedDiamonds: newInvested,
-    })
+    const outcome = await actions.upgradeItem(itemId)
+    if (!outcome.ok) {
+      return { kind: "error", reason: upgradeErrorReason(outcome), message: outcome.message }
+    }
+    const { result } = outcome
+    if (result.kind !== "upgrade") {
+      return { kind: "error", reason: "unavailable", message: playerMessageFor("INTERNAL") }
+    }
+
+    if (result.success) {
+      return {
+        kind: "success",
+        itemId,
+        previousLevel: result.previousLevel,
+        newLevel: result.newLevel,
+        diamondsSpent: result.diamondsSpent,
+      }
+    }
     return {
       kind: "failure",
-      itemId: item.id,
-      previousLevel,
-      newLevel,
-      leveledDown,
-      diamondsSpent: bracket.diamondCost,
+      itemId,
+      previousLevel: result.previousLevel,
+      newLevel: result.newLevel,
+      leveledDown: result.leveledDown,
+      diamondsSpent: result.diamondsSpent,
     }
   }
 
-  const dismantleItem = (itemId: ItemId): DismantleResult => {
+  const dismantleItem = async (itemId: ItemId): Promise<DismantleResult> => {
+    const viewOnly = refuseWhileRunElsewhere("enhancement")
+    if (viewOnly) return { kind: "error", reason: "unavailable", message: viewOnly.message }
     const item = state.findItem(itemId)
-    if (!item) return { kind: "error", reason: "item-not-found" }
-    const refund = computeDismantleRefund(item.rarity, item.level, item.investedDiamonds)
-    state.removeItem(item.id)
-    state.addCurrency(refund)
-    return {
-      kind: "success",
-      itemId: item.id,
-      refund: { gold: refund.gold, diamonds: refund.diamonds },
+    if (!item) {
+      return {
+        kind: "error",
+        reason: "item-not-found",
+        message: playerMessageFor("ITEM_NOT_FOUND"),
+      }
     }
+
+    const outcome = await actions.dismantleItem(itemId)
+    if (!outcome.ok) {
+      const reason =
+        outcome.kind === "refused" && outcome.code === "ITEM_NOT_FOUND"
+          ? "item-not-found"
+          : "unavailable"
+      return { kind: "error", reason, message: outcome.message }
+    }
+    const { result } = outcome
+    if (result.kind !== "dismantle") {
+      return { kind: "error", reason: "unavailable", message: playerMessageFor("INTERNAL") }
+    }
+
+    return { kind: "success", itemId, refund: result.refund }
   }
 
   const simulate = (

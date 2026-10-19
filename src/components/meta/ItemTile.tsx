@@ -55,6 +55,8 @@ export const ItemTile = defineComponent({
     selected: { type: Boolean, default: false },
     equipped: { type: Boolean, default: false },
     equippedByOther: { type: Boolean, default: false },
+    /** Granted by a run that is still going (FR-010a): greyed out, and a tap only explains why. */
+    locked: { type: Boolean, default: false },
   },
   emits: {
     activate: (_item: Item, _rect: DOMRect) => true,
@@ -103,8 +105,11 @@ export const ItemTile = defineComponent({
             tileStyle(pal.fg, pal.bg, pal.glow, props.equipped),
             props.selected ? tileSelectedStyle(pal.fg) : undefined,
             props.equippedByOther ? tileOtherStyle : undefined,
-            !props.equippedByOther ? getGlowStyle(props.item.level) : undefined
+            props.locked ? tileLockedStyle : undefined,
+            !props.equippedByOther && !props.locked ? getGlowStyle(props.item.level) : undefined
           )}
+          aria-disabled={props.locked ? "true" : undefined}
+          data-locked={props.locked ? "true" : undefined}
           onClick={handleClick}
           onKeydown={handleKeyDown}
         >
@@ -243,6 +248,16 @@ const iconWrapStyle = (fg: string) =>
 const tileOtherStyle = css({
   opacity: 0.72,
   cursor: "pointer",
+})
+
+const tileLockedStyle = css({
+  opacity: 0.45,
+  filter: "grayscale(1)",
+  cursor: "not-allowed",
+  // Touch devices have no hover; the tile must not lift on a tap either.
+  "&:hover": {
+    transform: "none",
+  },
 })
 
 const otherOverlayStyle = css({

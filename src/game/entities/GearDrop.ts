@@ -1,6 +1,7 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { Item, Rarity } from "@/types/item"
+import type { GearDropIdentity, GearDropKind } from "@/types/save"
 import { LOOT_MAGNET_SPEED } from "@/data/loot.config"
 
 export const GEAR_DROP_TEXTURE = "gear_drop_gem"
@@ -56,7 +57,7 @@ export type GearDropState = "spilling" | "grounded" | "pulled" | "victoryPulled"
  * by distance to the hero when it is pulled and collected.
  *
  * Lifecycle:
- *   spawn(x, y, item)  →  hero within pickup radius  →  startPull()  →  collect(onComplete)  →  pool.release()
+ *   spawn(x, y, item, identity)  →  hero within pickup radius  →  startPull()  →  collect(onComplete)  →  pool.release()
  *   spawn + startSpill(...)  →  lands  →  grounded (same as above)
  */
 export class GearDrop implements Poolable {
@@ -64,6 +65,10 @@ export class GearDrop implements Poolable {
   alive = false
   state: GearDropState = "grounded"
   item: Item | null = null
+  /** What the server must be told when this drop is picked up (a chest spill: nothing). */
+  dropKind: GearDropKind = "gear"
+  dropIndex = 0
+  wave = 1
   /** Homing speed in px/s while pulled. */
   pullSpeed = LOOT_MAGNET_SPEED
   /** Where a spilling drop will land; read by the snapshot iterator while it flies. */
@@ -84,10 +89,13 @@ export class GearDrop implements Poolable {
     return this.state === "collected"
   }
 
-  spawn(x: number, y: number, item: Item): void {
+  spawn(x: number, y: number, item: Item, identity: GearDropIdentity): void {
     this.alive = true
     this.state = "grounded"
     this.item = item
+    this.dropKind = identity.dropKind
+    this.dropIndex = identity.dropIndex
+    this.wave = identity.wave
     this.pullSpeed = LOOT_MAGNET_SPEED
     this.landingX = x
     this.landingY = y

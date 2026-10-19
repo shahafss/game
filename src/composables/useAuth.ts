@@ -7,17 +7,28 @@ import type { EndedSessionCode } from "@/api/http"
 import type { ApiFailure } from "@/api/client"
 import * as authApi from "@/api/auth"
 import { buildTokenSet } from "@/api/tokenSet"
+import { useConnection } from "@/composables/useConnection"
+import { useGameState } from "@/composables/useGameState"
+import {
+  abandonForAccountSwitch,
+  endedSessionRunAccountId,
+  pauseRunForEndedSession,
+  resumeRunAfterSignIn,
+} from "@/composables/useRunSync"
 import {
   createPreferencesTokenStore,
   loadAuthRecord,
+  loadOrCreateDeviceRecord,
   updateAuthRecord,
 } from "@/composables/usePersistence"
+import { randomUuid } from "@/api/uuid"
 import type { AccountDto, TokenPairResponse } from "@/types/api"
 import type {
   AuthAction,
   AuthErrorKind,
   AuthRecordV1,
   AuthStatus,
+  EndedReason,
   TokenSetV1,
   TokenStore,
 } from "@/types/auth"
@@ -29,16 +40,30 @@ const readAvailable = (): boolean => (import.meta.env.VITE_API_BASE_URL ?? "").t
 const ready = ref(false)
 const hasSession = ref(false)
 const account = ref<AccountDto | null>(null)
-const welcomeSeen = ref(false)
-const endedReason = ref<"expired" | null>(null)
+const guestReminderSeen = ref(false)
+const endedReason = ref<EndedReason | null>(null)
 const busy = ref<AuthAction | null>(null)
 const lastError = ref<AuthErrorKind | null>(null)
 const available = ref(readAvailable())
 const accountViewOpen = ref(false)
+// Set by "Add email" (FR-019b): the account screen opens with the add-email form already open.
+const upgradeFormRequested = ref(false)
 
 const status = computed<AuthStatus>(() => {
   if (!hasSession.value) return "none"
   return account.value ? account.value.kind : "unknown"
+})
+
+/**
+ * Whether the signed-in account has earned or spent anything (feature 007, FR-019a, research R11).
+ * The newest value wins: the game state's once it is loaded (a guest that just finished a run is
+ * known before the cached account is), then the account's. When neither is known it counts as
+ * true, so a guest is never mistaken for an unused one.
+ */
+const hasProgress = computed<boolean>(() => {
+  const game = useGameState()
+  if (game.isReady.value) return game.state.hasProgress
+  return account.value?.hasProgress ?? true
 })
 
 let tokenStore: TokenStore = createPreferencesTokenStore()
@@ -49,7 +74,61 @@ let flushingPending = false
 // generation belongs to a replaced or ended session and is dropped (research R11).
 let sessionGeneration = 0
 
+// The install's device key (feature 007, research R6), cached for the synchronous provider that
+// http.ts reads on every /player, /runs and /dev request. It is loaded before auth reports ready,
+// so no state request leaves without it.
+let cachedDeviceKey: string | null = null
+// Used when storage is unreadable. Module-level, so installing auth again in the same page load
+// (a remount) keeps the key the run already started with.
+let fallbackDeviceKey: string | null = null
+
+const loadDeviceKey = async (): Promise<void> => {
+  try {
+    cachedDeviceKey = (await loadOrCreateDeviceRecord()).deviceKey
+  } catch {
+    // Unreadable storage: a key that lasts for this page load keeps the run routes usable.
+    fallbackDeviceKey ??= randomUuid()
+    cachedDeviceKey = fallbackDeviceKey
+  }
+}
+
 const isActive = (installId: number): boolean => installId > 0 && activeInstall === installId
+
+/**
+ * Marks a change of the signed-in account (feature 007, FR-021, FR-023). The player's state
+ * belongs to the account, so the game state is cleared at once, and the new account's state is
+ * fetched when a session exists. An answer to a fetch that started before this call is dropped.
+ */
+const bumpSessionGeneration = (options: { fetchState: boolean }): void => {
+  sessionGeneration += 1
+  const game = useGameState()
+  game.clearState()
+  if (options.fetchState) void game.refresh().catch(() => undefined)
+}
+
+/** The longest a sign-in or sign-out waits for the old account's run to be wrapped up. */
+const ABANDON_RUN_TIMEOUT_MS = 5_000
+
+/**
+ * Best effort, and with the old session (feature 007, T039): before the session changes, the run
+ * of the account being left sends its pending claims and is abandoned. A failure or a slow server
+ * never blocks the switch; the run expires on its own after 24 hours.
+ */
+const abandonRunBeforeSwitch = async (): Promise<void> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      abandonForAccountSwitch(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ABANDON_RUN_TIMEOUT_MS)
+      }),
+    ])
+  } catch {
+    // best effort
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -60,7 +139,7 @@ const isOnline = (): boolean => typeof navigator === "undefined" || navigator.on
 
 const applyRecord = (record: AuthRecordV1): void => {
   account.value = record.account
-  welcomeSeen.value = record.welcomeSeen
+  guestReminderSeen.value = record.guestReminderSeen
   endedReason.value = record.endedReason
 }
 
@@ -91,31 +170,40 @@ const runUserAction = async (
 }
 
 /**
- * Stores a new session: the token set first, then the record (a crash in between leaves tokens
- * with no account, which the load-time rules handle as "unknown"). Also marks the welcome screen
- * as seen and forgets why the previous session ended.
+ * Stores a new session: the token set first (it carries its own account id, so the HTTP layer
+ * never needs the record to tell accounts apart), then the record (a crash in between leaves
+ * tokens with no account, which the load-time rules handle as "unknown"). Also forgets why the previous
+ * session ended.
  */
 const storeSession = async (pair: TokenPairResponse): Promise<void> => {
+  // An upgrade keeps the account: its state stays, and only late background results are dropped.
+  const sameAccount = hasSession.value && account.value?.id === pair.account.id
+  // A run paused because its session ended (Story 4) belongs to that account: signing back in to
+  // it continues the run, any other account drops it (the T039 account-switch path).
+  const endedRunAccountId = hasSession.value ? null : endedSessionRunAccountId()
+  const continuesEndedRun = endedRunAccountId !== null && pair.account.id === endedRunAccountId
+  const leavesRun =
+    (hasSession.value && !sameAccount) || (endedRunAccountId !== null && !continuesEndedRun)
+  // Another account replaces this one: its run is wrapped up while the old tokens still work.
+  if (leavesRun) await abandonRunBeforeSwitch()
   await tokenStore.save(buildTokenSet(pair))
-  sessionGeneration += 1
-  const record = await updateAuthRecord({
-    account: pair.account,
-    welcomeSeen: true,
-    endedReason: null,
-  })
+  if (sameAccount) sessionGeneration += 1
+  else bumpSessionGeneration({ fetchState: true })
+  const record = await updateAuthRecord({ account: pair.account, endedReason: null })
   hasSession.value = true
   applyRecord(record)
+  if (continuesEndedRun) resumeRunAfterSignIn()
 }
 
 /**
  * Ends the local session on the player's own action: the record first, then the token set
  * (research R11). A crash in between leaves tokens with no account, which the load-time rules
- * handle as "unknown". The save and the welcome flag are untouched.
+ * handle as "unknown".
  */
 const clearSession = async (): Promise<void> => {
   const record = await updateAuthRecord({ account: null, endedReason: null })
   await tokenStore.clear()
-  sessionGeneration += 1
+  bumpSessionGeneration({ fetchState: false })
   hasSession.value = false
   applyRecord(record)
 }
@@ -169,33 +257,52 @@ const flushPendingRevocations = async (): Promise<void> => {
  * this never touches the TokenStore: a set stored in the meantime belongs to a newer sign-in.
  * It only clears the cached account and records why the session ended.
  */
+const nextEndedReason = (
+  code: EndedSessionCode,
+  endedKind: "guest" | "email" | "none"
+): EndedReason | null => {
+  // A guest can't be restored, whatever the code (FR-021).
+  if (endedKind === "guest" || endedReason.value === "guest") return "guest"
+  // An "expired" reason that is already shown is not replaced by a later invalid session.
+  if (code === "SESSION_EXPIRED" || endedReason.value === "expired") return "expired"
+  return endedKind === "email" || endedReason.value === "invalid" ? "invalid" : null
+}
+
 const onSessionEnded = async (code: EndedSessionCode): Promise<void> => {
   // The ended session is gone either way, so late results for it must be dropped, even when a
   // newer set from another tab is already stored.
-  sessionGeneration += 1
-  if ((await tokenStore.load()) !== null) return
+  bumpSessionGeneration({ fetchState: false })
+  if ((await tokenStore.load()) !== null) {
+    void useGameState()
+      .refresh()
+      .catch(() => undefined)
+    return
+  }
+  // Read before the account is cleared. A guest gets the "can't be restored" screen; an email
+  // account, or one of unknown kind (no cached account), offers signing in again. With no session
+  // at all nothing waits for the player (the device gets a new guest).
+  const endedKind = !hasSession.value ? "none" : account.value?.kind === "guest" ? "guest" : "email"
+  // A run that is going pauses until the player signs in again (Story 4).
+  pauseRunForEndedSession()
   const record = await updateAuthRecord({
     account: null,
-    endedReason: code === "SESSION_EXPIRED" ? "expired" : null,
+    endedReason: nextEndedReason(code, endedKind),
   })
   hasSession.value = false
   applyRecord(record)
+  // An ended session with a reason waits for the player's choice; with none, a new guest.
+  void createGuestAutomatically()
 }
 
 const initialize = async (installId: number): Promise<void> => {
   let tokens: TokenSetV1 | null = null
   try {
+    await loadDeviceKey()
     let record = await loadAuthRecord()
     tokens = await tokenStore.load()
     if (!isActive(installId)) return
     if (tokens === null && record.account !== null) {
       record = await updateAuthRecord({ account: null })
-      if (!isActive(installId)) return
-    }
-    // A token set with welcomeSeen false is a crash between the two writes: the device already
-    // has an account, so the welcome screen never returns (FR-005a, FR-006).
-    if (tokens !== null && !record.welcomeSeen) {
-      record = await updateAuthRecord({ welcomeSeen: true })
       if (!isActive(installId)) return
     }
     hasSession.value = tokens !== null
@@ -210,6 +317,8 @@ const initialize = async (installId: number): Promise<void> => {
   if (!available.value) return
   void flushPendingRevocations()
   if (tokens !== null && isOnline()) void refreshAccountInBackground(installId)
+  // Every player has an account: a device with none gets a guest without asking (FR-019).
+  if (tokens === null) void createGuestAutomatically()
 }
 
 export const installAuth = (): (() => void) => {
@@ -223,8 +332,10 @@ export const installAuth = (): (() => void) => {
   lastError.value = null
   flushingPending = false
 
+  cachedDeviceKey = null
   configureApi({
     tokenStore,
+    deviceKeyProvider: () => cachedDeviceKey,
     onSessionEnded: (code) => {
       void onSessionEnded(code).catch(() => undefined)
     },
@@ -232,6 +343,8 @@ export const installAuth = (): (() => void) => {
 
   const handleOnline = (): void => {
     void flushPendingRevocations()
+    // A device that was offline with no account creates its guest now.
+    void createGuestAutomatically()
   }
   window.addEventListener("online", handleOnline)
 
@@ -271,6 +384,8 @@ const continueAsGuest = (): Promise<boolean> =>
     }
     const installId = activeInstall
     const result = await authApi.createGuest()
+    // The connection status reflects this call too (the connection screen follows it).
+    useConnection().reportResult(result)
     if (!isActive(installId)) return false
     if (!result.ok) {
       lastError.value = failureKind(result.error)
@@ -282,14 +397,40 @@ const continueAsGuest = (): Promise<boolean> =>
         .deleteAccount({}, { accessToken: result.data.accessToken })
         .catch(() => undefined)
       if (!isActive(installId)) return false
-      sessionGeneration += 1
+      // A run paused for the ended session can't continue in the session adopted from the other
+      // tab unless it is the same account (contracts/client-state.md account-switch rule).
+      const pausedRunAccountId = endedSessionRunAccountId()
+      let continuesPausedRun = false
+      if (pausedRunAccountId !== null) {
+        const adoptedAccount = (await loadAuthRecord()).account
+        if (adoptedAccount?.id !== pausedRunAccountId) await abandonRunBeforeSwitch()
+        else continuesPausedRun = true
+      }
+      bumpSessionGeneration({ fetchState: true })
+      // After the bump: the run takes the new state epoch, so it keeps pinging.
+      if (continuesPausedRun) resumeRunAfterSignIn()
       hasSession.value = true
-      applyRecord(await updateAuthRecord({ welcomeSeen: true, endedReason: null }))
+      applyRecord(await updateAuthRecord({ endedReason: null }))
       return true
     }
     await storeSession(result.data)
     return true
   })
+
+/**
+ * Feature 007, FR-019: creates a guest when the device has no account, without asking. It stays
+ * quiet while offline (the `online` event tries again), after an email session ended (the
+ * session-ended screen offers the choice), and while a run waits for its session to come back.
+ * A failure only leaves `lastError`: the connection screen's Retry tries again.
+ */
+const createGuestAutomatically = async (): Promise<void> => {
+  if (!ready.value || !available.value || hasSession.value || !isOnline()) return
+  if (endedReason.value !== null || endedSessionRunAccountId() !== null) return
+  if (busy.value !== null) return
+  // The guest limit (429) waits for the player's Retry: a retry now would be refused again.
+  if (lastError.value === "RATE_LIMITED") return
+  await continueAsGuest().catch(() => false)
+}
 
 const upgrade = (email: string, password: string): Promise<boolean> =>
   runUserAction("upgrade", async () => {
@@ -301,6 +442,7 @@ const upgrade = (email: string, password: string): Promise<boolean> =>
     const installId = activeInstall
     const generation = sessionGeneration
     const previousAccountId = account.value?.id
+    const startedWith = await tokenStore.load()
     const result = await authApi.upgrade({ email, password })
     if (!isActive(installId) || generation !== sessionGeneration) return false
 
@@ -326,6 +468,11 @@ const upgrade = (email: string, password: string): Promise<boolean> =>
     // A dropped result (the session ended or was replaced meanwhile) returns false with no
     // lastError on purpose: onSessionEnded already updates the screen.
     if (!isActive(installId) || generation !== sessionGeneration || current === null) return false
+    // Another tab may have signed in to another account during the call: that set is not ours.
+    if (current.accountId !== null && current.accountId !== result.data.account.id) return false
+    // An unknown account id is trusted only while it is still the set the upgrade started with.
+    if (current.accountId === null && current.refreshToken !== startedWith?.refreshToken)
+      return false
     await storeSession({ ...result.data, refreshToken: current.refreshToken })
     return true
   })
@@ -389,18 +536,21 @@ const signOut = (): Promise<boolean> => {
   const cleared = runUserAction("signOut", async () => {
     if (status.value !== "email") return false
     refreshToken = (await tokenStore.load())?.refreshToken ?? null
+    await abandonRunBeforeSwitch()
     await clearSession()
     return true
   })
   // The logout runs after the busy window, so the no-account screen is usable at once.
   return cleared.then((done) => {
     if (done && refreshToken !== null) void revokeInBackground(refreshToken).catch(() => undefined)
+    // The device has no account now: a new guest, the same way as on first launch (FR-019).
+    if (done) void createGuestAutomatically()
     return done
   })
 }
 
 // Permanent. Email accounts pass their password, guests nothing. Only a 204 ends the local
-// session; the save and the welcome flag stay as they are (FR-021, US2 AS7).
+// session, and then a new guest is created (FR-019, FR-021).
 const deleteAccount = (password?: string): Promise<boolean> =>
   runUserAction("delete", async () => {
     if (!available.value) {
@@ -420,6 +570,9 @@ const deleteAccount = (password?: string): Promise<boolean> =>
     }
     await clearSession()
     return true
+  }).then((done) => {
+    if (done) void createGuestAutomatically()
+    return done
   })
 
 const signIn = (email: string, password: string): Promise<boolean> =>
@@ -514,11 +667,11 @@ const resendVerification = (): Promise<boolean> =>
     return true
   })
 
-const dismissWelcome = async (): Promise<boolean> => {
-  lastError.value = null
-  if (welcomeSeen.value) return true
+/** Marks the one-time guest reminder as seen (FR-019b); it never comes back. */
+const dismissGuestReminder = async (): Promise<boolean> => {
+  if (guestReminderSeen.value) return true
   try {
-    const record = await updateAuthRecord({ welcomeSeen: true })
+    const record = await updateAuthRecord({ guestReminderSeen: true })
     applyRecord(record)
     return true
   } catch {
@@ -530,12 +683,14 @@ const clearError = (): void => {
   lastError.value = null
 }
 
-const openAccountView = (): void => {
+const openAccountView = (options?: { upgrade?: boolean }): void => {
   lastError.value = null
+  upgradeFormRequested.value = options?.upgrade === true
   if (!accountViewOpen.value) accountViewOpen.value = true
 }
 
 const closeAccountView = (): void => {
+  upgradeFormRequested.value = false
   if (accountViewOpen.value) accountViewOpen.value = false
 }
 
@@ -543,12 +698,14 @@ export const useAuth = () => ({
   ready: readonly(ready),
   status,
   account: readonly(account),
-  welcomeSeen: readonly(welcomeSeen),
+  hasProgress,
+  guestReminderSeen: readonly(guestReminderSeen),
   endedReason: readonly(endedReason),
   busy: readonly(busy),
   lastError: readonly(lastError),
   available: readonly(available),
   accountViewOpen: readonly(accountViewOpen),
+  upgradeFormRequested: readonly(upgradeFormRequested),
   continueAsGuest,
   refreshAccount,
   upgrade,
@@ -558,7 +715,7 @@ export const useAuth = () => ({
   register,
   requestPasswordReset,
   resendVerification,
-  dismissWelcome,
+  dismissGuestReminder,
   clearError,
   openAccountView,
   closeAccountView,
