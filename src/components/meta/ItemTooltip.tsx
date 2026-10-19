@@ -15,6 +15,7 @@ import {
 import { RARITY_CONFIG } from "@/data/rarity.config"
 import { getItemBase } from "@/data/items.catalog"
 import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
+import { getGearThemeLine } from "@/components/meta/gearThemeLine"
 import type { StatBlock } from "@/types/character"
 
 export const TOOLTIP_WIDTH_PX = 240 // 15rem
@@ -41,6 +42,7 @@ export const ItemTooltip = defineComponent({
   setup(props, { emit }) {
     const base = computed(() => getItemBase(props.item.baseId))
     const palette = computed(() => rarityPalette[props.item.rarity])
+    const themeLine = computed(() => getGearThemeLine(props.item.baseId))
     const multiplier = computed(() => 1 + props.item.level * LEVEL_SCALE_PER_LEVEL)
 
     const compareScaled = computed(() =>
@@ -92,6 +94,12 @@ export const ItemTooltip = defineComponent({
           </div>
 
           <div class={nameStyle}>{base.value?.displayName ?? props.item.baseId}</div>
+
+          {themeLine.value && (
+            <div class={themeLineStyle} data-testid="item-theme">
+              {themeLine.value}
+            </div>
+          )}
 
           <div class={metaRowStyle}>
             <span class={slotLabelStyle}>{props.item.slot}</span>
@@ -248,6 +256,11 @@ const slotLabelStyle = css({
   textTransform: "uppercase",
   letterSpacing: "0.1em",
   color: colors.textMuted,
+})
+
+const themeLineStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
 })
 
 const multiplierStyle = css({

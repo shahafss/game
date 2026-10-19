@@ -129,11 +129,13 @@ const currencyBarWrapStyle = css({
   zIndex: zIndex.hud,
 })
 
+// No z-index: it would make the viewport a stacking context and trap every fixed overlay a view
+// opens (modals, tooltips) under the tab bar and currency bar. Being positioned and after the
+// vignette in the DOM is enough to paint the view above it.
 const viewportStyle = css({
   flex: 1,
   overflow: "hidden",
   position: "relative",
-  zIndex: 1,
 })
 
 const tabBarStyle = css({

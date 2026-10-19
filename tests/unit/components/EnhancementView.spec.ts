@@ -6,7 +6,7 @@ import { EnhancementView } from "@/components/meta/EnhancementView"
 import { useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { playerMessageFor } from "@/data/playerMessages"
-import { listItemBases } from "@/data/items.catalog"
+import { getItemBase, listItemBases } from "@/data/items.catalog"
 import { toItemId } from "@/types/ids"
 import { RARITIES } from "@/types/item"
 import type { ApiResult } from "@/api/client"
@@ -53,7 +53,7 @@ vi.mock("@/components/meta/TransferConfirmModal", () => ({
   }),
 }))
 
-const GRANT_LABELS = ["+ Random Item", "+ 25 Diamonds", "+ 500 Gold"]
+const GRANT_LABELS = ["+ Random Item", "+ All gear", "+ 25 Diamonds", "+ 500 Gold"]
 
 const sword: Item = {
   id: toItemId("sword-1"),
@@ -161,6 +161,28 @@ describe("EnhancementView developer grant buttons", () => {
     expect(request.items).toHaveLength(1)
     expect(listItemBases().map((base) => base.baseId)).toContain(request.items[0].baseId)
     expect(RARITIES).toContain(request.items[0].rarity)
+  })
+
+  // Feature 008 T015 (research R8): one press grants one item of every catalog base.
+  it("+ All gear grants one item per catalog base, each with a rarity, in one request", async () => {
+    vi.stubEnv("DEV", true)
+    seedPlayerState()
+    devGrantMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
+    mountedWrapper = mount(EnhancementView)
+
+    await buttonWithText(mountedWrapper, "+ All gear")?.trigger("click")
+    await flushPromises()
+
+    expect(devGrantMock).toHaveBeenCalledTimes(1)
+    const [request] = devGrantMock.mock.calls[0]
+    const catalogBaseIds = listItemBases().map((base) => base.baseId)
+    expect(catalogBaseIds).toHaveLength(21)
+    expect(request.items).toHaveLength(21)
+    expect(request.items.map((entry: { baseId: string }) => entry.baseId).sort()).toEqual(
+      [...catalogBaseIds].sort()
+    )
+    for (const entry of request.items) expect(RARITIES).toContain(entry.rarity)
+    expect(Object.keys(request).sort()).toEqual(["items"])
   })
 })
 
@@ -319,5 +341,45 @@ describe("EnhancementView while a run is on another device (view-only)", () => {
 
     expect(buttonWithText(mountedWrapper, "Equip")).toBeDefined()
     expect(buttonWithText(mountedWrapper, "Unequip")).toBeUndefined()
+  })
+})
+
+// Feature 008 T015 (FR-011): the Blacksmith treats an item of a new slot like any other item.
+describe("EnhancementView with a helmet", () => {
+  const helmet: Item = {
+    id: toItemId("helm-1"),
+    baseId: "plate_helm",
+    slot: "helmet",
+    rarity: "common",
+    level: 2,
+    baseStats: { ...getItemBase("plate_helm")?.baseStats } as Item["baseStats"],
+    investedDiamonds: 0,
+  }
+
+  it("a helmet can be selected and equipped; upgrade and dismantle are enabled", async () => {
+    seedPlayerState({ diamonds: 10, inventory: [helmet] })
+    mountedWrapper = mount(EnhancementView)
+    await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+
+    expect(buttonWithText(mountedWrapper, "Upgrade")?.attributes("disabled")).toBeUndefined()
+    expect(buttonWithText(mountedWrapper, "Dismantle")?.attributes("disabled")).toBeUndefined()
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [helmet],
+          heroEquipment: { warrior: { helmet: helmet.id } },
+        }),
+        result: { kind: "equip" },
+      },
+    })
+    await buttonWithText(mountedWrapper, "Equip")?.trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toMatchObject({
+      type: "equip",
+      itemId: helmet.id,
+    })
   })
 })

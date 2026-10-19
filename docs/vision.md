@@ -22,7 +22,7 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 
 - One-player survivor runs in Phaser: 5 stages (Cursed Crypt to Abyssal Throne) with difficulties, waves, bosses, and resuming a run in progress.
 - Three heroes (Warrior, Archer, Mage), each with a special skill, levels 1–50 and its own passive skill tree.
-- Gear has 4 slots (weapon, armor, amulet, ring), 5 rarities, and upgrades to +10 with gold and diamonds. The inventory is shared by all heroes.
+- Gear has 7 slots (weapon, armor, helmet, gloves, boots, amulet, ring) and 21 items (feature 008), 5 rarities, and upgrades to +10 with gold and diamonds. The inventory is shared by all heroes.
 - Currencies are gold and diamonds, plus passive points.
 - Accounts (feature 006): guest and email/password accounts, sessions, email verification and account deletion, on a NestJS + Postgres server on Railway.
 - All progress is stored only on the device. The constitution currently requires offline play (Principle II).
@@ -32,7 +32,7 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 ### 4.1 Heroes and gear
 
 - Any hero can equip any gear. Each class gets **extra benefits from its own gear**: the Warrior from swords, the Archer from bows, the Mage from staves, and likewise for armor types. Whether the extra benefit is a percentage bonus, an extra effect or a set bonus is decided in that feature's design.
-- New gear slots: **helmet, gloves and boots**, for 7 slots in total.
+- Gear slots: **helmet, gloves and boots** shipped in feature 008, for 7 slots in total. Armor-like gear (armor, helmet, gloves, boots) comes in three themes: plate (Warrior), leather (Archer) and cloth (Mage). Amulets and rings are classless. Class bonuses for a hero's own theme are the next feature.
 - Heroes keep their own levels, skill trees and loadouts. The inventory stays shared.
 
 ### 4.2 Upgrades (+0 to +15)
