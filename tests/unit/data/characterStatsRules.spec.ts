@@ -11,11 +11,12 @@ import {
 } from "@/composables/useCharacterStats"
 import { createItem } from "@/data/itemFactory"
 import { DEFAULT_HERO_ID, getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
-import { ITEM_CATALOG } from "@/data/items.catalog"
+import { ITEM_CATALOG, getItemClassHero } from "@/data/items.catalog"
 import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock } from "@/types/character"
 import { computePassiveBonus } from "@/data/passiveSkills.config"
 import { EQUIP_SLOTS } from "@/types/item"
-import type { EquipSlot, Rarity } from "@/types/item"
+import type { EquipSlot, Item, Rarity } from "@/types/item"
+import { CLASS_SET_SLOTS } from "@/data/classSet.rules"
 import { toItemId } from "@/types/ids"
 import type { ItemId } from "@/types/ids"
 
@@ -55,6 +56,7 @@ describe("characterStats.rules", () => {
     const levelBonus = heroLevelBonusFromXp(DEFAULT_HERO_ID, 2_500)
 
     const stats = computeCharacterStats({
+      heroId: DEFAULT_HERO_ID,
       inventory: [item],
       equipped: { weapon: item.id },
       heroBaseStats: hero?.baseStats,
@@ -86,6 +88,7 @@ describe("characterStats.rules", () => {
     for (const item of gear) equipped[item.slot] = item.id
 
     const stats = computeCharacterStats({
+      heroId: DEFAULT_HERO_ID,
       inventory: gear,
       equipped,
       heroBaseStats: hero?.baseStats,
@@ -99,7 +102,17 @@ describe("characterStats.rules", () => {
         BASE_CHARACTER_STATS,
         hero?.baseStats ?? {},
         levelBonus,
-        ...gear.map((item) => scaleItemStats(item)),
+        // Feature 009: the catalog's first weapon, helmet, gloves and boots are the Warrior's
+        // class and its first armor (dex_vest) is leather, the Archer's class, so the Warrior wears
+        // 4 own-class pieces (+20%).
+        ...gear.map((item) =>
+          scaleItemStats(
+            item,
+            CLASS_SET_SLOTS.includes(item.slot) && getItemClassHero(item.baseId) === DEFAULT_HERO_ID
+              ? 0.2
+              : 0
+          )
+        ),
         computePassiveBonus(skillTree)
       )
     )
@@ -116,7 +129,7 @@ describe("characterStats.rules", () => {
     })
     const gearContribution = (heroId: string) => {
       const hero = getHeroConfig(heroId)
-      const context = { inventory: [helmet], heroBaseStats: hero?.baseStats }
+      const context = { heroId, inventory: [helmet], heroBaseStats: hero?.baseStats }
       const bare = computeCharacterStats({ ...context, equipped: {} })
       const worn = computeCharacterStats({ ...context, equipped: { helmet: helmet.id } })
       return STAT_KEYS.map((key) => worn[key] - bare[key])
@@ -127,5 +140,117 @@ describe("characterStats.rules", () => {
 
     expect(warriorGain.some((gain) => gain !== 0)).toBe(true)
     mageGain.forEach((gain, index) => expect(gain).toBeCloseTo(warriorGain[index], 6))
+  })
+})
+
+// Feature 009 T004 (contracts/class-sets.md): own-class pieces in the set slots are raised by the
+// tier of the hero's set; everything else is unchanged.
+describe("class set bonus", () => {
+  const round2 = (value: number): number => Math.round(value * 100) / 100
+  const piece = (baseId: string, id: string = baseId, level = 0): Item =>
+    createItem({ id: toItemId(id), baseId, rarity: "common", level })
+  const equippedOf = (items: readonly Item[]): Partial<Record<EquipSlot, ItemId>> => {
+    const equipped: Partial<Record<EquipSlot, ItemId>> = {}
+    for (const item of items) equipped[item.slot] = item.id
+    return equipped
+  }
+  const gearStats = (heroId: string, items: readonly Item[]) => {
+    const hero = getHeroConfig(heroId)
+    const bare = computeCharacterStats({
+      heroId,
+      inventory: items,
+      equipped: {},
+      heroBaseStats: hero?.baseStats,
+    })
+    const worn = computeCharacterStats({
+      heroId,
+      inventory: items,
+      equipped: equippedOf(items),
+      heroBaseStats: hero?.baseStats,
+    })
+    return STAT_KEYS.reduce(
+      (gain, key) => ({ ...gain, [key]: worn[key] - bare[key] }),
+      {} as Record<(typeof STAT_KEYS)[number], number>
+    )
+  }
+
+  describe("scaleItemStats", () => {
+    it("gives exactly today's numbers without a bonus", () => {
+      const item = piece("dex_sword", "sword", 3)
+
+      expect(scaleItemStats(item)).toEqual(scaleItemStats(item, 0))
+      expect(scaleItemStats(item).atk).toBe(round2(12 * 1.3))
+    })
+
+    it("multiplies the level-scaled value by the bonus and rounds once", () => {
+      const item = piece("dex_sword", "sword", 3)
+
+      const scaled = scaleItemStats(item, 0.1)
+
+      expect(scaled.atk).toBe(round2(12 * (1 + 0.1 * 3) * 1.1))
+      expect(scaled.attackSpeed).toBe(round2(0.25 * (1 + 0.1 * 3) * 1.1))
+    })
+  })
+
+  describe("computeCharacterStats", () => {
+    it("raises a Warrior's plate helm and sword by 10% and nothing else", () => {
+      const sword = piece("dex_sword")
+      const helm = piece("plate_helm")
+      const robe = piece("cloth_robe")
+      const amulet = Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === "amulet") ?? ""
+      const charm = piece(amulet)
+
+      const gain = gearStats("warrior", [sword, helm])
+      expect(gain.hp).toBeCloseTo(33, 6)
+      expect(gain.atk).toBeCloseTo(13.2, 6)
+      expect(gain.def).toBeCloseTo(2.2, 6)
+      expect(gain.attackSpeed).toBeCloseTo(0.28, 6) // round2(0.25 * 1.1)
+
+      const withRobe = gearStats("warrior", [sword, helm, robe])
+      expect(withRobe.hp).toBeCloseTo(33 + 20, 6)
+      expect(withRobe.critChance).toBeCloseTo(0.08, 6)
+
+      const withCharm = gearStats("warrior", [sword, helm, charm])
+      const charmOnly = gearStats("warrior", [charm])
+      for (const key of STAT_KEYS) {
+        expect(withCharm[key] - gain[key], key).toBeCloseTo(charmOnly[key], 6)
+      }
+    })
+
+    it("raises the five-piece plate set by 30% per piece", () => {
+      const set = ["dex_sword", "plate_cuirass", "plate_helm", "plate_gauntlets", "plate_greaves"].map((baseId) =>
+        piece(baseId)
+      )
+
+      const gain = gearStats("warrior", set)
+
+      for (const key of STAT_KEYS) {
+        const expected = set.reduce((sum, item) => sum + round2((item.baseStats[key] ?? 0) * 1.3), 0)
+        expect(gain[key], key).toBeCloseTo(expected, 6)
+      }
+      expect(gain.hp).toBeCloseTo(round2(50 * 1.3) + round2(30 * 1.3) + round2(10 * 1.3) + round2(20 * 1.3), 6)
+    })
+
+    it("gives the Mage exactly the items' normal stats for the same five plate pieces", () => {
+      const set = ["dex_sword", "plate_cuirass", "plate_helm", "plate_gauntlets", "plate_greaves"].map((baseId) =>
+        piece(baseId)
+      )
+
+      const gain = gearStats("mage", set)
+
+      for (const key of STAT_KEYS) {
+        const plain = set.reduce((sum, item) => sum + (scaleItemStats(item)[key] ?? 0), 0)
+        expect(gain[key], key).toBeCloseTo(plain, 6)
+      }
+    })
+
+    it("gives today's numbers with one own-class piece", () => {
+      const helm = piece("plate_helm")
+
+      const gain = gearStats("warrior", [helm])
+
+      expect(gain.hp).toBeCloseTo(30, 6)
+      expect(gain.def).toBeCloseTo(2, 6)
+    })
   })
 })

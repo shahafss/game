@@ -733,7 +733,12 @@ describe("snapshot stats with hero level", () => {
       seedPlayerState({ selectedHeroId: heroId })
       const hero = HERO_CONFIGS.find((config) => config.id === heroId)
       expect(snapshotStats()).toEqual(
-        computeCharacterStats({ inventory: [], equipped: {}, heroBaseStats: hero?.baseStats })
+        computeCharacterStats({
+          heroId,
+          inventory: [],
+          equipped: {},
+          heroBaseStats: hero?.baseStats,
+        })
       )
     }
   )
@@ -744,6 +749,7 @@ describe("snapshot stats with hero level", () => {
       const hero = HERO_CONFIGS.find((config) => config.id === heroId)
       if (!hero) throw new Error(`unknown hero ${heroId}`)
       const levelOneStats = computeCharacterStats({
+        heroId,
         inventory: [],
         equipped: {},
         heroBaseStats: hero.baseStats,
@@ -786,6 +792,7 @@ describe("snapshot stats with hero level", () => {
     seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: 3000 } })
     const archer = HERO_CONFIGS.find((config) => config.id === "archer")
     const levelOne = computeCharacterStats({
+      heroId: "archer",
       inventory: [],
       equipped: {},
       heroBaseStats: archer?.baseStats,
@@ -800,6 +807,7 @@ describe("snapshot stats with hero level", () => {
     seedPlayerState({ selectedHeroId: "mage" })
     const mage = HERO_CONFIGS.find((config) => config.id === "mage")
     const levelOne = computeCharacterStats({
+      heroId: "mage",
       inventory: [],
       equipped: {},
       heroBaseStats: mage?.baseStats,
@@ -828,5 +836,30 @@ describe("snapshot stats with hero level", () => {
     const runStats = snapshotStats()
     expect(useCharacterStats().stats.value).toEqual(runStats)
     expect(runStats.hp).toBeCloseTo(levelOneHp + 8, 6)
+  })
+  // Feature 009 T004: the run loadout sent on cmd:sync-loadout carries the set bonus of the
+  // selected hero.
+  it("includes the class set bonus for the selected hero", () => {
+    const sword = { ...makeWeapon("set-sword"), baseId: "dex_sword", level: 0 }
+    const helm: Item = {
+      ...makeArmor("set-helm"),
+      baseId: "plate_helm",
+      slot: "helmet",
+      level: 0,
+      baseStats: { hp: 30, def: 2 },
+    }
+    const hpGain = (heroId: string): number => {
+      seedPlayerState({ selectedHeroId: heroId, inventory: [sword, helm] })
+      const bareHp = snapshotStats().hp
+      seedPlayerState({
+        selectedHeroId: heroId,
+        inventory: [sword, helm],
+        heroEquipment: { [heroId]: { weapon: sword.id, helmet: helm.id } },
+      })
+      return snapshotStats().hp - bareHp
+    }
+
+    expect(hpGain("mage")).toBeCloseTo(30, 6)
+    expect(hpGain("warrior")).toBeCloseTo(33, 6)
   })
 })

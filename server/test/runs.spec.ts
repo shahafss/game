@@ -230,6 +230,7 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(body.loadout.inventory).toEqual([equipped])
       expect(body.loadout.stats).toEqual(
         computeCharacterStats({
+          heroId: DEFAULT_HERO_ID,
           inventory: [equipped],
           equipped: { weapon: toItemId(swordId) },
           heroBaseStats: getHeroConfig(DEFAULT_HERO_ID)?.baseStats,
@@ -238,6 +239,55 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       )
       // The snapshot is stored with the run and never changes afterwards.
       expect((await runRow(body.runId)).loadout).toEqual(body.loadout)
+    })
+
+    // Feature 009 T004 (contracts/class-sets.md): the loadout's stats include the class set bonus
+    // of the selected hero, computed by the same rule as the lobby panel.
+    it.each([
+      { heroId: "warrior", expectedHelmHp: 33 },
+      { heroId: "mage", expectedHelmHp: 30 },
+    ])("counts the class set bonus of the $heroId in the loadout stats", async ({ heroId, expectedHelmHp }) => {
+      const [swordId, helmId] = await grantForTest(
+        testApp.db,
+        session.accountId,
+        {
+          items: [
+            { baseId: "dex_sword", rarity: "common", level: 0 },
+            { baseId: "plate_helm", rarity: "common", level: 0 },
+          ],
+        },
+        time.clock
+      )
+      for (const itemId of [swordId, helmId]) {
+        const equip = await authorized(
+          testApp.http.post("/player/actions").send({
+            requestId: randomUUID(),
+            action: { type: "equip", itemId, heroId },
+          }),
+          session
+        )
+        expect(equip.status, JSON.stringify(equip.body)).toBe(200)
+      }
+      const select = await authorized(
+        testApp.http.post("/player/actions").send({
+          requestId: randomUUID(),
+          action: { type: "selectHero", heroId },
+        }),
+        session
+      )
+      expect(select.status, JSON.stringify(select.body)).toBe(200)
+
+      const body = await started()
+
+      const bare = computeCharacterStats({
+        heroId,
+        inventory: [],
+        equipped: {},
+        heroBaseStats: getHeroConfig(heroId)?.baseStats,
+        heroLevelBonus: heroLevelBonusFromXp(heroId, 0),
+      })
+      expect(body.loadout.heroId).toBe(heroId)
+      expect(body.loadout.stats.hp - bare.hp).toBeCloseTo(expectedHelmHp, 6)
     })
 
     // Guarding (feature 008, T008, FR-005): the loadout snapshot is slot-generic.

@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest"
 import { applyHeroWeaponSynergy } from "@/game/systems/HeroWeaponSynergy"
+import { WEAPON_TYPE_HERO } from "@/data/items.catalog"
+import { HERO_CONFIGS } from "@/data/heroes.config"
 import { BASIC_ATTACK_CONFIG, cloneBasicAttackStats } from "@/data/basicAttack.config"
 
 describe("applyHeroWeaponSynergy", () => {
@@ -34,5 +36,18 @@ describe("applyHeroWeaponSynergy", () => {
     const stats = cloneBasicAttackStats("sword")
     expect(applyHeroWeaponSynergy("mage", "sword", stats)).toBeNull()
     expect(stats).toEqual(BASIC_ATTACK_CONFIG.sword)
+  })
+
+  // Guarding (feature 009, research R4): the synergy file keeps its own pairs; they must agree
+  // with the class map the set bonus uses.
+  it("accepts exactly the hero/weapon pairs that WEAPON_TYPE_HERO lists", () => {
+    const weaponTypes = ["sword", "bow", "staff"] as const
+    for (const hero of HERO_CONFIGS) {
+      for (const weaponType of weaponTypes) {
+        const accepted =
+          applyHeroWeaponSynergy(hero.id, weaponType, cloneBasicAttackStats(weaponType)) !== null
+        expect(accepted, `${hero.id} + ${weaponType}`).toBe(WEAPON_TYPE_HERO[weaponType] === hero.id)
+      }
+    }
   })
 })

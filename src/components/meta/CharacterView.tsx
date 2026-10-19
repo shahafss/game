@@ -109,6 +109,7 @@ export const CharacterView = defineComponent({
               selectedItemId={selectedItemId.value}
               equipped={equipped}
               showControls={true}
+              showClassMatch={true}
               emptyLabel="No items yet — slay enemies and open chests to earn loot."
               onSelect={handleSelect}
               onEquipToggle={handleEquipToggle}

@@ -7,6 +7,7 @@ import { useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { playerMessageFor } from "@/data/playerMessages"
 import { getItemBase, listItemBases } from "@/data/items.catalog"
+import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
 import { RARITIES } from "@/types/item"
 import type { ApiResult } from "@/api/client"
@@ -381,5 +382,21 @@ describe("EnhancementView with a helmet", () => {
       type: "equip",
       itemId: helmet.id,
     })
+  })
+})
+
+// Feature 009 T010 (*guarding*): the Enhancement screen shows no class match marker (contract "UI
+// rules"). The inventory grid is stubbed here, so the spec also checks that the screen does not
+// ask the grid for markers.
+describe("EnhancementView class match markers", () => {
+  it("shows none and does not pass showClassMatch to the inventory grid", () => {
+    const helm = createItem({ id: toItemId("helm-1"), baseId: "plate_helm", rarity: "common" })
+    seedPlayerState({ inventory: [helm] })
+    mountedWrapper = mount(EnhancementView)
+
+    expect(mountedWrapper.find('[data-testid="class-match"]').exists()).toBe(false)
+    const grid = mountedWrapper.findComponent({ name: "InventoryGridStub" })
+    expect(grid.exists()).toBe(true)
+    expect(grid.vm.$attrs.showClassMatch).toBeUndefined()
   })
 })

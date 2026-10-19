@@ -5,7 +5,8 @@ import { PaperDollView } from "@/components/meta/PaperDollView"
 import { useGameState } from "@/composables/useGameState"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
-import type { Item } from "@/types/item"
+import type { ItemId } from "@/types/ids"
+import type { EquipSlot, Item } from "@/types/item"
 import {
   buildPlayerStateDto,
   resetPlayerState,
@@ -259,5 +260,109 @@ describe("PaperDollView with seven slots", () => {
       itemId: helmet.id,
       heroId: "warrior",
     })
+  })
+})
+
+// Feature 009 T009: the set line under the stage and the class match markers.
+describe("PaperDollView class set line and markers", () => {
+  const warriorBaseIds: Partial<Record<EquipSlot, string>> = {
+    weapon: "dex_sword",
+    helmet: "plate_helm",
+    gloves: "plate_gauntlets",
+    boots: "plate_greaves",
+    armor: "plate_cuirass",
+  }
+
+  const seedWarriorWith = (slots: EquipSlot[], extra: Item[] = []): Item[] => {
+    const items = slots.map((slot) =>
+      createItem({
+        id: toItemId(`own-${slot}`),
+        baseId: warriorBaseIds[slot] ?? "",
+        rarity: "common",
+      })
+    )
+    const equipment: Partial<Record<EquipSlot, ItemId>> = {}
+    slots.forEach((slot, index) => {
+      equipment[slot] = items[index].id
+    })
+    seedPlayerState({
+      inventory: [...items, ...extra],
+      heroEquipment: { warrior: equipment },
+    })
+    return items
+  }
+
+  // Only the line label: the info mark and an open tooltip are not part of the compared text.
+  const lineText = (wrapper: VueWrapper): string =>
+    wrapper.get('[data-testid="class-set-line"]').text().replace("ⓘ", "").trim()
+
+  it("shows the set line for a Warrior with 0 own-class pieces", () => {
+    seedPlayerState()
+    mountedWrapper = mount(PaperDollView)
+
+    expect(lineText(mountedWrapper)).toBe("Plate Set 0/5")
+  })
+
+  it("shows the set line for 2 own-class pieces", () => {
+    seedWarriorWith(["weapon", "helmet"])
+    mountedWrapper = mount(PaperDollView)
+
+    expect(lineText(mountedWrapper)).toBe("Plate Set 2/5")
+  })
+
+  it("shows the set line for the full set", () => {
+    seedWarriorWith(["weapon", "helmet", "gloves", "boots", "armor"])
+    mountedWrapper = mount(PaperDollView)
+
+    expect(lineText(mountedWrapper)).toBe("Plate Set 5/5")
+  })
+
+  it("updates when the shown hero changes", async () => {
+    const items = seedWarriorWith(["weapon", "helmet"])
+    seedPlayerState({
+      inventory: items,
+      heroEquipment: { warrior: { weapon: items[0].id, helmet: items[1].id } },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(PaperDollView)
+    expect(lineText(mountedWrapper)).toBe("Plate Set 2/5")
+
+    useGameState().browseHero("mage")
+    await flushPromises()
+
+    expect(lineText(mountedWrapper)).toBe("Cloth Set 0/5")
+  })
+
+  it("marks slot cards of own-class items only", () => {
+    const amulet = createItem({ id: toItemId("amulet-1"), baseId: "dex_amulet", rarity: "common" })
+    const cap = createItem({ id: toItemId("gloves-2"), baseId: "leather_gloves", rarity: "common" })
+    const items = seedWarriorWith(["weapon", "helmet"], [amulet, cap])
+    seedPlayerState({
+      inventory: [...items, amulet, cap],
+      heroEquipment: {
+        warrior: { weapon: items[0].id, helmet: items[1].id, amulet: amulet.id, gloves: cap.id },
+      },
+    })
+    mountedWrapper = mount(PaperDollView)
+
+    // Two own-class pieces; the amulet and the leather gloves carry none.
+    expect(mountedWrapper.findAll('[data-testid="class-match"]')).toHaveLength(2)
+  })
+
+  it("marks own-class rows in the slot picker only", async () => {
+    const ownHelm = createItem({ id: toItemId("own-helm"), baseId: "plate_helm", rarity: "common" })
+    const otherHelm = createItem({
+      id: toItemId("other-helm"),
+      baseId: "cloth_hood",
+      rarity: "common",
+    })
+    seedPlayerState({ inventory: [ownHelm, otherHelm] })
+    mountedWrapper = mount(PaperDollView, { attachTo: document.body })
+
+    await mountedWrapper.get('button[title="Equip Helmet"]').trigger("click")
+
+    expect(document.body.querySelectorAll('[data-testid="class-match"]')).toHaveLength(1)
+    const marked = document.body.querySelector('[data-testid="class-match"]')
+    expect(marked?.closest("div[class]")?.parentElement?.textContent).toContain("Plate Helm")
   })
 })

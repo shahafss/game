@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest"
 import { HERO_CONFIGS } from "@/data/heroes.config"
-import { GEAR_THEME_HERO, ITEM_CATALOG } from "@/data/items.catalog"
+import {
+  GEAR_THEME_HERO,
+  HERO_GEAR_THEME,
+  ITEM_CATALOG,
+  WEAPON_TYPE_HERO,
+  getItemClassHero,
+} from "@/data/items.catalog"
 import type { StatBlock, StatKey } from "@/types/character"
 import { EQUIP_SLOTS } from "@/types/item"
 import type { EquipSlot, GearTheme, ItemBase } from "@/types/item"
@@ -206,5 +212,70 @@ describe("GEAR_THEME_HERO", () => {
     for (const heroId of Object.values(GEAR_THEME_HERO)) {
       expect(heroIds).toContain(heroId)
     }
+  })
+})
+
+// Feature 009: the class of every item (research R2, contracts/class-sets.md "Item class").
+describe("WEAPON_TYPE_HERO", () => {
+  it("maps sword to warrior, bow to archer and staff to mage, and has no entry for none", () => {
+    expect(WEAPON_TYPE_HERO).toEqual({ sword: "warrior", bow: "archer", staff: "mage" })
+    expect(WEAPON_TYPE_HERO.none).toBeUndefined()
+    expect("none" in WEAPON_TYPE_HERO).toBe(false)
+  })
+
+  it("is frozen", () => {
+    expect(Object.isFrozen(WEAPON_TYPE_HERO)).toBe(true)
+  })
+})
+
+describe("HERO_GEAR_THEME", () => {
+  it("maps warrior to plate, archer to leather and mage to cloth", () => {
+    expect(HERO_GEAR_THEME).toEqual({ warrior: "plate", archer: "leather", mage: "cloth" })
+  })
+
+  it("is the exact inverse of GEAR_THEME_HERO", () => {
+    const inverse = Object.fromEntries(
+      Object.entries(GEAR_THEME_HERO).map(([theme, heroId]) => [heroId, theme])
+    )
+    expect(HERO_GEAR_THEME).toEqual(inverse)
+  })
+
+  it("is frozen", () => {
+    expect(Object.isFrozen(HERO_GEAR_THEME)).toBe(true)
+  })
+})
+
+describe("getItemClassHero", () => {
+  it("gives the hero of the theme or weapon type for all 21 catalog entries, none for jewelry", () => {
+    const entries = Object.values(ITEM_CATALOG)
+    expect(entries).toHaveLength(21)
+    for (const base of entries) {
+      let expected: string | undefined
+      if (base.slot === "amulet" || base.slot === "ring") expected = undefined
+      else if (base.slot === "weapon") expected = WEAPON_TYPE_HERO[base.weaponType ?? "none"]
+      else expected = base.theme ? GEAR_THEME_HERO[base.theme] : undefined
+      expect(getItemClassHero(base.baseId), base.baseId).toBe(expected)
+    }
+  })
+
+  it("returns the expected hero for known items", () => {
+    expect(getItemClassHero("dex_sword")).toBe("warrior")
+    expect(getItemClassHero("dex_bow")).toBe("archer")
+    expect(getItemClassHero("dex_staff")).toBe("mage")
+    expect(getItemClassHero("plate_helm")).toBe("warrior")
+    expect(getItemClassHero("leather_boots")).toBe("archer")
+    expect(getItemClassHero("cloth_robe")).toBe("mage")
+  })
+
+  it("returns undefined for the six amulets and rings", () => {
+    const jewelry = Object.values(ITEM_CATALOG).filter(
+      (base) => base.slot === "amulet" || base.slot === "ring"
+    )
+    expect(jewelry).toHaveLength(6)
+    for (const base of jewelry) expect(getItemClassHero(base.baseId), base.baseId).toBeUndefined()
+  })
+
+  it("returns undefined for an unknown base id", () => {
+    expect(getItemClassHero("no_such_item")).toBeUndefined()
   })
 })
