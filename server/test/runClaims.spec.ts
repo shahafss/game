@@ -10,6 +10,7 @@ import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { createItem } from "@/data/itemFactory"
+import { getItemBase } from "@/data/items.catalog"
 import { rollChestLoot, rollGearDrop } from "@/data/loot.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import {
@@ -28,6 +29,7 @@ import type {
   StartRunResponse,
 } from "@/types/api"
 import { toItemId, toStageId } from "@/types/ids"
+import type { EquipSlot } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
 // Feature 007 T030 (contracts/player-api.md "POST /runs/:runId/claims", research R3, R5, R6):
@@ -789,6 +791,75 @@ describe("POST /runs/:runId/claims", () => {
       expect(errorOf(limited).code).toBe("RATE_LIMITED")
       expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0)
     }, RATE_LIMIT_TEST_TIMEOUT_MS)
+  })
+
+  // Feature 008 T012 (FR-006, FR-008): the new slots drop and are claimed like any gear. The claim
+  // code is slot-generic, so these tests guard it.
+  describe("drops of the helmet, gloves and boots slots", () => {
+    const NEW_SLOTS: readonly EquipSlot[] = ["helmet", "gloves", "boots"]
+
+    // Hard allows far more drops than normal (about 43 regular indices by wave 10 against 15), so a
+    // roll of a new slot (3 of 7 slots) is found for any run seed (a miss is about 1 in 10^10).
+    const DIFFICULTY: Difficulty = "hard"
+
+    /** The first regular drop index, within the limit at `wave`, whose roll is a base of a new slot. */
+    const newSlotDropIndex = (seed: string, wave: number): number => {
+      const limit = maxGearDrops(STAGE_1, DIFFICULTY, wave)
+      for (let index = 0; index < limit; index++) {
+        const roll = rollGearDrop(createRng(deriveSeed(seed, "gear:" + index)).next, false)
+        const slot = getItemBase(roll.baseId)?.slot
+        if (slot !== undefined && NEW_SLOTS.includes(slot)) return index
+      }
+      throw new Error("no helmet, gloves or boots drop among the first " + limit + " indices")
+    }
+
+    const WAVE = 10
+
+    it("grants an item whose slot and base stats come from the catalog, with a run_loot ledger row", async () => {
+      const run = await startRun({ difficulty: DIFFICULTY })
+      advanceToWave(STAGE_1, DIFFICULTY, WAVE)
+      const index = newSlotDropIndex(run.seed, WAVE)
+      const expected = rollGearDrop(createRng(deriveSeed(run.seed, "gear:" + index)).next, false)
+      const base = getItemBase(expected.baseId)
+
+      const body = await granted(run.runId, { kind: "gear", index, wave: WAVE })
+
+      expect(body.items).toHaveLength(1)
+      const [item] = body.items
+      expect(NEW_SLOTS).toContain(item.slot)
+      expect(item.slot).toBe(base?.slot)
+      expect(item.baseId).toBe(expected.baseId)
+      expect(item.baseStats).toEqual(base?.baseStats)
+      const state = await stateOf()
+      expect(state.inventory.find((owned) => owned.id === item.id)).toMatchObject({
+        slot: base?.slot,
+        baseStats: base?.baseStats,
+      })
+      const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+      expect(ledger).toHaveLength(1)
+      expect(ledger[0]).toMatchObject({ itemId: item.id, itemChange: "created", runId: run.runId })
+    })
+
+    it("locks the item while the run is active: equip is refused with ITEM_IN_RUN", async () => {
+      const run = await startRun({ difficulty: DIFFICULTY })
+      advanceToWave(STAGE_1, DIFFICULTY, WAVE)
+      const index = newSlotDropIndex(run.seed, WAVE)
+      const body = await granted(run.runId, { kind: "gear", index, wave: WAVE })
+      const [item] = body.items
+
+      expect((await stateOf()).activeRunRef?.lockedItemIds).toEqual([item.id])
+      const response = await authorized(
+        testApp.http.post("/player/actions").send({
+          requestId: randomUUID(),
+          action: { type: "equip", itemId: toItemId(item.id), heroId: "warrior" },
+        }),
+        session,
+        DEVICE_KEY
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(409)
+      expect(errorOf(response).code).toBe("ITEM_IN_RUN")
+    })
   })
 
   // T073 (FR-010a): what a claim grants is locked while the run is active, and free afterwards.

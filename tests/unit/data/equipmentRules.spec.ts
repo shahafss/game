@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest"
 import { applyEquip, applyUnequip } from "@/data/equipment.rules"
 import type { HeroEquipment } from "@/data/equipment.rules"
 import { toItemId } from "@/types/ids"
+import type { EquipSlot } from "@/types/item"
 
 const SWORD = toItemId("sword")
 const BOW = toItemId("bow")
@@ -71,6 +72,43 @@ describe("unequip", () => {
       "weapon"
     )
     expect(result).toEqual({ mage: { weapon: BOW }, warrior: {} })
+  })
+})
+
+// Guarding (feature 008, T009): the rules are slot-generic, so the new slots work at once.
+describe.each<EquipSlot>(["helmet", "gloves", "boots"])("the %s slot", (slot) => {
+  const WORN = toItemId(`${slot}-worn`)
+  const OTHER = toItemId(`${slot}-other`)
+
+  it("equips an item into the empty slot and keeps the hero's other slots", () => {
+    expect(applyEquip({ warrior: { armor: VEST } }, WORN, "warrior", slot)).toEqual({
+      warrior: { armor: VEST, [slot]: WORN },
+    })
+  })
+
+  it("replaces the hero's current item in the slot", () => {
+    expect(applyEquip({ warrior: { [slot]: WORN } }, OTHER, "warrior", slot)).toEqual({
+      warrior: { [slot]: OTHER },
+    })
+  })
+
+  it("moves the item from another hero", () => {
+    expect(applyEquip({ mage: { [slot]: WORN } }, WORN, "warrior", slot)).toEqual({
+      mage: {},
+      warrior: { [slot]: WORN },
+    })
+  })
+
+  it("unequips and keeps the hero's other slots", () => {
+    expect(applyUnequip({ warrior: { [slot]: WORN, armor: VEST } }, "warrior", slot)).toEqual({
+      warrior: { armor: VEST },
+    })
+  })
+
+  it("is a no-op to unequip an empty slot", () => {
+    expect(applyUnequip({ warrior: { armor: VEST } }, "warrior", slot)).toEqual({
+      warrior: { armor: VEST },
+    })
   })
 })
 

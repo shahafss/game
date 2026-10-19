@@ -11,7 +11,7 @@ import { createSceneStub } from "../../helpers/phaserStub"
 import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
-import { ITEM_CATALOG } from "@/data/items.catalog"
+import { ITEM_CATALOG, getItemBase } from "@/data/items.catalog"
 import type { Item } from "@/types/item"
 import type * as Phaser from "phaser"
 import { createRng, deriveSeed } from "@/data/rng"
@@ -446,6 +446,32 @@ describe("GearDropSystem drop rules", () => {
     })
 
     expect(drops[0].item.baseId).toBe(expectedRoll("gear:7", false).baseId)
+  })
+
+  // Feature 008 T013 (FR-006): the item of a drop comes from the run seed and the drop index, never
+  // from the drop-chance stream, so a helmet, gloves or boots drop is just a different base. The
+  // system is base-agnostic, so this test guards it.
+  it("drops a helmet, gloves or boots item with the slot and base stats of its catalog entry", () => {
+    const newSlots = ["helmet", "gloves", "boots"]
+    const SEARCH_LIMIT = 500
+    let dropIndex = -1
+    for (let index = 0; index < SEARCH_LIMIT && dropIndex < 0; index++) {
+      const slot = getItemBase(expectedRoll("gear:" + index, false).baseId)?.slot
+      if (slot !== undefined && newSlots.includes(slot)) dropIndex = index
+    }
+    expect(dropIndex, "a new-slot roll among the first " + SEARCH_LIMIT + " indices").toBeGreaterThanOrEqual(0)
+    const roll = expectedRoll("gear:" + dropIndex, false)
+    const base = getItemBase(roll.baseId)
+
+    const { drops } = killWithChance(0, false, {
+      initialDropIndices: { nextGearDropIndex: dropIndex, nextEliteDropIndex: 0 },
+    })
+
+    expect(drops).toHaveLength(1)
+    expect(newSlots).toContain(drops[0].item.slot)
+    expect(drops[0].item.slot).toBe(base?.slot)
+    expect(drops[0].item.baseId).toBe(roll.baseId)
+    expect(drops[0].item.baseStats).toEqual(base?.baseStats)
   })
 
   it("rolls the k-th elite drop from the elite seed and k, also after a resume", () => {

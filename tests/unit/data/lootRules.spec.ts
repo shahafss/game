@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest"
 import { ITEM_CATALOG } from "@/data/items.catalog"
+import { createRng } from "@/data/rng"
 import type { Rng } from "@/data/rng"
-import type { Rarity } from "@/types/item"
+import { EQUIP_SLOTS } from "@/types/item"
+import type { EquipSlot, Rarity } from "@/types/item"
 // The rules moved from src/game/systems/LootSystem.ts (feature 007 T008). These expectations were
-// written against the old code (Math.random driven by a fixed sequence) and kept unchanged.
+// written against the old code (Math.random driven by a fixed sequence). Feature 008 grew the
+// catalog from 6 to 21 bases, so the base a given draw picks changed (floor(draw * 21) instead of
+// floor(draw * 6)); only the expected base ids were updated, with the same draws and the same
+// draw counts (Constitution III). Nothing in the rules or the assertions on gold, diamonds,
+// rarity and draws consumed was weakened.
 import {
   GEAR_DROP_CHANCE_ELITE,
   GEAR_DROP_CHANCE_REGULAR,
@@ -38,12 +44,18 @@ interface ChestRolls {
 const rollChest = (wave: number, isBoss: boolean, rng: Rng): ChestRolls =>
   rollChestLoot(wave, isBoss, rng)
 
-// Catalog order decides which base a draw picks: floor(draw * 6).
+// Catalog order decides which base a draw picks: floor(draw * 21) (feature 008; it was * 6 before).
 const BASE_IDS = Object.keys(ITEM_CATALOG)
-const [SWORD, BOW, , VEST, AMULET, RING] = BASE_IDS
+const SWORD = "dex_sword" // draw 0.0 -> index 0
+const DEX_AMULET = "dex_amulet" // draw 0.2 -> index 4
+const PLATE_CUIRASS = "plate_cuirass" // draw 0.3 -> index 6
+const CLOTH_HOOD = "cloth_hood" // draw 0.5 -> index 10
+const PLATE_GREAVES = "plate_greaves" // draw 0.7 -> index 14
+const FURY_AMULET = "fury_amulet" // draw 0.9 -> index 18
+const REACH_RING = "reach_ring" // draw 0.99 -> index 20
 
 describe("catalog assumptions of these tests", () => {
-  it("has the six bases in this order", () => {
+  it("has the 21 bases in this order", () => {
     expect(BASE_IDS).toEqual([
       "dex_sword",
       "dex_bow",
@@ -51,6 +63,21 @@ describe("catalog assumptions of these tests", () => {
       "dex_vest",
       "dex_amulet",
       "dex_ring",
+      "plate_cuirass",
+      "cloth_robe",
+      "plate_helm",
+      "leather_cap",
+      "cloth_hood",
+      "plate_gauntlets",
+      "leather_gloves",
+      "cloth_wraps",
+      "plate_greaves",
+      "leather_boots",
+      "cloth_sandals",
+      "vitality_amulet",
+      "fury_amulet",
+      "might_ring",
+      "reach_ring",
     ])
   })
 })
@@ -65,8 +92,8 @@ describe("rollChestLoot — boss chest", () => {
     expect(rewards).toEqual({
       items: [
         { baseId: SWORD, rarity: "common" },
-        { baseId: VEST, rarity: "uncommon" },
-        { baseId: RING, rarity: "legendary" },
+        { baseId: CLOTH_HOOD, rarity: "uncommon" },
+        { baseId: REACH_RING, rarity: "legendary" },
       ],
       gold: 330,
       diamonds: 6, // floor(10 * 0.5 + 0.5 * 3) = 6
@@ -80,8 +107,8 @@ describe("rollChestLoot — boss chest", () => {
     const rewards = rollChest(10, true, rng)
 
     expect(rewards.items).toEqual([
-      { baseId: BOW, rarity: "common" },
-      { baseId: RING, rarity: "common" },
+      { baseId: DEX_AMULET, rarity: "common" },
+      { baseId: FURY_AMULET, rarity: "common" },
     ])
     expect(rng.consumed()).toBe(7)
   })
@@ -138,11 +165,11 @@ describe("rollChestLoot — normal chest", () => {
     const one = sequence([0.59, 0.3, 0.1, 0.5, 0.9])
     const two = sequence([0.6, 0.3, 0.1, 0.7, 0.1, 0.5, 0.9])
 
-    expect(rollChest(1, false, one).items).toEqual([{ baseId: BOW, rarity: "common" }])
+    expect(rollChest(1, false, one).items).toEqual([{ baseId: PLATE_CUIRASS, rarity: "common" }])
     expect(one.consumed()).toBe(5)
     expect(rollChest(1, false, two).items).toEqual([
-      { baseId: BOW, rarity: "common" },
-      { baseId: AMULET, rarity: "common" },
+      { baseId: PLATE_CUIRASS, rarity: "common" },
+      { baseId: PLATE_GREAVES, rarity: "common" },
     ])
     expect(two.consumed()).toBe(7)
   })
@@ -174,7 +201,7 @@ describe("rollGearDrop", () => {
   it("rolls a common drop for a regular enemy from one draw", () => {
     const rng = sequence([0.5])
 
-    expect(rollGearDrop(rng, false)).toEqual({ baseId: VEST, rarity: "common" })
+    expect(rollGearDrop(rng, false)).toEqual({ baseId: CLOTH_HOOD, rarity: "common" })
     expect(rng.consumed()).toBe(1)
   })
 
@@ -182,16 +209,32 @@ describe("rollGearDrop", () => {
     const uncommon = sequence([0.59, 0.99])
     const rare = sequence([0.6, 0.0])
 
-    expect(rollGearDrop(uncommon, true)).toEqual({ baseId: RING, rarity: "uncommon" })
+    expect(rollGearDrop(uncommon, true)).toEqual({ baseId: REACH_RING, rarity: "uncommon" })
     expect(uncommon.consumed()).toBe(2)
     expect(rollGearDrop(rare, true)).toEqual({ baseId: SWORD, rarity: "rare" })
   })
 
   it("can pick every base in the catalog", () => {
     const picked = BASE_IDS.map(
-      (_, index) => rollGearDrop(sequence([(index + 0.5) / 6]), false).baseId
+      (_, index) => rollGearDrop(sequence([(index + 0.5) / BASE_IDS.length]), false).baseId
     )
     expect(picked).toEqual(BASE_IDS)
+  })
+
+  // SC-003: each of the seven slots gets about 1/7 of the gear drops.
+  it("drops every slot about one seventh of the time over 20,000 seeded rolls", () => {
+    const rolls = 20_000
+    const rng = createRng("0123456789abcdef0123456789abcdef").next
+    const slotCounts = new Map<EquipSlot, number>()
+    for (let roll = 0; roll < rolls; roll++) {
+      const slot = ITEM_CATALOG[rollGearDrop(rng, false).baseId].slot
+      slotCounts.set(slot, (slotCounts.get(slot) ?? 0) + 1)
+    }
+
+    for (const slot of EQUIP_SLOTS) {
+      const share = (slotCounts.get(slot) ?? 0) / rolls
+      expect(Math.abs(share - 1 / 7), slot).toBeLessThanOrEqual(0.01)
+    }
   })
 
   it("is deterministic for the same sequence", () => {

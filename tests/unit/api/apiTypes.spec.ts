@@ -106,8 +106,9 @@ describe("PlayerAction", () => {
       { type: "dismantleItem", itemId: sword.id },
     ]
     expect(actions).toHaveLength(8)
+    // Feature 008 widens the slot list from four to seven slots (Constitution III).
     expectTypeOf<Extract<PlayerAction, { type: "unequip" }>["slot"]>().toEqualTypeOf<
-      "weapon" | "armor" | "amulet" | "ring"
+      "weapon" | "armor" | "helmet" | "gloves" | "boots" | "amulet" | "ring"
     >()
   })
 

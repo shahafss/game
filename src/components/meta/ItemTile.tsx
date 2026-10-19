@@ -6,8 +6,9 @@ import { colors, getGlowStyle, radius, rarityPalette, spacing, transition } from
 import { ITEM_ICONS } from "@/components/icons/items"
 import { ITEM_IMAGES } from "@/assets/items"
 
-const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
+export const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
   const attrs = {
+    "data-slot-icon": slotType,
     width: "22",
     height: "22",
     viewBox: "0 0 24 24",
@@ -30,6 +31,27 @@ const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
       return (
         <svg {...attrs}>
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+        </svg>
+      )
+    case "helmet":
+      return (
+        <svg {...attrs}>
+          <path d="M4 14a8 8 0 0 1 16 0v3H4z" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+          <line x1="12" y1="6" x2="12" y2="12" />
+        </svg>
+      )
+    case "gloves":
+      return (
+        <svg {...attrs}>
+          <path d="M7 21v-6l-2-3V7a1.5 1.5 0 0 1 3 0v3V4.5a1.5 1.5 0 0 1 3 0V10V4a1.5 1.5 0 0 1 3 0v6V6a1.5 1.5 0 0 1 3 0v8l-2 3v4z" />
+        </svg>
+      )
+    case "boots":
+      return (
+        <svg {...attrs}>
+          <path d="M8 3h6v9l6 3a2 2 0 0 1 1 2v3H5V3z" />
+          <line x1="8" y1="8" x2="14" y2="8" />
         </svg>
       )
     case "amulet":

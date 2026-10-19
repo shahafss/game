@@ -504,12 +504,25 @@ describe("GET /player/state and POST /player/actions", () => {
     })
 
     it("unequip refuses an unknown slot with 400 INVALID_ACTION", async () => {
-      await expectRefused(
-        { type: "unequip", heroId: "warrior", slot: "boots" },
-        400,
-        "INVALID_ACTION"
-      )
+      // Feature 008 made "boots" a real slot (Constitution III): the unknown slot is now "shield".
+      const response = await postAction({ type: "unequip", heroId: "warrior", slot: "shield" })
+
+      expect(response.status, JSON.stringify(response.body)).toBe(400)
+      expect(response.body).toMatchObject({ code: "INVALID_ACTION", message: "Unknown slot." })
     })
+
+    // Guarding (feature 008, T007): the new slots go through the same slot-generic rule.
+    it.each<EquipSlot>(["helmet", "gloves", "boots"])(
+      "unequip of an empty %s slot is accepted with no change",
+      async (slot) => {
+        const before = (await getState()).body as PlayerStateDto
+
+        const { state, result } = await act({ type: "unequip", heroId: "warrior", slot })
+
+        expect(result).toEqual({ kind: "ok" })
+        expect(state).toEqual({ ...before, version: before.version + 1 })
+      }
+    )
 
     it("writes no ledger entry for equipment changes", async () => {
       const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
@@ -519,6 +532,100 @@ describe("GET /player/state and POST /player/actions", () => {
       await act({ type: "unequip", heroId: "warrior", slot: "weapon" })
 
       expect(await ledgerOf()).toHaveLength(entriesBefore)
+    })
+
+    // Guarding (feature 008, T008): the equip rules are slot-generic, so the new slots work at once.
+    describe("helmet, gloves and boots (feature 008)", () => {
+      const grantNewSlotGear = async () => {
+        const [helmId, glovesId, sandalsId] = await grant({
+          items: [
+            { baseId: "plate_helm", rarity: "common" },
+            { baseId: "leather_gloves", rarity: "common" },
+            { baseId: "cloth_sandals", rarity: "common" },
+          ],
+        })
+        return { helmId, glovesId, sandalsId }
+      }
+
+      it("a dev grant of a new base creates an item with the base's slot", async () => {
+        const { helmId, glovesId, sandalsId } = await grantNewSlotGear()
+
+        const state = (await getState()).body as PlayerStateDto
+        const slotOf = (itemId: string) => state.inventory.find((item) => item.id === itemId)?.slot
+
+        expect(slotOf(helmId)).toBe("helmet")
+        expect(slotOf(glovesId)).toBe("gloves")
+        expect(slotOf(sandalsId)).toBe("boots")
+      })
+
+      it("equip puts a helmet, gloves and boots on the Warrior", async () => {
+        const { helmId, glovesId, sandalsId } = await grantNewSlotGear()
+
+        await act({ type: "equip", itemId: toItemId(helmId), heroId: "warrior" })
+        await act({ type: "equip", itemId: toItemId(glovesId), heroId: "warrior" })
+        const { state } = await act({
+          type: "equip",
+          itemId: toItemId(sandalsId),
+          heroId: "warrior",
+        })
+
+        expect(equipped(state, "warrior", "helmet")).toBe(helmId)
+        expect(equipped(state, "warrior", "gloves")).toBe(glovesId)
+        expect(equipped(state, "warrior", "boots")).toBe(sandalsId)
+      })
+
+      it("equip moves a helmet that another hero wears", async () => {
+        const { helmId } = await grantNewSlotGear()
+        await act({ type: "equip", itemId: toItemId(helmId), heroId: "warrior" })
+
+        const { state } = await act({ type: "equip", itemId: toItemId(helmId), heroId: "mage" })
+
+        expect(equipped(state, "mage", "helmet")).toBe(helmId)
+        expect(equipped(state, "warrior", "helmet")).toBeUndefined()
+        expect((await itemRow(helmId)).equippedHeroId).toBe("mage")
+      })
+
+      it("equip of other gloves unequips the old gloves", async () => {
+        const [oldGlovesId, newGlovesId] = await grant({
+          items: [
+            { baseId: "leather_gloves", rarity: "common" },
+            { baseId: "plate_gauntlets", rarity: "common" },
+          ],
+        })
+        await act({ type: "equip", itemId: toItemId(oldGlovesId), heroId: "warrior" })
+
+        const { state } = await act({
+          type: "equip",
+          itemId: toItemId(newGlovesId),
+          heroId: "warrior",
+        })
+
+        expect(equipped(state, "warrior", "gloves")).toBe(newGlovesId)
+        expect((await itemRow(oldGlovesId)).equippedHeroId).toBeNull()
+      })
+
+      it("unequip empties the boots slot", async () => {
+        const { sandalsId } = await grantNewSlotGear()
+        await act({ type: "equip", itemId: toItemId(sandalsId), heroId: "warrior" })
+
+        const { state } = await act({ type: "unequip", heroId: "warrior", slot: "boots" })
+
+        expect(equipped(state, "warrior", "boots")).toBeUndefined()
+        expect((await itemRow(sandalsId)).equippedHeroId).toBeNull()
+      })
+
+      it("writes no ledger entry for equipping or unequipping them", async () => {
+        const { helmId, glovesId, sandalsId } = await grantNewSlotGear()
+        const entriesBefore = (await ledgerOf()).length
+
+        await act({ type: "equip", itemId: toItemId(helmId), heroId: "warrior" })
+        await act({ type: "equip", itemId: toItemId(glovesId), heroId: "warrior" })
+        await act({ type: "equip", itemId: toItemId(sandalsId), heroId: "mage" })
+        await act({ type: "unequip", heroId: "warrior", slot: "helmet" })
+        await act({ type: "unequip", heroId: "mage", slot: "boots" })
+
+        expect(await ledgerOf()).toHaveLength(entriesBefore)
+      })
     })
   })
 
@@ -732,6 +839,54 @@ describe("GET /player/state and POST /player/actions", () => {
       })
     })
 
+    // Feature 008 T014 (FR-007, SC-004): a new item upgrades on the same terms as any other item.
+    // The upgrade code is slot-generic, so these tests guard it.
+    it.each([
+      ["a success", 0.5],
+      ["a failure", 0.9],
+    ])("charges and rolls leather gloves like a vest of the same rarity and level (%s)", async (_label, roll) => {
+      const [glovesId, vestId] = await grant({
+        diamonds: 20,
+        items: [
+          { baseId: "leather_gloves", rarity: "rare", level: 3 },
+          { baseId: "dex_vest", rarity: "rare", level: 3 },
+        ],
+      })
+      scriptedRolls = [roll]
+      const gloves = await act({ type: "upgradeItem", itemId: toItemId(glovesId) })
+      scriptedRolls = [roll]
+      const vest = await act({ type: "upgradeItem", itemId: toItemId(vestId) })
+
+      expect(gloves.result).toEqual(vest.result)
+      expect(gloves.result).toMatchObject({ kind: "upgrade", success: roll === 0.5 })
+      const glovesEntry = (await ledgerOf()).find((row) => row.itemId === glovesId && row.reason === "upgrade")
+      const vestEntry = (await ledgerOf()).find((row) => row.itemId === vestId && row.reason === "upgrade")
+      expect(glovesEntry).toMatchObject({
+        goldDelta: vestEntry?.goldDelta,
+        diamondsDelta: vestEntry?.diamondsDelta,
+        itemChange: vestEntry?.itemChange,
+      })
+      expect(glovesEntry?.details).toMatchObject({ roll })
+    })
+
+    it("shows the new level of a worn helmet in the returned state and keeps it worn", async () => {
+      const [helmId] = await grant({
+        diamonds: 10,
+        items: [{ baseId: "plate_helm", rarity: "common", level: 0 }],
+      })
+      await act({ type: "equip", itemId: toItemId(helmId), heroId: "warrior" })
+      scriptedRolls = [0.99]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(helmId) })
+
+      expect(result).toMatchObject({ kind: "upgrade", success: true, newLevel: 1 })
+      expect(state.inventory.find((item) => item.id === helmId)).toMatchObject({
+        slot: "helmet",
+        level: 1,
+      })
+      expect(state.heroEquipment.warrior?.helmet).toBe(helmId)
+    })
+
     it("refuses an item the account does not own with 409 ITEM_NOT_FOUND", async () => {
       await expectRefused({ type: "upgradeItem", itemId: randomUUID() }, 409, "ITEM_NOT_FOUND")
     })
@@ -790,6 +945,31 @@ describe("GET /player/state and POST /player/actions", () => {
         itemChange: "dismantled",
         requestId,
         details: { baseId: "dex_sword", rarity: "rare", level: 2 },
+      })
+    })
+
+    // Feature 008 T014 (FR-007, SC-004): the refund of a new item is the one of any item of its
+    // rarity and level. Guarding: the dismantle code is slot-generic.
+    it("refunds plate greaves exactly computeDismantleRefund and records it in the ledger", async () => {
+      const [greavesId] = await grant({
+        items: [{ baseId: "plate_greaves", rarity: "rare", level: 2 }],
+      })
+      await testApp.db.update(items).set({ investedDiamonds: 6 }).where(eq(items.id, greavesId))
+      const refund = computeDismantleRefund("rare", 2, 6)
+
+      const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(greavesId) })
+
+      expect(result).toEqual({ kind: "dismantle", refund })
+      expect(state.gold).toBe(refund.gold)
+      expect(state.diamonds).toBe(refund.diamonds)
+      expect(state.inventory).toEqual([])
+      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
+      expect(entry).toMatchObject({
+        goldDelta: refund.gold,
+        diamondsDelta: refund.diamonds,
+        itemId: greavesId,
+        itemChange: "dismantled",
+        details: { baseId: "plate_greaves", rarity: "rare", level: 2 },
       })
     })
 

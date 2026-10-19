@@ -2,7 +2,13 @@ import type { ItemId } from "@/types/ids"
 import type { StatBlock } from "@/types/character"
 
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary"
-export type EquipSlot = "weapon" | "armor" | "amulet" | "ring"
+export type EquipSlot = "weapon" | "armor" | "helmet" | "gloves" | "boots" | "amulet" | "ring"
+
+/**
+ * Look of armor-like gear (armor, helmet, gloves, boots). Each theme belongs to one hero (see
+ * GEAR_THEME_HERO in src/data/items.catalog.ts). Descriptive only: it never changes stats.
+ */
+export type GearTheme = "plate" | "leather" | "cloth"
 
 /**
  * Discriminator for the modular Basic Attack system. Each weapon item declares
@@ -24,7 +30,15 @@ export const RARITIES: readonly Rarity[] = [
   "legendary",
 ] as const
 
-export const EQUIP_SLOTS: readonly EquipSlot[] = ["weapon", "armor", "amulet", "ring"] as const
+export const EQUIP_SLOTS: readonly EquipSlot[] = [
+  "weapon",
+  "armor",
+  "helmet",
+  "gloves",
+  "boots",
+  "amulet",
+  "ring",
+] as const
 
 export const MAX_ITEM_LEVEL = 10
 export const MIN_ITEM_LEVEL = 0
@@ -37,6 +51,11 @@ export interface ItemBase {
   icon?: string
   /** Required for slot==="weapon", undefined otherwise. */
   weaponType?: WeaponType
+  /**
+   * Required for armor, helmet, gloves and boots; absent otherwise. Catalog only: never stored
+   * on an Item.
+   */
+  theme?: GearTheme
 }
 
 export interface Item {

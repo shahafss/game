@@ -1,7 +1,6 @@
 import * as Phaser from "phaser"
 import type { CharacterStats, StatBlock } from "@/types/character"
-import type { EquipSlot, Item, WeaponType } from "@/types/item"
-import type { ItemId } from "@/types/ids"
+import type { Item, WeaponType } from "@/types/item"
 import {
   buildPlayerLayers,
   tintForRarity,
@@ -9,11 +8,13 @@ import {
   type PlayerLayer,
 } from "@/game/entities/player/PlayerLayers"
 import { PlayerAnimator } from "@/game/entities/player/PlayerAnimator"
+import { resolveAppearanceItems, type EquippedSnapshot } from "@/game/entities/playerAppearance"
 import { getGlowConfig, getGlowTierKey, type GlowTierKey } from "@/styles/tokens"
 
 /**
  * Slot whose enhancement level participates in the glow system.
- * Jewelry (ring, amulet) is intentionally excluded — see `updateAppearance`.
+ * Jewelry (ring, amulet), helmet, gloves and boots are intentionally excluded — see
+ * `updateAppearance`.
  * Weapon slot was removed along with the procedural weapon layer; the PNG
  * sprite handles its own visual, so only armor participates here.
  */
@@ -70,11 +71,6 @@ const WEAPON_SPRITE_SCALE = 0.3
 const WEAPON_SWAY_Y_DELTA = 1.6
 const WEAPON_SWAY_ROT = 0.07
 const WEAPON_SWAY_DURATION_MS = 1400
-
-export interface EquippedSnapshot {
-  inventory: readonly Item[]
-  equipped: Partial<Record<EquipSlot, ItemId>>
-}
 
 /**
  * Modular warrior (M5 Phase 1 — Paper Doll).
@@ -283,14 +279,16 @@ export class Player {
    * paper-doll's visual contract:
    *
    *   - body:   ALWAYS visible (warrior's torso/belt/face).
-   *   - boots:  visible only when an amulet is equipped (tinted to its rarity).
+   *   - boots:  visible only when boots are equipped (tinted to their rarity).
    *   - armor:  visible only when an armor item is equipped.
-   *   - head:   visible only when a ring is equipped (helm).
+   *   - head:   visible only when a helmet is equipped (tinted to its rarity).
    *   - weapon: visible only when a weapon is equipped.
+   *   - amulet, ring and gloves drive no layer.
    *
    * Glow rules (M14):
    *   - Only `weapon` and `armor` slots receive enhancement glows.
-   *   - Ring and amulet are **jewelry** — explicitly excluded from glow.
+   *   - Ring and amulet are **jewelry** — explicitly excluded from glow. Helmet, gloves and
+   *     boots do not glow either: glow stays armor-only.
    *   - Dirty-check via `lastGlowKey` prevents redundant sprite/tween churn;
    *     visibility / tint writes are always performed (they are cheap).
    *
@@ -298,17 +296,12 @@ export class Player {
    * never per-frame.
    */
   updateAppearance(snapshot: EquippedSnapshot): void {
-    const inv = snapshot.inventory
-
-    const weaponItem = lookupEquipped(inv, snapshot.equipped.weapon)
-    const armorItem = lookupEquipped(inv, snapshot.equipped.armor)
-    const amuletItem = lookupEquipped(inv, snapshot.equipped.amulet)
-    const ringItem = lookupEquipped(inv, snapshot.equipped.ring)
+    const { weapon: weaponItem, armor: armorItem, head, boots } = resolveAppearanceItems(snapshot)
 
     // ── Visibility + tint (cheap property writes — always run) ───────────
     this.applyLayer(armorItem, this.layers.armor)
-    this.applyLayer(amuletItem, this.layers.boots)
-    this.applyLayer(ringItem, this.layers.head)
+    this.applyLayer(boots, this.layers.boots)
+    this.applyLayer(head, this.layers.head)
 
     // Resolve equipped weapon → PNG sprite. Weapon layer is gone; the sprite
     // is the sole weapon visual. Body/armor/head primitives are unaffected.
@@ -336,7 +329,8 @@ export class Player {
    * destroyed before a new one is created — prevents tween/object leaks across
    * gear swaps or enhancement level-ups.
    *
-   * Ring and amulet are **never** passed here (see `updateAppearance`).
+   * Only armor is passed here; jewelry, helmet, gloves and boots never glow
+   * (see `updateAppearance`).
    */
   private applyGlowWithPulse(slot: GlowSlot, layer: PlayerLayer, item: Item | null): void {
     this.tearDownGlow(slot, layer)
@@ -568,14 +562,6 @@ export class Player {
 
     this.container.destroy()
   }
-}
-
-const lookupEquipped = (inventory: readonly Item[], id: ItemId | undefined): Item | null => {
-  if (!id) return null
-  for (let i = 0; i < inventory.length; i++) {
-    if (inventory[i].id === id) return inventory[i]
-  }
-  return null
 }
 
 /**

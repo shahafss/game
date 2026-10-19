@@ -6,6 +6,7 @@ import {
   watchEffect,
   onMounted,
   onUnmounted,
+  Teleport,
   type PropType,
 } from "vue"
 import { css, cx } from "@emotion/css"
@@ -326,40 +327,46 @@ export const InventoryGrid = defineComponent({
             </div>
           )}
 
+          {/* The message and the tooltip are teleported to <body>: a parent panel with a backdrop
+              filter (Blacksmith) or a z-index would trap them under the bottom tab bar. */}
           {lockedBubble.value && (
-            <div
-              role="status"
-              data-component="locked-item-message"
-              class={lockedBubbleStyle}
-              style={{ left: `${lockedBubble.value.left}px`, top: `${lockedBubble.value.top}px` }}
-            >
-              {playerMessageFor("ITEM_IN_RUN")}
-            </div>
+            <Teleport to="body">
+              <div
+                role="status"
+                data-component="locked-item-message"
+                class={lockedBubbleStyle}
+                style={{ left: `${lockedBubble.value.left}px`, top: `${lockedBubble.value.top}px` }}
+              >
+                {playerMessageFor("ITEM_IN_RUN")}
+              </div>
+            </Teleport>
           )}
 
           {active && rect && pos && (
-            <div ref={tooltipContainerRef}>
-              {dual && peer && (
+            <Teleport to="body">
+              <div ref={tooltipContainerRef}>
+                {dual && peer && (
+                  <ItemTooltip
+                    item={peer}
+                    left={pos.equippedLeft}
+                    top={pos.top}
+                    equipped={true}
+                    showEquipAction={false}
+                    label="EQUIPPED"
+                  />
+                )}
                 <ItemTooltip
-                  item={peer}
-                  left={pos.equippedLeft}
+                  item={active}
+                  left={pos.selectedLeft}
                   top={pos.top}
-                  equipped={true}
-                  showEquipAction={false}
-                  label="EQUIPPED"
+                  equipped={isEquipped(active)}
+                  showEquipAction={true}
+                  label={dual ? "SELECTED" : undefined}
+                  compareWith={dual ? peer : undefined}
+                  onEquipToggle={handleEquipToggle}
                 />
-              )}
-              <ItemTooltip
-                item={active}
-                left={pos.selectedLeft}
-                top={pos.top}
-                equipped={isEquipped(active)}
-                showEquipAction={true}
-                label={dual ? "SELECTED" : undefined}
-                compareWith={dual ? peer : undefined}
-                onEquipToggle={handleEquipToggle}
-              />
-            </div>
+              </div>
+            </Teleport>
           )}
         </div>
       )

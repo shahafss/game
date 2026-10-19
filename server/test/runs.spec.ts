@@ -22,6 +22,7 @@ import type {
   StartRunResponse,
 } from "@/types/api"
 import { toItemId, toStageId } from "@/types/ids"
+import { EQUIP_SLOTS } from "@/types/item"
 
 // Feature 007 T028 (contracts/player-api.md "POST /runs", ping, resume, abandon; research R6):
 // server-started runs, their lifecycle outside claims and the end report, and expiry.
@@ -237,6 +238,36 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       )
       // The snapshot is stored with the run and never changes afterwards.
       expect((await runRow(body.runId)).loadout).toEqual(body.loadout)
+    })
+
+    // Guarding (feature 008, T008, FR-005): the loadout snapshot is slot-generic.
+    it("puts an item of every one of the seven slots into the loadout", async () => {
+      const baseIds = EQUIP_SLOTS.map((slot) =>
+        Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === slot)
+      )
+      const itemIds = await grantForTest(
+        testApp.db,
+        session.accountId,
+        { items: baseIds.map((baseId) => ({ baseId: baseId ?? "", rarity: "common" as const })) },
+        time.clock
+      )
+      for (const itemId of itemIds) {
+        const equip = await authorized(
+          testApp.http.post("/player/actions").send({
+            requestId: randomUUID(),
+            action: { type: "equip", itemId, heroId: DEFAULT_HERO_ID },
+          }),
+          session
+        )
+        expect(equip.status, JSON.stringify(equip.body)).toBe(200)
+      }
+
+      const body = await started()
+
+      expect(body.loadout.equipped).toEqual(
+        Object.fromEntries(EQUIP_SLOTS.map((slot, index) => [slot, toItemId(itemIds[index])]))
+      )
+      expect(body.loadout.inventory).toHaveLength(EQUIP_SLOTS.length)
     })
 
     it("does not put unequipped items or other heroes' gear into the loadout", async () => {

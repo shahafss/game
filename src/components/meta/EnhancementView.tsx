@@ -200,6 +200,14 @@ export const EnhancementView = defineComponent({
       const rarity = RARITIES[Math.floor(Math.random() * RARITIES.length)] // dev-only random
       void devTools.grant({ items: [{ baseId: base.baseId, rarity }] })
     }
+    // One item of every catalog base, each with a random rarity, so any item can be tried by hand.
+    const grantDebugAllGear = (): void => {
+      const entries = listItemBases().map((base) => ({
+        baseId: base.baseId,
+        rarity: RARITIES[Math.floor(Math.random() * RARITIES.length)], // dev-only random
+      }))
+      void devTools.grant({ items: entries })
+    }
     const grantDebugDiamonds = (): void => {
       void devTools.grant({ diamonds: 25 })
     }
@@ -245,6 +253,9 @@ export const EnhancementView = defineComponent({
                 <div class={debugRowStyle}>
                   <Button variant="ghost" size="sm" onClick={grantDebugItem}>
                     + Random Item
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugAllGear}>
+                    + All gear
                   </Button>
                   <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
                     + 25 Diamonds

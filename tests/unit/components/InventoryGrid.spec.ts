@@ -179,6 +179,15 @@ describe("InventoryGrid with an item from a running run", () => {
     expect(document.body.textContent).not.toContain(playerMessageFor("ITEM_IN_RUN"))
   })
 
+  // The Blacksmith's inventory panel has a backdrop filter, which traps fixed descendants under
+  // the tab bar; the message lives under <body> instead.
+  it("renders the message under document.body, outside the grid", async () => {
+    const bubble = await tapLockedTileAt(100, 60)
+
+    expect(mountedWrapper?.element.contains(bubble)).toBe(false)
+    expect(bubble.parentElement).toBe(document.body)
+  })
+
   it("still selects an item that isn't locked", async () => {
     seedPlayerState({ inventory: [sword] })
     mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
@@ -203,5 +212,37 @@ describe("InventoryGrid while a run is on another device (view-only)", () => {
     await flushPromises()
 
     expect(mountedWrapper.text()).toContain("In Use")
+  })
+})
+
+describe("InventoryGrid item tooltip", () => {
+  const equipButton = (): HTMLButtonElement | undefined =>
+    Array.from(document.body.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Equip"
+    )
+
+  // Same trap as the locked-item message: the tooltip must not render inside the grid's panel.
+  it("renders the tooltip under document.body, outside the grid", async () => {
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    const tooltipButton = equipButton()
+    expect(tooltipButton).toBeDefined()
+    expect(mountedWrapper.element.contains(tooltipButton ?? null)).toBe(false)
+  })
+
+  it("keeps the tooltip open when the player taps inside it", async () => {
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    equipButton()?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+    await flushPromises()
+
+    expect(equipButton()).toBeDefined()
   })
 })

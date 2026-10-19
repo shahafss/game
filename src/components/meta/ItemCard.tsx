@@ -14,6 +14,7 @@ import {
 import { RARITY_CONFIG } from "@/data/rarity.config"
 import { getItemBase } from "@/data/items.catalog"
 import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
+import { getGearThemeLine } from "@/components/meta/gearThemeLine"
 
 /**
  * ItemCard
@@ -57,6 +58,7 @@ export const ItemCard = defineComponent({
   setup(props, { emit }) {
     const base = computed(() => getItemBase(props.item.baseId))
     const palette = computed(() => rarityPalette[props.item.rarity])
+    const themeLine = computed(() => getGearThemeLine(props.item.baseId))
 
     // Stats shown on the card MUST be the same numbers fed to in-run stats.
     // computed(scaleItemStats) re-runs reactively as item.level changes, so
@@ -116,6 +118,12 @@ export const ItemCard = defineComponent({
         </header>
 
         <div class={titleStyle}>{base.value?.displayName ?? props.item.baseId}</div>
+
+        {themeLine.value && (
+          <div class={themeLineStyle} data-testid="item-theme">
+            {themeLine.value}
+          </div>
+        )}
 
         <div class={metaRowStyle}>
           <span class={slotStyle}>{props.item.slot}</span>
@@ -279,6 +287,11 @@ const slotStyle = css({
   textTransform: "uppercase",
   letterSpacing: "0.12em",
   color: colors.textMuted,
+})
+
+const themeLineStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
 })
 
 const multiplierStyle = css({
