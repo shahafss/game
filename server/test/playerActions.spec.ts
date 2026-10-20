@@ -143,6 +143,7 @@ describe("GET /player/state and POST /player/actions", () => {
       expect(response.body).toEqual({
         gold: 0,
         diamonds: 0,
+        rareScrolls: 0,
         passivePoints: 0,
         highestWave: 0,
         selectedHeroId: "warrior",
@@ -747,15 +748,22 @@ describe("GET /player/state and POST /player/actions", () => {
     })
   })
 
+  // Feature 010 T006: the per-level table (gold, diamonds, rare scrolls) and two rolls per attempt
+  // (success, then level drop) replace the diamond-only brackets and the single roll. The bracket-era
+  // cases below are rewritten against the table; the rolls are scripted as [successRoll, dropRoll].
   describe("upgradeItem", () => {
-    it("succeeds at a bracket with a certain chance and spends the diamonds", async () => {
+    it("succeeds at +0 -> +1 with 70 gold and writes the three deltas to the ledger", async () => {
       const [swordId] = await grant({
-        diamonds: 10,
+        gold: 70,
         items: [{ baseId: "dex_sword", rarity: "common", level: 0 }],
       })
-      scriptedRolls = [0.99]
+      scriptedRolls = [0.99, 0.99]
+      const requestId = randomUUID()
 
-      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+      const { state, result } = await act(
+        { type: "upgradeItem", itemId: toItemId(swordId) },
+        { requestId }
+      )
 
       expect(result).toEqual({
         kind: "upgrade",
@@ -763,119 +771,256 @@ describe("GET /player/state and POST /player/actions", () => {
         previousLevel: 0,
         newLevel: 1,
         leveledDown: false,
-        diamondsSpent: 1,
+        spent: { gold: 70, diamonds: 0, rareScrolls: 0 },
       })
-      expect(state.diamonds).toBe(9)
+      expect(state.gold).toBe(0)
       expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({
         level: 1,
-        investedDiamonds: 1,
+        investedDiamonds: 0,
+      })
+      const upgrades = (await ledgerOf()).filter((row) => row.reason === "upgrade")
+      expect(upgrades).toHaveLength(1)
+      expect(upgrades[0]).toMatchObject({
+        goldDelta: -70,
+        diamondsDelta: 0,
+        rareScrollsDelta: 0,
+        itemId: swordId,
+        itemChange: "upgraded",
+        requestId,
+        details: { fromLevel: 0, toLevel: 1, successRoll: 0.99, dropRoll: 0.99 },
       })
     })
 
-    it("succeeds when the roll is below the bracket's chance", async () => {
+    it("keeps the level of a +4 item on a failure and spends the gold", async () => {
       const [swordId] = await grant({
-        diamonds: 10,
-        items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
+        gold: 500,
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 4 }],
       })
-      scriptedRolls = [0.5]
-
-      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
-
-      expect(result).toMatchObject({
-        kind: "upgrade",
-        success: true,
-        previousLevel: 3,
-        newLevel: 4,
-      })
-      expect(state.diamonds).toBe(8)
-    })
-
-    it("fails when the roll equals the chance and demotes the item as the bracket says", async () => {
-      const [swordId] = await grant({
-        diamonds: 10,
-        items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
-      })
-      scriptedRolls = [0.9]
+      scriptedRolls = [0.95, 0.0]
 
       const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
 
       expect(result).toEqual({
         kind: "upgrade",
         success: false,
-        previousLevel: 3,
-        newLevel: 2,
-        leveledDown: true,
-        diamondsSpent: 2,
+        previousLevel: 4,
+        newLevel: 4,
+        leveledDown: false,
+        spent: { gold: 420, diamonds: 0, rareScrolls: 0 },
       })
-      // The diamonds are spent either way and count as invested.
-      expect(state.diamonds).toBe(8)
+      expect(state.gold).toBe(80)
+      expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({ level: 4 })
+      const entry = (await ledgerOf()).find((row) => row.reason === "upgrade")
+      expect(entry).toMatchObject({ goldDelta: -420, itemChange: "upgrade_failed" })
+    })
+
+    it("succeeds when the success roll is below the chance and invests the diamonds", async () => {
+      const [swordId] = await grant({
+        gold: 1000,
+        diamonds: 10,
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 6 }],
+      })
+      scriptedRolls = [0.5, 0.0]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({
+        kind: "upgrade",
+        success: true,
+        previousLevel: 6,
+        newLevel: 7,
+        spent: { gold: 700, diamonds: 4, rareScrolls: 0 },
+      })
+      expect(state.gold).toBe(300)
+      expect(state.diamonds).toBe(6)
       expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({
-        level: 2,
+        level: 7,
+        investedDiamonds: 4,
+      })
+    })
+
+    it("keeps the level of a +6 item on a failure (no level drop for targets up to +7)", async () => {
+      const [swordId] = await grant({
+        gold: 600,
+        diamonds: 2,
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 5 }],
+      })
+      scriptedRolls = [0.7, 0.0]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({ success: false, newLevel: 5, leveledDown: false })
+      expect(state.gold).toBe(40)
+      expect(state.diamonds).toBe(0)
+      expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({
+        level: 5,
         investedDiamonds: 2,
       })
     })
 
-    it.each([
-      ["a success", 0.1, "upgraded", { fromLevel: 6, toLevel: 7 }],
-      ["a failure that demotes", 0.7, "downgraded", { fromLevel: 6, toLevel: 5 }],
-    ])("records %s in the ledger with the roll", async (_label, roll, itemChange, levels) => {
+    it("drops a +9 item to +8 when the +10 attempt fails and the drop roll is below 25%", async () => {
       const [swordId] = await grant({
-        diamonds: 10,
-        items: [{ baseId: "dex_sword", rarity: "epic", level: 6 }],
+        gold: 1400,
+        diamonds: 11,
+        items: [{ baseId: "dex_sword", rarity: "epic", level: 9 }],
       })
-      scriptedRolls = [roll]
+      scriptedRolls = [0.95, 0.1]
       const requestId = randomUUID()
 
-      await act({ type: "upgradeItem", itemId: toItemId(swordId) }, { requestId })
+      const { state, result } = await act(
+        { type: "upgradeItem", itemId: toItemId(swordId) },
+        { requestId }
+      )
 
+      expect(result).toEqual({
+        kind: "upgrade",
+        success: false,
+        previousLevel: 9,
+        newLevel: 8,
+        leveledDown: true,
+        spent: { gold: 1400, diamonds: 11, rareScrolls: 0 },
+      })
+      expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({
+        level: 8,
+        investedDiamonds: 11,
+      })
       const entry = (await ledgerOf()).find((row) => row.reason === "upgrade")
       expect(entry).toMatchObject({
-        diamondsDelta: -4,
-        goldDelta: 0,
-        itemId: swordId,
-        itemChange,
-        requestId,
-        details: { ...levels, roll },
+        goldDelta: -1400,
+        diamondsDelta: -11,
+        rareScrollsDelta: 0,
+        itemChange: "downgraded",
+        details: { fromLevel: 9, toLevel: 8, successRoll: 0.95, dropRoll: 0.1 },
       })
     })
+
+    it("keeps a +9 item at +9 when the failure's drop roll is 0.9", async () => {
+      const [swordId] = await grant({
+        gold: 1400,
+        diamonds: 11,
+        items: [{ baseId: "dex_sword", rarity: "epic", level: 9 }],
+      })
+      scriptedRolls = [0.95, 0.9]
+
+      const { result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({ success: false, newLevel: 9, leveledDown: false })
+      const entry = (await ledgerOf()).find((row) => row.reason === "upgrade")
+      expect(entry).toMatchObject({ itemChange: "upgrade_failed" })
+    })
+
+    it("charges gold, diamonds and one rare scroll for +10 -> +11", async () => {
+      const [swordId] = await grant({
+        gold: 1750,
+        diamonds: 14,
+        rareScrolls: 1,
+        items: [{ baseId: "dex_sword", rarity: "epic", level: 10 }],
+      })
+      scriptedRolls = [0.1, 0.9]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({
+        success: true,
+        newLevel: 11,
+        spent: { gold: 1750, diamonds: 14, rareScrolls: 1 },
+      })
+      expect(state.gold).toBe(0)
+      expect(state.diamonds).toBe(0)
+      expect(state.rareScrolls).toBe(0)
+      const entry = (await ledgerOf()).find((row) => row.reason === "upgrade")
+      expect(entry).toMatchObject({ goldDelta: -1750, diamondsDelta: -14, rareScrollsDelta: -1 })
+    })
+
+    it("keeps an equipped item equipped and in the inventory after a failure with a level drop (FR-004)", async () => {
+      const [swordId] = await grant({
+        gold: 910,
+        diamonds: 6,
+        items: [{ baseId: "dex_sword", rarity: "epic", level: 7 }],
+      })
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+      scriptedRolls = [0.99, 0.0]
+
+      const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({ success: false, newLevel: 6, leveledDown: true })
+      expect(state.inventory.find((item) => item.id === swordId)).toMatchObject({ level: 6 })
+      expect(state.heroEquipment.warrior?.weapon).toBe(swordId)
+    })
+
+    it.each([
+      ["gold", { gold: 1749, diamonds: 14, rareScrolls: 1 }, "NOT_ENOUGH_GOLD"],
+      ["diamonds", { gold: 1750, diamonds: 13, rareScrolls: 1 }, "NOT_ENOUGH_DIAMONDS"],
+      ["rare scrolls", { gold: 1750, diamonds: 14, rareScrolls: 0 }, "NOT_ENOUGH_SCROLLS"],
+    ] as const)(
+      "refuses a +11 attempt that is short of %s with 409 %s, draws no roll and writes nothing",
+      async (_label, balances, code) => {
+        const [swordId] = await grant({
+          ...balances,
+          items: [{ baseId: "dex_sword", rarity: "epic", level: 10 }],
+        })
+        scriptedRolls = [0.1, 0.1]
+        const entriesBefore = await ledgerOf()
+        const stateBefore = await stateRow()
+
+        await expectRefused({ type: "upgradeItem", itemId: swordId }, 409, code)
+
+        expect(scriptedRolls).toEqual([0.1, 0.1])
+        const stateAfter = await stateRow()
+        expect(stateAfter).toMatchObject({
+          gold: stateBefore.gold,
+          diamonds: stateBefore.diamonds,
+          rareScrolls: stateBefore.rareScrolls,
+        })
+        expect(await itemRow(swordId)).toMatchObject({ level: 10, investedDiamonds: 0 })
+        expect(await ledgerOf()).toHaveLength(entriesBefore.length)
+      }
+    )
 
     // Feature 008 T014 (FR-007, SC-004): a new item upgrades on the same terms as any other item.
     // The upgrade code is slot-generic, so these tests guard it.
     it.each([
       ["a success", 0.5],
       ["a failure", 0.9],
-    ])("charges and rolls leather gloves like a vest of the same rarity and level (%s)", async (_label, roll) => {
-      const [glovesId, vestId] = await grant({
-        diamonds: 20,
-        items: [
-          { baseId: "leather_gloves", rarity: "rare", level: 3 },
-          { baseId: "dex_vest", rarity: "rare", level: 3 },
-        ],
-      })
-      scriptedRolls = [roll]
-      const gloves = await act({ type: "upgradeItem", itemId: toItemId(glovesId) })
-      scriptedRolls = [roll]
-      const vest = await act({ type: "upgradeItem", itemId: toItemId(vestId) })
+    ])(
+      "charges and rolls leather gloves like a vest of the same rarity and level (%s)",
+      async (_label, roll) => {
+        const [glovesId, vestId] = await grant({
+          gold: 600,
+          items: [
+            { baseId: "leather_gloves", rarity: "rare", level: 3 },
+            { baseId: "dex_vest", rarity: "rare", level: 3 },
+          ],
+        })
+        scriptedRolls = [roll, 0.5]
+        const gloves = await act({ type: "upgradeItem", itemId: toItemId(glovesId) })
+        scriptedRolls = [roll, 0.5]
+        const vest = await act({ type: "upgradeItem", itemId: toItemId(vestId) })
 
-      expect(gloves.result).toEqual(vest.result)
-      expect(gloves.result).toMatchObject({ kind: "upgrade", success: roll === 0.5 })
-      const glovesEntry = (await ledgerOf()).find((row) => row.itemId === glovesId && row.reason === "upgrade")
-      const vestEntry = (await ledgerOf()).find((row) => row.itemId === vestId && row.reason === "upgrade")
-      expect(glovesEntry).toMatchObject({
-        goldDelta: vestEntry?.goldDelta,
-        diamondsDelta: vestEntry?.diamondsDelta,
-        itemChange: vestEntry?.itemChange,
-      })
-      expect(glovesEntry?.details).toMatchObject({ roll })
-    })
+        expect(gloves.result).toEqual(vest.result)
+        expect(gloves.result).toMatchObject({ kind: "upgrade", success: roll === 0.5 })
+        const glovesEntry = (await ledgerOf()).find(
+          (row) => row.itemId === glovesId && row.reason === "upgrade"
+        )
+        const vestEntry = (await ledgerOf()).find(
+          (row) => row.itemId === vestId && row.reason === "upgrade"
+        )
+        expect(glovesEntry).toMatchObject({
+          goldDelta: vestEntry?.goldDelta,
+          diamondsDelta: vestEntry?.diamondsDelta,
+          itemChange: vestEntry?.itemChange,
+        })
+        expect(glovesEntry?.details).toMatchObject({ successRoll: roll })
+      }
+    )
 
     it("shows the new level of a worn helmet in the returned state and keeps it worn", async () => {
       const [helmId] = await grant({
-        diamonds: 10,
+        gold: 70,
         items: [{ baseId: "plate_helm", rarity: "common", level: 0 }],
       })
       await act({ type: "equip", itemId: toItemId(helmId), heroId: "warrior" })
-      scriptedRolls = [0.99]
+      scriptedRolls = [0.99, 0.99]
 
       const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(helmId) })
 
@@ -891,29 +1036,17 @@ describe("GET /player/state and POST /player/actions", () => {
       await expectRefused({ type: "upgradeItem", itemId: randomUUID() }, 409, "ITEM_NOT_FOUND")
     })
 
-    it("refuses an item at the maximum level with 409 MAX_LEVEL", async () => {
+    it("refuses an item at the maximum level with 409 MAX_LEVEL and keeps the balances", async () => {
       const [swordId] = await grant({
+        gold: 5000,
         diamonds: 50,
+        rareScrolls: 5,
         items: [{ baseId: "dex_sword", rarity: "legendary", level: MAX_ITEM_LEVEL }],
       })
 
       await expectRefused({ type: "upgradeItem", itemId: swordId }, 409, "MAX_LEVEL")
 
-      expect((await stateRow()).diamonds).toBe(50)
-    })
-
-    it("refuses with 409 NOT_ENOUGH_DIAMONDS and changes nothing", async () => {
-      const [swordId] = await grant({
-        diamonds: 1,
-        items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
-      })
-      const entriesBefore = await ledgerOf()
-
-      await expectRefused({ type: "upgradeItem", itemId: swordId }, 409, "NOT_ENOUGH_DIAMONDS")
-
-      expect((await stateRow()).diamonds).toBe(1)
-      expect(await itemRow(swordId)).toMatchObject({ level: 3, investedDiamonds: 0 })
-      expect(await ledgerOf()).toHaveLength(entriesBefore.length)
+      expect(await stateRow()).toMatchObject({ gold: 5000, diamonds: 50, rareScrolls: 5 })
     })
   })
 
@@ -931,7 +1064,7 @@ describe("GET /player/state and POST /player/actions", () => {
         { requestId }
       )
 
-      expect(result).toEqual({ kind: "dismantle", refund })
+      expect(result).toEqual({ kind: "dismantle", refund: { ...refund, rareScrolls: 0 } })
       expect(refund.diamonds).toBe(4)
       expect(state.gold).toBe(refund.gold)
       expect(state.diamonds).toBe(refund.diamonds)
@@ -959,7 +1092,7 @@ describe("GET /player/state and POST /player/actions", () => {
 
       const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(greavesId) })
 
-      expect(result).toEqual({ kind: "dismantle", refund })
+      expect(result).toEqual({ kind: "dismantle", refund: { ...refund, rareScrolls: 0 } })
       expect(state.gold).toBe(refund.gold)
       expect(state.diamonds).toBe(refund.diamonds)
       expect(state.inventory).toEqual([])
@@ -971,6 +1104,54 @@ describe("GET /player/state and POST /player/actions", () => {
         itemChange: "dismantled",
         details: { baseId: "plate_greaves", rarity: "rare", level: 2 },
       })
+    })
+
+    // Feature 010 T010 (research R6): +8 or higher, or legendary, may give back a rare scroll.
+    it("grants a rare scroll when a +8 item's scripted roll is below 25%, in the dismantle entry", async () => {
+      const [swordId] = await grant({
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 8 }],
+      })
+      scriptedRolls = [0.1]
+
+      const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({ kind: "dismantle", refund: { rareScrolls: 1 } })
+      expect(state.rareScrolls).toBe(1)
+      expect(scriptedRolls).toEqual([])
+      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
+      expect(entry).toMatchObject({
+        rareScrollsDelta: 1,
+        itemChange: "dismantled",
+        details: { baseId: "dex_sword", rarity: "rare", level: 8, scrollRoll: 0.1 },
+      })
+    })
+
+    it("grants no scroll when a +8 item's scripted roll is 25% or more", async () => {
+      const [swordId] = await grant({
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 8 }],
+      })
+      scriptedRolls = [0.9]
+
+      const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({ kind: "dismantle", refund: { rareScrolls: 0 } })
+      expect(state.rareScrolls).toBe(0)
+      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
+      expect(entry).toMatchObject({ rareScrollsDelta: 0, details: { scrollRoll: 0.9 } })
+    })
+
+    it("draws no roll when dismantling a +3 common item", async () => {
+      const [swordId] = await grant({
+        items: [{ baseId: "dex_sword", rarity: "common", level: 3 }],
+      })
+      scriptedRolls = [0.1]
+
+      const { result } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
+
+      expect(result).toMatchObject({ kind: "dismantle", refund: { rareScrolls: 0 } })
+      expect(scriptedRolls).toEqual([0.1])
+      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
+      expect(entry?.details).not.toHaveProperty("scrollRoll")
     })
 
     it("unequips a dismantled item that a hero wears", async () => {
@@ -1007,13 +1188,13 @@ describe("GET /player/state and POST /player/actions", () => {
   describe("upper-case item ids", () => {
     it("are accepted by equip, upgrade and dismantle", async () => {
       const [swordId, bowId] = await grant({
-        diamonds: 10,
+        gold: 280,
         items: [
           { baseId: "dex_sword", rarity: "rare", level: 3 },
           { baseId: "dex_sword", rarity: "common" },
         ],
       })
-      scriptedRolls = [0.5]
+      scriptedRolls = [0.5, 0.5]
 
       const equipped = await postAction({
         type: "equip",
@@ -1085,14 +1266,18 @@ describe("GET /player/state and POST /player/actions", () => {
         "unlockSkillNode",
         async () => {
           await grant({ passivePoints: 3 })
-          return { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" } as PlayerAction
+          return {
+            type: "unlockSkillNode",
+            heroId: "warrior",
+            nodeId: "vitality_1",
+          } as PlayerAction
         },
       ],
       [
         "upgradeItem",
         async () => {
-          const [swordId] = await grant({ diamonds: 10, items: [SWORD] })
-          scriptedRolls = [0.5]
+          const [swordId] = await grant({ gold: 280, items: [SWORD] })
+          scriptedRolls = [0.5, 0.5]
           return { type: "upgradeItem", itemId: toItemId(swordId) } as PlayerAction
         },
       ],
@@ -1142,12 +1327,12 @@ describe("GET /player/state and POST /player/actions", () => {
   })
 
   describe("repeated requests (idempotency)", () => {
-    it("returns the stored result of a repeated upgrade and spends the diamonds once", async () => {
+    it("returns the stored result of a repeated upgrade and charges the cost once (SC-004)", async () => {
       const [swordId] = await grant({
-        diamonds: 10,
+        gold: 300,
         items: [{ baseId: "dex_sword", rarity: "rare", level: 3 }],
       })
-      scriptedRolls = [0.95]
+      scriptedRolls = [0.95, 0.5]
       const requestId = randomUUID()
       const action: PlayerAction = { type: "upgradeItem", itemId: toItemId(swordId) }
 
@@ -1159,7 +1344,7 @@ describe("GET /player/state and POST /player/actions", () => {
       expect(scriptedRolls).toEqual([])
       const upgrades = (await ledgerOf()).filter((row) => row.reason === "upgrade")
       expect(upgrades).toHaveLength(1)
-      expect((await stateRow()).diamonds).toBe(8)
+      expect((await stateRow()).gold).toBe(20)
     })
 
     it("returns the stored result with the current state", async () => {
@@ -1179,15 +1364,14 @@ describe("GET /player/state and POST /player/actions", () => {
 
     it("does not store a refusal, so the same request can be sent again", async () => {
       const [swordId] = await grant({
-        diamonds: 0,
         items: [{ baseId: "dex_sword", rarity: "common", level: 0 }],
       })
       const requestId = randomUUID()
       const action: PlayerAction = { type: "upgradeItem", itemId: toItemId(swordId) }
       const refused = await postAction(action, { requestId })
       expect(refused.status).toBe(409)
-      await grant({ diamonds: 5 })
-      scriptedRolls = [0.1]
+      await grant({ gold: 70 })
+      scriptedRolls = [0.1, 0.1]
 
       const retried = await act(action, { requestId })
 
@@ -1308,14 +1492,14 @@ describe("GET /player/state and POST /player/actions", () => {
     it("lets the account's other items be equipped, upgraded and dismantled", async () => {
       const { itemId: lockedId } = await startRunAndClaim()
       await grant({
-        diamonds: 5,
+        gold: 70,
         items: [
           { baseId: "dex_sword", rarity: "common" },
           { baseId: "dex_bow", rarity: "common" },
           { baseId: "dex_staff", rarity: "common" },
         ],
       })
-      scriptedRolls.push(0)
+      scriptedRolls.push(0, 0)
       const owned = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto).inventory
       const free = owned.map((item) => item.id).filter((id) => id !== lockedId)
       expect(free).toHaveLength(3)
@@ -1401,9 +1585,11 @@ describe("GET /player/state and POST /player/actions", () => {
       // A locked id must always be in the inventory. Only a dev reset can remove a locked item.
       const { itemId } = await startRunAndClaim()
       await testApp.db.transaction(async (tx) => {
-        await testApp.app.get(LedgerService).record(tx, [
-          { accountId: session.accountId, reason: "dev", itemId, itemChange: "removed" },
-        ])
+        await testApp.app
+          .get(LedgerService)
+          .record(tx, [
+            { accountId: session.accountId, reason: "dev", itemId, itemChange: "removed" },
+          ])
         await tx.delete(items).where(eq(items.id, itemId))
       })
 
@@ -1455,6 +1641,7 @@ describe("GET /player/state and POST /player/actions", () => {
     // One valid action of each of the 8 types, on items the account owns.
     const allActions = async (): Promise<PlayerAction[]> => {
       await grant({
+        gold: 100,
         diamonds: 50,
         passivePoints: 3,
         items: [

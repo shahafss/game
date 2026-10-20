@@ -37,17 +37,33 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 
 ### 4.2 Upgrades (+0 to +15)
 
-| Levels | Cost | On failure |
-|---|---|---|
-| +1 to +5 | Gold | Materials lost; level unchanged |
-| +6 and +7 | Gold and diamonds | Materials lost; level unchanged |
-| +8 to +10 | Gold and diamonds | Materials lost; chance to drop 1 level |
-| +11 to +15 | Gold, diamonds and rare scrolls | Materials lost; chance to drop 1 level |
+Approved on 2026-10-19 (feature 010, ladder B, "steep, reachable"). Costs are per attempt; the level-drop chance applies only after a failed roll.
 
-- Upgrading is meant to be hard: failure chances and costs rise steeply with level. Exact numbers are decided in that feature's design.
+| Target | Success | Gold | Diamonds | Rare scrolls | Level-drop chance on failure |
+|---|---|---|---|---|---|
+| +1 | 100% | 70 | – | – | – |
+| +2 | 100% | 100 | – | – | – |
+| +3 | 100% | 180 | – | – | – |
+| +4 | 90% | 280 | – | – | – |
+| +5 | 80% | 420 | – | – | – |
+| +6 | 70% | 560 | 2 | – | – |
+| +7 | 60% | 700 | 4 | – | – |
+| +8 | 55% | 910 | 6 | – | 15% |
+| +9 | 50% | 1,120 | 8 | – | 20% |
+| +10 | 45% | 1,400 | 11 | – | 25% |
+| +11 | 40% | 1,750 | 14 | 1 | 30% |
+| +12 | 35% | 2,100 | 18 | 1 | 35% |
+| +13 | 30% | 2,450 | 21 | 2 | 40% |
+| +14 | 25% | 2,800 | 28 | 2 | 45% |
+| +15 | 20% | 3,500 | 35 | 3 | 50% |
+
+Failure always loses the materials. Up to +7 the level stays; from +8 it can drop 1 level. Expected totals from +0, including retries and drops: about 11,000 gold and 70 diamonds to +10; about 167,000 gold, 1,460 diamonds and 100 rare scrolls to +15. The source of truth is `specs/010-upgrades-plus-15/spec.md` (FR-002).
+
 - An item is **never destroyed** by an upgrade.
 - The success chance is shown before every attempt.
-- Gear starts to **glow from +6**, and the glow grows with each level. Visual design comes later.
+- Gear starts to **glow from +6**, and the glow grows with each level: 10 steps (+6 to +15), each visibly stronger than the one below (feature 010). The equipped weapon and armor glow along their own outline on the hero, in the run and on the Character screen; helmet, gloves, boots, amulet and rings do not glow on the hero. Item tiles in the lobby keep their glowing frame.
+- **Rare scrolls** (needed from +11) drop only by chance, never guaranteed: the wave-20 boss chest has a 30% chance of 1 scroll, the wave-30 boss chest 60%, and dismantling an item at +8 or higher (or a legendary item) 25%. The odds are shown before the player commits.
+- **Hero aura**: when all 5 class slots (weapon, armor, helmet, gloves and boots; amulet and rings never count) hold items at +11 or higher, the hero wears an aura. Its step is the lowest of those 5 pieces (5 steps, +11 to +15). It is visual only.
 - Gems MUST NOT buy upgrade odds, protection from failure, or upgrade materials directly (see 5.3), because that is the classic pay-to-win hook.
 
 ### 4.3 Enhancement
@@ -198,6 +214,7 @@ Make these with `/speckit-constitution` before the first feature that depends on
 6. **Gems and moderation**: the store, in-app and web purchases, the auction house with its guardrails, and the moderation tools (6.7). **Public test.**
 7. **Multiplayer**: asynchronous guild bosses; separate run logic from Phaser (the spike is done early); real-time co-op bosses; then PvP.
 8. **M17 mobile packaging** fits in parallel with steps 4–6.
+9. **Visual polish** (one of the final milestones): real art for all gear, heroes, enemies and everything else, plus a richer upgrade glow on the hero closer to MU Online. It builds up by level: the outline from +6, a soft halo from about +9, flowing energy over the item from about +11, and sparks at +14 and +15. All of it is made in code from the item's own art (Phaser filters, no extra glow assets), with a matching version on the Character screen. Pair it with a low/high graphics setting (low keeps only the outline), and check the frame rate on the iPhone 11 again.
 
 ## 9. What happens to feature 007
 
@@ -211,9 +228,8 @@ Make these with `/speckit-constitution` before the first feature that depends on
 ## 10. Open questions
 
 1. **Temporary buffs for gems**: put aside on 2026-10-14. Decide before the gems feature (roadmap step 6): which buffs exist, and whether drop-rate buffs are allowed (5.3).
-2. **Exact upgrade numbers**: success chances, costs and level-drop chances per level, decided in the upgrade feature (4.2).
 
-Answered on 2026-10-14 and moved into the sections above: failure rules for +6 to +10, bound items, gems for diamonds or gold, offline play, losing the connection mid-run, existing device progress, co-op order, leaderboard seasons, moderation tools.
+Answered on 2026-10-14 and moved into the sections above: failure rules for +6 to +10, bound items, gems for diamonds or gold, offline play, losing the connection mid-run, existing device progress, co-op order, leaderboard seasons, moderation tools. Answered on 2026-10-19: exact upgrade numbers (4.2, feature 010).
 
 ## 11. Decision log
 
@@ -239,3 +255,6 @@ Answered on 2026-10-14 and moved into the sections above: failure rules for +6 t
 | 2026-10-14 | Each stage has an all-time and a seasonal leaderboard. |
 | 2026-10-14 | Moderation tools (ban or freeze, remove scores, trade history, automatic flags) are required before the public test. |
 | 2026-10-19 | Class bonus is a set bonus over weapon, armor, helmet, gloves and boots: 2 own-class pieces +10%, 4 pieces +20%, 5 pieces +30% on those pieces' stats; amulets and rings classless; hero–weapon synergies unchanged (feature 009). |
+| 2026-10-19 | Upgrades to +15 use ladder B (table in 4.2). Rare scrolls come only by chance (boss chests at waves 20/30, dismantling high gear). Gear glows per level from +6; a hero aura shows when all 5 class slots are +11 or higher (feature 010). |
+| 2026-10-20 | The equipped weapon and armor glow along their own outline on the hero (run and Character screen) from +6, in their own level's step; other slots never glow on the hero (feature 010). |
+| 2026-10-21 | Feature 010 keeps the plain outline. A richer, MU Online-like glow (halo, flowing energy, sparks by level, made in code) moves to the visual polish milestone (roadmap step 9). |

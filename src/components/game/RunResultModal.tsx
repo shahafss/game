@@ -94,6 +94,8 @@ export const RunResultModal = defineComponent({
       // The run's gold: what the claims granted plus the kill gold the server paid at the end.
       const gold = dto.loot.gold + dto.killGold
       const diamonds = dto.loot.diamonds
+      // A result stored before feature 010 has no scroll count (a repeated end request returns it).
+      const rareScrolls = dto.loot.rareScrolls ?? 0
       const passivePointsEarned = dto.passivePointsEarned
       const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
       const unlocked = dto.newlyUnlockedStageIds.map(
@@ -144,6 +146,16 @@ export const RunResultModal = defineComponent({
                   <span class={currencyValueStyle}>{diamonds}</span>
                   <span class={currencyLabelStyle}>Diamonds</span>
                 </div>
+                {rareScrolls > 0 && (
+                  <div
+                    class={currencyChipStyle(rarityPalette.epic.fg)}
+                    data-testid="result-rare-scrolls"
+                  >
+                    <span class={currencyIconStyle}>📜</span>
+                    <span class={currencyValueStyle}>{rareScrolls}</span>
+                    <span class={currencyLabelStyle}>Rare Scrolls</span>
+                  </div>
+                )}
                 {passivePointsEarned > 0 && (
                   <div class={currencyChipStyle("#d4a548")}>
                     <span class={currencyIconStyle}>✦</span>

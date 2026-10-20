@@ -19,6 +19,7 @@ export interface LedgerRefs {
 export interface CurrencyChange {
   gold?: number
   diamonds?: number
+  rareScrolls?: number
   passivePoints?: number
 }
 
@@ -27,12 +28,14 @@ export interface LedgerEntryInput extends LedgerRefs {
   reason: LedgerReason
   goldDelta?: number
   diamondsDelta?: number
+  rareScrollsDelta?: number
   passivePointsDelta?: number
 }
 
 export interface Balances {
   gold: number
   diamonds: number
+  rareScrolls: number
   passivePoints: number
 }
 
@@ -46,7 +49,7 @@ export class LedgerService {
   /**
    * Writes the entries in order. An entry's currency deltas are applied to the account's balances
    * in the same step, so a ledger row can never disagree with the state; a change that would leave
-   * a balance below zero is refused (`NOT_ENOUGH_DIAMONDS`, `NOT_ENOUGH_POINTS`) and nothing is
+   * a balance below zero is refused (`NOT_ENOUGH_GOLD`, `NOT_ENOUGH_DIAMONDS`, `NOT_ENOUGH_SCROLLS`, `NOT_ENOUGH_POINTS`) and nothing is
    * written. The first entry that is not `account_created` also sets `progressed_at` (never
    * cleared).
    */
@@ -57,6 +60,7 @@ export class LedgerService {
         accountId: entry.accountId,
         goldDelta: entry.goldDelta ?? 0,
         diamondsDelta: entry.diamondsDelta ?? 0,
+        rareScrollsDelta: entry.rareScrollsDelta ?? 0,
         passivePointsDelta: entry.passivePointsDelta ?? 0,
         itemId: entry.itemId ?? null,
         itemChange: entry.itemChange ?? null,
@@ -83,6 +87,7 @@ export class LedgerService {
         reason,
         goldDelta: delta.gold ?? 0,
         diamondsDelta: delta.diamonds ?? 0,
+        rareScrollsDelta: delta.rareScrolls ?? 0,
         passivePointsDelta: delta.passivePoints ?? 0,
         ...refs,
       },
@@ -91,6 +96,7 @@ export class LedgerService {
       .select({
         gold: playerStates.gold,
         diamonds: playerStates.diamonds,
+        rareScrolls: playerStates.rareScrolls,
         passivePoints: playerStates.passivePoints,
       })
       .from(playerStates)
@@ -101,9 +107,11 @@ export class LedgerService {
   private async applyToState(tx: Database, entry: LedgerEntryInput): Promise<void> {
     const goldDelta = entry.goldDelta ?? 0
     const diamondsDelta = entry.diamondsDelta ?? 0
+    const rareScrollsDelta = entry.rareScrollsDelta ?? 0
     const passivePointsDelta = entry.passivePointsDelta ?? 0
     const marksProgress = entry.reason !== "account_created"
-    const changesBalances = goldDelta !== 0 || diamondsDelta !== 0 || passivePointsDelta !== 0
+    const changesBalances =
+      goldDelta !== 0 || diamondsDelta !== 0 || rareScrollsDelta !== 0 || passivePointsDelta !== 0
     if (!marksProgress && !changesBalances) return
 
     const now = this.clock()
@@ -113,6 +121,7 @@ export class LedgerService {
       .set({
         gold: sql`${playerStates.gold} + ${goldDelta}`,
         diamonds: sql`${playerStates.diamonds} + ${diamondsDelta}`,
+        rareScrolls: sql`${playerStates.rareScrolls} + ${rareScrollsDelta}`,
         passivePoints: sql`${playerStates.passivePoints} + ${passivePointsDelta}`,
         progressedAt: marksProgress
           ? sql`coalesce(${playerStates.progressedAt}, ${now.toISOString()}::timestamptz)`
@@ -124,6 +133,7 @@ export class LedgerService {
           eq(playerStates.accountId, entry.accountId),
           gte(sql`${playerStates.gold} + ${goldDelta}`, 0),
           gte(sql`${playerStates.diamonds} + ${diamondsDelta}`, 0),
+          gte(sql`${playerStates.rareScrolls} + ${rareScrollsDelta}`, 0),
           gte(sql`${playerStates.passivePoints} + ${passivePointsDelta}`, 0)
         )
       )
@@ -133,6 +143,7 @@ export class LedgerService {
     await this.explainRefusal(tx, entry.accountId, {
       gold: goldDelta,
       diamonds: diamondsDelta,
+      rareScrolls: rareScrollsDelta,
       passivePoints: passivePointsDelta,
     })
   }
@@ -147,14 +158,19 @@ export class LedgerService {
       .from(playerStates)
       .where(eq(playerStates.accountId, accountId))
     if (!state) throw new Error("The account has no player state")
+    if (state.gold + delta.gold < 0) {
+      return apiError(409, "NOT_ENOUGH_GOLD", "Not enough gold.")
+    }
     if (state.diamonds + delta.diamonds < 0) {
       return apiError(409, "NOT_ENOUGH_DIAMONDS", "Not enough diamonds.")
+    }
+    if (state.rareScrolls + delta.rareScrolls < 0) {
+      return apiError(409, "NOT_ENOUGH_SCROLLS", "Not enough rare scrolls.")
     }
     if (state.passivePoints + delta.passivePoints < 0) {
       return apiError(409, "NOT_ENOUGH_POINTS", "Not enough passive points.")
     }
-    // Nothing in this feature spends gold, so there is no player-facing code for it: a gold
-    // underflow is a bug in the caller, and the transaction rolls back.
-    throw new Error("A change would leave gold below zero")
+    // Every balance was checked above, so the update only missed because the row is gone.
+    throw new Error("The account has no player state to change")
   }
 }

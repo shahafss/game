@@ -1,8 +1,8 @@
 import type { ItemId } from "@/types/ids"
-import type { Item } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import { MAX_ITEM_LEVEL } from "@/types/item"
-import { getUpgradeBracket } from "@/data/upgrade.config"
+import { getUpgradeStep } from "@/data/upgrade.config"
+import type { UpgradeCost } from "@/data/upgrade.rules"
 import { useGameState } from "@/composables/useGameState"
 import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 import type { ActionFailure } from "@/composables/usePlayerActions"
@@ -11,7 +11,9 @@ import { playerMessageFor } from "@/data/playerMessages"
 export type UpgradeErrorReason =
   | "item-not-found"
   | "max-level"
+  | "insufficient-gold"
   | "insufficient-diamonds"
+  | "insufficient-scrolls"
   /** the server couldn't be reached, another action is still running, or the lobby is view-only */
   | "unavailable"
 
@@ -20,7 +22,7 @@ export interface UpgradeSuccess {
   itemId: ItemId
   previousLevel: number
   newLevel: number
-  diamondsSpent: number
+  spent: UpgradeCost
 }
 
 export interface UpgradeFailure {
@@ -29,7 +31,7 @@ export interface UpgradeFailure {
   previousLevel: number
   newLevel: number
   leveledDown: boolean
-  diamondsSpent: number
+  spent: UpgradeCost
 }
 
 export interface UpgradeError {
@@ -55,14 +57,27 @@ export interface DismantleError {
 
 export type DismantleResult = DismantleSuccess | DismantleError
 
+/** A material the player is short of for the next attempt. */
+export type UpgradeMaterial = "gold" | "diamonds" | "rareScrolls"
+
 export interface UpgradePreview {
   canAttempt: boolean
   reason?: UpgradeErrorReason
-  diamondCost: number
-  successChance: number
-  demoteOnFailure: boolean
   currentLevel: number
   nextLevel: number
+  gold: number
+  diamonds: number
+  rareScrolls: number
+  successChance: number
+  levelDropChance: number
+  /** Gold, diamonds and rare scrolls the player lacks; scrolls only when the step needs them. */
+  missing: UpgradeMaterial[]
+}
+
+const MISSING_REASONS: Record<UpgradeMaterial, UpgradeErrorReason> = {
+  gold: "insufficient-gold",
+  diamonds: "insufficient-diamonds",
+  rareScrolls: "insufficient-scrolls",
 }
 
 const upgradeErrorReason = (failure: ActionFailure): UpgradeErrorReason => {
@@ -70,8 +85,12 @@ const upgradeErrorReason = (failure: ActionFailure): UpgradeErrorReason => {
   switch (failure.code) {
     case "MAX_LEVEL":
       return "max-level"
+    case "NOT_ENOUGH_GOLD":
+      return "insufficient-gold"
     case "NOT_ENOUGH_DIAMONDS":
       return "insufficient-diamonds"
+    case "NOT_ENOUGH_SCROLLS":
+      return "insufficient-scrolls"
     case "ITEM_NOT_FOUND":
       return "item-not-found"
     default:
@@ -81,7 +100,7 @@ const upgradeErrorReason = (failure: ActionFailure): UpgradeErrorReason => {
 
 /**
  * Upgrades and dismantles go through the server, which rolls the odds and decides (FR-005).
- * `previewUpgrade` stays local: it reads the shared brackets, so the player sees the odds before
+ * `previewUpgrade` stays local: it reads the shared upgrade table, so the player sees the odds before
  * confirming.
  */
 export const useEnhancement = () => {
@@ -91,27 +110,36 @@ export const useEnhancement = () => {
   const previewUpgrade = (itemId: ItemId): UpgradePreview | null => {
     const item = state.findItem(itemId)
     if (!item) return null
-    const bracket = getUpgradeBracket(item.level)
-    if (!bracket) {
+    const step = getUpgradeStep(item.level)
+    if (!step) {
       return {
         canAttempt: false,
         reason: "max-level",
-        diamondCost: 0,
-        successChance: 0,
-        demoteOnFailure: false,
         currentLevel: item.level,
         nextLevel: item.level,
+        gold: 0,
+        diamonds: 0,
+        rareScrolls: 0,
+        successChance: 0,
+        levelDropChance: 0,
+        missing: [],
       }
     }
-    const canAfford = state.canAfford({ diamonds: bracket.diamondCost })
+    const missing: UpgradeMaterial[] = []
+    if (!state.canAfford({ gold: step.gold })) missing.push("gold")
+    if (!state.canAfford({ diamonds: step.diamonds })) missing.push("diamonds")
+    if (!state.canAfford({ rareScrolls: step.rareScrolls })) missing.push("rareScrolls")
     return {
-      canAttempt: canAfford,
-      reason: canAfford ? undefined : "insufficient-diamonds",
-      diamondCost: bracket.diamondCost,
-      successChance: bracket.successChance,
-      demoteOnFailure: bracket.demoteOnFailure,
+      canAttempt: missing.length === 0,
+      reason: missing.length === 0 ? undefined : MISSING_REASONS[missing[0]],
       currentLevel: item.level,
-      nextLevel: item.level + 1,
+      nextLevel: step.targetLevel,
+      gold: step.gold,
+      diamonds: step.diamonds,
+      rareScrolls: step.rareScrolls,
+      successChance: step.successChance,
+      levelDropChance: step.levelDropChance,
+      missing,
     }
   }
 
@@ -146,7 +174,7 @@ export const useEnhancement = () => {
         itemId,
         previousLevel: result.previousLevel,
         newLevel: result.newLevel,
-        diamondsSpent: result.diamondsSpent,
+        spent: result.spent,
       }
     }
     return {
@@ -155,7 +183,7 @@ export const useEnhancement = () => {
       previousLevel: result.previousLevel,
       newLevel: result.newLevel,
       leveledDown: result.leveledDown,
-      diamondsSpent: result.diamondsSpent,
+      spent: result.spent,
     }
   }
 
@@ -187,18 +215,10 @@ export const useEnhancement = () => {
     return { kind: "success", itemId, refund: result.refund }
   }
 
-  const simulate = (
-    item: Item
-  ): { bracket: ReturnType<typeof getUpgradeBracket>; maxedOut: boolean } => ({
-    bracket: getUpgradeBracket(item.level),
-    maxedOut: item.level >= MAX_ITEM_LEVEL,
-  })
-
   return {
     previewUpgrade,
     upgradeItem,
     dismantleItem,
-    simulate,
   }
 }
 

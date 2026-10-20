@@ -5,6 +5,7 @@ import { MAX_ITEM_LEVEL } from "@/types/item"
 import {
   colors,
   fontSize,
+  getGlowStep,
   getGlowStyle,
   radius,
   rarityPalette,
@@ -104,6 +105,7 @@ export const ItemCard = defineComponent({
           props.compact ? compactStyle : undefined,
           getGlowStyle(props.item.level)
         )}
+        data-glow-step={getGlowStep(props.item.level)?.level}
         onClick={handleSelect}
         onKeydown={handleSelectKey}
       >

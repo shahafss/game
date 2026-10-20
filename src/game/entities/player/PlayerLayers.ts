@@ -11,12 +11,6 @@ export interface LayerLocal {
   scaleY: number
 }
 
-export interface GlowAnchor {
-  x: number
-  y: number
-  baseScale: number
-}
-
 const RARITY_TINT: Record<Rarity, number> = {
   common: 0xb5a992,
   uncommon: 0x6ea74a,
@@ -47,11 +41,9 @@ export interface PlayerLayer {
   readonly restX: number
   readonly restY: number
   readonly restRotation: number
-  readonly glowAnchor: GlowAnchor | null
   applyTransform(local: LayerLocal): void
   setTint(color: number): void
   setVisible(visible: boolean): void
-  attachGlowSprite(sprite: Phaser.GameObjects.Sprite | null): void
 }
 
 const asDisplayObject = (
@@ -74,18 +66,14 @@ const makeLayer = (
   restY: number,
   restRotation: number,
   children: Phaser.GameObjects.GameObject[],
-  tintTargets: Phaser.GameObjects.GameObject[],
-  glowAnchor: GlowAnchor | null
+  tintTargets: Phaser.GameObjects.GameObject[]
 ): PlayerLayer => {
-  let glowSprite: Phaser.GameObjects.Sprite | null = null
-
   return {
     kind,
     children,
     restX,
     restY,
     restRotation,
-    glowAnchor,
     applyTransform(local) {
       for (let i = 0; i < children.length; i++) {
         const child = asDisplayObject(children[i])
@@ -97,12 +85,6 @@ const makeLayer = (
         ;(child as unknown as { rotation: number }).rotation =
           baseRot + restRotation + local.rotation
       }
-
-      if (glowSprite && glowSprite.active && glowAnchor) {
-        const sprite = asDisplayObject(glowSprite)
-        sprite.x = glowAnchor.x + restX + local.x
-        sprite.y = glowAnchor.y + restY + local.y
-      }
     },
     setTint(color) {
       for (const target of tintTargets) setFill(target, color)
@@ -111,9 +93,6 @@ const makeLayer = (
       for (let i = 0; i < children.length; i++) {
         asDisplayObject(children[i]).visible = visible
       }
-    },
-    attachGlowSprite(sprite) {
-      glowSprite = sprite
     },
   }
 }
@@ -128,6 +107,36 @@ const pinBase = (
   ;(obj as unknown as { __baseY: number }).__baseY = y
   ;(obj as unknown as { __baseRot: number }).__baseRot = rot
   return obj
+}
+
+/** Half the size of the box, centred on the layer's origin, that holds every child. */
+export interface LayerHalfExtent {
+  halfWidth: number
+  halfHeight: number
+}
+
+interface SizedChild {
+  width: number
+  height: number
+  __baseX: number
+  __baseY: number
+}
+
+/**
+ * The half extent, about the origin, of a layer's children at their pinned rest positions. The
+ * children's own width and height are used (Rectangle and Polygon shapes both have them), so the
+ * result follows each hero's art without a per-hero table. It does not include the stroke or the
+ * animator's bob and sway; the caller adds that margin.
+ */
+export const getLayerHalfExtent = (layer: PlayerLayer): LayerHalfExtent => {
+  let halfWidth = 0
+  let halfHeight = 0
+  for (let index = 0; index < layer.children.length; index++) {
+    const child = layer.children[index] as unknown as SizedChild
+    halfWidth = Math.max(halfWidth, Math.abs(child.__baseX + layer.restX) + child.width / 2)
+    halfHeight = Math.max(halfHeight, Math.abs(child.__baseY + layer.restY) + child.height / 2)
+  }
+  return { halfWidth, halfHeight }
 }
 
 export interface BuiltLayers {
@@ -149,7 +158,7 @@ const buildWarriorLayers = (scene: Phaser.Scene): BuiltLayers => {
     5,
     18
   )
-  const boots = makeLayer("boots", 0, 0, 0, [bootsLeft, bootsRight], [bootsLeft, bootsRight], null)
+  const boots = makeLayer("boots", 0, 0, 0, [bootsLeft, bootsRight], [bootsLeft, bootsRight])
 
   const bodyTorso = pinBase(
     scene.add.rectangle(0, 0, 22, 26, TUNIC_TINT).setStrokeStyle(1, 0x2b0e0e),
@@ -162,7 +171,7 @@ const buildWarriorLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     -14
   )
-  const body = makeLayer("body", 0, 0, 0, [bodyTorso, bodyBelt, bodyFace], [bodyTorso], null)
+  const body = makeLayer("body", 0, 0, 0, [bodyTorso, bodyBelt, bodyFace], [bodyTorso])
 
   const armorChest = pinBase(
     scene.add.rectangle(0, 0, 20, 14, IRON_TINT).setStrokeStyle(1, 0x1a1a1a),
@@ -185,8 +194,7 @@ const buildWarriorLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     0,
     [armorChest, armorPauldronL, armorPauldronR],
-    [armorChest, armorPauldronL, armorPauldronR],
-    { x: 0, y: -2, baseScale: 0.85 }
+    [armorChest, armorPauldronL, armorPauldronR]
   )
 
   const headHelm = pinBase(
@@ -194,7 +202,7 @@ const buildWarriorLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     -18
   )
-  const head = makeLayer("head", 0, 0, 0, [headHelm], [headHelm], null)
+  const head = makeLayer("head", 0, 0, 0, [headHelm], [headHelm])
 
   const all: PlayerLayer[] = [boots, body, armor, head]
   return { boots, armor, body, head, all }
@@ -217,8 +225,7 @@ const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     0,
     [mageBootLeft, mageBootRight],
-    [mageBootLeft, mageBootRight],
-    null
+    [mageBootLeft, mageBootRight]
   )
 
   const mageRobe = pinBase(
@@ -232,18 +239,14 @@ const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     -14
   )
-  const body = makeLayer("body", 0, 0, 0, [mageRobe, mageSash, mageFace], [mageRobe], null)
+  const body = makeLayer("body", 0, 0, 0, [mageRobe, mageSash, mageFace], [mageRobe])
 
   const mageVestment = pinBase(
     scene.add.rectangle(0, 0, 10, 12, MAGE_ACCENT).setStrokeStyle(1, 0x3d1a6e),
     0,
     -1
   )
-  const armor = makeLayer("armor", 0, 0, 0, [mageVestment], [mageVestment], {
-    x: 0,
-    y: -1,
-    baseScale: 0.7,
-  })
+  const armor = makeLayer("armor", 0, 0, 0, [mageVestment], [mageVestment])
 
   const mageHat = pinBase(
     scene.add
@@ -252,7 +255,7 @@ const buildMageLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     -20
   )
-  const head = makeLayer("head", 0, 0, 0, [mageHat], [mageHat], null)
+  const head = makeLayer("head", 0, 0, 0, [mageHat], [mageHat])
 
   const all: PlayerLayer[] = [boots, body, armor, head]
   return { boots, armor, body, head, all }
@@ -275,8 +278,7 @@ const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     0,
     [archerBootLeft, archerBootRight],
-    [archerBootLeft, archerBootRight],
-    null
+    [archerBootLeft, archerBootRight]
   )
 
   const archerTorso = pinBase(
@@ -296,8 +298,7 @@ const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     0,
     [archerTorso, archerBelt, archerFace],
-    [archerTorso],
-    null
+    [archerTorso]
   )
 
   const archerVest = pinBase(
@@ -310,11 +311,7 @@ const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
     -9,
     -8
   )
-  const armor = makeLayer("armor", 0, 0, 0, [archerVest, archerPad], [archerVest, archerPad], {
-    x: 0,
-    y: -2,
-    baseScale: 0.75,
-  })
+  const armor = makeLayer("armor", 0, 0, 0, [archerVest, archerPad], [archerVest, archerPad])
 
   const archerHood = pinBase(
     scene.add
@@ -323,7 +320,7 @@ const buildArcherLayers = (scene: Phaser.Scene): BuiltLayers => {
     0,
     -18
   )
-  const head = makeLayer("head", 0, 0, 0, [archerHood], [archerHood], null)
+  const head = makeLayer("head", 0, 0, 0, [archerHood], [archerHood])
 
   const all: PlayerLayer[] = [boots, body, armor, head]
   return { boots, armor, body, head, all }

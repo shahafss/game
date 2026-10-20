@@ -125,133 +125,258 @@ export const transition = {
   slow: "320ms ease-out",
 } as const
 
-// ─── Enhancement Glow System (M14) ───────────────────────────────────────────
+// ─── Enhancement Glow System (feature 010: one step per level from +6) ──────
 
 /**
- * Tier metadata shared between UI and Phaser.
- * `phaserColor` is the 0xRRGGBB integer used as the additive aura sprite tint.
- * `cssColor` is the rgba string used in box-shadow / drop-shadow.
+ * One glow step. A single table drives the lobby (CSS) and the run (Phaser).
+ *  - `color` is the step's hex colour, `phaserColor` its 0xRRGGBB tint, `cssColor` an rgba string.
+ *  - `blurRem` / `spreadRem` size the static CSS glow; `cssPulseSeconds` is the CSS pulse period
+ *    (`null` = static). The pulse animates only `opacity` and `transform` of a pseudo-element.
+ *  - `scaleMul` and `alphaMax` drive the lobby tile glow; `alphaMin` is also the floor of the
+ *    paper-doll copy's pulse.
+ *  - `durationMs` is one half of the yoyo of the in-run outline tween.
+ *  - `outlineStrengthMin` / `outlineStrengthMax` are the Phaser Glow filter's `outerStrength`
+ *    range for the weapon and armor outline in the run; `outlineRem` is the CSS drop-shadow
+ *    radius of the same outline on the paper doll (research R12).
+ *  - `outerRing` adds a second, wider ring (only the top step).
  */
-export interface GlowTierConfig {
+export interface GlowStep {
+  level: number
+  color: string
   phaserColor: number
   cssColor: string
-  outerStrength: number
-  innerStrength: number
-  distance: number
+  blurRem: number
+  spreadRem: number
+  cssPulseSeconds: number | null
+  scaleMul: number
+  alphaMin: number
+  alphaMax: number
+  durationMs: number
+  outlineStrengthMin: number
+  outlineStrengthMax: number
+  outlineRem: number
+  outerRing: boolean
 }
 
-export const GLOW_TIERS = {
-  none: {
-    phaserColor: 0x000000,
-    cssColor: "transparent",
-    outerStrength: 0,
-    innerStrength: 0,
-    distance: 0,
-  },
-  tier1: {
-    phaserColor: 0xe8e3d0,
-    cssColor: "rgba(232, 227, 208, 0.7)",
-    outerStrength: 1.2,
-    innerStrength: 0.1,
-    distance: 4,
-  },
-  tier2: {
-    phaserColor: 0x4488ff,
-    cssColor: "rgba(68, 136, 255, 0.8)",
-    outerStrength: 2,
-    innerStrength: 0.2,
-    distance: 6,
-  },
-  tier3: {
-    phaserColor: 0xaa55ff,
-    cssColor: "rgba(170, 85, 255, 0.85)",
-    outerStrength: 3,
-    innerStrength: 0.3,
-    distance: 8,
-  },
-  tier4: {
-    phaserColor: 0xffcc22,
-    cssColor: "rgba(255, 204, 34, 0.9)",
-    outerStrength: 4.5,
-    innerStrength: 0.5,
-    distance: 10,
-  },
-} as const satisfies Record<string, GlowTierConfig>
+export const GLOW_FIRST_LEVEL = 6
+export const GLOW_LAST_LEVEL = 15
 
-export type GlowTierKey = keyof typeof GLOW_TIERS
+/** Colour of the anvil's success flash below the first glow level. */
+export const ANVIL_FLASH_NEUTRAL = "rgba(232, 227, 208, 0.7)"
 
-/** Map an item level (0‑10) to its glow tier key. */
-export const getGlowTierKey = (level: number): GlowTierKey => {
-  if (level >= 10) return "tier4"
-  if (level >= 7) return "tier3"
-  if (level >= 4) return "tier2"
-  if (level >= 1) return "tier1"
-  return "none"
+const GLOW_CSS_ALPHA = 0.85
+
+const hexToRgb = (hex: string): [number, number, number] => [
+  parseInt(hex.slice(1, 3), 16),
+  parseInt(hex.slice(3, 5), 16),
+  parseInt(hex.slice(5, 7), 16),
+]
+
+const buildGlowStep = (
+  level: number,
+  color: string,
+  blurRem: number,
+  spreadRem: number,
+  cssPulseSeconds: number | null,
+  scaleMul: number,
+  alphaMin: number,
+  alphaMax: number,
+  durationMs: number,
+  outlineStrengthMin: number,
+  outlineStrengthMax: number,
+  outlineRem: number,
+  outerRing = false
+): GlowStep => {
+  const [red, green, blue] = hexToRgb(color)
+  return {
+    level,
+    color,
+    phaserColor: parseInt(color.slice(1), 16),
+    cssColor: `rgba(${red}, ${green}, ${blue}, ${GLOW_CSS_ALPHA})`,
+    blurRem,
+    spreadRem,
+    cssPulseSeconds,
+    scaleMul,
+    alphaMin,
+    alphaMax,
+    durationMs,
+    outlineStrengthMin,
+    outlineStrengthMax,
+    outlineRem,
+    outerRing,
+  }
 }
+
+/** Levels +6 to +15, in order. Colour shifts and intensity rises with every level. */
+export const GLOW_STEPS: readonly GlowStep[] = [
+  buildGlowStep(6, "#4488FF", 0.5, 0.1, null, 1.08, 0.4, 0.55, 1300, 1.0, 1.5, 0.15),
+  buildGlowStep(7, "#33AAFF", 0.65, 0.13, 2.4, 1.1, 0.45, 0.62, 1200, 1.3, 1.9, 0.18),
+  buildGlowStep(8, "#22CCEE", 0.8, 0.16, 2.2, 1.13, 0.5, 0.68, 1100, 1.6, 2.3, 0.21),
+  buildGlowStep(9, "#22DD99", 0.95, 0.2, 2.0, 1.16, 0.54, 0.73, 1000, 1.9, 2.7, 0.25),
+  buildGlowStep(10, "#AA55FF", 1.1, 0.24, 1.8, 1.19, 0.58, 0.78, 900, 2.2, 3.1, 0.29),
+  buildGlowStep(11, "#CC44FF", 1.3, 0.28, 1.6, 1.22, 0.62, 0.82, 800, 2.5, 3.5, 0.33),
+  buildGlowStep(12, "#FF44CC", 1.5, 0.32, 1.45, 1.26, 0.66, 0.86, 700, 2.8, 3.9, 0.38),
+  buildGlowStep(13, "#FF8833", 1.75, 0.38, 1.3, 1.3, 0.7, 0.89, 600, 3.1, 4.3, 0.44),
+  buildGlowStep(14, "#FFCC22", 2.0, 0.44, 1.15, 1.35, 0.75, 0.93, 520, 3.5, 4.8, 0.5),
+  buildGlowStep(15, "#FFF2A0", 2.4, 0.52, 1.0, 1.4, 0.8, 0.97, 450, 4.0, 5.5, 0.6, true),
+]
+
+/** The glow step of an item level: `null` below +6; levels above +15 clamp to +15. */
+export const getGlowStep = (level: number): GlowStep | null => {
+  if (level < GLOW_FIRST_LEVEL) return null
+  const clamped = Math.min(Math.floor(level), GLOW_LAST_LEVEL)
+  return GLOW_STEPS[clamped - GLOW_FIRST_LEVEL]
+}
+
+/** Colour of the anvil's success flash: neutral below +6, the level's glow colour from +6. */
+export const getAnvilFlashColor = (level: number): string =>
+  getGlowStep(level)?.cssColor ?? ANVIL_FLASH_NEUTRAL
+
+// ─── Hero aura (feature 010 FR-015: steps +11 to +15) ────────────────────────
 
 /**
- * Return the {@link GlowTierConfig} for a given item level.
- * Used by Phaser (postFX) and CSS utilities alike.
+ * One aura step. The run reads the `run*` fields (one additive sprite, yoyo tween of scale and
+ * alpha); the lobby reads the `lobby*` fields (a radial gradient that animates only `opacity` and
+ * `transform`).
  */
-export const getGlowConfig = (level: number): GlowTierConfig => GLOW_TIERS[getGlowTierKey(level)]
+export interface AuraStep {
+  step: number
+  innerColor: string
+  outerColor: string
+  phaserColor: number
+  /** Scale of the run sprite, as a multiple of the hero size. */
+  runScale: number
+  runAlphaMin: number
+  runAlphaMax: number
+  /** One half of the run yoyo. */
+  runPulseMs: number
+  /** Size of the lobby layer in percent of the figure. */
+  lobbySizePercent: number
+  lobbyOpacityMin: number
+  lobbyOpacityMax: number
+  lobbyPulseSeconds: number
+}
 
-// ─── Keyframe animations ──────────────────────────────────────────────────────
-
-const glowPulseBlue = keyframes({
-  "0%, 100%": { boxShadow: "0 0 0.375rem 0.125rem rgba(68, 136, 255, 0.45)" },
-  "50%": { boxShadow: "0 0 1.125rem 0.375rem rgba(68, 136, 255, 0.85)" },
+const buildAuraStep = (
+  step: number,
+  innerColor: string,
+  outerColor: string,
+  runScale: number,
+  runAlphaMin: number,
+  runAlphaMax: number,
+  runPulseMs: number,
+  lobbySizePercent: number,
+  lobbyOpacityMin: number,
+  lobbyOpacityMax: number,
+  lobbyPulseSeconds: number
+): AuraStep => ({
+  step,
+  innerColor,
+  outerColor,
+  phaserColor: parseInt(innerColor.slice(1), 16),
+  runScale,
+  runAlphaMin,
+  runAlphaMax,
+  runPulseMs,
+  lobbySizePercent,
+  lobbyOpacityMin,
+  lobbyOpacityMax,
+  lobbyPulseSeconds,
 })
 
-const glowShimmerPurple = keyframes({
-  "0%": { boxShadow: "0 0 0.625rem 0.125rem rgba(170,  85, 255, 0.55)" },
-  "33%": { boxShadow: "0 0 1.25rem 0.375rem rgba(200, 100, 255, 0.80)" },
-  "66%": { boxShadow: "0 0 0.875rem 0.25rem rgba(130,  60, 220, 0.65)" },
-  "100%": { boxShadow: "0 0 0.625rem 0.125rem rgba(170,  85, 255, 0.55)" },
-})
+/** Steps +11 to +15, in order. An outer colour of "transparent" fades the gradient out. */
+export const AURA_STEPS: readonly AuraStep[] = [
+  buildAuraStep(11, "#CC44FF", "transparent", 1.6, 0.25, 0.4, 1600, 120, 0.3, 0.45, 2.4),
+  buildAuraStep(12, "#FF44CC", "transparent", 1.8, 0.3, 0.48, 1400, 130, 0.35, 0.52, 2.1),
+  buildAuraStep(13, "#FF8833", "#CC44FF", 2.0, 0.35, 0.56, 1200, 140, 0.4, 0.6, 1.8),
+  buildAuraStep(14, "#FFCC22", "#FF8833", 2.2, 0.42, 0.65, 1000, 150, 0.48, 0.7, 1.5),
+  buildAuraStep(15, "#FFF2A0", "#FFCC22", 2.5, 0.5, 0.78, 800, 165, 0.55, 0.85, 1.2),
+]
 
-const glowRadiantGold = keyframes({
-  "0%, 100%": {
-    boxShadow:
-      "0 0 1.25rem 0.375rem rgba(255, 204, 34, 0.65), 0 0 2.625rem 0.75rem rgba(255, 200, 30, 0.25)",
-  },
-  "50%": {
-    boxShadow:
-      "0 0 2.125rem 0.625rem rgba(255, 220, 60, 0.90), 0 0 4.125rem 1.125rem rgba(255, 200, 30, 0.45)",
-  },
-})
+/** The aura step for a step number: `null` outside 11 to 15. */
+export const getAuraStep = (step: number | null): AuraStep | null =>
+  step === null ? null : (AURA_STEPS.find((candidate) => candidate.step === step) ?? null)
 
-// ─── Pre-computed CSS class names (one per tier) ──────────────────────────────
+// ─── Pre-computed CSS class names (one per step) ──────────────────────────────
 
-const glowNoneClass = css({})
-
-const glowTier1Class = css({
-  boxShadow: "0 0 0.625rem 0.125rem rgba(232, 227, 208, 0.55)",
-  border: "0.125rem solid rgba(232, 227, 208, 0.5) !important",
-})
-
-const glowTier2Class = css({
-  animation: `${glowPulseBlue} 2s ease-in-out infinite`,
-  border: "0.125rem solid rgba(68, 136, 255, 0.6) !important",
-})
-
-const glowTier3Class = css({
-  animation: `${glowShimmerPurple} 2.5s ease-in-out infinite`,
-  border: "0.125rem solid rgba(170, 85, 255, 0.7) !important",
-})
-
-const glowTier4Class = css({
-  animation: `${glowRadiantGold} 1.8s ease-in-out infinite`,
-  border: "0.125rem solid rgba(255, 204, 34, 0.85) !important",
-})
+const glowNoneClass = ""
 
 /**
- * Return an Emotion CSS class name that applies the MU-style enhancement glow
- * for the given item level. Safe to use with {@link cx}.
+ * The glow is a static box-shadow on an `::after` overlay. Only the overlay's `opacity` and
+ * `transform` animate (Principle V), so the pulse never repaints a shadow.
+ */
+const buildGlowClass = (step: GlowStep): string => {
+  const shadows = [`0 0 ${step.blurRem}rem ${step.spreadRem}rem ${step.cssColor}`]
+  if (step.outerRing) {
+    shadows.push(`0 0 ${step.blurRem * 2}rem ${step.spreadRem}rem rgba(255, 204, 34, 0.55)`)
+  }
+  const pulse =
+    step.cssPulseSeconds === null
+      ? null
+      : keyframes({
+          "0%, 100%": { opacity: step.alphaMin, transform: "translateZ(0) scale(1)" },
+          "50%": {
+            opacity: 1,
+            transform: `translateZ(0) scale(${1 + (step.scaleMul - 1) / 4})`,
+          },
+        })
+  return css({
+    position: "relative",
+    border: `0.125rem solid ${step.cssColor} !important`,
+    "&::after": {
+      content: '""',
+      position: "absolute",
+      inset: 0,
+      borderRadius: "inherit",
+      pointerEvents: "none",
+      boxShadow: shadows.join(", "),
+      opacity: step.alphaMax,
+      transform: "translateZ(0)",
+      animation: pulse ? `${pulse} ${step.cssPulseSeconds}s ease-in-out infinite` : undefined,
+    },
+  })
+}
+
+const GLOW_CLASSES: readonly string[] = GLOW_STEPS.map(buildGlowClass)
+
+/**
+ * Return an Emotion CSS class name for the item level's glow step, or the empty class below +6.
+ * Safe to use with {@link cx}.
  */
 export const getGlowStyle = (level: number): string => {
-  if (level >= 10) return glowTier4Class
-  if (level >= 7) return glowTier3Class
-  if (level >= 4) return glowTier2Class
-  if (level >= 1) return glowTier1Class
-  return glowNoneClass
+  const step = getGlowStep(level)
+  return step ? GLOW_CLASSES[step.level - GLOW_FIRST_LEVEL] : glowNoneClass
+}
+
+/**
+ * The weapon and armor outline on the paper doll's hero picture (research R12). A copy of
+ * whatever the part draws sits under the plain content and gets this class: a `drop-shadow`
+ * follows the alpha of images and SVG alike. Only the copy's `opacity` animates, from the step's
+ * `alphaMin` to 1 (static at the step without a CSS pulse); `translateZ(0)` keeps it on the GPU.
+ */
+const buildHeroItemGlowClass = (step: GlowStep): string => {
+  const pulse =
+    step.cssPulseSeconds === null
+      ? null
+      : keyframes({
+          "0%, 100%": { opacity: step.alphaMin },
+          "50%": { opacity: 1 },
+        })
+  return css({
+    filter: `drop-shadow(0 0 ${step.outlineRem}rem ${step.color}) drop-shadow(0 0 ${step.outlineRem / 2}rem ${step.color})`,
+    transform: "translateZ(0)",
+    pointerEvents: "none",
+    animation: pulse ? `${pulse} ${step.cssPulseSeconds}s ease-in-out infinite` : undefined,
+  })
+}
+
+const HERO_ITEM_GLOW_CLASSES: readonly string[] = GLOW_STEPS.map(buildHeroItemGlowClass)
+
+/**
+ * The paper-doll outline class of an item level: one precomputed class per step from +6 (levels
+ * above +15 clamp to +15), the empty class below.
+ */
+export const getHeroItemGlowStyle = (level: number): string => {
+  const step = getGlowStep(level)
+  return step ? HERO_ITEM_GLOW_CLASSES[step.level - GLOW_FIRST_LEVEL] : glowNoneClass
 }

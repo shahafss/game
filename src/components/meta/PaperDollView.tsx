@@ -7,7 +7,7 @@ import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
-import { useClassSetCount } from "@/composables/useCharacterStats"
+import { useClassSetCount, useHeroAuraStep } from "@/composables/useCharacterStats"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { ItemTile, SlotIcon, ClassMatchBadge, matchLabelFor } from "@/components/meta/ItemTile"
 import { ClassSetLine } from "@/components/meta/ClassSetLineRow"
@@ -18,6 +18,8 @@ import { PaperDollPart } from "@/components/meta/PaperDollPart"
 import {
   colors,
   fontSize,
+  AURA_STEPS,
+  getAuraStep,
   getGlowStyle,
   radius,
   rarityPalette,
@@ -136,30 +138,74 @@ const HeroComposite = defineComponent({
     weaponItem: { type: Object as () => Item | undefined, default: undefined },
     armorItem: { type: Object as () => Item | undefined, default: undefined },
     heroAccent: { type: String, required: true },
+    /** Aura step 11-15 (feature 010); null shows no aura. */
+    auraStep: { type: Number as unknown as () => number | null, default: null },
   },
   setup(props) {
     return () => {
-      const { weaponItem, armorItem, heroAccent } = props
+      const { weaponItem, armorItem, heroAccent, auraStep } = props
+      const aura = getAuraStep(auraStep)
 
       return (
         <div class={compositeStyle}>
+          {/* Layer -1: hero aura, behind the body */}
+          {aura ? <div class={auraStyleFor(aura.step)} data-aura-step={aura.step} /> : null}
+
           {/* Layer 0: hero body silhouette — always rendered */}
           <PaperDollPart partType="body" heroAccent={heroAccent} />
 
           {/* Layer 1: armor chest-plate */}
-          <PaperDollPart partType="armor" rarity={armorItem?.rarity} itemId={armorItem?.baseId} />
+          <PaperDollPart
+            partType="armor"
+            rarity={armorItem?.rarity}
+            itemId={armorItem?.baseId}
+            level={armorItem?.level}
+          />
 
           {/* Layer 2: weapon — topmost layer */}
           <PaperDollPart
             partType="weapon"
             rarity={weaponItem?.rarity}
             itemId={weaponItem?.baseId}
+            level={weaponItem?.level}
           />
         </div>
       )
     }
   },
 })
+
+/** One precomputed class per aura step. Only `opacity` and `transform` animate. */
+const AURA_CLASSES: Readonly<Record<number, string>> = Object.fromEntries(
+  AURA_STEPS.map((aura) => {
+    const pulse = keyframes({
+      "0%, 100%": {
+        opacity: aura.lobbyOpacityMin,
+        transform: "translate3d(-50%, -50%, 0) scale(0.94)",
+      },
+      "50%": { opacity: aura.lobbyOpacityMax, transform: "translate3d(-50%, -50%, 0) scale(1)" },
+    })
+    return [
+      aura.step,
+      css({
+        position: "absolute",
+        top: "50%",
+        left: "50%",
+        width: `${aura.lobbySizePercent}%`,
+        aspectRatio: "1 / 1",
+        borderRadius: "50%",
+        background: `radial-gradient(circle, ${aura.innerColor} 0%, ${aura.outerColor} 70%)`,
+        pointerEvents: "none",
+        opacity: aura.lobbyOpacityMin,
+        transform: "translate3d(-50%, -50%, 0)",
+        willChange: "transform, opacity",
+        animation: `${pulse} ${aura.lobbyPulseSeconds}s ease-in-out infinite`,
+      }),
+    ]
+  })
+)
+
+const auraStyleFor = (step: number): string => AURA_CLASSES[step] ?? ""
 
 const compositeStyle = css({
   position: "relative",
@@ -240,7 +286,7 @@ const SlotPickerModal = defineComponent({
                       key={item.id}
                       class={[
                         modalItemRowStyle(isEquipped, pal.glow),
-                        !isJewelrySlot && item.level > 0 ? getGlowStyle(item.level) : "",
+                        !isJewelrySlot ? getGlowStyle(item.level) : "",
                       ].join(" ")}
                       onClick={() => (isEquipped ? emit("unequip") : emit("equip", item.id))}
                     >
@@ -303,6 +349,7 @@ export const PaperDollView = defineComponent({
       useEquipWithTransfer()
     const actions = usePlayerActions()
     const classSetCount = useClassSetCount()
+    const heroAuraStep = useHeroAuraStep()
 
     const activeSlot = ref<EquipSlot | null>(null)
 
@@ -384,6 +431,7 @@ export const PaperDollView = defineComponent({
                 <HeroComposite
                   weaponItem={getEquippedItem("weapon")}
                   armorItem={getEquippedItem("armor")}
+                  auraStep={heroAuraStep.value}
                   heroAccent={theme.accent}
                 />
                 <div class={heroNameBannerStyle}>

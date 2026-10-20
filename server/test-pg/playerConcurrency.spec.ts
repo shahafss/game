@@ -54,10 +54,10 @@ describe("player actions on a real Postgres", () => {
     return response.body as PlayerStateDto
   }
 
-  it("lets exactly one of two parallel spends of the last diamond succeed", async () => {
+  it("lets exactly one of two parallel spends of the last gold succeed", async () => {
     const session = await newSession()
     const [firstSword, secondSword] = await grantForTest(pgApp.db, session.accountId, {
-      diamonds: 1,
+      gold: 70,
       items: [
         { baseId: "dex_sword", rarity: "common", level: 0 },
         { baseId: "dex_bow", rarity: "common", level: 0 },
@@ -72,9 +72,9 @@ describe("player actions on a real Postgres", () => {
     const statuses = responses.map((response) => response.status).sort()
     expect(statuses).toEqual([200, 409])
     const refused = responses.find((response) => response.status === 409)
-    expect(refused?.body).toMatchObject({ code: "NOT_ENOUGH_DIAMONDS" })
+    expect(refused?.body).toMatchObject({ code: "NOT_ENOUGH_GOLD" })
     const state = await readState(session)
-    expect(state.diamonds).toBe(0)
+    expect(state.gold).toBe(0)
     const levels = state.inventory.map((item) => item.level).sort()
     expect(levels).toEqual([0, 1])
     const spends = await pgApp.db
@@ -84,10 +84,10 @@ describe("player actions on a real Postgres", () => {
     expect(spends.filter((entry) => entry.reason === "upgrade")).toHaveLength(1)
   })
 
-  it("lets only as many of ten parallel upgrades succeed as the diamonds pay for", async () => {
+  it("lets only as many of ten parallel upgrades succeed as the gold pays for", async () => {
     const session = await newSession()
     const swordIds = await grantForTest(pgApp.db, session.accountId, {
-      diamonds: 3,
+      gold: 210,
       items: Array.from({ length: 10 }, () => ({
         baseId: "dex_sword",
         rarity: "common" as const,
@@ -103,10 +103,10 @@ describe("player actions on a real Postgres", () => {
     expect(responses.filter((response) => response.status === 409)).toHaveLength(7)
     for (const response of responses) {
       if (response.status === 409) {
-        expect(response.body).toMatchObject({ code: "NOT_ENOUGH_DIAMONDS" })
+        expect(response.body).toMatchObject({ code: "NOT_ENOUGH_GOLD" })
       }
     }
-    expect((await readState(session)).diamonds).toBe(0)
+    expect((await readState(session)).gold).toBe(0)
   })
 
   // T069: the row lock puts parallel actions in one real order, so each one gets its own version.
@@ -140,7 +140,7 @@ describe("player actions on a real Postgres", () => {
   it("applies two parallel copies of one request once", async () => {
     const session = await newSession()
     const [swordId] = await grantForTest(pgApp.db, session.accountId, {
-      diamonds: 5,
+      gold: 500,
       items: [{ baseId: "dex_sword", rarity: "common", level: 0 }],
     })
     const requestId = randomUUID()
@@ -156,7 +156,7 @@ describe("player actions on a real Postgres", () => {
     )
     expect(results[0]).toEqual(results[1])
     const state = await readState(session)
-    expect(state.diamonds).toBe(4)
+    expect(state.gold).toBe(430)
     expect(state.inventory[0].level).toBe(1)
   })
 

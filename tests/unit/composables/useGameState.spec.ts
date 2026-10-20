@@ -2,9 +2,11 @@ import { describe, it, expect, vi, beforeEach } from "vitest"
 import { computed, nextTick, toRaw } from "vue"
 import {
   applyServerState,
+  canAfford,
   clearActiveRun,
   clearState,
   finishSelectionIntent,
+  mergeRunGrant,
   refresh,
   restoreServerEquipment,
   setActiveRun,
@@ -104,6 +106,7 @@ describe("applyServerState", () => {
     const dto = buildPlayerStateDto({
       gold: 120,
       diamonds: 7,
+      rareScrolls: 4,
       passivePoints: 3,
       highestWave: 9,
       selectedHeroId: "mage",
@@ -122,6 +125,7 @@ describe("applyServerState", () => {
     const { state } = useGameState()
     expect(state.gold).toBe(120)
     expect(state.diamonds).toBe(7)
+    expect(state.rareScrolls).toBe(4)
     expect(state.passivePoints).toBe(3)
     expect(state.highestWave).toBe(9)
     expect(state.selectedHeroId).toBe("mage")
@@ -861,5 +865,34 @@ describe("snapshot stats with hero level", () => {
 
     expect(hpGain("mage")).toBeCloseTo(30, 6)
     expect(hpGain("warrior")).toBeCloseTo(33, 6)
+  })
+})
+
+// ─── Rare scrolls (feature 010 T004) ───────────────────────────────────────────
+
+describe("rare scrolls", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("canAfford needs all three of gold, diamonds and rare scrolls", () => {
+    seedPlayerState({ gold: 100, diamonds: 2, rareScrolls: 1 })
+
+    expect(canAfford({ gold: 100, diamonds: 2, rareScrolls: 1 })).toBe(true)
+    expect(canAfford({ gold: 101, diamonds: 2, rareScrolls: 1 })).toBe(false)
+    expect(canAfford({ gold: 100, diamonds: 3, rareScrolls: 1 })).toBe(false)
+    expect(canAfford({ gold: 100, diamonds: 2, rareScrolls: 2 })).toBe(false)
+    expect(canAfford({ gold: 100 })).toBe(true)
+  })
+
+  it("mergeRunGrant adds the scrolls of a claim", () => {
+    seedPlayerState({ gold: 10, diamonds: 1, rareScrolls: 2 })
+
+    mergeRunGrant([], 5, 1, 3)
+
+    const { state } = useGameState()
+    expect(state.gold).toBe(15)
+    expect(state.diamonds).toBe(2)
+    expect(state.rareScrolls).toBe(5)
   })
 })

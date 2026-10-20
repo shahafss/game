@@ -27,6 +27,7 @@ import { useConnection } from "@/composables/useConnection"
 interface GameStateContainer {
   gold: number
   diamonds: number
+  rareScrolls: number
   passivePoints: number
   inventory: Item[]
   /** heroId → slot → itemId. Inventory is global; loadouts are per-hero. */
@@ -49,6 +50,7 @@ interface GameStateContainer {
 interface GameStateSnapshot {
   gold: number
   diamonds: number
+  rareScrolls: number
   passivePoints: number
   inventory: Item[]
   /** Current hero's equipped slots — kept flat for Phaser/bridge consumers. */
@@ -70,6 +72,7 @@ type Listener = (snapshot: GameStateSnapshot) => void
 const createBlankState = (): GameStateContainer => ({
   gold: 0,
   diamonds: 0,
+  rareScrolls: 0,
   passivePoints: 0,
   inventory: [],
   heroEquipment: {},
@@ -128,6 +131,7 @@ const toSnapshot = (): GameStateSnapshot => {
   return {
     gold: state.gold,
     diamonds: state.diamonds,
+    rareScrolls: state.rareScrolls,
     passivePoints: state.passivePoints,
     inventory,
     equipped,
@@ -303,6 +307,7 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
   lastAppliedVersion = dto.version
   state.gold = dto.gold
   state.diamonds = dto.diamonds
+  state.rareScrolls = dto.rareScrolls
   state.passivePoints = dto.passivePoints
   state.highestWave = dto.highestWave
   state.hasProgress = dto.hasProgress
@@ -411,7 +416,10 @@ export const findItem = (itemId: ItemId): Item | undefined =>
 export const canAfford = (delta: CurrencyDelta): boolean => {
   const goldCost = delta.gold ?? 0
   const diamondCost = delta.diamonds ?? 0
-  return state.gold >= goldCost && state.diamonds >= diamondCost
+  const scrollCost = delta.rareScrolls ?? 0
+  return (
+    state.gold >= goldCost && state.diamonds >= diamondCost && state.rareScrolls >= scrollCost
+  )
 }
 
 export const findItemOwner = (itemId: ItemId): string | null => {
@@ -433,7 +441,12 @@ const clampAtZero = (n: number): number => (n < 0 ? 0 : n)
  * de-duplicated by id, and a new item joins the active run's locked items (FR-010a) until the
  * server's next state says so itself. The next server state replaces all of it.
  */
-export const mergeRunGrant = (items: Item[], gold: number, diamonds: number): void => {
+export const mergeRunGrant = (
+  items: Item[],
+  gold: number,
+  diamonds: number,
+  rareScrolls: number
+): void => {
   for (const item of items) {
     if (state.inventory.some((owned) => owned.id === item.id)) continue
     state.inventory.push(item)
@@ -443,6 +456,7 @@ export const mergeRunGrant = (items: Item[], gold: number, diamonds: number): vo
   }
   state.gold = clampAtZero(state.gold + gold)
   state.diamonds = clampAtZero(state.diamonds + diamonds)
+  state.rareScrolls = clampAtZero(state.rareScrolls + rareScrolls)
 }
 
 /** The run snapshot the lobby offers to resume (kept in step with the local run record). */

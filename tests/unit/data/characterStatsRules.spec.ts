@@ -45,6 +45,25 @@ describe("characterStats.rules", () => {
     expect(scaled.atk).toBeCloseTo((item.baseStats.atk ?? 0) * 1.5, 2)
   })
 
+  // Guarding (feature 010 T005, SC-006): the scale per level is unchanged, so +15 is 2.5x.
+  it("scales an item at +15 by 2.5x", () => {
+    const base = createItem({
+      id: toItemId("item-base"),
+      baseId: weaponBaseId ?? "",
+      rarity: "common",
+      level: 0,
+    })
+    const maxed = createItem({
+      id: toItemId("item-max"),
+      baseId: weaponBaseId ?? "",
+      rarity: "common",
+      level: 15,
+    })
+
+    expect(LEVEL_SCALE_PER_LEVEL).toBe(0.1)
+    expect(scaleItemStats(maxed).atk).toBeCloseTo((base.baseStats.atk ?? 0) * 2.5, 2)
+  })
+
   it("adds the hero's base stats, its level bonus and the equipped gear to the base stats", () => {
     const hero = getHeroConfig(DEFAULT_HERO_ID)
     const item = createItem({
@@ -64,7 +83,13 @@ describe("characterStats.rules", () => {
     })
 
     expect(stats).toEqual(
-      applyStatBlock(BASE_CHARACTER_STATS, hero?.baseStats ?? {}, levelBonus, scaleItemStats(item), {})
+      applyStatBlock(
+        BASE_CHARACTER_STATS,
+        hero?.baseStats ?? {},
+        levelBonus,
+        scaleItemStats(item),
+        {}
+      )
     )
   })
 
@@ -197,7 +222,8 @@ describe("class set bonus", () => {
       const sword = piece("dex_sword")
       const helm = piece("plate_helm")
       const robe = piece("cloth_robe")
-      const amulet = Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === "amulet") ?? ""
+      const amulet =
+        Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === "amulet") ?? ""
       const charm = piece(amulet)
 
       const gain = gearStats("warrior", [sword, helm])
@@ -218,23 +244,37 @@ describe("class set bonus", () => {
     })
 
     it("raises the five-piece plate set by 30% per piece", () => {
-      const set = ["dex_sword", "plate_cuirass", "plate_helm", "plate_gauntlets", "plate_greaves"].map((baseId) =>
-        piece(baseId)
-      )
+      const set = [
+        "dex_sword",
+        "plate_cuirass",
+        "plate_helm",
+        "plate_gauntlets",
+        "plate_greaves",
+      ].map((baseId) => piece(baseId))
 
       const gain = gearStats("warrior", set)
 
       for (const key of STAT_KEYS) {
-        const expected = set.reduce((sum, item) => sum + round2((item.baseStats[key] ?? 0) * 1.3), 0)
+        const expected = set.reduce(
+          (sum, item) => sum + round2((item.baseStats[key] ?? 0) * 1.3),
+          0
+        )
         expect(gain[key], key).toBeCloseTo(expected, 6)
       }
-      expect(gain.hp).toBeCloseTo(round2(50 * 1.3) + round2(30 * 1.3) + round2(10 * 1.3) + round2(20 * 1.3), 6)
+      expect(gain.hp).toBeCloseTo(
+        round2(50 * 1.3) + round2(30 * 1.3) + round2(10 * 1.3) + round2(20 * 1.3),
+        6
+      )
     })
 
     it("gives the Mage exactly the items' normal stats for the same five plate pieces", () => {
-      const set = ["dex_sword", "plate_cuirass", "plate_helm", "plate_gauntlets", "plate_greaves"].map((baseId) =>
-        piece(baseId)
-      )
+      const set = [
+        "dex_sword",
+        "plate_cuirass",
+        "plate_helm",
+        "plate_gauntlets",
+        "plate_greaves",
+      ].map((baseId) => piece(baseId))
 
       const gain = gearStats("mage", set)
 

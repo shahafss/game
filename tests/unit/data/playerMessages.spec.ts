@@ -8,7 +8,9 @@ import type { ActionErrorKind } from "@/data/playerMessages"
 describe("playerMessageFor", () => {
   const REFUSALS: ActionErrorKind[] = [
     "ITEM_NOT_FOUND",
+    "NOT_ENOUGH_GOLD",
     "NOT_ENOUGH_DIAMONDS",
+    "NOT_ENOUGH_SCROLLS",
     "NOT_ENOUGH_POINTS",
     "NODE_LOCKED",
     "STAGE_LOCKED",
@@ -23,6 +25,11 @@ describe("playerMessageFor", () => {
     expect(message.length).toBeGreaterThan(0)
     expect(message).not.toBe(playerMessageFor("INTERNAL"))
     expect(message).not.toContain(kind)
+  })
+
+  it("words the two new currency refusals (feature 010)", () => {
+    expect(playerMessageFor("NOT_ENOUGH_GOLD")).toBe("Not enough gold.")
+    expect(playerMessageFor("NOT_ENOUGH_SCROLLS")).toBe("Not enough rare scrolls.")
   })
 
   it("uses a different text for each refusal", () => {
