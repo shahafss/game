@@ -48,8 +48,8 @@ const PassiveSkillNodeCard = defineComponent({
 
 // ─── Main component ──────────────────────────────────────────────────────────
 
-export const CharacterUpgradesView = defineComponent({
-  name: "CharacterUpgradesView",
+export const SkillTreeView = defineComponent({
+  name: "SkillTreeView",
   setup() {
     const tree = usePassiveSkillTree()
     const actions = usePlayerActions()
@@ -123,7 +123,7 @@ export const CharacterUpgradesView = defineComponent({
           <div class={headerStyle}>
             <div>
               <h1 class={titleStyle}>Passive Skill Tree</h1>
-              <p class={subtitleStyle}>Invest points earned from runs into permanent upgrades.</p>
+              <p class={subtitleStyle}>Invest points earned from runs into permanent skills.</p>
             </div>
             <div class={pointsBadgeStyle}>
               <span class={pointsIconStyle}>✦</span>

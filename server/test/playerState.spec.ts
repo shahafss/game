@@ -129,6 +129,8 @@ describe("PlayerStateService", () => {
         gold: 0,
         diamonds: 0,
         rareScrolls: 0,
+        enhancementStones: 0,
+        purityStones: 0,
         passivePoints: 0,
         highestWave: 0,
         selectedHeroId: DEFAULT_HERO_ID,
@@ -152,6 +154,39 @@ describe("PlayerStateService", () => {
       const dto = await service.toDto(accountId)
 
       expect(dto.rareScrolls).toBe(7)
+    })
+
+    // Feature 011 T005
+    it("reports the stored enhancement stone and purity stone balances", async () => {
+      const accountId = await stateAccount()
+      await grantForTest(testApp.db, accountId, { enhancementStones: 4, purityStones: 2 })
+
+      const dto = await service.toDto(accountId)
+
+      expect(dto.enhancementStones).toBe(4)
+      expect(dto.purityStones).toBe(2)
+    })
+
+    it("leaves options out of an item stored with none and carries them when there are some", async () => {
+      const accountId = await stateAccount()
+      const [plainId, enhancedId] = await grantForTest(testApp.db, accountId, {
+        items: [
+          { baseId: "dex_sword", rarity: "common" },
+          { baseId: "dex_sword", rarity: "common" },
+        ],
+      })
+      await testApp.db
+        .update(items)
+        .set({ options: [{ kind: "lifesteal", value: 0.8 }] })
+        .where(eq(items.id, enhancedId))
+
+      const dto = await service.toDto(accountId)
+
+      const plain = dto.inventory.find((item) => item.id === plainId)
+      const enhanced = dto.inventory.find((item) => item.id === enhancedId)
+      expect(plain).toBeDefined()
+      expect("options" in (plain ?? {})).toBe(false)
+      expect(enhanced?.options).toEqual([{ kind: "lifesteal", value: 0.8 }])
     })
 
     it("reports player_states.version as a number (T069)", async () => {

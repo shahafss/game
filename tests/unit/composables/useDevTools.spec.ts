@@ -58,6 +58,21 @@ describe("useDevTools grant and reset", () => {
     expect(useGameState().state.gold).toBe(500)
   })
 
+  // Feature 011 T006
+  it("forwards a stone grant and applies the returned balances", async () => {
+    runApi.devGrant.mockResolvedValue({
+      ok: true,
+      data: buildPlayerStateDto({ enhancementStones: 5, purityStones: 2 }),
+    })
+
+    const applied = await useDevTools().grant({ enhancementStones: 5, purityStones: 2 })
+
+    expect(runApi.devGrant).toHaveBeenCalledWith({ enhancementStones: 5, purityStones: 2 })
+    expect(applied).toBe(true)
+    expect(useGameState().state.enhancementStones).toBe(5)
+    expect(useGameState().state.purityStones).toBe(2)
+  })
+
   it("applies the starting state a reset returns", async () => {
     resetPlayerState({ gold: 900 })
     runApi.devReset.mockResolvedValue({ ok: true, data: buildPlayerStateDto({ gold: 0 }) })

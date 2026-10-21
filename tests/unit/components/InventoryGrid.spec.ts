@@ -10,7 +10,11 @@ import { toItemId } from "@/types/ids"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
 import type { Item } from "@/types/item"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 // Feature 007 T070 (FR-028): while an equipment request is in flight the inventory looks disabled,
 // not only marked with an attribute.
@@ -115,7 +119,10 @@ describe("InventoryGrid with an item from a running run", () => {
 
   it("does not select the tile on a tap and shows the message beside it", async () => {
     seedLocked()
-    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
 
     await mountedWrapper.get('[role="button"]').trigger("click")
 
@@ -125,7 +132,10 @@ describe("InventoryGrid with an item from a running run", () => {
 
   const tapLockedTileAt = async (tileTop: number, tileHeight: number): Promise<HTMLElement> => {
     seedLocked()
-    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
     const tile = mountedWrapper.get('[role="button"]')
     vi.spyOn(tile.element, "getBoundingClientRect").mockReturnValue({
       left: 20,
@@ -139,7 +149,9 @@ describe("InventoryGrid with an item from a running run", () => {
       toJSON: () => ({}),
     })
     await tile.trigger("click")
-    const bubble = document.body.querySelector<HTMLElement>('[data-component="locked-item-message"]')
+    const bubble = document.body.querySelector<HTMLElement>(
+      '[data-component="locked-item-message"]'
+    )
     if (!bubble) throw new Error("locked item message not shown")
     return bubble
   }
@@ -159,7 +171,10 @@ describe("InventoryGrid with an item from a running run", () => {
 
   it("closes the message when the player taps elsewhere", async () => {
     seedLocked()
-    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
     await mountedWrapper.get('[role="button"]').trigger("click")
 
     document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
@@ -171,7 +186,10 @@ describe("InventoryGrid with an item from a running run", () => {
   it("closes the message by itself after a few seconds", async () => {
     vi.useFakeTimers()
     seedLocked()
-    mountedWrapper = mount(InventoryGrid, { props: { showControls: true }, attachTo: document.body })
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
     await mountedWrapper.get('[role="button"]').trigger("click")
     expect(document.body.textContent).toContain(playerMessageFor("ITEM_IN_RUN"))
 
@@ -292,5 +310,66 @@ describe("InventoryGrid class match markers", () => {
     expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
       "Matches Archer"
     )
+  })
+})
+
+// Feature 011 T011 (FR-018): in Enhance mode the tiles that can't take a stone are dimmed.
+describe("InventoryGrid enhance mode", () => {
+  const helm = createItem({
+    id: toItemId("e-helm"),
+    baseId: "plate_helm",
+    rarity: "common",
+    level: 0,
+  })
+  const ring = createItem({
+    id: toItemId("e-ring"),
+    baseId: "dex_ring",
+    rarity: "common",
+    level: 0,
+  })
+  const amulet = createItem({
+    id: toItemId("e-amulet"),
+    baseId: "dex_amulet",
+    rarity: "common",
+    level: 0,
+  })
+
+  it("marks amulet and ring tiles data-enhanceable=false and the rest true", () => {
+    seedPlayerState({ inventory: [helm, ring, amulet] })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, enhanceMode: true } })
+
+    const tiles = mountedWrapper.findAll("[data-enhanceable]")
+    expect(tiles).toHaveLength(3)
+    expect(tiles.filter((tile) => tile.attributes("data-enhanceable") === "false")).toHaveLength(2)
+    expect(tiles.filter((tile) => tile.attributes("data-enhanceable") === "true")).toHaveLength(1)
+  })
+
+  // Review follow-up (T011): a tile's own opacity ("In Use" is 0.72) must not hide the dim.
+  it("dims a jewelry tile to 0.4 even when another hero wears it", () => {
+    seedPlayerState({ inventory: [helm, ring], heroEquipment: { mage: { ring: ring.id } } })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, enhanceMode: true } })
+
+    const ringTile = mountedWrapper.get('[data-enhanceable="false"]')
+    expect(ringTile.text()).toContain("In Use")
+    // jsdom does not resolve the cascade for `!important`, so the injected rule is read directly:
+    // the class the grid adds must beat the tile's own opacity.
+    const rules = [...document.styleSheets].flatMap((sheet) =>
+      [...sheet.cssRules].map((rule) => rule.cssText)
+    )
+    const dimClasses = ringTile
+      .classes()
+      .filter((name) =>
+        rules.some(
+          (rule) => rule.startsWith(`.${name}`) && /opacity:\s*0\.4\s*!important/.test(rule)
+        )
+      )
+    expect(dimClasses).toHaveLength(1)
+  })
+
+  it("adds no marker outside enhance mode", () => {
+    seedPlayerState({ inventory: [helm, ring, amulet] })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    expect(mountedWrapper.find("[data-enhanceable]").exists()).toBe(false)
   })
 })

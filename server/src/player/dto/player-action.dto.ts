@@ -65,6 +65,16 @@ export class DismantleItemActionDto {
   @LowerCaseId() @IsUUID() itemId!: string
 }
 
+export class EnhanceItemActionDto {
+  @Equals("enhanceItem") type!: "enhanceItem"
+  @LowerCaseId() @IsUUID() itemId!: string
+}
+
+export class ResetItemOptionsActionDto {
+  @Equals("resetItemOptions") type!: "resetItemOptions"
+  @LowerCaseId() @IsUUID() itemId!: string
+}
+
 // What an action of an unknown (or missing) type is parsed as: it only fails on its type.
 export class UnknownActionDto {
   @IsIn([]) type!: string
@@ -79,6 +89,8 @@ export type PlayerActionDto =
   | UnlockSkillNodeActionDto
   | UpgradeItemActionDto
   | DismantleItemActionDto
+  | EnhanceItemActionDto
+  | ResetItemOptionsActionDto
 
 const ACTION_SUBTYPES = [
   { value: EquipActionDto, name: "equip" },
@@ -89,6 +101,8 @@ const ACTION_SUBTYPES = [
   { value: UnlockSkillNodeActionDto, name: "unlockSkillNode" },
   { value: UpgradeItemActionDto, name: "upgradeItem" },
   { value: DismantleItemActionDto, name: "dismantleItem" },
+  { value: EnhanceItemActionDto, name: "enhanceItem" },
+  { value: ResetItemOptionsActionDto, name: "resetItemOptions" },
 ]
 
 export class PlayerActionRequestDto {

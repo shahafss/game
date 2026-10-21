@@ -23,6 +23,7 @@ export const installGameplaySync = (): (() => void) => {
       stats: snapshot.stats,
       inventory: snapshot.inventory,
       equipped: snapshot.equipped,
+      effects: snapshot.effects,
     })
   })
 

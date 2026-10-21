@@ -8,6 +8,7 @@ import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock } from "@/types/charact
 import { computePassiveBonus } from "@/data/passiveSkills.config"
 import { getItemClassHero } from "@/data/items.catalog"
 import { CLASS_SET_SLOTS, classSetBonusFor, countClassSetPieces } from "@/data/classSet.rules"
+import { applyItemOptionsToStats, computeItemOptionTotals } from "@/data/itemOptions.rules"
 
 /**
  * Each level multiplies an item's baseStats by this factor.
@@ -39,6 +40,8 @@ export interface StatsContext {
   heroBaseStats?: StatBlock
   /** Stat gain from the hero's level, merged between the archetype bonus and gear. */
   heroLevelBonus?: StatBlock
+  /** Leaves the equipped items' options out (feature 011), for the breakdown's "from options" column. */
+  ignoreItemOptions?: boolean
 }
 
 const findItemById = (inventory: readonly Item[], id: ItemId | undefined): Item | undefined => {
@@ -66,5 +69,17 @@ export const computeCharacterStats = (context: StatsContext): CharacterStats => 
   const heroLevelBonus: StatBlock = context.heroLevelBonus ?? {}
   const passiveBonus = context.skillTree ? computePassiveBonus(context.skillTree) : {}
 
-  return applyStatBlock(BASE_CHARACTER_STATS, heroBonus, heroLevelBonus, ...gearMods, passiveBonus)
+  const stats = applyStatBlock(
+    BASE_CHARACTER_STATS,
+    heroBonus,
+    heroLevelBonus,
+    ...gearMods,
+    passiveBonus
+  )
+  if (context.ignoreItemOptions) return stats
+  // Options come last (research R3): a percentage of the total from every permanent source.
+  return applyItemOptionsToStats(
+    stats,
+    computeItemOptionTotals(context.inventory, context.equipped)
+  )
 }

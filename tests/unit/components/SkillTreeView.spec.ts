@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { mount, flushPromises } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
+import { SkillTreeView } from "@/components/meta/SkillTreeView"
 import { useGameState } from "@/composables/useGameState"
 import { PASSIVE_SKILL_NODES } from "@/data/passiveSkills.config"
 import { playerMessageFor } from "@/data/playerMessages"
@@ -29,7 +29,7 @@ afterEach(() => {
 })
 
 const openUnlockPanel = async (): Promise<VueWrapper> => {
-  mountedWrapper = mount(CharacterUpgradesView)
+  mountedWrapper = mount(SkillTreeView)
   // Select the first node (vitality_1, no prerequisite): its unlock button appears.
   const firstNode = PASSIVE_SKILL_NODES.find((node) => node.id === "vitality_1")
   await mountedWrapper.get(`[aria-label="${firstNode?.name}: available"]`).trigger("click")
@@ -39,7 +39,7 @@ const openUnlockPanel = async (): Promise<VueWrapper> => {
 const unlockButton = (wrapper: VueWrapper) =>
   wrapper.findAll("button").find((button) => button.text().startsWith("Unlock"))
 
-describe("CharacterUpgradesView unlock", () => {
+describe("SkillTreeView unlock", () => {
   it("disables the button and marks it pending while the request is in flight", async () => {
     let answerRequest: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
     sendActionMock.mockReturnValue(

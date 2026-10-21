@@ -48,7 +48,13 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
   },
 
   gearDrops: {
-    getDropIndices: vi.fn(() => ({ nextGearDropIndex: 3, nextEliteDropIndex: 1 })),
+    getDropIndices: vi.fn(() => ({
+      nextGearDropIndex: 3,
+      nextEliteDropIndex: 1,
+      nextStoneDropIndex: 2,
+      nextPurityDropIndex: 1,
+    })),
+    forEachAliveStoneDrop: vi.fn(),
     forEachAliveDrop: vi.fn((cb: (item: Item, x: number, y: number, dropKind: GearDropKind, dropIndex: number, wave: number) => void) => {
       const fakeItem: Item = {
         id: "item-drop-1" as ItemId,
@@ -217,8 +223,14 @@ describe("buildHeartbeatSnapshot", () => {
       enemies: { all: [] },
       xpSystem: { forEachAliveGem: vi.fn() },
       gearDrops: {
-        getDropIndices: vi.fn(() => ({ nextGearDropIndex: 0, nextEliteDropIndex: 0 })),
+        getDropIndices: vi.fn(() => ({
+          nextGearDropIndex: 0,
+          nextEliteDropIndex: 0,
+          nextStoneDropIndex: 0,
+          nextPurityDropIndex: 0,
+        })),
         forEachAliveDrop: vi.fn(),
+        forEachAliveStoneDrop: vi.fn(),
       },
       bossDir: {
         getNextChestIndex: vi.fn(() => 0),
@@ -248,5 +260,56 @@ describe("buildHeartbeatSnapshot", () => {
     expect(snap.difficulty).toBe("normal")
     expect(snap.elapsedTime).toBe(30000)
     expect(snap.collectedGold).toBe(75)
+  })
+})
+
+// Feature 011 T017 (research R13): stone drops and their counters are part of the snapshot.
+describe("buildHeartbeatSnapshot stones", () => {
+  const stoneContext = (): HeartbeatSnapshotContext => {
+    const base = makeContext()
+    return {
+      ...base,
+      gearDrops: {
+        ...base.gearDrops,
+        forEachAliveStoneDrop: vi.fn(
+          (
+            cb: (
+              material: "enhancementStone" | "purityStone",
+              x: number,
+              y: number,
+              dropKind: "stone" | "purity",
+              dropIndex: number,
+              wave: number
+            ) => void
+          ) => {
+            cb("enhancementStone", 10, 20, "stone", 1, 5)
+            cb("purityStone", -3, 4, "purity", 0, 6)
+          }
+        ),
+      },
+    }
+  }
+
+  it("writes every alive stone drop into loot with its identity and no item", () => {
+    const snap = buildHeartbeatSnapshot(stoneContext())
+
+    const stones = snap.loot.filter((entry) => entry.type === "stone")
+    expect(stones).toEqual([
+      { type: "stone", material: "enhancementStone", x: 10, y: 20, dropIndex: 1, wave: 5 },
+      { type: "stone", material: "purityStone", x: -3, y: 4, dropIndex: 0, wave: 6 },
+    ])
+  })
+
+  it("saves the stone and Purity counters", () => {
+    const snap = buildHeartbeatSnapshot(makeContext())
+
+    expect(snap.nextStoneDropIndex).toBe(2)
+    expect(snap.nextPurityDropIndex).toBe(1)
+  })
+
+  it("round-trips a stone loot entry through JSON", () => {
+    const snap = buildHeartbeatSnapshot(stoneContext())
+
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
   })
 })

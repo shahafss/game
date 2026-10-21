@@ -140,3 +140,33 @@ describe("ItemTile upgrade glow", () => {
     expect(appliedStyles(at7)).not.toContain(glowBorderOf(6))
   })
 })
+
+// Feature 011 T010 (FR-015): an enhanced item is recognisable on its tile.
+describe("ItemTile option pip", () => {
+  it("shows a pip with the option count on an enhanced item", () => {
+    const item: Item = {
+      ...buildItem("plate_helm", "helmet"),
+      options: [
+        { kind: "atkPct", value: 7 },
+        { kind: "lifesteal", value: 0.8 },
+      ],
+    }
+    mountedWrapper = mount(ItemTile, { props: { item } })
+
+    const pip = mountedWrapper.get('[data-testid="item-option-pip"]')
+    expect(pip.attributes("data-option-count")).toBe("2")
+  })
+
+  it("shows no pip on an item without options", () => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet") } })
+
+    expect(mountedWrapper.find('[data-testid="item-option-pip"]').exists()).toBe(false)
+  })
+
+  it("shows no pip for an empty options list", () => {
+    const item: Item = { ...buildItem("plate_helm", "helmet"), options: [] }
+    mountedWrapper = mount(ItemTile, { props: { item } })
+
+    expect(mountedWrapper.find('[data-testid="item-option-pip"]').exists()).toBe(false)
+  })
+})

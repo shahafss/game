@@ -60,7 +60,7 @@ export const LevelUpModal = defineComponent({
             <div class={headerStyle}>
               <div class={levelBadgeStyle}>⚔ LEVEL UP</div>
               <h2 class={titleStyle}>Choose Your Power</h2>
-              <p class={subtitleStyle}>Select a skill to enhance your warrior</p>
+              <p class={subtitleStyle}>Select a skill to strengthen your warrior</p>
             </div>
 
             {/* Cards */}

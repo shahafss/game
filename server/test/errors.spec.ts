@@ -133,6 +133,12 @@ describe("HTTP plumbing", () => {
     "STAGE_LOCKED",
     "MAX_LEVEL",
     "INVALID_ACTION",
+    // Feature 011 T005: without an entry in the filter's code list these would come out as INTERNAL.
+    "NOT_ENOUGH_STONES",
+    "NOT_ENOUGH_PURITY_STONES",
+    "ITEM_NOT_ENHANCEABLE",
+    "ITEM_ALREADY_ENHANCED",
+    "ITEM_NOT_ENHANCED",
   ])("passes the %s error code through unchanged", async (code) => {
     const response = await testApp.http.get(`/__test/coded/${code}`)
     expect(response.status).toBe(409)

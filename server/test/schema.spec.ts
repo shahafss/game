@@ -294,6 +294,23 @@ describe("player-state schema invariants (feature 007)", () => {
       )
     })
 
+    // Feature 011 T005: both stone balances work like rare scrolls.
+    it.each([["enhancement_stones"], ["purity_stones"]])(
+      "defaults %s to 0 and refuses -1",
+      async (column) => {
+        const accountId = await insertGuest()
+        await insertState(accountId)
+        const result = await testDb.db.execute(
+          sql.raw(`SELECT ${column} AS balance FROM player_states`)
+        )
+        expect((result.rows[0] as { balance: number }).balance).toBe(0)
+        await expectViolation(
+          testDb.db.execute(sql.raw(`UPDATE player_states SET ${column} = -1`)),
+          CHECK_VIOLATION
+        )
+      }
+    )
+
     it("has a version that starts at 0 and cannot be null (T069)", async () => {
       const accountId = await insertGuest()
       await insertState(accountId)
@@ -374,6 +391,22 @@ describe("player-state schema invariants (feature 007)", () => {
       await insertItem(await insertGuest(), { equippedHeroId: "warrior", slot: "weapon" })
     })
 
+    // Feature 011 T005: options default to an empty list (existing items are not enhanced).
+    it("defaults options to an empty list and keeps stored options", async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId)
+      const result = await testDb.db.execute(sql`SELECT options FROM items`)
+      expect((result.rows[0] as { options: unknown }).options).toEqual([])
+
+      await testDb.db.execute(
+        sql`UPDATE items SET options = '[{"kind":"atkPct","value":7}]'::jsonb`
+      )
+      const updated = await testDb.db.execute(sql`SELECT options FROM items`)
+      expect((updated.rows[0] as { options: unknown }).options).toEqual([
+        { kind: "atkPct", value: 7 },
+      ])
+    })
+
     it("allows any number of unequipped items in the same slot", async () => {
       const accountId = await insertGuest()
       await insertItem(accountId)
@@ -442,6 +475,15 @@ describe("player-state schema invariants (feature 007)", () => {
       )
     })
 
+    // Feature 011 T005: stones that drop from enemies have their own claim kinds.
+    it("accepts the stone and purity claim kinds", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId, { kind: "stone", claimKey: 0 })
+      await insertClaim(runId, accountId, { kind: "purity", claimKey: 0 })
+      expect(await count("run_claims")).toBe(2)
+    })
+
     it("makes (run, kind, claim_key) unique, with its own counter per kind", async () => {
       const accountId = await insertGuest()
       const runId = await insertRun(accountId)
@@ -477,6 +519,8 @@ describe("player-state schema invariants (feature 007)", () => {
         "dismantle",
         "skill_node",
         "dev",
+        "enhance",
+        "reset_options",
       ]) {
         await insertLedger(accountId, { reason })
       }
@@ -487,10 +531,25 @@ describe("player-state schema invariants (feature 007)", () => {
         "upgrade_failed",
         "dismantled",
         "removed",
+        "enhanced",
+        "options_reset",
       ]) {
         await insertLedger(accountId, { itemChange, itemId: randomUUID() })
       }
-      expect(await count("ledger_entries")).toBe(14)
+      // Feature 011 added two reasons (enhance, reset_options) and two item changes.
+      expect(await count("ledger_entries")).toBe(18)
+    })
+
+    it("defaults both stone deltas to 0", async () => {
+      const accountId = await insertGuest()
+      await insertLedger(accountId)
+      const result = await testDb.db.execute(
+        sql`SELECT enhancement_stones_delta, purity_stones_delta FROM ledger_entries`
+      )
+      expect(result.rows[0]).toMatchObject({
+        enhancement_stones_delta: 0,
+        purity_stones_delta: 0,
+      })
     })
 
     it("defaults rare_scrolls_delta to 0", async () => {

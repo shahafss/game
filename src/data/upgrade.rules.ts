@@ -1,12 +1,7 @@
 // Upgrade and dismantle rules (feature 007, research R2; two rolls and the per-level table in
 // feature 010). Pure: the rolls come in as parameters (the game and the tests pass them, the server
 // draws them), and the caller stores the result and charges the cost.
-import {
-  DISMANTLE_RARE_SCROLL_CHANCE,
-  computeDismantleRefund,
-  getUpgradeStep,
-  isDismantleScrollEligible,
-} from "@/data/upgrade.config"
+import { computeDismantleRefund, getUpgradeStep } from "@/data/upgrade.config"
 import type { Item } from "@/types/item"
 
 /** What one attempt costs, whether it succeeds or fails. */
@@ -63,19 +58,12 @@ export const applyUpgradeRoll = (
   }
 }
 
-/** What a dismantled item gives back; `rareScrolls` is 0 or 1. */
+/** What a dismantled item gives back: gold and diamonds only (FR-019a, no scroll or stone). */
 export interface DismantleRefund {
   gold: number
   diamonds: number
-  rareScrolls: number
 }
 
-/**
- * The refund for dismantling `item`. `scrollRoll` is in [0, 1): an eligible item (+8 or higher, or
- * legendary) gives one rare scroll when it is strictly below the chance. An ineligible item never
- * does, so the caller needs to draw the roll only when `isDismantleScrollEligible` is true.
- */
-export const dismantle = (item: Item, scrollRoll: number): DismantleRefund => ({
-  ...computeDismantleRefund(item.rarity, item.level, item.investedDiamonds),
-  rareScrolls: isDismantleScrollEligible(item) && scrollRoll < DISMANTLE_RARE_SCROLL_CHANCE ? 1 : 0,
-})
+/** The refund for dismantling `item`. */
+export const dismantle = (item: Item): DismantleRefund =>
+  computeDismantleRefund(item.rarity, item.level, item.investedDiamonds)

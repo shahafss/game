@@ -17,6 +17,7 @@ const item: Item = {
 const buildGearDrops = () => ({
   spawnDebugItemAt: vi.fn(),
   spawnNextRegularDropAt: vi.fn(),
+  spawnNextStoneDropAt: vi.fn(),
 })
 
 describe("spawnDebugGearDrop", () => {
@@ -36,5 +37,27 @@ describe("spawnDebugGearDrop", () => {
 
     expect(gearDrops.spawnNextRegularDropAt).toHaveBeenCalledWith(10, 20, 4)
     expect(gearDrops.spawnDebugItemAt).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 011 T017: the DEV hook also spawns the run's next stone or Purity drop.
+describe("spawnDebugGearDrop stone kinds", () => {
+  it.each(["stone", "purity"] as const)("spawns the next %s drop of the run", (kind) => {
+    const gearDrops = buildGearDrops()
+
+    spawnDebugGearDrop(gearDrops, 10, 20, 4, undefined, kind)
+
+    expect(gearDrops.spawnNextStoneDropAt).toHaveBeenCalledWith(10, 20, kind, 4)
+    expect(gearDrops.spawnNextRegularDropAt).not.toHaveBeenCalled()
+    expect(gearDrops.spawnDebugItemAt).not.toHaveBeenCalled()
+  })
+
+  it("keeps spawning gear when the kind is gear or missing", () => {
+    const gearDrops = buildGearDrops()
+
+    spawnDebugGearDrop(gearDrops, 1, 2, 3, undefined, "gear")
+
+    expect(gearDrops.spawnNextRegularDropAt).toHaveBeenCalledWith(1, 2, 3)
+    expect(gearDrops.spawnNextStoneDropAt).not.toHaveBeenCalled()
   })
 })

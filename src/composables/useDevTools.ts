@@ -44,7 +44,7 @@ const claimDebugItem = async (runId: string, item: DevClaimDebugItemRequest): Pr
     const result = await devClaimDebugItem(runId, item)
     warnDevFailure("claim debug item", result)
     if (!result.ok || result.data.repeat || epoch !== getStateEpoch()) return
-    mergeRunGrant(result.data.items, result.data.gold, result.data.diamonds, 0)
+    mergeRunGrant(result.data.items, result.data.gold, result.data.diamonds, 0, 0, 0)
   } catch (error) {
     console.warn("[dev tools] claim debug item failed", error)
   }

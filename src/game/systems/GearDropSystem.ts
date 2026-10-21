@@ -5,11 +5,24 @@ import { GearDrop } from "@/game/entities/GearDrop"
 import { createItem } from "@/data/itemFactory"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
-import { GEAR_DROP_CHANCE_ELITE, GEAR_DROP_CHANCE_REGULAR, rollGearDrop } from "@/data/loot.rules"
+import {
+  GEAR_DROP_CHANCE_ELITE,
+  GEAR_DROP_CHANCE_REGULAR,
+  purityDropChance,
+  rollGearDrop,
+  stoneDropChance,
+} from "@/data/loot.rules"
+import type { EnemyArchetype } from "@/data/waves.config"
 import type { Item } from "@/types/item"
 import { toItemId } from "@/types/ids"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
-import type { GearDropIdentity, GearDropKind, LootCollectedCallback } from "@/types/save"
+import type {
+  GearDropIdentity,
+  GearDropKind,
+  LootCollectedCallback,
+  StoneDropKind,
+  StoneMaterial,
+} from "@/types/save"
 import {
   CHEST_SPILL_DURATION_MS,
   CHEST_SPILL_MAX_DISTANCE,
@@ -36,10 +49,30 @@ export interface GearDropSystemOptions {
   onLootCollected: LootCollectedCallback
   /** The run's seed: the k-th drop of a kind is rolled from it and k (research R3). */
   runSeed: string
-  /** The run's drop-chance stream: decides only whether a kill drops something. */
+  /** The run's drop-chance stream: decides only whether a kill drops gear. */
   dropChance: Rng
-  /** Where the drop counters continue on a resumed run. Omitted: both start at 0. */
-  initialDropIndices?: { nextGearDropIndex: number; nextEliteDropIndex: number }
+  /**
+   * The run's stone stream (feature 011): every non-boss kill draws twice from it, the Enhancement
+   * Stone first and then the Purity Stone, whatever the outcome (research R6).
+   */
+  stoneDrops: Rng
+  /** The run's stage number (1-based); the stone chance grows with it. */
+  stageNumber: number
+  /** Where the drop counters continue on a resumed run. Omitted: all start at 0. */
+  initialDropIndices?: {
+    nextGearDropIndex: number
+    nextEliteDropIndex: number
+    nextStoneDropIndex?: number
+    nextPurityDropIndex?: number
+  }
+}
+
+/** The counters of the drops rolled so far, one per kind. */
+export interface DropIndices {
+  nextGearDropIndex: number
+  nextEliteDropIndex: number
+  nextStoneDropIndex: number
+  nextPurityDropIndex: number
 }
 
 /**
@@ -48,6 +81,9 @@ export interface GearDropSystemOptions {
  * Drop chances:
  *   Regular enemies → 1 % chance → Common item
  *   Elite enemies   → 5 % chance → Uncommon (60 %) or Rare (40 %) item
+ *   Every non-boss kill also draws twice from the `stoneDrops` stream (feature 011): an
+ *   Enhancement Stone, then a Purity Stone, each with `stoneDropChance`/`purityDropChance` for the
+ *   enemy's archetype, wave and stage. A stone drop carries no item.
  *
  * Pickup flow: `update()` pulls every grounded drop within `player.pickupRadius` toward the
  * hero (radius read each frame, so stat changes apply at once). A pulled drop that reaches
@@ -56,7 +92,8 @@ export interface GearDropSystemOptions {
  * persistent state on the Vue side), then plays a short flash and is released.
  *
  * Identity (research R3, R6): every drop stores its kind, index within the kind and wave when it
- * is created. Picking up a `gear` or `elite` drop reports one claim of that identity; a
+ * is created. Picking up a `gear`, `elite`, `stone` or `purity` drop reports one claim of that
+ * identity; a
  * `chestSpill` is visual only (its chest claim already granted it), so it reports no claim and
  * is pulled to the hero as soon as it lands, without waiting for the pickup radius.
  *
@@ -75,8 +112,12 @@ export class GearDropSystem {
   private readonly onLootCollected: LootCollectedCallback
   private readonly runSeed: string
   private readonly dropChance: Rng
+  private readonly stoneDrops: Rng
+  private readonly stageNumber: number
   private nextGearDropIndex: number
   private nextEliteDropIndex: number
+  private nextStoneDropIndex: number
+  private nextPurityDropIndex: number
   /** Set by startVictoryPull(): every grounded drop (also one that lands later) is pulled. */
   private victoryPullActive = false
 
@@ -89,6 +130,11 @@ export class GearDropSystem {
     this.dropChance = options.dropChance
     this.nextGearDropIndex = options.initialDropIndices?.nextGearDropIndex ?? 0
     this.nextEliteDropIndex = options.initialDropIndices?.nextEliteDropIndex ?? 0
+    this.stoneDrops = options.stoneDrops
+    this.stageNumber = options.stageNumber
+    // A snapshot saved before feature 011 has no stone counters.
+    this.nextStoneDropIndex = options.initialDropIndices?.nextStoneDropIndex ?? 0
+    this.nextPurityDropIndex = options.initialDropIndices?.nextPurityDropIndex ?? 0
     this.pool = new ObjectPool<GearDrop>(
       () => new GearDrop(scene),
       GEAR_DROP_POOL_CAPACITY,
@@ -147,25 +193,43 @@ export class GearDropSystem {
   }
 
   /** The counters of the drops rolled so far; saved in the snapshot so a resume continues them. */
-  getDropIndices(): { nextGearDropIndex: number; nextEliteDropIndex: number } {
+  getDropIndices(): DropIndices {
     return {
       nextGearDropIndex: this.nextGearDropIndex,
       nextEliteDropIndex: this.nextEliteDropIndex,
+      nextStoneDropIndex: this.nextStoneDropIndex,
+      nextPurityDropIndex: this.nextPurityDropIndex,
     }
   }
 
   /**
-   * Roll drop chance and spawn a gem if successful. Called by RunScene
-   * inside `onEnemyKilled()` with the enemy's world position and elite flag.
+   * Roll the drops of one non-boss kill and spawn them. Called by RunScene inside
+   * `onEnemyKilled()` with the enemy's world position and archetype. Draw order: one number from
+   * `dropChance` (gear), then two from `stoneDrops` (the stone, then the Purity Stone). All
+   * three are always drawn, so each stream's position depends only on the number of kills.
    */
-  tryDropFromEnemy(x: number, y: number, isElite: boolean, wave: number): void {
+  tryDropFromEnemy(x: number, y: number, archetype: EnemyArchetype, wave: number): void {
+    const isElite = archetype === "elite"
     const chance = isElite ? GEAR_DROP_CHANCE_ELITE : GEAR_DROP_CHANCE_REGULAR
-    if (this.dropChance() >= chance) return
+    if (this.dropChance() < chance) {
+      // Regular and elite drops are counted apart; the contents depend only on the seed and index.
+      const dropKind = isElite ? "elite" : "gear"
+      const dropIndex = isElite ? this.nextEliteDropIndex++ : this.nextGearDropIndex++
+      this.spawnDrop(x, y, this.rollDropItem(dropKind, dropIndex), { dropKind, dropIndex, wave })
+    }
 
-    // Regular and elite drops are counted apart; the contents depend only on the seed and index.
-    const dropKind = isElite ? "elite" : "gear"
-    const dropIndex = isElite ? this.nextEliteDropIndex++ : this.nextGearDropIndex++
-    this.spawnDrop(x, y, this.rollDropItem(dropKind, dropIndex), { dropKind, dropIndex, wave })
+    const stoneHit = this.stoneDrops() < stoneDropChance(archetype, wave, this.stageNumber)
+    const purityHit = this.stoneDrops() < purityDropChance(archetype, wave, this.stageNumber)
+    if (stoneHit) {
+      this.spawnDrop(x, y, null, { dropKind: "stone", dropIndex: this.nextStoneDropIndex++, wave })
+    }
+    if (purityHit) {
+      this.spawnDrop(x, y, null, {
+        dropKind: "purity",
+        dropIndex: this.nextPurityDropIndex++,
+        wave,
+      })
+    }
   }
 
   /**
@@ -192,6 +256,36 @@ export class GearDropSystem {
       } else {
         cb(drop.item, drop.sprite.x, drop.sprite.y, drop.dropKind, drop.dropIndex, drop.wave)
       }
+    }
+  }
+
+  /**
+   * Allocation-free iterator over uncollected stone and Purity Stone drops (feature 011), for the
+   * heartbeat snapshot. They have no item, so `forEachAliveDrop` skips them.
+   */
+  forEachAliveStoneDrop(
+    cb: (
+      material: StoneMaterial,
+      x: number,
+      y: number,
+      dropKind: StoneDropKind,
+      dropIndex: number,
+      wave: number
+    ) => void
+  ): void {
+    const all = this.pool.all
+    for (let i = 0; i < all.length; i++) {
+      const drop = all[i]
+      if (!drop.alive || drop.isCollected || !drop.isStone) continue
+      const dropKind = drop.dropKind as StoneDropKind
+      cb(
+        dropKind === "purity" ? "purityStone" : "enhancementStone",
+        drop.sprite.x,
+        drop.sprite.y,
+        dropKind,
+        drop.dropIndex,
+        drop.wave
+      )
     }
   }
 
@@ -231,22 +325,34 @@ export class GearDropSystem {
     const remaining: Item[] = []
     const claims: RunClaim[] = []
     const debugItems: DevClaimDebugItemRequest[] = []
+    let enhancementStones = 0
+    let purityStones = 0
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
       const drop = all[i]
-      if (!drop.alive || drop.isCollected || drop.item === null) continue
-      remaining.push(drop.item)
+      if (!drop.alive || drop.isCollected) continue
+      if (drop.item !== null) {
+        remaining.push(drop.item)
+        if (drop.dropKind === "debug") debugItems.push(toDebugItem(drop.item))
+      } else if (drop.dropKind === "stone") {
+        enhancementStones++
+      } else if (drop.dropKind === "purity") {
+        purityStones++
+      } else {
+        continue
+      }
       const claim = toClaim(drop)
       if (claim !== null) claims.push(claim)
-      if (drop.dropKind === "debug") debugItems.push(toDebugItem(drop.item))
       this.pool.release(drop)
     }
-    if (remaining.length === 0) return
+    if (remaining.length === 0 && enhancementStones === 0 && purityStones === 0) return
     this.onLootCollected({
       claims,
       items: remaining,
       gold: 0,
       diamonds: 0,
+      ...(enhancementStones > 0 ? { enhancementStones } : {}),
+      ...(purityStones > 0 ? { purityStones } : {}),
       ...(debugItems.length > 0 ? { debugItems } : {}),
     })
   }
@@ -266,6 +372,23 @@ export class GearDropSystem {
     const drop = this.pool.acquire()
     if (!drop) return
     drop.spawn(x, y, this.rollDropItem("gear", dropIndex), { dropKind: "gear", dropIndex, wave })
+  }
+
+  /** Reconstructs a saved stone or Purity drop, keeping its identity (feature 011). */
+  spawnStoneDropFromSave(x: number, y: number, identity: GearDropIdentity): void {
+    this.spawnDrop(x, y, null, identity)
+  }
+
+  /**
+   * Spawns the run's next stone or Purity drop of `kind` exactly at (x, y), without the chance
+   * draw and with no random scatter: the counter advances, so the pickup sends a real claim.
+   * Dev hook.
+   */
+  spawnNextStoneDropAt(x: number, y: number, kind: StoneDropKind, wave: number): void {
+    const drop = this.pool.acquire()
+    if (!drop) return
+    const dropIndex = kind === "stone" ? this.nextStoneDropIndex++ : this.nextPurityDropIndex++
+    drop.spawn(x, y, null, { dropKind: kind, dropIndex, wave })
   }
 
   /**
@@ -319,17 +442,29 @@ export class GearDropSystem {
   /** Marks the drop collected, reports its item, then plays the flash and releases it. */
   private collectDrop(drop: GearDrop): void {
     const item = drop.item
-    if (drop.isCollected || item === null) return
+    if (drop.isCollected) return
     // Collected before the report: the report snapshots the pools, which must not hold this drop.
     drop.state = "collected"
     const claim = toClaim(drop)
-    this.onLootCollected({
-      claims: claim === null ? [] : [claim],
-      items: [item],
-      gold: 0,
-      diamonds: 0,
-      ...(drop.dropKind === "debug" ? { debugItems: [toDebugItem(item)] } : {}),
-    })
+    if (item === null) {
+      // A stone or Purity Stone: no item, one stone of its kind.
+      this.onLootCollected({
+        claims: claim === null ? [] : [claim],
+        items: [],
+        gold: 0,
+        diamonds: 0,
+        ...(drop.dropKind === "stone" ? { enhancementStones: 1 } : {}),
+        ...(drop.dropKind === "purity" ? { purityStones: 1 } : {}),
+      })
+    } else {
+      this.onLootCollected({
+        claims: claim === null ? [] : [claim],
+        items: [item],
+        gold: 0,
+        diamonds: 0,
+        ...(drop.dropKind === "debug" ? { debugItems: [toDebugItem(item)] } : {}),
+      })
+    }
     drop.collect(() => this.pool.release(drop))
   }
 
@@ -343,7 +478,7 @@ export class GearDropSystem {
     return createItem({ id: toItemId(nanoid(10)), baseId, rarity })
   }
 
-  private spawnDrop(x: number, y: number, item: Item, identity: GearDropIdentity): void {
+  private spawnDrop(x: number, y: number, item: Item | null, identity: GearDropIdentity): void {
     const drop = this.pool.acquire()
     if (!drop) return
     // Slight random scatter so stacked drops are distinguishable

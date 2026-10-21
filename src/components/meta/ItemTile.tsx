@@ -164,6 +164,7 @@ export const ItemTile = defineComponent({
       const imgSrc = ITEM_IMAGES[props.item.baseId]
       const glowActive = !props.equippedByOther && !props.locked
       const glowStep = glowActive ? getGlowStep(props.item.level)?.level : undefined
+      const optionCount = props.item.options?.length ?? 0
 
       return (
         <div
@@ -186,6 +187,16 @@ export const ItemTile = defineComponent({
           {props.equippedByOther && <span class={otherBadgeStyle(pal.fg)}>In Use</span>}
           <span class={gradeBadgeStyle(isMax)}>+{props.item.level}</span>
           {props.classMatch && <ClassMatchBadge label={matchLabel.value} />}
+          {optionCount > 0 && (
+            <span
+              class={optionPipStyle}
+              data-testid="item-option-pip"
+              data-option-count={optionCount}
+              aria-label={`${optionCount} ${optionCount === 1 ? "option" : "options"}`}
+            >
+              ◆{optionCount}
+            </span>
+          )}
 
           {props.equippedByOther && <div class={otherOverlayStyle} />}
 
@@ -316,6 +327,21 @@ const classMatchBadgeStyle = css({
   textShadow: "0 0 0.25rem rgba(0,0,0,0.8)",
   zIndex: 2,
   pointerEvents: "none",
+})
+
+// Small gem pip at the bottom left: the tile belongs to an enhanced item (feature 011).
+const optionPipStyle = css({
+  position: "absolute",
+  bottom: spacing.xxs,
+  left: spacing.xxs,
+  fontSize: "0.5625rem",
+  fontWeight: 800,
+  lineHeight: 1,
+  color: "#7dd3fc",
+  textShadow: "0 0 0.25rem rgba(0,0,0,0.8)",
+  zIndex: 2,
+  pointerEvents: "none",
+  transform: "translateZ(0)",
 })
 
 // In a list row the badge sits in the flow instead of the tile corner.

@@ -2,6 +2,7 @@ import * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { getHeroConfig } from "@/data/heroes.config"
 import { SkillCooldown } from "@/game/systems/SkillCooldown"
+import { effectiveSkillCooldownMs } from "@/data/itemOptions.rules"
 import { pickAutoBlinkTarget } from "@/game/util/pickAutoBlinkTarget"
 import type { Player } from "@/game/entities/Player"
 import type { Enemy } from "@/game/entities/Enemy"
@@ -60,7 +61,7 @@ export class SpecialSkillSystem {
   private readonly callbacks: RunCallbacks
   /** The run's skills stream (the auto-blink target). */
   private readonly random: Rng
-  private readonly cooldown: SkillCooldown
+  private cooldown: SkillCooldown
 
   /** Set by disable(): every later command is rejected (the run has ended). */
   private disabled = false
@@ -87,7 +88,8 @@ export class SpecialSkillSystem {
     enemies: EnemyPool,
     projectiles: ProjectilePool,
     callbacks: RunCallbacks,
-    random: Rng
+    random: Rng,
+    skillCooldownReduction = 0
   ) {
     this.scene = scene
     this.player = player
@@ -95,9 +97,20 @@ export class SpecialSkillSystem {
     this.projectiles = projectiles
     this.callbacks = callbacks
     this.random = random
-    this.cooldown = new SkillCooldown(
-      getHeroConfig(player.heroId)?.specialSkill.cooldownMs ?? DEFAULT_COOLDOWN_MS
-    )
+    this.cooldown = this.buildCooldown(skillCooldownReduction)
+  }
+
+  /**
+   * Takes a new cooldown reduction (the loadout's effects can arrive after the scene is built).
+   * Only valid before the run starts, while the skill is ready: it replaces the cooldown.
+   */
+  setCooldownReduction(skillCooldownReduction: number): void {
+    this.cooldown = this.buildCooldown(skillCooldownReduction)
+  }
+
+  private buildCooldown(skillCooldownReduction: number): SkillCooldown {
+    const baseMs = getHeroConfig(this.player.heroId)?.specialSkill.cooldownMs ?? DEFAULT_COOLDOWN_MS
+    return new SkillCooldown(effectiveSkillCooldownMs(baseMs, skillCooldownReduction))
   }
 
   /**

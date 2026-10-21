@@ -20,6 +20,8 @@ export interface CurrencyChange {
   gold?: number
   diamonds?: number
   rareScrolls?: number
+  enhancementStones?: number
+  purityStones?: number
   passivePoints?: number
 }
 
@@ -29,6 +31,8 @@ export interface LedgerEntryInput extends LedgerRefs {
   goldDelta?: number
   diamondsDelta?: number
   rareScrollsDelta?: number
+  enhancementStonesDelta?: number
+  purityStonesDelta?: number
   passivePointsDelta?: number
 }
 
@@ -36,6 +40,8 @@ export interface Balances {
   gold: number
   diamonds: number
   rareScrolls: number
+  enhancementStones: number
+  purityStones: number
   passivePoints: number
 }
 
@@ -49,8 +55,8 @@ export class LedgerService {
   /**
    * Writes the entries in order. An entry's currency deltas are applied to the account's balances
    * in the same step, so a ledger row can never disagree with the state; a change that would leave
-   * a balance below zero is refused (`NOT_ENOUGH_GOLD`, `NOT_ENOUGH_DIAMONDS`, `NOT_ENOUGH_SCROLLS`, `NOT_ENOUGH_POINTS`) and nothing is
-   * written. The first entry that is not `account_created` also sets `progressed_at` (never
+   * a balance below zero is refused (`NOT_ENOUGH_GOLD`, `NOT_ENOUGH_DIAMONDS`, `NOT_ENOUGH_SCROLLS`, `NOT_ENOUGH_STONES`,
+   * `NOT_ENOUGH_PURITY_STONES`, `NOT_ENOUGH_POINTS`) and nothing is written. The first entry that is not `account_created` also sets `progressed_at` (never
    * cleared).
    */
   async record(tx: Database, entries: readonly LedgerEntryInput[]): Promise<void> {
@@ -61,6 +67,8 @@ export class LedgerService {
         goldDelta: entry.goldDelta ?? 0,
         diamondsDelta: entry.diamondsDelta ?? 0,
         rareScrollsDelta: entry.rareScrollsDelta ?? 0,
+        enhancementStonesDelta: entry.enhancementStonesDelta ?? 0,
+        purityStonesDelta: entry.purityStonesDelta ?? 0,
         passivePointsDelta: entry.passivePointsDelta ?? 0,
         itemId: entry.itemId ?? null,
         itemChange: entry.itemChange ?? null,
@@ -88,6 +96,8 @@ export class LedgerService {
         goldDelta: delta.gold ?? 0,
         diamondsDelta: delta.diamonds ?? 0,
         rareScrollsDelta: delta.rareScrolls ?? 0,
+        enhancementStonesDelta: delta.enhancementStones ?? 0,
+        purityStonesDelta: delta.purityStones ?? 0,
         passivePointsDelta: delta.passivePoints ?? 0,
         ...refs,
       },
@@ -97,6 +107,8 @@ export class LedgerService {
         gold: playerStates.gold,
         diamonds: playerStates.diamonds,
         rareScrolls: playerStates.rareScrolls,
+        enhancementStones: playerStates.enhancementStones,
+        purityStones: playerStates.purityStones,
         passivePoints: playerStates.passivePoints,
       })
       .from(playerStates)
@@ -108,10 +120,17 @@ export class LedgerService {
     const goldDelta = entry.goldDelta ?? 0
     const diamondsDelta = entry.diamondsDelta ?? 0
     const rareScrollsDelta = entry.rareScrollsDelta ?? 0
+    const enhancementStonesDelta = entry.enhancementStonesDelta ?? 0
+    const purityStonesDelta = entry.purityStonesDelta ?? 0
     const passivePointsDelta = entry.passivePointsDelta ?? 0
     const marksProgress = entry.reason !== "account_created"
     const changesBalances =
-      goldDelta !== 0 || diamondsDelta !== 0 || rareScrollsDelta !== 0 || passivePointsDelta !== 0
+      goldDelta !== 0 ||
+      diamondsDelta !== 0 ||
+      rareScrollsDelta !== 0 ||
+      enhancementStonesDelta !== 0 ||
+      purityStonesDelta !== 0 ||
+      passivePointsDelta !== 0
     if (!marksProgress && !changesBalances) return
 
     const now = this.clock()
@@ -122,6 +141,8 @@ export class LedgerService {
         gold: sql`${playerStates.gold} + ${goldDelta}`,
         diamonds: sql`${playerStates.diamonds} + ${diamondsDelta}`,
         rareScrolls: sql`${playerStates.rareScrolls} + ${rareScrollsDelta}`,
+        enhancementStones: sql`${playerStates.enhancementStones} + ${enhancementStonesDelta}`,
+        purityStones: sql`${playerStates.purityStones} + ${purityStonesDelta}`,
         passivePoints: sql`${playerStates.passivePoints} + ${passivePointsDelta}`,
         progressedAt: marksProgress
           ? sql`coalesce(${playerStates.progressedAt}, ${now.toISOString()}::timestamptz)`
@@ -134,6 +155,8 @@ export class LedgerService {
           gte(sql`${playerStates.gold} + ${goldDelta}`, 0),
           gte(sql`${playerStates.diamonds} + ${diamondsDelta}`, 0),
           gte(sql`${playerStates.rareScrolls} + ${rareScrollsDelta}`, 0),
+          gte(sql`${playerStates.enhancementStones} + ${enhancementStonesDelta}`, 0),
+          gte(sql`${playerStates.purityStones} + ${purityStonesDelta}`, 0),
           gte(sql`${playerStates.passivePoints} + ${passivePointsDelta}`, 0)
         )
       )
@@ -144,6 +167,8 @@ export class LedgerService {
       gold: goldDelta,
       diamonds: diamondsDelta,
       rareScrolls: rareScrollsDelta,
+      enhancementStones: enhancementStonesDelta,
+      purityStones: purityStonesDelta,
       passivePoints: passivePointsDelta,
     })
   }
@@ -166,6 +191,12 @@ export class LedgerService {
     }
     if (state.rareScrolls + delta.rareScrolls < 0) {
       return apiError(409, "NOT_ENOUGH_SCROLLS", "Not enough rare scrolls.")
+    }
+    if (state.enhancementStones + delta.enhancementStones < 0) {
+      return apiError(409, "NOT_ENOUGH_STONES", "You need an Enhancement Stone.")
+    }
+    if (state.purityStones + delta.purityStones < 0) {
+      return apiError(409, "NOT_ENOUGH_PURITY_STONES", "You need a Purity Stone.")
     }
     if (state.passivePoints + delta.passivePoints < 0) {
       return apiError(409, "NOT_ENOUGH_POINTS", "Not enough passive points.")

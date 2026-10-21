@@ -96,6 +96,9 @@ export const RunResultModal = defineComponent({
       const diamonds = dto.loot.diamonds
       // A result stored before feature 010 has no scroll count (a repeated end request returns it).
       const rareScrolls = dto.loot.rareScrolls ?? 0
+      // A result stored before feature 011 has no stone counts.
+      const enhancementStones = dto.loot.enhancementStones ?? 0
+      const purityStones = dto.loot.purityStones ?? 0
       const passivePointsEarned = dto.passivePointsEarned
       const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
       const unlocked = dto.newlyUnlockedStageIds.map(
@@ -154,6 +157,24 @@ export const RunResultModal = defineComponent({
                     <span class={currencyIconStyle}>📜</span>
                     <span class={currencyValueStyle}>{rareScrolls}</span>
                     <span class={currencyLabelStyle}>Rare Scrolls</span>
+                  </div>
+                )}
+                {enhancementStones > 0 && (
+                  <div
+                    class={currencyChipStyle(STONE_CHIP_COLOR)}
+                    data-testid="run-result-stones"
+                  >
+                    <span class={currencyIconStyle}>⬢</span>
+                    <span class={currencyLabelStyle}>Enhancement Stone ×{enhancementStones}</span>
+                  </div>
+                )}
+                {purityStones > 0 && (
+                  <div
+                    class={currencyChipStyle(PURITY_CHIP_COLOR)}
+                    data-testid="run-result-purity"
+                  >
+                    <span class={currencyIconStyle}>⬢</span>
+                    <span class={currencyLabelStyle}>Purity Stone ×{purityStones}</span>
                   </div>
                 )}
                 {passivePointsEarned > 0 && (
@@ -384,6 +405,10 @@ const currencyRowStyle = css({
   gap: spacing.md,
   justifyContent: "center",
 })
+
+/** Chip colours of the stones, matching the blue and white gems on the ground (feature 011). */
+const STONE_CHIP_COLOR = "#3d8bff"
+const PURITY_CHIP_COLOR = "#e8eef7"
 
 const currencyChipStyle = (color: string) =>
   css({

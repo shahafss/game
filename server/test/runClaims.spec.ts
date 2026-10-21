@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { and, eq } from "drizzle-orm"
 import type { Test } from "supertest"
+import { loadoutEffects } from "../src/runs/loadout-effects"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
 import { items, ledgerEntries, playerStates, reviewFlags, runClaims, runs } from "../src/db/schema"
@@ -12,12 +13,15 @@ import type { TestApp, TestSession } from "./helpers/testApp"
 import { createItem } from "@/data/itemFactory"
 import { getItemBase } from "@/data/items.catalog"
 import { rollChestLoot, rollGearDrop } from "@/data/loot.rules"
+import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import {
   bossesInWave,
   isEliteClaimWave,
   maxEliteDrops,
   maxGearDrops,
+  maxPurityDrops,
+  maxStoneDrops,
   minMsToReachWave,
 } from "@/data/runLimits"
 import type {
@@ -172,7 +176,7 @@ describe("POST /runs/:runId/claims", () => {
       levelBefore: 1,
       levelAfter: 1,
       newlyUnlockedStageIds: [],
-      loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0 },
+      loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
       capped: false,
     }
     return testApp.db
@@ -286,11 +290,36 @@ describe("POST /runs/:runId/claims", () => {
       expect(await itemsOf()).toHaveLength(2)
     })
 
+    // Feature 011 T014 (research R4, US2 AC4): chest gold carries the loadout's goldBonus, applied
+    // after the roll; the repeat answers the stored amount.
+    it("grants the chest gold with the loadout's goldBonus, and a repeat answers the same", async () => {
+      const run = await startRun()
+      const [row] = await testApp.db.select().from(runs).where(eq(runs.id, run.runId))
+      await testApp.db
+        .update(runs)
+        .set({ loadout: { ...row.loadout, effects: { ...loadoutEffects(row), goldBonus: 0.4 } } })
+        .where(eq(runs.id, run.runId))
+      advanceToWave(STAGE_1, "normal", 10)
+      const before = await stateOf()
+      const expected = rollChestLoot(10, true, createRng(deriveSeed(run.seed, "chest:0")).next, 1)
+      const expectedGold = applyGoldBonus(expected.gold, 0.4)
+
+      const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+      const repeat = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+
+      expect(body.gold).toBe(expectedGold)
+      expect(body.diamonds).toBe(expected.diamonds)
+      expect(repeat).toMatchObject({ repeat: true, gold: expectedGold })
+      expect((await stateOf()).gold).toBe(before.gold + expectedGold)
+      const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+      expect(ledger.reduce((total, entry) => total + entry.goldDelta, 0)).toBe(expectedGold)
+    })
+
     it("grants the whole chest at once: all its items, gold and diamonds", async () => {
       const run = await startRun()
       advanceToWave(STAGE_1, "normal", 10)
       const before = await stateOf()
-      const expected = rollChestLoot(10, true, createRng(deriveSeed(run.seed, "chest:0")).next)
+      const expected = rollChestLoot(10, true, createRng(deriveSeed(run.seed, "chest:0")).next, 1)
 
       const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
 
@@ -328,7 +357,7 @@ describe("POST /runs/:runId/claims", () => {
       const seedWithScroll = (wave: number, wantScroll: boolean): string => {
         for (let candidate = 1; candidate < 1000; candidate++) {
           const seed = candidate.toString(16).padStart(32, "0")
-          if ((rollChestLoot(wave, true, chestRng(seed)).rareScrolls === 1) === wantScroll) return seed
+          if ((rollChestLoot(wave, true, chestRng(seed), 3).rareScrolls === 1) === wantScroll) return seed
         }
         throw new Error("no seed found")
       }
@@ -344,7 +373,7 @@ describe("POST /runs/:runId/claims", () => {
       it("grants the scroll with the chest's gold and diamonds in one ledger entry", async () => {
         const seed = seedWithScroll(20, true)
         const run = await startStage3Run(seed)
-        const expected = rollChestLoot(20, true, chestRng(seed))
+        const expected = rollChestLoot(20, true, chestRng(seed), 3)
         expect(expected.rareScrolls).toBe(1)
         const before = await stateOf()
 
@@ -417,11 +446,188 @@ describe("POST /runs/:runId/claims", () => {
       })
     })
 
+    // Feature 011 T016 (research R6, R7, contracts/player-api.md "claims"): stone and purity
+    // claims grant one material each, with no roll; a boss chest may hold one of each, drawn last.
+    describe("stones", () => {
+      it("grants 1 Enhancement Stone for a stone claim, with a run_loot ledger entry", async () => {
+        const run = await startRun()
+        advanceToWave(STAGE_1, "normal", 3)
+        const before = await stateOf()
+
+        const body = await granted(run.runId, { kind: "stone", index: 0, wave: 3 })
+
+        expect(body).toEqual({
+          items: [],
+          gold: 0,
+          diamonds: 0,
+          rareScrolls: 0,
+          enhancementStones: 1,
+          purityStones: 0,
+          repeat: false,
+        })
+        const after = await stateOf()
+        expect(after.enhancementStones).toBe(before.enhancementStones + 1)
+        expect(after.purityStones).toBe(before.purityStones)
+        expect(after.version).toBe(before.version + 1)
+        const entries = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+        expect(entries).toHaveLength(1)
+        expect(entries[0]).toMatchObject({
+          enhancementStonesDelta: 1,
+          purityStonesDelta: 0,
+          goldDelta: 0,
+          runId: run.runId,
+          details: { kind: "stone", index: 0, wave: 3 },
+        })
+        const [stored] = await claimRows(run.runId)
+        expect(stored.granted).toMatchObject({ itemIds: [], enhancementStones: 1 })
+      })
+
+      it("grants 1 Purity Stone for a purity claim", async () => {
+        const run = await startRun()
+        advanceToWave(STAGE_1, "normal", 3)
+
+        const body = await granted(run.runId, { kind: "purity", index: 0, wave: 3 })
+
+        expect(body).toEqual({
+          items: [],
+          gold: 0,
+          diamonds: 0,
+          rareScrolls: 0,
+          enhancementStones: 0,
+          purityStones: 1,
+          repeat: false,
+        })
+        expect((await stateOf()).purityStones).toBe(1)
+        const entries = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+        expect(entries).toHaveLength(1)
+        expect(entries[0]).toMatchObject({
+          purityStonesDelta: 1,
+          enhancementStonesDelta: 0,
+          details: { kind: "purity", index: 0, wave: 3 },
+        })
+      })
+
+      it.each(["stone", "purity"] as const)(
+        "answers a repeat of a %s claim with the stored grant and grants nothing more",
+        async (kind) => {
+          const run = await startRun()
+          advanceToWave(STAGE_1, "normal", 3)
+          const first = await granted(run.runId, { kind, index: 0, wave: 3 })
+          const stateAfterFirst = await stateOf()
+          const ledgerCount = (await ledgerOf()).length
+
+          const repeat = await granted(run.runId, { kind, index: 0, wave: 3 })
+
+          expect(repeat).toEqual({ ...first, repeat: true })
+          const after = await stateOf()
+          expect(after.enhancementStones).toBe(stateAfterFirst.enhancementStones)
+          expect(after.purityStones).toBe(stateAfterFirst.purityStones)
+          expect(after.version).toBe(stateAfterFirst.version)
+          expect(await ledgerOf()).toHaveLength(ledgerCount)
+        }
+      )
+
+      it("counts the kinds apart: stone 0, purity 0 and gear 0 are three claims", async () => {
+        const run = await startRun()
+        await granted(run.runId, { kind: "stone", index: 0, wave: 1 })
+        await granted(run.runId, { kind: "purity", index: 0, wave: 1 })
+        const gear = await granted(run.runId, { kind: "gear", index: 0, wave: 1 })
+
+        expect(gear.repeat).toBe(false)
+        expect(gear.enhancementStones).toBe(0)
+        expect(gear.purityStones).toBe(0)
+        expect(await claimRows(run.runId)).toHaveLength(3)
+      })
+
+      // A chest holds a stone only when the seeded roll says so; the tests pick a seed that does.
+      const chestRng = (seed: string) => createRng(deriveSeed(seed, "chest:0")).next
+      const seedWhere = (hasStone: "enhancementStones" | "purityStones"): string => {
+        for (let candidate = 1; candidate < 400_000; candidate++) {
+          const seed = candidate.toString(16).padStart(32, "0")
+          if (rollChestLoot(10, true, chestRng(seed), 1)[hasStone] === 1) return seed
+        }
+        throw new Error("no seed found")
+      }
+
+      it.each(["enhancementStones", "purityStones"] as const)(
+        "grants a chest's %s with its gold in the same ledger entry",
+        async (field) => {
+          const seed = seedWhere(field)
+          const run = await startRun()
+          await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
+          advanceToWave(STAGE_1, "normal", 10)
+          const expected = rollChestLoot(10, true, chestRng(seed), 1)
+          const before = await stateOf()
+
+          const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+
+          expect(body[field]).toBe(1)
+          expect(body.gold).toBe(expected.gold)
+          const after = await stateOf()
+          expect(after[field]).toBe(before[field] + 1)
+          const currencyEntries = (await ledgerOf()).filter(
+            (entry) => entry.reason === "run_loot" && entry.itemChange === null
+          )
+          expect(currencyEntries).toHaveLength(1)
+          expect(currencyEntries[0]).toMatchObject({
+            goldDelta: expected.gold,
+            diamondsDelta: expected.diamonds,
+            enhancementStonesDelta: field === "enhancementStones" ? 1 : expected.enhancementStones,
+            purityStonesDelta: field === "purityStones" ? 1 : expected.purityStones,
+          })
+          const [stored] = await claimRows(run.runId)
+          expect(stored.granted[field]).toBe(1)
+
+          const repeat = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+          expect(repeat).toMatchObject({ repeat: true, [field]: 1 })
+          expect((await stateOf())[field]).toBe(after[field])
+        }
+      )
+
+      it("grants no stone for a chest whose roll holds none", async () => {
+        // The run's seed is random; pick one whose chest roll holds no stone.
+        let seed = ""
+        for (let candidate = 1; seed === "" && candidate < 1000; candidate++) {
+          const probe = candidate.toString(16).padStart(32, "0")
+          const roll = rollChestLoot(10, true, chestRng(probe), 1)
+          if (roll.enhancementStones + roll.purityStones === 0) seed = probe
+        }
+        expect(seed).not.toBe("")
+        const run = await startRun()
+        await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
+        advanceToWave(STAGE_1, "normal", 10)
+
+        const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+
+        expect(body).toMatchObject({ enhancementStones: 0, purityStones: 0 })
+      })
+
+      it("reads a stored grant without the stone fields (written before 011) as 0", async () => {
+        const run = await startRun()
+        advanceToWave(STAGE_1, "normal", 3)
+        await granted(run.runId, { kind: "stone", index: 0, wave: 3 })
+        await testApp.db
+          .update(runClaims)
+          .set({ granted: { itemIds: [], gold: 0, diamonds: 0 } })
+          .where(eq(runClaims.runId, run.runId))
+
+        const repeat = await granted(run.runId, { kind: "stone", index: 0, wave: 3 })
+
+        expect(repeat).toMatchObject({ repeat: true, enhancementStones: 0, purityStones: 0 })
+      })
+
+      it("grants 0 stones for gear and elite claims", async () => {
+        const run = await startRun()
+        const body = await granted(run.runId, { kind: "gear", index: 0, wave: 1 })
+        expect(body).toMatchObject({ enhancementStones: 0, purityStones: 0 })
+      })
+    })
+
     it("gives the same chest to the same seed and index whatever else was claimed", async () => {
       const run = await startRun()
       advanceToWave(STAGE_1, "normal", 10)
       await granted(run.runId, { kind: "gear", index: 0, wave: 10 })
-      const expected = rollChestLoot(10, true, createRng(deriveSeed(run.seed, "chest:0")).next)
+      const expected = rollChestLoot(10, true, createRng(deriveSeed(run.seed, "chest:0")).next, 1)
 
       const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
 
@@ -658,6 +864,56 @@ describe("POST /runs/:runId/claims", () => {
       await granted(run.runId, { kind: "elite", index: Math.ceil(limit) - 1, wave: 5 })
 
       await expectRefused(run.runId, { kind: "elite", index: Math.ceil(limit), wave: 5 }, "claim_over_limit")
+    })
+
+    // Feature 011 T016 (research R6): the stone limits, like the gear limits.
+    describe.each([
+      ["stone", "stone_index_over_limit", maxStoneDrops],
+      ["purity", "purity_index_over_limit", maxPurityDrops],
+    ] as const)("%s claims", (kind, rule, limitOf) => {
+      it(`refuses an index at or above the limit with ${rule} and accepts the one below`, async () => {
+        const run = await startRun()
+        const limit = limitOf(STAGE_1, "normal", 1)
+
+        const accepted = await granted(run.runId, { kind, index: Math.ceil(limit) - 1, wave: 1 })
+        expect(accepted.repeat).toBe(false)
+
+        await expectRefused(run.runId, { kind, index: Math.ceil(limit), wave: 1 }, "claim_over_limit")
+        const flags = await flagsOf()
+        expect(flags[flags.length - 1].details).toMatchObject({ rule })
+      })
+
+      it("refuses a wave beyond the stage", async () => {
+        const run = await startRun()
+        time.advanceMs(2 * HOUR_MS)
+
+        await expectRefused(run.runId, { kind, index: 0, wave: 11 }, "claim_rule")
+      })
+
+      it("refuses a wave that is not reachable in the elapsed server time", async () => {
+        const run = await startRun()
+
+        await expectRefused(run.runId, { kind, index: 0, wave: 10 }, "claim_rule")
+      })
+
+      it("refuses a wave above the survivedWaves of an ended run", async () => {
+        const run = await startRun()
+        time.advanceMs(2 * HOUR_MS)
+        await endRunDirectly(run.runId, { endedAt: time.clock(), survivedWaves: 2 })
+
+        await expectRefused(run.runId, { kind, index: 0, wave: 3 }, "claim_rule")
+      })
+
+      it("is skipped by a dev run's limits", async () => {
+        await testApp.close()
+        await open(true)
+        const run = await startRun({ dev: true })
+
+        const body = await granted(run.runId, { kind, index: 500_000, wave: 99 })
+
+        expect(body.repeat).toBe(false)
+        expect(await flagsOf()).toHaveLength(0)
+      })
     })
 
     it("writes no review flag for a claim that is granted", async () => {

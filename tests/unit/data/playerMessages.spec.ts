@@ -32,6 +32,17 @@ describe("playerMessageFor", () => {
     expect(playerMessageFor("NOT_ENOUGH_SCROLLS")).toBe("Not enough rare scrolls.")
   })
 
+  // Feature 011 T005 (contracts/player-api.md "New error codes")
+  it("words the five enhancement refusals", () => {
+    expect(playerMessageFor("ITEM_NOT_ENHANCEABLE")).toBe("Jewelry can't be enhanced.")
+    expect(playerMessageFor("ITEM_ALREADY_ENHANCED")).toBe(
+      "This item already has options. Reset it with a Purity Stone first."
+    )
+    expect(playerMessageFor("ITEM_NOT_ENHANCED")).toBe("This item has no options to reset.")
+    expect(playerMessageFor("NOT_ENOUGH_STONES")).toBe("You need an Enhancement Stone.")
+    expect(playerMessageFor("NOT_ENOUGH_PURITY_STONES")).toBe("You need a Purity Stone.")
+  })
+
   it("uses a different text for each refusal", () => {
     const messages = REFUSALS.map((kind) => playerMessageFor(kind))
 

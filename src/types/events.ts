@@ -3,7 +3,7 @@ import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
-import type { CharacterStats } from "@/types/character"
+import type { CharacterStats, RunEffects } from "@/types/character"
 import type { MidRunSnapshot } from "@/types/save"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
 
@@ -37,6 +37,8 @@ export interface HeroLoadout {
   stats: CharacterStats
   inventory: readonly Item[]
   equipped: Partial<Record<EquipSlot, ItemId>>
+  /** What the equipped items' options do in the run (feature 011); `stats` already has the rest. */
+  effects: RunEffects
 }
 
 /**
@@ -120,6 +122,9 @@ export interface BridgeEventMap {
     items: Item[]
     gold: number
     diamonds: number
+    /** Stones just collected (feature 011); set only when more than 0. */
+    enhancementStones?: number
+    purityStones?: number
     snapshot: MidRunSnapshot
     debugItems?: DevClaimDebugItemRequest[]
   }
@@ -153,11 +158,17 @@ export interface BridgeEventMap {
   "cmd:debug-grant-xp": { amount?: number }
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
-   * Spawns a gear drop (the given `item`, or a random common one) or a closed chest at the hero
-   * position plus (dx, dy), with no random scatter. Ignored while waiting for start, after the
+   * Spawns a gear drop (the given `item`, or the run's next regular drop), the run's next stone or
+   * Purity drop (`kind` "stone" or "purity", feature 011) or a closed chest at the hero position plus
+   * (dx, dy), with no random scatter. Ignored while waiting for start, after the
    * run ended, or while paused.
    */
-  "cmd:debug-spawn-loot": { kind: "gear" | "chest"; dx: number; dy: number; item?: Item }
+  "cmd:debug-spawn-loot": {
+    kind: "gear" | "chest" | "stone" | "purity"
+    dx: number
+    dy: number
+    item?: Item
+  }
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
    * Releases every enemy and boss, then runs the same path as SpawnDirector's onVictory.

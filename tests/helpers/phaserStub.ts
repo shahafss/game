@@ -264,6 +264,7 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
   }),
   setDepth: vi.fn().mockReturnThis(),
   setTint: vi.fn().mockReturnThis(),
+  setTexture: vi.fn().mockReturnThis(),
   clearTint: vi.fn().mockReturnThis(),
   setAlpha: vi.fn().mockReturnThis(),
   setVelocity: vi.fn().mockReturnThis(),

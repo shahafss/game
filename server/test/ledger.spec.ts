@@ -197,6 +197,92 @@ describe("LedgerService", () => {
       expect(await entriesOf(accountId)).toEqual(before)
     })
 
+    // Feature 011 T005: both stone balances are counted like rare scrolls.
+    it("raises both stone balances by the entry's deltas and stores the deltas", async () => {
+      const accountId = await newAccount()
+
+      await testApp.db.transaction((tx) =>
+        ledger.record(tx, [
+          { accountId, reason: "run_loot", enhancementStonesDelta: 2, purityStonesDelta: 1 },
+        ])
+      )
+
+      expect(await stateOf(accountId)).toMatchObject({ enhancementStones: 2, purityStones: 1 })
+      const [entry] = await entriesOf(accountId)
+      expect(entry.enhancementStonesDelta).toBe(2)
+      expect(entry.purityStonesDelta).toBe(1)
+    })
+
+    it("refuses an enhancement stone delta below zero (NOT_ENOUGH_STONES) and writes nothing", async () => {
+      const accountId = await newAccount()
+      await grantForTest(testApp.db, accountId, { gold: 10 })
+      const before = await entriesOf(accountId)
+
+      await expectApiError(
+        testApp.db.transaction((tx) =>
+          ledger.record(tx, [
+            { accountId, reason: "enhance", goldDelta: -5, enhancementStonesDelta: -1 },
+          ])
+        ),
+        "NOT_ENOUGH_STONES"
+      )
+
+      expect(await stateOf(accountId)).toMatchObject({ gold: 10, enhancementStones: 0 })
+      expect(await entriesOf(accountId)).toEqual(before)
+    })
+
+    it("refuses a purity stone delta below zero (NOT_ENOUGH_PURITY_STONES) and writes nothing", async () => {
+      const accountId = await newAccount()
+      await grantForTest(testApp.db, accountId, { enhancementStones: 3 })
+      const before = await entriesOf(accountId)
+
+      await expectApiError(
+        testApp.db.transaction((tx) =>
+          ledger.record(tx, [{ accountId, reason: "reset_options", purityStonesDelta: -1 }])
+        ),
+        "NOT_ENOUGH_PURITY_STONES"
+      )
+
+      expect(await stateOf(accountId)).toMatchObject({ enhancementStones: 3, purityStones: 0 })
+      expect(await entriesOf(accountId)).toEqual(before)
+    })
+
+    it("explains a refusal in the order gold, diamonds, scrolls, stones, purity stones, points", async () => {
+      const accountId = await newAccount()
+      const short = (delta: Parameters<typeof ledger.record>[1][number]) =>
+        testApp.db.transaction((tx) => ledger.record(tx, [delta]))
+
+      await expectApiError(
+        short({
+          accountId,
+          reason: "dev",
+          rareScrollsDelta: -1,
+          enhancementStonesDelta: -1,
+          purityStonesDelta: -1,
+          passivePointsDelta: -1,
+        }),
+        "NOT_ENOUGH_SCROLLS"
+      )
+      await expectApiError(
+        short({
+          accountId,
+          reason: "dev",
+          enhancementStonesDelta: -1,
+          purityStonesDelta: -1,
+          passivePointsDelta: -1,
+        }),
+        "NOT_ENOUGH_STONES"
+      )
+      await expectApiError(
+        short({ accountId, reason: "dev", purityStonesDelta: -1, passivePointsDelta: -1 }),
+        "NOT_ENOUGH_PURITY_STONES"
+      )
+      await expectApiError(
+        short({ accountId, reason: "dev", passivePointsDelta: -1 }),
+        "NOT_ENOUGH_POINTS"
+      )
+    })
+
     it("refuses an entry that would leave a balance below zero and writes nothing", async () => {
       const accountId = await newAccount()
       await grantForTest(testApp.db, accountId, { gold: 10, diamonds: 1 })
@@ -228,7 +314,15 @@ describe("LedgerService", () => {
         })
       )
 
-      expect(balances).toEqual({ gold: 100, diamonds: 4, rareScrolls: 0, passivePoints: 0 })
+      // Feature 011 T005: Balances also carries both stone counts.
+      expect(balances).toEqual({
+        gold: 100,
+        diamonds: 4,
+        rareScrolls: 0,
+        enhancementStones: 0,
+        purityStones: 0,
+        passivePoints: 0,
+      })
       const entries = await entriesOf(accountId)
       expect(entries).toHaveLength(1)
       expect(entries[0]).toMatchObject({
@@ -286,7 +380,9 @@ describe("LedgerService", () => {
       const accountId = await newAccount()
 
       await expectApiError(
-        testApp.db.transaction((tx) => ledger.applyCurrency(tx, accountId, { gold: -1 }, "dev", {})),
+        testApp.db.transaction((tx) =>
+          ledger.applyCurrency(tx, accountId, { gold: -1 }, "dev", {})
+        ),
         "NOT_ENOUGH_GOLD"
       )
 

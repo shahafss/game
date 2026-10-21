@@ -2,12 +2,7 @@ import { describe, expect, it } from "vitest"
 // Feature 010 T005 replaces the diamond-only brackets with the per-level table (spec FR-002), so
 // the bracket-era upgrade expectations below are rewritten against it. The dismantle expectations
 // are unchanged.
-import {
-  DISMANTLE_RARE_SCROLL_CHANCE,
-  UPGRADE_STEPS,
-  getUpgradeStep,
-  isDismantleScrollEligible,
-} from "@/data/upgrade.config"
+import { UPGRADE_STEPS, getUpgradeStep } from "@/data/upgrade.config"
 import type { UpgradeStep } from "@/data/upgrade.config"
 import { applyUpgradeRoll, dismantle } from "@/data/upgrade.rules"
 import { createRng, deriveSeed } from "@/data/rng"
@@ -302,84 +297,48 @@ describe("expected climb cost (SC-005)", () => {
   })
 })
 
-// Feature 010 T010: `dismantle(item, scrollRoll)` also returns the rare scrolls. The gold and diamond
-// expectations below are unchanged; only the extra `rareScrolls` field and the roll argument were added.
+// FR-019a (feature 011) removed the dismantle scroll chance: `dismantle(item)` returns only gold and
+// diamonds. The gold and diamond expectations are unchanged from 010.
 describe("dismantle refund", () => {
-  // A roll that never gives a scroll, for the cases about gold and diamonds.
-  const NO_SCROLL_ROLL = 0.99
-
   it("refunds gold by rarity plus a level bonus, and 75% of the invested diamonds rounded down", () => {
     // common 25 + round(25 * 1.4^0) = 50
-    expect(dismantle(buildItem(0, 0), NO_SCROLL_ROLL)).toEqual({
-      gold: 50,
-      diamonds: 0,
-      rareScrolls: 0,
-    })
+    expect(dismantle(buildItem(0, 0))).toEqual({ gold: 50, diamonds: 0 })
   })
 
   it("scales the gold with the level", () => {
     // rare 150 + round(25 * 1.4^5 = 134.4) = 284; floor(7 * 0.75 = 5.25) = 5
-    expect(dismantle(buildItem(5, 7, "rare"), NO_SCROLL_ROLL)).toEqual({
-      gold: 284,
-      diamonds: 5,
-      rareScrolls: 0,
-    })
+    expect(dismantle(buildItem(5, 7, "rare"))).toEqual({ gold: 284, diamonds: 5 })
   })
 
   it("rounds the diamond refund down", () => {
-    expect(dismantle(buildItem(2, 1), NO_SCROLL_ROLL).diamonds).toBe(0)
-    expect(dismantle(buildItem(2, 4), NO_SCROLL_ROLL).diamonds).toBe(3)
+    expect(dismantle(buildItem(2, 1)).diamonds).toBe(0)
+    expect(dismantle(buildItem(2, 4)).diamonds).toBe(3)
   })
 
   it("refunds a legendary item at +10", () => {
     // 1000 + round(25 * 1.4^10 = 723.1) = 1723; floor(40 * 0.75) = 30
-    expect(dismantle(buildItem(10, 40, "legendary"), NO_SCROLL_ROLL)).toEqual({
-      gold: 1723,
-      diamonds: 30,
-      rareScrolls: 0,
-    })
+    expect(dismantle(buildItem(10, 40, "legendary"))).toEqual({ gold: 1723, diamonds: 30 })
   })
 
   it("keeps today's gold formula up to +15", () => {
     for (let level = 0; level <= 15; level++) {
       const expectedGold = 25 + Math.round(25 * Math.pow(1.4, level))
-      expect(dismantle(buildItem(level), NO_SCROLL_ROLL).gold).toBe(expectedGold)
+      expect(dismantle(buildItem(level)).gold).toBe(expectedGold)
     }
     // round(25 * 1.4^15) = 3,889
-    expect(dismantle(buildItem(15), NO_SCROLL_ROLL).gold).toBe(25 + 3889)
-  })
-})
-
-describe("dismantle rare scroll", () => {
-  it("is eligible at +8 or higher, or for a legendary item", () => {
-    expect(isDismantleScrollEligible(buildItem(7))).toBe(false)
-    expect(isDismantleScrollEligible(buildItem(8))).toBe(true)
-    expect(isDismantleScrollEligible(buildItem(15))).toBe(true)
-    expect(isDismantleScrollEligible(buildItem(0, 0, "epic"))).toBe(false)
-    expect(isDismantleScrollEligible(buildItem(0, 0, "legendary"))).toBe(true)
+    expect(dismantle(buildItem(15)).gold).toBe(25 + 3889)
   })
 
-  it("gives 1 scroll for an eligible item when the roll is below 25%", () => {
-    expect(DISMANTLE_RARE_SCROLL_CHANCE).toBe(0.25)
-    expect(dismantle(buildItem(8), 0).rareScrolls).toBe(1)
-    expect(dismantle(buildItem(8), 0.249).rareScrolls).toBe(1)
-    expect(dismantle(buildItem(8), 0.25).rareScrolls).toBe(0)
-    expect(dismantle(buildItem(2, 0, "legendary"), 0.1).rareScrolls).toBe(1)
-  })
-
-  it("never gives a scroll for an ineligible item, whatever the roll", () => {
-    expect(dismantle(buildItem(7, 0, "epic"), 0).rareScrolls).toBe(0)
-    expect(dismantle(buildItem(0), 0).rareScrolls).toBe(0)
-  })
-
-  it("gives scrolls at about 25% over 20,000 seeded rolls", () => {
-    const next = createRng(deriveSeed("0123456789abcdef0123456789abcdef", "dismantle")).next
-    const item = buildItem(9)
-    let scrolls = 0
-    for (let attempt = 0; attempt < 20_000; attempt++) {
-      scrolls += dismantle(item, next()).rareScrolls
+  it("never returns a scroll, for any level or rarity", () => {
+    const rarities: Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"]
+    for (const rarity of rarities) {
+      for (let level = 0; level <= 15; level++) {
+        expect(Object.keys(dismantle(buildItem(level, 4, rarity))).sort()).toEqual([
+          "diamonds",
+          "gold",
+        ])
+      }
     }
-    expect(Math.abs(scrolls / 20_000 - 0.25)).toBeLessThan(0.02)
   })
 })
 
@@ -399,6 +358,6 @@ describe("applyUpgradeRoll edge cases", () => {
 describe("dismantle does not change the item", () => {
   it("leaves the item as it was", () => {
     const item = Object.freeze(buildItem(3, 2))
-    expect(() => dismantle(item, 0.5)).not.toThrow()
+    expect(() => dismantle(item)).not.toThrow()
   })
 })

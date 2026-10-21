@@ -15,9 +15,19 @@ const makeItem = (id: string): Item => ({
 })
 
 describe("RunLootLedger", () => {
+  // Feature 011 T017: the snapshot also carries the two stone counts, so the three whole-snapshot
+  // expectations below gained `enhancementStones: 0, purityStones: 0`.
   it("starts empty", () => {
     const ledger = new RunLootLedger()
-    expect(ledger.toSnapshot()).toEqual({ items: [], gold: 0, diamonds: 0 })
+    expect(ledger.toSnapshot()).toEqual({
+      items: [],
+      gold: 0,
+      diamonds: 0,
+      enhancementStones: 0,
+      purityStones: 0,
+    })
+    expect(ledger.enhancementStones).toBe(0)
+    expect(ledger.purityStones).toBe(0)
     expect(ledger.items).toEqual([])
     expect(ledger.gold).toBe(0)
     expect(ledger.diamonds).toBe(0)
@@ -26,8 +36,15 @@ describe("RunLootLedger", () => {
   it("seed(undefined) gives an empty ledger", () => {
     const ledger = new RunLootLedger()
     ledger.recordCurrency(5, 1)
+    ledger.recordStones(2, 1)
     ledger.seed(undefined)
-    expect(ledger.toSnapshot()).toEqual({ items: [], gold: 0, diamonds: 0 })
+    expect(ledger.toSnapshot()).toEqual({
+      items: [],
+      gold: 0,
+      diamonds: 0,
+      enhancementStones: 0,
+      purityStones: 0,
+    })
   })
 
   it("seed copies the saved values", () => {
@@ -85,6 +102,45 @@ describe("RunLootLedger", () => {
     const kept = makeItem("kept")
     ledger.seed({ items: [kept], gold: 1, diamonds: 0 })
 
-    expect(ledger.toSnapshot()).toEqual({ items: [kept], gold: 1, diamonds: 0 })
+    expect(ledger.toSnapshot()).toEqual({
+      items: [kept],
+      gold: 1,
+      diamonds: 0,
+      enhancementStones: 0,
+      purityStones: 0,
+    })
+  })
+})
+
+describe("RunLootLedger stones (feature 011)", () => {
+  it("recordStones adds up and shows in the snapshot", () => {
+    const ledger = new RunLootLedger()
+
+    ledger.recordStones(1, 0)
+    ledger.recordStones(2, 1)
+
+    expect(ledger.enhancementStones).toBe(3)
+    expect(ledger.purityStones).toBe(1)
+    expect(ledger.toSnapshot()).toMatchObject({ enhancementStones: 3, purityStones: 1 })
+  })
+
+  it("seed copies the saved stones", () => {
+    const ledger = new RunLootLedger()
+
+    ledger.seed({ items: [], gold: 0, diamonds: 0, enhancementStones: 4, purityStones: 2 })
+
+    expect(ledger.enhancementStones).toBe(4)
+    expect(ledger.purityStones).toBe(2)
+  })
+
+  it("seed of a snapshot without stones (saved before 011) gives 0", () => {
+    const ledger = new RunLootLedger()
+    ledger.recordStones(5, 5)
+
+    ledger.seed({ items: [], gold: 10, diamonds: 1 })
+
+    expect(ledger.enhancementStones).toBe(0)
+    expect(ledger.purityStones).toBe(0)
+    expect(ledger.gold).toBe(10)
   })
 })

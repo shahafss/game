@@ -130,7 +130,7 @@ const makeResult = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   levelBefore: 1,
   levelAfter: 2,
   newlyUnlockedStageIds: [],
-  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2, rareScrolls: 0 },
+  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
   capped: false,
   ...overrides,
 })
@@ -155,7 +155,16 @@ const refused = (status: number, code: ApiErrorCode, details?: ApiErrorDetails, 
 const unreachable = () => ({ ok: false, error: { kind: "unreachable" } }) as const
 
 const claimResponse = (overrides: Partial<RunClaimResponse> = {}): ApiResult<RunClaimResponse> =>
-  ok({ items: [], gold: 0, diamonds: 0, rareScrolls: 0, repeat: false, ...overrides })
+  ok({
+    items: [],
+    gold: 0,
+    diamonds: 0,
+    rareScrolls: 0,
+    enhancementStones: 0,
+    purityStones: 0,
+    repeat: false,
+    ...overrides,
+  })
 
 const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}) =>
   ok({
@@ -855,6 +864,47 @@ describe("claims", () => {
     emitLoot([GEAR_1])
     await settle()
     expect(useGameState().state.rareScrolls).toBe(scrolls + 1)
+  })
+
+  // Feature 011 T017 (research R14): the stones of a claim answer reach the balance once.
+  it("adds the stones of a claim answer to the balance, but not those of a repeat", async () => {
+    install()
+    await startLiveRun()
+    const stones = useGameState().state.enhancementStones
+    const purity = useGameState().state.purityStones
+    const stoneClaim: RunClaim = { kind: "stone", index: 0, wave: 2 }
+    const purityClaim: RunClaim = { kind: "purity", index: 0, wave: 2 }
+    runApi.claimLoot
+      .mockResolvedValueOnce(claimResponse({ enhancementStones: 1 }))
+      .mockResolvedValueOnce(claimResponse({ purityStones: 1 }))
+      .mockResolvedValueOnce(claimResponse({ enhancementStones: 1, repeat: true }))
+
+    emitLoot([stoneClaim])
+    await settle()
+    emitLoot([purityClaim])
+    await settle()
+    expect(useGameState().state.enhancementStones).toBe(stones + 1)
+    expect(useGameState().state.purityStones).toBe(purity + 1)
+
+    emitLoot([GEAR_0])
+    await settle()
+    expect(useGameState().state.enhancementStones).toBe(stones + 1)
+  })
+
+  it("does not merge a stone claim whose key was already confirmed", async () => {
+    install()
+    await startLiveRun()
+    const stones = useGameState().state.enhancementStones
+    const stoneClaim: RunClaim = { kind: "stone", index: 0, wave: 2 }
+    runApi.claimLoot.mockResolvedValue(claimResponse({ enhancementStones: 1 }))
+
+    emitLoot([stoneClaim])
+    await settle()
+    emitLoot([stoneClaim])
+    await settle()
+
+    expect(useGameState().state.enhancementStones).toBe(stones + 1)
+    expect(runApi.claimLoot).toHaveBeenCalledTimes(1)
   })
 
   it("does not merge a response with repeat: true, but still confirms the key", async () => {

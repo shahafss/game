@@ -28,7 +28,10 @@ src/
 │   │   ├── HeroSelectCarousel.tsx
 │   │   ├── CharacterView.tsx        # Hero stats and inventory grid
 │   │   ├── ShopView.tsx
-│   │   └── EnhancementView.tsx
+│   │   ├── BlacksmithView.tsx       # Upgrade | Enhance switch
+│   │   ├── UpgradeAnvil.tsx
+│   │   ├── EnhanceAnvil.tsx
+│   │   └── SkillTreeView.tsx        # "Skills" tab
 │   ├── icons/                       # Item/skill SVG icons
 │   └── shared/                      # Reusable UI components
 ├── composables/                     # Vue reactive state & logic

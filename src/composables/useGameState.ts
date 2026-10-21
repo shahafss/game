@@ -3,20 +3,17 @@ import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId, StageId } from "@/types/ids"
 import { toStageId } from "@/types/ids"
 import type { CurrencyDelta } from "@/types/currency"
-import type { CharacterStats } from "@/types/character"
+import type { CharacterStats, RunEffects } from "@/types/character"
 import type { HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { ActiveRunRefDto, PlayerStateDto } from "@/types/api"
 import type { Difficulty } from "@/types/stages"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import type { HeroEquipment } from "@/data/equipment.rules"
-import {
-  getHeroConfig,
-  heroLevelBonusFromXp,
-  DEFAULT_HERO_ID,
-} from "@/data/heroes.config"
+import { getHeroConfig, heroLevelBonusFromXp, DEFAULT_HERO_ID } from "@/data/heroes.config"
 import { getPlayerState } from "@/api/player"
 import { computeCharacterStats } from "@/composables/useCharacterStats"
+import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
 import { useConnection } from "@/composables/useConnection"
 
 // The in-memory copy of the player's server-owned state (feature 007, research R8, Principle II).
@@ -28,6 +25,8 @@ interface GameStateContainer {
   gold: number
   diamonds: number
   rareScrolls: number
+  enhancementStones: number
+  purityStones: number
   passivePoints: number
   inventory: Item[]
   /** heroId → slot → itemId. Inventory is global; loadouts are per-hero. */
@@ -51,6 +50,8 @@ interface GameStateSnapshot {
   gold: number
   diamonds: number
   rareScrolls: number
+  enhancementStones: number
+  purityStones: number
   passivePoints: number
   inventory: Item[]
   /** Current hero's equipped slots — kept flat for Phaser/bridge consumers. */
@@ -64,6 +65,8 @@ interface GameStateSnapshot {
   unlockedStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
+  /** What the selected hero's item options do in a run (feature 011). */
+  effects: RunEffects
 }
 
 type Listener = (snapshot: GameStateSnapshot) => void
@@ -73,6 +76,8 @@ const createBlankState = (): GameStateContainer => ({
   gold: 0,
   diamonds: 0,
   rareScrolls: 0,
+  enhancementStones: 0,
+  purityStones: 0,
   passivePoints: 0,
   inventory: [],
   heroEquipment: {},
@@ -132,6 +137,8 @@ const toSnapshot = (): GameStateSnapshot => {
     gold: state.gold,
     diamonds: state.diamonds,
     rareScrolls: state.rareScrolls,
+    enhancementStones: state.enhancementStones,
+    purityStones: state.purityStones,
     passivePoints: state.passivePoints,
     inventory,
     equipped,
@@ -154,6 +161,7 @@ const toSnapshot = (): GameStateSnapshot => {
     unlockedStages: [...state.unlockedStages],
     selectedStage: state.selectedStage,
     selectedDifficulty: state.selectedDifficulty,
+    effects: computeRunEffects(computeItemOptionTotals(inventory, equipped)),
   }
 }
 
@@ -308,6 +316,8 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
   state.gold = dto.gold
   state.diamonds = dto.diamonds
   state.rareScrolls = dto.rareScrolls
+  state.enhancementStones = dto.enhancementStones
+  state.purityStones = dto.purityStones
   state.passivePoints = dto.passivePoints
   state.highestWave = dto.highestWave
   state.hasProgress = dto.hasProgress
@@ -417,8 +427,14 @@ export const canAfford = (delta: CurrencyDelta): boolean => {
   const goldCost = delta.gold ?? 0
   const diamondCost = delta.diamonds ?? 0
   const scrollCost = delta.rareScrolls ?? 0
+  const stoneCost = delta.enhancementStones ?? 0
+  const purityStoneCost = delta.purityStones ?? 0
   return (
-    state.gold >= goldCost && state.diamonds >= diamondCost && state.rareScrolls >= scrollCost
+    state.gold >= goldCost &&
+    state.diamonds >= diamondCost &&
+    state.rareScrolls >= scrollCost &&
+    state.enhancementStones >= stoneCost &&
+    state.purityStones >= purityStoneCost
   )
 }
 
@@ -445,7 +461,9 @@ export const mergeRunGrant = (
   items: Item[],
   gold: number,
   diamonds: number,
-  rareScrolls: number
+  rareScrolls: number,
+  enhancementStones: number,
+  purityStones: number
 ): void => {
   for (const item of items) {
     if (state.inventory.some((owned) => owned.id === item.id)) continue
@@ -457,6 +475,8 @@ export const mergeRunGrant = (
   state.gold = clampAtZero(state.gold + gold)
   state.diamonds = clampAtZero(state.diamonds + diamonds)
   state.rareScrolls = clampAtZero(state.rareScrolls + rareScrolls)
+  state.enhancementStones = clampAtZero(state.enhancementStones + enhancementStones)
+  state.purityStones = clampAtZero(state.purityStones + purityStones)
 }
 
 /** The run snapshot the lobby offers to resume (kept in step with the local run record). */

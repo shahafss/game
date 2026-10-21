@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { getHeroConfig } from "@/data/heroes.config"
+import { effectiveSkillCooldownMs } from "@/data/itemOptions.rules"
 import type { EnemyStub } from "tests/helpers/phaserStub"
 import {
   createSceneStub,
@@ -56,7 +57,8 @@ const WORLD_VIEW = { left: -195, right: 195, top: -422, bottom: 422 }
 const makeSystem = (
   heroId = "warrior",
   enemies: BlinkEnemyStub[] = [],
-  random: Rng = makeTestRng("skills")
+  random: Rng = makeTestRng("skills"),
+  skillCooldownReduction = 0
 ) => {
   const sceneBase = createSceneStub()
   // Every graphics object the system creates; the Void Blink aura is the first one after
@@ -107,7 +109,8 @@ const makeSystem = (
     enemyPool as unknown as EnemyPool,
     projectilePool as unknown as ProjectilePool,
     { onEnemyKilled },
-    random
+    random,
+    skillCooldownReduction
   )
   system.wireCommand()
   const cooldownSpy = spyOnBridge("run:special-cooldown")
@@ -120,6 +123,23 @@ const makeSystem = (
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe("SpecialSkillSystem cooldown", () => {
+  // Feature 011 T013 (research R4). The warrior's cooldown is patched to 3,000 ms above.
+  it("shortens the cooldown by skillCooldownReduction and reports it", () => {
+    const { useSkill, cooldownSpy } = makeSystem("warrior", [], makeTestRng("skills"), 0.25)
+    useSkill()
+    expect(cooldownSpy).toHaveBeenCalledWith({
+      remainingMs: effectiveSkillCooldownMs(WARRIOR_COOLDOWN_MS, 0.25),
+      cooldownMs: 2250,
+    })
+  })
+
+  it("takes the reduction after construction too, while the skill is ready", () => {
+    const { system, useSkill, cooldownSpy } = makeSystem("warrior")
+    system.setCooldownReduction(0.25)
+    useSkill()
+    expect(cooldownSpy).toHaveBeenCalledWith({ remainingMs: 2250, cooldownMs: 2250 })
+  })
+
   it("(a) emits the full cooldown on activation, using the hero's configured length", () => {
     const { useSkill, cooldownSpy } = makeSystem("warrior")
     useSkill()

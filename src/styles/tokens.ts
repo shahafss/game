@@ -125,7 +125,7 @@ export const transition = {
   slow: "320ms ease-out",
 } as const
 
-// ─── Enhancement Glow System (feature 010: one step per level from +6) ──────
+// ─── Upgrade Glow System (feature 010: one step per level from +6) ──────
 
 /**
  * One glow step. A single table drives the lobby (CSS) and the run (Phaser).

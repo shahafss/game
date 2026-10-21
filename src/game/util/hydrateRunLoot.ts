@@ -4,12 +4,15 @@ import type { Item } from "@/types/item"
 /** The systems that re-create saved loot; narrow so tests can pass plain stubs. */
 export interface RunLootTargets {
   xpSystem: { spawnGem(x: number, y: number, value: number): void }
-  gearDrops: { spawnDropFromSave(x: number, y: number, item: Item, identity: GearDropIdentity): void }
+  gearDrops: {
+    spawnDropFromSave(x: number, y: number, item: Item, identity: GearDropIdentity): void
+    spawnStoneDropFromSave(x: number, y: number, identity: GearDropIdentity): void
+  }
   bossDir: { spawnChest(x: number, y: number, identity: ChestIdentity): void }
 }
 
 /**
- * Restores XP gems, uncollected gear drops and unopened chests from a saved loot array.
+ * Restores XP gems, uncollected gear and stone drops and unopened chests from a saved loot array.
  * XP gems are re-spawned through XpSystem so they immediately home toward the player as
  * normal. Gear drops use the full saved Item so stats and id are identical. Drops and chests keep
  * their saved identity (kind, index, wave), so a restored pickup or opening claims the same loot.
@@ -25,6 +28,13 @@ export const hydrateRunLoot = (
     } else if (loot.type === "gear" && loot.item) {
       gearDrops.spawnDropFromSave(loot.x, loot.y, loot.item, {
         dropKind: loot.dropKind,
+        dropIndex: loot.dropIndex,
+        wave: loot.wave,
+      })
+    } else if (loot.type === "stone") {
+      // A stone drop has no item; the material tells which of the two kinds it was.
+      gearDrops.spawnStoneDropFromSave(loot.x, loot.y, {
+        dropKind: loot.material === "purityStone" ? "purity" : "stone",
         dropIndex: loot.dropIndex,
         wave: loot.wave,
       })

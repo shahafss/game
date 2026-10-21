@@ -123,6 +123,7 @@ describe("installGameplaySync: loadout push", () => {
       stats: snapshot.stats,
       inventory: snapshot.inventory,
       equipped: snapshot.equipped,
+      effects: snapshot.effects,
     }
   }
 
@@ -152,6 +153,23 @@ describe("installGameplaySync: loadout push", () => {
     const lastLoadout = loadoutSpy.mock.lastCall?.[0] as BridgeEventMap["cmd:sync-loadout"]
     expect(lastLoadout.equipped.weapon).toBe(weapon.id)
     expect(lastLoadout).toEqual(expectedLoadout())
+  })
+
+  // Feature 011 T008: this is the loadout Phaser runs on, so the effects must be in it.
+  it("carries an enhanced hero's effects from the snapshot", async () => {
+    const loadoutSpy = installWithSpy()
+    const helm = {
+      ...makeItem("fx-helm"),
+      slot: "helmet" as const,
+      options: [{ kind: "lifesteal" as const, value: 1.5 }],
+    }
+    seedPlayerState({ inventory: [helm], heroEquipment: { warrior: { helmet: helm.id } } })
+
+    await nextTick()
+
+    const lastLoadout = loadoutSpy.mock.lastCall?.[0] as BridgeEventMap["cmd:sync-loadout"]
+    expect(lastLoadout.effects.lifesteal).toBeCloseTo(0.015, 6)
+    expect(lastLoadout.effects).toEqual(useGameState().snapshot().effects)
   })
 
   it("pushes the new hero id and stats after the hero changes", async () => {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { eq } from "drizzle-orm"
 import type { Test } from "supertest"
+import { loadoutEffects } from "../src/runs/loadout-effects"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
 import { items, ledgerEntries, playerStates, reviewFlags, runClaims, runs } from "../src/db/schema"
@@ -195,7 +196,7 @@ describe("POST /runs/:runId/end", () => {
         levelBefore: 1,
         levelAfter: heroLevelFromXp(xp),
         newlyUnlockedStageIds: [],
-        loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0 },
+        loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
         capped: false,
       })
       expect(state).toMatchObject({
@@ -473,6 +474,30 @@ describe("POST /runs/:runId/end", () => {
       expect(result.loot.rareScrolls).toBe(3)
     })
 
+    // Feature 011 T016 (research R6, R14): the result sums both stones over the run's claims.
+    it("totals the stones of the run's claims in the result, old rows reading as 0", async () => {
+      const run = await startRun()
+      onWave(STAGE_1, "normal", 10)
+      await claim(run.runId, { kind: "stone", index: 0, wave: 3 })
+      await claim(run.runId, { kind: "stone", index: 1, wave: 4 })
+      await claim(run.runId, { kind: "purity", index: 0, wave: 4 })
+      // A row written before feature 011 has no stone fields.
+      await testApp.db.insert(runClaims).values({
+        runId: run.runId,
+        kind: "chest",
+        claimKey: 9,
+        wave: 10,
+        accountId: session.accountId,
+        createdAt: time.clock(),
+        granted: { itemIds: [], gold: 0, diamonds: 0 },
+      })
+
+      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+
+      expect(result.loot.enhancementStones).toBe(2)
+      expect(result.loot.purityStones).toBe(1)
+    })
+
     it("flags claims made at a wave above the reported survivedWaves, and takes nothing back", async () => {
       const run = await startRun()
       onWave(STAGE_1, "normal", 10)
@@ -502,6 +527,63 @@ describe("POST /runs/:runId/end", () => {
   })
 
   describe("caps", () => {
+    // Feature 011 T014 (US2 AC4): the kill-gold limit grows with the loadout's goldBonus.
+    const setGoldBonus = async (runId: string, goldBonus: number | null): Promise<void> => {
+      const run = await runRow(runId)
+      const { loadout } = run
+      const { effects: _dropped, ...withoutEffects } = loadout
+      await testApp.db
+        .update(runs)
+        .set({
+          loadout:
+            goldBonus === null
+              ? withoutEffects
+              : { ...withoutEffects, effects: { ...loadoutEffects(run), goldBonus } },
+        })
+        .where(eq(runs.id, runId))
+    }
+
+    it("accepts kill gold up to floor(limit x 1.4) with goldBonus 0.4, with no flag", async () => {
+      const run = await startRun()
+      await setGoldBonus(run.runId, 0.4)
+      onWave(STAGE_1, "normal", 3)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3) * 1.4)
+
+      const accepted = await ended(run.runId, { outcome: "death", survivedWaves: 3, killGold: limit })
+      expect(accepted.result).toMatchObject({ killGold: limit, capped: false })
+      expect(await flagsOf()).toHaveLength(0)
+    })
+
+    it("caps and flags kill gold above floor(limit x 1.4) with goldBonus 0.4", async () => {
+      const run = await startRun()
+      await setGoldBonus(run.runId, 0.4)
+      onWave(STAGE_1, "normal", 3)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3) * 1.4)
+
+      const capped = await ended(run.runId, {
+        outcome: "death",
+        survivedWaves: 3,
+        killGold: limit + 1,
+      })
+      expect(capped.result).toMatchObject({ killGold: limit, capped: true })
+      expect((await flagsOf())[0]).toMatchObject({ reason: "end_over_limit" })
+    })
+
+    it("uses the old limit for a run whose stored loadout has no effects", async () => {
+      const run = await startRun()
+      await setGoldBonus(run.runId, null)
+      onWave(STAGE_1, "normal", 3)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3))
+
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        survivedWaves: 3,
+        killGold: limit + 1,
+      })
+
+      expect(result).toMatchObject({ killGold: limit, capped: true })
+    })
+
     it("cuts a killGold above maxKillGold to the limit and flags it", async () => {
       const run = await startRun()
       onWave(STAGE_1, "normal", 3)

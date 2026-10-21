@@ -26,6 +26,8 @@ export const itemRowToDto = (row: ItemRow): Item => ({
   baseStats: row.baseStats,
   investedDiamonds: row.investedDiamonds,
   ...(row.weaponType ? { weaponType: row.weaponType } : {}),
+  // Only an enhanced item carries options (feature 011), like weaponType above.
+  ...(row.options.length > 0 ? { options: row.options } : {}),
 })
 
 // The player's server-owned state: its starting values and the DTO the API answers with
@@ -56,6 +58,8 @@ export class PlayerStateService {
       gold: 0,
       diamonds: 0,
       rareScrolls: 0,
+      enhancementStones: 0,
+      purityStones: 0,
       passivePoints: 0,
       highestWave: 0,
       selectedHeroId: DEFAULT_HERO_ID,
@@ -172,6 +176,8 @@ export class PlayerStateService {
       gold: state.gold,
       diamonds: state.diamonds,
       rareScrolls: state.rareScrolls,
+      enhancementStones: state.enhancementStones,
+      purityStones: state.purityStones,
       passivePoints: state.passivePoints,
       highestWave: state.highestWave,
       selectedHeroId: state.selectedHeroId,

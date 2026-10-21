@@ -14,8 +14,10 @@ import {
   GEAR_DROP_CHANCE_ELITE,
   GEAR_DROP_CHANCE_REGULAR,
   goldForKill,
+  purityDropChance,
   rollChestLoot,
   rollGearDrop,
+  stoneDropChance,
 } from "@/data/loot.rules"
 
 // Balance lock (SC-006): the exact numbers a fixed random sequence produced before the rules moved.
@@ -42,8 +44,16 @@ interface ChestRolls {
   rareScrolls: number
 }
 
-const rollChest = (wave: number, isBoss: boolean, rng: Rng): ChestRolls =>
-  rollChestLoot(wave, isBoss, rng)
+// Feature 011 T015 (research R7): a boss chest draws two more numbers after everything else, the
+// Enhancement Stone and then the Purity Stone. The pre-011 sequences below get two trailing 0.99
+// draws (no stone) and their consumed counts grow by 2; no expectation on items, gold, diamonds or
+// scrolls changed. `rollChest` returns only the pre-existing fields.
+const NO_STONE = [0.99, 0.99]
+
+const rollChest = (wave: number, isBoss: boolean, rng: Rng, stageNumber = 1): ChestRolls => {
+  const { items, gold, diamonds, rareScrolls } = rollChestLoot(wave, isBoss, rng, stageNumber)
+  return { items, gold, diamonds, rareScrolls }
+}
 
 // Catalog order decides which base a draw picks: floor(draw * 21) (feature 008; it was * 6 before).
 const BASE_IDS = Object.keys(ITEM_CATALOG)
@@ -86,7 +96,7 @@ describe("catalog assumptions of these tests", () => {
 describe("rollChestLoot — boss chest", () => {
   it("rolls 3 items when the count draw is below 0.5, with the wave's gold and diamonds", () => {
     // wave 10: rarity weights 37/29/18/10/4 (total 98); gold 20 + 80 + 0.5 * 20 = 110, times 3
-    const rng = sequence([0.4, 0.0, 0.0, 0.5, 0.5, 0.99, 0.99, 0.5, 0.5])
+    const rng = sequence([0.4, 0.0, 0.0, 0.5, 0.5, 0.99, 0.99, 0.5, 0.5, ...NO_STONE])
 
     const rewards = rollChest(10, true, rng)
 
@@ -100,11 +110,11 @@ describe("rollChestLoot — boss chest", () => {
       diamonds: 6, // floor(10 * 0.5 + 0.5 * 3) = 6
       rareScrolls: 0, // wave 10: no scroll roll
     })
-    expect(rng.consumed()).toBe(9)
+    expect(rng.consumed()).toBe(11)
   })
 
   it("rolls 2 items when the count draw is 0.5 or more", () => {
-    const rng = sequence([0.5, 0.2, 0.1, 0.9, 0.1, 0.0, 0.0])
+    const rng = sequence([0.5, 0.2, 0.1, 0.9, 0.1, 0.0, 0.0, ...NO_STONE])
 
     const rewards = rollChest(10, true, rng)
 
@@ -112,11 +122,11 @@ describe("rollChestLoot — boss chest", () => {
       { baseId: DEX_AMULET, rarity: "common" },
       { baseId: FURY_AMULET, rarity: "common" },
     ])
-    expect(rng.consumed()).toBe(7)
+    expect(rng.consumed()).toBe(9)
   })
 
   it("gives at least 1 diamond at wave 1", () => {
-    const rewards = rollChest(1, true, sequence([0.9, 0, 0, 0, 0, 0, 0]))
+    const rewards = rollChest(1, true, sequence([0.9, 0, 0, 0, 0, 0, 0, ...NO_STONE]))
     expect(rewards.diamonds).toBe(1) // floor(0.5 + 0) = 0, raised to 1
     expect(rewards.gold).toBe(84) // round((20 + 8 + 0) * 3)
   })
@@ -124,13 +134,13 @@ describe("rollChestLoot — boss chest", () => {
   it("grows diamonds with the wave", () => {
     // Feature 010 T008: wave 20 draws one more number (the rare scroll roll) after the diamonds,
     // so the sequence gets a last value. The gold and diamonds draws are unchanged.
-    const rewards = rollChest(20, true, sequence([0.9, 0, 0, 0, 0, 0.5, 0.99, 0.9]))
+    const rewards = rollChest(20, true, sequence([0.9, 0, 0, 0, 0, 0.5, 0.99, 0.9, ...NO_STONE]))
     expect(rewards.diamonds).toBe(12) // floor(10 + 0.99 * 3)
     expect(rewards.gold).toBe(570) // round((20 + 160 + 10) * 3)
   })
 
   it("rounds gold after the boss multiplier", () => {
-    const rewards = rollChest(3, true, sequence([0.9, 0, 0, 0, 0, 0.3, 0]))
+    const rewards = rollChest(3, true, sequence([0.9, 0, 0, 0, 0, 0.3, 0, ...NO_STONE]))
     expect(rewards.gold).toBe(150) // round((20 + 24 + 6) * 3)
   })
 })
@@ -139,7 +149,7 @@ describe("rollChestLoot — rare scrolls (feature 010)", () => {
   // Boss chest with 2 items: count 0.9, then (base, rarity) x2, gold, diamonds, then the scroll roll.
   const withScrollDraw = (scrollDraw: number | null): number[] => {
     const draws = [0.9, 0, 0, 0, 0, 0.5, 0.5]
-    return scrollDraw === null ? draws : [...draws, scrollDraw]
+    return scrollDraw === null ? [...draws, ...NO_STONE] : [...draws, scrollDraw, ...NO_STONE]
   }
 
   it("draws no extra number before wave 20", () => {
@@ -147,7 +157,7 @@ describe("rollChestLoot — rare scrolls (feature 010)", () => {
       const rng = sequence(withScrollDraw(null))
       const rewards = rollChest(wave, true, rng)
       expect(rewards.rareScrolls).toBe(0)
-      expect(rng.consumed()).toBe(7)
+      expect(rng.consumed()).toBe(9) // 7 + the two stone draws, no scroll draw
     }
   })
 
@@ -158,7 +168,7 @@ describe("rollChestLoot — rare scrolls (feature 010)", () => {
     }
     const rng = sequence(withScrollDraw(0.1))
     rollChest(20, true, rng)
-    expect(rng.consumed()).toBe(8)
+    expect(rng.consumed()).toBe(10) // 8 + the two stone draws
   })
 
   it("at wave 30 and later gives a scroll when the last draw is below 0.6", () => {
@@ -185,7 +195,7 @@ describe("rollChestLoot — rare scrolls (feature 010)", () => {
         const rng = createRng(
           deriveSeed("0123456789abcdef0123456789abcdef", `${wave}:${chest}`)
         ).next
-        scrolls += rollChestLoot(wave, true, rng).rareScrolls
+        scrolls += rollChestLoot(wave, true, rng, 1).rareScrolls
       }
       return scrolls / 20_000
     }
@@ -199,7 +209,8 @@ describe("rollChestLoot — rarity by wave", () => {
   // The probe sequence: boss count 0.9 (2 items), then base, rarity for the first item. The last
   // value is the rare scroll roll that waves 20 and later draw (feature 010 T008; unused here).
   const firstItemRarity = (wave: number, rarityDraw: number): Rarity =>
-    rollChest(wave, true, sequence([0.9, 0, rarityDraw, 0, 0, 0, 0, 0.99])).items[0].rarity
+    rollChest(wave, true, sequence([0.9, 0, rarityDraw, 0, 0, 0, 0, 0.99, ...NO_STONE])).items[0]
+      .rarity
 
   it.each<[number, number, Rarity]>([
     // wave 1 (shift 0): weights 55/25/12/6/2, total 100
@@ -259,6 +270,12 @@ describe("goldForKill", () => {
   ])("goldValue %i at wave %i gives %i", (goldValue, wave, expected) => {
     expect(goldForKill(goldValue, wave)).toBe(expected)
   })
+
+  // Feature 011 T013 (research R4): the more-gold bonus multiplies before rounding.
+  it("applies the more-gold bonus before rounding", () => {
+    expect(goldForKill(4, 10, 0.4)).toBe(Math.round(4 * Math.pow(1.08, 9) * 1.4))
+    expect(goldForKill(4, 10, 0)).toBe(goldForKill(4, 10))
+  })
 })
 
 describe("rollGearDrop", () => {
@@ -316,11 +333,27 @@ describe("gear drop chances", () => {
   })
 })
 
-// Feature 010 T002 (guarding): golden chest loot for seeded boss chests, captured from the code
-// before feature 010 touched the loot rules (research R5). Adding rare scrolls must not change
-// the items, gold or diamonds a given seed produces, so this table stays as it is.
+// Feature 010 T002 (guarding), extended by feature 011 T002 (research R7, SC-007): golden chest loot
+// for seeded boss chests, captured from the code before feature 011 touched the loot rules. The
+// table pins items, gold, diamonds and rare scrolls (010 added the scroll roll after the others).
+// Adding chest stones must not change any of them for a given seed, so this table stays as it is
+// (T015 gives rollChestLoot a 4th parameter, `stageNumber`; the test then passes 1 and 5 and
+// expects the same pre-existing fields).
 describe("boss chest golden values", () => {
   const goldenChests = [
+    {
+      seed: "00000000000000000000000000000001",
+      index: 0,
+      wave: 5,
+      items: [
+        { baseId: "leather_boots", rarity: "rare" },
+        { baseId: "fury_amulet", rarity: "rare" },
+        { baseId: "dex_bow", rarity: "rare" },
+      ],
+      gold: 181,
+      diamonds: 2,
+      rareScrolls: 0,
+    },
     {
       seed: "00000000000000000000000000000001",
       index: 0,
@@ -332,6 +365,7 @@ describe("boss chest golden values", () => {
       ],
       gold: 301,
       diamonds: 5,
+      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -344,6 +378,20 @@ describe("boss chest golden values", () => {
       ],
       gold: 541,
       diamonds: 10,
+      rareScrolls: 0,
+    },
+    {
+      seed: "00000000000000000000000000000001",
+      index: 0,
+      wave: 25,
+      items: [
+        { baseId: "leather_boots", rarity: "epic" },
+        { baseId: "fury_amulet", rarity: "epic" },
+        { baseId: "dex_bow", rarity: "epic" },
+      ],
+      gold: 661,
+      diamonds: 12,
+      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -356,6 +404,20 @@ describe("boss chest golden values", () => {
       ],
       gold: 781,
       diamonds: 15,
+      rareScrolls: 1,
+    },
+    {
+      seed: "00000000000000000000000000000001",
+      index: 1,
+      wave: 5,
+      items: [
+        { baseId: "reach_ring", rarity: "common" },
+        { baseId: "dex_vest", rarity: "rare" },
+        { baseId: "dex_ring", rarity: "rare" },
+      ],
+      gold: 234,
+      diamonds: 4,
+      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -368,6 +430,7 @@ describe("boss chest golden values", () => {
       ],
       gold: 354,
       diamonds: 7,
+      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -380,6 +443,20 @@ describe("boss chest golden values", () => {
       ],
       gold: 594,
       diamonds: 12,
+      rareScrolls: 1,
+    },
+    {
+      seed: "00000000000000000000000000000001",
+      index: 1,
+      wave: 25,
+      items: [
+        { baseId: "reach_ring", rarity: "uncommon" },
+        { baseId: "dex_vest", rarity: "epic" },
+        { baseId: "dex_ring", rarity: "epic" },
+      ],
+      gold: 714,
+      diamonds: 14,
+      rareScrolls: 1,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -392,6 +469,20 @@ describe("boss chest golden values", () => {
       ],
       gold: 834,
       diamonds: 17,
+      rareScrolls: 1,
+    },
+    {
+      seed: "0123456789abcdef0123456789abcdef",
+      index: 0,
+      wave: 5,
+      items: [
+        { baseId: "leather_cap", rarity: "epic" },
+        { baseId: "cloth_robe", rarity: "uncommon" },
+        { baseId: "cloth_wraps", rarity: "uncommon" },
+      ],
+      gold: 182,
+      diamonds: 3,
+      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -404,6 +495,7 @@ describe("boss chest golden values", () => {
       ],
       gold: 302,
       diamonds: 5,
+      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -416,6 +508,20 @@ describe("boss chest golden values", () => {
       ],
       gold: 542,
       diamonds: 10,
+      rareScrolls: 0,
+    },
+    {
+      seed: "0123456789abcdef0123456789abcdef",
+      index: 0,
+      wave: 25,
+      items: [
+        { baseId: "leather_cap", rarity: "legendary" },
+        { baseId: "cloth_robe", rarity: "rare" },
+        { baseId: "cloth_wraps", rarity: "rare" },
+      ],
+      gold: 662,
+      diamonds: 13,
+      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -428,6 +534,19 @@ describe("boss chest golden values", () => {
       ],
       gold: 782,
       diamonds: 15,
+      rareScrolls: 1,
+    },
+    {
+      seed: "0123456789abcdef0123456789abcdef",
+      index: 1,
+      wave: 5,
+      items: [
+        { baseId: "plate_gauntlets", rarity: "common" },
+        { baseId: "dex_ring", rarity: "common" },
+      ],
+      gold: 203,
+      diamonds: 2,
+      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -439,6 +558,7 @@ describe("boss chest golden values", () => {
       ],
       gold: 323,
       diamonds: 5,
+      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -450,6 +570,19 @@ describe("boss chest golden values", () => {
       ],
       gold: 563,
       diamonds: 10,
+      rareScrolls: 0,
+    },
+    {
+      seed: "0123456789abcdef0123456789abcdef",
+      index: 1,
+      wave: 25,
+      items: [
+        { baseId: "plate_gauntlets", rarity: "uncommon" },
+        { baseId: "dex_ring", rarity: "uncommon" },
+      ],
+      gold: 683,
+      diamonds: 12,
+      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -461,6 +594,20 @@ describe("boss chest golden values", () => {
       ],
       gold: 803,
       diamonds: 15,
+      rareScrolls: 1,
+    },
+    {
+      seed: "ffffffffffffffffffffffffffffffff",
+      index: 0,
+      wave: 5,
+      items: [
+        { baseId: "vitality_amulet", rarity: "common" },
+        { baseId: "plate_helm", rarity: "common" },
+        { baseId: "might_ring", rarity: "common" },
+      ],
+      gold: 186,
+      diamonds: 4,
+      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -473,6 +620,7 @@ describe("boss chest golden values", () => {
       ],
       gold: 306,
       diamonds: 7,
+      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -485,6 +633,20 @@ describe("boss chest golden values", () => {
       ],
       gold: 546,
       diamonds: 12,
+      rareScrolls: 0,
+    },
+    {
+      seed: "ffffffffffffffffffffffffffffffff",
+      index: 0,
+      wave: 25,
+      items: [
+        { baseId: "vitality_amulet", rarity: "uncommon" },
+        { baseId: "plate_helm", rarity: "uncommon" },
+        { baseId: "might_ring", rarity: "uncommon" },
+      ],
+      gold: 666,
+      diamonds: 14,
+      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -497,6 +659,19 @@ describe("boss chest golden values", () => {
       ],
       gold: 786,
       diamonds: 17,
+      rareScrolls: 1,
+    },
+    {
+      seed: "ffffffffffffffffffffffffffffffff",
+      index: 1,
+      wave: 5,
+      items: [
+        { baseId: "vitality_amulet", rarity: "common" },
+        { baseId: "dex_bow", rarity: "uncommon" },
+      ],
+      gold: 194,
+      diamonds: 5,
+      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -508,6 +683,7 @@ describe("boss chest golden values", () => {
       ],
       gold: 314,
       diamonds: 7,
+      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -519,6 +695,19 @@ describe("boss chest golden values", () => {
       ],
       gold: 554,
       diamonds: 12,
+      rareScrolls: 0,
+    },
+    {
+      seed: "ffffffffffffffffffffffffffffffff",
+      index: 1,
+      wave: 25,
+      items: [
+        { baseId: "vitality_amulet", rarity: "uncommon" },
+        { baseId: "dex_bow", rarity: "rare" },
+      ],
+      gold: 674,
+      diamonds: 15,
+      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -530,19 +719,78 @@ describe("boss chest golden values", () => {
       ],
       gold: 794,
       diamonds: 17,
+      rareScrolls: 0,
     },
   ]
 
+  // Feature 011 T015: the stage number is the 4th parameter; the pre-existing fields are the same
+  // on every stage.
   for (const golden of goldenChests) {
-    it(`seed ${golden.seed.slice(0, 8)} chest ${golden.index} wave ${golden.wave}`, () => {
-      const roll = rollChestLoot(
-        golden.wave,
-        true,
-        createRng(deriveSeed(golden.seed, "chest:" + golden.index)).next
-      )
-      expect(roll.items).toEqual(golden.items)
-      expect(roll.gold).toBe(golden.gold)
-      expect(roll.diamonds).toBe(golden.diamonds)
-    })
+    for (const stageNumber of [1, 5]) {
+      it(`seed ${golden.seed.slice(0, 8)} chest ${golden.index} wave ${golden.wave} stage ${stageNumber}`, () => {
+        const roll = rollChestLoot(
+          golden.wave,
+          true,
+          createRng(deriveSeed(golden.seed, "chest:" + golden.index)).next,
+          stageNumber
+        )
+        expect(roll.items).toEqual(golden.items)
+        expect(roll.gold).toBe(golden.gold)
+        expect(roll.diamonds).toBe(golden.diamonds)
+        expect(roll.rareScrolls).toBe(golden.rareScrolls)
+      })
+    }
   }
+})
+
+// Feature 011 T015 (research R7, FR-010, SC-007): the stone draws come last in a boss chest.
+describe("rollChestLoot — stones (feature 011)", () => {
+  // Boss chest, 2 items, then gold and diamonds: 7 draws; wave 10 has no scroll draw.
+  const BEFORE_STONES = [0.9, 0, 0, 0, 0, 0.5, 0.5]
+
+  it("gives an Enhancement Stone iff the draw after the diamonds is below the boss chance", () => {
+    const chance = stoneDropChance("boss", 10, 1)
+    const hit = rollChestLoot(10, true, sequence([...BEFORE_STONES, chance - 1e-9, 0.99]), 1)
+    const miss = rollChestLoot(10, true, sequence([...BEFORE_STONES, chance, 0.99]), 1)
+    expect(hit.enhancementStones).toBe(1)
+    expect(hit.purityStones).toBe(0)
+    expect(miss.enhancementStones).toBe(0)
+  })
+
+  it("draws the Purity Stone from the next draw, below purityDropChance", () => {
+    const chance = purityDropChance("boss", 10, 1)
+    const hit = rollChestLoot(10, true, sequence([...BEFORE_STONES, 0.99, chance - 1e-9]), 1)
+    const miss = rollChestLoot(10, true, sequence([...BEFORE_STONES, 0.99, chance]), 1)
+    expect(hit.purityStones).toBe(1)
+    expect(hit.enhancementStones).toBe(0)
+    expect(miss.purityStones).toBe(0)
+  })
+
+  it("draws after the scroll draw from wave 20, and uses the stage's chance", () => {
+    const stageFiveChance = stoneDropChance("boss", 20, 5)
+    const stageOneChance = stoneDropChance("boss", 20, 1)
+    expect(stageFiveChance).toBeGreaterThan(stageOneChance)
+    const between = (stageOneChance + stageFiveChance) / 2
+    const scrollDraw = 0.9
+    const draws = [...BEFORE_STONES, scrollDraw, between, 0.99]
+    expect(rollChestLoot(20, true, sequence(draws), 1).enhancementStones).toBe(0)
+    expect(rollChestLoot(20, true, sequence(draws), 5).enhancementStones).toBe(1)
+  })
+
+  it("consumes exactly 2 more draws per boss chest than before", () => {
+    const below = sequence([...BEFORE_STONES, 0.99, 0.99])
+    rollChestLoot(10, true, below, 1)
+    expect(below.consumed()).toBe(9)
+    const atScrollWave = sequence([...BEFORE_STONES, 0.99, 0.99, 0.99])
+    rollChestLoot(20, true, atScrollWave, 1)
+    expect(atScrollWave.consumed()).toBe(10)
+  })
+
+  it("draws nothing extra on a normal chest", () => {
+    const rng = sequence([0.1, 0, 0, 0, 0.9])
+    const roll = rollChestLoot(10, false, rng, 1)
+    expect(rng.consumed()).toBe(5)
+    expect(roll.enhancementStones).toBe(0)
+    expect(roll.purityStones).toBe(0)
+  })
 })

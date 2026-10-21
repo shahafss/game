@@ -68,3 +68,26 @@ export const applyStatBlock = (base: CharacterStats, ...mods: StatBlock[]): Char
     pickupRadius: base.pickupRadius + (merged.pickupRadius ?? 0),
   }
 }
+
+/**
+ * What a hero's item options do during a run (feature 011), as fractions: 0.008 = 0.8%. Computed
+ * from the equipped items by the same pure function on the client and the server.
+ */
+export interface RunEffects {
+  /** Share of the damage dealt that heals the hero. */
+  lifesteal: number
+  /** Chance that a hit freezes a regular enemy. */
+  freezeChance: number
+  /** Extra share of the gold earned in the run. */
+  goldBonus: number
+  /** Share by which the special skill's cooldown is shorter. */
+  skillCooldownReduction: number
+}
+
+/** The effects of a hero without options, and of run rows written before feature 011. */
+export const NO_RUN_EFFECTS: RunEffects = {
+  lifesteal: 0,
+  freezeChance: 0,
+  goldBonus: 0,
+  skillCooldownReduction: 0,
+}

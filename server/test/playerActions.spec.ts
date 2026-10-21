@@ -9,7 +9,7 @@ import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced, grantForTest } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
-import { BASE_CHARACTER_STATS } from "@/types/character"
+import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
 import { computeDismantleRefund } from "@/data/upgrade.config"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { EquipSlot } from "@/types/item"
@@ -144,6 +144,9 @@ describe("GET /player/state and POST /player/actions", () => {
         gold: 0,
         diamonds: 0,
         rareScrolls: 0,
+        // Feature 011 T005: the state also carries both stone balances.
+        enhancementStones: 0,
+        purityStones: 0,
         passivePoints: 0,
         highestWave: 0,
         selectedHeroId: "warrior",
@@ -178,7 +181,13 @@ describe("GET /player/state and POST /player/actions", () => {
           accountId: session.accountId,
           status: "active",
           heroId: "warrior",
-          loadout: { heroId: "warrior", stats: BASE_CHARACTER_STATS, inventory: [], equipped: {} },
+          loadout: {
+            heroId: "warrior",
+            stats: BASE_CHARACTER_STATS,
+            inventory: [],
+            equipped: {},
+            effects: NO_RUN_EFFECTS,
+          },
           stageId: toStageId("stage_1"),
           difficulty: "normal",
           seed: "0123456789abcdef0123456789abcdef",
@@ -1064,7 +1073,7 @@ describe("GET /player/state and POST /player/actions", () => {
         { requestId }
       )
 
-      expect(result).toEqual({ kind: "dismantle", refund: { ...refund, rareScrolls: 0 } })
+      expect(result).toEqual({ kind: "dismantle", refund })
       expect(refund.diamonds).toBe(4)
       expect(state.gold).toBe(refund.gold)
       expect(state.diamonds).toBe(refund.diamonds)
@@ -1092,7 +1101,7 @@ describe("GET /player/state and POST /player/actions", () => {
 
       const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(greavesId) })
 
-      expect(result).toEqual({ kind: "dismantle", refund: { ...refund, rareScrolls: 0 } })
+      expect(result).toEqual({ kind: "dismantle", refund })
       expect(state.gold).toBe(refund.gold)
       expect(state.diamonds).toBe(refund.diamonds)
       expect(state.inventory).toEqual([])
@@ -1106,38 +1115,31 @@ describe("GET /player/state and POST /player/actions", () => {
       })
     })
 
-    // Feature 010 T010 (research R6): +8 or higher, or legendary, may give back a rare scroll.
-    it("grants a rare scroll when a +8 item's scripted roll is below 25%, in the dismantle entry", async () => {
+    // FR-019a (feature 011) removed the dismantle scroll chance: no roll is drawn, whatever the
+    // item, and the refund is gold and diamonds only. (010's scroll tests were rewritten here.)
+    it("draws no roll and grants no scroll for a +9 legendary item", async () => {
       const [swordId] = await grant({
-        items: [{ baseId: "dex_sword", rarity: "rare", level: 8 }],
+        items: [{ baseId: "dex_sword", rarity: "legendary", level: 9 }],
       })
       scriptedRolls = [0.1]
+      const refund = computeDismantleRefund("legendary", 9, 0)
 
       const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
 
-      expect(result).toMatchObject({ kind: "dismantle", refund: { rareScrolls: 1 } })
-      expect(state.rareScrolls).toBe(1)
-      expect(scriptedRolls).toEqual([])
+      expect(result).toEqual({ kind: "dismantle", refund })
+      expect(Object.keys(refund).sort()).toEqual(["diamonds", "gold"])
+      expect(state.rareScrolls).toBe(0)
+      expect(state.enhancementStones).toBe(0)
+      expect(state.purityStones).toBe(0)
+      expect(scriptedRolls).toEqual([0.1])
       const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
       expect(entry).toMatchObject({
-        rareScrollsDelta: 1,
-        itemChange: "dismantled",
-        details: { baseId: "dex_sword", rarity: "rare", level: 8, scrollRoll: 0.1 },
+        rareScrollsDelta: 0,
+        enhancementStonesDelta: 0,
+        purityStonesDelta: 0,
+        goldDelta: refund.gold,
       })
-    })
-
-    it("grants no scroll when a +8 item's scripted roll is 25% or more", async () => {
-      const [swordId] = await grant({
-        items: [{ baseId: "dex_sword", rarity: "rare", level: 8 }],
-      })
-      scriptedRolls = [0.9]
-
-      const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
-
-      expect(result).toMatchObject({ kind: "dismantle", refund: { rareScrolls: 0 } })
-      expect(state.rareScrolls).toBe(0)
-      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
-      expect(entry).toMatchObject({ rareScrollsDelta: 0, details: { scrollRoll: 0.9 } })
+      expect(entry?.details).not.toHaveProperty("scrollRoll")
     })
 
     it("draws no roll when dismantling a +3 common item", async () => {
@@ -1148,10 +1150,34 @@ describe("GET /player/state and POST /player/actions", () => {
 
       const { result } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
 
-      expect(result).toMatchObject({ kind: "dismantle", refund: { rareScrolls: 0 } })
+      expect(result).toMatchObject({ kind: "dismantle" })
       expect(scriptedRolls).toEqual([0.1])
       const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
       expect(entry?.details).not.toHaveProperty("scrollRoll")
+      expect(entry?.details).not.toHaveProperty("options")
+    })
+
+    it("records the options of an enhanced item in the ledger details and grants nothing for them", async () => {
+      const options = [
+        { kind: "atkPct", value: 7 },
+        { kind: "lifesteal", value: 0.8 },
+      ] as const
+      const [swordId] = await grant({
+        items: [{ baseId: "dex_sword", rarity: "rare", level: 2, options: [...options] }],
+      })
+      const refund = computeDismantleRefund("rare", 2, 0)
+
+      const { state } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
+
+      expect(state.gold).toBe(refund.gold)
+      expect(state.enhancementStones).toBe(0)
+      expect(state.purityStones).toBe(0)
+      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
+      expect(entry).toMatchObject({
+        details: { baseId: "dex_sword", rarity: "rare", level: 2, options },
+        enhancementStonesDelta: 0,
+        purityStonesDelta: 0,
+      })
     })
 
     it("unequips a dismantled item that a hero wears", async () => {
@@ -1181,6 +1207,113 @@ describe("GET /player/state and POST /player/actions", () => {
       await expectRefused({ type: "dismantleItem", itemId: foreignItemId }, 409, "ITEM_NOT_FOUND")
 
       expect(await itemRow(foreignItemId)).toBeDefined()
+    })
+  })
+
+  // Feature 011 T024 (FR-013, guarding): options stay with the item through upgrades and hero
+  // changes, and are lost with it when it is dismantled.
+  describe("options stay with the item", () => {
+    const options = [
+      { kind: "atkPct", value: 7 },
+      { kind: "lifesteal", value: 0.8 },
+    ] as const
+
+    const grantEnhanced = async (level: number): Promise<string> => {
+      const [swordId] = await grant({
+        gold: 100_000,
+        diamonds: 1_000,
+        rareScrolls: 5,
+        items: [{ baseId: "dex_sword", rarity: "epic", level, options: [...options] }],
+      })
+      return swordId
+    }
+
+    it("keeps exactly the same options through a success, a failure and a level drop", async () => {
+      const swordId = await grantEnhanced(7)
+      const attempts = [
+        { rolls: [0.0, 0.99], success: true, leveledDown: false },
+        { rolls: [0.99, 0.0], success: false, leveledDown: true },
+        { rolls: [0.99, 0.0], success: false, leveledDown: true },
+        { rolls: [0.99, 0.99], success: false, leveledDown: false },
+      ]
+
+      for (const attempt of attempts) {
+        scriptedRolls = [...attempt.rolls]
+        const { state, result } = await act({ type: "upgradeItem", itemId: toItemId(swordId) })
+
+        expect(result).toMatchObject({
+          success: attempt.success,
+          leveledDown: attempt.leveledDown,
+        })
+        expect(state.inventory.find((item) => item.id === swordId)?.options).toEqual(options)
+        expect((await itemRow(swordId)).options).toEqual(options)
+      }
+    })
+
+    it("keeps the options on the same row when another hero equips the item, and the new hero's run loadout includes them", async () => {
+      const swordId = await grantEnhanced(2)
+      const startRun = async (): Promise<{
+        runId: string
+        loadout: { effects: typeof NO_RUN_EFFECTS }
+      }> => {
+        const response = await authorized(
+          testApp.http.post("/runs").send({
+            requestId: randomUUID(),
+            stageId: "stage_1",
+            difficulty: "normal",
+          }),
+          session,
+          DEVICE_KEY
+        )
+        expect(response.status, JSON.stringify(response.body)).toBe(201)
+        return response.body as { runId: string; loadout: { effects: typeof NO_RUN_EFFECTS } }
+      }
+      const abandon = async (runId: string): Promise<void> => {
+        const response = await authorized(
+          testApp.http.post(`/runs/${runId}/abandon`).send({ requestId: randomUUID() }),
+          session,
+          DEVICE_KEY
+        )
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+      }
+
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+      await act({ type: "selectHero", heroId: "mage" })
+      const withoutItem = await startRun()
+      expect(withoutItem.loadout.effects.lifesteal).toBe(0)
+      await abandon(withoutItem.runId)
+      const rowsBefore = await testApp.db.select().from(items).where(eq(items.id, swordId))
+
+      const { state } = await act({ type: "equip", itemId: toItemId(swordId), heroId: "mage" })
+
+      expect(state.heroEquipment.mage?.weapon).toBe(swordId)
+      expect(state.inventory.find((item) => item.id === swordId)?.options).toEqual(options)
+      const rowsAfter = await testApp.db.select().from(items).where(eq(items.id, swordId))
+      expect(rowsAfter).toHaveLength(1)
+      expect(rowsAfter[0].id).toBe(rowsBefore[0].id)
+      expect(rowsAfter[0].options).toEqual(options)
+      const withItem = await startRun()
+      expect(withItem.loadout.effects.lifesteal).toBeCloseTo(0.008, 6)
+    })
+
+    it("deletes the item with its options when dismantled and grants no stone of either kind and no scroll", async () => {
+      const swordId = await grantEnhanced(9)
+      const before = await stateRow()
+
+      const { state, result } = await act({ type: "dismantleItem", itemId: toItemId(swordId) })
+
+      expect(await itemRow(swordId)).toBeUndefined()
+      expect(state.inventory.find((item) => item.id === swordId)).toBeUndefined()
+      expect(state.enhancementStones).toBe(0)
+      expect(state.purityStones).toBe(0)
+      expect(state.rareScrolls).toBe(before.rareScrolls)
+      expect(result).toMatchObject({ kind: "dismantle" })
+      const entry = (await ledgerOf()).find((row) => row.reason === "dismantle")
+      expect(entry).toMatchObject({
+        enhancementStonesDelta: 0,
+        purityStonesDelta: 0,
+        rareScrollsDelta: 0,
+      })
     })
   })
 

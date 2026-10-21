@@ -49,3 +49,10 @@ export const STAGES_BY_ID: Record<string, StageConfig> = Object.fromEntries(
 )
 
 export const getStageById = (id: string): StageConfig | undefined => STAGES_BY_ID[id]
+
+/** The stage's 1-based position in `STAGES` (feature 011, research R5). */
+export const stageNumberOf = (stageId: string): number => {
+  const index = STAGES.findIndex((stage) => stage.id === stageId)
+  if (index === -1) throw new Error(`Unknown stage ${stageId}`)
+  return index + 1
+}

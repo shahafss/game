@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { BASE_CHARACTER_STATS } from "@/types/character"
+import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
 import type { HeroLoadout } from "@/types/events"
 import { toStageId } from "@/types/ids"
 
@@ -11,6 +11,7 @@ const makeLoadout = (heroId: string): HeroLoadout => ({
   stats: { ...BASE_CHARACTER_STATS },
   inventory: [],
   equipped: {},
+  effects: NO_RUN_EFFECTS,
 })
 
 describe("PhaserBridge loadout cache", () => {

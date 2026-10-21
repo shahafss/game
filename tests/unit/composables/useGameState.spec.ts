@@ -19,6 +19,7 @@ import { useConnection } from "@/composables/useConnection"
 import { computeCharacterStats, useCharacterStats } from "@/composables/useCharacterStats"
 import { HERO_CONFIGS, MAX_HERO_LEVEL, XP_PER_HERO_LEVEL } from "@/data/heroes.config"
 import { STAT_KEYS } from "@/types/character"
+import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
 import { toItemId, toStageId } from "@/types/ids"
 import type { PlayerStateDto } from "@/types/api"
 import type { Item } from "@/types/item"
@@ -888,11 +889,169 @@ describe("rare scrolls", () => {
   it("mergeRunGrant adds the scrolls of a claim", () => {
     seedPlayerState({ gold: 10, diamonds: 1, rareScrolls: 2 })
 
-    mergeRunGrant([], 5, 1, 3)
+    mergeRunGrant([], 5, 1, 3, 0, 0)
 
     const { state } = useGameState()
     expect(state.gold).toBe(15)
     expect(state.diamonds).toBe(2)
     expect(state.rareScrolls).toBe(5)
+  })
+})
+
+// ─── Enhancement and Purity Stones (feature 011 T006) ─────────────────────────
+
+describe("enhancement stones and purity stones", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("the blank state has none of either", () => {
+    const { state } = useGameState()
+    expect(state.enhancementStones).toBe(0)
+    expect(state.purityStones).toBe(0)
+  })
+
+  it("applyServerState copies both counts", () => {
+    applyServerState(buildPlayerStateDto({ enhancementStones: 6, purityStones: 2 }))
+
+    const { state } = useGameState()
+    expect(state.enhancementStones).toBe(6)
+    expect(state.purityStones).toBe(2)
+  })
+
+  it("clearState puts both back to 0", () => {
+    seedPlayerState({ enhancementStones: 3, purityStones: 1 })
+    clearState()
+
+    const { state } = useGameState()
+    expect(state.enhancementStones).toBe(0)
+    expect(state.purityStones).toBe(0)
+  })
+
+  it("canAfford follows each balance", () => {
+    seedPlayerState({ enhancementStones: 2, purityStones: 1 })
+
+    expect(canAfford({ enhancementStones: 2 })).toBe(true)
+    expect(canAfford({ enhancementStones: 3 })).toBe(false)
+    expect(canAfford({ purityStones: 1 })).toBe(true)
+    expect(canAfford({ purityStones: 2 })).toBe(false)
+    expect(canAfford({ gold: 0, enhancementStones: 1, purityStones: 1 })).toBe(true)
+  })
+
+  // Gap from the T006 review: the snapshot (what Phaser and the bridge read) carries both counts.
+  it("the snapshot carries both counts", () => {
+    seedPlayerState({ enhancementStones: 4, purityStones: 2 })
+
+    const snapshot = useGameState().snapshot()
+
+    expect(snapshot.enhancementStones).toBe(4)
+    expect(snapshot.purityStones).toBe(2)
+  })
+
+  it("mergeRunGrant adds the stones of a claim", () => {
+    seedPlayerState({ enhancementStones: 1, purityStones: 0 })
+
+    mergeRunGrant([], 0, 0, 0, 2, 1)
+
+    const { state } = useGameState()
+    expect(state.enhancementStones).toBe(3)
+    expect(state.purityStones).toBe(1)
+  })
+})
+
+// ─── Run effects in the snapshot (feature 011 T008, research R3) ──────────────
+
+describe("snapshot effects", () => {
+  const enhancedHelm: Item = {
+    id: toItemId("fx-helm"),
+    baseId: "plate_helm",
+    slot: "helmet",
+    rarity: "common",
+    level: 0,
+    baseStats: { hp: 30, def: 2 },
+    investedDiamonds: 0,
+    options: [
+      { kind: "lifesteal", value: 0.8 },
+      { kind: "goldBonus", value: 10 },
+    ],
+  }
+
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("equals computeRunEffects of the selected hero's option totals", () => {
+    seedPlayerState({
+      selectedHeroId: "warrior",
+      inventory: [enhancedHelm],
+      heroEquipment: { warrior: { helmet: enhancedHelm.id } },
+    })
+
+    const snapshot = useGameState().snapshot()
+
+    expect(snapshot.effects).toEqual(
+      computeRunEffects(computeItemOptionTotals([enhancedHelm], { helmet: enhancedHelm.id }))
+    )
+    expect(snapshot.effects.lifesteal).toBeCloseTo(0.008, 6)
+    expect(snapshot.effects.goldBonus).toBeCloseTo(0.1, 6)
+  })
+
+  it("is all zero when the selected hero wears no enhanced item", () => {
+    seedPlayerState({
+      selectedHeroId: "mage",
+      inventory: [enhancedHelm],
+      heroEquipment: { warrior: { helmet: enhancedHelm.id } },
+    })
+
+    expect(useGameState().snapshot().effects).toEqual({
+      lifesteal: 0,
+      freezeChance: 0,
+      goldBonus: 0,
+      skillCooldownReduction: 0,
+    })
+  })
+})
+
+// Feature 011 T024 (FR-013, guarding): an item's options belong to the item, not to the hero.
+describe("options when an item moves between heroes", () => {
+  const optionHelm: Item = {
+    id: toItemId("move-helm"),
+    baseId: "plate_helm",
+    slot: "helmet",
+    rarity: "common",
+    level: 3,
+    baseStats: { hp: 30, def: 2 },
+    investedDiamonds: 0,
+    options: [
+      { kind: "lifesteal", value: 0.8 },
+      { kind: "goldBonus", value: 10 },
+    ],
+  }
+
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("keeps the options in the client copy after the server moves the item to another hero", () => {
+    applyServerState(
+      buildPlayerStateDto({
+        inventory: [optionHelm],
+        heroEquipment: { warrior: { helmet: optionHelm.id } },
+      })
+    )
+
+    applyServerState(
+      buildPlayerStateDto({
+        inventory: [{ ...optionHelm }],
+        heroEquipment: { mage: { helmet: optionHelm.id } },
+      })
+    )
+
+    const { state } = useGameState()
+    expect(state.heroEquipment.mage?.helmet).toBe(optionHelm.id)
+    expect(state.heroEquipment.warrior?.helmet).toBeUndefined()
+    expect(state.inventory).toHaveLength(1)
+    expect(state.inventory[0].options).toEqual(optionHelm.options)
+    expect(state.inventory[0].level).toBe(3)
   })
 })
