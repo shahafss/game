@@ -94,3 +94,27 @@ describe("ItemCard upgrade glow", () => {
     expect(appliedStyles(at7)).not.toContain(glowBorderOf(6))
   })
 })
+
+// Feature 011 T010 (FR-015): the card lists an enhanced item's options.
+describe("ItemCard options", () => {
+  it("lists each option with its player-facing line", () => {
+    const item = {
+      ...buildItem("plate_helm"),
+      options: [
+        { kind: "atkPct" as const, value: 7 },
+        { kind: "freezeChance" as const, value: 3 },
+      ],
+    }
+    mountedWrapper = mount(ItemCard, { props: { item } })
+
+    const section = mountedWrapper.get('[data-testid="item-options"]')
+    expect(section.text()).toContain("+7% Attack")
+    expect(section.text()).toContain("3% chance to freeze on hit")
+  })
+
+  it("shows no options section for an un-enhanced item", () => {
+    mountedWrapper = mount(ItemCard, { props: { item: buildItem("plate_helm") } })
+
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
+  })
+})

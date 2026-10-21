@@ -1,5 +1,6 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
+import type { HitListener } from "@/game/entities/HitListener"
 
 export const BOSS_TEXTURE = "enemy_boss"
 
@@ -90,7 +91,11 @@ export class Boss implements Poolable {
   xpValue = 0
   goldValue = 0
 
+  /** A boss is never frozen (FR-012); the hit listener only uses it for lifesteal. */
+  readonly freezable = false as const
+
   private hitFlashTimer = 0
+  private hitListener: HitListener | null = null
 
   constructor(scene: Phaser.Scene) {
     ensureBossTexture(scene)
@@ -152,10 +157,17 @@ export class Boss implements Poolable {
 
   applyDamage(amount: number): boolean {
     if (!this.alive) return false
+    const damageDealt = Math.min(amount, this.hp)
     this.hp -= amount
     this.sprite.setTint(0xff4030)
     this.hitFlashTimer = 80
+    this.hitListener?.(this, damageDealt)
     return this.hp <= 0
+  }
+
+  /** Where the run's hit effects (lifesteal) hear about every hit on this boss. */
+  setHitListener(listener: HitListener | null): void {
+    this.hitListener = listener
   }
 
   update(deltaMs: number): void {

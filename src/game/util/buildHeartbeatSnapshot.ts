@@ -3,6 +3,8 @@ import type {
   EnemySnapshot,
   GearDropKind,
   LootSnapshot,
+  StoneDropKind,
+  StoneMaterial,
   RunLootSnapshot,
 } from "@/types/save"
 import type { EnemyArchetype } from "@/data/waves.config"
@@ -54,13 +56,28 @@ export interface HeartbeatSnapshotContext {
   }
 
   gearDrops: {
-    getDropIndices(): { nextGearDropIndex: number; nextEliteDropIndex: number }
+    getDropIndices(): {
+      nextGearDropIndex: number
+      nextEliteDropIndex: number
+      nextStoneDropIndex: number
+      nextPurityDropIndex: number
+    }
     forEachAliveDrop(
       cb: (
         item: Item,
         x: number,
         y: number,
         dropKind: GearDropKind,
+        dropIndex: number,
+        wave: number
+      ) => void
+    ): void
+    forEachAliveStoneDrop(
+      cb: (
+        material: StoneMaterial,
+        x: number,
+        y: number,
+        dropKind: StoneDropKind,
         dropIndex: number,
         wave: number
       ) => void
@@ -117,6 +134,9 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
   ctx.gearDrops.forEachAliveDrop((item, x, y, dropKind, dropIndex, wave) => {
     loot.push({ type: "gear", item, x, y, dropKind, dropIndex, wave })
   })
+  ctx.gearDrops.forEachAliveStoneDrop((material, x, y, _dropKind, dropIndex, wave) => {
+    loot.push({ type: "stone", material, x, y, dropIndex, wave })
+  })
   ctx.bossDir.forEachAliveChest((x, y, chestIndex, wave) => {
     loot.push({ type: "chest", x, y, chestIndex, wave })
   })
@@ -144,5 +164,7 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
     nextGearDropIndex: dropIndices.nextGearDropIndex,
     nextEliteDropIndex: dropIndices.nextEliteDropIndex,
     nextChestIndex: ctx.bossDir.getNextChestIndex(),
+    nextStoneDropIndex: dropIndices.nextStoneDropIndex,
+    nextPurityDropIndex: dropIndices.nextPurityDropIndex,
   }
 }

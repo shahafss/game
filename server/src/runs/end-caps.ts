@@ -41,7 +41,8 @@ export const capEndReport = (
   stageId: StageId,
   difficulty: Difficulty,
   report: EndReport,
-  elapsedMs: number
+  elapsedMs: number,
+  goldBonus = 0
 ): CappedEndReport => {
   const stage = getStageById(stageId)
   if (!stage) throw new Error(`Unknown stage ${stageId}`)
@@ -90,8 +91,8 @@ export const capEndReport = (
     }
   }
 
-  // The gold limit follows the waves that are granted. A fraction of gold doesn't exist.
-  const goldLimit = Math.floor(maxKillGold(stageId, difficulty, survivedWaves))
+  // The gold limit follows the waves that are granted and the loadout's more-gold bonus. A fraction of gold doesn't exist.
+  const goldLimit = Math.floor(maxKillGold(stageId, difficulty, survivedWaves) * (1 + goldBonus))
   let killGold = report.killGold
   if (killGold > goldLimit) {
     killGold = goldLimit

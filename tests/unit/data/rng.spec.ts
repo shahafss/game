@@ -188,10 +188,11 @@ describe("deriveSeed", () => {
 })
 
 describe("createRunRandom", () => {
-  it("has the five named streams", () => {
+  it("has the seven named streams, the two added by feature 011 last", () => {
     expect([...RUN_STREAM_NAMES].sort()).toEqual(
-      ["combat", "dropChance", "levelup", "skills", "spawn"].sort()
+      ["combat", "dropChance", "effects", "levelup", "skills", "spawn", "stoneDrops"].sort()
     )
+    expect(RUN_STREAM_NAMES.slice(-2)).toEqual(["stoneDrops", "effects"])
     expect(Object.keys(createRunRandom(SEED).streams).sort()).toEqual([...RUN_STREAM_NAMES].sort())
   })
 
@@ -225,6 +226,28 @@ describe("createRunRandom", () => {
     const runRandom = createRunRandom(SEED)
     const firstValues = RUN_STREAM_NAMES.map((name) => runRandom.streams[name]())
     expect(new Set(firstValues).size).toBe(RUN_STREAM_NAMES.length)
+  })
+
+  it("restores a pre-011 snapshot: the 5 old streams continue, the 2 new ones start fresh", () => {
+    const original = createRunRandom(SEED)
+    for (const name of RUN_STREAM_NAMES) draw(original.streams[name], 9)
+    const { stoneDrops: _stones, effects: _effects, ...oldState } = original.snapshot()
+
+    const resumed = createRunRandom(SEED)
+    resumed.restore(JSON.parse(JSON.stringify(oldState)))
+
+    const fresh = createRunRandom(SEED)
+    for (const name of ["spawn", "combat", "levelup", "skills", "dropChance"] as const) {
+      expect(draw(resumed.streams[name], 5)).toEqual(draw(original.streams[name], 5))
+    }
+    expect(draw(resumed.streams.stoneDrops, 5)).toEqual(draw(fresh.streams.stoneDrops, 5))
+    expect(draw(resumed.streams.effects, 5)).toEqual(draw(fresh.streams.effects, 5))
+  })
+
+  it("still throws when an old stream is missing from the snapshot", () => {
+    const { spawn: _spawn, ...withoutSpawn } = createRunRandom(SEED).snapshot()
+
+    expect(() => createRunRandom(SEED).restore(withoutSpawn as never)).toThrow()
   })
 
   it("snapshots every stream", () => {

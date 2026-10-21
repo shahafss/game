@@ -42,6 +42,8 @@ const sword: Item = {
 const playerState: PlayerStateDto = {
   gold: 10,
   rareScrolls: 0,
+  enhancementStones: 0,
+  purityStones: 0,
   diamonds: 2,
   passivePoints: 1,
   highestWave: 3,
@@ -82,7 +84,7 @@ describe("PlayerStateDto", () => {
 })
 
 describe("PlayerAction", () => {
-  it("is the union of the eight action types", () => {
+  it("is the union of the ten action types (feature 011 added enhanceItem in T007, resetItemOptions in T019)", () => {
     expectTypeOf<PlayerAction["type"]>().toEqualTypeOf<
       | "equip"
       | "unequip"
@@ -92,6 +94,8 @@ describe("PlayerAction", () => {
       | "unlockSkillNode"
       | "upgradeItem"
       | "dismantleItem"
+      | "enhanceItem"
+      | "resetItemOptions"
     >()
   })
 
@@ -105,8 +109,10 @@ describe("PlayerAction", () => {
       { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
       { type: "upgradeItem", itemId: sword.id },
       { type: "dismantleItem", itemId: sword.id },
+      { type: "enhanceItem", itemId: sword.id },
+      { type: "resetItemOptions", itemId: sword.id },
     ]
-    expect(actions).toHaveLength(8)
+    expect(actions).toHaveLength(10)
     // Feature 008 widens the slot list from four to seven slots (Constitution III).
     expectTypeOf<Extract<PlayerAction, { type: "unequip" }>["slot"]>().toEqualTypeOf<
       "weapon" | "armor" | "helmet" | "gloves" | "boots" | "amulet" | "ring"
@@ -132,7 +138,7 @@ describe("ActionResultDto", () => {
         leveledDown: true,
         spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
       },
-      { kind: "dismantle", refund: { gold: 74, diamonds: 3, rareScrolls: 1 } },
+      { kind: "dismantle", refund: { gold: 74, diamonds: 3 } },
     ]
     for (const result of results) {
       if (result.kind === "upgrade") {
@@ -143,7 +149,8 @@ describe("ActionResultDto", () => {
           rareScrolls: number
         }>()
       } else if (result.kind === "dismantle") {
-        expectTypeOf(result.refund).toEqualTypeOf<{ gold: number; diamonds: number; rareScrolls: number }>()
+        // FR-019a (feature 011) removed the dismantle scroll chance, so the refund has no scrolls.
+        expectTypeOf(result.refund).toEqualTypeOf<{ gold: number; diamonds: number }>()
       }
     }
     expect(results.map((result) => result.kind)).toEqual(["ok", "upgrade", "dismantle"])
@@ -168,12 +175,14 @@ describe("run types", () => {
 
   it("RunClaim has a kind, an index and a wave; RunClaimResponse says if it was a repeat", () => {
     const claim: RunClaim = { kind: "chest", index: 0, wave: 5 }
-    expectTypeOf(claim.kind).toEqualTypeOf<"gear" | "elite" | "chest">()
+    expectTypeOf(claim.kind).toEqualTypeOf<"gear" | "elite" | "chest" | "stone" | "purity">()
     expectTypeOf<RunClaimResponse>().toEqualTypeOf<{
       items: Item[]
       gold: number
       diamonds: number
       rareScrolls: number
+      enhancementStones: number
+      purityStones: number
       repeat: boolean
     }>()
   })
@@ -196,7 +205,7 @@ describe("run types", () => {
       levelBefore: 1,
       levelAfter: 1,
       newlyUnlockedStageIds: [],
-      loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0 },
+      loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
       capped: false,
     }
     expectTypeOf(result.loot).toEqualTypeOf<{
@@ -204,6 +213,8 @@ describe("run types", () => {
       gold: number
       diamonds: number
       rareScrolls: number
+      enhancementStones: number
+      purityStones: number
     }>()
     expectTypeOf(result.capped).toEqualTypeOf<boolean>()
     expect(result.loot.items).toEqual([])

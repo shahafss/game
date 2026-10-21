@@ -109,6 +109,34 @@ describe("player actions on a real Postgres", () => {
     expect((await readState(session)).gold).toBe(0)
   })
 
+  // Feature 011 T007: the same lock makes the second of two parallel enhancements see the options
+  // the first one wrote, so an item is enhanced once and only one stone is spent.
+  it("lets exactly one of two parallel enhancements of one item succeed and spends one stone", async () => {
+    const session = await newSession()
+    const [helmetId] = await grantForTest(pgApp.db, session.accountId, {
+      enhancementStones: 2,
+      items: [{ baseId: "plate_helm", rarity: "common" }],
+    })
+
+    const responses = await Promise.all([
+      send(session, { type: "enhanceItem", itemId: toItemId(helmetId) }),
+      send(session, { type: "enhanceItem", itemId: toItemId(helmetId) }),
+    ])
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+    const refused = responses.find((response) => response.status === 409)
+    expect(refused?.body).toMatchObject({ code: "ITEM_ALREADY_ENHANCED" })
+    const state = await readState(session)
+    expect(state.enhancementStones).toBe(1)
+    const options = state.inventory.find((item) => item.id === helmetId)?.options
+    expect(options?.length).toBeGreaterThanOrEqual(1)
+    const entries = await pgApp.db
+      .select()
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.accountId, session.accountId))
+    expect(entries.filter((entry) => entry.reason === "enhance")).toHaveLength(1)
+  })
+
   // T069: the row lock puts parallel actions in one real order, so each one gets its own version.
   it("ends at version N with N distinct versions in the answers after N parallel actions", async () => {
     const session = await newSession()

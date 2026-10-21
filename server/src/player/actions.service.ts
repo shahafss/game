@@ -16,7 +16,8 @@ import type { HeroEquipment } from "@/data/equipment.rules"
 import { getHeroConfig } from "@/data/heroes.config"
 import { canUnlockNode } from "@/data/passiveSkills.rules"
 import { getStageById } from "@/data/stages.config"
-import { getUpgradeStep, isDismantleScrollEligible } from "@/data/upgrade.config"
+import { getUpgradeStep } from "@/data/upgrade.config"
+import { hasOptions, isEnhanceable, rollItemOptions } from "@/data/itemOptions.rules"
 import { applyUpgradeRoll, dismantle } from "@/data/upgrade.rules"
 import type { ActionResultDto, PlayerActionResponse } from "@/types/api"
 import { toItemId } from "@/types/ids"
@@ -121,6 +122,10 @@ export class ActionsService {
         return this.upgradeItem(tx, state, requestId, action.itemId)
       case "dismantleItem":
         return this.dismantleItem(tx, state.accountId, requestId, action.itemId)
+      case "enhanceItem":
+        return this.enhanceItem(tx, state, requestId, action.itemId)
+      case "resetItemOptions":
+        return this.resetItemOptions(tx, state, requestId, action.itemId)
     }
   }
 
@@ -374,9 +379,8 @@ export class ActionsService {
     const row = await this.findItem(tx, accountId, itemId)
     await this.requireNotInRun(tx, accountId, itemId)
     const item = itemRowToDto(row)
-    // The roll is drawn only when it can matter, so a plain item's dismantle uses no roll.
-    const scrollRoll = isDismantleScrollEligible(item) ? this.rollSource() : null
-    const refund = dismantle(item, scrollRoll ?? 1)
+    // No roll is drawn and no scroll or stone is granted (FR-019a); only gold and diamonds.
+    const refund = dismantle(item)
 
     await this.ledger.record(tx, [
       {
@@ -384,7 +388,6 @@ export class ActionsService {
         reason: "dismantle",
         goldDelta: refund.gold,
         diamondsDelta: refund.diamonds,
-        rareScrollsDelta: refund.rareScrolls,
         itemId: row.id,
         itemChange: "dismantled",
         requestId,
@@ -392,13 +395,94 @@ export class ActionsService {
           baseId: row.baseId,
           rarity: row.rarity,
           level: row.level,
-          ...(scrollRoll !== null ? { scrollRoll } : {}),
+          ...(hasOptions(item) ? { options: item.options } : {}),
         },
       },
     ])
     // Deleting the row also takes the item off the hero that wore it.
     await tx.delete(items).where(eq(items.id, row.id))
     return { kind: "dismantle", refund }
+  }
+
+  // ── Enhancement stones ───────────────────────────────────────────────────────────────────────
+
+  // Rolls the item's options with one Enhancement Stone (contracts/player-api.md "enhanceItem").
+  // Every refusal comes before the first roll, so only a paid-for enhancement draws and records.
+  private async enhanceItem(
+    tx: Database,
+    state: StateRow,
+    requestId: string,
+    itemId: string
+  ): Promise<ActionResultDto> {
+    const { accountId } = state
+    const row = await this.findItem(tx, accountId, itemId)
+    await this.requireNotInRun(tx, accountId, itemId)
+    const item = itemRowToDto(row)
+    if (!isEnhanceable(item)) {
+      return apiError(409, "ITEM_NOT_ENHANCEABLE", "Jewelry can't be enhanced.")
+    }
+    if (hasOptions(item)) {
+      return apiError(
+        409,
+        "ITEM_ALREADY_ENHANCED",
+        "This item already has options. Reset it with a Purity Stone first."
+      )
+    }
+    if (state.enhancementStones < 1) {
+      return apiError(409, "NOT_ENOUGH_STONES", "You need an Enhancement Stone.")
+    }
+
+    const { options, rolls } = rollItemOptions(this.rollSource)
+    await this.ledger.record(tx, [
+      {
+        accountId,
+        reason: "enhance",
+        enhancementStonesDelta: -1,
+        itemId: row.id,
+        itemChange: "enhanced",
+        requestId,
+        details: { options, rolls },
+      },
+    ])
+    await tx.update(items).set({ options }).where(eq(items.id, row.id))
+    return { kind: "enhance", options }
+  }
+
+  // Removes all of the item's options with one Purity Stone (contracts/player-api.md
+  // "resetItemOptions"). The refusals mirror enhanceItem's order and write nothing.
+  private async resetItemOptions(
+    tx: Database,
+    state: StateRow,
+    requestId: string,
+    itemId: string
+  ): Promise<ActionResultDto> {
+    const { accountId } = state
+    const row = await this.findItem(tx, accountId, itemId)
+    await this.requireNotInRun(tx, accountId, itemId)
+    const item = itemRowToDto(row)
+    if (!isEnhanceable(item)) {
+      return apiError(409, "ITEM_NOT_ENHANCEABLE", "Jewelry can't be enhanced.")
+    }
+    if (!hasOptions(item)) {
+      return apiError(409, "ITEM_NOT_ENHANCED", "This item has no options to reset.")
+    }
+    if (state.purityStones < 1) {
+      return apiError(409, "NOT_ENOUGH_PURITY_STONES", "You need a Purity Stone.")
+    }
+
+    await this.ledger.record(tx, [
+      {
+        accountId,
+        reason: "reset_options",
+        purityStonesDelta: -1,
+        itemId: row.id,
+        itemChange: "options_reset",
+        requestId,
+        details: { removed: item.options },
+      },
+    ])
+    await tx.update(items).set({ options: [] }).where(eq(items.id, row.id))
+    return { kind: "resetOptions" }
   }
 }
 

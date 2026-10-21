@@ -17,6 +17,7 @@ import { ClaimsService } from "./claims.service"
 import type { AbandonRunRequestDto, EndRunRequestDto, StartRunRequestDto } from "./dto/run.dto"
 import { capEndReport } from "./end-caps"
 import type { CappedEndReport } from "./end-caps"
+import { loadoutEffects } from "./loadout-effects"
 import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
 import { computeCharacterStats } from "@/data/characterStats.rules"
@@ -26,6 +27,7 @@ import {
   heroLevelFromXp,
   heroXpForRun,
 } from "@/data/heroes.config"
+import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
 import { computePassivePointsReward } from "@/data/rewards.rules"
 import { STAGES, getStageById } from "@/data/stages.config"
 import { evaluateUnlocks, markStageCompleted } from "@/data/stages.rules"
@@ -43,6 +45,8 @@ import type { ItemId, StageId } from "@/types/ids"
 import type { EquipSlot } from "@/types/item"
 
 const SEED_BYTES = 16
+
+export { loadoutEffects }
 
 /** What an end stores for its `requestId`: the run too, so another run's end can't reuse it. */
 interface StoredEnd {
@@ -221,7 +225,10 @@ export class RunsService {
         async () => ({ runId, result: await this.finish(tx, state, deviceKey, runId, body) })
       )
       this.requireSameRun(stored.runId, runId)
-      return { result: stored.result, state: await this.playerState.toDto(accountId, deviceKey, tx) }
+      return {
+        result: stored.result,
+        state: await this.playerState.toDto(accountId, deviceKey, tx),
+      }
     })
   }
 
@@ -273,7 +280,8 @@ export class RunsService {
         run.stageId,
         run.difficulty,
         reported,
-        now.getTime() - run.startedAt.getTime()
+        now.getTime() - run.startedAt.getTime(),
+        loadoutEffects(run).goldBonus
       )
       capped = accepted.violations.length > 0
     }
@@ -460,7 +468,8 @@ export class RunsService {
       heroBaseStats: getHeroConfig(heroId)?.baseStats,
       heroLevelBonus: heroLevelBonusFromXp(heroId, state.heroProgression[heroId]?.xp ?? 0),
     })
-    return { heroId, stats, inventory, equipped }
+    const effects = computeRunEffects(computeItemOptionTotals(inventory, equipped))
+    return { heroId, stats, inventory, equipped, effects }
   }
 
   // A request id belongs to one run. A stored result for another run means the client reused it.

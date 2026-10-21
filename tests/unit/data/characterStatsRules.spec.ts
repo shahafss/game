@@ -15,7 +15,7 @@ import { ITEM_CATALOG, getItemClassHero } from "@/data/items.catalog"
 import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock } from "@/types/character"
 import { computePassiveBonus } from "@/data/passiveSkills.config"
 import { EQUIP_SLOTS } from "@/types/item"
-import type { EquipSlot, Item, Rarity } from "@/types/item"
+import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
 import { CLASS_SET_SLOTS } from "@/data/classSet.rules"
 import { toItemId } from "@/types/ids"
 import type { ItemId } from "@/types/ids"
@@ -292,5 +292,131 @@ describe("class set bonus", () => {
       expect(gain.hp).toBeCloseTo(30, 6)
       expect(gain.def).toBeCloseTo(2, 6)
     })
+  })
+})
+
+// Feature 011 T008 (research R3, SC-003): item options are applied last, after base, hero, level,
+// gear with the class set and the passive tree. A stat an option changed is rounded to 2 decimals;
+// every other stat stays exactly as it was.
+describe("item options in the stats", () => {
+  const round2 = (value: number): number => Math.round(value * 100) / 100
+  const withOptions = (baseId: string, id: string, options: ItemOption[], level = 0): Item => ({
+    ...createItem({ id: toItemId(id), baseId, rarity: "common", level }),
+    options,
+  })
+  const plain = (item: Item): Item => {
+    const { options: _options, ...rest } = item
+    return rest
+  }
+  const equippedOf = (items: readonly Item[]): Partial<Record<EquipSlot, ItemId>> => {
+    const equipped: Partial<Record<EquipSlot, ItemId>> = {}
+    for (const item of items) equipped[item.slot] = item.id
+    return equipped
+  }
+  const hero = getHeroConfig("warrior")
+  const statsOf = (items: readonly Item[], extra: { ignoreItemOptions?: boolean } = {}) =>
+    computeCharacterStats({
+      heroId: "warrior",
+      inventory: items,
+      equipped: equippedOf(items),
+      heroBaseStats: hero?.baseStats,
+      heroLevelBonus: heroLevelBonusFromXp("warrior", 2_500),
+      skillTree: { vitality_1: true },
+      ...extra,
+    })
+
+  const sword = withOptions("dex_sword", "opt-sword", [{ kind: "atkPct", value: 10 }], 4)
+  const gloves = withOptions("plate_gauntlets", "opt-gloves", [{ kind: "critChance", value: 3 }])
+
+  it("multiplies the total attack by the percent and adds crit points as a fraction", () => {
+    const withoutOptions = statsOf([plain(sword), plain(gloves)])
+
+    const stats = statsOf([sword, gloves])
+
+    expect(stats.atk).toBe(round2(withoutOptions.atk * 1.1))
+    expect(stats.critChance).toBeCloseTo(withoutOptions.critChance + 0.03, 6)
+  })
+
+  it("leaves every stat no option touched exactly as it was", () => {
+    const withoutOptions = statsOf([plain(sword), plain(gloves)])
+
+    const stats = statsOf([sword, gloves])
+
+    for (const key of STAT_KEYS) {
+      if (key === "atk" || key === "critChance") continue
+      expect(stats[key], key).toBe(withoutOptions[key])
+    }
+  })
+
+  it("applies the options after the passive tree", () => {
+    const hpOption = withOptions("plate_helm", "opt-helm", [{ kind: "hpPct", value: 10 }])
+    const withTree = statsOf([hpOption])
+    const noTree = computeCharacterStats({
+      heroId: "warrior",
+      inventory: [hpOption],
+      equipped: equippedOf([hpOption]),
+      heroBaseStats: hero?.baseStats,
+      heroLevelBonus: heroLevelBonusFromXp("warrior", 2_500),
+    })
+    const treeBonus = computePassiveBonus({ vitality_1: true })
+
+    expect(treeBonus.hp ?? 0).toBeGreaterThan(0)
+    expect(withTree.hp).toBe(round2(statsOf([plain(hpOption)]).hp * 1.1))
+    expect(withTree.hp - noTree.hp).toBeGreaterThan(treeBonus.hp ?? 0)
+  })
+
+  it("gives today's numbers with ignoreItemOptions", () => {
+    const withoutOptions = statsOf([plain(sword), plain(gloves)])
+
+    expect(statsOf([sword, gloves], { ignoreItemOptions: true })).toEqual(withoutOptions)
+  })
+
+  it("counts the options on any equipped item, whatever its class, but not on unequipped ones", () => {
+    const foreign = withOptions("plate_helm", "opt-other", [{ kind: "hpPct", value: 10 }])
+    const mageHp = (items: readonly Item[], equipped: Partial<Record<EquipSlot, ItemId>>) =>
+      computeCharacterStats({
+        heroId: "mage",
+        inventory: items,
+        equipped,
+        heroBaseStats: getHeroConfig("mage")?.baseStats,
+      }).hp
+
+    const worn = mageHp([foreign], { helmet: foreign.id })
+    const wornPlain = mageHp([plain(foreign)], { helmet: foreign.id })
+    const unworn = mageHp([foreign], {})
+
+    expect(worn).toBe(round2(wornPlain * 1.1))
+    expect(unworn).toBe(mageHp([plain(foreign)], {}))
+  })
+
+  // Guarding (SC-003): a hero without options gets exactly today's numbers, unrounded. The Mage
+  // wears no own-class piece here, so the sum below needs no set bonus.
+  it("gives a hero without options exactly the numbers it got before options existed", () => {
+    const items = [
+      createItem({ id: toItemId("g-sword"), baseId: "dex_sword", rarity: "rare", level: 3 }),
+      createItem({ id: toItemId("g-helm"), baseId: "plate_helm", rarity: "epic", level: 7 }),
+    ]
+    const mage = getHeroConfig("mage")
+    const levelBonus = heroLevelBonusFromXp("mage", 2_500)
+    const skillTree = { vitality_1: true }
+
+    const stats = computeCharacterStats({
+      heroId: "mage",
+      inventory: items,
+      equipped: equippedOf(items),
+      heroBaseStats: mage?.baseStats,
+      heroLevelBonus: levelBonus,
+      skillTree,
+    })
+
+    expect(stats).toEqual(
+      applyStatBlock(
+        BASE_CHARACTER_STATS,
+        mage?.baseStats ?? {},
+        levelBonus,
+        ...items.map((item) => scaleItemStats(item, 0)),
+        computePassiveBonus(skillTree)
+      )
+    )
   })
 })

@@ -246,6 +246,16 @@ export class Player {
   }
 
   /**
+   * Heals by `amount`, never above `maxHp`. Returns whether the integer HP changed, so the caller
+   * knows when to tell the HUD.
+   */
+  heal(amount: number): boolean {
+    const before = Math.round(this.hp)
+    this.hp = Math.min(this.maxHp, this.hp + amount)
+    return Math.round(this.hp) !== before
+  }
+
+  /**
    * Re-apply stats from the composable. Preserves current HP ratio when
    * max HP shifts so gear upgrades mid-run feel natural.
    */

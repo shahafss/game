@@ -62,14 +62,39 @@ Failure always loses the materials. Up to +7 the level stays; from +8 it can dro
 - An item is **never destroyed** by an upgrade.
 - The success chance is shown before every attempt.
 - Gear starts to **glow from +6**, and the glow grows with each level: 10 steps (+6 to +15), each visibly stronger than the one below (feature 010). The equipped weapon and armor glow along their own outline on the hero, in the run and on the Character screen; helmet, gloves, boots, amulet and rings do not glow on the hero. Item tiles in the lobby keep their glowing frame.
-- **Rare scrolls** (needed from +11) drop only by chance, never guaranteed: the wave-20 boss chest has a 30% chance of 1 scroll, the wave-30 boss chest 60%, and dismantling an item at +8 or higher (or a legendary item) 25%. The odds are shown before the player commits.
+- **Rare scrolls** (needed from +11) drop only by chance, never guaranteed: the wave-20 boss chest has a 30% chance of 1 scroll, the wave-30 boss chest 60%. (Dismantling used to give a 25% scroll chance; feature 011 removed it, see 4.3.) The odds are shown before the player commits.
 - **Hero aura**: when all 5 class slots (weapon, armor, helmet, gloves and boots; amulet and rings never count) hold items at +11 or higher, the hero wears an aura. Its step is the lowest of those 5 pieces (5 steps, +11 to +15). It is visual only.
 - Gems MUST NOT buy upgrade odds, protection from failure, or upgrade materials directly (see 5.3), because that is the classic pay-to-win hook.
 
 ### 4.3 Enhancement
 
-- **Enhancement stones** add random stats or effects to an item, like MU's excellent options. They are rare, and they are **tradeable**.
-- Rerolling, stacking limits and stone types are decided in that feature's design.
+Decided in feature 011 (2026-10-21).
+
+- **Enhancement stones** add 1 to 3 random options to a weapon, armor, helmet, gloves or boots, like MU's excellent options. Amulets and rings can't be enhanced. One stone per enhancement. Stones are rare and **tradeable**.
+- **Chances of the number of options**: 1 option 65%, 2 options 27%, 3 options 8%. No duplicates on one item.
+- **The 12 options** (each equally likely; the range is what one option can roll, the cap is the most all of a hero's gear can give together):
+
+| Option | Range | Cap |
+|---|---|---|
+| Attack % | 4–10 | 30 |
+| Max HP % | 4–10 | 30 |
+| Defense % | 4–10 | 30 |
+| Attack speed % | 2–6 | 20 |
+| Move speed % | 2–5 | 15 |
+| Pickup radius % | 5–15 | 40 |
+| Crit chance (points) | 1–3 | 10 |
+| Crit damage (points) | 5–15 | 50 |
+| Lifesteal (% of damage dealt) | 0.5–1.5 | 5 |
+| Freeze on hit (% chance, 1.5 s, bosses immune) | 2–5 | 15 |
+| More gold (% of run gold) | 5–15 | 40 |
+| Skill cooldown (% shorter) | 3–8 | 25 |
+
+- **Options stay with the item.** They don't scale with the +level, survive every upgrade attempt (success, failure, level drop), move with the item between heroes, and are lost when the item is dismantled. Dismantling gives no stone of either kind.
+- **Reset needs a Purity Stone.** An enhanced item can't be enhanced again until it is reset; a reset removes all its options and costs 1 Purity Stone. Purity Stones drop 5 times less often than Enhancement Stones and have no dismantle source.
+- **Drop curve**: a stone can drop from any enemy and from boss chests. The base chance is multiplied per archetype (grunt and runner 1, brute and caster 3, elite 20, boss chest 300), grows 2% per wave and 5% per stage. Targets: about 0.05 stones per full normal run on stage 1 and 0.5 on stage 5; hard difficulty gives about 5 times as many.
+- **Blacksmith**: one screen with an Upgrade | Enhance switch, one tap. Dismantling an item that has options asks for confirmation and lists the options that would be lost; an item without options dismantles in one tap (decided 2026-10-21).
+- **Removed**: the 25% rare scroll chance when dismantling. Rare scrolls now come only from boss chests (4.2).
+- **Names**: the lobby tab that held the skill tree is called "Skills"; the Blacksmith holds both anvils.
 
 ### 4.4 Stages and class affinity
 
@@ -258,3 +283,5 @@ Answered on 2026-10-14 and moved into the sections above: failure rules for +6 t
 | 2026-10-19 | Upgrades to +15 use ladder B (table in 4.2). Rare scrolls come only by chance (boss chests at waves 20/30, dismantling high gear). Gear glows per level from +6; a hero aura shows when all 5 class slots are +11 or higher (feature 010). |
 | 2026-10-20 | The equipped weapon and armor glow along their own outline on the hero (run and Character screen) from +6, in their own level's step; other slots never glow on the hero (feature 010). |
 | 2026-10-21 | Feature 010 keeps the plain outline. A richer, MU Online-like glow (halo, flowing energy, sparks by level, made in code) moves to the visual polish milestone (roadmap step 9). |
+| 2026-10-21 | Enhancement (feature 011): 12 options with ranges and caps, 1/2/3 options at 65/27/8%, Purity Stone required to reset (drops 5x rarer, no dismantle source), drop curve with archetype multipliers, +2% per wave and +5% per stage (about 0.05 stones per normal stage-1 run, 0.5 on stage 5, hard about 5x). Options stay with the item. The dismantle rare scroll chance is removed. The skill tab is named "Skills". |
+| 2026-10-21 | Dismantling an enhanced item asks for confirmation and lists the options lost; an item without options dismantles in one tap. |

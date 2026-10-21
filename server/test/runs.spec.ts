@@ -7,6 +7,7 @@ import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
 import { ledgerEntries, playerStates, runs } from "../src/db/schema"
 import { RunExpiryService } from "../src/runs/run-expiry.service"
+import { loadoutEffects } from "../src/runs/runs.service"
 import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced, grantForTest } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
@@ -14,6 +15,9 @@ import type { TestApp, TestSession } from "./helpers/testApp"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { DEFAULT_HERO_ID, getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { ITEM_CATALOG } from "@/data/items.catalog"
+import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
+import { NO_RUN_EFFECTS } from "@/types/character"
+import type { ItemOption } from "@/types/item"
 import type {
   ApiErrorBody,
   PlayerActionResponse,
@@ -137,7 +141,9 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
     options: { who?: TestSession; deviceKey?: string; requestId?: string } = {}
   ) =>
     authorized(
-      testApp.http.post(`/runs/${runId}/abandon`).send({ requestId: options.requestId ?? randomUUID() }),
+      testApp.http
+        .post(`/runs/${runId}/abandon`)
+        .send({ requestId: options.requestId ?? randomUUID() }),
       options.who ?? session,
       options.deviceKey
     )
@@ -246,48 +252,117 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
     it.each([
       { heroId: "warrior", expectedHelmHp: 33 },
       { heroId: "mage", expectedHelmHp: 30 },
-    ])("counts the class set bonus of the $heroId in the loadout stats", async ({ heroId, expectedHelmHp }) => {
-      const [swordId, helmId] = await grantForTest(
-        testApp.db,
-        session.accountId,
-        {
-          items: [
-            { baseId: "dex_sword", rarity: "common", level: 0 },
-            { baseId: "plate_helm", rarity: "common", level: 0 },
-          ],
-        },
-        time.clock
-      )
-      for (const itemId of [swordId, helmId]) {
-        const equip = await authorized(
+    ])(
+      "counts the class set bonus of the $heroId in the loadout stats",
+      async ({ heroId, expectedHelmHp }) => {
+        const [swordId, helmId] = await grantForTest(
+          testApp.db,
+          session.accountId,
+          {
+            items: [
+              { baseId: "dex_sword", rarity: "common", level: 0 },
+              { baseId: "plate_helm", rarity: "common", level: 0 },
+            ],
+          },
+          time.clock
+        )
+        for (const itemId of [swordId, helmId]) {
+          const equip = await authorized(
+            testApp.http.post("/player/actions").send({
+              requestId: randomUUID(),
+              action: { type: "equip", itemId, heroId },
+            }),
+            session
+          )
+          expect(equip.status, JSON.stringify(equip.body)).toBe(200)
+        }
+        const select = await authorized(
           testApp.http.post("/player/actions").send({
             requestId: randomUUID(),
-            action: { type: "equip", itemId, heroId },
+            action: { type: "selectHero", heroId },
           }),
           session
         )
-        expect(equip.status, JSON.stringify(equip.body)).toBe(200)
+        expect(select.status, JSON.stringify(select.body)).toBe(200)
+
+        const body = await started()
+
+        const bare = computeCharacterStats({
+          heroId,
+          inventory: [],
+          equipped: {},
+          heroBaseStats: getHeroConfig(heroId)?.baseStats,
+          heroLevelBonus: heroLevelBonusFromXp(heroId, 0),
+        })
+        expect(body.loadout.heroId).toBe(heroId)
+        expect(body.loadout.stats.hp - bare.hp).toBeCloseTo(expectedHelmHp, 6)
       }
-      const select = await authorized(
+    )
+
+    // Feature 011 T008 (SC-003): the server computes the loadout's stats and effects with the same
+    // pure functions the lobby uses, so what the Character screen showed is what the run gets.
+    it("stores stats and effects of an enhanced hero equal to the client's computation", async () => {
+      const options: ItemOption[] = [
+        { kind: "atkPct", value: 9 },
+        { kind: "lifesteal", value: 1.2 },
+        { kind: "goldBonus", value: 7 },
+      ]
+      const [helmId] = await grantForTest(
+        testApp.db,
+        session.accountId,
+        { items: [{ baseId: "plate_helm", rarity: "rare", level: 2, options }] },
+        time.clock
+      )
+      const equip = await authorized(
         testApp.http.post("/player/actions").send({
           requestId: randomUUID(),
-          action: { type: "selectHero", heroId },
+          action: { type: "equip", itemId: helmId, heroId: DEFAULT_HERO_ID },
         }),
         session
       )
-      expect(select.status, JSON.stringify(select.body)).toBe(200)
+      expect(equip.status, JSON.stringify(equip.body)).toBe(200)
+      const wornItem = (equip.body as PlayerActionResponse).state.inventory[0]
+      expect(wornItem.options).toEqual(options)
 
       const body = await started()
 
-      const bare = computeCharacterStats({
-        heroId,
-        inventory: [],
-        equipped: {},
-        heroBaseStats: getHeroConfig(heroId)?.baseStats,
-        heroLevelBonus: heroLevelBonusFromXp(heroId, 0),
-      })
-      expect(body.loadout.heroId).toBe(heroId)
-      expect(body.loadout.stats.hp - bare.hp).toBeCloseTo(expectedHelmHp, 6)
+      const equipped = { helmet: toItemId(helmId) }
+      expect(body.loadout.stats).toEqual(
+        computeCharacterStats({
+          heroId: DEFAULT_HERO_ID,
+          inventory: [wornItem],
+          equipped,
+          heroBaseStats: getHeroConfig(DEFAULT_HERO_ID)?.baseStats,
+          heroLevelBonus: heroLevelBonusFromXp(DEFAULT_HERO_ID, 0),
+        })
+      )
+      const expectedEffects = computeRunEffects(computeItemOptionTotals([wornItem], equipped))
+      expect(body.loadout.effects).toEqual(expectedEffects)
+      expect(body.loadout.effects.lifesteal).toBeCloseTo(0.012, 6)
+      expect(body.loadout.effects.goldBonus).toBeCloseTo(0.07, 6)
+      expect((await runRow(body.runId)).loadout.effects).toEqual(expectedEffects)
+    })
+
+    it("gives a hero without options no effects", async () => {
+      const body = await started()
+
+      expect(body.loadout.effects).toEqual(NO_RUN_EFFECTS)
+    })
+
+    it("reads a stored loadout without effects (written before feature 011) as NO_RUN_EFFECTS", async () => {
+      const body = await started()
+      const row = await runRow(body.runId)
+      const { effects: _effects, ...oldLoadout } = row.loadout
+      await testApp.db
+        .update(runs)
+        .set({ loadout: oldLoadout as typeof row.loadout })
+        .where(eq(runs.id, body.runId))
+
+      const reloaded = await runRow(body.runId)
+
+      expect(reloaded.loadout.effects).toBeUndefined()
+      expect(loadoutEffects(reloaded)).toEqual(NO_RUN_EFFECTS)
+      expect(loadoutEffects(row)).toEqual(row.loadout.effects)
     })
 
     // Guarding (feature 008, T008, FR-005): the loadout snapshot is slot-generic.
@@ -444,21 +519,25 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(await testApp.db.select().from(runs)).toHaveLength(1)
     })
 
-    it("allows 120 starts per hour per account and then answers 429 with Retry-After", async () => {
-      await started()
-      for (let attempt = 1; attempt < 120; attempt++) {
-        expect((await startRun()).status).toBe(409)
-      }
+    it(
+      "allows 120 starts per hour per account and then answers 429 with Retry-After",
+      async () => {
+        await started()
+        for (let attempt = 1; attempt < 120; attempt++) {
+          expect((await startRun()).status).toBe(409)
+        }
 
-      const limited = await startRun()
+        const limited = await startRun()
 
-      expect(limited.status).toBe(429)
-      expect(errorOf(limited).code).toBe("RATE_LIMITED")
-      expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0)
-      // Another account is not affected.
-      const other = await newSession()
-      expect((await startRun({}, { who: other })).status).toBe(201)
-    }, RATE_LIMIT_TEST_TIMEOUT_MS)
+        expect(limited.status).toBe(429)
+        expect(errorOf(limited).code).toBe("RATE_LIMITED")
+        expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0)
+        // Another account is not affected.
+        const other = await newSession()
+        expect((await startRun({}, { who: other })).status).toBe(201)
+      },
+      RATE_LIMIT_TEST_TIMEOUT_MS
+    )
 
     it("refuses dev: true while the dev tools flag is off", async () => {
       const response = await startRun({ dev: true })
@@ -666,7 +745,8 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
         onFulfilled?: unknown,
         onRejected?: unknown
       ) {
-        const proceed = () => originalThen.call(this as never, onFulfilled as never, onRejected as never)
+        const proceed = () =>
+          originalThen.call(this as never, onFulfilled as never, onRejected as never)
         if (!armed) return proceed()
         armed = false
         return abandonDirectly().then(proceed)

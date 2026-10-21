@@ -3,8 +3,7 @@ import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { EnemyArchetype } from "@/data/waves.config"
-import type { RunStreamName } from "@/data/runRandom"
-import type { RngState } from "@/data/rng"
+import type { RunStreamStates } from "@/data/runRandom"
 import type { DevClaimDebugItemRequest, EndRunRequest, RunClaim } from "@/types/api"
 import { toStageId } from "@/types/ids"
 
@@ -24,12 +23,20 @@ export interface XpLootSnapshot {
 }
 
 /**
- * What kind of drop a ground item is. `gear` and `elite` drops are claimed on pickup; a
+ * What kind of drop a ground item is. `gear`, `elite`, `stone` and `purity` drops are claimed on
+ * pickup (a `stone` or `purity` drop carries no item: it is an Enhancement or Purity Stone,
+ * feature 011); a
  * `chestSpill` is visual only (its chest claim already granted it) and is pulled to the hero. A
  * `debug` drop (DEV only, an explicit item) sends no run claim and has no index in the run's
  * sequence: picking it up reports it in `debugItems` instead.
  */
-export type GearDropKind = "gear" | "elite" | "chestSpill" | "debug"
+export type GearDropKind = "gear" | "elite" | "stone" | "purity" | "chestSpill" | "debug"
+
+/** The drop kinds that carry a stone instead of an item. */
+export type StoneDropKind = "stone" | "purity"
+
+/** Which stone a `stone` or `purity` drop holds (saved in the snapshot). */
+export type StoneMaterial = "enhancementStone" | "purityStone"
 
 /** Names a drop for the server (feature 007, R3): its kind, its index within the kind, its wave. */
 export interface GearDropIdentity {
@@ -60,7 +67,18 @@ export interface ChestLootSnapshot extends ChestIdentity {
   y: number
 }
 
-export type LootSnapshot = XpLootSnapshot | GearLootSnapshot | ChestLootSnapshot
+/** A stone or Purity Stone on the ground (feature 011): no item, only its identity. */
+export interface StoneLootSnapshot {
+  type: "stone"
+  material: StoneMaterial
+  /** Index within its kind: stones and Purity Stones are counted apart. */
+  dropIndex: number
+  wave: number
+  x: number
+  y: number
+}
+
+export type LootSnapshot = XpLootSnapshot | GearLootSnapshot | ChestLootSnapshot | StoneLootSnapshot
 
 /** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
 export interface RunLootSnapshot {
@@ -68,6 +86,9 @@ export interface RunLootSnapshot {
   items: ReadonlyArray<Item>
   gold: number
   diamonds: number
+  /** Missing in a run saved before feature 011: it reads as 0. */
+  enhancementStones?: number
+  purityStones?: number
 }
 
 /**
@@ -102,13 +123,17 @@ export interface MidRunSnapshot {
   /** Whole-run record of loot granted mid-run. A snapshot without it has collected nothing yet. */
   collectedLoot?: RunLootSnapshot
   /** State of every random stream, so a resumed run continues the same numbers (feature 007, R3). */
-  rngState: Record<RunStreamName, RngState>
+  rngState: RunStreamStates
   /** Index of the next regular gear drop: the k-th drop is derived from the run seed and k. */
   nextGearDropIndex: number
   /** Index of the next elite drop. Counted apart from regular drops. */
   nextEliteDropIndex: number
   /** Index of the next boss chest. */
   nextChestIndex: number
+  /** Index of the next Enhancement Stone drop (feature 011). Missing in an older save: 0. */
+  nextStoneDropIndex?: number
+  /** Index of the next Purity Stone drop. Counted apart from stones. Missing: 0. */
+  nextPurityDropIndex?: number
 }
 
 /**

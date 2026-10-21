@@ -1,11 +1,13 @@
 import { computed } from "vue"
 import type { ItemId } from "@/types/ids"
-import type { Item, EquipSlot } from "@/types/item"
+import type { Item, EquipSlot, ItemOption } from "@/types/item"
 import type { CharacterStats, StatKey } from "@/types/character"
 import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { countClassSetPieces } from "@/data/classSet.rules"
 import { heroAuraStepFor } from "@/data/heroAura.rules"
+import { ITEM_OPTIONS } from "@/data/itemOptions.config"
+import { computeItemOptionTotals } from "@/data/itemOptions.rules"
 import type { StatsContext } from "@/data/characterStats.rules"
 import { getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
@@ -25,15 +27,18 @@ export interface StatContribution {
   /** Stat gain from the hero's level. */
   fromLevel: number
   fromPassiveTree: number
+  /** What the equipped items' options add on top of everything else (feature 011). */
+  fromOptions: number
   total: number
 }
 
 /**
- * Splits the stats into base, gear, level and passive tree contributions with three
+ * Splits the stats into base, gear, level, passive tree and options contributions with four
  * computeCharacterStats calls: (a) without the level bonus and the tree, (b) with the level
- * bonus and without the tree, (c) the full total. Differences between consecutive steps keep
- * the tree contribution exactly 0 when no passive node is unlocked ((b) and (c) are then the
- * same sum), which `total - gearOnly - fromLevel` would not (float leftovers).
+ * bonus and without the tree, (c) with the tree, all three without item options, and (d) the
+ * full total with options. Differences between consecutive steps keep the tree contribution
+ * exactly 0 when no passive node is unlocked ((b) and (c) are then the same sum), which
+ * `total - gearOnly - fromLevel` would not (float leftovers). `fromOptions` is (d) - (c).
  */
 const buildBreakdown = (
   context: StatsContext
@@ -42,8 +47,14 @@ const buildBreakdown = (
     ...context,
     skillTree: undefined,
     heroLevelBonus: undefined,
+    ignoreItemOptions: true,
   })
-  const withoutTree = computeCharacterStats({ ...context, skillTree: undefined })
+  const withoutTree = computeCharacterStats({
+    ...context,
+    skillTree: undefined,
+    ignoreItemOptions: true,
+  })
+  const withoutOptions = computeCharacterStats({ ...context, ignoreItemOptions: true })
   const total = computeCharacterStats(context)
 
   const breakdown = STAT_KEYS.map((key) => ({
@@ -51,7 +62,8 @@ const buildBreakdown = (
     base: BASE_CHARACTER_STATS[key],
     fromGear: withoutLevelAndTree[key] - BASE_CHARACTER_STATS[key],
     fromLevel: withoutTree[key] - withoutLevelAndTree[key],
-    fromPassiveTree: total[key] - withoutTree[key],
+    fromPassiveTree: withoutOptions[key] - withoutTree[key],
+    fromOptions: total[key] - withoutOptions[key],
     total: total[key],
   }))
   return { stats: total, breakdown }
@@ -104,7 +116,21 @@ export const useCharacterStats = () => {
   const stats = computed<CharacterStats>(() => _combined.value.stats)
   const breakdown = computed<StatContribution[]>(() => _combined.value.breakdown)
 
-  return { stats, breakdown }
+  /**
+   * The shown hero's non-zero effect totals (crit chance and damage points, lifesteal, freeze,
+   * more gold, skill cooldown), capped, in the option table's order.
+   */
+  const effects = computed<ItemOption[]>(() => {
+    const totals = computeItemOptionTotals(
+      game.state.inventory as readonly Item[],
+      heroEquipped.value
+    )
+    return ITEM_OPTIONS.filter(
+      (definition) => definition.group === "effect" && totals[definition.kind] > 0
+    ).map((definition) => ({ kind: definition.kind, value: totals[definition.kind] }))
+  })
+
+  return { stats, breakdown, effects }
 }
 
 /**

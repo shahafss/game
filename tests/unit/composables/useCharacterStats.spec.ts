@@ -15,7 +15,7 @@ import { toItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
 import { createItem } from "@/data/itemFactory"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
-import type { Item } from "@/types/item"
+import type { Item, ItemOption } from "@/types/item"
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -25,7 +25,16 @@ const makeWeapon = (level = 0, overrides: Partial<Item> = {}): Item => ({
   slot: "weapon",
   rarity: "common",
   level,
-  baseStats: { atk: 10, hp: 0, def: 0, moveSpeed: 0, attackSpeed: 0, critChance: 0, critDmg: 0, pickupRadius: 0 },
+  baseStats: {
+    atk: 10,
+    hp: 0,
+    def: 0,
+    moveSpeed: 0,
+    attackSpeed: 0,
+    critChance: 0,
+    critDmg: 0,
+    pickupRadius: 0,
+  },
   investedDiamonds: 0,
   weaponType: "sword",
   ...overrides,
@@ -37,7 +46,16 @@ const makeArmor = (level = 0): Item => ({
   slot: "armor",
   rarity: "common",
   level,
-  baseStats: { atk: 0, hp: 20, def: 5, moveSpeed: 0, attackSpeed: 0, critChance: 0, critDmg: 0, pickupRadius: 0 },
+  baseStats: {
+    atk: 0,
+    hp: 20,
+    def: 5,
+    moveSpeed: 0,
+    attackSpeed: 0,
+    critChance: 0,
+    critDmg: 0,
+    pickupRadius: 0,
+  },
   investedDiamonds: 0,
 })
 
@@ -130,7 +148,7 @@ describe("computeCharacterStats", () => {
 
   it("stacks weapon + armor bonuses", () => {
     const weapon = makeWeapon(0) // atk +10
-    const armor = makeArmor(0)   // hp +20, def +5
+    const armor = makeArmor(0) // hp +20, def +5
     const ctx: StatsContext = {
       heroId: "warrior",
       inventory: [weapon, armor],
@@ -210,7 +228,10 @@ describe("breakdownCharacterStats — invariant: sum(contributions) = total", ()
     }
     const breakdown = breakdownCharacterStats(ctx)
     for (const contrib of breakdown) {
-      expect(contrib.total).toBeCloseTo(contrib.base + contrib.fromGear + contrib.fromPassiveTree, 5)
+      expect(contrib.total).toBeCloseTo(
+        contrib.base + contrib.fromGear + contrib.fromPassiveTree,
+        5
+      )
     }
   })
 
@@ -226,7 +247,10 @@ describe("breakdownCharacterStats — invariant: sum(contributions) = total", ()
     }
     const breakdown = breakdownCharacterStats(ctx)
     for (const contrib of breakdown) {
-      expect(contrib.total).toBeCloseTo(contrib.base + contrib.fromGear + contrib.fromPassiveTree, 5)
+      expect(contrib.total).toBeCloseTo(
+        contrib.base + contrib.fromGear + contrib.fromPassiveTree,
+        5
+      )
     }
   })
 })
@@ -437,5 +461,95 @@ describe("useClassSetCount", () => {
     expect(count.value).toBe(0)
     expect(gearHp() - mageBare.gearHp).toBeCloseTo(30, 6)
     expect(characterStats.stats.value.hp - mageBare.totalHp).toBeCloseTo(30, 6)
+  })
+})
+
+// ─── Item options (feature 011 T008, research R3) ─────────────────────────────
+
+describe("breakdownCharacterStats — item options", () => {
+  const optionContext = (options: ItemOption[]): StatsContext => {
+    const weapon = makeWeapon(2, { options })
+    return {
+      heroId: "warrior",
+      inventory: [weapon],
+      equipped: { weapon: weapon.id },
+      heroBaseStats: { atk: 5 },
+      heroLevelBonus: { atk: 3 },
+      skillTree: {},
+    }
+  }
+
+  it("reports fromOptions as the total minus the total without options", () => {
+    const context = optionContext([{ kind: "atkPct", value: 10 }])
+    const without = computeCharacterStats({ ...context, ignoreItemOptions: true })
+
+    const breakdown = breakdownCharacterStats(context)
+
+    for (const contribution of breakdown) {
+      expect(contribution.fromOptions, contribution.key).toBeCloseTo(
+        contribution.total - without[contribution.key],
+        9
+      )
+    }
+    const atk = breakdown.find((contribution) => contribution.key === "atk")
+    expect(atk?.fromOptions).toBeGreaterThan(0)
+  })
+
+  it("leaves fromGear, fromLevel and fromPassiveTree exactly what they are without options", () => {
+    const withOptions = breakdownCharacterStats(optionContext([{ kind: "atkPct", value: 10 }]))
+    const withoutOptions = breakdownCharacterStats(optionContext([]))
+
+    for (const key of STAT_KEYS) {
+      const enhanced = withOptions.find((contribution) => contribution.key === key)
+      const plain = withoutOptions.find((contribution) => contribution.key === key)
+      expect(enhanced?.fromGear, key).toBe(plain?.fromGear)
+      expect(enhanced?.fromLevel, key).toBe(plain?.fromLevel)
+      expect(enhanced?.fromPassiveTree, key).toBe(plain?.fromPassiveTree)
+    }
+  })
+
+  it("reports fromOptions 0 for every key when there are no options", () => {
+    for (const contribution of breakdownCharacterStats(optionContext([]))) {
+      expect(contribution.fromOptions, contribution.key).toBe(0)
+    }
+  })
+})
+
+describe("useCharacterStats — item option effects", () => {
+  beforeEach(() => {
+    resetPlayerState()
+  })
+
+  it("lists the non-zero effect totals of the shown hero", () => {
+    const helm = createItem({
+      id: toItemId("fx-helm"),
+      baseId: "plate_helm",
+      rarity: "common",
+      level: 0,
+    })
+    const enhanced: Item = {
+      ...helm,
+      options: [
+        { kind: "lifesteal", value: 0.8 },
+        { kind: "critDmg", value: 12 },
+        { kind: "atkPct", value: 5 },
+      ],
+    }
+    seedPlayerState({
+      selectedHeroId: "warrior",
+      inventory: [enhanced],
+      heroEquipment: { warrior: { helmet: enhanced.id } },
+    })
+
+    const { effects } = useCharacterStats()
+
+    expect(effects.value).toEqual([
+      { kind: "critDmg", value: 12 },
+      { kind: "lifesteal", value: 0.8 },
+    ])
+  })
+
+  it("is empty without enhanced gear", () => {
+    expect(useCharacterStats().effects.value).toEqual([])
   })
 })

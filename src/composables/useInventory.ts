@@ -15,7 +15,7 @@ const RARITY_RANK: Record<Rarity, number> = {
 }
 
 /**
- * Power score: sum of absolute stat values scaled by enhancement level.
+ * Power score: sum of absolute stat values scaled by upgrade level.
  * Formula: Σ|baseStats| × (1 + level × 0.1)
  */
 export const computeItemPower = (item: Item): number => {

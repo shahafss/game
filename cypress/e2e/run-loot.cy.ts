@@ -237,10 +237,13 @@ describe("Run loot — ledger and reload-safe grants", () => {
     cy.startRun({ heroId: "warrior" })
     cy.get("@startSnapshot").then((snapshotRaw) => {
       const snapshot = snapshotRaw as unknown as { collectedLoot?: unknown } | null
+      // Feature 011 (T023): the ledger also counts stones, so an empty one carries two zeros.
       expect(snapshot?.collectedLoot, "new run's collectedLoot").to.deep.equal({
         items: [],
         gold: 0,
         diamonds: 0,
+        enhancementStones: 0,
+        purityStones: 0,
       })
     })
   })

@@ -44,3 +44,27 @@ describe("ItemTooltip theme line", () => {
     }
   )
 })
+
+// Feature 011 T010 (FR-015): the tooltip lists an enhanced item's options.
+describe("ItemTooltip options", () => {
+  it("lists each option with its player-facing line", () => {
+    const item = {
+      ...buildItem("plate_helm"),
+      options: [
+        { kind: "atkPct" as const, value: 7 },
+        { kind: "skillCooldown" as const, value: 5 },
+      ],
+    }
+    mountedWrapper = mount(ItemTooltip, { props: { item, left: 0, top: 0 } })
+
+    const section = mountedWrapper.get('[data-testid="item-options"]')
+    expect(section.text()).toContain("+7% Attack")
+    expect(section.text()).toContain("−5% skill cooldown")
+  })
+
+  it("shows no options section for an un-enhanced item", () => {
+    mountedWrapper = mountTooltip("plate_helm")
+
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
+  })
+})

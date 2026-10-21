@@ -54,8 +54,14 @@ describe("shared client types", () => {
       | "unlockSkillNode"
       | "upgradeItem"
       | "dismantleItem"
+      // Feature 011 T007 added the enhance action and its result.
+      | "enhanceItem"
+      // T019 added the reset action and its result.
+      | "resetItemOptions"
     >()
-    expectTypeOf<ActionResultDto["kind"]>().toEqualTypeOf<"ok" | "upgrade" | "dismantle">()
+    expectTypeOf<ActionResultDto["kind"]>().toEqualTypeOf<
+      "ok" | "upgrade" | "dismantle" | "enhance" | "resetOptions"
+    >()
   })
 
   it("the typed error details are usable from the server project (T067)", () => {

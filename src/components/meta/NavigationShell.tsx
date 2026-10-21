@@ -4,8 +4,8 @@ import { useRunSession } from "@/composables/useRunSession"
 import { HomeView } from "@/components/meta/HomeView"
 import { CharacterView } from "@/components/meta/CharacterView"
 import { ShopView } from "@/components/meta/ShopView"
-import { EnhancementView } from "@/components/meta/EnhancementView"
-import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
+import { BlacksmithView } from "@/components/meta/BlacksmithView"
+import { SkillTreeView } from "@/components/meta/SkillTreeView"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
 import { HeroEnvironment } from "@/components/meta/HeroEnvironment"
 import {
@@ -18,7 +18,7 @@ import {
   zIndex,
 } from "@/styles/tokens"
 
-type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
+type TabId = "home" | "character" | "shop" | "blacksmith" | "skills"
 
 interface TabDef {
   id: TabId
@@ -31,7 +31,7 @@ const TABS: TabDef[] = [
   { id: "character", label: "Character", icon: "👤" },
   { id: "shop", label: "Shop", icon: "🛒" },
   { id: "blacksmith", label: "Blacksmith", icon: "🔨" },
-  { id: "upgrades", label: "Upgrades", icon: "⭐" },
+  { id: "skills", label: "Skills", icon: "⭐" },
 ]
 
 export const NavigationShell = defineComponent({
@@ -52,9 +52,9 @@ export const NavigationShell = defineComponent({
         case "shop":
           return <ShopView />
         case "blacksmith":
-          return <EnhancementView />
-        case "upgrades":
-          return <CharacterUpgradesView />
+          return <BlacksmithView />
+        case "skills":
+          return <SkillTreeView />
         default:
           return <HomeView />
       }

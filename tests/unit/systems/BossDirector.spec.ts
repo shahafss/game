@@ -8,6 +8,7 @@ import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
 import { scaleEnemyStats } from "@/data/waves.config"
 import { createRng, deriveSeed } from "@/data/rng"
+import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 
 vi.mock("@/data/loot.rules", async (importOriginal) => ({
@@ -36,9 +37,16 @@ const isItemB = (item: Item): boolean => item.baseId === ROLL_B.baseId
 const CHEST_GOLD = 90
 const CHEST_DIAMONDS = 3
 const FRAME_MS = 16
+// Feature 011 T015: the run's stage number reaches the chest roll.
+const STAGE_NUMBER = 3
 
 const createDirector = () => {
-  const options = { onLootCollected: vi.fn(), spawnSpilled: vi.fn(() => true), runSeed: TEST_RUN_SEED }
+  const options = {
+    onLootCollected: vi.fn(),
+    spawnSpilled: vi.fn(() => true),
+    runSeed: TEST_RUN_SEED,
+    stageNumber: STAGE_NUMBER,
+  }
   const director = new BossDirector(
     createSceneStub() as unknown as Phaser.Scene,
     createPlayerStub() as unknown as Player,
@@ -120,6 +128,8 @@ const createHeldDirector = (
     gold: CHEST_GOLD,
     diamonds: CHEST_DIAMONDS,
     rareScrolls: 0,
+    enhancementStones: 0,
+    purityStones: 0,
   })
   const scene = createSceneStub({ holdTweens: true })
   const player = createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 })
@@ -127,6 +137,7 @@ const createHeldDirector = (
     onLootCollected: vi.fn(),
     spawnSpilled: vi.fn(spawnSpilled),
     runSeed: TEST_RUN_SEED,
+    stageNumber: STAGE_NUMBER,
     initialChestIndex,
   }
   const director = new BossDirector(
@@ -207,6 +218,23 @@ describe("BossDirector chest proximity opening", () => {
     expect(options.spawnSpilled.mock.invocationCallOrder[1]).toBeLessThan(
       options.onLootCollected.mock.invocationCallOrder[0]
     )
+  })
+
+  it("reports the chest gold with the more-gold bonus, and nothing else changed (feature 011 T013)", () => {
+    const { director, options, scene } = createHeldDirector(() => true)
+    director.setGoldBonus(0.4)
+    director.spawnChest(60, 0)
+    director.update(FRAME_MS)
+
+    scene.tweens.__completeHeld()
+
+    expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: expect.any(Number), wave: 1 }],
+      items: [],
+      gold: applyGoldBonus(CHEST_GOLD, 0.4),
+      diamonds: CHEST_DIAMONDS,
+    })
+    expect(options.spawnSpilled).toHaveBeenCalledTimes(2)
   })
 
   it("grants items the full drop pool refused in the same report (plan review C1)", () => {
@@ -299,7 +327,7 @@ describe("BossDirector chest items", () => {
 
     openChestAt(director, scene)
 
-    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function))
+    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function), STAGE_NUMBER)
     const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
     expect(spilled).toHaveLength(2)
     expect(spilled[0]).toMatchObject({
@@ -345,12 +373,15 @@ describe("BossDirector chest items", () => {
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
       rareScrolls: 0,
+    enhancementStones: 0,
+    purityStones: 0,
     })
     const scene = createSceneStub({ holdTweens: true })
     const options = {
       onLootCollected: vi.fn(),
       spawnSpilled: vi.fn((_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true),
       runSeed: TEST_RUN_SEED,
+      stageNumber: STAGE_NUMBER,
     }
     const director = new BossDirector(
       scene as unknown as Phaser.Scene,
@@ -410,7 +441,7 @@ describe("BossDirector chest identity and claims", () => {
     director.openAllChests()
     scene.tweens.__completeHeld()
 
-    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function))
+    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function), STAGE_NUMBER)
     const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[2]
     expect(rollRng?.()).toBe(createRng(deriveSeed(TEST_RUN_SEED, "chest:5")).next())
     expect(options.onLootCollected).toHaveBeenCalledTimes(1)
@@ -471,5 +502,43 @@ describe("BossDirector debug chest (T053)", () => {
       { chestIndex: 1, wave: 7 },
     ])
     expect(director.getNextChestIndex()).toBe(2)
+  })
+})
+
+// Feature 011 T017 (FR-010): the stones a boss chest rolled are reported with its one claim.
+describe("BossDirector chest stones", () => {
+  const openOnly = (stones: { enhancementStones: number; purityStones: number }) => {
+    const { director, options, scene } = createHeldDirector(() => true)
+    vi.mocked(rollChestLoot).mockReturnValue({
+      items: [],
+      gold: CHEST_GOLD,
+      diamonds: CHEST_DIAMONDS,
+      rareScrolls: 0,
+      ...stones,
+    })
+    director.setWave(10)
+    director.spawnChest(60, 0)
+    director.update(FRAME_MS)
+    scene.tweens.__completeHeld()
+    return options
+  }
+
+  it("reports the chest's Enhancement and Purity Stone with its claim", () => {
+    const options = openOnly({ enhancementStones: 1, purityStones: 1 })
+
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
+    expect(options.onLootCollected.mock.calls[0][0]).toMatchObject({
+      claims: [{ kind: "chest", index: 0, wave: 10 }],
+      enhancementStones: 1,
+      purityStones: 1,
+    })
+  })
+
+  it("adds no stone fields to the report of a chest without stones", () => {
+    const options = openOnly({ enhancementStones: 0, purityStones: 0 })
+
+    const report = options.onLootCollected.mock.calls[0][0]
+    expect(report).not.toHaveProperty("enhancementStones")
+    expect(report).not.toHaveProperty("purityStones")
   })
 })

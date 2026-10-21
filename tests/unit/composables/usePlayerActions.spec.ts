@@ -14,6 +14,10 @@ import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../he
 // Feature 007 T023 and T025 (research R7, contracts/client-state.md): every lobby action is a
 // server action. Equip and select show their change at once and roll back on a refusal; upgrade,
 // dismantle and unlock wait for the server. Selections are last-intent-wins.
+// Feature 011 T003 (FR-017 rename): the notice scope of upgradeItem and dismantleItem is "upgrade"
+// (it was "enhancement"; that name is re-added for stone actions in T009). Expectations updated for
+// that reason only.
+// Feature 011 T009: enhanceItem (Enhancement Stone) is a server action with notice scope "enhancement".
 
 const sendActionMock = vi.hoisted(() => vi.fn())
 const getPlayerStateMock = vi.hoisted(() => vi.fn())
@@ -191,7 +195,7 @@ describe("upgrade, dismantle and unlock", () => {
     reply.resolve(
       success(buildPlayerStateDto({ gold: 12 }), {
         kind: "dismantle",
-        refund: { gold: 12, diamonds: 0, rareScrolls: 0 },
+        refund: { gold: 12, diamonds: 0 },
       })
     )
     await pendingOutcome
@@ -242,7 +246,157 @@ describe("upgrade, dismantle and unlock", () => {
       message: playerMessageFor("NOT_ENOUGH_DIAMONDS"),
     })
     expect(useGameState().state.diamonds).toBe(1)
-    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("NOT_ENOUGH_DIAMONDS"))
+    expect(actions.noticeFor("upgrade")).toBe(playerMessageFor("NOT_ENOUGH_DIAMONDS"))
+  })
+})
+
+// ─── enhanceItem (feature 011 T009) ──────────────────────────────────────────
+
+describe("enhanceItem", () => {
+  const rolled = [{ kind: "atkPct" as const, value: 7 }]
+
+  it("sends the action and shows the server's state", async () => {
+    seedPlayerState({ enhancementStones: 2, inventory: [makeItem("helmet", "helmet")] })
+    sendActionMock.mockResolvedValue(
+      success(buildPlayerStateDto({ enhancementStones: 1 }), { kind: "enhance", options: rolled })
+    )
+
+    const outcome = await usePlayerActions().enhanceItem(toItemId("helmet"))
+
+    expect(outcome).toEqual({ ok: true, result: { kind: "enhance", options: rolled } })
+    expect(calls()[0].action).toEqual({ type: "enhanceItem", itemId: "helmet" })
+    expect(useGameState().state.enhancementStones).toBe(1)
+  })
+
+  it("shows a refusal in the enhancement scope and keeps the state", async () => {
+    seedPlayerState({ enhancementStones: 0, inventory: [makeItem("helmet", "helmet")] })
+    sendActionMock.mockResolvedValue(refused(409, "NOT_ENOUGH_STONES"))
+    const actions = usePlayerActions()
+
+    const outcome = await actions.enhanceItem(toItemId("helmet"))
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "NOT_ENOUGH_STONES" })
+    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("NOT_ENOUGH_STONES"))
+    expect(actions.noticeFor("upgrade")).toBeNull()
+  })
+
+  it("is pending in the enhancement scope while in flight", async () => {
+    seedPlayerState({ enhancementStones: 1, inventory: [makeItem("helmet", "helmet")] })
+    const reply = deferred()
+    sendActionMock.mockReturnValue(reply.promise)
+    const actions = usePlayerActions()
+
+    const pendingOutcome = actions.enhanceItem(toItemId("helmet"))
+    expect(actions.pending.value.has("enhanceItem")).toBe(true)
+    expect(actions.isPending("enhancement")).toBe(true)
+    expect(actions.isPending("upgrade")).toBe(false)
+
+    reply.resolve(success(buildPlayerStateDto(), { kind: "enhance", options: rolled }))
+    await pendingOutcome
+    expect(actions.isPending("enhancement")).toBe(false)
+  })
+
+  it("refuses a locked item locally in the enhancement scope", async () => {
+    seedPlayerState({
+      inventory: [makeItem("helmet", "helmet")],
+      activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [toItemId("helmet")] },
+    })
+    const actions = usePlayerActions()
+
+    const outcome = await actions.enhanceItem(toItemId("helmet"))
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "ITEM_IN_RUN" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  it("is refused locally while a run is on another device", async () => {
+    seedPlayerState({
+      inventory: [makeItem("helmet", "helmet")],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    const actions = usePlayerActions()
+
+    const outcome = await actions.enhanceItem(toItemId("helmet"))
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("run-elsewhere"))
+  })
+})
+
+// ─── resetItemOptions (feature 011 T020) ─────────────────────────────────────
+
+describe("resetItemOptions", () => {
+  const enhancedHelmet = () =>
+    ({ ...makeItem("helmet", "helmet"), options: [{ kind: "atkPct", value: 7 }] }) as Item
+
+  it("sends the action and shows the server's state", async () => {
+    seedPlayerState({ purityStones: 2, inventory: [enhancedHelmet()] })
+    sendActionMock.mockResolvedValue(
+      success(buildPlayerStateDto({ purityStones: 1 }), { kind: "resetOptions" })
+    )
+
+    const outcome = await usePlayerActions().resetItemOptions(toItemId("helmet"))
+
+    expect(outcome).toEqual({ ok: true, result: { kind: "resetOptions" } })
+    expect(calls()[0].action).toEqual({ type: "resetItemOptions", itemId: "helmet" })
+    expect(useGameState().state.purityStones).toBe(1)
+  })
+
+  it("shows a refusal in the enhancement scope", async () => {
+    seedPlayerState({ purityStones: 0, inventory: [enhancedHelmet()] })
+    sendActionMock.mockResolvedValue(refused(409, "NOT_ENOUGH_PURITY_STONES"))
+    const actions = usePlayerActions()
+
+    const outcome = await actions.resetItemOptions(toItemId("helmet"))
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "NOT_ENOUGH_PURITY_STONES" })
+    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("NOT_ENOUGH_PURITY_STONES"))
+    expect(actions.noticeFor("upgrade")).toBeNull()
+  })
+
+  it("is pending in the enhancement scope while in flight", async () => {
+    seedPlayerState({ purityStones: 1, inventory: [enhancedHelmet()] })
+    const reply = deferred()
+    sendActionMock.mockReturnValue(reply.promise)
+    const actions = usePlayerActions()
+
+    const pendingOutcome = actions.resetItemOptions(toItemId("helmet"))
+    expect(actions.pending.value.has("resetItemOptions")).toBe(true)
+    expect(actions.isPending("enhancement")).toBe(true)
+
+    reply.resolve(success(buildPlayerStateDto(), { kind: "resetOptions" }))
+    await pendingOutcome
+    expect(actions.isPending("enhancement")).toBe(false)
+  })
+
+  it("refuses a locked item locally in the enhancement scope", async () => {
+    seedPlayerState({
+      inventory: [enhancedHelmet()],
+      activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [toItemId("helmet")] },
+    })
+    const actions = usePlayerActions()
+
+    const outcome = await actions.resetItemOptions(toItemId("helmet"))
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "ITEM_IN_RUN" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  it("is refused locally while a run is on another device", async () => {
+    seedPlayerState({
+      inventory: [enhancedHelmet()],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    const actions = usePlayerActions()
+
+    const outcome = await actions.resetItemOptions(toItemId("helmet"))
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("run-elsewhere"))
   })
 })
 
@@ -257,12 +411,12 @@ describe("pending", () => {
 
     const pendingOutcome = actions.upgradeItem(toItemId("sword"))
     expect(actions.pending.value.has("upgradeItem")).toBe(true)
-    expect(actions.isPending("enhancement")).toBe(true)
+    expect(actions.isPending("upgrade")).toBe(true)
 
     reply.resolve(success(buildPlayerStateDto()))
     await pendingOutcome
     expect(actions.pending.value.has("upgradeItem")).toBe(false)
-    expect(actions.isPending("enhancement")).toBe(false)
+    expect(actions.isPending("upgrade")).toBe(false)
   })
 
   it("clears it after a refusal too", async () => {
@@ -428,13 +582,13 @@ describe("busy", () => {
     await actions.equip(toItemId("vest"), "warrior")
     await actions.dismantleItem(toItemId("sword"))
     expect(actions.noticeFor("equipment")).toBe(playerMessageFor("busy"))
-    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("busy"))
+    expect(actions.noticeFor("upgrade")).toBe(playerMessageFor("busy"))
 
     reply.resolve(success(buildPlayerStateDto()))
     await first
 
     expect(actions.noticeFor("equipment")).toBeNull()
-    expect(actions.noticeFor("enhancement")).toBeNull()
+    expect(actions.noticeFor("upgrade")).toBeNull()
   })
 
   it("keeps a refusal's text that replaced a busy notice", async () => {
@@ -449,7 +603,7 @@ describe("busy", () => {
     await first
 
     // The first action's own refusal is shown in its scope; the busy text is gone.
-    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("NOT_ENOUGH_DIAMONDS"))
+    expect(actions.noticeFor("upgrade")).toBe(playerMessageFor("NOT_ENOUGH_DIAMONDS"))
   })
 })
 
@@ -598,7 +752,7 @@ describe("while not online", () => {
     await actions.dismantleItem(toItemId("sword"))
 
     expect(actions.noticeFor("hero")).toBe(playerMessageFor("connection-required"))
-    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("connection-required"))
+    expect(actions.noticeFor("upgrade")).toBe(playerMessageFor("connection-required"))
     expect(useGameState().state.selectedHeroId).toBe(heroBefore)
     expect(actions.isPending("hero")).toBe(false)
   })
@@ -1054,7 +1208,7 @@ describe("items in a running run", () => {
 
     const upgradeOutcome = await actions.upgradeItem(sword.id)
     expect(upgradeOutcome).toMatchObject({ ok: false, kind: "refused", code: "ITEM_IN_RUN" })
-    expect(actions.noticeFor("enhancement")).toBe(text)
+    expect(actions.noticeFor("upgrade")).toBe(text)
 
     const dismantleOutcome = await actions.dismantleItem(sword.id)
     expect(dismantleOutcome).toMatchObject({ ok: false, kind: "refused", code: "ITEM_IN_RUN" })
@@ -1099,7 +1253,7 @@ describe("items in a running run", () => {
     const outcome = await actions.dismantleItem(sword.id)
 
     expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "ITEM_IN_RUN" })
-    expect(actions.noticeFor("enhancement")).toBe(playerMessageFor("ITEM_IN_RUN"))
+    expect(actions.noticeFor("upgrade")).toBe(playerMessageFor("ITEM_IN_RUN"))
     expect(getPlayerStateMock).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => expect(useGameState().isItemLocked(sword.id)).toBe(true))
   })
@@ -1165,7 +1319,7 @@ describe("a run on another device", () => {
     await actions.unlockSkillNode("node-1")
     await actions.upgradeItem(toItemId("sword"))
 
-    for (const scope of ["equipment", "hero", "stage", "skills", "enhancement"] as const) {
+    for (const scope of ["equipment", "hero", "stage", "skills", "upgrade"] as const) {
       expect(actions.noticeFor(scope)).toBe(text)
     }
   })
@@ -1286,7 +1440,7 @@ describe("a run on another device", () => {
     const outcome = await actions.dismantleItem(toItemId("sword"))
 
     expect(outcome).toMatchObject({ ok: false, kind: "refused", code: "RUN_ACTIVE", message: text })
-    expect(actions.noticeFor("enhancement")).toBe(text)
+    expect(actions.noticeFor("upgrade")).toBe(text)
     expect(getPlayerStateMock).toHaveBeenCalledTimes(1)
     await vi.waitFor(() => expect(useGameState().runElsewhere.value).toBe(true))
   })

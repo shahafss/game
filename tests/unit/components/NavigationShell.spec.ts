@@ -12,7 +12,7 @@ const overlayView = (name: string) =>
   defineComponent({
     name,
     setup: () => () =>
-      h("div", { "data-testid": "view-root" }, [
+      h("div", { "data-testid": "view-root", "data-view": name }, [
         h("div", {
           "data-testid": "view-overlay",
           style: { position: "fixed", inset: "0", zIndex: String(zIndex.modal) },
@@ -25,11 +25,13 @@ vi.mock("@/components/meta/CharacterView", () => ({
   CharacterView: overlayView("CharacterViewStub"),
 }))
 vi.mock("@/components/meta/ShopView", () => ({ ShopView: overlayView("ShopViewStub") }))
-vi.mock("@/components/meta/EnhancementView", () => ({
-  EnhancementView: overlayView("EnhancementViewStub"),
+// FR-017 rename (feature 011 T003): EnhancementView -> BlacksmithView, CharacterUpgradesView ->
+// SkillTreeView, tab id "upgrades" -> "skills".
+vi.mock("@/components/meta/BlacksmithView", () => ({
+  BlacksmithView: overlayView("BlacksmithViewStub"),
 }))
-vi.mock("@/components/meta/CharacterUpgradesView", () => ({
-  CharacterUpgradesView: overlayView("CharacterUpgradesViewStub"),
+vi.mock("@/components/meta/SkillTreeView", () => ({
+  SkillTreeView: overlayView("SkillTreeViewStub"),
 }))
 vi.mock("@/components/meta/CurrencyBar", () => ({
   CurrencyBar: defineComponent({ name: "CurrencyBarStub", setup: () => () => h("div") }),
@@ -51,6 +53,42 @@ const formsStackingContext = (element: Element): boolean => {
   )
 }
 
+describe("NavigationShell tabs (FR-017)", () => {
+  let wrapper: VueWrapper | null = null
+
+  afterEach(() => {
+    wrapper?.unmount()
+    wrapper = null
+    useRunSession().resetRunState()
+  })
+
+  it("labels the star tab Skills, not Upgrades, and opens the skill tree with the id skills", async () => {
+    const { NavigationShell } = await import("@/components/meta/NavigationShell")
+    wrapper = mount(NavigationShell, { attachTo: document.body })
+
+    const starTab = wrapper.findAll("nav button").find((button) => button.text().includes("⭐"))
+    expect(starTab).toBeDefined()
+    expect(starTab?.text()).toContain("Skills")
+    expect(starTab?.text()).not.toContain("Upgrades")
+
+    await starTab?.trigger("click")
+    expect(useRunSession().activeTab.value).toBe("skills")
+    expect(wrapper.find('[data-testid="view-root"]').attributes("data-view")).toBe(
+      "SkillTreeViewStub"
+    )
+  })
+
+  it("renders the Blacksmith tab with BlacksmithView", async () => {
+    const { NavigationShell } = await import("@/components/meta/NavigationShell")
+    useRunSession().setActiveTab("blacksmith")
+    wrapper = mount(NavigationShell, { attachTo: document.body })
+
+    expect(wrapper.find('[data-testid="view-root"]').attributes("data-view")).toBe(
+      "BlacksmithViewStub"
+    )
+  })
+})
+
 describe("NavigationShell overlay stacking", () => {
   let wrapper: VueWrapper | null = null
 
@@ -62,7 +100,7 @@ describe("NavigationShell overlay stacking", () => {
 
   // A view's fixed overlay must paint above the tab bar and currency bar, so nothing between
   // it and the shell root may start a stacking context (the shell root itself is isolated).
-  it.each(["home", "character", "shop", "blacksmith", "upgrades"] as const)(
+  it.each(["home", "character", "shop", "blacksmith", "skills"] as const)(
     "lets a fixed overlay in the %s view stack against the tab bar, not under it",
     async (tab) => {
       const { NavigationShell } = await import("@/components/meta/NavigationShell")

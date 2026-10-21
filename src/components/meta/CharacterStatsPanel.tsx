@@ -5,6 +5,7 @@ import { useGameState } from "@/composables/useGameState"
 import { getHeroConfig } from "@/data/heroes.config"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
 import type { StatKey } from "@/types/character"
+import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 
 interface StatRow {
   key: StatKey
@@ -38,7 +39,7 @@ const HERO_ACCENT: Record<string, string> = {
 export const CharacterStatsPanel = defineComponent({
   name: "CharacterStatsPanel",
   setup() {
-    const { stats, breakdown } = useCharacterStats()
+    const { stats, breakdown, effects } = useCharacterStats()
     const game = useGameState()
 
     return () => {
@@ -59,6 +60,7 @@ export const CharacterStatsPanel = defineComponent({
               const fromGear = contrib ? contrib.fromGear : 0
               const fromLevel = contrib ? contrib.fromLevel : 0
               const fromTree = contrib ? contrib.fromPassiveTree : 0
+              const fromOptions = contrib ? contrib.fromOptions : 0
 
               return (
                 <div key={row.key} class={rowStyle}>
@@ -90,11 +92,26 @@ export const CharacterStatsPanel = defineComponent({
                         {row.format(fromTree)}✦
                       </span>
                     )}
+                    {fromOptions !== 0 && (
+                      <span
+                        class={bonusStyle(fromOptions > 0, "options")}
+                        data-testid={`stat-options-${row.key}`}
+                      >
+                        {fromOptions > 0 ? "+" : ""}
+                        {row.format(fromOptions)}✧
+                      </span>
+                    )}
                   </span>
                 </div>
               )
             })}
           </div>
+          {effects.value.length > 0 && (
+            <div class={effectsStyle}>
+              <span class={effectsTitleStyle}>Gear effects</span>
+              <ItemOptionsList options={effects.value} testId="hero-effects" />
+            </div>
+          )}
         </div>
       )
     }
@@ -179,15 +196,32 @@ const valueStyle = css({
   color: colors.text,
 })
 
-const BONUS_COLORS: Record<"gear" | "level" | "tree", string> = {
+const BONUS_COLORS: Record<"gear" | "level" | "tree" | "options", string> = {
   gear: "#6ea74a",
+  options: "#7dd3fc",
   level: "#5aa9d6",
   tree: "#d4a548",
 }
 
-const bonusStyle = (positive: boolean, source: "gear" | "level" | "tree") =>
+const bonusStyle = (positive: boolean, source: "gear" | "level" | "tree" | "options") =>
   css({
     fontSize: fontSize.xs,
     color: positive ? BONUS_COLORS[source] : colors.danger,
     fontWeight: 600,
   })
+
+const effectsStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.xs,
+  borderTop: `0.0625rem solid ${colors.border}`,
+  paddingTop: spacing.sm,
+})
+
+const effectsTitleStyle = css({
+  fontSize: fontSize.xs,
+  fontWeight: 700,
+  letterSpacing: "0.08em",
+  textTransform: "uppercase",
+  color: colors.textMuted,
+})

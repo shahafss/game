@@ -1,7 +1,7 @@
 // Shared with server/ (type-only, research R3). No runtime code here.
 import type { HeroLoadout } from "@/types/events"
 import type { StageId, ItemId } from "@/types/ids"
-import type { EquipSlot, Item, Rarity } from "@/types/item"
+import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
 export type AccountKind = "guest" | "email"
@@ -85,6 +85,16 @@ export type ApiErrorCode =
   | "NOT_ENOUGH_DIAMONDS"
   | "NOT_ENOUGH_SCROLLS"
   | "NOT_ENOUGH_POINTS"
+  /** no Enhancement Stone to spend (feature 011) */
+  | "NOT_ENOUGH_STONES"
+  /** no Purity Stone to spend (feature 011) */
+  | "NOT_ENOUGH_PURITY_STONES"
+  /** amulets and rings can't be enhanced */
+  | "ITEM_NOT_ENHANCEABLE"
+  /** the item already has options: reset it first */
+  | "ITEM_ALREADY_ENHANCED"
+  /** the item has no options to reset */
+  | "ITEM_NOT_ENHANCED"
   | "ITEM_NOT_FOUND"
   /** the item was granted by the account's active run and can't be used until the run is over */
   | "ITEM_IN_RUN"
@@ -142,6 +152,10 @@ export interface PlayerStateDto {
   diamonds: number
   /** Rare scrolls, the third upgrade material (feature 010). */
   rareScrolls: number
+  /** Enhancement Stones, spent to roll options on an item (feature 011). */
+  enhancementStones: number
+  /** Purity Stones, spent to reset an item's options (feature 011). */
+  purityStones: number
   passivePoints: number
   highestWave: number
   selectedHeroId: string
@@ -176,6 +190,8 @@ export type PlayerAction =
   | { type: "unlockSkillNode"; heroId: string; nodeId: string }
   | { type: "upgradeItem"; itemId: ItemId }
   | { type: "dismantleItem"; itemId: ItemId }
+  | { type: "enhanceItem"; itemId: ItemId }
+  | { type: "resetItemOptions"; itemId: ItemId }
 
 export type ActionResultDto =
   | { kind: "ok" }
@@ -187,7 +203,9 @@ export type ActionResultDto =
       leveledDown: boolean
       spent: { gold: number; diamonds: number; rareScrolls: number }
     }
-  | { kind: "dismantle"; refund: { gold: number; diamonds: number; rareScrolls: number } }
+  | { kind: "dismantle"; refund: { gold: number; diamonds: number } }
+  | { kind: "enhance"; options: ItemOption[] }
+  | { kind: "resetOptions" }
 
 /** `POST /player/actions` body. The `requestId` is reused when the same attempt is retried. */
 export interface PlayerActionRequest {
@@ -220,7 +238,7 @@ export interface StartRunResponse {
 
 /** One piece of collected loot the game asks the server to grant. */
 export interface RunClaim {
-  kind: "gear" | "elite" | "chest"
+  kind: "gear" | "elite" | "chest" | "stone" | "purity"
   /** The drop's index within its kind (each kind counts on its own). */
   index: number
   wave: number
@@ -232,6 +250,10 @@ export interface RunClaimResponse {
   diamonds: number
   /** 0 for gear and elite claims and for chests before wave 20 (feature 010). */
   rareScrolls: number
+  /** 1 for a stone claim and for a chest whose roll held one (feature 011); otherwise 0. */
+  enhancementStones: number
+  /** 1 for a purity claim and for a chest whose roll held one (feature 011); otherwise 0. */
+  purityStones: number
   /** True when an earlier copy of this claim already made the grant: do not add it again. */
   repeat: boolean
 }
@@ -258,7 +280,15 @@ export interface RunResultDto {
   levelAfter: number
   newlyUnlockedStageIds: StageId[]
   /** Everything the run's claims granted (server ids). */
-  loot: { items: Item[]; gold: number; diamonds: number; rareScrolls: number }
+  loot: {
+    items: Item[]
+    gold: number
+    diamonds: number
+    rareScrolls: number
+    /** Summed over the run's claims (feature 011; rows written before it read as 0). */
+    enhancementStones: number
+    purityStones: number
+  }
   /** The reported wave, outcome or gold was cut back to what the server allows. */
   capped: boolean
 }
@@ -288,9 +318,11 @@ export interface DevGrantRequest {
   gold?: number
   diamonds?: number
   rareScrolls?: number
+  enhancementStones?: number
+  purityStones?: number
   passivePoints?: number
   heroXp?: Record<string, number>
-  items?: { baseId: string; rarity: Rarity; level?: number }[]
+  items?: { baseId: string; rarity: Rarity; level?: number; options?: ItemOption[] }[]
   unlockStages?: StageId[]
 }
 

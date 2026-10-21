@@ -11,6 +11,9 @@
  *    sub-container each carry one Glow filter that covers only the object plus its padding, never
  *    the whole screen; at +5 there is no filter.
  * Base ids and names: specs/008-gear-slots/contracts/gear-catalog.md.
+ * Feature 011 T023 (reason: the Blacksmith redesign): the Upgrade button is read by its
+ * `upgrade-button` hook, because the Upgrade | Enhance switch also has a button named "Upgrade".
+ * The dismantle scroll notice was removed (FR-019a), and this spec never read it.
  */
 
 import type { ItemId } from "../../src/types/ids"
@@ -73,7 +76,7 @@ describe("Upgrades to +15", () => {
     )
     cy.get('[data-testid="anvil-missing"]').should("not.exist")
 
-    cy.contains("button", "Upgrade").should("not.be.disabled").click()
+    cy.get('[data-testid="upgrade-button"]').should("not.be.disabled").click()
 
     // The scroll pill drops by one whatever the outcome; then the server state is exact.
     cy.get('[data-testid="currency-rare-scrolls"]')
@@ -93,7 +96,7 @@ describe("Upgrades to +15", () => {
     cy.devGrant({ items: [{ baseId: "dex_sword", rarity: "common", level: 10 }] })
     openAnvilWithOnlyItem()
 
-    cy.contains("button", "Upgrade").should("be.disabled")
+    cy.get('[data-testid="upgrade-button"]').should("be.disabled")
     cy.get('[data-testid="anvil-missing"]')
       .should("contain.text", "more gold")
       .and("contain.text", "more diamonds")

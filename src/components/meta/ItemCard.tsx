@@ -16,6 +16,7 @@ import { RARITY_CONFIG } from "@/data/rarity.config"
 import { getItemBase } from "@/data/items.catalog"
 import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
 import { getGearThemeLine } from "@/components/meta/gearThemeLine"
+import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 
 /**
  * ItemCard
@@ -48,6 +49,11 @@ export const ItemCard = defineComponent({
       default: false,
     },
     showEquipAction: {
+      type: Boolean,
+      default: false,
+    },
+    /** Keeps the upgrade glow but stops its pulse (the anvil shows the item at rest). */
+    staticGlow: {
       type: Boolean,
       default: false,
     },
@@ -103,7 +109,8 @@ export const ItemCard = defineComponent({
           cardStyle(palette.value.fg, palette.value.bg, palette.value.glow),
           props.selected ? selectedStyle(palette.value.fg) : undefined,
           props.compact ? compactStyle : undefined,
-          getGlowStyle(props.item.level)
+          getGlowStyle(props.item.level),
+          props.staticGlow ? staticGlowStyle : undefined
         )}
         data-glow-step={getGlowStep(props.item.level)?.level}
         onClick={handleSelect}
@@ -152,6 +159,8 @@ export const ItemCard = defineComponent({
             ))}
           </ul>
         )}
+
+        {!props.compact && <ItemOptionsList options={props.item.options} />}
 
         <footer class={footerStyle}>
           <span class={investedStyle}>
@@ -224,6 +233,14 @@ const selectedStyle = (fg: string) =>
     boxShadow: `0 0 0 0.125rem ${fg}, 0 0.75rem 2rem -0.75rem ${fg}88`,
     transform: "translateY(-0.125rem)",
   })
+
+// The glow's pulse lives on its `::after` overlay; holding it at full strength keeps the glow.
+const staticGlowStyle = css({
+  "&::after": {
+    animation: "none !important",
+    opacity: "1 !important",
+  },
+})
 
 const compactStyle = css({
   minHeight: "4.5rem",

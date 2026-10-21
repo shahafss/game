@@ -5,6 +5,9 @@ import type { VueWrapper } from "@vue/test-utils"
 import { CharacterStatsPanel } from "@/components/meta/CharacterStatsPanel"
 import { useGameState } from "@/composables/useGameState"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import { createItem } from "@/data/itemFactory"
+import { toItemId } from "@/types/ids"
+import type { Item, ItemOption } from "@/types/item"
 
 let mountedWrapper: VueWrapper | null = null
 
@@ -118,5 +121,58 @@ describe("CharacterStatsPanel while a run is on another device (view-only)", () 
     expect(wrapper.text()).toContain("Mage")
     // The unlevelled Mage has no level line, unlike the Warrior.
     expect(existsIn(wrapper, "stat-level-hp")).toBe(false)
+  })
+})
+
+// Feature 011 T010 (FR-015): the stat rows include the options, and the effects get a list.
+describe("CharacterStatsPanel item options", () => {
+  const seedEnhancedWeapon = (options: ItemOption[]): void => {
+    const sword = createItem({
+      id: toItemId("opt-sword"),
+      baseId: "dex_sword",
+      rarity: "common",
+      level: 0,
+    })
+    const enhanced: Item = { ...sword, options }
+    seedPlayerState({
+      selectedHeroId: "warrior",
+      inventory: [enhanced],
+      heroEquipment: { warrior: { weapon: enhanced.id } },
+    })
+  }
+
+  it("shows the option part of a stat on its own line, and the total includes it", () => {
+    seedEnhancedWeapon([{ kind: "atkPct", value: 10 }])
+    const wrapper = mountPanel()
+
+    expect(existsIn(wrapper, "stat-options-atk")).toBe(true)
+    expect(textOf(wrapper, "stat-options-atk")).toMatch(/^\+\d+/)
+    expect(existsIn(wrapper, "stat-options-hp")).toBe(false)
+  })
+
+  it("lists the non-zero effects in hero-effects", () => {
+    seedEnhancedWeapon([
+      { kind: "lifesteal", value: 0.8 },
+      { kind: "freezeChance", value: 3 },
+    ])
+    const wrapper = mountPanel()
+
+    const list = textOf(wrapper, "hero-effects")
+    expect(list).toContain("Lifesteal 0.8%")
+    expect(list).toContain("3% chance to freeze on hit")
+  })
+
+  it("shows no option line and no effects list without options", () => {
+    const wrapper = mountPanel()
+
+    expect(wrapper.find('[data-testid^="stat-options-"]').exists()).toBe(false)
+    expect(existsIn(wrapper, "hero-effects")).toBe(false)
+  })
+
+  it("shows no effects list for stat-only options", () => {
+    seedEnhancedWeapon([{ kind: "atkPct", value: 10 }])
+    const wrapper = mountPanel()
+
+    expect(existsIn(wrapper, "hero-effects")).toBe(false)
   })
 })

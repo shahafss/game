@@ -30,6 +30,9 @@ export const buildPlayerStateDto = (overrides: PlayerStateOverrides = {}): Playe
     gold: 0,
     diamonds: 0,
     rareScrolls: 0,
+    // Feature 011 T005: PlayerStateDto gained the two stone balances.
+    enhancementStones: 0,
+    purityStones: 0,
     passivePoints: 0,
     highestWave: 0,
     selectedHeroId: DEFAULT_HERO_ID,

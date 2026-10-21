@@ -3,7 +3,7 @@ import type { AccountDto } from "@/types/api"
 import type { AuthRecordV1, DeviceRecordV1, TokenSetV1, TokenStore } from "@/types/auth"
 import { isUuid, randomUuid } from "@/api/uuid"
 import { assertValidRngState } from "@/data/rng"
-import { RUN_STREAM_NAMES } from "@/data/runRandom"
+import { OPTIONAL_RUN_STREAM_NAMES, REQUIRED_RUN_STREAM_NAMES } from "@/data/runRandom"
 import type { EndRunRequest, RunClaim, RunEndOutcome } from "@/types/api"
 import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
 
@@ -203,7 +203,11 @@ const isFiniteNumber = (value: unknown): value is number =>
 
 const isRunClaim = (value: unknown): value is RunClaim =>
   isRecord(value) &&
-  (value.kind === "gear" || value.kind === "elite" || value.kind === "chest") &&
+  (value.kind === "gear" ||
+    value.kind === "elite" ||
+    value.kind === "chest" ||
+    value.kind === "stone" ||
+    value.kind === "purity") &&
   isNonNegativeInteger(value.index) &&
   isNonNegativeInteger(value.wave)
 
@@ -221,7 +225,11 @@ const isEndRunRequest = (value: unknown): value is EndRunRequest =>
 const hasValidRngStreams = (value: unknown): boolean => {
   if (!isRecord(value)) return false
   try {
-    for (const name of RUN_STREAM_NAMES) assertValidRngState(value[name])
+    for (const name of REQUIRED_RUN_STREAM_NAMES) assertValidRngState(value[name])
+    // A snapshot saved before feature 011 lacks the newer streams; one that has them must be valid.
+    for (const name of OPTIONAL_RUN_STREAM_NAMES) {
+      if (value[name] !== undefined) assertValidRngState(value[name])
+    }
     return true
   } catch {
     return false
@@ -254,7 +262,10 @@ const isMidRunSnapshot = (value: unknown): value is MidRunSnapshot => {
     hasValidRngStreams(value.rngState) &&
     isNonNegativeInteger(value.nextGearDropIndex) &&
     isNonNegativeInteger(value.nextEliteDropIndex) &&
-    isNonNegativeInteger(value.nextChestIndex)
+    isNonNegativeInteger(value.nextChestIndex) &&
+    // Added by feature 011: a snapshot saved before it has neither counter.
+    (value.nextStoneDropIndex === undefined || isNonNegativeInteger(value.nextStoneDropIndex)) &&
+    (value.nextPurityDropIndex === undefined || isNonNegativeInteger(value.nextPurityDropIndex))
   )
 }
 

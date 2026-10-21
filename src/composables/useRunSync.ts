@@ -322,7 +322,9 @@ const sendClaim = (runId: string, claim: RunClaim): Promise<void> => {
           result.data.items,
           result.data.gold,
           result.data.diamonds,
-          result.data.rareScrolls
+          result.data.rareScrolls,
+          result.data.enhancementStones,
+          result.data.purityStones
         )
       }
       setRecord({

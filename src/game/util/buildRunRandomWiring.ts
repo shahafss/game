@@ -17,7 +17,14 @@ export interface RunRandomWiring {
   runRandom: RunRandom
   runSeed: string
   /** Drop counters for the GearDropSystem; undefined on a fresh run. */
-  dropIndices: Pick<MidRunSnapshot, "nextGearDropIndex" | "nextEliteDropIndex"> | undefined
+  dropIndices:
+    | {
+        nextGearDropIndex: number
+        nextEliteDropIndex: number
+        nextStoneDropIndex: number
+        nextPurityDropIndex: number
+      }
+    | undefined
   /** Chest counter for the BossDirector; undefined on a fresh run. */
   chestIndex: number | undefined
   /** False when the scene must stay idle: the cold boot, or a run that arrived without a seed. */
@@ -50,6 +57,9 @@ export const buildRunRandomWiring = (input: RunRandomWiringInput): RunRandomWiri
       ? {
           nextGearDropIndex: resume.nextGearDropIndex,
           nextEliteDropIndex: resume.nextEliteDropIndex,
+          // A snapshot saved before feature 011 has no stone counters: they start at 0.
+          nextStoneDropIndex: resume.nextStoneDropIndex ?? 0,
+          nextPurityDropIndex: resume.nextPurityDropIndex ?? 0,
         }
       : undefined,
     chestIndex: resume?.nextChestIndex,

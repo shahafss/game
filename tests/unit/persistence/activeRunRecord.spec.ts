@@ -101,6 +101,57 @@ describe("ActiveRunRecordV1 storage", () => {
     expect(await loadActiveRunRecord()).toEqual(record)
   })
 
+  it("accepts a snapshot saved before feature 011, without the stoneDrops and effects streams", async () => {
+    const snapshot = makeSnapshot()
+    const { stoneDrops: _stones, effects: _effects, ...oldStreams } = snapshot.rngState
+    await storeRaw(makeRecord({ snapshot: { ...snapshot, rngState: oldStreams } }))
+
+    expect((await loadActiveRunRecord())?.snapshot?.rngState).toEqual(oldStreams)
+  })
+
+  // Feature 011 T017: pending stone and Purity claims must survive a reload (the claim check used
+  // to accept only gear, elite and chest), and the new snapshot fields are optional.
+  it("keeps pending stone and purity claims", async () => {
+    const record = makeRecord({
+      pendingClaims: [
+        { kind: "stone", index: 0, wave: 3 },
+        { kind: "purity", index: 1, wave: 4 },
+      ],
+      confirmedClaimKeys: ["stone:1"],
+    })
+
+    await saveActiveRunRecord(record)
+
+    expect(await loadActiveRunRecord()).toEqual(record)
+  })
+
+  it("accepts a snapshot saved before 011, without the stone indices, and one that has them", async () => {
+    const old = makeSnapshot()
+    delete (old as Partial<MidRunSnapshot>).nextStoneDropIndex
+    delete (old as Partial<MidRunSnapshot>).nextPurityDropIndex
+    await storeRaw(makeRecord({ snapshot: old }))
+    expect((await loadActiveRunRecord())?.snapshot).toEqual(old)
+
+    const current = {
+      ...makeSnapshot(),
+      nextStoneDropIndex: 3,
+      nextPurityDropIndex: 1,
+      loot: [
+        { type: "stone" as const, material: "enhancementStone" as const, x: 1, y: 2, dropIndex: 2, wave: 4 },
+      ],
+      collectedLoot: { items: [], gold: 0, diamonds: 0, enhancementStones: 2, purityStones: 1 },
+    }
+    await storeRaw(makeRecord({ snapshot: current }))
+    expect((await loadActiveRunRecord())?.snapshot).toEqual(current)
+  })
+
+  it("deletes a record whose stone indices are not whole numbers", async () => {
+    await storeRaw(makeRecord({ snapshot: { ...makeSnapshot(), nextStoneDropIndex: -1 } }))
+
+    expect(await loadActiveRunRecord()).toBeNull()
+    expect(await getRaw()).toBeNull()
+  })
+
   it("clears the record", async () => {
     await saveActiveRunRecord(makeRecord())
 

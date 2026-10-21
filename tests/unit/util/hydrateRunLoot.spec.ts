@@ -17,7 +17,7 @@ const item: Item = {
 
 const makeTargets = () => ({
   xpSystem: { spawnGem: vi.fn() },
-  gearDrops: { spawnDropFromSave: vi.fn() },
+  gearDrops: { spawnDropFromSave: vi.fn(), spawnStoneDropFromSave: vi.fn() },
   bossDir: { spawnChest: vi.fn() },
 })
 
@@ -54,6 +54,30 @@ describe("hydrateRunLoot", () => {
       dropIndex: 3,
       wave: 10,
     })
+  })
+
+  // Feature 011 T017: a saved stone drop has no item; it keeps its kind, index and wave.
+  it("re-spawns a saved stone and a saved Purity drop with their identity and no item", () => {
+    const targets = makeTargets()
+    const saved: LootSnapshot[] = [
+      { type: "stone", material: "enhancementStone", x: 1, y: 2, dropIndex: 2, wave: 4 },
+      { type: "stone", material: "purityStone", x: 5, y: 6, dropIndex: 0, wave: 7 },
+    ]
+
+    hydrateRunLoot(saved, targets)
+
+    expect(targets.gearDrops.spawnStoneDropFromSave).toHaveBeenCalledTimes(2)
+    expect(targets.gearDrops.spawnStoneDropFromSave).toHaveBeenNthCalledWith(1, 1, 2, {
+      dropKind: "stone",
+      dropIndex: 2,
+      wave: 4,
+    })
+    expect(targets.gearDrops.spawnStoneDropFromSave).toHaveBeenNthCalledWith(2, 5, 6, {
+      dropKind: "purity",
+      dropIndex: 0,
+      wave: 7,
+    })
+    expect(targets.gearDrops.spawnDropFromSave).not.toHaveBeenCalled()
   })
 
   it("skips a gear entry without an item", () => {

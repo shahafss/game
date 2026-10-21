@@ -6,8 +6,13 @@
 // enemy gold do not differ per stage yet, so `stageId` only matters where the stage's wave count
 // does (`minMsForVictory`); it stays in every signature so callers do not change when stages get
 // their own waves.
-import { GEAR_DROP_CHANCE_ELITE, GEAR_DROP_CHANCE_REGULAR } from "@/data/loot.rules"
-import { getStageById } from "@/data/stages.config"
+import {
+  GEAR_DROP_CHANCE_ELITE,
+  GEAR_DROP_CHANCE_REGULAR,
+  purityDropChance,
+  stoneDropChance,
+} from "@/data/loot.rules"
+import { getStageById, stageNumberOf } from "@/data/stages.config"
 import {
   BREAK_DURATION_MS,
   ENEMY_ARCHETYPE_STATS,
@@ -106,6 +111,44 @@ export const maxEliteDrops = (
   }
   return dropLimit(kills, GEAR_DROP_CHANCE_ELITE)
 }
+
+/**
+ * Most stones of one kind by `upToWave` (feature 011, research R6): the gear limit's formula (mean
+ * + 4 deviations + 3), with every non-boss enemy of a wave counted at the wave's highest chance
+ * (an elite wave counts every enemy as an elite). A boss wave counts no kills: its chest is
+ * covered by the flat allowance.
+ */
+const maxMaterialDrops = (
+  stageId: StageId,
+  difficulty: Difficulty,
+  upToWave: number,
+  chanceOf: typeof stoneDropChance
+): number => {
+  const stageNumber = stageNumberOf(stageId)
+  let mean = 0
+  let variance = 0
+  for (let wave = 1; wave <= upToWave; wave++) {
+    const definition = effectiveWaveDefinition(wave, difficulty)
+    if (definition.isBossWave) continue
+    const bestChance = Math.max(
+      ...definition.composition.map((entry) => chanceOf(entry.archetype, wave, stageNumber))
+    )
+    mean += definition.quantity * bestChance
+    variance += definition.quantity * bestChance * (1 - bestChance)
+  }
+  return mean + DROP_STANDARD_DEVIATIONS * Math.sqrt(variance) + DROP_FLAT_ALLOWANCE
+}
+
+/** Most Enhancement Stones from enemies by `upToWave`. */
+export const maxStoneDrops = (stageId: StageId, difficulty: Difficulty, upToWave: number): number =>
+  maxMaterialDrops(stageId, difficulty, upToWave, stoneDropChance)
+
+/** Most Purity Stones from enemies by `upToWave`. */
+export const maxPurityDrops = (
+  stageId: StageId,
+  difficulty: Difficulty,
+  upToWave: number
+): number => maxMaterialDrops(stageId, difficulty, upToWave, purityDropChance)
 
 /** Whether enemies of this wave can be elites, so an elite claim at this wave can be real. */
 export const isEliteClaimWave = (wave: number): boolean =>

@@ -25,11 +25,11 @@ import type { Difficulty } from "@/types/stages"
 
 // Every lobby action is a server action (feature 007, research R7, contracts/client-state.md).
 // Equip, unequip and the three selections show their change at once and roll it back on a refusal.
-// Upgrade, dismantle and unlock wait for the server. Each user attempt has its own request id,
+// Upgrade, dismantle, enhance and unlock wait for the server. Each user attempt has its own request id,
 // which a single network retry reuses, so the server never applies it twice.
 
 /** Where a refusal is shown: the screens that own the action read their own scope. */
-export type NoticeScope = "hero" | "stage" | "equipment" | "enhancement" | "skills"
+export type NoticeScope = "hero" | "stage" | "equipment" | "upgrade" | "enhancement" | "skills"
 
 export type ActionFailure =
   /** the server said no (or the game knew it would) */
@@ -67,8 +67,10 @@ const ACTION_SCOPES: Record<PlayerAction["type"], NoticeScope> = {
   selectStage: "stage",
   selectDifficulty: "stage",
   unlockSkillNode: "skills",
-  upgradeItem: "enhancement",
-  dismantleItem: "enhancement",
+  upgradeItem: "upgrade",
+  dismantleItem: "upgrade",
+  enhanceItem: "enhancement",
+  resetItemOptions: "enhancement",
 }
 
 // ─── Shared state (one per page, like useGameState) ──────────────────────────
@@ -469,17 +471,33 @@ export const usePlayerActions = () => {
     runAction({ type: "unlockSkillNode", heroId: game.state.selectedHeroId, nodeId })
 
   const upgradeItem = (itemId: ItemId): Promise<ActionOutcome> => {
-    const refusal = refuseBeforeItemChecks("enhancement")
+    const refusal = refuseBeforeItemChecks("upgrade")
     if (refusal) return Promise.resolve(refusal)
-    if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("enhancement"))
+    if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("upgrade"))
     return runAction({ type: "upgradeItem", itemId })
   }
 
   const dismantleItem = (itemId: ItemId): Promise<ActionOutcome> => {
+    const refusal = refuseBeforeItemChecks("upgrade")
+    if (refusal) return Promise.resolve(refusal)
+    if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("upgrade"))
+    return runAction({ type: "dismantleItem", itemId })
+  }
+
+  /** Rolls the item's options with one Enhancement Stone (feature 011). */
+  const enhanceItem = (itemId: ItemId): Promise<ActionOutcome> => {
     const refusal = refuseBeforeItemChecks("enhancement")
     if (refusal) return Promise.resolve(refusal)
     if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("enhancement"))
-    return runAction({ type: "dismantleItem", itemId })
+    return runAction({ type: "enhanceItem", itemId })
+  }
+
+  /** Removes all of the item's options with one Purity Stone (feature 011). */
+  const resetItemOptions = (itemId: ItemId): Promise<ActionOutcome> => {
+    const refusal = refuseBeforeItemChecks("enhancement")
+    if (refusal) return Promise.resolve(refusal)
+    if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("enhancement"))
+    return runAction({ type: "resetItemOptions", itemId })
   }
 
   /** Resolves once no selection request is in flight (a run starts on the hero shown). */
@@ -516,6 +534,8 @@ export const usePlayerActions = () => {
     unlockSkillNode,
     upgradeItem,
     dismantleItem,
+    enhanceItem,
+    resetItemOptions,
   }
 }
 

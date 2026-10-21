@@ -2,9 +2,11 @@ import type * as Phaser from "phaser"
 import { nanoid } from "nanoid"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Boss } from "@/game/entities/Boss"
+import type { HitListener } from "@/game/entities/HitListener"
 import { Chest } from "@/game/entities/Chest"
 import { createItem } from "@/data/itemFactory"
 import { rollChestLoot } from "@/data/loot.rules"
+import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import { scaleEnemyStats } from "@/data/waves.config"
 import type { Player } from "@/game/entities/Player"
@@ -22,6 +24,8 @@ export interface BossDirectorOptions {
   spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean
   /** The run's seed: the k-th chest is rolled from it and k (research R3). */
   runSeed: string
+  /** The run's stage number (1-based); a boss chest's stone chance depends on it (feature 011). */
+  stageNumber: number
   /** Where the chest counter continues on a resumed run. Omitted: it starts at 0. */
   initialChestIndex?: number
 }
@@ -57,6 +61,8 @@ export class BossDirector {
   private readonly options: BossDirectorOptions
   private particlesEnabled = true
   private nextChestIndex: number
+  private hitListener: HitListener | null = null
+  private goldBonus = 0
 
   constructor(scene: Phaser.Scene, player: Player, options: BossDirectorOptions) {
     this.options = options
@@ -68,6 +74,7 @@ export class BossDirector {
     this.bossPool = new ObjectPool<Boss>(
       () => {
         const boss = new Boss(scene)
+        boss.setHitListener(this.hitListener)
         this.bossGroup.add(boss.sprite)
         return boss
       },
@@ -96,6 +103,21 @@ export class BossDirector {
   /** The counter of the chests rolled so far; saved in the snapshot so a resume continues it. */
   getNextChestIndex(): number {
     return this.nextChestIndex
+  }
+
+  /** Sets the hit listener of every pooled boss, current and future (lifesteal only). */
+  setHitListener(listener: HitListener | null): void {
+    this.hitListener = listener
+    const all = this.bossPool.all
+    for (let i = 0; i < all.length; i++) all[i].setHitListener(listener)
+  }
+
+  /**
+   * The hero's more-gold bonus. Chest gold shown in the run gets it after the roll (research R4),
+   * so the roll itself is unchanged; the server applies the same bonus when it grants the claim.
+   */
+  setGoldBonus(goldBonus: number): void {
+    this.goldBonus = goldBonus
   }
 
   setWave(wave: number): void {
@@ -285,7 +307,7 @@ export class BossDirector {
     // The chest keeps the index and wave it got when its boss died (research R3).
     const { chestIndex, wave } = chest
     const chestRng = createRng(deriveSeed(this.options.runSeed, "chest:" + chestIndex))
-    const rewards = rollChestLoot(wave, true, chestRng.next)
+    const rewards = rollChestLoot(wave, true, chestRng.next, this.options.stageNumber)
     const chestX = chest.sprite.x
     const chestY = chest.sprite.y
 
@@ -305,8 +327,11 @@ export class BossDirector {
     this.options.onLootCollected({
       claims: [{ kind: "chest", index: chestIndex, wave }],
       items: refusedItems,
-      gold: rewards.gold,
+      gold: applyGoldBonus(rewards.gold, this.goldBonus),
       diamonds: rewards.diamonds,
+      // The chest's own stone draws (feature 011); the server grants them with the chest claim.
+      ...(rewards.enhancementStones > 0 ? { enhancementStones: rewards.enhancementStones } : {}),
+      ...(rewards.purityStones > 0 ? { purityStones: rewards.purityStones } : {}),
     })
   }
 

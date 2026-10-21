@@ -4,6 +4,8 @@ import {
   isEliteClaimWave,
   maxEliteDrops,
   maxGearDrops,
+  maxPurityDrops,
+  maxStoneDrops,
   maxKillGold,
   minMsForVictory,
   minMsToReachWave,
@@ -350,5 +352,44 @@ describe("run limits hold for simulated normal runs (SC-003)", () => {
     ).filter((breach) => breach !== null)
 
     expect(breaches.length).toBeGreaterThan(0)
+  })
+})
+
+// Feature 011 T015 (research R6): the stone limits use the gear limit's formula (mean + 4
+// deviations + 3), with each non-boss wave's enemies counted at its highest stone multiplier.
+describe("maxStoneDrops and maxPurityDrops", () => {
+  const STAGE_5 = toStageId("stage_5")
+
+  it.each<[string, StageId, Difficulty, number, number]>([
+    ["stage 1 normal, wave 10", STAGE_1, "normal", 10, 4.3],
+    ["stage 5 normal, wave 30", STAGE_5, "normal", 30, 8.2],
+    ["stage 5 hard, wave 30", STAGE_5, "hard", 30, 17.4],
+  ])("%s: about %s", (_label, stageId, difficulty, wave, expected) => {
+    expect(Math.abs(maxStoneDrops(stageId, difficulty, wave) - expected)).toBeLessThan(0.1)
+  })
+
+  it("has a Purity limit lower than the stone limit", () => {
+    for (const wave of [1, 10, 30]) {
+      expect(maxPurityDrops(STAGE_5, "normal", wave)).toBeLessThan(
+        maxStoneDrops(STAGE_5, "normal", wave)
+      )
+    }
+  })
+
+  it("grows with the wave", () => {
+    for (const limit of [maxStoneDrops, maxPurityDrops]) {
+      let previous = 0
+      for (let wave = 1; wave <= 30; wave++) {
+        const value = limit(STAGE_5, "normal", wave)
+        expect(value).toBeGreaterThanOrEqual(previous)
+        previous = value
+      }
+      expect(limit(STAGE_5, "normal", 30)).toBeGreaterThan(limit(STAGE_5, "normal", 1))
+    }
+  })
+
+  it("has a flat allowance even for wave 1", () => {
+    expect(maxStoneDrops(STAGE_1, "normal", 1)).toBeGreaterThan(3)
+    expect(maxPurityDrops(STAGE_1, "normal", 1)).toBeGreaterThan(3)
   })
 })

@@ -11,9 +11,11 @@ import type { ItemSource, ReviewFlagReason, RunClaimGrant } from "../db/schema"
 import { LedgerService } from "../player-core/ledger.service"
 import { PlayerStateService, itemRowToDto } from "../player-core/player-state.service"
 import type { RunClaimDto } from "./dto/run.dto"
+import { loadoutEffects } from "./loadout-effects"
 import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
 import { createItem } from "@/data/itemFactory"
+import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { rollChestLoot, rollGearDrop } from "@/data/loot.rules"
 import type { ItemRoll } from "@/data/loot.rules"
 import { createRng, deriveSeed } from "@/data/rng"
@@ -22,9 +24,11 @@ import {
   isEliteClaimWave,
   maxEliteDrops,
   maxGearDrops,
+  maxPurityDrops,
+  maxStoneDrops,
   minMsToReachWave,
 } from "@/data/runLimits"
-import { getStageById } from "@/data/stages.config"
+import { getStageById, stageNumberOf } from "@/data/stages.config"
 import type { RunClaimResponse, RunResultDto } from "@/types/api"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
@@ -175,6 +179,18 @@ export class ClaimsService {
           ? { reason: "claim_over_limit", rule: "elite_index_over_limit", limits: { limit } }
           : null
       }
+      case "stone": {
+        const limit = maxStoneDrops(stage.id, run.difficulty, claim.wave)
+        return claim.index >= limit
+          ? { reason: "claim_over_limit", rule: "stone_index_over_limit", limits: { limit } }
+          : null
+      }
+      case "purity": {
+        const limit = maxPurityDrops(stage.id, run.difficulty, claim.wave)
+        return claim.index >= limit
+          ? { reason: "claim_over_limit", rule: "purity_index_over_limit", limits: { limit } }
+          : null
+      }
       case "chest":
         return bossesInWave(claim.wave, run.difficulty) === 0
           ? { reason: "claim_rule", rule: "no_boss_in_wave" }
@@ -216,14 +232,24 @@ export class ClaimsService {
     let gold = 0
     let diamonds = 0
     let rareScrolls = 0
+    let enhancementStones = 0
+    let purityStones = 0
     let source: ItemSource = "gear_drop"
     if (claim.kind === "chest") {
-      const chest = rollChestLoot(claim.wave, true, rng)
+      const chest = rollChestLoot(claim.wave, true, rng, stageNumberOf(run.stageId))
       rolls = chest.items
-      gold = chest.gold
+      // The bonus comes after the roll, so the roll itself is unchanged (research R4).
+      gold = applyGoldBonus(chest.gold, loadoutEffects(run).goldBonus)
       diamonds = chest.diamonds
       rareScrolls = chest.rareScrolls
+      enhancementStones = chest.enhancementStones
+      purityStones = chest.purityStones
       source = "chest"
+    } else if (claim.kind === "stone" || claim.kind === "purity") {
+      // A stone claim grants exactly one stone of its kind and needs no roll (research R6).
+      rolls = []
+      if (claim.kind === "stone") enhancementStones = 1
+      else purityStones = 1
     } else {
       rolls = [rollGearDrop(rng, claim.kind === "elite")]
     }
@@ -259,7 +285,13 @@ export class ClaimsService {
       ])
       granted.push(item)
     }
-    if (gold !== 0 || diamonds !== 0 || rareScrolls !== 0) {
+    if (
+      gold !== 0 ||
+      diamonds !== 0 ||
+      rareScrolls !== 0 ||
+      enhancementStones !== 0 ||
+      purityStones !== 0
+    ) {
       await this.ledger.record(tx, [
         {
           accountId: run.accountId,
@@ -267,6 +299,8 @@ export class ClaimsService {
           goldDelta: gold,
           diamondsDelta: diamonds,
           rareScrollsDelta: rareScrolls,
+          enhancementStonesDelta: enhancementStones,
+          purityStonesDelta: purityStones,
           details: claimDetails,
           ...refs,
         },
@@ -279,12 +313,19 @@ export class ClaimsService {
       claimKey: claim.index,
       wave: claim.wave,
       accountId: run.accountId,
-      granted: { itemIds: granted.map((item) => item.id), gold, diamonds, rareScrolls },
+      granted: {
+        itemIds: granted.map((item) => item.id),
+        gold,
+        diamonds,
+        rareScrolls,
+        enhancementStones,
+        purityStones,
+      },
       createdAt: now,
     })
     await tx.update(runs).set({ lastActivityAt: now }).where(eq(runs.id, run.id))
     await this.playerState.bumpVersion(tx, run.accountId)
-    return { items: granted, gold, diamonds, rareScrolls, repeat: false }
+    return { items: granted, gold, diamonds, rareScrolls, enhancementStones, purityStones, repeat: false }
   }
 
   /**
@@ -319,6 +360,11 @@ export class ClaimsService {
         gold: rows.reduce((total, row) => total + row.granted.gold, 0),
         diamonds: rows.reduce((total, row) => total + row.granted.diamonds, 0),
         rareScrolls: rows.reduce((total, row) => total + (row.granted.rareScrolls ?? 0), 0),
+        enhancementStones: rows.reduce(
+          (total, row) => total + (row.granted.enhancementStones ?? 0),
+          0
+        ),
+        purityStones: rows.reduce((total, row) => total + (row.granted.purityStones ?? 0), 0),
       },
       claims: rows.map((row) => ({ kind: row.kind, index: row.claimKey, wave: row.wave })),
     }
@@ -348,6 +394,8 @@ export class ClaimsService {
       gold: stored.gold,
       diamonds: stored.diamonds,
       rareScrolls: stored.rareScrolls ?? 0,
+      enhancementStones: stored.enhancementStones ?? 0,
+      purityStones: stored.purityStones ?? 0,
       repeat: true,
     }
   }

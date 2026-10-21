@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 // Moved from useStageManager.ts (feature 007 T009). The expectations were written against the old
 // code and kept unchanged.
 import { evaluateUnlocks, markStageCompleted } from "@/data/stages.rules"
+import { stageNumberOf } from "@/data/stages.config"
 import { toStageId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
 
@@ -75,5 +76,18 @@ describe("stage rules are pure", () => {
 
   it("gives the same answer when called twice", () => {
     expect(evaluateUnlocks([STAGE_1], 20)).toEqual(evaluateUnlocks([STAGE_1], 20))
+  })
+})
+
+// Feature 011 T015 (research R5): the 1-based position of a stage in STAGES.
+describe("stageNumberOf", () => {
+  it("is the 1-based position of the stage", () => {
+    expect(stageNumberOf(STAGE_1)).toBe(1)
+    expect(stageNumberOf(STAGE_3)).toBe(3)
+    expect(stageNumberOf(STAGE_5)).toBe(5)
+  })
+
+  it("throws for an unknown stage", () => {
+    expect(() => stageNumberOf(toStageId("stage_99"))).toThrow()
   })
 })

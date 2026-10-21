@@ -1,6 +1,7 @@
 import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Enemy } from "@/game/entities/Enemy"
+import type { HitListener } from "@/game/entities/HitListener"
 
 /**
  * Warms a capacity-bounded pool of Green Orcs and keeps their Sprites in
@@ -11,14 +12,26 @@ import { Enemy } from "@/game/entities/Enemy"
 export class EnemyPool {
   readonly pool: ObjectPool<Enemy>
   readonly group: Phaser.Physics.Arcade.Group
+  private hitListener: HitListener | null = null
 
   constructor(scene: Phaser.Scene, capacity = 500) {
     this.group = scene.physics.add.group()
     this.pool = new ObjectPool<Enemy>((_) => {
       const enemy = new Enemy(scene)
+      enemy.setHitListener(this.hitListener)
       this.group.add(enemy.sprite)
       return enemy
     }, capacity)
+  }
+
+  /**
+   * Sets the hit listener of every pooled enemy, current and future. The pool is built before the
+   * run's streams exist, so the scene calls this once its hit effects are ready.
+   */
+  setHitListener(listener: HitListener | null): void {
+    this.hitListener = listener
+    const all = this.pool.all
+    for (let i = 0; i < all.length; i++) all[i].setHitListener(listener)
   }
 
   acquire(): Enemy | null {

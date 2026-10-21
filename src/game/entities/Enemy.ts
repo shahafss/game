@@ -1,6 +1,8 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { EnemyArchetype } from "@/data/waves.config"
+import { FREEZE_DURATION_MS, ICY_TINT } from "@/game/entities/HitListener"
+import type { HitListener } from "@/game/entities/HitListener"
 
 const ENEMY_SIZE = 40
 const ENEMY_RADIUS = ENEMY_SIZE / 2
@@ -101,6 +103,9 @@ export class Enemy implements Poolable {
   goldValue = 0
   isElite = false
 
+  /** A regular enemy can be frozen by the hero's freeze option (a boss never is). */
+  readonly freezable = true as const
+
   /** True only during animation frames 3–6 of the attack clip. */
   attackDamageActive = false
 
@@ -115,6 +120,10 @@ export class Enemy implements Poolable {
   hasDealtDamageThisCycle = false
 
   private hitFlashTimer = 0
+  // Game milliseconds of freeze left; advanced in update() with the game's delta, like
+  // hitFlashTimer, so it holds while the game is paused.
+  private freezeRemainingMs = 0
+  private hitListener: HitListener | null = null
   private currentAnimKey: string | null = null
   private deathCleanup: (() => void) | null = null
 
@@ -189,6 +198,8 @@ export class Enemy implements Poolable {
     this.goldValue = opts.goldValue
     this.isElite = false
     this.hitFlashTimer = 0
+    // A recycled orc may still be frozen: resume its animation before play() restarts it.
+    this.clearFreeze()
     this.attackDamageActive = false
     this.hasDealtDamageThisCycle = false
     this.isInAttackState = false
@@ -220,6 +231,11 @@ export class Enemy implements Poolable {
     if (!this.alive) return
 
     const sprite = this.sprite
+    if (this.freezeRemainingMs > 0) {
+      // Frozen: no movement and no state change; the animation is paused too.
+      ;(sprite.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0)
+      return
+    }
     const dx = targetX - sprite.x
     const dy = targetY - sprite.y
     const distSq = dx * dx + dy * dy
@@ -295,13 +311,38 @@ export class Enemy implements Poolable {
 
   applyDamage(amount: number): boolean {
     if (!this.alive) return false
+    const damageDealt = Math.min(amount, this.hp)
     this.hp -= amount
     this.sprite.setTint(0xff4030)
     this.hitFlashTimer = 80
+    this.hitListener?.(this, damageDealt)
     return this.hp <= 0
   }
 
+  /** Where the run's hit effects (lifesteal, freeze) hear about every hit on this enemy. */
+  setHitListener(listener: HitListener | null): void {
+    this.hitListener = listener
+  }
+
+  /** True while the freeze countdown runs. */
+  get isFrozen(): boolean {
+    return this.freezeRemainingMs > 0
+  }
+
+  /**
+   * Freezes the enemy for 1.5 s of game time, or keeps the longer of the time left and 1.5 s.
+   * The animation pauses so a frozen orc does not look like it is still swinging.
+   */
+  freeze(): void {
+    if (!this.alive || this.hp <= 0) return
+    if (this.freezeRemainingMs <= 0) this.sprite.anims.pause()
+    this.freezeRemainingMs = Math.max(this.freezeRemainingMs, FREEZE_DURATION_MS)
+    // While the red hit flash shows, update() puts the icy tint back when the flash ends.
+    if (this.hitFlashTimer <= 0) this.sprite.setTint(ICY_TINT)
+  }
+
   die(onComplete: () => void): void {
+    this.clearFreeze()
     this.alive = false
     this.isDying = true
     this.attackDamageActive = false
@@ -327,13 +368,25 @@ export class Enemy implements Poolable {
 
   update(deltaMs: number): void {
     if (!this.alive && !this.isDying) return
+    if (this.freezeRemainingMs > 0) {
+      this.freezeRemainingMs -= deltaMs
+      if (this.freezeRemainingMs <= 0) {
+        this.freezeRemainingMs = 0
+        this.sprite.anims.resume()
+        if (this.hitFlashTimer <= 0) this.sprite.clearTint()
+      }
+    }
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer -= deltaMs
-      if (this.hitFlashTimer <= 0) this.sprite.clearTint()
+      if (this.hitFlashTimer <= 0) {
+        if (this.freezeRemainingMs > 0) this.sprite.setTint(ICY_TINT)
+        else this.sprite.clearTint()
+      }
     }
   }
 
   reset(): void {
+    this.clearFreeze()
     this.alive = false
     this.isDying = false
     this.archetypeId = "grunt"
@@ -369,6 +422,14 @@ export class Enemy implements Poolable {
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────
+
+  /** Ends a freeze without waiting for the countdown: resumes the animation and drops the tint. */
+  private clearFreeze(): void {
+    if (this.freezeRemainingMs <= 0) return
+    this.freezeRemainingMs = 0
+    this.sprite.anims?.resume()
+    this.sprite.clearTint()
+  }
 
   /**
    * Resolves the delta vector to one of four cardinal directions.

@@ -17,12 +17,19 @@ import {
 import type { AccountKind, RunClaim, RunEndReason, RunResultDto } from "@/types/api"
 import type { StatBlock } from "@/types/character"
 import type { HeroLoadout } from "@/types/events"
+import type { RunEffects } from "@/types/character"
 import type { StageId } from "@/types/ids"
-import type { EquipSlot, Rarity, WeaponType } from "@/types/item"
+import type { EquipSlot, ItemOption, Rarity, WeaponType } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
 // Timestamps have no database default: services write every value from CLOCK (data-model.md).
+
+/**
+ * A run's loadout as stored. Rows written before feature 011 have no `effects`, so the compiler
+ * makes every reader go through `loadoutEffects` (src/runs/loadout-effects.ts).
+ */
+export type StoredLoadout = Omit<HeroLoadout, "effects"> & { effects?: RunEffects }
 
 export const accounts = pgTable(
   "accounts",
@@ -115,6 +122,8 @@ export type LedgerItemChange =
   | "upgrade_failed"
   | "dismantled"
   | "removed"
+  | "enhanced"
+  | "options_reset"
 export type LedgerReason =
   | "account_created"
   | "run_loot"
@@ -123,6 +132,8 @@ export type LedgerReason =
   | "upgrade"
   | "dismantle"
   | "skill_node"
+  | "enhance"
+  | "reset_options"
   | "dev"
 export type ActionRequestKind = "action" | "run_start" | "run_end" | "run_abandon"
 export type ReviewFlagReason =
@@ -145,6 +156,8 @@ export const playerStates = pgTable(
     gold: integer("gold").notNull(),
     diamonds: integer("diamonds").notNull(),
     rareScrolls: integer("rare_scrolls").notNull().default(0),
+    enhancementStones: integer("enhancement_stones").notNull().default(0),
+    purityStones: integer("purity_stones").notNull().default(0),
     passivePoints: integer("passive_points").notNull(),
     highestWave: integer("highest_wave").notNull(),
     selectedHeroId: text("selected_hero_id").notNull(),
@@ -168,6 +181,8 @@ export const playerStates = pgTable(
     check("player_states_gold_check", sql`${table.gold} >= 0`),
     check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
     check("player_states_rare_scrolls_check", sql`${table.rareScrolls} >= 0`),
+    check("player_states_enhancement_stones_check", sql`${table.enhancementStones} >= 0`),
+    check("player_states_purity_stones_check", sql`${table.purityStones} >= 0`),
     check("player_states_passive_points_check", sql`${table.passivePoints} >= 0`),
     check("player_states_highest_wave_check", sql`${table.highestWave} >= 0`),
     check(
@@ -193,6 +208,11 @@ export const items = pgTable(
     investedDiamonds: integer("invested_diamonds").notNull(),
     baseStats: jsonb("base_stats").$type<StatBlock>().notNull(),
     weaponType: text("weapon_type").$type<WeaponType>(),
+    /** Options rolled by an enhancement stone (feature 011); empty = not enhanced. */
+    options: jsonb("options")
+      .$type<ItemOption[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     equippedHeroId: text("equipped_hero_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     source: text("source").$type<ItemSource>().notNull(),
@@ -225,7 +245,7 @@ export const runs = pgTable(
     endReason: text("end_reason").$type<RunEndReason>(),
     heroId: text("hero_id").notNull(),
     /** Snapshot of the equipped items at the start; never changes. */
-    loadout: jsonb("loadout").$type<HeroLoadout>().notNull(),
+    loadout: jsonb("loadout").$type<StoredLoadout>().notNull(),
     stageId: text("stage_id").$type<StageId>().notNull(),
     difficulty: text("difficulty").$type<Difficulty>().notNull(),
     /** 32 lowercase hex characters (128 bits), made by the server. */
@@ -260,6 +280,9 @@ export interface RunClaimGrant {
   diamonds: number
   /** Missing in rows written before feature 010: it reads as 0. */
   rareScrolls?: number
+  /** Missing in rows written before feature 011: they read as 0. */
+  enhancementStones?: number
+  purityStones?: number
 }
 
 export const runClaims = pgTable(
@@ -281,7 +304,7 @@ export const runClaims = pgTable(
   },
   (table) => [
     primaryKey({ name: "run_claims_pkey", columns: [table.runId, table.kind, table.claimKey] }),
-    check("run_claims_kind_check", sql`${table.kind} IN ('gear','elite','chest')`),
+    check("run_claims_kind_check", sql`${table.kind} IN ('gear','elite','chest','stone','purity')`),
   ]
 )
 
@@ -295,6 +318,8 @@ export const ledgerEntries = pgTable(
     goldDelta: integer("gold_delta").notNull(),
     diamondsDelta: integer("diamonds_delta").notNull(),
     rareScrollsDelta: integer("rare_scrolls_delta").notNull().default(0),
+    enhancementStonesDelta: integer("enhancement_stones_delta").notNull().default(0),
+    purityStonesDelta: integer("purity_stones_delta").notNull().default(0),
     passivePointsDelta: integer("passive_points_delta").notNull(),
     /** No foreign key, so the record survives a dismantle. */
     itemId: uuid("item_id"),
@@ -309,11 +334,11 @@ export const ledgerEntries = pgTable(
   (table) => [
     check(
       "ledger_entries_item_change_check",
-      sql`${table.itemChange} IS NULL OR ${table.itemChange} IN ('created','upgraded','downgraded','upgrade_failed','dismantled','removed')`
+      sql`${table.itemChange} IS NULL OR ${table.itemChange} IN ('created','upgraded','downgraded','upgrade_failed','dismantled','removed','enhanced','options_reset')`
     ),
     check(
       "ledger_entries_reason_check",
-      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','dev')`
+      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','dev')`
     ),
   ]
 )

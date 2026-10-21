@@ -320,8 +320,7 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
         if (result?.kind === "dismantle") {
           expectedGold += result.refund.gold
           expectedDiamonds += result.refund.diamonds
-          // Feature 010 T010: a dismantle may also give back a rare scroll.
-          expectedScrolls += result.refund.rareScrolls
+          // FR-019a (feature 011) removed the dismantle scroll chance: a dismantle gives no scroll.
         }
       }
       expect(state.gold).toBe(expectedGold)

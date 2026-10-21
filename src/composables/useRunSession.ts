@@ -14,7 +14,7 @@ const connectionLost = ref(false)
  * with `connectionLost`, but only a sign-in lifts it, never the connection coming back.
  */
 const sessionEnded = ref(false)
-const activeTab = ref<"home" | "character" | "shop" | "blacksmith" | "upgrades">("home")
+const activeTab = ref<"home" | "character" | "shop" | "blacksmith" | "skills">("home")
 
 export const useRunSession = () => {
   /**
@@ -46,7 +46,7 @@ export const useRunSession = () => {
     resetRunState()
   }
 
-  const setActiveTab = (tab: "home" | "character" | "shop" | "blacksmith" | "upgrades"): void => {
+  const setActiveTab = (tab: "home" | "character" | "shop" | "blacksmith" | "skills"): void => {
     activeTab.value = tab
   }
 

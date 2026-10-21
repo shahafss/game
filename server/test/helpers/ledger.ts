@@ -7,7 +7,7 @@ import { items, ledgerEntries, playerStates } from "../../src/db/schema"
 import { LedgerService } from "../../src/player-core/ledger.service"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
-import type { Rarity } from "@/types/item"
+import type { ItemOption, Rarity } from "@/types/item"
 
 // Checks the ledger invariants of data-model.md for one account (research R4). Call it in
 // `afterEach` of every 007 server spec, for each account the test used:
@@ -37,6 +37,12 @@ export async function assertLedgerBalanced(db: Database, accountId: string): Pro
   expect(state.rareScrolls, "rare scrolls must equal the ledger's sum").toBe(
     sum((e) => e.rareScrollsDelta)
   )
+  expect(state.enhancementStones, "enhancement stones must equal the ledger's sum").toBe(
+    sum((e) => e.enhancementStonesDelta)
+  )
+  expect(state.purityStones, "purity stones must equal the ledger's sum").toBe(
+    sum((e) => e.purityStonesDelta)
+  )
   expect(state.passivePoints, "passive points must equal the ledger's sum").toBe(
     sum((e) => e.passivePointsDelta)
   )
@@ -60,7 +66,9 @@ export interface TestGrant {
   diamonds?: number
   passivePoints?: number
   rareScrolls?: number
-  items?: { baseId: string; rarity: Rarity; level?: number }[]
+  enhancementStones?: number
+  purityStones?: number
+  items?: { baseId: string; rarity: Rarity; level?: number; options?: ItemOption[] }[]
 }
 
 // Gives an account currencies and items through LedgerService (reason `dev`), never by raw inserts,
@@ -75,7 +83,14 @@ export async function grantForTest(
   const ledger = new LedgerService(clock)
   return db.transaction(async (tx) => {
     const itemIds: string[] = []
-    if (grant.gold || grant.diamonds || grant.passivePoints || grant.rareScrolls) {
+    const hasCurrency =
+      grant.gold ||
+      grant.diamonds ||
+      grant.passivePoints ||
+      grant.rareScrolls ||
+      grant.enhancementStones ||
+      grant.purityStones
+    if (hasCurrency) {
       await ledger.record(tx, [
         {
           accountId,
@@ -84,6 +99,8 @@ export async function grantForTest(
           diamondsDelta: grant.diamonds ?? 0,
           passivePointsDelta: grant.passivePoints ?? 0,
           rareScrollsDelta: grant.rareScrolls ?? 0,
+          enhancementStonesDelta: grant.enhancementStones ?? 0,
+          purityStonesDelta: grant.purityStones ?? 0,
         },
       ])
     }
@@ -105,6 +122,7 @@ export async function grantForTest(
         investedDiamonds: item.investedDiamonds,
         baseStats: item.baseStats,
         weaponType: item.weaponType ?? null,
+        options: spec.options ?? [],
         equippedHeroId: null,
         createdAt: clock(),
         source: "dev",

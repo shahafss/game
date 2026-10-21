@@ -12,12 +12,14 @@ import { XpSystem } from "@/game/systems/XpSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
+import { HitEffects } from "@/game/systems/HitEffects"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/data/loot.rules"
+import { stageNumberOf } from "@/data/stages.config"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type {
   MidRunSnapshot,
@@ -35,7 +37,8 @@ import { hydrateRunLoot } from "@/game/util/hydrateRunLoot"
 import { resolveResumePosition } from "@/game/util/resolveResumePosition"
 import { isBossWaveNumber, scaleEnemyStats } from "@/data/waves.config"
 import { DEFAULT_HERO_ID, heroXpForRun } from "@/data/heroes.config"
-import { BASE_CHARACTER_STATS } from "@/types/character"
+import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
+import type { RunEffects } from "@/types/character"
 import type { Enemy } from "@/game/entities/Enemy"
 import { ORC_TEXTURES } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
@@ -84,6 +87,7 @@ const GLOW_TEXTURE_KEY = "glow_mask"
 const GLOW_TEXTURE_SIZE = 64
 
 const HP_EMIT_INTERVAL_MS = 100
+const HEAL_EMIT_INTERVAL_MS = 100
 const COMBAT_STATS_EMIT_INTERVAL_MS = 500
 // Short global cooldown — only prevents the camera-shake from firing on every
 // physics frame when several orcs connect simultaneously.  Actual per-hit
@@ -141,6 +145,9 @@ export class RunScene extends Phaser.Scene {
   /** Why the scene is paused: player, level-up offer, lost connection (research R9). */
   private pauseReasons!: PauseReasons
   private bossDir!: BossDirector
+  private hitEffects!: HitEffects
+  // The loadout's more-gold bonus for kill gold (feature 011 T013).
+  private goldBonus = 0
   private gearDrops!: GearDropSystem
   private specialSkills!: SpecialSkillSystem
   private victoryCollector!: VictoryCollector
@@ -153,6 +160,9 @@ export class RunScene extends Phaser.Scene {
   private lastCombatEmit = 0
   private playerHurtCooldownMs = 0
   private bossHurtCooldownMs = 0
+  // Lifesteal heals: the HP event goes out at most every HEAL_EMIT_INTERVAL_MS.
+  private healEmitPending = false
+  private healEmitCooldownMs = 0
   private runGold = 0
   /** Whole-run record of granted loot; seeded from the resume snapshot in create(). */
   private readonly ledger = new RunLootLedger()
@@ -321,14 +331,31 @@ export class RunScene extends Phaser.Scene {
       onLootCollected,
       runSeed,
       dropChance: streams.dropChance,
+      stoneDrops: streams.stoneDrops,
+      stageNumber: this.currentStageId ? stageNumberOf(this.currentStageId) : 1,
       initialDropIndices: wiring.dropIndices,
     })
     this.bossDir = new BossDirector(this, this.player, {
       onLootCollected,
       runSeed,
+      stageNumber: this.currentStageId ? stageNumberOf(this.currentStageId) : 1,
       initialChestIndex: wiring.chestIndex,
       spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
     })
+
+    // Lifesteal and freeze. The enemy pool was built before the streams existed, so it gets its
+    // listener now (research R4); the construction order of the scene stays as it was.
+    this.hitEffects = new HitEffects({
+      player: this.player,
+      random: streams.effects,
+      onHealed: () => {
+        this.healEmitPending = true
+      },
+    })
+    this.healEmitPending = false
+    this.healEmitCooldownMs = 0
+    this.enemies.setHitListener(this.hitEffects.listener)
+    this.bossDir.setHitListener(this.hitEffects.listener)
 
     this.combat = new CombatSystem({
       player: this.player,
@@ -384,6 +411,8 @@ export class RunScene extends Phaser.Scene {
       onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
     }, streams.skills)
 
+    this.applyRunEffects(loadout.effects)
+
     this.victoryCollector = new VictoryCollector({
       xpSystem: this.xpSystem,
       bossDir: this.bossDir,
@@ -402,6 +431,8 @@ export class RunScene extends Phaser.Scene {
       if (this.waitingForStart && !this.currentResumeSnapshot) {
         this.player.applyStats(updatedLoadout.stats)
       }
+      // The effects follow the stats: fixed once the run has started.
+      if (this.waitingForStart) this.applyRunEffects(updatedLoadout.effects)
       this.player.updateAppearance({
         inventory: updatedLoadout.inventory,
         equipped: updatedLoadout.equipped,
@@ -495,6 +526,7 @@ export class RunScene extends Phaser.Scene {
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
     const loadout = this.readLoadout()
+    this.applyRunEffects(loadout.effects)
     this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
     this.emitHpNow()
     this.emitStatsNow()
@@ -672,7 +704,7 @@ export class RunScene extends Phaser.Scene {
           return
         }
         const wave = this.spawner.currentWave
-        spawnDebugGearDrop(this.gearDrops, spawnX, spawnY, wave, event.item)
+        spawnDebugGearDrop(this.gearDrops, spawnX, spawnY, wave, event.item, event.kind)
       })
       this.unsubs.push(unsubDebugSpawnLoot)
 
@@ -751,6 +783,13 @@ export class RunScene extends Phaser.Scene {
 
     if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= delta
     if (this.bossHurtCooldownMs > 0) this.bossHurtCooldownMs -= delta
+
+    this.healEmitCooldownMs -= delta
+    if (this.healEmitPending && this.healEmitCooldownMs <= 0) {
+      this.healEmitPending = false
+      this.healEmitCooldownMs = HEAL_EMIT_INTERVAL_MS
+      this.emitHpNow()
+    }
 
     this.lastHpEmit += delta
     if (this.lastHpEmit >= HP_EMIT_INTERVAL_MS) {
@@ -865,6 +904,7 @@ export class RunScene extends Phaser.Scene {
         if (this.playerHurtCooldownMs > 0) return
 
         const playerPos = this.player.getWorldPosition()
+        if (enemy.isFrozen) return
         if (!enemy.isPlayerInAxeRange(playerPos.x, playerPos.y)) return
         if (enemy.hasDealtDamageThisCycle) return
 
@@ -900,12 +940,11 @@ export class RunScene extends Phaser.Scene {
     const x = enemy.sprite.x
     const y = enemy.sprite.y
     const xp = enemy.xpValue
-    const isElite = enemy.isElite
     this.deathEmitter.explode(6, x, y)
-    this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave)
+    this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave, this.goldBonus)
     this.xpSystem.spawnGem(x, y, xp)
-    // Gear drop chance: 1% regular, 5% elite
-    this.gearDrops.tryDropFromEnemy(x, y, isElite, this.spawner.currentWave)
+    // Gear drop chance: 1% regular, 5% elite; plus the two stone draws (feature 011)
+    this.gearDrops.tryDropFromEnemy(x, y, enemy.archetypeId, this.spawner.currentWave)
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
     // Physics body is disabled immediately inside die(); pool release is deferred
     // until the death animation completes so the sprite finishes playing.
@@ -927,7 +966,7 @@ export class RunScene extends Phaser.Scene {
     this.bossDir.onBossKilled(boss, x, y)
     // Spawn XP gems at the boss's death position
     this.xpSystem.spawnGem(x, y, xp)
-    this.runGold += goldForKill(goldValue, this.spawner.currentWave)
+    this.runGold += goldForKill(goldValue, this.spawner.currentWave, this.goldBonus)
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
   }
 
@@ -1073,7 +1112,7 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Pre-bakes the soft radial gradient used by the MU-style enhancement glow.
+   * Pre-bakes the soft radial gradient used by the MU-style upgrade glow.
    *
    * Why pre-bake: WebGL filter shaders (`postFX.addGlow`) cost ~1ms per object
    * per frame and tank FPS in heavy combat. A pre-baked texture rendered as an
@@ -1120,6 +1159,18 @@ export class RunScene extends Phaser.Scene {
 
   // ─── Bridge helpers ───────────────────────────────────────────────────────
 
+  /**
+   * Hands the loadout's effects to every system that acts on them: lifesteal and freeze, kill and
+   * chest gold, the special skill's cooldown. Called before the run starts and, while waiting for
+   * start, whenever Vue re-sends the loadout.
+   */
+  private applyRunEffects(effects: RunEffects): void {
+    this.hitEffects.setEffects(effects)
+    this.goldBonus = effects.goldBonus
+    this.bossDir.setGoldBonus(effects.goldBonus)
+    this.specialSkills.setCooldownReduction(effects.skillCooldownReduction)
+  }
+
   private emitHpNow(): void {
     phaserBridge.emit("run:hp-changed", {
       hp: this.player.hp,
@@ -1165,6 +1216,7 @@ export class RunScene extends Phaser.Scene {
       stats: BASE_CHARACTER_STATS,
       inventory: [],
       equipped: {},
+      effects: NO_RUN_EFFECTS,
     }
   }
 

@@ -85,6 +85,26 @@ describe("http layer", () => {
     })
   })
 
+  // Feature 011 T005: a code missing from the client's known list would reach the player as INTERNAL.
+  describe("error codes of the enhancement actions (feature 011)", () => {
+    it.each([
+      "NOT_ENOUGH_STONES",
+      "NOT_ENOUGH_PURITY_STONES",
+      "ITEM_NOT_ENHANCEABLE",
+      "ITEM_ALREADY_ENHANCED",
+      "ITEM_NOT_ENHANCED",
+    ])("keeps the %s code of a 409 error body", async (code) => {
+      setup(() => reply(409, errorBody(code)))
+
+      const result = await apiRequest("POST", "/player/actions", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { kind: "api", status: 409, body: { code } },
+      })
+    })
+  })
+
   describe("typed error details (feature 007 T067)", () => {
     it("exposes the details of a RUN_ACTIVE error body", async () => {
       setup(() =>

@@ -1,0 +1,205 @@
+/**
+ * Blacksmith and enhancement stones E2E (feature 011, T023; US3 AC4-AC5, US5, SC-005, SC-008).
+ * Against the real server (DEV_TOOLS=1) at 390x844, proves the seams unit tests cannot:
+ *  - one tap switches the Blacksmith to Enhance; jewelry is dimmed and refused with its reason;
+ *  - enhancing a helmet spends one stone, rolls 1-3 options the server stores, and the tile shows
+ *    the option pip; the item then needs a reset (one Purity Stone, after a confirmation);
+ *  - neither anvil has an Equip button, and the item tooltip's Equip works;
+ *  - the passive tree tab is called "Skills";
+ *  - a stone picked up in a run is claimed once, shown in the run result, and counted in the
+ *    Blacksmith afterwards.
+ * Base ids and names: specs/008-gear-slots/contracts/gear-catalog.md.
+ */
+
+import type { BridgeEventMap } from "../../src/types/events"
+import { getBridge } from "../support/bridge"
+import { waitForPlayerState } from "../support/server"
+
+const START_STONES = 5
+const START_PURITY_STONES = 2
+const START_GOLD = 5000
+const RUN_ENDED_TIMEOUT_MS = 10000
+
+const MIN_OPTIONS = 1
+const MAX_OPTIONS = 3
+
+const ENHANCEABLE_TILE = '[data-component="inventory-tiles"] [data-enhanceable="true"]'
+const JEWELRY_TILE = '[data-component="inventory-tiles"] [data-enhanceable="false"]'
+
+/** Opens the Blacksmith in Enhance mode with one tap on the switch. */
+const openEnhanceMode = (): void => {
+  cy.visit("/")
+  cy.get('[data-testid="home-root"]').should("be.visible")
+  cy.contains("nav button", "Blacksmith").click()
+  cy.get('[data-testid="mode-enhance"]').click()
+  cy.get('[data-testid="mode-enhance"]').should("have.attr", "aria-selected", "true")
+  cy.get('[data-testid="enhance-anvil"]').should("be.visible")
+}
+
+// The DEV grant buttons sit over the tiles at the 390 px viewport, so tile clicks are forced.
+const selectTile = (selector: string): void => {
+  cy.get(selector).first().click({ force: true })
+}
+
+describe("Blacksmith: Enhance and Reset", () => {
+  beforeEach(() => {
+    cy.newGuestSession()
+    cy.devGrant({
+      gold: START_GOLD,
+      enhancementStones: START_STONES,
+      purityStones: START_PURITY_STONES,
+      items: [
+        { baseId: "plate_helm", rarity: "common" },
+        { baseId: "dex_ring", rarity: "common" },
+      ],
+    })
+  })
+
+  it("switches to Enhance in one tap and refuses jewelry with its reason", () => {
+    openEnhanceMode()
+
+    cy.get('[data-testid="enhance-stone-count"]').should(
+      "have.text",
+      `Enhancement Stones: ${START_STONES}`
+    )
+    cy.get('[data-testid="enhance-purity-count"]').should(
+      "have.text",
+      `Purity Stones: ${START_PURITY_STONES}`
+    )
+
+    selectTile(JEWELRY_TILE)
+    cy.get('[data-testid="enhance-button"]').should("be.disabled")
+    cy.get('[data-testid="enhance-blocked-reason"]').should(
+      "have.text",
+      "Jewelry can't be enhanced."
+    )
+  })
+
+  it("enhances a helmet with one stone, then resets it with one Purity Stone", () => {
+    openEnhanceMode()
+    selectTile(ENHANCEABLE_TILE)
+    cy.get('[data-testid="enhance-item-options"]').should("contain.text", "No options yet")
+    cy.get('[data-testid="enhance-button"]').should("not.be.disabled").click()
+
+    // The server rolled 1-3 options and took exactly one stone.
+    cy.get('[data-testid="enhance-result"]')
+      .should("be.visible")
+      .invoke("attr", "data-option-count")
+      .then((countText) => {
+        const optionCount = Number(countText)
+        expect(optionCount, "rolled options").to.be.within(MIN_OPTIONS, MAX_OPTIONS)
+        cy.get('[data-testid="item-option-pip"]')
+          .should("have.length", 1)
+          .and("have.attr", "data-option-count", String(optionCount))
+        waitForPlayerState(
+          (state) =>
+            state.enhancementStones === START_STONES - 1 &&
+            state.inventory.some((item) => item.options?.length === optionCount),
+          "one stone spent and the helmet's options stored"
+        )
+      })
+    cy.get('[data-testid="enhance-stone-count"]').should(
+      "have.text",
+      `Enhancement Stones: ${START_STONES - 1}`
+    )
+
+    // An enhanced item has to be reset before it takes another stone.
+    cy.get('[data-testid="enhance-button"]').should("be.disabled")
+    cy.get('[data-testid="enhance-blocked-reason"]').should("have.text", "Reset this item first.")
+
+    // The reset asks first and spends nothing until it is confirmed.
+    cy.get('[data-testid="reset-button"]').should("not.be.disabled").click()
+    cy.get('[data-testid="confirm-dialog"]').should("be.visible")
+    cy.get('[data-testid="confirm-cancel"]').click()
+    cy.get('[data-testid="confirm-dialog"]').should("not.exist")
+    cy.get('[data-testid="enhance-purity-count"]').should(
+      "have.text",
+      `Purity Stones: ${START_PURITY_STONES}`
+    )
+
+    cy.get('[data-testid="reset-button"]').click()
+    cy.get('[data-testid="confirm-accept"]').click()
+    cy.get('[data-testid="confirm-dialog"]').should("not.exist")
+
+    cy.get('[data-testid="enhance-purity-count"]').should(
+      "have.text",
+      `Purity Stones: ${START_PURITY_STONES - 1}`
+    )
+    cy.get('[data-testid="item-option-pip"]').should("not.exist")
+    cy.get('[data-testid="enhance-item-options"]').should("contain.text", "No options yet")
+    cy.get('[data-testid="enhance-button"]').should("not.be.disabled")
+    waitForPlayerState(
+      (state) =>
+        state.purityStones === START_PURITY_STONES - 1 &&
+        state.enhancementStones === START_STONES - 1 &&
+        state.inventory.every((item) => (item.options?.length ?? 0) === 0),
+      "one Purity Stone spent and no options left"
+    )
+  })
+
+  it("has no Equip button in either anvil, and equips through the item tooltip", () => {
+    openEnhanceMode()
+    cy.contains('[data-testid="enhance-anvil"] button', /equip/i).should("not.exist")
+    cy.get('[data-testid="mode-upgrade"]').click()
+    cy.get('[data-testid="upgrade-anvil"]').should("be.visible")
+    cy.contains('[data-testid="upgrade-anvil"] button', /equip/i).should("not.exist")
+
+    // Tapping a tile opens its tooltip with Equip; the helmet goes onto the shown hero.
+    cy.get('[data-testid="mode-enhance"]').click()
+    selectTile(ENHANCEABLE_TILE)
+    cy.contains("button", /^Equip$/).click({ force: true })
+    waitForPlayerState(
+      (state) => state.heroEquipment.warrior?.helmet !== undefined,
+      "the helmet worn by the warrior"
+    )
+  })
+
+  it("names the passive tree tab Skills", () => {
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.contains("nav button", "Skills").should("be.visible")
+    cy.contains("nav button", "Upgrades").should("not.exist")
+  })
+})
+
+describe("Earning a stone in a run", () => {
+  beforeEach(() => {
+    cy.newGuestSession()
+  })
+
+  it("claims a picked-up stone once, shows it in the result and counts it in the Blacksmith", () => {
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.startRun({ heroId: "warrior" })
+
+    // A stone at the hero is collected at once; the server grants it through one claim.
+    cy.spawnLoot("stone", 0, 0)
+    waitForPlayerState((state) => state.enhancementStones === 1, "one Enhancement Stone")
+
+    cy.get('[data-testid="hud-pause"]').click()
+    let ended: Promise<BridgeEventMap["run:ended"]>
+    cy.window().then((win) => {
+      ended = new Promise((resolve) => {
+        getBridge(win).once("run:ended", resolve)
+      })
+    })
+    cy.get('[data-testid="pause-surrender"]').click()
+    cy.then(() =>
+      cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
+        timeout: RUN_ENDED_TIMEOUT_MS,
+      })
+    )
+
+    cy.get('[data-testid="run-result-stones"]').should("contain.text", "Enhancement Stone ×1")
+    cy.get('[data-testid="run-result-return"]').click()
+    cy.get('[data-testid="home-root"]').should("be.visible")
+
+    cy.contains("nav button", "Blacksmith").click()
+    cy.get('[data-testid="mode-enhance"]').click()
+    cy.get('[data-testid="enhance-stone-count"]').should("have.text", "Enhancement Stones: 1")
+    waitForPlayerState(
+      (state) => state.enhancementStones === 1 && state.activeRunRef === null,
+      "exactly one stone and no active run"
+    )
+  })
+})

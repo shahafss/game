@@ -20,6 +20,7 @@ import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
 import { getItemClassHero } from "@/data/items.catalog"
+import { isEnhanceable } from "@/data/itemOptions.rules"
 
 // Maximum visible height for the inventory scroll area (px)
 const GRID_MAX_HEIGHT_PX = 312
@@ -101,6 +102,11 @@ export const InventoryGrid = defineComponent({
       type: Boolean,
       default: false,
     },
+    /** Blacksmith Enhance mode: tiles that can't take a stone are dimmed (feature 011). */
+    enhanceMode: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
     select: (_item: Item) => true,
@@ -129,8 +135,7 @@ export const InventoryGrid = defineComponent({
 
     const showLockedBubble = (rect: DOMRect) => {
       const maxLeft = window.innerWidth - LOCKED_BUBBLE_WIDTH_PX - TOOLTIP_GAP
-      const fitsBelow =
-        rect.bottom + TOOLTIP_GAP + LOCKED_BUBBLE_HEIGHT_PX <= window.innerHeight
+      const fitsBelow = rect.bottom + TOOLTIP_GAP + LOCKED_BUBBLE_HEIGHT_PX <= window.innerHeight
       const top = fitsBelow
         ? rect.bottom + TOOLTIP_GAP
         : Math.max(TOOLTIP_GAP, rect.top - TOOLTIP_GAP - LOCKED_BUBBLE_HEIGHT_PX)
@@ -336,6 +341,10 @@ export const InventoryGrid = defineComponent({
                       equippedByOther={eqOther}
                       locked={game.isItemLocked(item.id)}
                       classMatch={classMatchIds.value.has(item.id)}
+                      class={
+                        props.enhanceMode && !isEnhanceable(item) ? notEnhanceableStyle : undefined
+                      }
+                      data-enhanceable={props.enhanceMode ? String(isEnhanceable(item)) : undefined}
                       onActivate={handleTileActivate}
                     />
                   )
@@ -408,6 +417,12 @@ export const InventoryGrid = defineComponent({
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
 // Only the tiles look disabled; the filter and sort controls stay usable.
+// Jewelry can't take an enhancement stone: dim it but keep it tappable (the anvil says why).
+// `!important` keeps the dim visible on a tile that sets its own opacity ("In Use", locked).
+const notEnhanceableStyle = css({
+  opacity: "0.4 !important",
+})
+
 const pendingTilesStyle = css({
   opacity: 0.55,
   cursor: "progress",

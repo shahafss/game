@@ -1,4 +1,4 @@
-import type { Item, Rarity } from "@/types/item"
+import type { Rarity } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 
 /**
@@ -125,16 +125,6 @@ export const getUpgradeStep = (currentLevel: number): UpgradeStep | null => {
 }
 
 export const DISMANTLE_DIAMOND_REFUND_RATIO = 0.75
-
-/** Chance that dismantling an eligible item also gives back one rare scroll (feature 010, R6). */
-export const DISMANTLE_RARE_SCROLL_CHANCE = 0.25
-
-/** From this level up, dismantling can give a rare scroll. */
-export const DISMANTLE_SCROLL_MIN_LEVEL = 8
-
-/** True when dismantling the item can give a rare scroll: +8 or higher, or legendary. */
-export const isDismantleScrollEligible = (item: Pick<Item, "level" | "rarity">): boolean =>
-  item.level >= DISMANTLE_SCROLL_MIN_LEVEL || item.rarity === "legendary"
 
 const DISMANTLE_GOLD_BY_RARITY: Record<Rarity, number> = {
   common: 25,
