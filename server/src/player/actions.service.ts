@@ -16,11 +16,11 @@ import type { HeroEquipment } from "@/data/equipment.rules"
 import { getHeroConfig } from "@/data/heroes.config"
 import { canUnlockNode } from "@/data/passiveSkills.rules"
 import { getStageById } from "@/data/stages.config"
-import { getUpgradeBracket } from "@/data/upgrade.config"
+import { getUpgradeStep, isDismantleScrollEligible } from "@/data/upgrade.config"
 import { applyUpgradeRoll, dismantle } from "@/data/upgrade.rules"
 import type { ActionResultDto, PlayerActionResponse } from "@/types/api"
 import { toItemId } from "@/types/ids"
-import { EQUIP_SLOTS, MAX_ITEM_LEVEL } from "@/types/item"
+import { EQUIP_SLOTS } from "@/types/item"
 import type { EquipSlot } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
@@ -308,31 +308,47 @@ export class ActionsService {
     const row = await this.findItem(tx, accountId, itemId)
     await this.requireNotInRun(tx, accountId, itemId)
     const item = itemRowToDto(row)
-    const bracket = getUpgradeBracket(item.level)
-    if (item.level >= MAX_ITEM_LEVEL || !bracket) {
+    const step = getUpgradeStep(item.level)
+    if (!step) {
       return apiError(409, "MAX_LEVEL", "The item is at its maximum level.")
     }
-    // Refuse before rolling, so only an attempt that is paid for draws (and records) a roll.
-    if (state.diamonds < bracket.diamondCost) {
+    // Refuse before rolling, so only an attempt that is paid for draws (and records) its rolls.
+    // The order matches the contract: gold, diamonds, then rare scrolls.
+    if (state.gold < step.gold) {
+      return apiError(409, "NOT_ENOUGH_GOLD", "Not enough gold.")
+    }
+    if (state.diamonds < step.diamonds) {
       return apiError(409, "NOT_ENOUGH_DIAMONDS", "Not enough diamonds.")
     }
+    if (state.rareScrolls < step.rareScrolls) {
+      return apiError(409, "NOT_ENOUGH_SCROLLS", "Not enough rare scrolls.")
+    }
 
-    const roll = this.rollSource()
-    const outcome = applyUpgradeRoll(item, roll)
+    // Both rolls are drawn for every attempt: the success roll first, then the level-drop roll.
+    const successRoll = this.rollSource()
+    const dropRoll = this.rollSource()
+    const outcome = applyUpgradeRoll(item, successRoll, dropRoll)
     let itemChange: LedgerItemChange = "upgrade_failed"
     if (outcome.success) itemChange = "upgraded"
     else if (outcome.leveledDown) itemChange = "downgraded"
 
-    // The diamonds are spent whatever the roll says. The ledger's own check backs up the one above.
+    // The cost is spent whatever the rolls say. The ledger's own check backs up the ones above.
     await this.ledger.record(tx, [
       {
         accountId,
         reason: "upgrade",
-        diamondsDelta: -outcome.diamondsSpent,
+        goldDelta: -outcome.spent.gold,
+        diamondsDelta: -outcome.spent.diamonds,
+        rareScrollsDelta: -outcome.spent.rareScrolls,
         itemId: row.id,
         itemChange,
         requestId,
-        details: { fromLevel: item.level, toLevel: outcome.item.level, roll },
+        details: {
+          fromLevel: item.level,
+          toLevel: outcome.item.level,
+          successRoll,
+          dropRoll,
+        },
       },
     ])
     await tx
@@ -345,7 +361,7 @@ export class ActionsService {
       previousLevel: item.level,
       newLevel: outcome.item.level,
       leveledDown: outcome.leveledDown,
-      diamondsSpent: outcome.diamondsSpent,
+      spent: outcome.spent,
     }
   }
 
@@ -357,7 +373,10 @@ export class ActionsService {
   ): Promise<ActionResultDto> {
     const row = await this.findItem(tx, accountId, itemId)
     await this.requireNotInRun(tx, accountId, itemId)
-    const refund = dismantle(itemRowToDto(row))
+    const item = itemRowToDto(row)
+    // The roll is drawn only when it can matter, so a plain item's dismantle uses no roll.
+    const scrollRoll = isDismantleScrollEligible(item) ? this.rollSource() : null
+    const refund = dismantle(item, scrollRoll ?? 1)
 
     await this.ledger.record(tx, [
       {
@@ -365,10 +384,16 @@ export class ActionsService {
         reason: "dismantle",
         goldDelta: refund.gold,
         diamondsDelta: refund.diamonds,
+        rareScrollsDelta: refund.rareScrolls,
         itemId: row.id,
         itemChange: "dismantled",
         requestId,
-        details: { baseId: row.baseId, rarity: row.rarity, level: row.level },
+        details: {
+          baseId: row.baseId,
+          rarity: row.rarity,
+          level: row.level,
+          ...(scrollRoll !== null ? { scrollRoll } : {}),
+        },
       },
     ])
     // Deleting the row also takes the item off the hero that wore it.

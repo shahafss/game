@@ -1,0 +1,89 @@
+<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#111}</style></head><body>
+<script src="../../../node_modules/phaser/dist/phaser.min.js"></script>
+<script>
+const SCALE = 0.3 * 2.2, W = 640, H = 400, LOOP = 2.4
+const steps = [ { level: 13, color: 0xFF8833, max: 4.3, x: 190 }, { level: 15, color: 0xFFF2A0, max: 5.5, ring: 0xFFCC22, x: 450 } ]
+const Y = 215, TILE = 256
+
+// A tileable energy tile: every stroke is drawn at the 9 wrap offsets.
+const tile = document.createElement('canvas'); tile.width = tile.height = TILE
+{
+  const g = tile.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, TILE, TILE); g.globalCompositeOperation = 'lighter'
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  for (let i = 0; i < 55; i++) {
+    const a = 0.08 + rnd() * 0.25, lw = 2 + rnd() * 9, bl = 1 + rnd() * 4
+    const pts = []; let x = rnd() * TILE, y = rnd() * TILE; pts.push([x, y])
+    for (let k = 0; k < 4; k++) { const cx = x + (rnd() - .5) * 120, cy = y + (rnd() - .5) * 120; x += (rnd() - .5) * 90; y += (rnd() - .5) * 90; pts.push([cx, cy, x, y]) }
+    for (const ox of [-TILE, 0, TILE]) for (const oy of [-TILE, 0, TILE]) {
+      g.strokeStyle = `rgba(255,255,255,${a})`; g.lineWidth = lw; g.filter = `blur(${bl}px)`; g.beginPath(); g.moveTo(pts[0][0] + ox, pts[0][1] + oy)
+      for (let k = 1; k < pts.length; k++) g.quadraticCurveTo(pts[k][0] + ox, pts[k][1] + oy, pts[k][2] + ox, pts[k][3] + oy)
+      g.stroke()
+    }
+  }
+}
+const energyCanvas = document.createElement('canvas'); energyCanvas.width = energyCanvas.height = TILE
+const drawEnergy = (phase) => {
+  const g = energyCanvas.getContext('2d'); const dy = Math.round(phase * TILE), dx = Math.round(phase * TILE * 0.25)
+  for (const ox of [0, -TILE]) for (const oy of [0, TILE]) g.drawImage(tile, dx + ox, -dy + oy)
+}
+
+class MU extends Phaser.Scene {
+  preload() { this.load.image('sword', '../../../src/assets/items/dex_sword.png') }
+  create() {
+    const sc = document.createElement('canvas'); sc.width = sc.height = 32; const g = sc.getContext('2d')
+    const rg = g.createRadialGradient(16, 16, 0, 16, 16, 16); rg.addColorStop(0, 'rgba(255,255,255,1)'); rg.addColorStop(0.25, 'rgba(255,255,255,0.6)'); rg.addColorStop(1, 'rgba(255,255,255,0)')
+    g.fillStyle = rg; g.fillRect(0, 0, 32, 32); g.fillStyle = 'rgba(255,255,255,0.9)'; g.fillRect(15, 2, 2, 28); g.fillRect(2, 15, 28, 2)
+    this.textures.addCanvas('spark', sc)
+    drawEnergy(0); this.energyTex = this.textures.addCanvas('energy', energyCanvas)
+
+    this.add.rectangle(W / 2, H / 2, W, H, 0x2a2f24)
+    this.rigs = steps.map((step) => {
+      const x = step.x
+      this.add.text(x, 28, '+' + step.level, { fontSize: '24px', color: '#ffd', fontFamily: 'sans-serif' }).setOrigin(0.5, 0)
+      const make = () => this.add.image(x, Y, 'sword').setScale(SCALE).setAngle(-15)
+      const halo = make().setScale(SCALE * 1.06).setTint(step.color).setTintMode(Phaser.TintModes.FILL).setBlendMode(Phaser.BlendModes.ADD)
+      halo.enableFilters(); halo.filters.internal.addBlur(1, 2.5, 2.5, 2, 0xffffff, 4).setPaddingOverride(null)
+      let ring = null
+      if (step.ring) { ring = make().setScale(SCALE * 1.18).setTint(step.ring).setTintMode(Phaser.TintModes.FILL).setBlendMode(Phaser.BlendModes.ADD); ring.enableFilters(); ring.filters.internal.addBlur(1, 5, 5, 1.5, 0xffffff, 4).setPaddingOverride(null) }
+      const sword = make(); sword.enableFilters()
+      const glow = sword.filters.internal.addGlow(step.color, step.max * 0.4, 0, 1 / SCALE, false, 6, 10).setPaddingOverride(null)
+      const shine = Phaser.Actions.AddEffectShine(sword, { duration: 100000, radius: 0.18, scale: 2, direction: 0.9, colorFactor: [1.8, 1.6, 1.3, 1] })[0]
+      shine.tween.pause()
+      const energy = make().setTint(step.color).setTintMode(Phaser.TintModes.FILL).setBlendMode(Phaser.BlendModes.ADD)
+      energy.enableFilters(); energy.filters.internal.addBlend('energy', Phaser.BlendModes.MULTIPLY, 1, [1.6, 1.6, 1.6, 1])
+      const sparks = Array.from({ length: 9 }, (_, i) => ({
+        img: this.add.image(x, Y, 'spark').setTint(i % 2 ? 0xffffff : step.color).setBlendMode(Phaser.BlendModes.ADD),
+        phase: i / 9, along: ((i * 37) % 9) / 9, side: (i % 3) - 1, size: 0.3 + (i % 3) * 0.18,
+      }))
+      return { step, halo, ring, glow, shine, energy, sparks, x }
+    })
+    this.add.text(W / 2, H - 10, 'Prototype: real Phaser 4 filters on dex_sword.png; procedural energy texture', { fontSize: '12px', color: '#999', fontFamily: 'sans-serif' }).setOrigin(0.5, 1)
+    window.ready = true
+  }
+  // Plays live unless ?capture is in the URL (then frames are posed and stepped by hand).
+  update(time) { if (!location.search.includes('capture')) this.pose(time / 1000) }
+  // Sets every animated value for time t (seconds), so frames are deterministic and the loop is seamless.
+  pose(t) {
+    const u = (t % LOOP) / LOOP, pulse = 0.5 - 0.5 * Math.cos(u * Math.PI * 4)
+    drawEnergy(u); this.energyTex.refresh()
+    const rad = Phaser.Math.DegToRad(-15)
+    for (const rig of this.rigs) {
+      rig.halo.setAlpha(0.6 + 0.35 * pulse)
+      if (rig.ring) rig.ring.setAlpha(0.25 + 0.3 * pulse)
+      rig.glow.outerStrength = rig.step.max * (0.3 + 0.2 * pulse)
+      rig.energy.setAlpha(0.45 + 0.25 * pulse)
+      rig.shine.gradient.offset = -0.3 + 1.6 * u
+      rig.shine.dynamicTexture.clear().draw(rig.shine.gradient).render()
+      for (const s of rig.sparks) {
+        const p = (u + s.phase) % 1
+        // Along the blade (tip up-right after rotation), drifting upward and outward.
+        const bx = rig.x - 14 + 34 * s.along + s.side * 16
+        const by = Y + 45 - 125 * s.along
+        s.img.setPosition(bx + s.side * 14 * p, by - 34 * p)
+        s.img.setScale(s.size * (1 - 0.4 * p)).setAlpha(Math.sin(p * Math.PI) * 0.95).setAngle(p * 90)
+      }
+    }
+  }
+}
+window.game = new Phaser.Game({ type: Phaser.WEBGL, width: W, height: H, backgroundColor: '#111', scene: MU, preserveDrawingBuffer: true, scale: { mode: Phaser.Scale.FIT, autoCenter: Phaser.Scale.CENTER_BOTH } })
+</script></body></html>

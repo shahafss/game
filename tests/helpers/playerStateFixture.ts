@@ -29,6 +29,7 @@ export const buildPlayerStateDto = (overrides: PlayerStateOverrides = {}): Playe
   return {
     gold: 0,
     diamonds: 0,
+    rareScrolls: 0,
     passivePoints: 0,
     highestWave: 0,
     selectedHeroId: DEFAULT_HERO_ID,

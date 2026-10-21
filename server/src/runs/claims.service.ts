@@ -7,7 +7,7 @@ import type { Clock } from "../common/clock"
 import { DB } from "../db/db.module"
 import type { Database } from "../db/db.module"
 import { items, runClaims, runs } from "../db/schema"
-import type { ItemSource, ReviewFlagReason } from "../db/schema"
+import type { ItemSource, ReviewFlagReason, RunClaimGrant } from "../db/schema"
 import { LedgerService } from "../player-core/ledger.service"
 import { PlayerStateService, itemRowToDto } from "../player-core/player-state.service"
 import type { RunClaimDto } from "./dto/run.dto"
@@ -215,12 +215,14 @@ export class ClaimsService {
     let rolls: ItemRoll[]
     let gold = 0
     let diamonds = 0
+    let rareScrolls = 0
     let source: ItemSource = "gear_drop"
     if (claim.kind === "chest") {
       const chest = rollChestLoot(claim.wave, true, rng)
       rolls = chest.items
       gold = chest.gold
       diamonds = chest.diamonds
+      rareScrolls = chest.rareScrolls
       source = "chest"
     } else {
       rolls = [rollGearDrop(rng, claim.kind === "elite")]
@@ -257,13 +259,14 @@ export class ClaimsService {
       ])
       granted.push(item)
     }
-    if (gold !== 0 || diamonds !== 0) {
+    if (gold !== 0 || diamonds !== 0 || rareScrolls !== 0) {
       await this.ledger.record(tx, [
         {
           accountId: run.accountId,
           reason: "run_loot",
           goldDelta: gold,
           diamondsDelta: diamonds,
+          rareScrollsDelta: rareScrolls,
           details: claimDetails,
           ...refs,
         },
@@ -276,12 +279,12 @@ export class ClaimsService {
       claimKey: claim.index,
       wave: claim.wave,
       accountId: run.accountId,
-      granted: { itemIds: granted.map((item) => item.id), gold, diamonds },
+      granted: { itemIds: granted.map((item) => item.id), gold, diamonds, rareScrolls },
       createdAt: now,
     })
     await tx.update(runs).set({ lastActivityAt: now }).where(eq(runs.id, run.id))
     await this.playerState.bumpVersion(tx, run.accountId)
-    return { items: granted, gold, diamonds, repeat: false }
+    return { items: granted, gold, diamonds, rareScrolls, repeat: false }
   }
 
   /**
@@ -315,6 +318,7 @@ export class ClaimsService {
         }),
         gold: rows.reduce((total, row) => total + row.granted.gold, 0),
         diamonds: rows.reduce((total, row) => total + row.granted.diamonds, 0),
+        rareScrolls: rows.reduce((total, row) => total + (row.granted.rareScrolls ?? 0), 0),
       },
       claims: rows.map((row) => ({ kind: row.kind, index: row.claimKey, wave: row.wave })),
     }
@@ -324,7 +328,7 @@ export class ClaimsService {
   // are left out; the client never adds a repeat's items again.
   private async storedGrant(
     tx: Database,
-    stored: { itemIds: string[]; gold: number; diamonds: number },
+    stored: RunClaimGrant,
     accountId: string
   ): Promise<RunClaimResponse> {
     const rows =
@@ -339,6 +343,12 @@ export class ClaimsService {
     const granted = rows
       .map(itemRowToDto)
       .sort((left, right) => (order.get(left.id) ?? 0) - (order.get(right.id) ?? 0))
-    return { items: granted, gold: stored.gold, diamonds: stored.diamonds, repeat: true }
+    return {
+      items: granted,
+      gold: stored.gold,
+      diamonds: stored.diamonds,
+      rareScrolls: stored.rareScrolls ?? 0,
+      repeat: true,
+    }
   }
 }

@@ -366,3 +366,104 @@ describe("PaperDollView class set line and markers", () => {
     expect(marked?.closest("div[class]")?.parentElement?.textContent).toContain("Plate Helm")
   })
 })
+
+// Feature 010 T013 (FR-015, SC-008): the aura layer behind the hero follows the lowest level of
+// the 5 class slots, from +11.
+describe("PaperDollView hero aura", () => {
+  const classBaseIds: Partial<Record<EquipSlot, string>> = {
+    weapon: "dex_sword",
+    helmet: "plate_helm",
+    gloves: "plate_gauntlets",
+    boots: "plate_greaves",
+    armor: "plate_cuirass",
+    amulet: "dex_amulet",
+    ring: "dex_ring",
+  }
+
+  const seedWarriorLevels = (levels: Partial<Record<EquipSlot, number>>): Item[] => {
+    const items: Item[] = []
+    const equipment: Partial<Record<EquipSlot, ItemId>> = {}
+    for (const [slot, level] of Object.entries(levels) as [EquipSlot, number][]) {
+      const item = {
+        ...createItem({
+          id: toItemId(`aura-${slot}`),
+          baseId: classBaseIds[slot] ?? "",
+          rarity: "common",
+        }),
+        level,
+      }
+      items.push(item)
+      equipment[slot] = item.id
+    }
+    seedPlayerState({ inventory: items, heroEquipment: { warrior: equipment } })
+    return items
+  }
+
+  const allAt = (level: number): Partial<Record<EquipSlot, number>> => ({
+    weapon: level,
+    armor: level,
+    helmet: level,
+    gloves: level,
+    boots: level,
+  })
+
+  const auraLayer = (wrapper: VueWrapper) => wrapper.find("[data-aura-step]")
+
+  it.each([11, 12, 13, 14, 15])("shows the aura layer at step %i", (level) => {
+    seedWarriorLevels(allAt(level))
+    mountedWrapper = mount(PaperDollView)
+
+    expect(auraLayer(mountedWrapper).attributes("data-aura-step")).toBe(String(level))
+  })
+
+  it("follows the lowest of the 5 pieces", () => {
+    seedWarriorLevels({ ...allAt(15), boots: 12 })
+    mountedWrapper = mount(PaperDollView)
+
+    expect(auraLayer(mountedWrapper).attributes("data-aura-step")).toBe("12")
+  })
+
+  it("has no aura with one piece at +10", () => {
+    seedWarriorLevels({ ...allAt(15), gloves: 10 })
+    mountedWrapper = mount(PaperDollView)
+
+    expect(auraLayer(mountedWrapper).exists()).toBe(false)
+  })
+
+  it("has no aura with an empty class slot", () => {
+    const { boots: _boots, ...fourSlots } = allAt(15)
+    seedWarriorLevels(fourSlots)
+    mountedWrapper = mount(PaperDollView)
+
+    expect(auraLayer(mountedWrapper).exists()).toBe(false)
+  })
+
+  it("ignores the amulet and the ring", () => {
+    seedWarriorLevels({ ...allAt(11), amulet: 15, ring: 15 })
+    mountedWrapper = mount(PaperDollView)
+    expect(auraLayer(mountedWrapper).attributes("data-aura-step")).toBe("11")
+
+    seedWarriorLevels({ ...allAt(10), amulet: 15, ring: 15 })
+    mountedWrapper.unmount()
+    mountedWrapper = mount(PaperDollView)
+    expect(auraLayer(mountedWrapper).exists()).toBe(false)
+  })
+
+  it("removes the aura when the shown hero changes to one without it", async () => {
+    const items = seedWarriorLevels(allAt(13))
+    seedPlayerState({
+      inventory: items,
+      heroEquipment: {
+        warrior: Object.fromEntries(items.map((item) => [item.slot, item.id])),
+      },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(PaperDollView)
+    expect(auraLayer(mountedWrapper).attributes("data-aura-step")).toBe("13")
+
+    useGameState().browseHero("mage")
+    await flushPromises()
+
+    expect(auraLayer(mountedWrapper).exists()).toBe(false)
+  })
+})

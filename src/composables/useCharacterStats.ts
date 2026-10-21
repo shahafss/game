@@ -5,6 +5,7 @@ import type { CharacterStats, StatKey } from "@/types/character"
 import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { countClassSetPieces } from "@/data/classSet.rules"
+import { heroAuraStepFor } from "@/data/heroAura.rules"
 import type { StatsContext } from "@/data/characterStats.rules"
 import { getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
@@ -116,6 +117,21 @@ export const useClassSetCount = () => {
   return computed<number>(() =>
     countClassSetPieces(
       game.shownHeroId.value,
+      game.state.inventory as readonly Item[],
+      game.state.heroEquipment[game.shownHeroId.value] ?? {}
+    )
+  )
+}
+
+/**
+ * The shown hero's aura step (11-15, or null), from the lowest level of the 5 class slots.
+ * Computed once per state change, never in a render function.
+ */
+export const useHeroAuraStep = () => {
+  const game = useGameState()
+
+  return computed<number | null>(() =>
+    heroAuraStepFor(
       game.state.inventory as readonly Item[],
       game.state.heroEquipment[game.shownHeroId.value] ?? {}
     )

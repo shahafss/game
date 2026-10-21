@@ -128,6 +128,7 @@ describe("PlayerStateService", () => {
       expect(dto).toEqual({
         gold: 0,
         diamonds: 0,
+        rareScrolls: 0,
         passivePoints: 0,
         highestWave: 0,
         selectedHeroId: DEFAULT_HERO_ID,
@@ -142,6 +143,15 @@ describe("PlayerStateService", () => {
         hasProgress: false,
         version: 0,
       })
+    })
+
+    it("reports the stored rare scroll balance (feature 010)", async () => {
+      const accountId = await stateAccount()
+      await grantForTest(testApp.db, accountId, { rareScrolls: 7 })
+
+      const dto = await service.toDto(accountId)
+
+      expect(dto.rareScrolls).toBe(7)
     })
 
     it("reports player_states.version as a number (T069)", async () => {

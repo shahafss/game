@@ -1,5 +1,7 @@
 import type { EquipSlot, Item } from "@/types/item"
 import type { ItemId } from "@/types/ids"
+import { getGlowStep } from "@/styles/tokens"
+import { heroAuraStepFor } from "@/data/heroAura.rules"
 
 // Pure and Phaser-free so it can be unit-tested. `Player.updateAppearance` calls it on state
 // changes only, never per frame.
@@ -36,3 +38,25 @@ export const resolveAppearanceItems = (snapshot: EquippedSnapshot): AppearanceIt
   head: lookupEquipped(snapshot.inventory, snapshot.equipped.helmet),
   boots: lookupEquipped(snapshot.inventory, snapshot.equipped.boots),
 })
+
+const glowStepOf = (item: Item | null): number => getGlowStep(item?.level ?? 0)?.level ?? 0
+
+/**
+ * Dirty key of the weapon and armor outline (research R12): empty when neither item glows, else
+ * both glow steps. It ignores item ids, so `Player` rebuilds the filters only when a step
+ * changes.
+ */
+export const heroItemGlowKey = (weapon: Item | null, armor: Item | null): string => {
+  const weaponStep = glowStepOf(weapon)
+  const armorStep = glowStepOf(armor)
+  return weaponStep === 0 && armorStep === 0 ? "" : `w:${weaponStep}|a:${armorStep}`
+}
+
+/**
+ * Dirty key of the hero aura: empty without an aura, else the aura step. `Player` rebuilds the
+ * aura sprite only when it changes.
+ */
+export const auraKeyFor = (snapshot: EquippedSnapshot): string => {
+  const step = heroAuraStepFor(snapshot.inventory, snapshot.equipped)
+  return step === null ? "" : `u:${step}`
+}

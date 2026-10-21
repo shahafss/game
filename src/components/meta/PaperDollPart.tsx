@@ -1,7 +1,13 @@
 import { defineComponent, h, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import type { Rarity } from "@/types/item"
-import { rarityPalette, transition } from "@/styles/tokens"
+import {
+  GLOW_FIRST_LEVEL,
+  getGlowStep,
+  getHeroItemGlowStyle,
+  rarityPalette,
+  transition,
+} from "@/styles/tokens"
 import { ITEM_ICONS } from "@/components/icons/items"
 import { ITEM_IMAGES } from "@/assets/items"
 
@@ -187,6 +193,8 @@ export const PaperDollPart = defineComponent({
     itemId: { type: String, default: undefined },
     /** Drives the body silhouette color; ignored for armor/weapon. */
     heroAccent: { type: String, default: undefined },
+    /** Item level; weapon and armor from +6 get an outline glow (feature 010, R12). */
+    level: { type: Number, default: undefined },
   },
   setup(props) {
     const imgError = ref(false)
@@ -208,7 +216,7 @@ export const PaperDollPart = defineComponent({
     }
 
     return () => {
-      const { partType, rarity, itemId, heroAccent } = props
+      const { partType, rarity, itemId, heroAccent, level } = props
 
       const isBody = partType === "body"
       const hasItem = isBody || rarity !== undefined
@@ -225,29 +233,54 @@ export const PaperDollPart = defineComponent({
 
       const showImg = imgSrc !== null && !imgError.value
 
+      // What the part draws: the PNG, the item's icon component, or the SVG fallback.
+      const renderArt = (withImgHandlers: boolean) =>
+        showImg ? (
+          <img
+            src={imgSrc}
+            class={partImgStyle(imgLoaded.value)}
+            alt=""
+            onLoad={withImgHandlers ? handleImgLoad : undefined}
+            onError={withImgHandlers ? handleImgError : undefined}
+          />
+        ) : (
+          <>
+            {partType === "body" && <BodySvg />}
+            {partType !== "body" &&
+              (itemId != null && ITEM_ICONS[itemId] ? (
+                h(ITEM_ICONS[itemId])
+              ) : partType === "armor" ? (
+                <ArmorSvg />
+              ) : (
+                <WeaponSvg />
+              ))}
+          </>
+        )
+
+      // Outline glow: weapon and armor only, from +6, and only with an item equipped.
+      const glowStep =
+        !isBody && hasItem && level !== undefined && level >= GLOW_FIRST_LEVEL
+          ? getGlowStep(level)
+          : null
+
       return (
-        <div class={partContainerStyle(partType, color, !hasItem)}>
-          {showImg ? (
-            <img
-              src={imgSrc}
-              class={partImgStyle(imgLoaded.value)}
-              alt=""
-              onLoad={handleImgLoad}
-              onError={handleImgError}
-            />
-          ) : (
-            <>
-              {partType === "body" && <BodySvg />}
-              {partType !== "body" &&
-                (itemId != null && ITEM_ICONS[itemId] ? (
-                  h(ITEM_ICONS[itemId])
-                ) : partType === "armor" ? (
-                  <ArmorSvg />
-                ) : (
-                  <WeaponSvg />
-                ))}
-            </>
-          )}
+        <div
+          class={partContainerStyle(partType, color, !hasItem)}
+          data-part-type={partType}
+          data-glow-step={glowStep ? glowStep.level : undefined}
+        >
+          {glowStep ? (
+            <div
+              class={[glowCopyStyle, getHeroItemGlowStyle(glowStep.level)]}
+              data-testid="hero-item-glow"
+              aria-hidden="true"
+            >
+              {renderArt(false)}
+            </div>
+          ) : null}
+          <div class={plainContentStyle} data-testid="part-plain">
+            {renderArt(true)}
+          </div>
         </div>
       )
     }
@@ -285,3 +318,16 @@ const partImgStyle = (loaded: boolean) =>
     opacity: loaded ? 1 : 0,
     transition: `opacity ${transition.base}`,
   })
+
+// The plain content sits above the glow copy (a positioned element paints over its siblings).
+const plainContentStyle = css({
+  position: "relative",
+  width: "100%",
+  height: "100%",
+})
+
+// The glow copy fills the part; the step's class adds the drop-shadow outline and the pulse.
+const glowCopyStyle = css({
+  position: "absolute",
+  inset: 0,
+})

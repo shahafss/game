@@ -6,7 +6,7 @@ import { MAX_ITEM_LEVEL, RARITIES } from "@/types/item"
 import {
   colors,
   fontSize,
-  getGlowConfig,
+  getAnvilFlashColor,
   radius,
   shadow,
   spacing,
@@ -24,6 +24,7 @@ import type { UpgradeResult } from "@/composables/useEnhancement"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useDevTools } from "@/composables/useDevTools"
 import { listItemBases } from "@/data/items.catalog"
+import { DISMANTLE_RARE_SCROLL_CHANCE, isDismantleScrollEligible } from "@/data/upgrade.config"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 
@@ -35,6 +36,9 @@ interface ResultBanner {
   title: string
   subtitle: string
 }
+
+// Thousands separators for the anvil's amounts (for example 1,750).
+const formatAmount = (amount: number): string => amount.toLocaleString("en-US")
 
 export const EnhancementView = defineComponent({
   name: "EnhancementView",
@@ -69,6 +73,24 @@ export const EnhancementView = defineComponent({
       const item = selectedItem.value
       if (!item) return null
       return enhancement.previewUpgrade(item.id)
+    })
+
+    // What the player lacks for the next attempt, for example "Need 3 more diamonds" (FR-009).
+    const missingText = computed<string>(() => {
+      const previewValue = preview.value
+      if (!previewValue || previewValue.missing.length === 0) return ""
+      const parts = previewValue.missing.map((material) => {
+        if (material === "gold") {
+          return `${formatAmount(previewValue.gold - gameState.state.gold)} more gold`
+        }
+        if (material === "diamonds") {
+          const short = previewValue.diamonds - gameState.state.diamonds
+          return `${formatAmount(short)} more ${short === 1 ? "diamond" : "diamonds"}`
+        }
+        const short = previewValue.rareScrolls - gameState.state.rareScrolls
+        return `${formatAmount(short)} more rare ${short === 1 ? "scroll" : "scrolls"}`
+      })
+      return `Need ${parts.join(", ")}`
     })
 
     const handleSelect = (item: Item): void => {
@@ -106,14 +128,14 @@ export const EnhancementView = defineComponent({
         showBanner({
           flavor: "failure-demoted",
           title: "Upgrade Failed",
-          subtitle: `Level dropped to +${result.newLevel}. Diamonds lost.`,
+          subtitle: `Level dropped to +${result.newLevel}. Materials lost.`,
         })
         return
       }
       showBanner({
         flavor: "failure-held",
         title: "Upgrade Failed",
-        subtitle: `Level held at +${result.newLevel}. Diamonds lost.`,
+        subtitle: `Level held at +${result.newLevel}. Materials lost.`,
       })
     }
 
@@ -147,7 +169,9 @@ export const EnhancementView = defineComponent({
       showBanner({
         flavor: "success",
         title: "Dismantled",
-        subtitle: `Refunded ${result.refund.gold} gold, ${result.refund.diamonds} diamonds.`,
+        subtitle:
+          `Refunded ${result.refund.gold} gold, ${result.refund.diamonds} diamonds.` +
+          (result.refund.rareScrolls > 0 ? ` +${result.refund.rareScrolls} rare scroll` : ""),
       })
       selectedItemId.value = null
     }
@@ -211,6 +235,9 @@ export const EnhancementView = defineComponent({
     const grantDebugDiamonds = (): void => {
       void devTools.grant({ diamonds: 25 })
     }
+    const grantDebugScrolls = (): void => {
+      void devTools.grant({ rareScrolls: 5 })
+    }
     const grantDebugGold = (): void => {
       void devTools.grant({ gold: 500 })
     }
@@ -263,6 +290,9 @@ export const EnhancementView = defineComponent({
                   <Button variant="ghost" size="sm" onClick={grantDebugGold}>
                     + 500 Gold
                   </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugScrolls}>
+                    + 5 Scrolls
+                  </Button>
                 </div>
               )}
             </div>
@@ -279,7 +309,11 @@ export const EnhancementView = defineComponent({
 
               <div class={anvilSlotStyle(item?.rarity ?? null, itemIsRolling)}>
                 {item ? (
-                  <div key={burstKey} class={selectedWrapperStyle(burstKey > 0, burstLevel)}>
+                  <div
+                    key={burstKey}
+                    class={selectedWrapperStyle(burstKey > 0, burstLevel)}
+                    data-burst-color={burstKey > 0 ? getAnvilFlashColor(burstLevel) : undefined}
+                  >
                     <ItemCard
                       item={item}
                       selected
@@ -309,23 +343,53 @@ export const EnhancementView = defineComponent({
               )}
 
               {item && previewValue && item.level < MAX_ITEM_LEVEL && (
-                <div class={costBlockStyle}>
-                  <div class={costRowStyle}>
-                    <span>Cost</span>
-                    <strong class={diamondCostStyle}>{previewValue.diamondCost} diamonds</strong>
+                <div class={costBlockStyle} data-testid="anvil-cost-block">
+                  <div class={costRowStyle} data-testid="anvil-cost-gold">
+                    <span>Gold</span>
+                    <strong class={goldCostStyle}>{formatAmount(previewValue.gold)}</strong>
                   </div>
+                  {previewValue.diamonds > 0 && (
+                    <div class={costRowStyle} data-testid="anvil-cost-diamonds">
+                      <span>Diamonds</span>
+                      <strong class={diamondCostStyle}>
+                        {formatAmount(previewValue.diamonds)}
+                      </strong>
+                    </div>
+                  )}
+                  {previewValue.rareScrolls > 0 && (
+                    <div class={costRowStyle} data-testid="anvil-cost-scrolls">
+                      <span>Rare scrolls</span>
+                      <strong class={scrollCostStyle}>
+                        {formatAmount(previewValue.rareScrolls)}
+                      </strong>
+                    </div>
+                  )}
                   <div class={costRowStyle}>
-                    <span>Success</span>
-                    <strong class={successStyle(previewValue.successChance)}>
-                      {Math.round(previewValue.successChance * 100)}%
+                    <strong
+                      class={successStyle(previewValue.successChance)}
+                      data-testid="anvil-success"
+                    >
+                      {`Success ${Math.round(previewValue.successChance * 100)}%`}
                     </strong>
                   </div>
                   <div class={costRowStyle}>
-                    <span>On failure</span>
-                    <strong class={failStyle}>
-                      {previewValue.demoteOnFailure ? "Level -1" : "No penalty"}
+                    <strong class={failStyle} data-testid="anvil-on-failure">
+                      {previewValue.levelDropChance > 0
+                        ? `On failure: ${Math.round(previewValue.levelDropChance * 100)}% chance of level \u22121`
+                        : "On failure: level kept"}
                     </strong>
                   </div>
+                  {missingText.value !== "" && (
+                    <div class={missingStyle} data-testid="anvil-missing">
+                      {missingText.value}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {item && isDismantleScrollEligible(item) && (
+                <div class={dismantleHintStyle} data-testid="dismantle-scroll-chance">
+                  {`Dismantle: ${Math.round(DISMANTLE_RARE_SCROLL_CHANCE * 100)}% chance of a rare scroll`}
                 </div>
               )}
 
@@ -554,12 +618,12 @@ const selectedWrapperStyle = (burst: boolean, burstLevel: number) => {
   if (!burst) {
     return css({ flex: 1, display: "flex", "& > *": { flex: 1 } })
   }
-  const glowCfg = getGlowConfig(burstLevel)
+  const flashColor = getAnvilFlashColor(burstLevel)
   return css({
     flex: 1,
     display: "flex",
     "& > *": { flex: 1 },
-    animation: `${glowBurstAnim(glowCfg.cssColor)} 900ms ease-out forwards`,
+    animation: `${glowBurstAnim(flashColor)} 900ms ease-out forwards`,
   })
 }
 
@@ -571,6 +635,13 @@ const emptySlotStyle = css({
   color: colors.textMuted,
   fontSize: fontSize.sm,
   letterSpacing: "0.06em",
+})
+
+const dismantleHintStyle = css({
+  textAlign: "center",
+  fontSize: fontSize.xs,
+  color: colors.textMuted,
+  letterSpacing: "0.04em",
 })
 
 const previewStyle = css({
@@ -626,6 +697,22 @@ const costRowStyle = css({
   alignItems: "center",
   fontSize: fontSize.sm,
   color: colors.textMuted,
+})
+
+const goldCostStyle = css({
+  color: colors.gold,
+  fontWeight: 600,
+})
+
+const scrollCostStyle = css({
+  color: colors.text,
+  fontWeight: 600,
+})
+
+const missingStyle = css({
+  color: colors.danger,
+  fontSize: fontSize.sm,
+  fontWeight: 600,
 })
 
 const diamondCostStyle = css({

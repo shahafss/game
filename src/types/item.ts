@@ -40,7 +40,7 @@ export const EQUIP_SLOTS: readonly EquipSlot[] = [
   "ring",
 ] as const
 
-export const MAX_ITEM_LEVEL = 10
+export const MAX_ITEM_LEVEL = 15
 export const MIN_ITEM_LEVEL = 0
 
 export interface ItemBase {

@@ -119,6 +119,7 @@ const createHeldDirector = (
     items: [ROLL_A, ROLL_B],
     gold: CHEST_GOLD,
     diamonds: CHEST_DIAMONDS,
+    rareScrolls: 0,
   })
   const scene = createSceneStub({ holdTweens: true })
   const player = createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 })
@@ -343,6 +344,7 @@ describe("BossDirector chest items", () => {
       items: [ROLL_A, ROLL_A, ROLL_A],
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
+      rareScrolls: 0,
     })
     const scene = createSceneStub({ holdTweens: true })
     const options = {

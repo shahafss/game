@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import type { Test } from "supertest"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { items, ledgerEntries, runClaims, runs } from "../src/db/schema"
+import { DEV_MAX_AMOUNT } from "../src/dev/dev.dto"
 import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
@@ -120,6 +121,22 @@ describe("dev tools", () => {
         expect(devRows.filter((row) => row.itemChange === "created")).toHaveLength(2)
       }, 60_000)
 
+      it("grants rare scrolls with a dev ledger entry and accepts item level 15", async () => {
+        await open(withDevTools)
+
+        const response = await post("/dev/player/grant", {
+          rareScrolls: 5,
+          items: [{ baseId: weaponBaseId, rarity: "rare", level: 15 }],
+        })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+        const state = response.body as PlayerStateDto
+        expect(state.rareScrolls).toBe(5)
+        expect(state.inventory.map((item) => item.level)).toEqual([15])
+        const devRows = (await ledgerRows()).filter((row) => row.reason === "dev")
+        expect(devRows.reduce((total, row) => total + row.rareScrollsDelta, 0)).toBe(5)
+      }, 60_000)
+
       it("adds to hero XP already there and an empty body still increases the version once", async () => {
         await open(withDevTools)
         await post("/dev/player/grant", { heroXp: { warrior: 1000 } })
@@ -138,7 +155,9 @@ describe("dev tools", () => {
       it.each([
         ["an unknown item base", { items: [{ baseId: "no_such_item", rarity: "rare" }] }],
         ["an unknown rarity", { items: [{ baseId: weaponBaseId, rarity: "mythic" }] }],
-        ["an item level above the maximum", { items: [{ baseId: weaponBaseId, rarity: "rare", level: 99 }] }],
+        ["an item level above the maximum", { items: [{ baseId: weaponBaseId, rarity: "rare", level: 16 }] }],
+        ["a negative rare scroll amount", { rareScrolls: -1 }],
+        ["a rare scroll amount above the maximum", { rareScrolls: DEV_MAX_AMOUNT + 1 }],
         ["a negative amount", { gold: -5 }],
         ["an unknown hero", { heroXp: { nobody: 100 } }],
         ["an unknown stage", { unlockStages: ["stage_99"] }],
@@ -151,7 +170,7 @@ describe("dev tools", () => {
         expect(response.status).toBe(400)
         expect((response.body as ApiErrorBody).code).toBe("VALIDATION_FAILED")
         expect(await getState()).toEqual(before)
-      })
+      }, 60_000)
 
       it("needs a signed-in caller", async () => {
         await open(withDevTools)
@@ -167,6 +186,7 @@ describe("dev tools", () => {
         await post("/dev/player/grant", {
           gold: 900,
           diamonds: 25,
+          rareScrolls: 6,
           passivePoints: 4,
           heroXp: { warrior: 3000 },
           items: [
@@ -200,6 +220,7 @@ describe("dev tools", () => {
         expect(state).toEqual({ ...starting, version: versionBefore + 1 })
         expect(state.inventory).toEqual([])
         expect(state.activeRunRef).toBeNull()
+        expect(state.rareScrolls).toBe(0)
         expect(await getState()).toEqual(state)
 
         expect(await testApp.db.select().from(items)).toEqual([])

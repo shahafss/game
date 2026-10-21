@@ -130,7 +130,7 @@ const makeResult = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   levelBefore: 1,
   levelAfter: 2,
   newlyUnlockedStageIds: [],
-  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2 },
+  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2, rareScrolls: 0 },
   capped: false,
   ...overrides,
 })
@@ -155,7 +155,7 @@ const refused = (status: number, code: ApiErrorCode, details?: ApiErrorDetails, 
 const unreachable = () => ({ ok: false, error: { kind: "unreachable" } }) as const
 
 const claimResponse = (overrides: Partial<RunClaimResponse> = {}): ApiResult<RunClaimResponse> =>
-  ok({ items: [], gold: 0, diamonds: 0, repeat: false, ...overrides })
+  ok({ items: [], gold: 0, diamonds: 0, rareScrolls: 0, repeat: false, ...overrides })
 
 const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}) =>
   ok({
@@ -838,6 +838,23 @@ describe("claims", () => {
     expect(useGameState().state.inventory.map((item) => item.id)).toEqual(["granted-1"])
     expect(useGameState().state.gold).toBe(gold + 12)
     expect(useGameState().state.diamonds).toBe(diamonds + 3)
+  })
+
+  it("adds the rare scrolls of a claim answer to the balance, but not those of a repeat (feature 010)", async () => {
+    install()
+    await startLiveRun()
+    const scrolls = useGameState().state.rareScrolls
+    runApi.claimLoot
+      .mockResolvedValueOnce(claimResponse({ rareScrolls: 1 }))
+      .mockResolvedValueOnce(claimResponse({ rareScrolls: 1, repeat: true }))
+
+    emitLoot([GEAR_0])
+    await settle()
+    expect(useGameState().state.rareScrolls).toBe(scrolls + 1)
+
+    emitLoot([GEAR_1])
+    await settle()
+    expect(useGameState().state.rareScrolls).toBe(scrolls + 1)
   })
 
   it("does not merge a response with repeat: true, but still confirms the key", async () => {

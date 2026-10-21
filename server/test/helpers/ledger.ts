@@ -34,6 +34,9 @@ export async function assertLedgerBalanced(db: Database, accountId: string): Pro
   expect(state.diamonds, "diamonds must equal the ledger's diamonds sum").toBe(
     sum((e) => e.diamondsDelta)
   )
+  expect(state.rareScrolls, "rare scrolls must equal the ledger's sum").toBe(
+    sum((e) => e.rareScrollsDelta)
+  )
   expect(state.passivePoints, "passive points must equal the ledger's sum").toBe(
     sum((e) => e.passivePointsDelta)
   )
@@ -56,6 +59,7 @@ export interface TestGrant {
   gold?: number
   diamonds?: number
   passivePoints?: number
+  rareScrolls?: number
   items?: { baseId: string; rarity: Rarity; level?: number }[]
 }
 
@@ -71,7 +75,7 @@ export async function grantForTest(
   const ledger = new LedgerService(clock)
   return db.transaction(async (tx) => {
     const itemIds: string[] = []
-    if (grant.gold || grant.diamonds || grant.passivePoints) {
+    if (grant.gold || grant.diamonds || grant.passivePoints || grant.rareScrolls) {
       await ledger.record(tx, [
         {
           accountId,
@@ -79,6 +83,7 @@ export async function grantForTest(
           goldDelta: grant.gold ?? 0,
           diamondsDelta: grant.diamonds ?? 0,
           passivePointsDelta: grant.passivePoints ?? 0,
+          rareScrollsDelta: grant.rareScrolls ?? 0,
         },
       ])
     }

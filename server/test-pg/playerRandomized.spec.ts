@@ -9,7 +9,7 @@ import { assertLedgerBalanced, grantForTest } from "../test/helpers/ledger"
 import { createPgApp, startPostgres } from "./helpers/pgApp"
 import type { PgApp, PgSession } from "./helpers/pgApp"
 import { createRng } from "@/data/rng"
-import { getUpgradeBracket } from "@/data/upgrade.config"
+import { getUpgradeStep } from "@/data/upgrade.config"
 import { getPassiveNode } from "@/data/passiveSkills.config"
 import type { ActionResultDto, ApiErrorCode } from "@/types/api"
 import { toStageId } from "@/types/ids"
@@ -24,7 +24,9 @@ const ACTION_COUNT = 1_000
 const REPEAT_SHARE = 0.15
 const PARALLEL_REQUESTS = 8
 const ACCOUNT_COUNT = 2
+const STARTING_GOLD = 30_000
 const STARTING_DIAMONDS = 30
+const STARTING_RARE_SCROLLS = 3
 const STARTING_PASSIVE_POINTS = 14
 const ITEMS_PER_ACCOUNT = 25
 const HEROES = ["warrior", "mage", "archer"]
@@ -48,7 +50,9 @@ const SLOTS = ["weapon", "armor", "amulet", "ring"]
 const EXPECTED_REFUSALS = new Set<ApiErrorCode>([
   "ITEM_NOT_FOUND",
   "MAX_LEVEL",
+  "NOT_ENOUGH_GOLD",
   "NOT_ENOUGH_DIAMONDS",
+  "NOT_ENOUGH_SCROLLS",
   "NOT_ENOUGH_POINTS",
   "NODE_LOCKED",
   "STAGE_LOCKED",
@@ -133,7 +137,9 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
     for (let index = 0; index < ACCOUNT_COUNT; index++) {
       const session = await pgApp.createSession("guest")
       const initialItemIds = await grantForTest(pgApp.db, session.accountId, {
+        gold: STARTING_GOLD,
         diamonds: STARTING_DIAMONDS,
+        rareScrolls: STARTING_RARE_SCROLLS,
         passivePoints: STARTING_PASSIVE_POINTS,
         items: Array.from({ length: ITEMS_PER_ACCOUNT }, () => ({
           baseId: pick(BASE_IDS),
@@ -264,16 +270,18 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
         .map((copies) => copies[0].planned.requestId)
       expect([...rowsByRequest.keys()].sort()).toEqual(ledgerRequests.sort())
 
-      // The recorded rolls agree with the bracket's chance (roll < chance is a success).
+      // The recorded rolls agree with the step's chance (roll < chance is a success).
       for (const row of rows.filter((entry) => entry.reason === "upgrade")) {
-        const details = row.details as { fromLevel: number; roll: number }
-        const chance = getUpgradeBracket(details.fromLevel)?.successChance ?? 0
-        expect(details.roll).toBeGreaterThanOrEqual(0)
-        expect(details.roll).toBeLessThan(1)
+        const details = row.details as { fromLevel: number; successRoll: number; dropRoll: number }
+        const chance = getUpgradeStep(details.fromLevel)?.successChance ?? 0
+        expect(details.successRoll).toBeGreaterThanOrEqual(0)
+        expect(details.successRoll).toBeLessThan(1)
+        expect(details.dropRoll).toBeGreaterThanOrEqual(0)
+        expect(details.dropRoll).toBeLessThan(1)
         expect(
           row.itemChange === "upgraded",
-          `roll ${details.roll} at level ${details.fromLevel}`
-        ).toBe(details.roll < chance)
+          `roll ${details.successRoll} at level ${details.fromLevel}`
+        ).toBe(details.successRoll < chance)
       }
     }
 
@@ -296,20 +304,29 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
         .where(eq(playerStates.accountId, session.accountId))
       expect(state.gold).toBeGreaterThanOrEqual(0)
       expect(state.diamonds).toBeGreaterThanOrEqual(0)
+      expect(state.rareScrolls).toBeGreaterThanOrEqual(0)
       expect(state.passivePoints).toBeGreaterThanOrEqual(0)
 
       // Balances explained by the answers the player got, independently of the ledger.
-      let expectedGold = 0
+      let expectedGold = STARTING_GOLD
       let expectedDiamonds = STARTING_DIAMONDS
+      let expectedScrolls = STARTING_RARE_SCROLLS
       for (const result of results) {
-        if (result?.kind === "upgrade") expectedDiamonds -= result.diamondsSpent
+        if (result?.kind === "upgrade") {
+          expectedGold -= result.spent.gold
+          expectedDiamonds -= result.spent.diamonds
+          expectedScrolls -= result.spent.rareScrolls
+        }
         if (result?.kind === "dismantle") {
           expectedGold += result.refund.gold
           expectedDiamonds += result.refund.diamonds
+          // Feature 010 T010: a dismantle may also give back a rare scroll.
+          expectedScrolls += result.refund.rareScrolls
         }
       }
       expect(state.gold).toBe(expectedGold)
       expect(state.diamonds).toBe(expectedDiamonds)
+      expect(state.rareScrolls).toBe(expectedScrolls)
 
       const unlocked = Object.values(state.skillTree).flatMap((tree) => Object.keys(tree))
       const spentPoints = unlocked.reduce(

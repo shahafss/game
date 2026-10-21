@@ -81,7 +81,9 @@ export type ApiErrorCode =
   /** the run belongs to another device (X-Device-Key mismatch) */
   | "RUN_OTHER_DEVICE"
   | "CLAIM_REFUSED"
+  | "NOT_ENOUGH_GOLD"
   | "NOT_ENOUGH_DIAMONDS"
+  | "NOT_ENOUGH_SCROLLS"
   | "NOT_ENOUGH_POINTS"
   | "ITEM_NOT_FOUND"
   /** the item was granted by the account's active run and can't be used until the run is over */
@@ -138,6 +140,8 @@ export interface ActiveRunRefDto {
 export interface PlayerStateDto {
   gold: number
   diamonds: number
+  /** Rare scrolls, the third upgrade material (feature 010). */
+  rareScrolls: number
   passivePoints: number
   highestWave: number
   selectedHeroId: string
@@ -181,9 +185,9 @@ export type ActionResultDto =
       previousLevel: number
       newLevel: number
       leveledDown: boolean
-      diamondsSpent: number
+      spent: { gold: number; diamonds: number; rareScrolls: number }
     }
-  | { kind: "dismantle"; refund: { gold: number; diamonds: number } }
+  | { kind: "dismantle"; refund: { gold: number; diamonds: number; rareScrolls: number } }
 
 /** `POST /player/actions` body. The `requestId` is reused when the same attempt is retried. */
 export interface PlayerActionRequest {
@@ -226,6 +230,8 @@ export interface RunClaimResponse {
   items: Item[]
   gold: number
   diamonds: number
+  /** 0 for gear and elite claims and for chests before wave 20 (feature 010). */
+  rareScrolls: number
   /** True when an earlier copy of this claim already made the grant: do not add it again. */
   repeat: boolean
 }
@@ -252,7 +258,7 @@ export interface RunResultDto {
   levelAfter: number
   newlyUnlockedStageIds: StageId[]
   /** Everything the run's claims granted (server ids). */
-  loot: { items: Item[]; gold: number; diamonds: number }
+  loot: { items: Item[]; gold: number; diamonds: number; rareScrolls: number }
   /** The reported wave, outcome or gold was cut back to what the server allows. */
   capped: boolean
 }
@@ -281,6 +287,7 @@ export interface ResumeRunResponse {
 export interface DevGrantRequest {
   gold?: number
   diamonds?: number
+  rareScrolls?: number
   passivePoints?: number
   heroXp?: Record<string, number>
   items?: { baseId: string; rarity: Rarity; level?: number }[]

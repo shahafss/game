@@ -55,6 +55,7 @@ export class PlayerStateService {
     return {
       gold: 0,
       diamonds: 0,
+      rareScrolls: 0,
       passivePoints: 0,
       highestWave: 0,
       selectedHeroId: DEFAULT_HERO_ID,
@@ -170,6 +171,7 @@ export class PlayerStateService {
     return {
       gold: state.gold,
       diamonds: state.diamonds,
+      rareScrolls: state.rareScrolls,
       passivePoints: state.passivePoints,
       highestWave: state.highestWave,
       selectedHeroId: state.selectedHeroId,

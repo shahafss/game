@@ -4,6 +4,8 @@ import type { VueWrapper } from "@vue/test-utils"
 import { ItemTile } from "@/components/meta/ItemTile"
 import { toItemId } from "@/types/ids"
 import type { EquipSlot, Item } from "@/types/item"
+import { cache } from "@emotion/css"
+import { getGlowStep } from "@/styles/tokens"
 
 // Feature 008 T006: items of the new slots have no per-item icon, so the tile falls back to the
 // icon of their slot. An item with its own icon keeps it.
@@ -94,5 +96,47 @@ describe("ItemTile class match badge", () => {
     })
 
     expect(mountedWrapper.find('[data-testid="class-match"]').exists()).toBe(false)
+  })
+})
+
+// Feature 010 T011 (FR-011): the old tier glow (+1 to +9) is gone. No glow up to +5, then one
+// class per level from +6.
+// Emotion merges the glow class into one class name through cx, so the step's style is read from
+// the registered styles of the element's class (the glow's border colour is unique to its step).
+const appliedStyles = (element: { classes: () => string[] }): string =>
+  element
+    .classes()
+    .map((name) => cache.registered[name] ?? "")
+    .join("")
+    .replace(/\s+/g, "")
+
+const glowBorderOf = (level: number): string =>
+  `border:0.125remsolid${getGlowStep(level)?.cssColor.replace(/\s+/g, "")}!important`
+
+describe("ItemTile upgrade glow", () => {
+  const tileAt = (level: number) => {
+    mountedWrapper?.unmount()
+    mountedWrapper = mount(ItemTile, {
+      props: { item: { ...buildItem("plate_helm", "helmet"), level } },
+    })
+    return mountedWrapper.get("[role='button']")
+  }
+
+  it("has no glow step at +5", () => {
+    const element = tileAt(5)
+    expect(element.attributes("data-glow-step")).toBeUndefined()
+    expect(appliedStyles(element)).not.toContain("!important")
+    expect(appliedStyles(element)).not.toContain(glowBorderOf(6))
+  })
+
+  it("has the +6 step at +6 and the +7 step at +7", () => {
+    const at6 = tileAt(6)
+    expect(at6.attributes("data-glow-step")).toBe("6")
+    expect(appliedStyles(at6)).toContain(glowBorderOf(6))
+    expect(appliedStyles(at6)).not.toContain(glowBorderOf(7))
+    const at7 = tileAt(7)
+    expect(at7.attributes("data-glow-step")).toBe("7")
+    expect(appliedStyles(at7)).toContain(glowBorderOf(7))
+    expect(appliedStyles(at7)).not.toContain(glowBorderOf(6))
   })
 })

@@ -169,6 +169,34 @@ describe("LedgerService", () => {
       expect((await stateOf(accountId)).updatedAt).toEqual(new Date(START.getTime() + 5_000))
     })
 
+    it("raises rare_scrolls by the entry's delta and stores the delta", async () => {
+      const accountId = await newAccount()
+
+      await testApp.db.transaction((tx) =>
+        ledger.record(tx, [{ accountId, reason: "run_loot", rareScrollsDelta: 3 }])
+      )
+
+      expect(await stateOf(accountId)).toMatchObject({ rareScrolls: 3 })
+      const [entry] = await entriesOf(accountId)
+      expect(entry.rareScrollsDelta).toBe(3)
+    })
+
+    it("refuses a rare scroll delta that would go below zero and writes nothing", async () => {
+      const accountId = await newAccount()
+      await grantForTest(testApp.db, accountId, { gold: 10 })
+      const before = await entriesOf(accountId)
+
+      await expectApiError(
+        testApp.db.transaction((tx) =>
+          ledger.record(tx, [{ accountId, reason: "upgrade", goldDelta: -5, rareScrollsDelta: -1 }])
+        ),
+        "NOT_ENOUGH_SCROLLS"
+      )
+
+      expect(await stateOf(accountId)).toMatchObject({ gold: 10, rareScrolls: 0 })
+      expect(await entriesOf(accountId)).toEqual(before)
+    })
+
     it("refuses an entry that would leave a balance below zero and writes nothing", async () => {
       const accountId = await newAccount()
       await grantForTest(testApp.db, accountId, { gold: 10, diamonds: 1 })
@@ -200,7 +228,7 @@ describe("LedgerService", () => {
         })
       )
 
-      expect(balances).toEqual({ gold: 100, diamonds: 4, passivePoints: 0 })
+      expect(balances).toEqual({ gold: 100, diamonds: 4, rareScrolls: 0, passivePoints: 0 })
       const entries = await entriesOf(accountId)
       expect(entries).toHaveLength(1)
       expect(entries[0]).toMatchObject({
@@ -252,12 +280,15 @@ describe("LedgerService", () => {
       expect((await stateOf(accountId)).passivePoints).toBe(0)
     })
 
+    // Feature 010 T003: a gold underflow used to be an uncoded "bug" throw; upgrades now spend
+    // gold, so it is a player-facing refusal.
     it("refuses a gold spend that would go below zero", async () => {
       const accountId = await newAccount()
 
-      await expect(
-        testApp.db.transaction((tx) => ledger.applyCurrency(tx, accountId, { gold: -1 }, "dev", {}))
-      ).rejects.toThrow()
+      await expectApiError(
+        testApp.db.transaction((tx) => ledger.applyCurrency(tx, accountId, { gold: -1 }, "dev", {})),
+        "NOT_ENOUGH_GOLD"
+      )
 
       expect((await stateOf(accountId)).gold).toBe(0)
     })

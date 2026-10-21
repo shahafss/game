@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm"
 import type { Test } from "supertest"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
-import { items, ledgerEntries, playerStates, reviewFlags, runs } from "../src/db/schema"
+import { items, ledgerEntries, playerStates, reviewFlags, runClaims, runs } from "../src/db/schema"
 import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
@@ -195,7 +195,7 @@ describe("POST /runs/:runId/end", () => {
         levelBefore: 1,
         levelAfter: heroLevelFromXp(xp),
         newlyUnlockedStageIds: [],
-        loot: { items: [], gold: 0, diamonds: 0 },
+        loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0 },
         capped: false,
       })
       expect(state).toMatchObject({
@@ -449,6 +449,28 @@ describe("POST /runs/:runId/end", () => {
       expect(state.gold).toBe(before.gold + 60)
       expect(state.diamonds).toBe(before.diamonds)
       expect(state.inventory).toHaveLength(before.inventory.length)
+    })
+
+    it("totals the rare scrolls of the run's claims in the result (feature 010)", async () => {
+      const run = await startRun()
+      onWave(STAGE_1, "normal", 10)
+      await claim(run.runId, { kind: "chest", index: 0, wave: 10 })
+      // Two chest claims with scrolls are written directly: the stage-1 waves can't reach wave 20.
+      const claimRowBase = {
+        runId: run.runId,
+        kind: "chest" as const,
+        wave: 10,
+        accountId: session.accountId,
+        createdAt: time.clock(),
+      }
+      await testApp.db.insert(runClaims).values([
+        { ...claimRowBase, claimKey: 7, granted: { itemIds: [], gold: 0, diamonds: 0, rareScrolls: 1 } },
+        { ...claimRowBase, claimKey: 8, granted: { itemIds: [], gold: 0, diamonds: 0, rareScrolls: 2 } },
+      ])
+
+      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+
+      expect(result.loot.rareScrolls).toBe(3)
     })
 
     it("flags claims made at a wave above the reported survivedWaves, and takes nothing back", async () => {

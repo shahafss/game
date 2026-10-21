@@ -282,6 +282,18 @@ describe("player-state schema invariants (feature 007)", () => {
       await expectViolation(insertState(accountId, overrides), CHECK_VIOLATION)
     })
 
+    // Feature 010 T003: rare scrolls are a balance like gold and diamonds.
+    it("defaults rare_scrolls to 0 and refuses -1", async () => {
+      const accountId = await insertGuest()
+      await insertState(accountId)
+      const result = await testDb.db.execute(sql`SELECT rare_scrolls FROM player_states`)
+      expect((result.rows[0] as { rare_scrolls: number }).rare_scrolls).toBe(0)
+      await expectViolation(
+        testDb.db.execute(sql`UPDATE player_states SET rare_scrolls = -1`),
+        CHECK_VIOLATION
+      )
+    })
+
     it("has a version that starts at 0 and cannot be null (T069)", async () => {
       const accountId = await insertGuest()
       await insertState(accountId)
@@ -326,6 +338,12 @@ describe("player-state schema invariants (feature 007)", () => {
   })
 
   describe("items", () => {
+    it("accepts level 15 and refuses level 16 (feature 010 raises the cap)", async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId, { level: 15 })
+      await expectViolation(insertItem(accountId, { level: 16 }), CHECK_VIOLATION)
+    })
+
     it(`accepts levels 0 to ${MAX_ITEM_LEVEL} and rejects anything outside`, async () => {
       const accountId = await insertGuest()
       await insertItem(accountId, { level: 0 })
@@ -473,6 +491,13 @@ describe("player-state schema invariants (feature 007)", () => {
         await insertLedger(accountId, { itemChange, itemId: randomUUID() })
       }
       expect(await count("ledger_entries")).toBe(14)
+    })
+
+    it("defaults rare_scrolls_delta to 0", async () => {
+      const accountId = await insertGuest()
+      await insertLedger(accountId)
+      const result = await testDb.db.execute(sql`SELECT rare_scrolls_delta FROM ledger_entries`)
+      expect((result.rows[0] as { rare_scrolls_delta: number }).rare_scrolls_delta).toBe(0)
     })
 
     it("rejects an unknown reason and item change", async () => {

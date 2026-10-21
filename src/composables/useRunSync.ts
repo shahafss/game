@@ -318,7 +318,12 @@ const sendClaim = (runId: string, claim: RunClaim): Promise<void> => {
       const alreadyConfirmed = record.confirmedClaimKeys.includes(key)
       // The account changed while the request was out: the grant belongs to the old account.
       if (!result.data.repeat && !alreadyConfirmed && !switched) {
-        mergeRunGrant(result.data.items, result.data.gold, result.data.diamonds)
+        mergeRunGrant(
+          result.data.items,
+          result.data.gold,
+          result.data.diamonds,
+          result.data.rareScrolls
+        )
       }
       setRecord({
         ...record,

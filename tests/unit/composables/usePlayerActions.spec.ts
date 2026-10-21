@@ -170,7 +170,7 @@ describe("upgrade, dismantle and unlock", () => {
         previousLevel: 2,
         newLevel: 3,
         leveledDown: false,
-        diamondsSpent: 2,
+        spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
       })
     )
     const outcome = await pendingOutcome
@@ -191,7 +191,7 @@ describe("upgrade, dismantle and unlock", () => {
     reply.resolve(
       success(buildPlayerStateDto({ gold: 12 }), {
         kind: "dismantle",
-        refund: { gold: 12, diamonds: 0 },
+        refund: { gold: 12, diamonds: 0, rareScrolls: 0 },
       })
     )
     await pendingOutcome

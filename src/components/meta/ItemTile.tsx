@@ -2,7 +2,15 @@ import { computed, defineComponent, h, ref, watch, type PropType } from "vue"
 import { css, cx } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
-import { colors, getGlowStyle, radius, rarityPalette, spacing, transition } from "@/styles/tokens"
+import {
+  colors,
+  getGlowStep,
+  getGlowStyle,
+  radius,
+  rarityPalette,
+  spacing,
+  transition,
+} from "@/styles/tokens"
 import { ITEM_ICONS } from "@/components/icons/items"
 import { ITEM_IMAGES } from "@/assets/items"
 import { getItemClassHero } from "@/data/items.catalog"
@@ -154,6 +162,8 @@ export const ItemTile = defineComponent({
       const pal = rarityPalette[props.item.rarity]
       const isMax = props.item.level >= MAX_ITEM_LEVEL
       const imgSrc = ITEM_IMAGES[props.item.baseId]
+      const glowActive = !props.equippedByOther && !props.locked
+      const glowStep = glowActive ? getGlowStep(props.item.level)?.level : undefined
 
       return (
         <div
@@ -164,10 +174,11 @@ export const ItemTile = defineComponent({
             props.selected ? tileSelectedStyle(pal.fg) : undefined,
             props.equippedByOther ? tileOtherStyle : undefined,
             props.locked ? tileLockedStyle : undefined,
-            !props.equippedByOther && !props.locked ? getGlowStyle(props.item.level) : undefined
+            glowActive ? getGlowStyle(props.item.level) : undefined
           )}
           aria-disabled={props.locked ? "true" : undefined}
           data-locked={props.locked ? "true" : undefined}
+          data-glow-step={glowStep}
           onClick={handleClick}
           onKeydown={handleKeyDown}
         >

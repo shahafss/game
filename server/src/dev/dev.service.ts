@@ -44,14 +44,15 @@ export class DevService {
     return this.db.transaction(async (tx) => {
       const state = await this.playerState.lock(tx, accountId)
 
-      const { gold = 0, diamonds = 0, passivePoints = 0 } = body
-      if (gold !== 0 || diamonds !== 0 || passivePoints !== 0) {
+      const { gold = 0, diamonds = 0, rareScrolls = 0, passivePoints = 0 } = body
+      if (gold !== 0 || diamonds !== 0 || rareScrolls !== 0 || passivePoints !== 0) {
         await this.ledger.record(tx, [
           {
             accountId,
             reason: "dev",
             goldDelta: gold,
             diamondsDelta: diamonds,
+            rareScrollsDelta: rareScrolls,
             passivePointsDelta: passivePoints,
           },
         ])
@@ -97,13 +98,19 @@ export class DevService {
           details: { baseId: item.baseId },
         }))
       )
-      if (state.gold !== 0 || state.diamonds !== 0 || state.passivePoints !== 0) {
+      if (
+        state.gold !== 0 ||
+        state.diamonds !== 0 ||
+        state.rareScrolls !== 0 ||
+        state.passivePoints !== 0
+      ) {
         await this.ledger.record(tx, [
           {
             accountId,
             reason: "dev",
             goldDelta: -state.gold,
             diamondsDelta: -state.diamonds,
+            rareScrollsDelta: -state.rareScrolls,
             passivePointsDelta: -state.passivePoints,
           },
         ])
@@ -141,7 +148,7 @@ export class DevService {
       const item = await this.createDevItem(tx, accountId, body.baseId, body.rarity, 0, runId)
       await tx.update(runs).set({ lastActivityAt: this.clock() }).where(eq(runs.id, runId))
       await this.playerState.bumpVersion(tx, accountId)
-      return { items: [item], gold: 0, diamonds: 0, repeat: false }
+      return { items: [item], gold: 0, diamonds: 0, rareScrolls: 0, repeat: false }
     })
   }
 

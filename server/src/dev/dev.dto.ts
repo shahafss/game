@@ -32,6 +32,7 @@ export class DevGrantItemDto {
 export class DevGrantRequestDto {
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) gold?: number
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) diamonds?: number
+  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) rareScrolls?: number
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) passivePoints?: number
   @IsOptional() @IsObject() heroXp?: Record<string, unknown>
 

@@ -144,6 +144,7 @@ export const playerStates = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     gold: integer("gold").notNull(),
     diamonds: integer("diamonds").notNull(),
+    rareScrolls: integer("rare_scrolls").notNull().default(0),
     passivePoints: integer("passive_points").notNull(),
     highestWave: integer("highest_wave").notNull(),
     selectedHeroId: text("selected_hero_id").notNull(),
@@ -166,6 +167,7 @@ export const playerStates = pgTable(
   (table) => [
     check("player_states_gold_check", sql`${table.gold} >= 0`),
     check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
+    check("player_states_rare_scrolls_check", sql`${table.rareScrolls} >= 0`),
     check("player_states_passive_points_check", sql`${table.passivePoints} >= 0`),
     check("player_states_highest_wave_check", sql`${table.highestWave} >= 0`),
     check(
@@ -256,6 +258,8 @@ export interface RunClaimGrant {
   itemIds: string[]
   gold: number
   diamonds: number
+  /** Missing in rows written before feature 010: it reads as 0. */
+  rareScrolls?: number
 }
 
 export const runClaims = pgTable(
@@ -290,6 +294,7 @@ export const ledgerEntries = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     goldDelta: integer("gold_delta").notNull(),
     diamondsDelta: integer("diamonds_delta").notNull(),
+    rareScrollsDelta: integer("rare_scrolls_delta").notNull().default(0),
     passivePointsDelta: integer("passive_points_delta").notNull(),
     /** No foreign key, so the record survives a dismantle. */
     itemId: uuid("item_id"),

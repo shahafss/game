@@ -41,6 +41,7 @@ const sword: Item = {
 
 const playerState: PlayerStateDto = {
   gold: 10,
+  rareScrolls: 0,
   diamonds: 2,
   passivePoints: 1,
   highestWave: 3,
@@ -129,16 +130,20 @@ describe("ActionResultDto", () => {
         previousLevel: 4,
         newLevel: 3,
         leveledDown: true,
-        diamondsSpent: 2,
+        spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
       },
-      { kind: "dismantle", refund: { gold: 74, diamonds: 3 } },
+      { kind: "dismantle", refund: { gold: 74, diamonds: 3, rareScrolls: 1 } },
     ]
     for (const result of results) {
       if (result.kind === "upgrade") {
         expectTypeOf(result.leveledDown).toEqualTypeOf<boolean>()
-        expectTypeOf(result.diamondsSpent).toEqualTypeOf<number>()
+        expectTypeOf(result.spent).toEqualTypeOf<{
+          gold: number
+          diamonds: number
+          rareScrolls: number
+        }>()
       } else if (result.kind === "dismantle") {
-        expectTypeOf(result.refund).toEqualTypeOf<{ gold: number; diamonds: number }>()
+        expectTypeOf(result.refund).toEqualTypeOf<{ gold: number; diamonds: number; rareScrolls: number }>()
       }
     }
     expect(results.map((result) => result.kind)).toEqual(["ok", "upgrade", "dismantle"])
@@ -168,6 +173,7 @@ describe("run types", () => {
       items: Item[]
       gold: number
       diamonds: number
+      rareScrolls: number
       repeat: boolean
     }>()
   })
@@ -190,10 +196,15 @@ describe("run types", () => {
       levelBefore: 1,
       levelAfter: 1,
       newlyUnlockedStageIds: [],
-      loot: { items: [], gold: 0, diamonds: 0 },
+      loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0 },
       capped: false,
     }
-    expectTypeOf(result.loot).toEqualTypeOf<{ items: Item[]; gold: number; diamonds: number }>()
+    expectTypeOf(result.loot).toEqualTypeOf<{
+      items: Item[]
+      gold: number
+      diamonds: number
+      rareScrolls: number
+    }>()
     expectTypeOf(result.capped).toEqualTypeOf<boolean>()
     expect(result.loot.items).toEqual([])
   })

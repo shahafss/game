@@ -5,6 +5,7 @@
 //
 // The order of the draws is part of each rule, so the game and the server agree on which draw
 // decides what. It is the order the rules had inside LootSystem and GearDropSystem.
+import { RARE_SCROLL_CHEST_CHANCES } from "@/data/loot.config"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import type { Rng } from "@/data/rng"
 import type { Rarity } from "@/types/item"
@@ -19,6 +20,8 @@ export interface ChestRoll {
   items: ItemRoll[]
   gold: number
   diamonds: number
+  /** 0 or 1; only boss chests from wave 20 can hold one (feature 010). */
+  rareScrolls: number
 }
 
 /** 1% drop chance for regular enemies. */
@@ -68,7 +71,9 @@ const rollRarity = (wave: number, rng: Rng): Rarity => {
  *   - 3× gold multiplier
  *   - guaranteed at least 1 diamond every other wave
  *
- * Draw order: item count, then (base, rarity) per item, then gold, then diamonds.
+ * Draw order: item count, then (base, rarity) per item, then gold, then diamonds, then (boss
+ * chests from wave 20 only) the rare scroll roll. The scroll roll comes last so the items, gold and
+ * diamonds a seed produces are the same as before feature 010.
  */
 export const rollChestLoot = (wave: number, isBoss: boolean, rng: Rng): ChestRoll => {
   const itemCount = isBoss ? (rng() < 0.5 ? 3 : 2) : rng() < 0.6 ? 1 : 2
@@ -84,7 +89,12 @@ export const rollChestLoot = (wave: number, isBoss: boolean, rng: Rng): ChestRol
 
   const diamonds = isBoss ? Math.max(1, Math.floor(wave * 0.5 + rng() * 3)) : rng() < 0.35 ? 1 : 0
 
-  return { items, gold, diamonds }
+  const scrollChance = isBoss
+    ? RARE_SCROLL_CHEST_CHANCES.find((entry) => wave >= entry.fromWave)?.chance
+    : undefined
+  const rareScrolls = scrollChance !== undefined && rng() < scrollChance ? 1 : 0
+
+  return { items, gold, diamonds, rareScrolls }
 }
 
 /**
