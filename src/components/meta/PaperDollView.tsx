@@ -1,16 +1,25 @@
-import { defineComponent, ref } from "vue"
+import { computed, defineComponent, h, ref, Teleport } from "vue"
 import { css, keyframes } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
+import { EQUIP_SLOTS } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
+import { useClassSetCount, useHeroAuraStep } from "@/composables/useCharacterStats"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
-import { ItemTile } from "@/components/meta/ItemTile"
+import { ItemTile, SlotIcon, ClassMatchBadge, matchLabelFor } from "@/components/meta/ItemTile"
+import { ClassSetLine } from "@/components/meta/ClassSetLineRow"
+import { ITEM_ICONS } from "@/components/icons/items"
+import { ITEM_IMAGES } from "@/assets/items"
+import { getItemBase, getItemClassHero } from "@/data/items.catalog"
 import { PaperDollPart } from "@/components/meta/PaperDollPart"
 import {
   colors,
   fontSize,
+  AURA_STEPS,
+  getAuraStep,
   getGlowStyle,
   radius,
   rarityPalette,
@@ -59,23 +68,20 @@ interface EquipSlotDef {
   readonly icon: string
 }
 
-interface LockedSlotDef {
-  readonly label: string
-  readonly icon: string
-}
-
 const LEFT_SLOTS: readonly EquipSlotDef[] = [
   { equipSlot: "weapon", label: "Weapon", icon: "⚔" },
   { equipSlot: "amulet", label: "Amulet", icon: "🔮" },
+  { equipSlot: "gloves", label: "Gloves", icon: "🧤" },
 ]
 
 const RIGHT_SLOTS: readonly EquipSlotDef[] = [
   { equipSlot: "armor", label: "Armor", icon: "🛡" },
   { equipSlot: "ring", label: "Ring", icon: "💍" },
+  { equipSlot: "boots", label: "Boots", icon: "👢" },
 ]
 
-const LOCKED_LEFT: LockedSlotDef = { label: "Gloves", icon: "🧤" }
-const LOCKED_RIGHT: LockedSlotDef = { label: "Boots", icon: "👢" }
+/** Sits centred above the hero portrait, in the middle column. */
+const HELMET_SLOT: EquipSlotDef = { equipSlot: "helmet", label: "Helmet", icon: "⛑" }
 
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
@@ -87,6 +93,7 @@ const EquipSlotCard = defineComponent({
     label: { type: String, required: true },
     icon: { type: String, required: true },
     item: { type: Object as () => Item | undefined, default: undefined },
+    classMatch: { type: Boolean, default: false },
   },
   emits: { open: () => true },
   setup(props, { emit }) {
@@ -97,7 +104,7 @@ const EquipSlotCard = defineComponent({
         <div class={slotCardStyle}>
           {item ? (
             <div class={filledClickAreaStyle} onClick={() => emit("open")}>
-              <ItemTile item={item} equipped={true} />
+              <ItemTile item={item} equipped={true} classMatch={props.classMatch} />
             </div>
           ) : (
             <button
@@ -116,17 +123,6 @@ const EquipSlotCard = defineComponent({
   },
 })
 
-/** Greyed-out locked slot — visual only, not interactive. */
-const LockedSlotCard = ({ label, icon }: LockedSlotDef) => (
-  <div class={slotCardStyle}>
-    <div class={lockedTileStyle}>
-      <span class={lockedIconStyle}>{icon}</span>
-      <span class={lockBadgeStyle}>🔒</span>
-    </div>
-    <span class={slotNameStyle}>{label}</span>
-  </div>
-)
-
 // ─── Hero composite (layered paper-doll) ─────────────────────────────────────
 
 // Defined here (before compositeStyle) so the const is in scope when used below
@@ -142,30 +138,74 @@ const HeroComposite = defineComponent({
     weaponItem: { type: Object as () => Item | undefined, default: undefined },
     armorItem: { type: Object as () => Item | undefined, default: undefined },
     heroAccent: { type: String, required: true },
+    /** Aura step 11-15 (feature 010); null shows no aura. */
+    auraStep: { type: Number as unknown as () => number | null, default: null },
   },
   setup(props) {
     return () => {
-      const { weaponItem, armorItem, heroAccent } = props
+      const { weaponItem, armorItem, heroAccent, auraStep } = props
+      const aura = getAuraStep(auraStep)
 
       return (
         <div class={compositeStyle}>
+          {/* Layer -1: hero aura, behind the body */}
+          {aura ? <div class={auraStyleFor(aura.step)} data-aura-step={aura.step} /> : null}
+
           {/* Layer 0: hero body silhouette — always rendered */}
           <PaperDollPart partType="body" heroAccent={heroAccent} />
 
           {/* Layer 1: armor chest-plate */}
-          <PaperDollPart partType="armor" rarity={armorItem?.rarity} itemId={armorItem?.baseId} />
+          <PaperDollPart
+            partType="armor"
+            rarity={armorItem?.rarity}
+            itemId={armorItem?.baseId}
+            level={armorItem?.level}
+          />
 
           {/* Layer 2: weapon — topmost layer */}
           <PaperDollPart
             partType="weapon"
             rarity={weaponItem?.rarity}
             itemId={weaponItem?.baseId}
+            level={weaponItem?.level}
           />
         </div>
       )
     }
   },
 })
+
+/** One precomputed class per aura step. Only `opacity` and `transform` animate. */
+const AURA_CLASSES: Readonly<Record<number, string>> = Object.fromEntries(
+  AURA_STEPS.map((aura) => {
+    const pulse = keyframes({
+      "0%, 100%": {
+        opacity: aura.lobbyOpacityMin,
+        transform: "translate3d(-50%, -50%, 0) scale(0.94)",
+      },
+      "50%": { opacity: aura.lobbyOpacityMax, transform: "translate3d(-50%, -50%, 0) scale(1)" },
+    })
+    return [
+      aura.step,
+      css({
+        position: "absolute",
+        top: "50%",
+        left: "50%",
+        width: `${aura.lobbySizePercent}%`,
+        aspectRatio: "1 / 1",
+        borderRadius: "50%",
+        background: `radial-gradient(circle, ${aura.innerColor} 0%, ${aura.outerColor} 70%)`,
+        pointerEvents: "none",
+        opacity: aura.lobbyOpacityMin,
+        transform: "translate3d(-50%, -50%, 0)",
+        willChange: "transform, opacity",
+        animation: `${pulse} ${aura.lobbyPulseSeconds}s ease-in-out infinite`,
+      }),
+    ]
+  })
+)
+
+const auraStyleFor = (step: number): string => AURA_CLASSES[step] ?? ""
 
 const compositeStyle = css({
   position: "relative",
@@ -185,6 +225,8 @@ const SlotPickerModal = defineComponent({
     slot: { type: String as unknown as () => EquipSlot, required: true },
     equippedId: { type: String as unknown as () => ItemId | undefined, default: undefined },
     slotItems: { type: Array as () => Item[], required: true },
+    /** The hero whose class marks the rows (feature 009). */
+    heroId: { type: String, required: true },
   },
   emits: {
     equip: (_id: ItemId) => true,
@@ -195,9 +237,23 @@ const SlotPickerModal = defineComponent({
     const SLOT_LABELS: Record<EquipSlot, string> = {
       weapon: "Weapon",
       armor: "Armor",
+      helmet: "Helmet",
+      gloves: "Gloves",
+      boots: "Boots",
       amulet: "Amulet",
       ring: "Ring",
     }
+
+    // Item id -> badge label, only for the items that match the shown hero's class.
+    const matchLabels = computed(() => {
+      const labels = new Map<string, string>()
+      for (const item of props.slotItems) {
+        if (getItemClassHero(item.baseId) !== props.heroId) continue
+        const label = matchLabelFor(item.baseId)
+        if (label) labels.set(item.id, label)
+      }
+      return labels
+    })
 
     return () => {
       const { slot, equippedId, slotItems } = props
@@ -223,23 +279,38 @@ const SlotPickerModal = defineComponent({
                   const pal = rarityPalette[item.rarity]
                   const power = computeItemPower(item)
                   const isJewelrySlot = slot === "amulet" || slot === "ring"
+                  const matchLabel = matchLabels.value.get(item.id)
 
                   return (
                     <div
                       key={item.id}
                       class={[
                         modalItemRowStyle(isEquipped, pal.glow),
-                        !isJewelrySlot && item.level > 0 ? getGlowStyle(item.level) : "",
+                        !isJewelrySlot ? getGlowStyle(item.level) : "",
                       ].join(" ")}
                       onClick={() => (isEquipped ? emit("unequip") : emit("equip", item.id))}
                     >
-                      <div class={modalItemIconStyle(pal.bg, pal.glow, isEquipped)}>⚙</div>
+                      <div
+                        class={modalItemIconStyle(pal.bg, pal.glow, pal.fg, isEquipped)}
+                        data-testid="picker-item-icon"
+                      >
+                        {ITEM_IMAGES[item.baseId] !== undefined ? (
+                          <img src={ITEM_IMAGES[item.baseId]} class={modalItemImageStyle} alt="" />
+                        ) : ITEM_ICONS[item.baseId] ? (
+                          <span class={modalItemSvgStyle}>{h(ITEM_ICONS[item.baseId])}</span>
+                        ) : (
+                          <SlotIcon slotType={item.slot} />
+                        )}
+                      </div>
                       <div class={modalItemInfoStyle}>
-                        <span class={modalItemNameStyle}>{item.baseId.replace(/_/g, " ")}</span>
+                        <span class={modalItemNameStyle}>
+                          {getItemBase(item.baseId)?.displayName ?? item.baseId}
+                        </span>
                         <span class={modalItemMetaStyle}>
                           <span class={rarityLabelStyle(pal.fg)}>{item.rarity}</span>
                           {item.level > 0 && <span class={levelBadgeStyle}>+{item.level}</span>}
                           <span class={powerLabelStyle}>⚡ {power.toFixed(0)}</span>
+                          {matchLabel && <ClassMatchBadge label={matchLabel} inline={true} />}
                         </span>
                       </div>
                       <div class={modalItemActionStyle}>
@@ -276,43 +347,61 @@ export const PaperDollView = defineComponent({
     const { itemsForSlot } = useInventory()
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
       useEquipWithTransfer()
+    const actions = usePlayerActions()
+    const classSetCount = useClassSetCount()
+    const heroAuraStep = useHeroAuraStep()
 
     const activeSlot = ref<EquipSlot | null>(null)
 
     const getEquippedItem = (slot: EquipSlot): Item | undefined => {
-      const heroEquipped = game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+      const heroEquipped = game.state.heroEquipment[game.shownHeroId.value] ?? {}
       const id = heroEquipped[slot]
       if (!id) return undefined
       return (game.state.inventory as Item[]).find((i) => i.id === id)
     }
 
+    // True when the item worn in the slot belongs to the shown hero's class.
+    const matchingSlots = computed(() => {
+      const slots = new Set<EquipSlot>()
+      for (const slot of EQUIP_SLOTS) {
+        const item = getEquippedItem(slot)
+        if (item !== undefined && getItemClassHero(item.baseId) === game.shownHeroId.value) {
+          slots.add(slot)
+        }
+      }
+      return slots
+    })
+    const matchesShownHero = (slot: EquipSlot): boolean => matchingSlots.value.has(slot)
+
     const openSlotPicker = (slot: EquipSlot): void => {
       activeSlot.value = slot
     }
 
+    // The change shows at once and the server confirms it; a refusal puts it back and the
+    // equipment notice of the screen says why (feature 007).
     const handleEquip = (itemId: ItemId): void => {
-      requestEquip(itemId)
+      void requestEquip(itemId)
       activeSlot.value = null
     }
 
     const handleUnequip = (): void => {
       if (activeSlot.value) {
-        game.unequipSlot(activeSlot.value)
+        void actions.unequip(game.state.selectedHeroId, activeSlot.value)
       }
       activeSlot.value = null
     }
 
     return () => {
-      const { selectedHeroId } = game.state
-      const heroEquipped = game.state.heroEquipment[selectedHeroId] ?? {}
-      const theme = HERO_STAGE_THEMES[selectedHeroId] ?? DEFAULT_THEME
+      const shownHeroId = game.shownHeroId.value
+      const heroEquipped = game.state.heroEquipment[shownHeroId] ?? {}
+      const theme = HERO_STAGE_THEMES[shownHeroId] ?? DEFAULT_THEME
 
       return (
         <div class={containerStyle}>
           {/* ── 3-column hero stage ── */}
           <div class={stageAreaStyle}>
             {/* Left column: Weapon, Amulet, Gloves */}
-            <div class={slotColumnStyle}>
+            <div class={slotColumnStyle} data-testid="slot-column-left">
               {LEFT_SLOTS.map(({ equipSlot, label, icon }) => (
                 <EquipSlotCard
                   key={equipSlot}
@@ -320,18 +409,29 @@ export const PaperDollView = defineComponent({
                   label={label}
                   icon={icon}
                   item={getEquippedItem(equipSlot)}
+                  classMatch={matchesShownHero(equipSlot)}
                   onOpen={() => openSlotPicker(equipSlot)}
                 />
               ))}
-              <LockedSlotCard {...LOCKED_LEFT} />
             </div>
 
-            {/* Center: layered hero composite + pedestal glow */}
-            <div class={heroCenterStyle}>
+            {/* Center: helmet slot above the layered hero composite + pedestal glow */}
+            <div class={heroCenterStyle} data-testid="slot-column-center">
+              <div class={helmetSlotStyle}>
+                <EquipSlotCard
+                  equipSlot={HELMET_SLOT.equipSlot}
+                  label={HELMET_SLOT.label}
+                  icon={HELMET_SLOT.icon}
+                  item={getEquippedItem(HELMET_SLOT.equipSlot)}
+                  classMatch={matchesShownHero(HELMET_SLOT.equipSlot)}
+                  onOpen={() => openSlotPicker(HELMET_SLOT.equipSlot)}
+                />
+              </div>
               <div class={heroFrameStyle(theme.gradient, theme.accent)}>
                 <HeroComposite
                   weaponItem={getEquippedItem("weapon")}
                   armorItem={getEquippedItem("armor")}
+                  auraStep={heroAuraStep.value}
                   heroAccent={theme.accent}
                 />
                 <div class={heroNameBannerStyle}>
@@ -343,7 +443,7 @@ export const PaperDollView = defineComponent({
             </div>
 
             {/* Right column: Armor, Ring, Boots */}
-            <div class={slotColumnStyle}>
+            <div class={slotColumnStyle} data-testid="slot-column-right">
               {RIGHT_SLOTS.map(({ equipSlot, label, icon }) => (
                 <EquipSlotCard
                   key={equipSlot}
@@ -351,31 +451,40 @@ export const PaperDollView = defineComponent({
                   label={label}
                   icon={icon}
                   item={getEquippedItem(equipSlot)}
+                  classMatch={matchesShownHero(equipSlot)}
                   onOpen={() => openSlotPicker(equipSlot)}
                 />
               ))}
-              <LockedSlotCard {...LOCKED_RIGHT} />
             </div>
           </div>
 
+          <div data-testid="class-set-row">
+            <ClassSetLine heroId={shownHeroId} count={classSetCount.value} />
+          </div>
+
           {/* ── Slot picker modal ── */}
+          {/* Teleported to <body>: NavigationShell's viewport is a stacking context that would
+              paint the backdrop below the bottom tab bar (FR-009). */}
           {activeSlot.value && (
-            <SlotPickerModal
-              slot={activeSlot.value}
-              equippedId={heroEquipped[activeSlot.value]}
-              slotItems={itemsForSlot(activeSlot.value)}
-              onEquip={handleEquip}
-              onUnequip={handleUnequip}
-              onClose={() => {
-                activeSlot.value = null
-              }}
-            />
+            <Teleport to="body">
+              <SlotPickerModal
+                slot={activeSlot.value}
+                equippedId={heroEquipped[activeSlot.value]}
+                slotItems={itemsForSlot(activeSlot.value)}
+                heroId={shownHeroId}
+                onEquip={handleEquip}
+                onUnequip={handleUnequip}
+                onClose={() => {
+                  activeSlot.value = null
+                }}
+              />
+            </Teleport>
           )}
 
           {pendingTransfer.value && (
             <TransferConfirmModal
               ownerId={pendingTransfer.value.ownerId}
-              onConfirm={confirmTransfer}
+              onConfirm={() => void confirmTransfer()}
               onCancel={cancelTransfer}
             />
           )}
@@ -455,33 +564,6 @@ const slotNameStyle = css({
   textAlign: "center",
 })
 
-const lockedTileStyle = css({
-  position: "relative",
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "center",
-  width: "4.5rem",
-  height: "4.5rem",
-  background: "rgba(20, 16, 10, 0.3)",
-  border: `0.1rem dashed rgba(166, 122, 66, 0.08)`,
-  borderRadius: radius.md,
-  cursor: "not-allowed",
-})
-
-const lockedIconStyle = css({
-  fontSize: fontSize.xl,
-  opacity: 0.1,
-})
-
-const lockBadgeStyle = css({
-  position: "absolute",
-  bottom: spacing.xxs,
-  right: spacing.xxs,
-  fontSize: "0.55rem",
-  opacity: 0.35,
-  lineHeight: 1,
-})
-
 // ── Hero center ───────────────────────────────────────────────────────────────
 
 const heroCenterStyle = css({
@@ -489,13 +571,19 @@ const heroCenterStyle = css({
   flexDirection: "column",
   alignItems: "center",
   gap: 0,
+  // Lets the grid column shrink below the frame's content width on a 390px screen
+  minWidth: 0,
+})
+
+const helmetSlotStyle = css({
+  paddingBottom: spacing.xs,
 })
 
 const heroFrameStyle = (gradient: string, accent: string) =>
   css({
     position: "relative",
     width: "100%",
-    // Maintain portrait proportion; minHeight ensures 3 slot tiles always fit alongside
+    // Maintain portrait proportion; minHeight keeps the frame readable beside the side columns
     aspectRatio: "3 / 4",
     minHeight: "14rem",
     maxHeight: "20rem",
@@ -639,8 +727,9 @@ const modalItemRowStyle = (isEquipped: boolean, glow: string) =>
     "&:active": { transform: "scale(0.98)" },
   })
 
-const modalItemIconStyle = (bg: string, glow: string, isEquipped: boolean) =>
+const modalItemIconStyle = (bg: string, glow: string, fg: string, isEquipped: boolean) =>
   css({
+    color: fg,
     width: "2.5rem",
     height: "2.5rem",
     borderRadius: radius.md,
@@ -652,6 +741,19 @@ const modalItemIconStyle = (bg: string, glow: string, isEquipped: boolean) =>
     fontSize: fontSize.lg,
     flexShrink: 0,
   })
+
+const modalItemImageStyle = css({
+  width: "85%",
+  height: "85%",
+  objectFit: "contain",
+  display: "block",
+})
+
+const modalItemSvgStyle = css({
+  display: "flex",
+  width: "1.5rem",
+  height: "1.5rem",
+})
 
 const modalItemInfoStyle = css({
   flex: 1,

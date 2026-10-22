@@ -2,9 +2,11 @@ import * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { getHeroConfig } from "@/data/heroes.config"
 import { SkillCooldown } from "@/game/systems/SkillCooldown"
+import { effectiveSkillCooldownMs } from "@/data/itemOptions.rules"
 import { pickAutoBlinkTarget } from "@/game/util/pickAutoBlinkTarget"
 import type { Player } from "@/game/entities/Player"
 import type { Enemy } from "@/game/entities/Enemy"
+import type { Rng } from "@/data/rng"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 
@@ -57,7 +59,9 @@ export class SpecialSkillSystem {
   private readonly enemies: EnemyPool
   private readonly projectiles: ProjectilePool
   private readonly callbacks: RunCallbacks
-  private readonly cooldown: SkillCooldown
+  /** The run's skills stream (the auto-blink target). */
+  private readonly random: Rng
+  private cooldown: SkillCooldown
 
   /** Set by disable(): every later command is rejected (the run has ended). */
   private disabled = false
@@ -83,16 +87,30 @@ export class SpecialSkillSystem {
     player: Player,
     enemies: EnemyPool,
     projectiles: ProjectilePool,
-    callbacks: RunCallbacks
+    callbacks: RunCallbacks,
+    random: Rng,
+    skillCooldownReduction = 0
   ) {
     this.scene = scene
     this.player = player
     this.enemies = enemies
     this.projectiles = projectiles
     this.callbacks = callbacks
-    this.cooldown = new SkillCooldown(
-      getHeroConfig(player.heroId)?.specialSkill.cooldownMs ?? DEFAULT_COOLDOWN_MS
-    )
+    this.random = random
+    this.cooldown = this.buildCooldown(skillCooldownReduction)
+  }
+
+  /**
+   * Takes a new cooldown reduction (the loadout's effects can arrive after the scene is built).
+   * Only valid before the run starts, while the skill is ready: it replaces the cooldown.
+   */
+  setCooldownReduction(skillCooldownReduction: number): void {
+    this.cooldown = this.buildCooldown(skillCooldownReduction)
+  }
+
+  private buildCooldown(skillCooldownReduction: number): SkillCooldown {
+    const baseMs = getHeroConfig(this.player.heroId)?.specialSkill.cooldownMs ?? DEFAULT_COOLDOWN_MS
+    return new SkillCooldown(effectiveSkillCooldownMs(baseMs, skillCooldownReduction))
   }
 
   /**
@@ -360,7 +378,7 @@ export class SpecialSkillSystem {
       worldClamp: WORLD_CLAMP,
       hero: this.player.container,
       minDistance: BLINK_AUTO_MIN_DISTANCE,
-      random: Math.random,
+      random: this.random,
     })
     this.executeVoidBlink(target.x, target.y)
   }

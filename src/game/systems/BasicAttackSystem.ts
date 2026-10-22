@@ -11,6 +11,7 @@ import type { BasicAttackStats } from "@/data/basicAttack.config"
 import { cloneBasicAttackStats } from "@/data/basicAttack.config"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
+import type { Rng } from "@/data/rng"
 import { MeleeCleave } from "@/game/systems/attacks/MeleeCleave"
 import { HitscanLightning } from "@/game/systems/attacks/HitscanLightning"
 import { applyHeroWeaponSynergy } from "@/game/systems/HeroWeaponSynergy"
@@ -23,6 +24,8 @@ export interface BasicAttackContext {
   bosses?: { allBosses: readonly Targetable[] }
   onEnemyKilled: (enemy: Enemy) => void
   onBossKilled: (boss: Boss) => void
+  /** The run's combat stream, forwarded to the strategies for crit rolls. */
+  random: Rng
   /** Forwarded to strategies that resolve damage directly (melee, hitscan). */
   onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
 }
@@ -34,8 +37,8 @@ export interface BasicAttackContext {
  * Lifecycle:
  *   1. RunScene constructs an instance with the cmd:start-run weapon info
  *      (the seed is resolved by Vue from the equipped weapon and sent on cmd:start-run).
- *   2. Hero-weapon synergy is applied once — modifies the BasicAttackStats
- *      block (pierce, count) and/or player.attackSpeed directly.
+ *   2. Hero-weapon synergy is applied once — changes only the BasicAttackStats
+ *      block (pierce, count, range) and never a player stat (FR-015).
  *   3. RunScene calls `update(deltaMs)` every frame; the system gates on
  *      cooldown and delegates to the resolved {@link AttackStrategy}.
  *
@@ -59,12 +62,7 @@ export class BasicAttackSystem {
     this.stats.range = weaponInfo.range
     this.strategy = makeStrategy(this.weaponType)
 
-    const synergyLabel = applyHeroWeaponSynergy(
-      ctx.player.heroId,
-      this.weaponType,
-      this.stats,
-      ctx.player
-    )
+    const synergyLabel = applyHeroWeaponSynergy(ctx.player.heroId, this.weaponType, this.stats)
     if (synergyLabel !== null) {
       console.log(`[BasicAttack] Synergy active — ${synergyLabel}`)
     }
@@ -89,6 +87,7 @@ export class BasicAttackSystem {
       projectiles: this.ctx.projectiles,
       bosses: this.ctx.bosses,
       stats: this.stats,
+      random: this.ctx.random,
       onEnemyKilled: this.ctx.onEnemyKilled,
       onBossKilled: this.ctx.onBossKilled,
       onDamageDealt: this.ctx.onDamageDealt,

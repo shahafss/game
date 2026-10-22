@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest"
 import { ESLint } from "eslint"
 
-// Tests the import boundary in server/eslint.config.mjs (Constitution I, research R3).
+// Tests the import boundary in server/eslint.config.mjs (Constitution I 2.1.0, research R1):
+// value and type imports are allowed from @/types/* and @/data/*; every other @/ import and any
+// relative path into the client tree is refused.
 // Snippets are linted with virtual file paths, so the real source tree is not touched.
 // Vitest runs from the server directory (package scripts run there).
 const SERVER_DIR = process.cwd()
@@ -18,20 +20,29 @@ async function guardMessages(code: string, filePath = VIRTUAL_FILE): Promise<str
 }
 
 const FORBIDDEN_SNIPPETS: string[] = [
-  'import { createEmptySave } from "@/types/save"',
   'import type { X } from "@/composables/useGameState"',
+  'import { x } from "@/composables/useGameState"',
   'import type { X } from "@/game/PhaserBridge"',
+  'import { x } from "@/game/PhaserBridge"',
   'import type { X } from "@/styles/tokens"',
-  'import type { X } from "@/data/heroes.config"',
+  'import { x } from "@/api/client"',
+  'import { x } from "@/components/meta/HomeView"',
+  'import { x } from "@/App"',
   'import { x } from "../../src/data/heroes.config"',
+  'import type { X } from "../../src/data/heroes.config"',
   'import type { X } from "../../src/types/save"',
+  'import { x } from "../../src/types/save"',
   'import "vue"',
   'import "phaser"',
 ]
 
 const ALLOWED_SNIPPETS: string[] = [
-  'import type { SaveFileV1 } from "@/types/save"',
+  'import type { MidRunSnapshot } from "@/types/save"',
   'import type { AccountDto } from "@/types/api"',
+  'import { DEFAULT_STAGE_ID } from "@/types/save"',
+  'import { toItemId } from "@/types/ids"',
+  'import { heroLevelFromXp } from "@/data/heroes.config"',
+  'import type { HeroConfig } from "@/data/heroes.config"',
 ]
 
 describe("server import boundary", () => {

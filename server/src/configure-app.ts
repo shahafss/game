@@ -41,7 +41,7 @@ export function configureApp(app: INestApplication): void {
   )
   app.enableCors({
     origin: config.allowedOrigins,
-    allowedHeaders: ["Authorization", "Content-Type"],
+    allowedHeaders: ["Authorization", "Content-Type", "X-Device-Key"],
     credentials: false,
   })
 }

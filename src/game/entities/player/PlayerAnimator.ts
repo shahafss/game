@@ -5,7 +5,10 @@ import type { BuiltLayers, LayerLocal, PlayerLayer } from "./PlayerLayers"
 export type AnimState = "idle" | "walk" | "attack"
 
 const WALK_FREQ_HZ = 7
-const WALK_BOB_PX = 1.8
+/** Largest vertical offset the walk bob gives a layer. */
+export const WALK_BOB_PX = 1.8
+/** Largest horizontal offset the walk sway gives a layer. */
+export const WALK_SWAY_PX = 0.6
 const IDLE_FREQ_HZ = 1.1
 const IDLE_BOB_PX = 0.6
 const ATTACK_DURATION_MS = 220
@@ -181,7 +184,7 @@ export class PlayerAnimator {
     let sway = 0
     if (this.state === "walk") {
       bobY = Math.sin(t * WALK_FREQ_HZ * Math.PI * 2) * WALK_BOB_PX
-      sway = Math.sin(t * WALK_FREQ_HZ * Math.PI * 2) * 0.6
+      sway = Math.sin(t * WALK_FREQ_HZ * Math.PI * 2) * WALK_SWAY_PX
     } else if (this.state === "idle") {
       bobY = Math.sin(t * IDLE_FREQ_HZ * Math.PI * 2) * IDLE_BOB_PX
     }

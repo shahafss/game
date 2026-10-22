@@ -1,5 +1,6 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
+import type { ChestIdentity } from "@/types/save"
 
 export const CHEST_TEXTURE = "chest_golden"
 const CHEST_W = 32
@@ -72,6 +73,9 @@ export class Chest implements Poolable {
   readonly sprite: Phaser.GameObjects.Sprite
   alive = false
   isOpen = false
+  /** Which boss chest of the run this is, and the wave its boss died in (research R3). */
+  chestIndex = 0
+  wave = 1
 
   constructor(scene: Phaser.Scene) {
     ensureChestTexture(scene)
@@ -83,8 +87,10 @@ export class Chest implements Poolable {
     this.sprite = sprite
   }
 
-  spawn(x: number, y: number): void {
+  spawn(x: number, y: number, identity: ChestIdentity): void {
     this.alive = true
+    this.chestIndex = identity.chestIndex
+    this.wave = identity.wave
     this.isOpen = false
     const sprite = this.sprite
     sprite.setPosition(x, y)

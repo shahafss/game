@@ -137,8 +137,23 @@ Cypress.Commands.add("startRun", ({ heroId = "warrior" } = {}) => {
 Cypress.Commands.add("restartRun", () => {
   let started: Promise<BridgeEventMap["run:started"]>
   let firstSnapshot: SnapshotHolder
-  cy.window().then((win) => {
-    getBridge(win).emit("cmd:pause", {})
+  // A level-up offer (or a lost connection) makes the scene ignore `cmd:pause`, so an open offer is
+  // answered first, in the same callback as the emit. `pauseFired` tells a failed wait for the
+  // Restart button apart: the scene never paused, or it paused and the overlay did not show.
+  const pause = { fired: false }
+  cy.window().then({ timeout: LEVEL_UP_TIMEOUT_MS }, (win) =>
+    answerOpenOffer(win).then(() => {
+      getBridge(win).once("run:paused", () => {
+        pause.fired = true
+      })
+      getBridge(win).emit("cmd:pause", {})
+    })
+  )
+  cy.get('[data-testid="pause-restart"]').should(($button) => {
+    expect(
+      $button.length,
+      `pause-restart shown (run:paused ${pause.fired ? "fired" : "did NOT fire"})`
+    ).to.be.greaterThan(0)
   })
   cy.get('[data-testid="pause-restart"]').should("be.visible")
   // Register just before the restart click so only the restarted run's heartbeat is captured.
@@ -263,14 +278,21 @@ Cypress.Commands.add("answerLevelUpIfOpen", () => {
   })
 })
 
+/** The kinds `spawnLoot` can drop (the dev hook's kinds, feature 011 adds the two stones). */
+type SpawnLootKind = "gear" | "chest" | "stone" | "purity"
+
+/** The material a `stone` or `purity` drop holds, as saved in the snapshot. */
+const STONE_MATERIALS = { stone: "enhancementStone", purity: "purityStone" } as const
+
 /**
  * Emit the dev-only `cmd:debug-spawn-loot` (offset from the hero), then wait for the next
- * `run:heartbeat` and assert the spawned entry is in it: gear by `item.id`, a chest by position
- * (+-1 px of the hero position plus the offset). Skipped when a `run:loot-collected` took it
- * first (gear: the given item; chest: any chest gold). An open level-up offer is answered first,
+ * `run:heartbeat` and assert the spawned entry is in it: gear by `item.id`, a chest, a stone or a
+ * Purity Stone by position (+-1 px of the hero position plus the offset; a stone also by its
+ * material). Skipped when a `run:loot-collected` took it first (gear: the given item; chest: any
+ * chest gold; stone and purity: a stone of that kind). An open level-up offer is answered first,
  * and the check and the emit run in one callback.
  */
-Cypress.Commands.add("spawnLoot", (kind: "gear" | "chest", dx: number, dy: number, item?: Item) => {
+Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, item?: Item) => {
   return cy.window().then({ timeout: HEARTBEAT_TIMEOUT_MS + LEVEL_UP_TIMEOUT_MS }, (win) =>
     answerOpenOffer(win).then(() => {
       const bridge = getBridge(win)
@@ -283,6 +305,10 @@ Cypress.Commands.add("spawnLoot", (kind: "gear" | "chest", dx: number, dy: numbe
           ) {
             collected = true
           }
+        } else if (kind === "stone") {
+          if ((event.enhancementStones ?? 0) > 0) collected = true
+        } else if (kind === "purity") {
+          if ((event.purityStones ?? 0) > 0) collected = true
         } else if (event.gold > 0) {
           collected = true
         }
@@ -305,6 +331,17 @@ Cypress.Commands.add("spawnLoot", (kind: "gear" | "chest", dx: number, dy: numbe
         }
         const expectedX = snapshot.heroPosition.x + dx
         const expectedY = snapshot.heroPosition.y + dy
+        if (kind === "stone" || kind === "purity") {
+          const foundStone = snapshot.loot.some(
+            (entry) =>
+              entry.type === "stone" &&
+              entry.material === STONE_MATERIALS[kind] &&
+              Math.abs(entry.x - expectedX) <= CHEST_POSITION_TOLERANCE_PX &&
+              Math.abs(entry.y - expectedY) <= CHEST_POSITION_TOLERANCE_PX
+          )
+          expect(foundStone, `spawned ${kind} in the next heartbeat`).to.equal(true)
+          return
+        }
         const found = snapshot.loot.some(
           (entry) =>
             entry.type === "chest" &&
@@ -343,7 +380,7 @@ declare global {
       waitForHeartbeat(): Chainable<MidRunSnapshot>
       reloadAndResume(): void
       answerLevelUpIfOpen(): void
-      spawnLoot(kind: "gear" | "chest", dx: number, dy: number, item?: Item): void
+      spawnLoot(kind: SpawnLootKind, dx: number, dy: number, item?: Item): void
       triggerVictory(): void
       requestCooldown(): Chainable<BridgeEventMap["run:special-cooldown"]>
       waitForEnemyKill(opts: { timeout: number }): Chainable<BridgeEventMap["run:enemy-killed"]>

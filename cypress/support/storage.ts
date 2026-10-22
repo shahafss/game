@@ -1,59 +1,32 @@
-// Save storage helpers for E2E specs (research R7b).
-// On the web, @capacitor/preferences stores keys under a "CapacitorStorage." prefix,
-// so the app's real save lives under SAVE_STORAGE_KEY. Only `import type` from src/ is
-// allowed here: the Cypress bundler does not resolve the "@/" alias at run time.
-import type { SaveFileV1, MidRunSnapshot } from "../../src/types/save"
+// Storage helpers for E2E specs (research R7b, R14). The player's progress lives on the server
+// (feature 007); the browser keeps only the session, the device key and the active-run record.
+// On the web, @capacitor/preferences stores keys under a "CapacitorStorage." prefix.
+// Only `import type` from src/ is allowed here: the Cypress bundler does not resolve the "@/"
+// alias at run time.
+import type { ActiveRunRecordV1, MidRunSnapshot } from "../../src/types/save"
 import type { Item } from "../../src/types/item"
 import type { ItemId, StageId } from "../../src/types/ids"
 import type { AuthRecordV1, TokenSetV1 } from "../../src/types/auth"
 
-export const SAVE_STORAGE_KEY = "CapacitorStorage.gem-survivor.save.v1"
+export const DEVICE_STORAGE_KEY = "CapacitorStorage.gem-survivor.device.v1"
+export const ACTIVE_RUN_STORAGE_KEY = "CapacitorStorage.gem-survivor.active-run.v1"
+/** Left by versions before feature 007; its presence shows the fresh-start notice. */
+export const LEGACY_SAVE_STORAGE_KEY = "CapacitorStorage.gem-survivor.save.v1"
 export const AUTH_STORAGE_KEY = "CapacitorStorage.gem-survivor.auth.v1"
 export const TOKENS_STORAGE_KEY = "CapacitorStorage.gem-survivor.tokens.v1"
 
-const SEED_STAGE_ID = "stage_1" as StageId
-
-/** Reads and parses the persisted save, or null when absent or unparsable. */
-export const readSave = (win: Window): SaveFileV1 | null => {
-  const raw = win.localStorage.getItem(SAVE_STORAGE_KEY)
-  if (raw === null) return null
+/** The active-run record the app keeps in the browser, or null (missing or unreadable). */
+export const readActiveRunRecord = (win: Window): ActiveRunRecordV1 | null => {
   try {
-    return JSON.parse(raw) as SaveFileV1
+    const raw = win.localStorage.getItem(ACTIVE_RUN_STORAGE_KEY)
+    return raw === null ? null : (JSON.parse(raw) as ActiveRunRecordV1)
   } catch {
     return null
   }
 }
 
-/**
- * Returns an `onBeforeLoad` callback that writes the save before the app boots.
- * Always seed this way: writing after cy.visit races the app's debounced save.
- * Contains no `cy` calls, so it is safe inside `cy.visit(..., { onBeforeLoad })`.
- */
-export const seedSave =
-  (save: SaveFileV1): ((win: Window) => void) =>
-  (win: Window): void => {
-    win.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(save))
-  }
-
-/** Builds a valid V1 save literal (no runtime import from src/), merged with overrides. */
-export const buildSeedSave = (overrides: Partial<SaveFileV1> = {}): SaveFileV1 => ({
-  version: 1,
-  gold: 0,
-  diamonds: 0,
-  passivePoints: 0,
-  inventory: [],
-  heroEquipment: {},
-  selectedHeroId: "warrior",
-  heroProgression: {},
-  skillTree: {},
-  highestWave: 0,
-  updatedAt: Date.now(),
-  unlockedStages: [SEED_STAGE_ID],
-  selectedStage: SEED_STAGE_ID,
-  selectedDifficulty: "normal",
-  activeRun: null,
-  ...overrides,
-})
+const SEED_STAGE_ID = "stage_1" as StageId
+const SEED_ACCOUNT_ID = "00000000-0000-4000-8000-000000000001"
 
 /** Builds a minimal mid-run snapshot literal, merged with overrides. */
 export const buildSeedRunSnapshot = (overrides: Partial<MidRunSnapshot> = {}): MidRunSnapshot => ({
@@ -70,6 +43,16 @@ export const buildSeedRunSnapshot = (overrides: Partial<MidRunSnapshot> = {}): M
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
+  rngState: {
+    spawn: [11, 12, 13, 14],
+    combat: [21, 22, 23, 24],
+    levelup: [31, 32, 33, 34],
+    skills: [41, 42, 43, 44],
+    dropChance: [51, 52, 53, 54],
+  },
+  nextGearDropIndex: 0,
+  nextEliteDropIndex: 0,
+  nextChestIndex: 0,
   ...overrides,
 })
 
@@ -133,27 +116,28 @@ export const buildGearItem = (id: string): Item => {
   }
 }
 
-/** Builds an auth record literal (welcome screen already seen, no account), merged with overrides. */
+/** Builds an auth record literal (no account cached), merged with overrides. */
 export const buildSeedAuthRecord = (overrides: Partial<AuthRecordV1> = {}): AuthRecordV1 => ({
   version: 1,
-  welcomeSeen: true,
+  guestReminderSeen: false,
   account: null,
   endedReason: null,
   ...overrides,
 })
 
-/** Builds a token set literal; the values are opaque to the client, so any strings work. */
+/** Builds a token set literal; the tokens are opaque to the client. Real sessions come from `cy.newGuestSession()`. */
 export const buildSeedTokenSet = (overrides: Partial<TokenSetV1> = {}): TokenSetV1 => ({
   version: 1,
   accessToken: "seed-access-token",
   accessTokenExpiresAt: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
   refreshToken: "seed-refresh-token",
+  accountId: SEED_ACCOUNT_ID,
   ...overrides,
 })
 
 /**
  * Returns an `onBeforeLoad` callback that writes the auth record and/or the token set before the
- * app boots. It runs after the global hook in e2e.ts, so it overwrites the default record.
+ * app boots.
  */
 export const seedAuth =
   (seed: { record?: AuthRecordV1; tokens?: TokenSetV1 }): ((win: Window) => void) =>

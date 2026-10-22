@@ -1,6 +1,6 @@
 import { defineComponent } from "vue"
 import { css } from "@emotion/css"
-import { colors, fontSize, radius, spacing } from "@/styles/tokens"
+import { colors, fontSize, radius, rarityPalette, spacing } from "@/styles/tokens"
 import { useGameState } from "@/composables/useGameState"
 
 export const CurrencyBar = defineComponent({
@@ -9,18 +9,18 @@ export const CurrencyBar = defineComponent({
     const { state } = useGameState()
     return () => (
       <div class={rootStyle}>
-        {state.gold > 0 && (
-          <>
-            <div class={pillStyle(colors.gold)}>
-              <span class={iconStyle}>G</span>
-              <span class={valueStyle}>{formatNumber(state.gold)}</span>
-            </div>
-            <div class={pillStyle(colors.diamond)}>
-              <span class={iconStyle}>D</span>
-              <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
-            </div>
-          </>
-        )}
+        <div class={pillStyle(colors.gold)}>
+          <span class={iconStyle}>G</span>
+          <span class={valueStyle}>{formatNumber(state.gold)}</span>
+        </div>
+        <div class={pillStyle(colors.diamond)}>
+          <span class={iconStyle}>D</span>
+          <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
+        </div>
+        <div class={pillStyle(rarityPalette.epic.fg)} data-testid="currency-rare-scrolls">
+          <span class={iconStyle}>📜</span>
+          <span class={valueStyle}>{formatNumber(state.rareScrolls)}</span>
+        </div>
       </div>
     )
   },

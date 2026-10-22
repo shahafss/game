@@ -67,6 +67,14 @@ The accounts backend lives in `server/`. It is an independent npm project (its o
 
 To check the production path, run `npm --prefix server run build`, then `node dist/main.js` from `server/`.
 
+### Shared rules (`sync-shared`)
+
+The server runs the same game rules as the client. `src/types` and `src/data` are the shared layer: `server/scripts/sync-shared.mjs` copies them into `server/src/shared/` before every server build, lint, typecheck and test (the `pre*` npm scripts run it). Edit the rules in `src/`, never in the copy. In server code, import them through the `@/` aliases.
+
+### Railway root directory and watch paths
+
+The Railway service uses the repository root as its root directory, because the server build copies `src/types` and `src/data` (a root directory of `server` cannot see `../src`, so `prebuild` fails). Settings: install `npm --prefix server ci`, variable `CYPRESS_INSTALL_BINARY=0`, build `npm --prefix server run build`, start `npm --prefix server run start:prod`, watch paths `server/**`, `src/types/**` and `src/data/**` (a change to a shared rule redeploys the server).
+
 ### Environment variables
 
 | Variable            | Required                                     | Notes                                                                                                                                                                     |
@@ -78,6 +86,8 @@ To check the production path, run `npm --prefix server run build`, then `node di
 | `RESEND_API_KEY`    | unless `NODE_ENV` is `development` or `test` | Without it (in those two modes) emails are logged to the console                                                                                                          |
 | `EMAIL_FROM`        | same as `RESEND_API_KEY`                     | For example `Gem Survivor <noreply@yourdomain>`                                                                                                                           |
 | `TRUST_PROXY`       | no                                           | Express `trust proxy` hop count, default `1` (Railway's proxy). A wrong value makes all players share one rate-limit bucket                                               |
+| `DEV_TOOLS`         | no                                           | `1` adds the `/dev/*` routes (grant, reset, debug items) and accepts dev runs. Allowed only when `NODE_ENV` is `development` or `test`; startup fails otherwise. Never set it on Railway |
+| `RATE_LIMIT_PROFILE`| no                                           | `test` relaxes the auth rate limits (local E2E registers many accounts). Same `NODE_ENV` restriction as `DEV_TOOLS`                                                    |
 | `PORT`              | no                                           | Default `3000`                                                                                                                                                            |
 | `NODE_ENV`          | no                                           | `development` locally, `test` in Vitest, `production` on Railway                                                                                                          |
 
@@ -102,12 +112,21 @@ The schema is in `server/src/db/schema.ts`. After changing it, run `npm --prefix
 - `npm run verify:server` runs server lint, typecheck, build and tests (PGlite, no Docker needed).
 - `npm --prefix server run test:pg` runs the row-lock tests against a real Postgres started by Testcontainers. It needs Docker. If an image cannot be pulled, set `TEST_PG_IMAGE` (default `postgres:17-alpine`) to one you already have. CI runs it as `server-test-pg`. See [Continuous integration](#continuous-integration).
 
+### E2E tests
+
+The Cypress suite runs against a real server (the client needs `VITE_API_BASE_URL`, set in `.env.development`):
+
+1. Build and start the server with `NODE_ENV=development DEV_TOOLS=1 RATE_LIMIT_PROFILE=test` and a Postgres `DATABASE_URL` (for example `npm --prefix server run build`, then `node dist/main.js` from `server/`).
+2. `npm run test:e2e:ci` starts the Vite dev server and runs Cypress headless. The tests only create new accounts; they never reuse one.
+
+CI does the same in the `e2e` job with a Postgres service container.
+
 ### Deploy (once, by hand)
 
 1. **Railway:**
-   - A new service from this repository with root directory `server` and watch paths `server/**`.
+   - A new service from this repository with the repository root as root directory, install command `npm --prefix server ci`, variable `CYPRESS_INSTALL_BINARY=0`, and watch paths `server/**`, `src/types/**`, `src/data/**`.
    - Add the Postgres plugin and set the server's `DATABASE_URL` to `${{Postgres.DATABASE_URL}}` (the private URL, not `DATABASE_PUBLIC_URL`). Railway does not inject it into other services by itself.
-   - Build command `npm ci && npm run build`, start command `npm run start:prod` (there is no `start` script). Check that the build log shows Node 22.
+   - Build command `npm --prefix server run build`, start command `npm --prefix server run start:prod` (there is no `start` script). Check that the build log shows Node 22.
    - Generate a public domain for the service and use it as `PUBLIC_BASE_URL`.
    - Set `PUBLIC_BASE_URL`, `ALLOWED_ORIGINS=https://gem-survivor.netlify.app,http://localhost:5173`, `JWT_ACCESS_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM` and `NODE_ENV=production`. `ALLOWED_ORIGINS` entries must be exact origins (scheme, host, port, no trailing slash), so Netlify deploy previews will not match.
    - Health check path: `/health`.

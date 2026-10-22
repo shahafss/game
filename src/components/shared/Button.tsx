@@ -20,6 +20,11 @@ export const Button = defineComponent({
       type: Boolean,
       default: false,
     },
+    /** A request for this button's action is in flight: disabled, and marked busy. */
+    pending: {
+      type: Boolean,
+      default: false,
+    },
     type: {
       type: String as PropType<"button" | "submit" | "reset">,
       default: "button",
@@ -34,13 +39,15 @@ export const Button = defineComponent({
   },
   setup(props, { slots, emit }) {
     const handleClick = (event: MouseEvent): void => {
-      if (props.disabled) return
+      if (props.disabled || props.pending) return
       emit("click", event)
     }
     return () => (
       <button
         type={props.type}
-        disabled={props.disabled}
+        disabled={props.disabled || props.pending}
+        aria-busy={props.pending}
+        data-pending={props.pending}
         class={cx(
           baseStyle,
           variantStyle(props.variant),

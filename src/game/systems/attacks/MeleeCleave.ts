@@ -42,7 +42,7 @@ export class MeleeCleave implements AttackStrategy {
     const halfArcRad = ((stats.arcDeg / 2) * Math.PI) / 180
     const cosHalf = Math.cos(halfArcRad)
 
-    const crit = Math.random() < player.critChance
+    const crit = ctx.random() < player.critChance
     const damage = Math.max(
       1,
       Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))

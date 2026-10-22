@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { getHeroConfig } from "@/data/heroes.config"
+import { effectiveSkillCooldownMs } from "@/data/itemOptions.rules"
 import type { EnemyStub } from "tests/helpers/phaserStub"
 import {
   createSceneStub,
@@ -14,6 +15,8 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
+import type { Rng } from "@/data/rng"
+import { makeTestRng } from "../../helpers/runRandomFixture"
 
 // The warrior gets a distinct cooldown so the tests prove where the length comes from.
 // A file-level vi.mock of the hero config cannot work here: tests/setup.ts imports
@@ -33,7 +36,7 @@ afterEach(() => {
   if (warriorSkillConfig && originalWarriorCooldownMs !== undefined) {
     warriorSkillConfig.cooldownMs = originalWarriorCooldownMs
   }
-  // vitest.config.ts has no restoreMocks: undo Math.random spies and fake timers explicitly.
+  // vitest.config.ts has no restoreMocks: undo spies and fake timers explicitly.
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -51,7 +54,12 @@ interface BlinkEnemyStub extends EnemyStub {
 /** The visible world area around the player: a 390x844 phone view centred on (0, 0). */
 const WORLD_VIEW = { left: -195, right: 195, top: -422, bottom: 422 }
 
-const makeSystem = (heroId = "warrior", enemies: BlinkEnemyStub[] = []) => {
+const makeSystem = (
+  heroId = "warrior",
+  enemies: BlinkEnemyStub[] = [],
+  random: Rng = makeTestRng("skills"),
+  skillCooldownReduction = 0
+) => {
   const sceneBase = createSceneStub()
   // Every graphics object the system creates; the Void Blink aura is the first one after
   // activation. setScale is a spy so the aura shrink can be asserted.
@@ -100,7 +108,9 @@ const makeSystem = (heroId = "warrior", enemies: BlinkEnemyStub[] = []) => {
     player as unknown as Player,
     enemyPool as unknown as EnemyPool,
     projectilePool as unknown as ProjectilePool,
-    { onEnemyKilled }
+    { onEnemyKilled },
+    random,
+    skillCooldownReduction
   )
   system.wireCommand()
   const cooldownSpy = spyOnBridge("run:special-cooldown")
@@ -113,6 +123,23 @@ const makeSystem = (heroId = "warrior", enemies: BlinkEnemyStub[] = []) => {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe("SpecialSkillSystem cooldown", () => {
+  // Feature 011 T013 (research R4). The warrior's cooldown is patched to 3,000 ms above.
+  it("shortens the cooldown by skillCooldownReduction and reports it", () => {
+    const { useSkill, cooldownSpy } = makeSystem("warrior", [], makeTestRng("skills"), 0.25)
+    useSkill()
+    expect(cooldownSpy).toHaveBeenCalledWith({
+      remainingMs: effectiveSkillCooldownMs(WARRIOR_COOLDOWN_MS, 0.25),
+      cooldownMs: 2250,
+    })
+  })
+
+  it("takes the reduction after construction too, while the skill is ready", () => {
+    const { system, useSkill, cooldownSpy } = makeSystem("warrior")
+    system.setCooldownReduction(0.25)
+    useSkill()
+    expect(cooldownSpy).toHaveBeenCalledWith({ remainingMs: 2250, cooldownMs: 2250 })
+  })
+
   it("(a) emits the full cooldown on activation, using the hero's configured length", () => {
     const { useSkill, cooldownSpy } = makeSystem("warrior")
     useSkill()
@@ -309,8 +336,7 @@ describe("Void Blink time limit", () => {
   })
 
   it("(b) auto-blinks at 2000 ms, at least 200 px away and inside the view, then counts down", () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.9)
-    const { system, scene, player, useSkill, cooldownSpy } = makeSystem("mage")
+    const { system, scene, player, useSkill, cooldownSpy } = makeSystem("mage", [], () => 0.9)
     useSkill()
     const pointerHandler = getPointerHandler(scene)
     system.update(1000)
@@ -379,7 +405,8 @@ describe("Void Blink time limit", () => {
 
   it("(f) the auto-blink blast lands at the auto-target point", () => {
     // Candidate 1 is the middle of the top edge of the allowed area: (0, -398).
-    vi.spyOn(Math, "random").mockReturnValueOnce(0.5).mockReturnValueOnce(0)
+    const draws = [0.5, 0]
+    const random: Rng = () => draws.shift() ?? 0
     const enemy: BlinkEnemyStub = {
       alive: true,
       hp: 50,
@@ -387,7 +414,7 @@ describe("Void Blink time limit", () => {
       sprite: { x: 0, y: -398, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
       applyDamage: vi.fn(() => false),
     }
-    const { system, useSkill } = makeSystem("mage", [enemy])
+    const { system, useSkill } = makeSystem("mage", [enemy], random)
     useSkill()
 
     system.update(1999)

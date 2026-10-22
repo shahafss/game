@@ -1,5 +1,5 @@
 import { HttpException } from "@nestjs/common"
-import type { ApiErrorBody, ApiErrorCode } from "@/types/api"
+import type { ApiErrorBody, ApiErrorCode, ApiErrorDetailsByCode } from "@/types/api"
 
 export function apiErrorException(
   status: number,
@@ -18,4 +18,15 @@ export function apiError(
   fields?: Record<string, string>
 ): never {
   throw apiErrorException(status, code, message, fields)
+}
+
+/** Like `apiError`, for the codes that carry typed `details` (the filter passes them through). */
+export function apiErrorWithDetails<Code extends keyof ApiErrorDetailsByCode>(
+  status: number,
+  code: Code,
+  message: string,
+  details: ApiErrorDetailsByCode[Code]
+): never {
+  const body: ApiErrorBody = { code, message, details }
+  throw new HttpException(body, status)
 }

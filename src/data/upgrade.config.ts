@@ -1,66 +1,128 @@
 import type { Rarity } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 
-export interface UpgradeBracket {
-  fromLevelInclusive: number
-  toLevelInclusive: number
-  diamondCost: number
+/**
+ * One row per target level (feature 010, spec FR-002). `levelDropChance` is the chance, after a
+ * failed roll, that the item also loses one level; it is 0 for targets up to +7.
+ */
+export interface UpgradeStep {
+  targetLevel: number
   successChance: number
-  demoteOnFailure: boolean
+  gold: number
+  diamonds: number
+  rareScrolls: number
+  levelDropChance: number
 }
 
-export const UPGRADE_BRACKETS: readonly UpgradeBracket[] = [
+export const UPGRADE_STEPS: readonly UpgradeStep[] = [
+  { targetLevel: 1, successChance: 1, gold: 70, diamonds: 0, rareScrolls: 0, levelDropChance: 0 },
+  { targetLevel: 2, successChance: 1, gold: 100, diamonds: 0, rareScrolls: 0, levelDropChance: 0 },
+  { targetLevel: 3, successChance: 1, gold: 180, diamonds: 0, rareScrolls: 0, levelDropChance: 0 },
   {
-    fromLevelInclusive: 0,
-    toLevelInclusive: 2,
-    diamondCost: 1,
-    successChance: 1.0,
-    demoteOnFailure: false,
-  },
-  {
-    fromLevelInclusive: 3,
-    toLevelInclusive: 5,
-    diamondCost: 2,
+    targetLevel: 4,
     successChance: 0.9,
-    demoteOnFailure: true,
+    gold: 280,
+    diamonds: 0,
+    rareScrolls: 0,
+    levelDropChance: 0,
   },
   {
-    fromLevelInclusive: 6,
-    toLevelInclusive: 8,
-    diamondCost: 4,
+    targetLevel: 5,
+    successChance: 0.8,
+    gold: 420,
+    diamonds: 0,
+    rareScrolls: 0,
+    levelDropChance: 0,
+  },
+  {
+    targetLevel: 6,
+    successChance: 0.7,
+    gold: 560,
+    diamonds: 2,
+    rareScrolls: 0,
+    levelDropChance: 0,
+  },
+  {
+    targetLevel: 7,
     successChance: 0.6,
-    demoteOnFailure: true,
+    gold: 700,
+    diamonds: 4,
+    rareScrolls: 0,
+    levelDropChance: 0,
   },
   {
-    fromLevelInclusive: 9,
-    toLevelInclusive: 9,
-    diamondCost: 10,
+    targetLevel: 8,
+    successChance: 0.55,
+    gold: 910,
+    diamonds: 6,
+    rareScrolls: 0,
+    levelDropChance: 0.15,
+  },
+  {
+    targetLevel: 9,
     successChance: 0.5,
-    demoteOnFailure: true,
+    gold: 1120,
+    diamonds: 8,
+    rareScrolls: 0,
+    levelDropChance: 0.2,
+  },
+  {
+    targetLevel: 10,
+    successChance: 0.45,
+    gold: 1400,
+    diamonds: 11,
+    rareScrolls: 0,
+    levelDropChance: 0.25,
+  },
+  {
+    targetLevel: 11,
+    successChance: 0.4,
+    gold: 1750,
+    diamonds: 14,
+    rareScrolls: 1,
+    levelDropChance: 0.3,
+  },
+  {
+    targetLevel: 12,
+    successChance: 0.35,
+    gold: 2100,
+    diamonds: 18,
+    rareScrolls: 1,
+    levelDropChance: 0.35,
+  },
+  {
+    targetLevel: 13,
+    successChance: 0.3,
+    gold: 2450,
+    diamonds: 21,
+    rareScrolls: 2,
+    levelDropChance: 0.4,
+  },
+  {
+    targetLevel: 14,
+    successChance: 0.25,
+    gold: 2800,
+    diamonds: 28,
+    rareScrolls: 2,
+    levelDropChance: 0.45,
+  },
+  {
+    targetLevel: 15,
+    successChance: 0.2,
+    gold: 3500,
+    diamonds: 35,
+    rareScrolls: 3,
+    levelDropChance: 0.5,
   },
 ] as const
 
-const resolveBracket = (currentLevel: number): UpgradeBracket | null => {
-  if (currentLevel < 0 || currentLevel >= MAX_ITEM_LEVEL) return null
-  for (const bracket of UPGRADE_BRACKETS) {
-    if (currentLevel >= bracket.fromLevelInclusive && currentLevel <= bracket.toLevelInclusive) {
-      return bracket
-    }
+/** The row for the attempt from `currentLevel` to the next one; null at the cap or out of range. */
+export const getUpgradeStep = (currentLevel: number): UpgradeStep | null => {
+  if (!Number.isInteger(currentLevel) || currentLevel < 0 || currentLevel >= MAX_ITEM_LEVEL) {
+    return null
   }
-  return null
+  return UPGRADE_STEPS[currentLevel] ?? null
 }
-
-export const getUpgradeBracket = (currentLevel: number): UpgradeBracket | null =>
-  resolveBracket(currentLevel)
-
-export const diamondCostForUpgrade = (currentLevel: number): number =>
-  resolveBracket(currentLevel)?.diamondCost ?? 0
-
-export const getSuccessChance = (currentLevel: number): number =>
-  resolveBracket(currentLevel)?.successChance ?? 0
-
-export const canUpgradeLevel = (currentLevel: number): boolean =>
-  resolveBracket(currentLevel) !== null
 
 export const DISMANTLE_DIAMOND_REFUND_RATIO = 0.75
 

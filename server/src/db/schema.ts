@@ -1,8 +1,35 @@
 import { sql } from "drizzle-orm"
-import { check, index, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core"
-import type { AccountKind } from "@/types/api"
+import {
+  bigint,
+  bigserial,
+  boolean,
+  check,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core"
+import type { AccountKind, RunClaim, RunEndReason, RunResultDto } from "@/types/api"
+import type { StatBlock } from "@/types/character"
+import type { HeroLoadout } from "@/types/events"
+import type { RunEffects } from "@/types/character"
+import type { StageId } from "@/types/ids"
+import type { EquipSlot, ItemOption, Rarity, WeaponType } from "@/types/item"
+import { MAX_ITEM_LEVEL } from "@/types/item"
+import type { Difficulty } from "@/types/stages"
 
 // Timestamps have no database default: services write every value from CLOCK (data-model.md).
+
+/**
+ * A run's loadout as stored. Rows written before feature 011 have no `effects`, so the compiler
+ * makes every reader go through `loadoutEffects` (src/runs/loadout-effects.ts).
+ */
+export type StoredLoadout = Omit<HeroLoadout, "effects"> & { effects?: RunEffects }
 
 export const accounts = pgTable(
   "accounts",
@@ -78,5 +105,282 @@ export const emailTokens = pgTable(
   (table) => [
     index("email_tokens_account_id_idx").on(table.accountId),
     check("email_tokens_purpose_check", sql`${table.purpose} IN ('verify_email','reset_password')`),
+  ]
+)
+
+// ─── Player state (feature 007, data-model.md) ───────────────────────────────
+// Every table references accounts(id) ON DELETE CASCADE (research R15), except the ids that must
+// outlive their rows: ledger_entries.run_id, ledger_entries.item_id and review_flags.run_id have
+// no foreign key, so dismantling an item or deleting a run never touches the change record.
+
+export type ItemSource = "gear_drop" | "chest" | "dev"
+export type RunStatus = "active" | "ended" | "abandoned"
+export type LedgerItemChange =
+  | "created"
+  | "upgraded"
+  | "downgraded"
+  | "upgrade_failed"
+  | "dismantled"
+  | "removed"
+  | "enhanced"
+  | "options_reset"
+export type LedgerReason =
+  | "account_created"
+  | "run_loot"
+  | "run_end"
+  | "run_surrender"
+  | "upgrade"
+  | "dismantle"
+  | "skill_node"
+  | "enhance"
+  | "reset_options"
+  | "dev"
+export type ActionRequestKind = "action" | "run_start" | "run_end" | "run_abandon"
+export type ReviewFlagReason =
+  | "claim_over_limit"
+  | "claim_rule"
+  | "end_over_limit"
+  | "end_rule"
+  | "duration"
+
+export interface HeroProgressionRow {
+  xp: number
+}
+
+export const playerStates = pgTable(
+  "player_states",
+  {
+    accountId: uuid("account_id")
+      .primaryKey()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    gold: integer("gold").notNull(),
+    diamonds: integer("diamonds").notNull(),
+    rareScrolls: integer("rare_scrolls").notNull().default(0),
+    enhancementStones: integer("enhancement_stones").notNull().default(0),
+    purityStones: integer("purity_stones").notNull().default(0),
+    passivePoints: integer("passive_points").notNull(),
+    highestWave: integer("highest_wave").notNull(),
+    selectedHeroId: text("selected_hero_id").notNull(),
+    selectedStageId: text("selected_stage_id").$type<StageId>().notNull(),
+    selectedDifficulty: text("selected_difficulty").$type<Difficulty>().notNull(),
+    unlockedStages: jsonb("unlocked_stages").$type<StageId[]>().notNull(),
+    heroProgression: jsonb("hero_progression")
+      .$type<Record<string, HeroProgressionRow>>()
+      .notNull(),
+    skillTree: jsonb("skill_tree").$type<Record<string, Record<string, true>>>().notNull(),
+    /** Set by LedgerService on the first ledger entry other than account_created; never cleared. */
+    progressedAt: timestamp("progressed_at", { withTimezone: true }),
+    /**
+     * Increased by 1 in every transaction that changes anything in `PlayerStateDto`. The row is
+     * locked first, so versions follow the server's real order and a client can order answers.
+     */
+    version: bigint("version", { mode: "number" }).notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check("player_states_gold_check", sql`${table.gold} >= 0`),
+    check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
+    check("player_states_rare_scrolls_check", sql`${table.rareScrolls} >= 0`),
+    check("player_states_enhancement_stones_check", sql`${table.enhancementStones} >= 0`),
+    check("player_states_purity_stones_check", sql`${table.purityStones} >= 0`),
+    check("player_states_passive_points_check", sql`${table.passivePoints} >= 0`),
+    check("player_states_highest_wave_check", sql`${table.highestWave} >= 0`),
+    check(
+      "player_states_selected_difficulty_check",
+      sql`${table.selectedDifficulty} IN ('normal','hard')`
+    ),
+  ]
+)
+
+export const items = pgTable(
+  "items",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    baseId: text("base_id").notNull(),
+    slot: text("slot").$type<EquipSlot>().notNull(),
+    rarity: text("rarity").$type<Rarity>().notNull(),
+    level: integer("level").notNull(),
+    investedDiamonds: integer("invested_diamonds").notNull(),
+    baseStats: jsonb("base_stats").$type<StatBlock>().notNull(),
+    weaponType: text("weapon_type").$type<WeaponType>(),
+    /** Options rolled by an enhancement stone (feature 011); empty = not enhanced. */
+    options: jsonb("options")
+      .$type<ItemOption[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    equippedHeroId: text("equipped_hero_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    source: text("source").$type<ItemSource>().notNull(),
+  },
+  (table) => [
+    index("items_account_id_idx").on(table.accountId),
+    // A hero wears at most one item per slot, and an item is worn by at most one hero.
+    uniqueIndex("items_equipped_slot_unique")
+      .on(table.accountId, table.equippedHeroId, table.slot)
+      .where(sql`${table.equippedHeroId} IS NOT NULL`),
+    check(
+      "items_level_check",
+      sql`${table.level} BETWEEN 0 AND ${sql.raw(String(MAX_ITEM_LEVEL))}`
+    ),
+    check("items_invested_diamonds_check", sql`${table.investedDiamonds} >= 0`),
+    check("items_source_check", sql`${table.source} IN ('gear_drop','chest','dev')`),
+  ]
+)
+
+export const runs = pgTable(
+  "runs",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    status: text("status").$type<RunStatus>().notNull(),
+    endReason: text("end_reason").$type<RunEndReason>(),
+    heroId: text("hero_id").notNull(),
+    /** Snapshot of the equipped items at the start; never changes. */
+    loadout: jsonb("loadout").$type<StoredLoadout>().notNull(),
+    stageId: text("stage_id").$type<StageId>().notNull(),
+    difficulty: text("difficulty").$type<Difficulty>().notNull(),
+    /** 32 lowercase hex characters (128 bits), made by the server. */
+    seed: text("seed").notNull(),
+    deviceKey: uuid("device_key").notNull(),
+    /** True only for dev runs, which skip the plausibility limits (research R13). */
+    dev: boolean("dev").notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+    lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    result: jsonb("result").$type<RunResultDto>(),
+  },
+  (table) => [
+    // One active run per account (FR-014).
+    uniqueIndex("runs_one_active_per_account")
+      .on(table.accountId)
+      .where(sql`${table.status} = 'active'`),
+    // For the expiry sweep.
+    index("runs_status_last_activity_idx").on(table.status, table.lastActivityAt),
+    check("runs_status_check", sql`${table.status} IN ('active','ended','abandoned')`),
+    check(
+      "runs_end_reason_check",
+      sql`${table.endReason} IS NULL OR ${table.endReason} IN ('victory','death','surrender','abandoned','expired')`
+    ),
+    check("runs_difficulty_check", sql`${table.difficulty} IN ('normal','hard')`),
+  ]
+)
+
+export interface RunClaimGrant {
+  itemIds: string[]
+  gold: number
+  diamonds: number
+  /** Missing in rows written before feature 010: it reads as 0. */
+  rareScrolls?: number
+  /** Missing in rows written before feature 011: they read as 0. */
+  enhancementStones?: number
+  purityStones?: number
+}
+
+export const runClaims = pgTable(
+  "run_claims",
+  {
+    runId: uuid("run_id")
+      .notNull()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<RunClaim["kind"]>().notNull(),
+    /** The drop index within its kind; each kind counts on its own (research R3). */
+    claimKey: integer("claim_key").notNull(),
+    /** The wave the drop came from (for a chest, the wave the boss died in). */
+    wave: integer("wave").notNull(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    granted: jsonb("granted").$type<RunClaimGrant>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ name: "run_claims_pkey", columns: [table.runId, table.kind, table.claimKey] }),
+    check("run_claims_kind_check", sql`${table.kind} IN ('gear','elite','chest','stone','purity')`),
+  ]
+)
+
+export const ledgerEntries = pgTable(
+  "ledger_entries",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    goldDelta: integer("gold_delta").notNull(),
+    diamondsDelta: integer("diamonds_delta").notNull(),
+    rareScrollsDelta: integer("rare_scrolls_delta").notNull().default(0),
+    enhancementStonesDelta: integer("enhancement_stones_delta").notNull().default(0),
+    purityStonesDelta: integer("purity_stones_delta").notNull().default(0),
+    passivePointsDelta: integer("passive_points_delta").notNull(),
+    /** No foreign key, so the record survives a dismantle. */
+    itemId: uuid("item_id"),
+    itemChange: text("item_change").$type<LedgerItemChange>(),
+    reason: text("reason").$type<LedgerReason>().notNull(),
+    /** No foreign key, so deleting runs (dev reset) never touches the ledger. */
+    runId: uuid("run_id"),
+    requestId: uuid("request_id"),
+    details: jsonb("details").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check(
+      "ledger_entries_item_change_check",
+      sql`${table.itemChange} IS NULL OR ${table.itemChange} IN ('created','upgraded','downgraded','upgrade_failed','dismantled','removed','enhanced','options_reset')`
+    ),
+    check(
+      "ledger_entries_reason_check",
+      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','dev')`
+    ),
+  ]
+)
+
+export const actionRequests = pgTable(
+  "action_requests",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    requestId: uuid("request_id").notNull(),
+    kind: text("kind").$type<ActionRequestKind>().notNull(),
+    /** The stored result, returned again on a repeat. */
+    result: jsonb("result").$type<unknown>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ name: "action_requests_pkey", columns: [table.accountId, table.requestId] }),
+    check(
+      "action_requests_kind_check",
+      sql`${table.kind} IN ('action','run_start','run_end','run_abandon')`
+    ),
+  ]
+)
+
+export const reviewFlags = pgTable(
+  "review_flags",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    /** No foreign key (same reason as ledger_entries.run_id). */
+    runId: uuid("run_id"),
+    reason: text("reason").$type<ReviewFlagReason>().notNull(),
+    details: jsonb("details").$type<Record<string, unknown>>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check(
+      "review_flags_reason_check",
+      sql`${table.reason} IN ('claim_over_limit','claim_rule','end_over_limit','end_rule','duration')`
+    ),
   ]
 )

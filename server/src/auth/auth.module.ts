@@ -3,6 +3,7 @@ import { JwtModule } from "@nestjs/jwt"
 import { CONFIG } from "../config/config"
 import type { AppConfig } from "../config/config"
 import { EmailModule } from "../email/email.module"
+import { PlayerCoreModule } from "../player-core/player-core.module"
 import { AccessTokenGuard } from "./access-token.guard"
 import {
   ACCESS_TOKEN_AUDIENCE,
@@ -22,6 +23,7 @@ import { SessionsService } from "./sessions.service"
 @Module({
   imports: [
     EmailModule,
+    PlayerCoreModule,
     JwtModule.registerAsync({
       inject: [CONFIG],
       useFactory: (config: AppConfig) => ({

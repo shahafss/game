@@ -1,0 +1,375 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { flushPromises, mount } from "@vue/test-utils"
+import type { VueWrapper } from "@vue/test-utils"
+import { InventoryGrid } from "@/components/meta/InventoryGrid"
+import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
+import { createItem } from "@/data/itemFactory"
+import { toItemId } from "@/types/ids"
+import type { ApiResult } from "@/api/client"
+import type { PlayerActionResponse } from "@/types/api"
+import type { Item } from "@/types/item"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
+
+// Feature 007 T070 (FR-028): while an equipment request is in flight the inventory looks disabled,
+// not only marked with an attribute.
+
+const sendActionMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn() }))
+
+const sword: Item = {
+  id: toItemId("sword-1"),
+  baseId: "iron_sword",
+  slot: "weapon",
+  rarity: "common",
+  level: 1,
+  baseStats: { atk: 10, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+  investedDiamonds: 0,
+  weaponType: "sword",
+}
+
+let mountedWrapper: VueWrapper | null = null
+
+beforeEach(() => {
+  sendActionMock.mockReset()
+  resetPlayerState()
+  seedPlayerState({ inventory: [sword] })
+})
+
+afterEach(() => {
+  mountedWrapper?.unmount()
+  mountedWrapper = null
+})
+
+describe("InventoryGrid while an equipment request is pending", () => {
+  it("looks disabled while the request is in flight and normal afterwards", async () => {
+    let answerRequest: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
+        answerRequest = resolve
+      })
+    )
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    const root = mountedWrapper.get('[data-component="inventory-grid"]')
+    const tiles = mountedWrapper.get('[data-component="inventory-tiles"]')
+    const controls = mountedWrapper.findAll("button")[0]
+    expect(tiles.attributes("aria-disabled")).toBe("false")
+    const classIdle = tiles.attributes("class")
+    const rootClassIdle = root.attributes("class")
+    const controlsClassIdle = controls.attributes("class")
+
+    const pending = usePlayerActions().equip(sword.id, "warrior")
+    await flushPromises()
+
+    expect(tiles.attributes("aria-disabled")).toBe("true")
+    expect(tiles.attributes("data-pending")).toBe("true")
+    expect(tiles.attributes("class")).not.toBe(classIdle)
+    // The filter and sort controls are not dimmed.
+    expect(root.attributes("class")).toBe(rootClassIdle)
+    expect(controls.attributes("class")).toBe(controlsClassIdle)
+
+    answerRequest({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [sword],
+          heroEquipment: { warrior: { weapon: sword.id } },
+        }),
+        result: { kind: "ok" },
+      },
+    })
+    await pending
+    await flushPromises()
+
+    expect(tiles.attributes("aria-disabled")).toBe("false")
+    expect(tiles.attributes("class")).toBe(classIdle)
+  })
+})
+
+describe("InventoryGrid with an item from a running run", () => {
+  const seedLocked = (): void => {
+    seedPlayerState({
+      inventory: [sword],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [sword.id] },
+    })
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("greys a locked tile out", async () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    const tile = mountedWrapper.get('[role="button"]')
+    const classFree = tile.attributes("class")
+    expect(tile.attributes("aria-disabled")).toBeUndefined()
+
+    seedLocked()
+    await flushPromises()
+
+    expect(tile.attributes("aria-disabled")).toBe("true")
+    expect(tile.attributes("data-locked")).toBe("true")
+    expect(tile.attributes("class")).not.toBe(classFree)
+  })
+
+  it("does not select the tile on a tap and shows the message beside it", async () => {
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(mountedWrapper.emitted("select")).toBeUndefined()
+    expect(document.body.textContent).toContain(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  const tapLockedTileAt = async (tileTop: number, tileHeight: number): Promise<HTMLElement> => {
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+    const tile = mountedWrapper.get('[role="button"]')
+    vi.spyOn(tile.element, "getBoundingClientRect").mockReturnValue({
+      left: 20,
+      right: 80,
+      top: tileTop,
+      bottom: tileTop + tileHeight,
+      width: 60,
+      height: tileHeight,
+      x: 20,
+      y: tileTop,
+      toJSON: () => ({}),
+    })
+    await tile.trigger("click")
+    const bubble = document.body.querySelector<HTMLElement>(
+      '[data-component="locked-item-message"]'
+    )
+    if (!bubble) throw new Error("locked item message not shown")
+    return bubble
+  }
+
+  it("puts the message above a tile near the bottom of the screen", async () => {
+    const tileTop = window.innerHeight - 70
+    const bubble = await tapLockedTileAt(tileTop, 60)
+
+    expect(parseFloat(bubble.style.top)).toBeLessThan(tileTop)
+  })
+
+  it("keeps the message below a tile that has room underneath", async () => {
+    const bubble = await tapLockedTileAt(100, 60)
+
+    expect(parseFloat(bubble.style.top)).toBeGreaterThanOrEqual(160)
+  })
+
+  it("closes the message when the player taps elsewhere", async () => {
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+    await flushPromises()
+
+    expect(document.body.textContent).not.toContain(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  it("closes the message by itself after a few seconds", async () => {
+    vi.useFakeTimers()
+    seedLocked()
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    expect(document.body.textContent).toContain(playerMessageFor("ITEM_IN_RUN"))
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(document.body.textContent).not.toContain(playerMessageFor("ITEM_IN_RUN"))
+  })
+
+  // The Blacksmith's inventory panel has a backdrop filter, which traps fixed descendants under
+  // the tab bar; the message lives under <body> instead.
+  it("renders the message under document.body, outside the grid", async () => {
+    const bubble = await tapLockedTileAt(100, 60)
+
+    expect(mountedWrapper?.element.contains(bubble)).toBe(false)
+    expect(bubble.parentElement).toBe(document.body)
+  })
+
+  it("still selects an item that isn't locked", async () => {
+    seedPlayerState({ inventory: [sword] })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(mountedWrapper.emitted("select")).toHaveLength(1)
+  })
+})
+
+describe("InventoryGrid while a run is on another device (view-only)", () => {
+  it("marks an item as in use by another hero relative to the browsed hero", async () => {
+    seedPlayerState({
+      inventory: [sword],
+      heroEquipment: { warrior: { weapon: sword.id } },
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    expect(mountedWrapper.text()).not.toContain("In Use")
+
+    useGameState().browseHero("mage")
+    await flushPromises()
+
+    expect(mountedWrapper.text()).toContain("In Use")
+  })
+})
+
+describe("InventoryGrid item tooltip", () => {
+  const equipButton = (): HTMLButtonElement | undefined =>
+    Array.from(document.body.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Equip"
+    )
+
+  // Same trap as the locked-item message: the tooltip must not render inside the grid's panel.
+  it("renders the tooltip under document.body, outside the grid", async () => {
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    const tooltipButton = equipButton()
+    expect(tooltipButton).toBeDefined()
+    expect(mountedWrapper.element.contains(tooltipButton ?? null)).toBe(false)
+  })
+
+  it("keeps the tooltip open when the player taps inside it", async () => {
+    mountedWrapper = mount(InventoryGrid, {
+      props: { showControls: true },
+      attachTo: document.body,
+    })
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    equipButton()?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))
+    await flushPromises()
+
+    expect(equipButton()).toBeDefined()
+  })
+})
+
+// Feature 009 T010: the class match marker is opt-in (Character screen only) and only on items of
+// the shown hero's class.
+describe("InventoryGrid class match markers", () => {
+  const warriorHelm = createItem({ id: toItemId("helm-1"), baseId: "plate_helm", rarity: "common" })
+  const archerCap = createItem({ id: toItemId("cap-1"), baseId: "leather_cap", rarity: "common" })
+  const amulet = createItem({ id: toItemId("amulet-1"), baseId: "dex_amulet", rarity: "common" })
+
+  beforeEach(() => {
+    seedPlayerState({ inventory: [warriorHelm, archerCap, amulet] })
+  })
+
+  const markerCount = (wrapper: VueWrapper): number =>
+    wrapper.findAll('[data-testid="class-match"]').length
+
+  it("shows no marker without showClassMatch", () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    expect(markerCount(mountedWrapper)).toBe(0)
+  })
+
+  it("marks only the items of the shown hero's class with showClassMatch", () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, showClassMatch: true } })
+
+    expect(mountedWrapper.findAll('[role="button"]')).toHaveLength(3)
+    expect(markerCount(mountedWrapper)).toBe(1)
+    expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
+      "Matches Warrior"
+    )
+  })
+
+  it("follows the shown hero", async () => {
+    seedPlayerState({
+      inventory: [warriorHelm, archerCap, amulet],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, showClassMatch: true } })
+
+    useGameState().browseHero("archer")
+    await flushPromises()
+
+    expect(markerCount(mountedWrapper)).toBe(1)
+    expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
+      "Matches Archer"
+    )
+  })
+})
+
+// Feature 011 T011 (FR-018): in Enhance mode the tiles that can't take a stone are dimmed.
+describe("InventoryGrid enhance mode", () => {
+  const helm = createItem({
+    id: toItemId("e-helm"),
+    baseId: "plate_helm",
+    rarity: "common",
+    level: 0,
+  })
+  const ring = createItem({
+    id: toItemId("e-ring"),
+    baseId: "dex_ring",
+    rarity: "common",
+    level: 0,
+  })
+  const amulet = createItem({
+    id: toItemId("e-amulet"),
+    baseId: "dex_amulet",
+    rarity: "common",
+    level: 0,
+  })
+
+  it("marks amulet and ring tiles data-enhanceable=false and the rest true", () => {
+    seedPlayerState({ inventory: [helm, ring, amulet] })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, enhanceMode: true } })
+
+    const tiles = mountedWrapper.findAll("[data-enhanceable]")
+    expect(tiles).toHaveLength(3)
+    expect(tiles.filter((tile) => tile.attributes("data-enhanceable") === "false")).toHaveLength(2)
+    expect(tiles.filter((tile) => tile.attributes("data-enhanceable") === "true")).toHaveLength(1)
+  })
+
+  // Review follow-up (T011): a tile's own opacity ("In Use" is 0.72) must not hide the dim.
+  it("dims a jewelry tile to 0.4 even when another hero wears it", () => {
+    seedPlayerState({ inventory: [helm, ring], heroEquipment: { mage: { ring: ring.id } } })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, enhanceMode: true } })
+
+    const ringTile = mountedWrapper.get('[data-enhanceable="false"]')
+    expect(ringTile.text()).toContain("In Use")
+    // jsdom does not resolve the cascade for `!important`, so the injected rule is read directly:
+    // the class the grid adds must beat the tile's own opacity.
+    const rules = [...document.styleSheets].flatMap((sheet) =>
+      [...sheet.cssRules].map((rule) => rule.cssText)
+    )
+    const dimClasses = ringTile
+      .classes()
+      .filter((name) =>
+        rules.some(
+          (rule) => rule.startsWith(`.${name}`) && /opacity:\s*0\.4\s*!important/.test(rule)
+        )
+      )
+    expect(dimClasses).toHaveLength(1)
+  })
+
+  it("adds no marker outside enhance mode", () => {
+    seedPlayerState({ inventory: [helm, ring, amulet] })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    expect(mountedWrapper.find("[data-enhanceable]").exists()).toBe(false)
+  })
+})

@@ -41,7 +41,7 @@ export const AccountButton = defineComponent({
       <button
         type="button"
         class={buttonStyle}
-        onClick={openAccountView}
+        onClick={() => openAccountView()}
         aria-label="Account"
         data-testid="account-button"
         data-status={status.value}

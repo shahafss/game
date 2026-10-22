@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { configureApi } from "@/api/http"
+import { configureApi, refreshTokens } from "@/api/http"
 import { apiRequest } from "@/api/client"
 import {
   createFakeAdapter,
@@ -58,6 +58,177 @@ describe("http layer", () => {
     })
   })
 
+  describe("error codes of the player and run endpoints (feature 007 T012)", () => {
+    it.each([
+      "RUN_ACTIVE",
+      "RUN_NOT_RESUMABLE",
+      "RUN_NOT_ACTIVE",
+      "RUN_OTHER_DEVICE",
+      "CLAIM_REFUSED",
+      "NOT_ENOUGH_DIAMONDS",
+      "NOT_ENOUGH_POINTS",
+      "ITEM_NOT_FOUND",
+      "ITEM_IN_RUN",
+      "NODE_LOCKED",
+      "STAGE_LOCKED",
+      "MAX_LEVEL",
+      "INVALID_ACTION",
+    ])("keeps the %s code of a 409 error body", async (code) => {
+      setup(() => reply(409, errorBody(code)))
+
+      const result = await apiRequest("POST", "/player/actions", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { kind: "api", status: 409, body: { code } },
+      })
+    })
+  })
+
+  // Feature 011 T005: a code missing from the client's known list would reach the player as INTERNAL.
+  describe("error codes of the enhancement actions (feature 011)", () => {
+    it.each([
+      "NOT_ENOUGH_STONES",
+      "NOT_ENOUGH_PURITY_STONES",
+      "ITEM_NOT_ENHANCEABLE",
+      "ITEM_ALREADY_ENHANCED",
+      "ITEM_NOT_ENHANCED",
+    ])("keeps the %s code of a 409 error body", async (code) => {
+      setup(() => reply(409, errorBody(code)))
+
+      const result = await apiRequest("POST", "/player/actions", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { kind: "api", status: 409, body: { code } },
+      })
+    })
+  })
+
+  describe("typed error details (feature 007 T067)", () => {
+    it("exposes the details of a RUN_ACTIVE error body", async () => {
+      setup(() =>
+        reply(
+          409,
+          errorBody("RUN_ACTIVE", "A run is active.", { runId: "run-1", sameDevice: true })
+        )
+      )
+
+      const result = await apiRequest("POST", "/runs", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: {
+          kind: "api",
+          status: 409,
+          body: { code: "RUN_ACTIVE", details: { runId: "run-1", sameDevice: true } },
+        },
+      })
+    })
+
+    it("exposes the reason of a RUN_NOT_RESUMABLE error body", async () => {
+      setup(() =>
+        reply(409, errorBody("RUN_NOT_RESUMABLE", "Cannot resume.", { reason: "other_device" }))
+      )
+
+      const result = await apiRequest("POST", "/runs/run-1/resume", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { body: { code: "RUN_NOT_RESUMABLE", details: { reason: "other_device" } } },
+      })
+    })
+  })
+
+  describe("X-Device-Key header (feature 007 T018)", () => {
+    const DEVICE_KEY = "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5c"
+    const deviceKeyOf = (config: { headers: { get: (name: string) => unknown } }) =>
+      config.headers.get("X-Device-Key")
+
+    const setupWithProvider = (deviceKeyProvider: () => string | null) => {
+      const fake = createFakeAdapter(() => reply(200, {}))
+      configureApi({
+        tokenStore: createFakeTokenStore(buildTokenSet()),
+        onSessionEnded: vi.fn(),
+        adapter: fake.adapter,
+        deviceKeyProvider,
+      })
+      return fake.calls
+    }
+
+    it("sends the key from the provider on /player, /runs and /dev requests (T067)", async () => {
+      const calls = setupWithProvider(() => DEVICE_KEY)
+
+      await apiRequest("GET", "/player/state", { auth: true })
+      await apiRequest("POST", "/player/actions", { auth: true })
+      await apiRequest("POST", "/runs", { auth: true })
+      await apiRequest("POST", "/runs/run-1/claims", { auth: true })
+      await apiRequest("POST", "/dev/player/reset", { auth: true })
+
+      expect(calls.map(deviceKeyOf)).toEqual(Array(5).fill(DEVICE_KEY))
+    })
+
+    it("sends no key on /auth/*, /health and other requests (T067)", async () => {
+      const calls = setupWithProvider(() => DEVICE_KEY)
+
+      await apiRequest("POST", "/auth/guest")
+      await apiRequest("GET", "/auth/me", { auth: true })
+      await apiRequest("GET", "/health")
+      await apiRequest("GET", "/players")
+
+      expect(calls.map(deviceKeyOf)).toEqual([undefined, undefined, undefined, undefined])
+    })
+
+    it("asks the provider on every request, so a changed key is picked up", async () => {
+      let key = DEVICE_KEY
+      const calls = setupWithProvider(() => key)
+
+      await apiRequest("GET", "/player/state", { auth: true })
+      key = "00000000-0000-4000-8000-000000000000"
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      expect(deviceKeyOf(calls[0])).toBe(DEVICE_KEY)
+      expect(deviceKeyOf(calls[1])).toBe("00000000-0000-4000-8000-000000000000")
+    })
+
+    it("sends no header when the provider has no key yet", async () => {
+      const calls = setupWithProvider(() => null)
+
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      expect(deviceKeyOf(calls[0])).toBeUndefined()
+    })
+
+    it("sends no header when no provider is configured", async () => {
+      const { calls } = setup(() => reply(200, {}))
+
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      expect(deviceKeyOf(calls[0])).toBeUndefined()
+    })
+
+    it("also sends it on the request that is retried after a token refresh", async () => {
+      let meCalls = 0
+      const fake = createFakeAdapter((config) => {
+        if (config.url === "/auth/refresh") return reply(200, pairBody())
+        meCalls += 1
+        return meCalls === 1 ? reply(401, errorBody("TOKEN_EXPIRED")) : reply(200, { ok: 1 })
+      })
+      configureApi({
+        tokenStore: createFakeTokenStore(buildTokenSet()),
+        onSessionEnded: vi.fn(),
+        adapter: fake.adapter,
+        deviceKeyProvider: () => DEVICE_KEY,
+      })
+
+      await apiRequest("GET", "/player/state", { auth: true })
+
+      const retried = fake.calls.filter((call) => call.url === "/player/state")
+      expect(retried).toHaveLength(2)
+      expect(deviceKeyOf(retried[1])).toBe(DEVICE_KEY)
+    })
+  })
+
   describe("early refresh", () => {
     it("refreshes before the request when the token expires in under 30 s", async () => {
       const nearlyExpired = buildTokenSet({
@@ -80,6 +251,7 @@ describe("http layer", () => {
         accessToken: "access-2",
         accessTokenExpiresAt: new Date(NOW.getTime() + 600 * 1000).toISOString(),
         refreshToken: "refresh-2",
+        accountId: "account-1",
       })
     })
 
@@ -241,7 +413,7 @@ describe("http layer", () => {
     )
 
     it.each(["SESSION_INVALID", "SESSION_EXPIRED"] as const)(
-      "a plain auth request answering 401 %s clears the store and ends the session once",
+      "a request answering 401 %s refreshes once first, and the refresh answering it ends the session once",
       async (code) => {
         const { store, onSessionEnded, calls } = setup(() => reply(401, errorBody(code)))
 
@@ -251,9 +423,55 @@ describe("http layer", () => {
         expect(store.current).toBeNull()
         expect(onSessionEnded).toHaveBeenCalledTimes(1)
         expect(onSessionEnded).toHaveBeenCalledWith(code)
-        expect(urlsOf(calls)).toEqual(["/auth/me"])
+        expect(urlsOf(calls)).toEqual(["/auth/me", "/auth/refresh"])
       }
     )
+
+    it("an access token the server rejects with SESSION_INVALID is refreshed and retried, and the session stays", async () => {
+      let meCalls = 0
+      const { store, onSessionEnded, calls } = setup((config) => {
+        if (config.url === "/auth/refresh") return reply(200, pairBody())
+        meCalls += 1
+        return meCalls === 1 ? reply(401, errorBody("SESSION_INVALID")) : reply(200, { ok: 1 })
+      })
+
+      const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(result).toEqual({ ok: true, data: { ok: 1 } })
+      expect(urlsOf(calls)).toEqual(["/auth/me", "/auth/refresh", "/auth/me"])
+      expect(authorizationOf(calls[2])).toBe("Bearer access-2")
+      expect(store.current?.refreshToken).toBe("refresh-2")
+      expect(onSessionEnded).not.toHaveBeenCalled()
+    })
+
+    it("ends the session once, with no loop, when the retried request is rejected again", async () => {
+      const { store, onSessionEnded, calls } = setup((config) =>
+        config.url === "/auth/refresh"
+          ? reply(200, pairBody())
+          : reply(401, errorBody("SESSION_INVALID"))
+      )
+
+      const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(result).toMatchObject({ ok: false, error: { body: { code: "SESSION_INVALID" } } })
+      expect(urlsOf(calls)).toEqual(["/auth/me", "/auth/refresh", "/auth/me"])
+      expect(store.current).toBeNull()
+      expect(onSessionEnded).toHaveBeenCalledTimes(1)
+    })
+
+    it("a bad access token with a refresh that is rejected too ends the session once", async () => {
+      const { store, onSessionEnded, calls } = setup((config) =>
+        config.url === "/auth/refresh"
+          ? reply(401, errorBody("SESSION_INVALID"))
+          : reply(401, errorBody("SESSION_INVALID"))
+      )
+
+      await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(urlsOf(calls)).toEqual(["/auth/me", "/auth/refresh"])
+      expect(store.current).toBeNull()
+      expect(onSessionEnded).toHaveBeenCalledTimes(1)
+    })
 
     it("calls onSessionEnded once for two parallel requests that both get SESSION_INVALID", async () => {
       const { onSessionEnded, store } = setup(() => reply(401, errorBody("SESSION_INVALID")))
@@ -265,15 +483,455 @@ describe("http layer", () => {
       expect(onSessionEnded).toHaveBeenCalledTimes(1)
     })
 
-    it("leaves a newer session alone when an old request fails late", async () => {
-      const { store, onSessionEnded } = setup(async () => {
-        // The player signed in again while this request was in flight.
-        store.current = buildTokenSet({ accessToken: "access-new", refreshToken: "refresh-new" })
-        return reply(401, errorBody("SESSION_INVALID"))
+    /** One request that is answered 401 after `beforeAnswer` changed the store. */
+    const lateAnswer = (options: {
+      initial: Partial<ReturnType<typeof buildTokenSet>>
+      beforeAnswer: (store: FakeTokenStore) => void
+      code?: "TOKEN_EXPIRED" | "SESSION_INVALID"
+    }) => {
+      const store = createFakeTokenStore(buildTokenSet(options.initial))
+      let meCalls = 0
+      const onSessionEnded = vi.fn()
+      const fake = createFakeAdapter((config) => {
+        if (config.url === "/auth/refresh") return reply(200, pairBody())
+        meCalls += 1
+        if (meCalls > 1) return reply(200, { ok: 1 })
+        options.beforeAnswer(store)
+        return reply(401, errorBody(options.code ?? "SESSION_INVALID"))
       })
-      await apiRequest("GET", "/auth/me", { auth: true })
+      configureApi({ tokenStore: store, onSessionEnded, adapter: fake.adapter })
+      return { store, onSessionEnded, calls: fake.calls }
+    }
+
+    it("never replays an old account's late 401 with a newer account's tokens", async () => {
+      const { calls, store, onSessionEnded } = lateAnswer({
+        initial: { accountId: "account-old" },
+        beforeAnswer: (target) => {
+          // The player signed in to another account while this request was in flight.
+          target.current = buildTokenSet({
+            accessToken: "access-new",
+            refreshToken: "refresh-new",
+            accountId: "account-new",
+          })
+        },
+      })
+
+      const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(result).toMatchObject({ ok: false, error: { body: { code: "SESSION_INVALID" } } })
+      expect(urlsOf(calls)).toEqual(["/auth/me"])
       expect(store.current?.refreshToken).toBe("refresh-new")
       expect(onSessionEnded).not.toHaveBeenCalled()
+    })
+
+    it("does not replay a late 401 in the gap where B's tokens are stored but the record still says A", async () => {
+      // The token set carries its own account id, so a stale auth record can't fool the check.
+      const { calls, store, onSessionEnded } = lateAnswer({
+        initial: { accountId: "account-a" },
+        code: "TOKEN_EXPIRED",
+        beforeAnswer: (target) => {
+          target.current = buildTokenSet({ refreshToken: "refresh-b", accountId: "account-b" })
+        },
+      })
+
+      await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(urlsOf(calls)).toEqual(["/auth/me"])
+      expect(store.current?.accountId).toBe("account-b")
+      expect(onSessionEnded).not.toHaveBeenCalled()
+    })
+
+    it("sends the account id of the very set it signs with, even if a sign-in lands right after", async () => {
+      const store = createFakeTokenStore(buildTokenSet({ accountId: "account-a" }))
+      const fake = createFakeAdapter((config) => {
+        // Another tab signs in to B after this request was signed with A's set.
+        store.current = buildTokenSet({ refreshToken: "refresh-b", accountId: "account-b" })
+        return config.url === "/auth/refresh"
+          ? reply(200, pairBody())
+          : reply(401, errorBody("TOKEN_EXPIRED"))
+      })
+      configureApi({ tokenStore: store, onSessionEnded: vi.fn(), adapter: fake.adapter })
+
+      await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(authorizationOf(fake.calls[0])).toBe("Bearer access-1")
+      expect(urlsOf(fake.calls)).toEqual(["/auth/me"])
+    })
+
+    it("early refresh does not adopt another account's set", async () => {
+      const nearlyExpired = buildTokenSet({
+        accessTokenExpiresAt: NOW.toISOString(),
+        accountId: "account-a",
+      })
+      const store = createFakeTokenStore(nearlyExpired)
+      const onSessionEnded = vi.fn()
+      const fake = createFakeAdapter(() => reply(200, { ok: 1 }))
+      configureApi({ tokenStore: store, onSessionEnded, adapter: fake.adapter })
+      Object.defineProperty(navigator, "locks", {
+        value: {
+          request: async (_name: unknown, _options: unknown, callback: () => Promise<unknown>) => {
+            store.current = buildTokenSet({ refreshToken: "refresh-b", accountId: "account-b" })
+            return callback()
+          },
+        },
+        configurable: true,
+      })
+
+      try {
+        const result = await apiRequest("GET", "/auth/me", { auth: true })
+        expect(result.ok).toBe(false)
+      } finally {
+        Reflect.deleteProperty(navigator, "locks")
+      }
+
+      expect(fake.calls).toHaveLength(0)
+      expect(store.current?.accountId).toBe("account-b")
+      expect(onSessionEnded).not.toHaveBeenCalled()
+    })
+
+    it("does not retry a legacy set (no account id) under a rotated set", async () => {
+      const { calls, store, onSessionEnded } = lateAnswer({
+        initial: { accountId: null },
+        beforeAnswer: (target) => {
+          target.current = buildTokenSet({ refreshToken: "refresh-tab", accountId: "account-1" })
+        },
+      })
+
+      await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(urlsOf(calls)).toEqual(["/auth/me"])
+      expect(store.current?.refreshToken).toBe("refresh-tab")
+      expect(onSessionEnded).not.toHaveBeenCalled()
+    })
+
+    it("does not retry a known set under a rotated set of unknown account", async () => {
+      const { calls, onSessionEnded } = lateAnswer({
+        initial: { accountId: "account-1" },
+        beforeAnswer: (target) => {
+          target.current = buildTokenSet({ refreshToken: "refresh-tab", accountId: null })
+        },
+      })
+
+      await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(urlsOf(calls)).toEqual(["/auth/me"])
+      expect(onSessionEnded).not.toHaveBeenCalled()
+    })
+
+    it("refreshes a legacy set normally when nobody rotated it, and the new set gains the id", async () => {
+      const { calls, store } = lateAnswer({
+        initial: { accountId: null },
+        code: "TOKEN_EXPIRED",
+        beforeAnswer: () => undefined,
+      })
+
+      const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(result.ok).toBe(true)
+      expect(urlsOf(calls)).toEqual(["/auth/me", "/auth/refresh", "/auth/me"])
+      expect(store.current?.accountId).toBe("account-1")
+    })
+
+    it("still retries with a set another tab rotated for the same account", async () => {
+      const { calls } = lateAnswer({
+        initial: { accountId: "account-same" },
+        code: "TOKEN_EXPIRED",
+        beforeAnswer: (target) => {
+          target.current = buildTokenSet({
+            accessToken: "access-tab",
+            refreshToken: "refresh-tab",
+            accountId: "account-same",
+          })
+        },
+      })
+
+      const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+      expect(result.ok).toBe(true)
+      expect(authorizationOf(calls[1])).toBe("Bearer access-tab")
+    })
+
+    describe("accounts of joined flights, rotations and retries", () => {
+      const ACCOUNT_B = "account-b"
+      const accountBPair = () =>
+        pairBody({
+          refreshToken: "refresh-b2",
+          account: { ...pairBody().account, id: ACCOUNT_B },
+        })
+      const setB = (target: FakeTokenStore) => {
+        target.current = buildTokenSet({ refreshToken: "refresh-b", accountId: ACCOUNT_B })
+      }
+      const stubLocks = (
+        request: (
+          name: unknown,
+          options: unknown,
+          callback: () => Promise<unknown>
+        ) => Promise<unknown>
+      ) => {
+        Object.defineProperty(navigator, "locks", { value: { request }, configurable: true })
+      }
+
+      afterEach(() => {
+        Reflect.deleteProperty(navigator, "locks")
+      })
+
+      it("pins the retry: an account switched in right after the refresh gets no second request", async () => {
+        const store = createFakeTokenStore(buildTokenSet({ accountId: "account-a" }))
+        const originalSave = store.save
+        store.save = async (tokens) => {
+          await originalSave(tokens)
+          // Another tab signs in to B between the refresh and the retry's token reload.
+          setB(store)
+        }
+        const onSessionEnded = vi.fn()
+        const fake = createFakeAdapter((config) =>
+          config.url === "/auth/refresh"
+            ? reply(200, pairBody({ account: { ...pairBody().account, id: "account-a" } }))
+            : reply(401, errorBody("TOKEN_EXPIRED"))
+        )
+        configureApi({ tokenStore: store, onSessionEnded, adapter: fake.adapter })
+
+        const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+        expect(result).toMatchObject({ ok: false, error: { body: { code: "SESSION_INVALID" } } })
+        expect(urlsOf(fake.calls)).toEqual(["/auth/me", "/auth/refresh"])
+        expect(store.current?.accountId).toBe(ACCOUNT_B)
+        expect(onSessionEnded).not.toHaveBeenCalled()
+      })
+
+      it("retries with the set another tab rotated for the same account", async () => {
+        const store = createFakeTokenStore(buildTokenSet({ accountId: "account-a" }))
+        const originalSave = store.save
+        store.save = async (tokens) => {
+          await originalSave(tokens)
+          // Another tab rotates the same account between the refresh and the retry's reload.
+          store.current = buildTokenSet({
+            accessToken: "access-rotated",
+            refreshToken: "refresh-rotated",
+            accountId: "account-a",
+          })
+        }
+        const onSessionEnded = vi.fn()
+        let meCalls = 0
+        const fake = createFakeAdapter((config) => {
+          if (config.url === "/auth/refresh") {
+            return reply(200, pairBody({ account: { ...pairBody().account, id: "account-a" } }))
+          }
+          meCalls += 1
+          return meCalls === 1 ? reply(401, errorBody("TOKEN_EXPIRED")) : reply(200, { ok: 1 })
+        })
+        configureApi({ tokenStore: store, onSessionEnded, adapter: fake.adapter })
+
+        const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+        expect(result.ok).toBe(true)
+        expect(urlsOf(fake.calls)).toEqual(["/auth/me", "/auth/refresh", "/auth/me"])
+        expect(authorizationOf(fake.calls[2])).toBe("Bearer access-rotated")
+        expect(onSessionEnded).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ["the refreshed account's id", "account-a"],
+        ["no account id", null],
+      ])(
+        "a legacy set's retry fails closed when the store holds another token with %s",
+        async (_label, otherTabAccountId) => {
+          const store = createFakeTokenStore(buildTokenSet({ accountId: null }))
+          const originalSave = store.save
+          store.save = async (tokens) => {
+            await originalSave(tokens)
+            store.current = buildTokenSet({
+              refreshToken: "refresh-other-tab",
+              accountId: otherTabAccountId,
+            })
+          }
+          const onSessionEnded = vi.fn()
+          const fake = createFakeAdapter((config) =>
+            config.url === "/auth/refresh"
+              ? reply(200, pairBody({ account: { ...pairBody().account, id: "account-a" } }))
+              : reply(401, errorBody("TOKEN_EXPIRED"))
+          )
+          configureApi({ tokenStore: store, onSessionEnded, adapter: fake.adapter })
+
+          const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+          expect(result).toMatchObject({ ok: false, error: { body: { code: "SESSION_INVALID" } } })
+          expect(urlsOf(fake.calls)).toEqual(["/auth/me", "/auth/refresh"])
+          expect(onSessionEnded).not.toHaveBeenCalled()
+        }
+      )
+
+      it("early path: does not adopt a joined flight that refreshed another account's set", async () => {
+        const store = createFakeTokenStore(buildTokenSet({ accountId: "account-a" }))
+        store.current = buildTokenSet({
+          accountId: "account-a",
+          accessTokenExpiresAt: NOW.toISOString(),
+        })
+        const onSessionEnded = vi.fn()
+        const fake = createFakeAdapter((config) =>
+          config.url === "/auth/refresh" ? reply(200, accountBPair()) : reply(200, { ok: 1 })
+        )
+        configureApi({ tokenStore: store, onSessionEnded, adapter: fake.adapter })
+        let openGate: () => void = () => undefined
+        const gate = new Promise<void>((resolve) => {
+          openGate = resolve
+        })
+        stubLocks(async (_name, _options, callback) => {
+          await gate
+          setB(store)
+          return callback()
+        })
+        // A flight with no set behind it; the request below signs as A and joins it.
+        const flight = refreshTokens()
+        const pending = apiRequest("GET", "/auth/me", { auth: true })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        openGate()
+        const result = await pending
+        await flight
+
+        expect(result.ok).toBe(false)
+        expect(urlsOf(fake.calls)).toEqual(["/auth/refresh"])
+        expect(onSessionEnded).not.toHaveBeenCalled()
+      })
+
+      it("response path: does not retry with a joined flight that refreshed another account's set", async () => {
+        const store = createFakeTokenStore(buildTokenSet({ accountId: "account-a" }))
+        const onSessionEnded = vi.fn()
+        let openGate: () => void = () => undefined
+        const gate = new Promise<void>((resolve) => {
+          openGate = resolve
+        })
+        let started = false
+        const fake = createFakeAdapter((config) => {
+          if (config.url === "/auth/refresh") return reply(200, accountBPair())
+          if (started) return reply(200, { ok: 1 })
+          started = true
+          // A flight with no set behind it starts while B is stored; then A is back.
+          setB(store)
+          void refreshTokens()
+          store.current = buildTokenSet({ accountId: "account-a" })
+          setTimeout(openGate, 0)
+          return reply(401, errorBody("TOKEN_EXPIRED"))
+        })
+        configureApi({ tokenStore: store, onSessionEnded, adapter: fake.adapter })
+        stubLocks(async (_name, _options, callback) => {
+          await gate
+          setB(store)
+          return callback()
+        })
+
+        const result = await apiRequest("GET", "/auth/me", { auth: true })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+
+        expect(result.ok).toBe(false)
+        expect(urlsOf(fake.calls)).toEqual(["/auth/me", "/auth/refresh"])
+        expect(store.current?.accountId).toBe(ACCOUNT_B)
+        expect(onSessionEnded).not.toHaveBeenCalled()
+      })
+
+      it("response path: a set of another account stored while waiting for the lock fails closed", async () => {
+        const { calls, store, onSessionEnded } = setup(
+          () => reply(401, errorBody("TOKEN_EXPIRED")),
+          buildTokenSet({ accountId: "account-a" })
+        )
+        stubLocks(async (_name, _options, callback) => {
+          setB(store)
+          return callback()
+        })
+
+        const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+        expect(result).toMatchObject({ ok: false, error: { body: { code: "SESSION_INVALID" } } })
+        expect(urlsOf(calls)).toEqual(["/auth/me"])
+        expect(store.current?.accountId).toBe(ACCOUNT_B)
+        expect(onSessionEnded).not.toHaveBeenCalled()
+      })
+
+      it("response path: checks the stored set before asking for the refresh lock", async () => {
+        const { calls, onSessionEnded } = lateAnswer({
+          initial: { accountId: "account-a" },
+          code: "TOKEN_EXPIRED",
+          beforeAnswer: setB,
+        })
+        const request = vi.fn(
+          async (_name: unknown, _options: unknown, callback: () => Promise<unknown>) => callback()
+        )
+        stubLocks(request)
+
+        const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+        // The original 401 is returned: no refresh was attempted for B's set.
+        expect(result).toMatchObject({ ok: false, error: { body: { code: "TOKEN_EXPIRED" } } })
+        expect(request).not.toHaveBeenCalled()
+        expect(urlsOf(calls)).toEqual(["/auth/me"])
+        expect(onSessionEnded).not.toHaveBeenCalled()
+      })
+
+      it("does not retry a legacy set under another legacy set", async () => {
+        const { calls, store, onSessionEnded } = lateAnswer({
+          initial: { accountId: null },
+          code: "TOKEN_EXPIRED",
+          beforeAnswer: (target) => {
+            target.current = buildTokenSet({ refreshToken: "refresh-tab", accountId: null })
+          },
+        })
+
+        await apiRequest("GET", "/auth/me", { auth: true })
+
+        expect(urlsOf(calls)).toEqual(["/auth/me"])
+        expect(store.current?.refreshToken).toBe("refresh-tab")
+        expect(onSessionEnded).not.toHaveBeenCalled()
+      })
+
+      it("after an early refresh of a legacy set, a TOKEN_EXPIRED retries under the new account id", async () => {
+        const store = createFakeTokenStore(
+          buildTokenSet({ accountId: null, accessTokenExpiresAt: NOW.toISOString() })
+        )
+        let meCalls = 0
+        const fake = createFakeAdapter((config) => {
+          if (config.url === "/auth/refresh") return reply(200, pairBody())
+          meCalls += 1
+          if (meCalls > 1) return reply(200, { ok: 1 })
+          // Another tab rotates the set of the very account the early refresh just labelled.
+          store.current = buildTokenSet({
+            accessToken: "access-tab",
+            refreshToken: "refresh-tab",
+            accountId: "account-1",
+          })
+          return reply(401, errorBody("TOKEN_EXPIRED"))
+        })
+        configureApi({ tokenStore: store, onSessionEnded: vi.fn(), adapter: fake.adapter })
+
+        const result = await apiRequest("GET", "/auth/me", { auth: true })
+
+        expect(result.ok).toBe(true)
+        expect(urlsOf(fake.calls)).toEqual(["/auth/refresh", "/auth/me", "/auth/me"])
+        expect(authorizationOf(fake.calls[2])).toBe("Bearer access-tab")
+      })
+    })
+
+    it("calls onSessionEnded once when a staggered request answers after the session ended", async () => {
+      let releaseSecond: () => void = () => undefined
+      const secondMayAnswer = new Promise<void>((resolve) => {
+        releaseSecond = resolve
+      })
+      let meCalls = 0
+      const { store, onSessionEnded, calls } = setup(async (config) => {
+        if (config.url === "/auth/refresh") return reply(401, errorBody("SESSION_INVALID"))
+        meCalls += 1
+        if (meCalls === 2) await secondMayAnswer
+        return reply(401, errorBody("SESSION_INVALID"))
+      })
+
+      const first = apiRequest("GET", "/auth/me", { auth: true })
+      const second = apiRequest("GET", "/auth/me", { auth: true })
+      await first
+      expect(store.current).toBeNull()
+      releaseSecond()
+      await second
+
+      expect(urlsOf(calls).filter((url) => url === "/auth/refresh")).toHaveLength(1)
+      expect(onSessionEnded).toHaveBeenCalledTimes(1)
     })
   })
 })

@@ -4,11 +4,7 @@ import {
   loadAuthRecord,
   updateAuthRecord,
   createPreferencesTokenStore,
-  loadSave,
-  persistSave,
-  wipeSave,
 } from "@/composables/usePersistence"
-import { createEmptySave } from "@/types/save"
 import type { AccountDto } from "@/types/api"
 import type { TokenSetV1 } from "@/types/auth"
 
@@ -16,7 +12,7 @@ const AUTH_KEY = "gem-survivor.auth.v1"
 const TOKENS_KEY = "gem-survivor.tokens.v1"
 const PENDING_KEY = "gem-survivor.pending-logout.v1"
 
-const DEFAULT_RECORD = { version: 1, welcomeSeen: false, account: null, endedReason: null }
+const DEFAULT_RECORD = { version: 1, guestReminderSeen: false, account: null, endedReason: null }
 
 const guestAccount: AccountDto = {
   id: "account-1",
@@ -24,6 +20,7 @@ const guestAccount: AccountDto = {
   email: null,
   emailVerified: false,
   createdAt: "2026-10-13T10:00:00.000Z",
+  hasProgress: false,
 }
 
 const tokenSet: TokenSetV1 = {
@@ -31,6 +28,7 @@ const tokenSet: TokenSetV1 = {
   accessToken: "access-1",
   accessTokenExpiresAt: "2026-10-13T10:10:00.000Z",
   refreshToken: "refresh-1",
+  accountId: "account-1",
 }
 
 const setRaw = (key: string, value: string) => Preferences.set({ key, value })
@@ -46,46 +44,101 @@ describe("loadAuthRecord", () => {
     expect(await loadAuthRecord()).toEqual(DEFAULT_RECORD)
   })
 
+  it("keeps hasProgress, and treats a missing or invalid value as true (research R11)", async () => {
+    await setRaw(
+      AUTH_KEY,
+      JSON.stringify({ ...DEFAULT_RECORD, account: { ...guestAccount, hasProgress: true } })
+    )
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(true)
+
+    await setRaw(
+      AUTH_KEY,
+      JSON.stringify({ ...DEFAULT_RECORD, account: { ...guestAccount, hasProgress: false } })
+    )
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(false)
+
+    const { hasProgress: _omitted, ...legacyAccount } = guestAccount
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, account: legacyAccount }))
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(true)
+
+    await setRaw(
+      AUTH_KEY,
+      JSON.stringify({ ...DEFAULT_RECORD, account: { ...guestAccount, hasProgress: "no" } })
+    )
+    expect((await loadAuthRecord()).account?.hasProgress).toBe(true)
+  })
+
   it("drops an account with an empty id but keeps the other fields", async () => {
     await setRaw(
       AUTH_KEY,
       JSON.stringify({
         version: 1,
-        welcomeSeen: true,
+        guestReminderSeen: true,
         account: { ...guestAccount, id: "" },
         endedReason: "expired",
       })
     )
     expect(await loadAuthRecord()).toEqual({
       version: 1,
-      welcomeSeen: true,
+      guestReminderSeen: true,
       account: null,
       endedReason: "expired",
     })
   })
 
+  it.each([
+    ["expired", "expired"],
+    ["invalid", "invalid"],
+    ["guest", "guest"],
+    ["revoked", null],
+    [42, null],
+    [null, null],
+  ])("normalizes endedReason %j to %j", async (stored, expected) => {
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, endedReason: stored }))
+    expect((await loadAuthRecord()).endedReason).toBe(expected)
+  })
+
   it("reads from the documented key", async () => {
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, guestReminderSeen: true }))
+    expect((await loadAuthRecord()).guestReminderSeen).toBe(true)
+  })
+
+  // Feature 007 T045 (FR-019, research R11): the welcome screen is gone with its flag.
+  it("defaults guestReminderSeen to false, and to false for a value that is not true", async () => {
+    expect((await loadAuthRecord()).guestReminderSeen).toBe(false)
+    await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, guestReminderSeen: "yes" }))
+    expect((await loadAuthRecord()).guestReminderSeen).toBe(false)
+  })
+
+  it("ignores a welcomeSeen left by feature 006, and drops it on the next write", async () => {
     await setRaw(AUTH_KEY, JSON.stringify({ ...DEFAULT_RECORD, welcomeSeen: true }))
-    expect((await loadAuthRecord()).welcomeSeen).toBe(true)
+    expect(await loadAuthRecord()).toEqual(DEFAULT_RECORD)
+    expect("welcomeSeen" in (await loadAuthRecord())).toBe(false)
+
+    await updateAuthRecord({ guestReminderSeen: true })
+    expect(JSON.parse((await getRaw(AUTH_KEY)) ?? "null")).toEqual({
+      ...DEFAULT_RECORD,
+      guestReminderSeen: true,
+    })
   })
 })
 
 describe("updateAuthRecord", () => {
   it("writes under the documented key", async () => {
-    await updateAuthRecord({ welcomeSeen: true })
+    await updateAuthRecord({ guestReminderSeen: true })
     expect(JSON.parse((await getRaw(AUTH_KEY)) ?? "null")).toEqual({
       ...DEFAULT_RECORD,
-      welcomeSeen: true,
+      guestReminderSeen: true,
     })
   })
 
   it("re-reads before writing, so another tab's change is kept", async () => {
     await setRaw(
       AUTH_KEY,
-      JSON.stringify({ ...DEFAULT_RECORD, welcomeSeen: false, account: guestAccount })
+      JSON.stringify({ ...DEFAULT_RECORD, guestReminderSeen: false, account: guestAccount })
     )
-    const result = await updateAuthRecord({ welcomeSeen: true })
-    expect(result).toEqual({ ...DEFAULT_RECORD, welcomeSeen: true, account: guestAccount })
+    const result = await updateAuthRecord({ guestReminderSeen: true })
+    expect(result).toEqual({ ...DEFAULT_RECORD, guestReminderSeen: true, account: guestAccount })
     expect(await loadAuthRecord()).toEqual(result)
   })
 })
@@ -100,6 +153,17 @@ describe("createPreferencesTokenStore", () => {
 
   it("loads null when empty", async () => {
     expect(await createPreferencesTokenStore().load()).toBeNull()
+  })
+
+  it("loads a legacy set without an account id as unknown", async () => {
+    const { accountId: _dropped, ...legacy } = tokenSet
+    await setRaw(TOKENS_KEY, JSON.stringify(legacy))
+    expect(await createPreferencesTokenStore().load()).toEqual({ ...tokenSet, accountId: null })
+  })
+
+  it.each([42, "", null, {}])("loads a set with an invalid account id (%j) as unknown", async (bad) => {
+    await setRaw(TOKENS_KEY, JSON.stringify({ ...tokenSet, accountId: bad }))
+    expect(await createPreferencesTokenStore().load()).toEqual({ ...tokenSet, accountId: null })
   })
 
   it.each(["accessToken", "accessTokenExpiresAt", "refreshToken"] as const)(
@@ -143,30 +207,20 @@ describe("createPreferencesTokenStore", () => {
   })
 })
 
-describe("save isolation", () => {
-  it("wipeSave leaves all three auth keys in place", async () => {
+// Feature 007 T026: there is no save to isolate from anymore (SaveFileV1 is retired); the old
+// "save isolation" cases that called persistSave, loadSave and wipeSave are deleted. What is left to
+// guard is that the auth writes leave the legacy save key (read only by T050) alone.
+describe("legacy save isolation", () => {
+  it("auth writes leave the legacy save key as it was", async () => {
+    const legacySave = JSON.stringify({ version: 1, gold: 321, diamonds: 7 })
+    await setRaw("gem-survivor.save.v1", legacySave)
+
     const store = createPreferencesTokenStore()
     await store.save(tokenSet)
     await store.addPendingRevocation("r1")
-    await updateAuthRecord({ welcomeSeen: true })
-    await persistSave({ ...createEmptySave(), gold: 5 })
+    await updateAuthRecord({ guestReminderSeen: true, account: guestAccount })
+    await store.clear()
 
-    await wipeSave()
-
-    expect(await getRaw(AUTH_KEY)).not.toBeNull()
-    expect(await getRaw(TOKENS_KEY)).not.toBeNull()
-    expect(await getRaw(PENDING_KEY)).not.toBeNull()
-    expect((await loadSave()).gold).toBe(0)
-  })
-
-  it("loadSave of an existing V1 save is unchanged when the auth keys exist (SC-007)", async () => {
-    const save = { ...createEmptySave(), gold: 321, diamonds: 7 }
-    await persistSave(save)
-    const before = await loadSave()
-
-    await createPreferencesTokenStore().save(tokenSet)
-    await updateAuthRecord({ welcomeSeen: true, account: guestAccount })
-
-    expect(await loadSave()).toEqual(before)
+    expect(await getRaw("gem-survivor.save.v1")).toBe(legacySave)
   })
 })

@@ -1,4 +1,3 @@
-import type { Player } from "@/game/entities/Player"
 import type { WeaponType } from "@/types/item"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 
@@ -7,18 +6,19 @@ import type { BasicAttackStats } from "@/data/basicAttack.config"
  *
  * Each entry pairs a hero archetype with the weapon family it specialises in.
  * When the player walks into a run with a matching hero/weapon combo, the
- * synergy fires and either mutates the BasicAttack stats (e.g. extra pierce
- * or projectile count) or buffs the player's attack speed directly.
+ * synergy fires and mutates the BasicAttack stats (extra pierce, projectile
+ * count or sweep radius). A synergy changes how the attack behaves and never
+ * a player stat, so in-run stats always equal the stats panel.
  *
  * Tuning:
  *   archer + bow   →  +1 pierce per arrow.
- *   warrior + sword → +20% attack speed (faster sweeps).
+ *   warrior + sword → +30% sword hit radius (140 → 182 px).
  *   mage + staff   →  +1 lightning bolt (chain to a second target).
  */
 const SYNERGY_TABLE: ReadonlyArray<{
   heroId: string
   weaponType: WeaponType
-  apply: (stats: BasicAttackStats, player: Player) => void
+  apply: (stats: BasicAttackStats) => void
   label: string
 }> = [
   {
@@ -32,9 +32,9 @@ const SYNERGY_TABLE: ReadonlyArray<{
   {
     heroId: "warrior",
     weaponType: "sword",
-    label: "Warrior + Sword → +20% attack speed",
-    apply: (_stats, player) => {
-      player.attackSpeed *= 1.2
+    label: "Warrior + Sword → +30% hit radius",
+    apply: (stats) => {
+      stats.range *= 1.3
     },
   },
   {
@@ -48,19 +48,18 @@ const SYNERGY_TABLE: ReadonlyArray<{
 ]
 
 /**
- * Mutates `stats` and `player` in place when a synergy matches.
+ * Mutates `stats` in place when a synergy matches.
  * Returns the human-readable label for debug logging, or null on no match.
  */
 export const applyHeroWeaponSynergy = (
   heroId: string,
   weaponType: WeaponType,
-  stats: BasicAttackStats,
-  player: Player
+  stats: BasicAttackStats
 ): string | null => {
   const hit = SYNERGY_TABLE.find(
     (entry) => entry.heroId === heroId && entry.weaponType === weaponType
   )
   if (!hit) return null
-  hit.apply(stats, player)
+  hit.apply(stats)
   return hit.label
 }

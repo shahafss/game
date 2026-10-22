@@ -15,6 +15,8 @@ interface WorkflowStep {
   "continue-on-error"?: unknown
   uses?: string
   run?: string
+  env?: Record<string, unknown>
+  "working-directory"?: string
   with?: Record<string, unknown>
 }
 
@@ -31,6 +33,10 @@ interface WorkflowJob {
   if?: string
   "continue-on-error"?: unknown
   env?: Record<string, unknown>
+  services?: Record<
+    string,
+    { image?: string; env?: Record<string, unknown>; ports?: string[]; options?: string }
+  >
   defaults?: { run?: { "working-directory"?: string } }
   strategy?: {
     "fail-fast"?: boolean
@@ -43,6 +49,7 @@ interface Workflow {
   name?: string
   on?: Record<string, unknown>
   permissions?: Record<string, unknown>
+  env?: Record<string, unknown>
   concurrency?: { group?: string; "cancel-in-progress"?: boolean }
   jobs?: Record<string, WorkflowJob>
 }
@@ -182,6 +189,71 @@ describe("CI workflow (US1)", () => {
     expect(uploadStep.with?.path).toBe("cypress/screenshots")
     expect(uploadStep.with?.["retention-days"]).toBe(7)
     expect(uploadStep.with?.["if-no-files-found"]).toBe("ignore")
+  })
+
+  it("(d2) runs the e2e suite against a real server on Postgres 17 (feature 007, R14)", () => {
+    const { workflow } = loadWorkflow()
+    const e2e = getJob(workflow, "e2e")
+    const steps = getSteps(e2e)
+
+    expect(e2e.services?.postgres?.image).toBe("postgres:17-alpine")
+    expect(e2e.services?.postgres?.ports).toEqual(["5432:5432"])
+    expect(e2e.services?.postgres?.options).toContain("--health-cmd")
+
+    const serverInstallIndex = indexOfStep(steps, runsCommand("npm --prefix server ci"))
+    const serverBuildIndex = indexOfStep(steps, runsCommand("npm --prefix server run build"))
+    const startIndex = indexOfStep(steps, (step) => /node dist\/main\.js/.test(step.run ?? ""))
+    const waitIndex = indexOfStep(steps, (step) => /\/health/.test(step.run ?? ""))
+    const suiteIndex = indexOfStep(steps, runsCommand("npm run test:e2e:ci"))
+    const rootInstallIndex = indexOfStep(steps, runsCommand("npm ci"))
+
+    expect(serverInstallIndex, "server npm ci").toBeGreaterThan(rootInstallIndex)
+    expect(serverBuildIndex, "server build after install").toBeGreaterThan(serverInstallIndex)
+    expect(startIndex, "server start after build").toBeGreaterThan(serverBuildIndex)
+    expect(waitIndex, "health wait after start").toBeGreaterThan(startIndex)
+    expect(suiteIndex, "suite after health wait").toBeGreaterThan(waitIndex)
+
+    const startStep = steps[startIndex]
+    expect(startStep["working-directory"]).toBe("server")
+    expect(startStep.run).toContain("openssl rand -hex 32")
+    expect(startStep.run).toMatch(/node dist\/main\.js[^\n]*&\s*$/m)
+    const startEnv = startStep.env ?? {}
+    expect(String(startEnv.DATABASE_URL)).toContain("@localhost:5432/")
+    expect(String(startEnv.ALLOWED_ORIGINS)).toBe("http://localhost:5173")
+    expect(String(startEnv.PUBLIC_BASE_URL)).toBe("http://localhost:5173")
+    expect(String(startEnv.DEV_TOOLS)).toBe("1")
+    expect(String(startEnv.RATE_LIMIT_PROFILE)).toBe("test")
+    expect(String(startEnv.NODE_ENV)).toBe("test")
+    expect(String(startEnv.PORT)).toBe("3000")
+
+    // The secret is made in the job, never committed.
+    expect(startEnv).not.toHaveProperty("JWT_ACCESS_SECRET")
+    expect(e2e.env ?? {}).not.toHaveProperty("JWT_ACCESS_SECRET")
+    expect(workflow.env ?? {}).not.toHaveProperty("JWT_ACCESS_SECRET")
+    expect(startStep.run).toContain('echo "::add-mask::$JWT_ACCESS_SECRET"')
+    expect(startStep.run).toMatch(/\$!/)
+    expect(startStep.run).toContain("server.pid")
+
+    const cypressVerifyIndex = indexOfStep(steps, runsCommand("npx cypress verify"))
+    expect(serverInstallIndex, "server install after cypress verify").toBeGreaterThan(cypressVerifyIndex)
+
+    const waitRun = steps[waitIndex].run ?? ""
+    expect(waitRun).toContain("60")
+    expect(waitRun).toContain("curl -fsS --max-time 2")
+    expect(waitRun).toContain("kill -0")
+    expect(waitRun).toContain("server.pid")
+    expect(waitRun).toContain("server.log")
+
+    const setupNode = steps.find(usesAction("actions/setup-node@v7"))
+    const cachePaths = String(setupNode?.with?.["cache-dependency-path"] ?? "").split(/\s+/)
+    expect(cachePaths).toEqual(expect.arrayContaining(["package-lock.json", "server/package-lock.json"]))
+
+    // The server log is printed after a failed suite.
+    const logIndex = indexOfStep(
+      steps,
+      (step) => step.if === "failure()" && /cat /.test(step.run ?? "")
+    )
+    expect(logIndex, "server log step").toBeGreaterThan(suiteIndex)
   })
 
   it("(e) checks out, sets up Node from .nvmrc with the npm cache, then installs in every job", () => {

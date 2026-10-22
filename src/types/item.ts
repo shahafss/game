@@ -2,7 +2,13 @@ import type { ItemId } from "@/types/ids"
 import type { StatBlock } from "@/types/character"
 
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary"
-export type EquipSlot = "weapon" | "armor" | "amulet" | "ring"
+export type EquipSlot = "weapon" | "armor" | "helmet" | "gloves" | "boots" | "amulet" | "ring"
+
+/**
+ * Look of armor-like gear (armor, helmet, gloves, boots). Each theme belongs to one hero (see
+ * GEAR_THEME_HERO in src/data/items.catalog.ts). Descriptive only: it never changes stats.
+ */
+export type GearTheme = "plate" | "leather" | "cloth"
 
 /**
  * Discriminator for the modular Basic Attack system. Each weapon item declares
@@ -24,9 +30,17 @@ export const RARITIES: readonly Rarity[] = [
   "legendary",
 ] as const
 
-export const EQUIP_SLOTS: readonly EquipSlot[] = ["weapon", "armor", "amulet", "ring"] as const
+export const EQUIP_SLOTS: readonly EquipSlot[] = [
+  "weapon",
+  "armor",
+  "helmet",
+  "gloves",
+  "boots",
+  "amulet",
+  "ring",
+] as const
 
-export const MAX_ITEM_LEVEL = 10
+export const MAX_ITEM_LEVEL = 15
 export const MIN_ITEM_LEVEL = 0
 
 export interface ItemBase {
@@ -37,6 +51,35 @@ export interface ItemBase {
   icon?: string
   /** Required for slot==="weapon", undefined otherwise. */
   weaponType?: WeaponType
+  /**
+   * Required for armor, helmet, gloves and boots; absent otherwise. Catalog only: never stored
+   * on an Item.
+   */
+  theme?: GearTheme
+}
+
+/**
+ * The 12 option kinds a stone can roll on an item (feature 011, FR-004). Six raise the hero's
+ * stats, six act in the run.
+ */
+export type ItemOptionKind =
+  | "atkPct"
+  | "hpPct"
+  | "defPct"
+  | "attackSpeedPct"
+  | "moveSpeedPct"
+  | "pickupRadiusPct"
+  | "critChance"
+  | "critDmg"
+  | "lifesteal"
+  | "freezeChance"
+  | "goldBonus"
+  | "skillCooldown"
+
+/** One rolled option. `value` is in the option table's units: percent, or points for crit. */
+export interface ItemOption {
+  kind: ItemOptionKind
+  value: number
 }
 
 export interface Item {
@@ -49,6 +92,11 @@ export interface Item {
   investedDiamonds: number
   /** Mirrored from the item's catalog entry on creation. Undefined for non-weapons. */
   weaponType?: WeaponType
+  /**
+   * Options rolled by an enhancement stone (1-3 entries, distinct kinds). Absent or empty means
+   * the item is not enhanced.
+   */
+  options?: readonly ItemOption[]
 }
 
 export const isItemMaxLevel = (item: Item): boolean => item.level >= MAX_ITEM_LEVEL

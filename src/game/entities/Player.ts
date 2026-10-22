@@ -1,46 +1,33 @@
 import * as Phaser from "phaser"
 import type { CharacterStats, StatBlock } from "@/types/character"
-import type { EquipSlot, Item, WeaponType } from "@/types/item"
-import type { ItemId } from "@/types/ids"
+import type { Item, WeaponType } from "@/types/item"
 import {
   buildPlayerLayers,
   tintForRarity,
   type BuiltLayers,
-  type PlayerLayer,
 } from "@/game/entities/player/PlayerLayers"
 import { PlayerAnimator } from "@/game/entities/player/PlayerAnimator"
-import { getGlowConfig, getGlowTierKey, type GlowTierKey } from "@/styles/tokens"
-
-/**
- * Slot whose enhancement level participates in the glow system.
- * Jewelry (ring, amulet) is intentionally excluded — see `updateAppearance`.
- * Weapon slot was removed along with the procedural weapon layer; the PNG
- * sprite handles its own visual, so only armor participates here.
- */
-type GlowSlot = "armor"
-
-/**
- * Per-tier pulse ranges for the additive aura sprite.
- *  - `scaleMul`  → end-of-pulse multiplier on the layer's `baseScale`.
- *  - `alphaMin`  → starting alpha (also the trough of the pulse).
- *  - `alphaMax`  → end-of-pulse alpha.
- *  - `duration`  → ms for one half of the yoyo (lower = faster pulse).
- *
- * Pulse intensity and frequency both ramp up with tier so a +10 weapon feels
- * dramatically more "alive" than a +1 one.
- */
-const GLOW_PULSE: Record<
-  GlowTierKey,
-  { scaleMul: number; alphaMin: number; alphaMax: number; duration: number } | null
-> = {
-  none: null,
-  tier1: { scaleMul: 1.1, alphaMin: 0.5, alphaMax: 0.7, duration: 1100 },
-  tier2: { scaleMul: 1.15, alphaMin: 0.55, alphaMax: 0.78, duration: 850 },
-  tier3: { scaleMul: 1.2, alphaMin: 0.6, alphaMax: 0.86, duration: 650 },
-  tier4: { scaleMul: 1.3, alphaMin: 0.65, alphaMax: 0.95, duration: 480 },
-}
+import {
+  HeroItemGlow,
+  WEAPON_SPRITE_SCALE,
+  buildArmorGlowContainer,
+} from "@/game/entities/player/HeroItemGlow"
+import {
+  heroItemGlowKey,
+  auraKeyFor,
+  resolveAppearanceItems,
+  type EquippedSnapshot,
+} from "@/game/entities/playerAppearance"
+import { getAuraStep } from "@/styles/tokens"
+import { heroAuraStepFor } from "@/data/heroAura.rules"
 
 const GLOW_TEXTURE_KEY = "glow_mask"
+/** Pixel size of the generated `glow_mask` texture (RunScene.buildGlowMaskTexture), used by the aura. */
+const GLOW_TEXTURE_SIZE = 64
+/** The hero's approximate height in pixels; the aura scale is a multiple of it. */
+const HERO_AURA_BASE_SIZE = 44
+/** Local-container position of the aura sprite, at the hero's centre. */
+const HERO_AURA_Y = -4
 
 // Tight torso-only hitbox — the player should not take damage from enemies
 // grazing their visual "edge".  13 px ≈ the warrior's chest/belt region.
@@ -60,21 +47,10 @@ const WEAPON_TYPE_TEXTURE: Partial<Record<WeaponType, string>> = {
 /** Local-container offset placing the weapon at the warrior's right-hand grip. */
 const WEAPON_HAND_X = 16
 const WEAPON_HAND_Y = -6
-/**
- * PNGs are 256×256 icon assets. 0.3 → ~77px which is ~1.75× the player body
- * height (44px), giving a clearly visible held-weapon silhouette without
- * dwarfing the character. Tune downward if it feels too large in practice.
- */
-const WEAPON_SPRITE_SCALE = 0.3
 /** Subtle breathing range — keeps the weapon "alive" without distracting from combat. */
 const WEAPON_SWAY_Y_DELTA = 1.6
 const WEAPON_SWAY_ROT = 0.07
 const WEAPON_SWAY_DURATION_MS = 1400
-
-export interface EquippedSnapshot {
-  inventory: readonly Item[]
-  equipped: Partial<Record<EquipSlot, ItemId>>
-}
 
 /**
  * Modular warrior (M5 Phase 1 — Paper Doll).
@@ -126,17 +102,23 @@ export class Player {
   private currentWeaponTextureKey: string | null = null
 
   /**
-   * Dirty-check key: encodes equipped weapon + armor IDs and their levels.
-   * `updateAppearance` early-exits when the key is unchanged so the glow
-   * sprite/tween churn is never triggered by no-op equipment refreshes.
-   *
-   * Format: `w:<id>:<level>|a:<id>:<level>` (or `w:-` / `a:-` when empty).
+   * Holds the armor layer's primitives so one Glow filter can outline them as a whole. Sized
+   * before any filter is enabled (see {@link buildArmorGlowContainer}).
+   */
+  private readonly armorContainer: Phaser.GameObjects.Container
+  /** The weapon and armor outline filters (feature 010, research R12). */
+  private readonly itemGlow: HeroItemGlow
+  /**
+   * Dirty-check key of the weapon and armor outline: the two glow steps (see `heroItemGlowKey`).
+   * The filters are rebuilt only when it changes, never by no-op equipment refreshes.
    */
   private lastGlowKey = ""
-  /** Active additive aura sprite per slot. Destroyed before each re-application. */
-  private readonly glowSprites = new Map<GlowSlot, Phaser.GameObjects.Sprite>()
-  /** Active pulse tween per slot. Stopped + removed before each re-application. */
-  private readonly glowTweens = new Map<GlowSlot, Phaser.Tweens.Tween>()
+
+  /** Dirty key of the hero aura (feature 010): the aura step, empty without one. */
+  private lastAuraKey = ""
+  /** The single additive hero aura sprite, behind every layer. */
+  private auraSprite: Phaser.GameObjects.Sprite | null = null
+  private auraTween: Phaser.Tweens.Tween | null = null
 
   constructor(
     scene: Phaser.Scene,
@@ -160,11 +142,14 @@ export class Player {
     this.layers = buildPlayerLayers(scene, heroId)
     this.animator = new PlayerAnimator(scene, this.layers)
 
+    // The armor primitives live in their own sub-container, in the armor's depth slot (between
+    // body and head), so a single filter outlines the armor as a whole.
+    this.armorContainer = buildArmorGlowContainer(scene, this.layers.armor)
     this.container = scene.add.container(
       x,
       y,
-      this.layers.all.flatMap(
-        (layer) => layer.children
+      this.layers.all.flatMap((layer) =>
+        layer === this.layers.armor ? [this.armorContainer] : layer.children
       ) as unknown as Phaser.GameObjects.GameObject[]
     )
     this.container.setDepth(10)
@@ -195,6 +180,8 @@ export class Player {
       yoyo: true,
       repeat: -1,
     })
+
+    this.itemGlow = new HeroItemGlow(scene, this.weaponSprite, this.armorContainer)
 
     this.animator.initWeaponSprite(
       this.weaponSprite,
@@ -259,6 +246,16 @@ export class Player {
   }
 
   /**
+   * Heals by `amount`, never above `maxHp`. Returns whether the integer HP changed, so the caller
+   * knows when to tell the HUD.
+   */
+  heal(amount: number): boolean {
+    const before = Math.round(this.hp)
+    this.hp = Math.min(this.maxHp, this.hp + amount)
+    return Math.round(this.hp) !== before
+  }
+
+  /**
    * Re-apply stats from the composable. Preserves current HP ratio when
    * max HP shifts so gear upgrades mid-run feel natural.
    */
@@ -283,130 +280,89 @@ export class Player {
    * paper-doll's visual contract:
    *
    *   - body:   ALWAYS visible (warrior's torso/belt/face).
-   *   - boots:  visible only when an amulet is equipped (tinted to its rarity).
+   *   - boots:  visible only when boots are equipped (tinted to their rarity).
    *   - armor:  visible only when an armor item is equipped.
-   *   - head:   visible only when a ring is equipped (helm).
+   *   - head:   visible only when a helmet is equipped (tinted to its rarity).
    *   - weapon: visible only when a weapon is equipped.
+   *   - amulet, ring and gloves drive no layer.
    *
-   * Glow rules (M14):
-   *   - Only `weapon` and `armor` slots receive enhancement glows.
-   *   - Ring and amulet are **jewelry** — explicitly excluded from glow.
-   *   - Dirty-check via `lastGlowKey` prevents redundant sprite/tween churn;
+   * Glow rules (feature 010, research R12):
+   *   - Only the `weapon` and `armor` get an outline, each in its own level's step from +6.
+   *   - Ring, amulet, helmet, gloves and boots never glow on the hero.
+   *   - Dirty-check via `lastGlowKey` prevents redundant filter/tween churn;
    *     visibility / tint writes are always performed (they are cheap).
    *
    * This runs ONLY on state changes (via the subscribe() firehose),
    * never per-frame.
    */
   updateAppearance(snapshot: EquippedSnapshot): void {
-    const inv = snapshot.inventory
-
-    const weaponItem = lookupEquipped(inv, snapshot.equipped.weapon)
-    const armorItem = lookupEquipped(inv, snapshot.equipped.armor)
-    const amuletItem = lookupEquipped(inv, snapshot.equipped.amulet)
-    const ringItem = lookupEquipped(inv, snapshot.equipped.ring)
+    const { weapon: weaponItem, armor: armorItem, head, boots } = resolveAppearanceItems(snapshot)
 
     // ── Visibility + tint (cheap property writes — always run) ───────────
     this.applyLayer(armorItem, this.layers.armor)
-    this.applyLayer(amuletItem, this.layers.boots)
-    this.applyLayer(ringItem, this.layers.head)
+    this.applyLayer(boots, this.layers.boots)
+    this.applyLayer(head, this.layers.head)
 
     // Resolve equipped weapon → PNG sprite. Weapon layer is gone; the sprite
     // is the sole weapon visual. Body/armor/head primitives are unaffected.
     this.applyWeaponSprite(weaponItem)
 
-    // ── Dirty check — only armor participates in the glow system now ─────
-    const glowKey = buildGlowKey(armorItem)
+    // ── Hero aura — its own dirty key, checked before the outline's early return ──
+    const auraKey = auraKeyFor(snapshot)
+    if (auraKey !== this.lastAuraKey) {
+      this.lastAuraKey = auraKey
+      this.applyHeroAura(heroAuraStepFor(snapshot.inventory, snapshot.equipped))
+    }
+
+    // ── Weapon and armor outline — rebuilt only when a glow step changes ──
+    const glowKey = heroItemGlowKey(weaponItem, armorItem)
     if (glowKey === this.lastGlowKey) return
     this.lastGlowKey = glowKey
 
-    this.applyGlowWithPulse("armor", this.layers.armor, armorItem)
+    this.itemGlow.apply(weaponItem?.level ?? 0, armorItem?.level ?? 0)
   }
 
   /**
-   * Mounts a single additive aura sprite (pre-baked `glow_mask` texture) into
-   * the player container, positioned behind the layer's equipment children,
-   * tinted by the level's tier color, and pulsed by a single yoyo tween whose
-   * scale + alpha range scale with the enhancement tier.
-   *
-   * Replaces the prior `postFX.addGlow` shader path which cost ~1ms/object/frame
-   * and dropped FPS from 120 → 30 in heavy combat. The pre-baked sprite is
-   * essentially free on the GPU (one tinted, additively-blended quad).
-   *
-   * Lifecycle: any previously active sprite + tween for the slot is stopped and
-   * destroyed before a new one is created — prevents tween/object leaks across
-   * gear swaps or enhancement level-ups.
-   *
-   * Ring and amulet are **never** passed here (see `updateAppearance`).
+   * Rebuilds the hero-wide aura (feature 010 FR-015): one additive `glow_mask` sprite behind every
+   * layer with one yoyo tween of scale and alpha. Runs only when the aura step changes, never per
+   * frame; the previous sprite and tween are destroyed first.
    */
-  private applyGlowWithPulse(slot: GlowSlot, layer: PlayerLayer, item: Item | null): void {
-    this.tearDownGlow(slot, layer)
+  private applyHeroAura(step: number | null): void {
+    this.tearDownHeroAura()
 
-    if (!item || item.level <= 0) return
+    const aura = getAuraStep(step)
+    if (!aura) return
 
-    const anchor = layer.glowAnchor
-    if (!anchor) return
-
-    const tierKey = getGlowTierKey(item.level)
-    if (tierKey === "none") return
-
-    const cfg = getGlowConfig(item.level)
-
-    // ── Build the additive aura sprite ───────────────────────────────────
-    const sprite = this.scene.add.sprite(anchor.x, anchor.y, GLOW_TEXTURE_KEY)
+    const baseScale = (HERO_AURA_BASE_SIZE / GLOW_TEXTURE_SIZE) * aura.runScale
+    const sprite = this.scene.add.sprite(0, HERO_AURA_Y, GLOW_TEXTURE_KEY)
     sprite.setBlendMode(Phaser.BlendModes.ADD)
-    sprite.setTint(cfg.phaserColor)
-    sprite.setScale(anchor.baseScale)
-    sprite.setAlpha(GLOW_PULSE[tierKey]?.alphaMin ?? 0.6)
+    sprite.setTint(aura.phaserColor)
+    sprite.setScale(baseScale * 0.9)
+    sprite.setAlpha(aura.runAlphaMin)
+    this.container.addAt(sprite, 0)
+    this.auraSprite = sprite
 
-    // Insert into the player container immediately BEFORE the layer's first
-    // child so the aura renders behind the equipment silhouette (Phaser
-    // containers render in insertion order).
-    const firstChild = layer.children[0]
-    const insertIdx = firstChild ? this.container.getIndex(firstChild) : -1
-    if (insertIdx >= 0) {
-      this.container.addAt(sprite, insertIdx)
-    } else {
-      this.container.add(sprite)
-    }
-
-    // Hand the sprite to the layer so applyTransform keeps it glued during
-    // walk-bob and weapon-attack swings.
-    layer.attachGlowSprite(sprite)
-    this.glowSprites.set(slot, sprite)
-
-    // ── Pulse: single tween animates scale + alpha together ──────────────
-    const pulse = GLOW_PULSE[tierKey]
-    if (!pulse) return
-
-    const tween = this.scene.tweens.add({
+    this.auraTween = this.scene.tweens.add({
       targets: sprite,
-      scale: anchor.baseScale * pulse.scaleMul,
-      alpha: pulse.alphaMax,
-      duration: pulse.duration,
+      scale: baseScale,
+      alpha: aura.runAlphaMax,
+      duration: aura.runPulseMs,
       ease: "Sine.InOut",
       yoyo: true,
       repeat: -1,
     })
-    this.glowTweens.set(slot, tween)
   }
 
-  /**
-   * Stops the slot's pulse tween, destroys its aura sprite, and detaches it
-   * from the layer. Safe to call when nothing is currently active.
-   */
-  private tearDownGlow(slot: GlowSlot, layer: PlayerLayer): void {
-    const prevTween = this.glowTweens.get(slot)
-    if (prevTween) {
-      prevTween.stop()
-      prevTween.remove()
-      this.glowTweens.delete(slot)
+  /** Stops the aura tween and destroys the aura sprite. Safe when none is active. */
+  private tearDownHeroAura(): void {
+    if (this.auraTween) {
+      this.auraTween.stop()
+      this.auraTween.remove()
+      this.auraTween = null
     }
-
-    const prevSprite = this.glowSprites.get(slot)
-    if (prevSprite) {
-      layer.attachGlowSprite(null)
-      prevSprite.destroy()
-      this.glowSprites.delete(slot)
+    if (this.auraSprite) {
+      this.auraSprite.destroy()
+      this.auraSprite = null
     }
   }
 
@@ -553,34 +509,11 @@ export class Player {
       this.weaponSwayTween = null
     }
 
-    // Stop all glow tweens + destroy aura sprites before container teardown
-    // to prevent dangling tween updates against released GameObjects.
-    for (const tw of this.glowTweens.values()) {
-      tw.stop()
-      tw.remove()
-    }
-    this.glowTweens.clear()
-
-    for (const sprite of this.glowSprites.values()) {
-      sprite.destroy()
-    }
-    this.glowSprites.clear()
+    // Remove the outline filters and stop their tweens, and destroy the aura sprite, before
+    // container teardown to prevent dangling tween updates against released GameObjects.
+    this.itemGlow.destroy()
+    this.tearDownHeroAura()
 
     this.container.destroy()
   }
 }
-
-const lookupEquipped = (inventory: readonly Item[], id: ItemId | undefined): Item | null => {
-  if (!id) return null
-  for (let i = 0; i < inventory.length; i++) {
-    if (inventory[i].id === id) return inventory[i]
-  }
-  return null
-}
-
-/**
- * Builds a compact string key for the armor glow dirty-check.
- * Weapon glow was removed along with the procedural weapon layer.
- */
-const buildGlowKey = (armor: Item | null): string =>
-  armor ? `a:${armor.id}:${armor.level}` : "a:-"

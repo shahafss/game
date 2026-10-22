@@ -2,7 +2,8 @@ import { defineComponent, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
-import { useRunResult } from "@/composables/useGameplaySync"
+import { useRunSync } from "@/composables/useRunSync"
+import { getStageById } from "@/data/stages.config"
 import {
   colors,
   fontSize,
@@ -17,19 +18,22 @@ import {
 /**
  * RunResultModal — full-screen post-run summary.
  *
- * Shows itself when `useGameplaySync` publishes a new `lastRunResult`. Displays:
- *   - Waves survived badge
- *   - List of items collected from chests (rarity-coloured)
+ * Shows itself when `useRunSync` publishes a new `lastRunResult`. While the end report is on its
+ * way it says "Saving your results…"; once the server answers it displays the server's numbers
+ * (`RunResultDto`):
+ *   - Waves survived badge, level-up and unlocked stages
+ *   - The run's loot (`RunResultDto.loot`, rarity-coloured items)
  *   - Gold and Diamond totals
- * The modal is display-only: every persistent write for the run was already applied by
- * useGameplaySync, and no user action here grants currency.
+ * The modal is display-only: the server granted everything, and no user action here grants
+ * currency. "unavailable" (the report was deferred) hides it: useRunSync already went back to the
+ * lobby.
  */
 export const RunResultModal = defineComponent({
   name: "RunResultModal",
   setup() {
     const bridge = useBridge()
     const runSession = useRunSession()
-    const { lastRunResult } = useRunResult()
+    const { lastRunResult } = useRunSync()
     const visible = ref(false)
 
     watch(lastRunResult, (result, previous) => {
@@ -61,19 +65,45 @@ export const RunResultModal = defineComponent({
     }
 
     return () => {
-      const result = lastRunResult.value
-      if (!visible.value || result === null) return null
+      const published = lastRunResult.value
+      if (!visible.value || published === null || published.phase === "unavailable") return null
 
-      const {
-        survivedWaves,
-        items,
-        gold,
-        diamonds,
-        passivePointsEarned,
-        victory,
-        levelUpTo,
-        newlyUnlockedStageNames: unlocked,
-      } = result
+      if (published.phase === "saving" || published.result === null) {
+        return (
+          <div class={overlayStyle} data-testid="run-result-modal">
+            <div class={panelStyle}>
+              <div class={headerStyle}>
+                {published.victory ? (
+                  <div class={victoryBadgeStyle}>★ VICTORY!</div>
+                ) : (
+                  <div class={defeatedBadgeStyle}>☠ RUN ENDED</div>
+                )}
+                <p class={savingStyle} role="status" data-testid="run-result-saving">
+                  Saving your results…
+                </p>
+              </div>
+            </div>
+          </div>
+        )
+      }
+
+      const { victory } = published
+      const dto = published.result
+      const survivedWaves = dto.survivedWaves
+      const items = dto.loot.items
+      // The run's gold: what the claims granted plus the kill gold the server paid at the end.
+      const gold = dto.loot.gold + dto.killGold
+      const diamonds = dto.loot.diamonds
+      // A result stored before feature 010 has no scroll count (a repeated end request returns it).
+      const rareScrolls = dto.loot.rareScrolls ?? 0
+      // A result stored before feature 011 has no stone counts.
+      const enhancementStones = dto.loot.enhancementStones ?? 0
+      const purityStones = dto.loot.purityStones ?? 0
+      const passivePointsEarned = dto.passivePointsEarned
+      const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
+      const unlocked = dto.newlyUnlockedStageIds.map(
+        (stageId) => getStageById(stageId)?.name ?? stageId
+      )
 
       return (
         <div class={overlayStyle} data-testid="run-result-modal">
@@ -119,6 +149,34 @@ export const RunResultModal = defineComponent({
                   <span class={currencyValueStyle}>{diamonds}</span>
                   <span class={currencyLabelStyle}>Diamonds</span>
                 </div>
+                {rareScrolls > 0 && (
+                  <div
+                    class={currencyChipStyle(rarityPalette.epic.fg)}
+                    data-testid="result-rare-scrolls"
+                  >
+                    <span class={currencyIconStyle}>📜</span>
+                    <span class={currencyValueStyle}>{rareScrolls}</span>
+                    <span class={currencyLabelStyle}>Rare Scrolls</span>
+                  </div>
+                )}
+                {enhancementStones > 0 && (
+                  <div
+                    class={currencyChipStyle(STONE_CHIP_COLOR)}
+                    data-testid="run-result-stones"
+                  >
+                    <span class={currencyIconStyle}>⬢</span>
+                    <span class={currencyLabelStyle}>Enhancement Stone ×{enhancementStones}</span>
+                  </div>
+                )}
+                {purityStones > 0 && (
+                  <div
+                    class={currencyChipStyle(PURITY_CHIP_COLOR)}
+                    data-testid="run-result-purity"
+                  >
+                    <span class={currencyIconStyle}>⬢</span>
+                    <span class={currencyLabelStyle}>Purity Stone ×{purityStones}</span>
+                  </div>
+                )}
                 {passivePointsEarned > 0 && (
                   <div class={currencyChipStyle("#d4a548")}>
                     <span class={currencyIconStyle}>✦</span>
@@ -146,6 +204,12 @@ export const RunResultModal = defineComponent({
                 <p class={emptyLootStyle}>No items found — defeat bosses to earn loot!</p>
               )}
             </div>
+
+            {dto.capped && (
+              <p class={cappedStyle} role="status" data-testid="run-result-capped">
+                This run couldn't be fully verified.
+              </p>
+            )}
 
             {/* ── Newly unlocked stages ── */}
             {unlocked.length > 0 && (
@@ -214,6 +278,21 @@ const headerStyle = css({
   gap: spacing.md,
   textAlign: "center",
   width: "100%",
+})
+
+const savingStyle = css({
+  margin: 0,
+  fontSize: fontSize.lg,
+  fontWeight: 700,
+  color: colors.parchment,
+})
+
+const cappedStyle = css({
+  margin: 0,
+  fontSize: fontSize.sm,
+  lineHeight: 1.4,
+  color: colors.warning,
+  textAlign: "center",
 })
 
 const defeatedBadgeStyle = css({
@@ -326,6 +405,10 @@ const currencyRowStyle = css({
   gap: spacing.md,
   justifyContent: "center",
 })
+
+/** Chip colours of the stones, matching the blue and white gems on the ground (feature 011). */
+const STONE_CHIP_COLOR = "#3d8bff"
+const PURITY_CHIP_COLOR = "#e8eef7"
 
 const currencyChipStyle = (color: string) =>
   css({

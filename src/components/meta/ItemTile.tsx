@@ -1,13 +1,24 @@
-import { defineComponent, h, ref, watch, type PropType } from "vue"
+import { computed, defineComponent, h, ref, watch, type PropType } from "vue"
 import { css, cx } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
-import { colors, getGlowStyle, radius, rarityPalette, spacing, transition } from "@/styles/tokens"
+import {
+  colors,
+  getGlowStep,
+  getGlowStyle,
+  radius,
+  rarityPalette,
+  spacing,
+  transition,
+} from "@/styles/tokens"
 import { ITEM_ICONS } from "@/components/icons/items"
 import { ITEM_IMAGES } from "@/assets/items"
+import { getItemClassHero } from "@/data/items.catalog"
+import { getHeroConfig } from "@/data/heroes.config"
 
-const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
+export const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
   const attrs = {
+    "data-slot-icon": slotType,
     width: "22",
     height: "22",
     viewBox: "0 0 24 24",
@@ -32,6 +43,27 @@ const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
         </svg>
       )
+    case "helmet":
+      return (
+        <svg {...attrs}>
+          <path d="M4 14a8 8 0 0 1 16 0v3H4z" />
+          <line x1="4" y1="17" x2="20" y2="17" />
+          <line x1="12" y1="6" x2="12" y2="12" />
+        </svg>
+      )
+    case "gloves":
+      return (
+        <svg {...attrs}>
+          <path d="M7 21v-6l-2-3V7a1.5 1.5 0 0 1 3 0v3V4.5a1.5 1.5 0 0 1 3 0V10V4a1.5 1.5 0 0 1 3 0v6V6a1.5 1.5 0 0 1 3 0v8l-2 3v4z" />
+        </svg>
+      )
+    case "boots":
+      return (
+        <svg {...attrs}>
+          <path d="M8 3h6v9l6 3a2 2 0 0 1 1 2v3H5V3z" />
+          <line x1="8" y1="8" x2="14" y2="8" />
+        </svg>
+      )
     case "amulet":
       return (
         <svg {...attrs}>
@@ -48,6 +80,36 @@ const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
   }
 }
 
+/** The hero name an item of the given base matches, or undefined for an item without a class. */
+export const matchLabelFor = (baseId: string): string | undefined => {
+  const heroId = getItemClassHero(baseId)
+  if (!heroId) return undefined
+  const heroName = getHeroConfig(heroId)?.name
+  return heroName ? `Matches ${heroName}` : undefined
+}
+
+/** Corner badge of an item that belongs to the shown hero's class (feature 009). */
+export const ClassMatchBadge = ({
+  label,
+  inline = false,
+}: {
+  /** Precomputed by the caller (in a `computed`), so the badge does no lookup per render. */
+  label: string | undefined
+  inline?: boolean
+}) => {
+  if (!label) return null
+  return (
+    <span
+      data-testid="class-match"
+      aria-label={label}
+      title={label}
+      class={inline ? classMatchInlineStyle : classMatchBadgeStyle}
+    >
+      ★
+    </span>
+  )
+}
+
 export const ItemTile = defineComponent({
   name: "ItemTile",
   props: {
@@ -55,6 +117,10 @@ export const ItemTile = defineComponent({
     selected: { type: Boolean, default: false },
     equipped: { type: Boolean, default: false },
     equippedByOther: { type: Boolean, default: false },
+    /** Granted by a run that is still going (FR-010a): greyed out, and a tap only explains why. */
+    locked: { type: Boolean, default: false },
+    /** The item belongs to the shown hero's class (feature 009): draws a small corner badge. */
+    classMatch: { type: Boolean, default: false },
   },
   emits: {
     activate: (_item: Item, _rect: DOMRect) => true,
@@ -70,6 +136,8 @@ export const ItemTile = defineComponent({
         imgLoaded.value = false
       }
     )
+
+    const matchLabel = computed(() => matchLabelFor(props.item.baseId))
 
     const handleClick = (e: MouseEvent) => {
       const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -94,6 +162,9 @@ export const ItemTile = defineComponent({
       const pal = rarityPalette[props.item.rarity]
       const isMax = props.item.level >= MAX_ITEM_LEVEL
       const imgSrc = ITEM_IMAGES[props.item.baseId]
+      const glowActive = !props.equippedByOther && !props.locked
+      const glowStep = glowActive ? getGlowStep(props.item.level)?.level : undefined
+      const optionCount = props.item.options?.length ?? 0
 
       return (
         <div
@@ -103,14 +174,29 @@ export const ItemTile = defineComponent({
             tileStyle(pal.fg, pal.bg, pal.glow, props.equipped),
             props.selected ? tileSelectedStyle(pal.fg) : undefined,
             props.equippedByOther ? tileOtherStyle : undefined,
-            !props.equippedByOther ? getGlowStyle(props.item.level) : undefined
+            props.locked ? tileLockedStyle : undefined,
+            glowActive ? getGlowStyle(props.item.level) : undefined
           )}
+          aria-disabled={props.locked ? "true" : undefined}
+          data-locked={props.locked ? "true" : undefined}
+          data-glow-step={glowStep}
           onClick={handleClick}
           onKeydown={handleKeyDown}
         >
           {props.equipped && <span class={equippedBadgeStyle}>✓</span>}
           {props.equippedByOther && <span class={otherBadgeStyle(pal.fg)}>In Use</span>}
           <span class={gradeBadgeStyle(isMax)}>+{props.item.level}</span>
+          {props.classMatch && <ClassMatchBadge label={matchLabel.value} />}
+          {optionCount > 0 && (
+            <span
+              class={optionPipStyle}
+              data-testid="item-option-pip"
+              data-option-count={optionCount}
+              aria-label={`${optionCount} ${optionCount === 1 ? "option" : "options"}`}
+            >
+              ◆{optionCount}
+            </span>
+          )}
 
           {props.equippedByOther && <div class={otherOverlayStyle} />}
 
@@ -231,6 +317,40 @@ const gradeBadgeStyle = (isMax: boolean) =>
     zIndex: 1,
   })
 
+const classMatchBadgeStyle = css({
+  position: "absolute",
+  bottom: spacing.xxs,
+  right: spacing.xxs,
+  fontSize: "0.625rem",
+  lineHeight: 1,
+  color: colors.gold,
+  textShadow: "0 0 0.25rem rgba(0,0,0,0.8)",
+  zIndex: 2,
+  pointerEvents: "none",
+})
+
+// Small gem pip at the bottom left: the tile belongs to an enhanced item (feature 011).
+const optionPipStyle = css({
+  position: "absolute",
+  bottom: spacing.xxs,
+  left: spacing.xxs,
+  fontSize: "0.5625rem",
+  fontWeight: 800,
+  lineHeight: 1,
+  color: "#7dd3fc",
+  textShadow: "0 0 0.25rem rgba(0,0,0,0.8)",
+  zIndex: 2,
+  pointerEvents: "none",
+  transform: "translateZ(0)",
+})
+
+// In a list row the badge sits in the flow instead of the tile corner.
+const classMatchInlineStyle = css({
+  fontSize: "0.75rem",
+  lineHeight: 1,
+  color: colors.gold,
+})
+
 const iconWrapStyle = (fg: string) =>
   css({
     color: fg,
@@ -243,6 +363,16 @@ const iconWrapStyle = (fg: string) =>
 const tileOtherStyle = css({
   opacity: 0.72,
   cursor: "pointer",
+})
+
+const tileLockedStyle = css({
+  opacity: 0.45,
+  filter: "grayscale(1)",
+  cursor: "not-allowed",
+  // Touch devices have no hover; the tile must not lift on a tap either.
+  "&:hover": {
+    transform: "none",
+  },
 })
 
 const otherOverlayStyle = css({

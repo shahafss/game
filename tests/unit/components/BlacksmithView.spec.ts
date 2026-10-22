@@ -1,0 +1,551 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
+import { mount, flushPromises } from "@vue/test-utils"
+import type { VueWrapper } from "@vue/test-utils"
+import { defineComponent, h } from "vue"
+import { BlacksmithView } from "@/components/meta/BlacksmithView"
+import { useGameState } from "@/composables/useGameState"
+import { useConnection } from "@/composables/useConnection"
+import { playerMessageFor } from "@/data/playerMessages"
+import { getItemBase, listItemBases } from "@/data/items.catalog"
+import { createItem } from "@/data/itemFactory"
+import { toItemId } from "@/types/ids"
+import { RARITIES } from "@/types/item"
+import type { ApiResult } from "@/api/client"
+import type { PlayerActionResponse } from "@/types/api"
+import type { Item } from "@/types/item"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
+
+const sendActionMock = vi.hoisted(() => vi.fn())
+const devGrantMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/runs", () => ({ devGrant: devGrantMock }))
+vi.mock("@/api/player", () => ({
+  sendAction: sendActionMock,
+  getPlayerState: vi.fn(async () => ({ ok: true, data: buildPlayerStateDto() })),
+}))
+
+// Heavy children are stubbed. The inventory stub offers one button that selects the first item,
+// so a spec can pick an item without the real grid. `@/components/shared/Button` is deliberately
+// NOT stubbed: the action labels and pending states render inside it.
+vi.mock("@/components/meta/InventoryGrid", () => ({
+  InventoryGrid: defineComponent({
+    name: "InventoryGridStub",
+    props: {
+      // The props the screen is expected to pass; the stub records them for the specs.
+      enhanceMode: { type: Boolean, default: false },
+      equipped: { type: Object, default: () => ({}) },
+      selectedItemId: { type: String, default: null },
+    },
+    emits: ["select", "equipToggle"],
+    setup(_props, { emit }) {
+      const game = useGameState()
+      return () => [
+        h(
+          "button",
+          {
+            "data-testid": "select-first-item",
+            onClick: () => emit("select", game.state.inventory[0]),
+          },
+          "select"
+        ),
+        // The tooltip's Equip/Unequip button (the real grid emits `equipToggle` from it).
+        h(
+          "button",
+          {
+            "data-testid": "tooltip-equip-first-item",
+            onClick: () => emit("equipToggle", game.state.inventory[0]),
+          },
+          "tooltip equip"
+        ),
+      ]
+    },
+  }),
+}))
+vi.mock("@/components/meta/CurrencyBar", () => ({
+  CurrencyBar: defineComponent({ name: "CurrencyBarStub", setup: () => () => null }),
+}))
+vi.mock("@/components/meta/ItemCard", () => ({
+  ItemCard: defineComponent({ name: "ItemCardStub", setup: () => () => null }),
+}))
+vi.mock("@/components/meta/TransferConfirmModal", () => ({
+  TransferConfirmModal: defineComponent({
+    name: "TransferConfirmModalStub",
+    props: { ownerId: { type: String, default: "" } },
+    emits: ["confirm", "cancel"],
+    setup: (props) => () =>
+      h("div", { "data-testid": "transfer-modal", "data-owner": props.ownerId }),
+  }),
+}))
+
+const GRANT_LABELS = ["+ Random Item", "+ All gear", "+ 25 Diamonds", "+ 500 Gold", "+ 5 Scrolls"]
+
+const sword: Item = {
+  id: toItemId("sword-1"),
+  baseId: "iron_sword",
+  slot: "weapon",
+  rarity: "common",
+  level: 3,
+  baseStats: { atk: 10, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+  investedDiamonds: 0,
+  weaponType: "sword",
+}
+
+const upgradeAnswer = (): ApiResult<PlayerActionResponse> => ({
+  ok: true,
+  data: {
+    state: buildPlayerStateDto({ gold: 0, diamonds: 10, inventory: [{ ...sword, level: 4 }] }),
+    result: {
+      kind: "upgrade",
+      success: true,
+      previousLevel: 3,
+      newLevel: 4,
+      leveledDown: false,
+      spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+    },
+  },
+})
+
+let mountedWrapper: VueWrapper | null = null
+
+beforeEach(() => {
+  sendActionMock.mockReset()
+  devGrantMock.mockReset()
+  resetPlayerState()
+  // An earlier test may have left the connection down, which refuses every action locally.
+  useConnection().reportResult({ ok: true, data: {} })
+})
+
+afterEach(() => {
+  mountedWrapper?.unmount()
+  mountedWrapper = null
+  vi.unstubAllEnvs()
+})
+
+// The mode switch (feature 011) has a tab button named "Upgrade" too; the anvil's actions are the
+// buttons that are not tabs.
+const buttonWithText = (wrapper: VueWrapper, label: string) =>
+  wrapper
+    .findAll("button")
+    .find((button) => button.attributes("role") !== "tab" && button.text() === label)
+
+const mountWithSelectedSword = async (): Promise<VueWrapper> => {
+  // Feature 010: the +3 -> +4 attempt costs 280 gold (the old brackets charged diamonds only).
+  seedPlayerState({ gold: 280, diamonds: 10, inventory: [sword] })
+  mountedWrapper = mount(BlacksmithView)
+  await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+  return mountedWrapper
+}
+
+// Feature 007 T024 removed the local grant buttons; T053 brings them back, wired to the dev
+// endpoints through useDevTools (components never import `@/api`).
+describe("BlacksmithView developer grant buttons", () => {
+  it("renders the grant buttons in development", () => {
+    vi.stubEnv("DEV", true)
+    seedPlayerState()
+    mountedWrapper = mount(BlacksmithView)
+
+    const text = mountedWrapper.text()
+    for (const label of GRANT_LABELS) {
+      expect(text, label).toContain(label)
+    }
+  })
+
+  it("renders none of them outside development", () => {
+    vi.stubEnv("DEV", false)
+    seedPlayerState()
+    mountedWrapper = mount(BlacksmithView)
+
+    const text = mountedWrapper.text()
+    for (const label of GRANT_LABELS) {
+      expect(text, label).not.toContain(label)
+    }
+  })
+
+  it.each([
+    ["+ 25 Diamonds", { diamonds: 25 }],
+    ["+ 500 Gold", { gold: 500 }],
+    ["+ 5 Scrolls", { rareScrolls: 5 }],
+  ])("%s asks the dev endpoint for the grant", async (label, request) => {
+    vi.stubEnv("DEV", true)
+    seedPlayerState()
+    devGrantMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto({ gold: 500 }) })
+    mountedWrapper = mount(BlacksmithView)
+
+    await buttonWithText(mountedWrapper, label)?.trigger("click")
+    await flushPromises()
+
+    expect(devGrantMock).toHaveBeenCalledWith(request)
+  })
+
+  it("+ Random Item grants one item of a catalog base and rarity", async () => {
+    vi.stubEnv("DEV", true)
+    seedPlayerState()
+    devGrantMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
+    mountedWrapper = mount(BlacksmithView)
+
+    await buttonWithText(mountedWrapper, "+ Random Item")?.trigger("click")
+    await flushPromises()
+
+    expect(devGrantMock).toHaveBeenCalledTimes(1)
+    const [request] = devGrantMock.mock.calls[0]
+    expect(request.items).toHaveLength(1)
+    expect(listItemBases().map((base) => base.baseId)).toContain(request.items[0].baseId)
+    expect(RARITIES).toContain(request.items[0].rarity)
+  })
+
+  // Feature 008 T015 (research R8): one press grants one item of every catalog base.
+  it("+ All gear grants one item per catalog base, each with a rarity, in one request", async () => {
+    vi.stubEnv("DEV", true)
+    seedPlayerState()
+    devGrantMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto() })
+    mountedWrapper = mount(BlacksmithView)
+
+    await buttonWithText(mountedWrapper, "+ All gear")?.trigger("click")
+    await flushPromises()
+
+    expect(devGrantMock).toHaveBeenCalledTimes(1)
+    const [request] = devGrantMock.mock.calls[0]
+    const catalogBaseIds = listItemBases().map((base) => base.baseId)
+    expect(catalogBaseIds).toHaveLength(21)
+    expect(request.items).toHaveLength(21)
+    expect(request.items.map((entry: { baseId: string }) => entry.baseId).sort()).toEqual(
+      [...catalogBaseIds].sort()
+    )
+    for (const entry of request.items) expect(RARITIES).toContain(entry.rarity)
+    expect(Object.keys(request).sort()).toEqual(["items"])
+  })
+})
+
+// Feature 011 T022 (FR-018): the 010 anvil tests moved to UpgradeAnvil.spec.ts. What stays here is
+// the screen: the shared grid, the result banner, and equipping through the item tooltip.
+describe("BlacksmithView anvil panel", () => {
+  it("has no Equip or Unequip button inside the anvil in either mode", async () => {
+    const wrapper = await mountWithSelectedSword()
+    const equipLabels = (anvilId: string): string[] =>
+      wrapper
+        .get(`[data-testid="${anvilId}"]`)
+        .findAll("button")
+        .map((button) => button.text())
+        .filter((label) => /equip/i.test(label))
+
+    expect(equipLabels("upgrade-anvil")).toEqual([])
+    await wrapper.get('[data-testid="mode-enhance"]').trigger("click")
+    expect(equipLabels("enhance-anvil")).toEqual([])
+  })
+
+  it("shows the upgrade result banner the anvil reports", async () => {
+    const wrapper = await mountWithSelectedSword()
+    sendActionMock.mockResolvedValue(upgradeAnswer())
+
+    await wrapper.get('[data-testid="upgrade-button"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.text()).toContain("Upgrade Success!")
+    expect(wrapper.text()).toContain("iron_sword ascended to +4.")
+  })
+
+  it("shows the dismantle banner and clears the selection", async () => {
+    // The developer grant buttons name scrolls; the banner must not.
+    vi.stubEnv("DEV", false)
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({ gold: 40 }),
+        result: { kind: "dismantle", refund: { gold: 40, diamonds: 0 } },
+      },
+    })
+    const wrapper = await mountWithSelectedSword()
+
+    await wrapper.get('[data-testid="dismantle-button"]').trigger("click")
+    await flushPromises()
+
+    expect(wrapper.text()).toContain("Refunded 40 gold")
+    expect(wrapper.text()).not.toMatch(/scroll/i)
+    expect(wrapper.text()).toContain("Select an item to upgrade")
+  })
+
+  it("passes the shown hero's equipment to the grid", async () => {
+    seedPlayerState({
+      inventory: [sword],
+      heroEquipment: { warrior: { weapon: sword.id }, mage: {} },
+      // Browsing another hero is allowed while a run is on another device (view-only).
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    const wrapper = mount(BlacksmithView)
+    mountedWrapper = wrapper
+    const grid = () => wrapper.findComponent({ name: "InventoryGridStub" })
+
+    expect(grid().props("equipped")).toEqual({ weapon: sword.id })
+
+    useGameState().browseHero("mage")
+    await flushPromises()
+
+    expect(grid().props("equipped")).toEqual({})
+  })
+
+  // Review follow-up (T011): guards the screen's `enhanceMode={mode === "enhance"}` wiring.
+  it("tells the grid to dim non-enhanceable tiles only in Enhance mode", async () => {
+    seedPlayerState({ inventory: [sword] })
+    const wrapper = mount(BlacksmithView)
+    mountedWrapper = wrapper
+    const grid = () => wrapper.findComponent({ name: "InventoryGridStub" })
+
+    expect(grid().props("enhanceMode")).toBe(false)
+
+    await mountedWrapper.get('[data-testid="mode-enhance"]').trigger("click")
+    expect(grid().props("enhanceMode")).toBe(true)
+
+    await mountedWrapper.get('[data-testid="mode-upgrade"]').trigger("click")
+    expect(grid().props("enhanceMode")).toBe(false)
+  })
+})
+
+// FR-018: tapping a tile selects it (the grid opens the tooltip); the tooltip's Equip/Unequip
+// button reaches the screen as `equipToggle`.
+describe("BlacksmithView equip through the tooltip", () => {
+  it("selects the tapped item for the anvil", async () => {
+    const wrapper = await mountWithSelectedSword()
+    const grid = wrapper.findComponent({ name: "InventoryGridStub" })
+
+    expect(grid.props("selectedItemId")).toBe(sword.id)
+    expect(wrapper.get('[data-testid="upgrade-button"]').attributes("disabled")).toBeUndefined()
+  })
+
+  it("equips the item on the shown hero when the tooltip's Equip is clicked", async () => {
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [sword],
+          heroEquipment: { warrior: { weapon: sword.id } },
+        }),
+        result: { kind: "equip" },
+      },
+    })
+    const wrapper = await mountWithSelectedSword()
+
+    await wrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toMatchObject({
+      type: "equip",
+      itemId: sword.id,
+      heroId: "warrior",
+    })
+    expect(wrapper.text()).toContain("Equipped")
+  })
+
+  it("unequips an item the hero wears", async () => {
+    seedPlayerState({
+      gold: 280,
+      inventory: [sword],
+      heroEquipment: { warrior: { weapon: sword.id } },
+    })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({ inventory: [sword], heroEquipment: { warrior: {} } }),
+        result: { kind: "unequip" },
+      },
+    })
+    mountedWrapper = mount(BlacksmithView)
+
+    await mountedWrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock.mock.calls[0][1]).toMatchObject({
+      type: "unequip",
+      heroId: "warrior",
+      slot: "weapon",
+    })
+  })
+
+  it("opens the transfer confirmation for an item another hero wears", async () => {
+    seedPlayerState({
+      inventory: [sword],
+      heroEquipment: { mage: { weapon: sword.id } },
+    })
+    mountedWrapper = mount(BlacksmithView)
+    expect(mountedWrapper.find('[data-testid="transfer-modal"]').exists()).toBe(false)
+
+    await mountedWrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(mountedWrapper.get('[data-testid="transfer-modal"]').attributes("data-owner")).toBe(
+      "mage"
+    )
+  })
+
+  it("rolls back with the refusal text when the server refuses", async () => {
+    sendActionMock.mockResolvedValue({
+      ok: false,
+      error: { kind: "api", status: 409, body: { code: "ITEM_NOT_FOUND", message: "raw" } },
+    })
+    const wrapper = await mountWithSelectedSword()
+
+    await wrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    expect(useGameState().currentHeroEquipped.value.weapon).toBeUndefined()
+    expect(wrapper.get('[data-testid="action-notice-equipment"]').text()).toBe(
+      playerMessageFor("ITEM_NOT_FOUND")
+    )
+  })
+
+  it("equips a helmet like any other item (feature 008 T015, FR-011)", async () => {
+    const helmet: Item = {
+      id: toItemId("helm-1"),
+      baseId: "plate_helm",
+      slot: "helmet",
+      rarity: "common",
+      level: 2,
+      baseStats: { ...getItemBase("plate_helm")?.baseStats } as Item["baseStats"],
+      investedDiamonds: 0,
+    }
+    seedPlayerState({ gold: 180, diamonds: 10, inventory: [helmet] })
+    mountedWrapper = mount(BlacksmithView)
+    await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+    expect(
+      mountedWrapper.get('[data-testid="upgrade-button"]').attributes("disabled")
+    ).toBeUndefined()
+    expect(
+      mountedWrapper.get('[data-testid="dismantle-button"]').attributes("disabled")
+    ).toBeUndefined()
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [helmet],
+          heroEquipment: { warrior: { helmet: helmet.id } },
+        }),
+        result: { kind: "equip" },
+      },
+    })
+
+    await mountedWrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock.mock.calls[0][1]).toMatchObject({ type: "equip", itemId: helmet.id })
+  })
+})
+
+// Feature 009 T010 (*guarding*): the Blacksmith screen shows no class match marker (contract "UI
+// rules"). The inventory grid is stubbed here, so the spec also checks that the screen does not
+// ask the grid for markers.
+describe("BlacksmithView class match markers", () => {
+  it("shows none and does not pass showClassMatch to the inventory grid", () => {
+    const helm = createItem({ id: toItemId("helm-1"), baseId: "plate_helm", rarity: "common" })
+    seedPlayerState({ inventory: [helm] })
+    mountedWrapper = mount(BlacksmithView)
+
+    expect(mountedWrapper.find('[data-testid="class-match"]').exists()).toBe(false)
+    const grid = mountedWrapper.findComponent({ name: "InventoryGridStub" })
+    expect(grid.exists()).toBe(true)
+    expect(grid.vm.$attrs.showClassMatch).toBeUndefined()
+  })
+})
+
+// Feature 011 T011 (FR-014, FR-018): the Upgrade | Enhance switch over one shared grid.
+describe("BlacksmithView mode switch", () => {
+  const helmet: Item = createItem({
+    id: toItemId("helm-1"),
+    baseId: "plate_helm",
+    rarity: "common",
+    level: 0,
+  })
+
+  const mountInMode = (): VueWrapper => {
+    seedPlayerState({ enhancementStones: 2, gold: 280, diamonds: 10, inventory: [helmet] })
+    mountedWrapper = mount(BlacksmithView)
+    return mountedWrapper
+  }
+
+  it("defaults to Upgrade and switches to Enhance with one click", async () => {
+    const wrapper = mountInMode()
+    const upgradeTab = wrapper.get('[data-testid="mode-upgrade"]')
+    const enhanceTab = wrapper.get('[data-testid="mode-enhance"]')
+
+    expect(wrapper.get('[data-testid="blacksmith-mode-switch"]').attributes("role")).toBe("tablist")
+    expect(upgradeTab.attributes("aria-selected")).toBe("true")
+    expect(enhanceTab.attributes("aria-selected")).toBe("false")
+    expect(wrapper.find('[data-testid="upgrade-anvil"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="enhance-anvil"]').exists()).toBe(false)
+
+    await enhanceTab.trigger("click")
+
+    expect(upgradeTab.attributes("aria-selected")).toBe("false")
+    expect(enhanceTab.attributes("aria-selected")).toBe("true")
+    expect(wrapper.find('[data-testid="enhance-anvil"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="upgrade-anvil"]').exists()).toBe(false)
+  })
+
+  it("keeps the same grid and the selected item across a mode change", async () => {
+    const wrapper = mountInMode()
+    await wrapper.get('[data-testid="select-first-item"]').trigger("click")
+    const gridBefore = wrapper.get('[data-testid="select-first-item"]').element
+
+    await wrapper.get('[data-testid="mode-enhance"]').trigger("click")
+
+    expect(wrapper.get('[data-testid="select-first-item"]').element).toBe(gridBefore)
+    // The selected helmet is un-enhanced and a stone is held, so Enhance is ready.
+    expect(wrapper.get('[data-testid="enhance-button"]').attributes("disabled")).toBeUndefined()
+
+    await wrapper.get('[data-testid="mode-upgrade"]').trigger("click")
+
+    expect(wrapper.find('[data-testid="anvil-cost-block"]').exists()).toBe(true)
+  })
+
+  it("shows Enhance text without the word upgrade, and Upgrade text without enhance", async () => {
+    const wrapper = mountInMode()
+    await wrapper.get('[data-testid="select-first-item"]').trigger("click")
+
+    // The mode buttons themselves name both words; scan the rest of the screen.
+    const textOutsideSwitch = (): string => {
+      const switchText = wrapper.get('[data-testid="blacksmith-mode-switch"]').text()
+      return wrapper.text().replace(switchText, "")
+    }
+    expect(textOutsideSwitch().toLowerCase()).not.toContain("enhanc")
+
+    await wrapper.get('[data-testid="mode-enhance"]').trigger("click")
+
+    expect(textOutsideSwitch().toLowerCase()).not.toContain("upgrad")
+  })
+
+  // FR-017: the wrong word never appears in the wrong mode, in any state.
+  it("keeps 'enhanc' out of the Upgrade anvil and 'upgrad' out of the Enhance anvil, in every state", async () => {
+    const enhancedHelmet: Item = { ...helmet, options: [{ kind: "atkPct", value: 7 }] }
+    const states: Item[][] = [[], [helmet], [enhancedHelmet]]
+    for (const inventory of states) {
+      seedPlayerState({ enhancementStones: 0, purityStones: 1, inventory })
+      mountedWrapper = mount(BlacksmithView)
+      if (inventory.length > 0) {
+        await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+      }
+      const upgradeText = mountedWrapper.get('[data-testid="upgrade-anvil"]').text().toLowerCase()
+      expect(upgradeText).not.toContain("enhanc")
+      await mountedWrapper.get('[data-testid="mode-enhance"]').trigger("click")
+      const enhanceText = mountedWrapper.get('[data-testid="enhance-anvil"]').text().toLowerCase()
+      expect(enhanceText).not.toContain("upgrad")
+      mountedWrapper.unmount()
+      mountedWrapper = null
+    }
+  })
+
+  it("shows the empty-state text in Enhance mode when only jewelry and enhanced items remain", async () => {
+    const ring = createItem({ id: toItemId("ring-1"), baseId: "dex_ring", rarity: "common" })
+    const enhancedHelmet: Item = { ...helmet, options: [{ kind: "atkPct", value: 7 }] }
+    seedPlayerState({ enhancementStones: 2, inventory: [ring, enhancedHelmet] })
+    mountedWrapper = mount(BlacksmithView)
+
+    await mountedWrapper.get('[data-testid="mode-enhance"]').trigger("click")
+
+    expect(mountedWrapper.get('[data-testid="enhance-anvil"]').text()).toContain(
+      "Nothing to enhance: jewelry can't take stones, and enhanced items need a reset first."
+    )
+  })
+})

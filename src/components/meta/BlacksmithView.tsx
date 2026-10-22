@@ -1,0 +1,465 @@
+import { computed, defineComponent, onUnmounted, ref } from "vue"
+import { css, cx, keyframes } from "@emotion/css"
+import type { Item } from "@/types/item"
+import type { ItemId } from "@/types/ids"
+import { RARITIES } from "@/types/item"
+import { colors, fontSize, radius, shadow, spacing } from "@/styles/tokens"
+import { Button } from "@/components/shared/Button"
+import { CurrencyBar } from "@/components/meta/CurrencyBar"
+import { InventoryGrid } from "@/components/meta/InventoryGrid"
+import { useGameState } from "@/composables/useGameState"
+import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { useDevTools } from "@/composables/useDevTools"
+import { listItemBases } from "@/data/items.catalog"
+import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
+import { EnhanceAnvil } from "@/components/meta/EnhanceAnvil"
+import { UpgradeAnvil } from "@/components/meta/UpgradeAnvil"
+import type { UpgradeBanner, UpgradeBannerFlavor } from "@/components/meta/UpgradeAnvil"
+
+type BlacksmithMode = "upgrade" | "enhance"
+
+interface ResultBanner extends UpgradeBanner {
+  id: number
+}
+
+const BANNER_MS = 2200
+
+export const BlacksmithView = defineComponent({
+  name: "BlacksmithView",
+  setup() {
+    const gameState = useGameState()
+    const devTools = useDevTools()
+    const actions = usePlayerActions()
+    const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
+      useEquipWithTransfer()
+
+    const mode = ref<BlacksmithMode>("upgrade")
+    const selectedItemId = ref<ItemId | null>(null)
+    const resultBanner = ref<ResultBanner | null>(null)
+    let bannerCounter = 0
+    let bannerTimer: ReturnType<typeof setTimeout> | null = null
+
+    onUnmounted(() => {
+      if (bannerTimer) clearTimeout(bannerTimer)
+    })
+
+    const selectedItem = computed<Item | null>(() => {
+      const id = selectedItemId.value
+      if (id === null) return null
+      return gameState.findItem(id) ?? null
+    })
+
+    const setMode = (next: BlacksmithMode): void => {
+      if (mode.value === next) return
+      mode.value = next
+      // A banner worded for the other mode would mislead.
+      resultBanner.value = null
+    }
+
+    // Tapping a tile selects it for the anvil; the grid opens the tooltip with Equip/Unequip.
+    const handleSelect = (item: Item): void => {
+      selectedItemId.value = item.id
+    }
+
+    const showBanner = (banner: UpgradeBanner): void => {
+      bannerCounter += 1
+      resultBanner.value = { id: bannerCounter, ...banner }
+      if (bannerTimer) clearTimeout(bannerTimer)
+      bannerTimer = setTimeout(() => {
+        resultBanner.value = null
+        bannerTimer = null
+      }, BANNER_MS)
+    }
+
+    // The tooltip's Equip/Unequip button (the transfer confirmation still applies).
+    const toggleEquipFor = async (item: Item): Promise<void> => {
+      const heroEquipped = gameState.state.heroEquipment[gameState.state.selectedHeroId] ?? {}
+      const currentlyEquipped = heroEquipped[item.slot] === item.id
+      if (currentlyEquipped) {
+        const outcome = await actions.unequip(gameState.state.selectedHeroId, item.slot)
+        if (outcome.ok) {
+          showBanner({
+            flavor: "failure-held",
+            title: "Unequipped",
+            subtitle: `${item.baseId} returned to inventory.`,
+          })
+        }
+      } else {
+        const equipped = await requestEquip(item.id)
+        if (equipped) {
+          showBanner({
+            flavor: "success",
+            title: "Equipped",
+            subtitle: `${item.baseId} now in ${item.slot} slot.`,
+          })
+        }
+      }
+    }
+
+    const handleCardEquipToggle = (item: Item): void => {
+      void toggleEquipFor(item)
+    }
+
+    // Developer grants (DEV only): the server writes them to the ledger with reason `dev`.
+    const grantDebugItem = (): void => {
+      const bases = listItemBases()
+      const base = bases[Math.floor(Math.random() * bases.length)] // dev-only random
+      const rarity = RARITIES[Math.floor(Math.random() * RARITIES.length)] // dev-only random
+      void devTools.grant({ items: [{ baseId: base.baseId, rarity }] })
+    }
+    // One item of every catalog base, each with a random rarity, so any item can be tried by hand.
+    const grantDebugAllGear = (): void => {
+      const entries = listItemBases().map((base) => ({
+        baseId: base.baseId,
+        rarity: RARITIES[Math.floor(Math.random() * RARITIES.length)], // dev-only random
+      }))
+      void devTools.grant({ items: entries })
+    }
+    const grantDebugDiamonds = (): void => {
+      void devTools.grant({ diamonds: 25 })
+    }
+    const grantDebugScrolls = (): void => {
+      void devTools.grant({ rareScrolls: 5 })
+    }
+    const grantDebugGold = (): void => {
+      void devTools.grant({ gold: 500 })
+    }
+    const grantDebugStones = (): void => {
+      void devTools.grant({ enhancementStones: 5 })
+    }
+    const grantDebugPurityStones = (): void => {
+      void devTools.grant({ purityStones: 2 })
+    }
+
+    return () => {
+      const item = selectedItem.value
+      const banner = resultBanner.value
+
+      return (
+        <div class={rootStyle}>
+          <header class={headerStyle}>
+            <div class={titleBlockStyle}>
+              <span class={eyebrowStyle}>Blacksmith</span>
+              <h1 class={titleStyle}>
+                {mode.value === "upgrade" ? "Gear Upgrade" : "Gear Enhancement"}
+              </h1>
+            </div>
+            <CurrencyBar />
+          </header>
+
+          <div
+            class={modeSwitchStyle}
+            role="tablist"
+            aria-label="Blacksmith mode"
+            data-testid="blacksmith-mode-switch"
+          >
+            <button
+              type="button"
+              role="tab"
+              class={modeButtonStyle(mode.value === "upgrade")}
+              aria-selected={mode.value === "upgrade"}
+              data-testid="mode-upgrade"
+              onClick={() => setMode("upgrade")}
+            >
+              Upgrade
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class={modeButtonStyle(mode.value === "enhance")}
+              aria-selected={mode.value === "enhance"}
+              data-testid="mode-enhance"
+              onClick={() => setMode("enhance")}
+            >
+              Enhance
+            </button>
+          </div>
+
+          <section class={bodyStyle}>
+            <div class={inventoryColumnStyle}>
+              <div class={panelHeaderStyle}>
+                <span>Inventory</span>
+                <span class={mutedStyle}>{gameState.state.inventory.length} items</span>
+              </div>
+              <div class={inventoryScrollStyle}>
+                <InventoryGrid
+                  showControls={true}
+                  selectedItemId={selectedItemId.value}
+                  equipped={gameState.state.heroEquipment[gameState.shownHeroId.value] ?? {}}
+                  enhanceMode={mode.value === "enhance"}
+                  onSelect={handleSelect}
+                  onEquipToggle={handleCardEquipToggle}
+                />
+              </div>
+              {import.meta.env.DEV && (
+                <div class={debugRowStyle}>
+                  <Button variant="ghost" size="sm" onClick={grantDebugItem}>
+                    + Random Item
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugAllGear}>
+                    + All gear
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
+                    + 25 Diamonds
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugGold}>
+                    + 500 Gold
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugScrolls}>
+                    + 5 Scrolls
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugStones}>
+                    + 5 Stones
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={grantDebugPurityStones}>
+                    + 2 Purity
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            {mode.value === "enhance" ? (
+              <EnhanceAnvil item={item} />
+            ) : (
+              <UpgradeAnvil
+                item={item}
+                onBanner={showBanner}
+                onDismantled={() => {
+                  selectedItemId.value = null
+                }}
+              />
+            )}
+          </section>
+
+          <PlayerActionNotice scope="equipment" />
+
+          {banner && (
+            <div key={banner.id} class={cx(bannerBaseStyle, bannerFlavorStyle(banner.flavor))}>
+              <div class={bannerTitleStyle}>{banner.title}</div>
+              <div class={bannerSubtitleStyle}>{banner.subtitle}</div>
+            </div>
+          )}
+
+          {pendingTransfer.value && (
+            <TransferConfirmModal
+              ownerId={pendingTransfer.value.ownerId}
+              onConfirm={async () => {
+                const transferredItemId = pendingTransfer.value?.itemId
+                const transferred = await confirmTransfer()
+                const item = transferredItemId ? gameState.findItem(transferredItemId) : undefined
+                if (transferred && item) {
+                  showBanner({
+                    flavor: "success",
+                    title: "Transferred",
+                    subtitle: `${item.baseId} moved to ${gameState.state.selectedHeroId}.`,
+                  })
+                }
+              }}
+              onCancel={cancelTransfer}
+            />
+          )}
+        </div>
+      )
+    }
+  },
+})
+
+const rootStyle = css({
+  position: "relative",
+  display: "flex",
+  flexDirection: "column",
+  width: "100%",
+  height: "100%",
+  maxHeight: "100vh",
+  overflow: "hidden",
+  padding: spacing.lg,
+  gap: spacing.lg,
+  background: `radial-gradient(ellipse at top, ${colors.bgElevated} 0%, ${colors.bg} 70%)`,
+})
+
+const headerStyle = css({
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "flex-end",
+  gap: spacing.md,
+  flexWrap: "wrap",
+})
+
+const titleBlockStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.xxs,
+})
+
+const eyebrowStyle = css({
+  fontSize: fontSize.xs,
+  letterSpacing: "0.2em",
+  textTransform: "uppercase",
+  color: colors.textMuted,
+})
+
+const titleStyle = css({
+  margin: 0,
+  fontSize: fontSize.xxl,
+  fontWeight: 700,
+  letterSpacing: "0.04em",
+  fontFamily: `"Cinzel", "Trajan Pro", "Times New Roman", serif`,
+  background: `linear-gradient(135deg, ${colors.gold}, ${colors.parchment})`,
+  WebkitBackgroundClip: "text",
+  WebkitTextFillColor: "transparent",
+  backgroundClip: "text",
+  textShadow: "0 0.125rem 0 rgba(0,0,0,0.35)",
+})
+
+const modeSwitchStyle = css({
+  display: "flex",
+  gap: spacing.xs,
+  padding: spacing.xs,
+  background: colors.bgPanel,
+  border: `0.125rem solid ${colors.border}`,
+  borderRadius: radius.pill,
+})
+
+const modeButtonStyle = (active: boolean) =>
+  css({
+    flex: 1,
+    minHeight: "2.75rem",
+    border: "none",
+    borderRadius: radius.pill,
+    cursor: "pointer",
+    fontSize: fontSize.sm,
+    fontWeight: 700,
+    letterSpacing: "0.08em",
+    textTransform: "uppercase",
+    color: active ? colors.bg : colors.textMuted,
+    background: active ? colors.accent : "transparent",
+    transition: "background 150ms ease, color 150ms ease",
+  })
+
+const bodyStyle = css({
+  flex: 1,
+  display: "grid",
+  gridTemplateColumns: "minmax(0, 2fr) minmax(17.5rem, 1fr)",
+  gap: spacing.lg,
+  minHeight: 0,
+  "@media (max-width: 54rem)": {
+    gridTemplateColumns: "1fr",
+    gridTemplateRows: "1fr auto",
+  },
+})
+
+const inventoryColumnStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.sm,
+  minHeight: 0,
+  padding: spacing.md,
+  background: colors.bgPanel,
+  border: `0.125rem solid ${colors.border}`,
+  borderRadius: radius.lg,
+  boxShadow: shadow.panel,
+  backdropFilter: "blur(0.375rem)",
+})
+
+const panelHeaderStyle = css({
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  fontSize: fontSize.sm,
+  fontWeight: 600,
+  letterSpacing: "0.1em",
+  textTransform: "uppercase",
+  color: colors.textMuted,
+})
+
+const mutedStyle = css({
+  color: colors.textDim,
+  fontWeight: 500,
+  letterSpacing: "0.05em",
+})
+
+const inventoryScrollStyle = css({
+  flex: 1,
+  overflowY: "auto",
+  paddingRight: spacing.xs,
+  minHeight: 0,
+  "&::-webkit-scrollbar": { width: "0.375rem" },
+  "&::-webkit-scrollbar-thumb": {
+    background: colors.border,
+    borderRadius: radius.pill,
+  },
+})
+
+const debugRowStyle = css({
+  display: "flex",
+  gap: spacing.sm,
+  flexWrap: "wrap",
+  paddingTop: spacing.sm,
+  borderTop: `0.125rem dashed ${colors.border}`,
+})
+
+const bannerDropIn = keyframes({
+  "0%": { transform: "translate(-50%, -30%) scale(0.85)", opacity: 0 },
+  "40%": { transform: "translate(-50%, -50%) scale(1.05)", opacity: 1 },
+  "70%": { transform: "translate(-50%, -50%) scale(0.98)", opacity: 1 },
+  "100%": { transform: "translate(-50%, -50%) scale(1)", opacity: 1 },
+})
+
+const bannerBaseStyle = css({
+  position: "absolute",
+  top: "50%",
+  left: "50%",
+  transform: "translate(-50%, -50%)",
+  padding: `${spacing.lg} ${spacing.xl}`,
+  borderRadius: radius.xl,
+  minWidth: "16.25rem",
+  textAlign: "center",
+  pointerEvents: "none",
+  animation: `${bannerDropIn} 320ms cubic-bezier(0.22, 1, 0.36, 1)`,
+  zIndex: 40,
+  backdropFilter: "blur(0.625rem)",
+})
+
+const bannerTitleStyle = css({
+  fontSize: fontSize.xl,
+  fontWeight: 700,
+  letterSpacing: "0.04em",
+})
+
+const bannerSubtitleStyle = css({
+  fontSize: fontSize.sm,
+  marginTop: spacing.xs,
+  color: "rgba(255, 255, 255, 0.82)",
+})
+
+const bannerFlavorStyle = (flavor: UpgradeBannerFlavor) => {
+  switch (flavor) {
+    case "success":
+      return css({
+        background: `linear-gradient(135deg, ${colors.success}, #2ea670)`,
+        color: "#06210e",
+        boxShadow: `0 1.125rem 2.5rem -0.625rem ${colors.success}88`,
+      })
+    case "failure-demoted":
+      return css({
+        background: `linear-gradient(135deg, ${colors.danger}, #b8213a)`,
+        color: colors.text,
+        boxShadow: `0 1.125rem 2.5rem -0.625rem ${colors.danger}88`,
+      })
+    case "failure-held":
+      return css({
+        background: `linear-gradient(135deg, ${colors.warning}, #b8740f)`,
+        color: "#261708",
+        boxShadow: `0 1.125rem 2.5rem -0.625rem ${colors.warning}88`,
+      })
+    case "error":
+      return css({
+        background: colors.bgElevated,
+        color: colors.text,
+        border: `0.125rem solid ${colors.borderStrong}`,
+        boxShadow: shadow.floating,
+      })
+  }
+}

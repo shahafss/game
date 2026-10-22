@@ -1,10 +1,11 @@
-import type { Item, EquipSlot } from "@/types/item"
-import type { ItemId, StageId } from "@/types/ids"
+import type { Item } from "@/types/item"
+import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { EnemyArchetype } from "@/data/waves.config"
+import type { RunStreamStates } from "@/data/runRandom"
+import type { DevClaimDebugItemRequest, EndRunRequest, RunClaim } from "@/types/api"
 import { toStageId } from "@/types/ids"
-import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
 
 export interface EnemySnapshot {
   archetypeId: EnemyArchetype
@@ -21,7 +22,38 @@ export interface XpLootSnapshot {
   y: number
 }
 
-export interface GearLootSnapshot {
+/**
+ * What kind of drop a ground item is. `gear`, `elite`, `stone` and `purity` drops are claimed on
+ * pickup (a `stone` or `purity` drop carries no item: it is an Enhancement or Purity Stone,
+ * feature 011); a
+ * `chestSpill` is visual only (its chest claim already granted it) and is pulled to the hero. A
+ * `debug` drop (DEV only, an explicit item) sends no run claim and has no index in the run's
+ * sequence: picking it up reports it in `debugItems` instead.
+ */
+export type GearDropKind = "gear" | "elite" | "stone" | "purity" | "chestSpill" | "debug"
+
+/** The drop kinds that carry a stone instead of an item. */
+export type StoneDropKind = "stone" | "purity"
+
+/** Which stone a `stone` or `purity` drop holds (saved in the snapshot). */
+export type StoneMaterial = "enhancementStone" | "purityStone"
+
+/** Names a drop for the server (feature 007, R3): its kind, its index within the kind, its wave. */
+export interface GearDropIdentity {
+  dropKind: GearDropKind
+  /** Index of the drop within its kind; for a chest spill, the index of the chest it came from. */
+  dropIndex: number
+  /** The wave the drop was created in (not the wave it is picked up in). */
+  wave: number
+}
+
+/** Names a boss chest for the server: its index and the wave the boss died in. */
+export interface ChestIdentity {
+  chestIndex: number
+  wave: number
+}
+
+export interface GearLootSnapshot extends GearDropIdentity {
   type: "gear"
   /** Full item preserved so restoration is byte-for-byte identical. */
   item: Item
@@ -29,13 +61,24 @@ export interface GearLootSnapshot {
   y: number
 }
 
-export interface ChestLootSnapshot {
+export interface ChestLootSnapshot extends ChestIdentity {
   type: "chest"
   x: number
   y: number
 }
 
-export type LootSnapshot = XpLootSnapshot | GearLootSnapshot | ChestLootSnapshot
+/** A stone or Purity Stone on the ground (feature 011): no item, only its identity. */
+export interface StoneLootSnapshot {
+  type: "stone"
+  material: StoneMaterial
+  /** Index within its kind: stones and Purity Stones are counted apart. */
+  dropIndex: number
+  wave: number
+  x: number
+  y: number
+}
+
+export type LootSnapshot = XpLootSnapshot | GearLootSnapshot | ChestLootSnapshot | StoneLootSnapshot
 
 /** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
 export interface RunLootSnapshot {
@@ -43,10 +86,22 @@ export interface RunLootSnapshot {
   items: ReadonlyArray<Item>
   gold: number
   diamonds: number
+  /** Missing in a run saved before feature 011: it reads as 0. */
+  enhancementStones?: number
+  purityStones?: number
 }
 
-/** Reports loot that was just granted; the payload has the ledger's shape. */
-export type LootCollectedCallback = (loot: RunLootSnapshot) => void
+/**
+ * Reports loot that was just collected: the ledger's shape plus the claims the server must be
+ * asked to grant. A chest spill picked up later has no claim (the chest claim covered it).
+ */
+export interface LootReport extends RunLootSnapshot {
+  claims: ReadonlyArray<RunClaim>
+  /** DEV only: items of picked-up debug drops, granted through the dev endpoint (not a claim). */
+  debugItems?: ReadonlyArray<DevClaimDebugItemRequest>
+}
+
+export type LootCollectedCallback = (loot: LootReport) => void
 
 export interface MidRunSnapshot {
   stageId: StageId
@@ -65,11 +120,40 @@ export interface MidRunSnapshot {
   pendingLevelUpChoices: ReadonlyArray<string> | null
   /** Weapon equipped at snapshot time — used to restore the BasicAttackSystem on resume. */
   equippedWeapon?: EquippedWeaponInfo
-  /** Whole-run record of loot granted mid-run. Missing in pre-005 saves (normalized). */
+  /** Whole-run record of loot granted mid-run. A snapshot without it has collected nothing yet. */
   collectedLoot?: RunLootSnapshot
+  /** State of every random stream, so a resumed run continues the same numbers (feature 007, R3). */
+  rngState: RunStreamStates
+  /** Index of the next regular gear drop: the k-th drop is derived from the run seed and k. */
+  nextGearDropIndex: number
+  /** Index of the next elite drop. Counted apart from regular drops. */
+  nextEliteDropIndex: number
+  /** Index of the next boss chest. */
+  nextChestIndex: number
+  /** Index of the next Enhancement Stone drop (feature 011). Missing in an older save: 0. */
+  nextStoneDropIndex?: number
+  /** Index of the next Purity Stone drop. Counted apart from stones. Missing: 0. */
+  nextPurityDropIndex?: number
 }
 
-export const SAVE_VERSION = 1 as const
+/**
+ * The run this device is playing or still has to report (feature 007, data-model.md). Written on
+ * every claim and at `run:ended`, so nothing collected is lost (FR-015a). A record with status
+ * "ending" is never offered for resume; its `pendingEnd` is retried with the same `requestId`.
+ */
+export interface ActiveRunRecordV1 {
+  version: 1
+  /** The account that started the run. A record of another account is ignored and deleted. */
+  accountId: string
+  runId: string
+  seed: string
+  status: "running" | "ending"
+  snapshot: MidRunSnapshot | null
+  pendingClaims: RunClaim[]
+  /** Keys (`kind:index`) of claims the server confirmed, so a re-sent claim is never merged twice. */
+  confirmedClaimKeys: string[]
+  pendingEnd: EndRunRequest | null
+}
 
 export const DEFAULT_STAGE_ID: StageId = toStageId("stage_1")
 export const DEFAULT_DIFFICULTY: Difficulty = "normal"
@@ -78,126 +162,3 @@ export interface HeroProgressionEntry {
   xp: number
   level: number
 }
-
-export interface SaveFileV1 {
-  version: typeof SAVE_VERSION
-  gold: number
-  diamonds: number
-  /** Points earned from run completions; spent on the passive skill tree. */
-  passivePoints: number
-  inventory: Item[]
-  /** heroId → slot → itemId. Each hero has its own independent loadout. */
-  heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
-  selectedHeroId: string
-  /** heroId → { xp, level } */
-  heroProgression: Record<string, HeroProgressionEntry>
-  /** heroId → nodeId → unlocked */
-  skillTree: Record<string, Record<string, boolean>>
-  highestWave: number
-  updatedAt: number
-  unlockedStages: StageId[]
-  selectedStage: StageId
-  selectedDifficulty: Difficulty
-  /** Persisted mid-run state. Non-null while a run is in progress. */
-  activeRun: MidRunSnapshot | null
-}
-
-export type SaveFile = SaveFileV1
-
-export const createEmptySave = (): SaveFileV1 => ({
-  version: SAVE_VERSION,
-  gold: 0,
-  diamonds: 0,
-  passivePoints: 0,
-  inventory: [],
-  heroEquipment: {},
-  selectedHeroId: DEFAULT_HERO_ID,
-  heroProgression: {},
-  skillTree: {},
-  highestWave: 0,
-  updatedAt: Date.now(),
-  unlockedStages: [DEFAULT_STAGE_ID],
-  selectedStage: DEFAULT_STAGE_ID,
-  selectedDifficulty: DEFAULT_DIFFICULTY,
-  activeRun: null,
-})
-
-export const isSaveFileV1 = (value: unknown): value is SaveFileV1 => {
-  if (typeof value !== "object" || value === null) return false
-  const candidate = value as Partial<SaveFileV1>
-  return (
-    candidate.version === SAVE_VERSION &&
-    typeof candidate.gold === "number" &&
-    typeof candidate.diamonds === "number" &&
-    Array.isArray(candidate.inventory) &&
-    typeof candidate.selectedHeroId === "string" &&
-    typeof candidate.heroProgression === "object" &&
-    candidate.heroProgression !== null &&
-    typeof candidate.skillTree === "object" &&
-    candidate.skillTree !== null &&
-    typeof candidate.highestWave === "number"
-  )
-}
-
-/**
- * Rebuild every hero progression entry from its XP: the stored level is never trusted and is
- * re-derived (1-based). Corrupt data loads as XP 0 and never throws, because a throw would make
- * loadSave fall back to an empty save and the next save would wipe the player's progress.
- */
-const normalizeHeroProgression = (raw: unknown): Record<string, HeroProgressionEntry> => {
-  const normalized: Record<string, HeroProgressionEntry> = {}
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return normalized
-  for (const [heroId, entry] of Object.entries(raw)) {
-    const storedXp =
-      typeof entry === "object" && entry !== null ? (entry as { xp?: unknown }).xp : undefined
-    const xp =
-      typeof storedXp === "number" && Number.isFinite(storedXp) && storedXp >= 0 ? storedXp : 0
-    normalized[heroId] = { xp, level: heroLevelFromXp(xp) }
-  }
-  return normalized
-}
-
-const toNonNegativeNumber = (value: unknown): number =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0
-
-/** A missing or malformed record becomes empty; bad numbers become 0. Never throws. */
-const normalizeCollectedLoot = (raw: unknown): RunLootSnapshot => {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return { items: [], gold: 0, diamonds: 0 }
-  }
-  const candidate = raw as { items?: unknown; gold?: unknown; diamonds?: unknown }
-  return {
-    items: Array.isArray(candidate.items) ? (candidate.items as Item[]) : [],
-    gold: toNonNegativeNumber(candidate.gold),
-    diamonds: toNonNegativeNumber(candidate.diamonds),
-  }
-}
-
-/** Fill in defaults for fields added after initial V1 release. */
-export const normalizeSave = (save: Partial<SaveFileV1>): SaveFileV1 => ({
-  ...createEmptySave(),
-  ...save,
-  heroEquipment: save.heroEquipment ?? {},
-  passivePoints: save.passivePoints ?? 0,
-  selectedHeroId: save.selectedHeroId ?? DEFAULT_HERO_ID,
-  heroProgression: normalizeHeroProgression(save.heroProgression),
-  skillTree:
-    typeof save.skillTree === "object" && save.skillTree !== null
-      ? (save.skillTree as Record<string, Record<string, boolean>>)
-      : {},
-  unlockedStages:
-    Array.isArray(save.unlockedStages) && save.unlockedStages.length > 0
-      ? save.unlockedStages
-      : [DEFAULT_STAGE_ID],
-  selectedStage: save.selectedStage ?? DEFAULT_STAGE_ID,
-  selectedDifficulty: save.selectedDifficulty ?? DEFAULT_DIFFICULTY,
-  activeRun: save.activeRun
-    ? {
-        ...save.activeRun,
-        enemies: save.activeRun.enemies ?? [],
-        loot: save.activeRun.loot ?? [],
-        pendingLevelUpChoices: save.activeRun.pendingLevelUpChoices ?? null,
-        collectedLoot: normalizeCollectedLoot(save.activeRun.collectedLoot),
-      }
-    : null,
-})

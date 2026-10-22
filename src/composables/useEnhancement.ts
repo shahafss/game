@@ -1,170 +1,190 @@
 import type { ItemId } from "@/types/ids"
-import type { Item } from "@/types/item"
-import type { CurrencyDelta } from "@/types/currency"
-import { MAX_ITEM_LEVEL } from "@/types/item"
-import { getUpgradeBracket, computeDismantleRefund } from "@/data/upgrade.config"
+import type { ItemOption } from "@/types/item"
+import { ITEM_OPTIONS, OPTION_COUNT_CHANCES } from "@/data/itemOptions.config"
+import type { ItemOptionDefinition } from "@/data/itemOptions.config"
+import { hasOptions, isEnhanceable } from "@/data/itemOptions.rules"
 import { useGameState } from "@/composables/useGameState"
+import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
+import type { ActionFailure } from "@/composables/usePlayerActions"
+import { playerMessageFor } from "@/data/playerMessages"
 
-export type UpgradeErrorReason = "item-not-found" | "max-level" | "insufficient-diamonds"
+// The Enhancement Stone side of the Blacksmith (feature 011). The +level code is `useUpgrade`.
 
-export interface UpgradeSuccess {
+export type EnhanceErrorReason =
+  | "item-not-found"
+  /** amulets and rings can't be enhanced */
+  | "jewelry"
+  /** the item already has options; reset it first */
+  | "has-options"
+  | "no-stone"
+  /** the server couldn't be reached, another action is still running, or the lobby is view-only */
+  | "unavailable"
+
+export interface EnhancePreview {
+  canEnhance: boolean
+  reason?: EnhanceErrorReason
+  stones: number
+  purityStones: number
+  /** The chances of rolling 1, 2 or 3 options. */
+  countChances: readonly number[]
+  /** Every option with its range, for the anvil's list. */
+  options: readonly ItemOptionDefinition[]
+}
+
+export interface EnhanceSuccess {
   kind: "success"
-  itemId: ItemId
-  previousLevel: number
-  newLevel: number
-  diamondsSpent: number
+  /** The options the server rolled, in the order it drew them. */
+  options: ItemOption[]
 }
 
-export interface UpgradeFailure {
-  kind: "failure"
-  itemId: ItemId
-  previousLevel: number
-  newLevel: number
-  leveledDown: boolean
-  diamondsSpent: number
-}
-
-export interface UpgradeError {
+export interface EnhanceError {
   kind: "error"
-  reason: UpgradeErrorReason
+  reason: EnhanceErrorReason
+  /** Player-facing text (src/data/playerMessages.ts). */
+  message: string
 }
 
-export type UpgradeResult = UpgradeSuccess | UpgradeFailure | UpgradeError
+export type EnhanceResult = EnhanceSuccess | EnhanceError
 
-export interface DismantleSuccess {
-  kind: "success"
-  itemId: ItemId
-  refund: Required<CurrencyDelta>
+export type ResetErrorReason =
+  | "item-not-found"
+  | "jewelry"
+  /** the item has no options to remove */
+  | "no-options"
+  | "no-purity-stone"
+  /** the server couldn't be reached, another action is still running, or the lobby is view-only */
+  | "unavailable"
+
+export interface ResetPreview {
+  canReset: boolean
+  reason?: ResetErrorReason
+  purityStones: number
 }
 
-export interface DismantleError {
-  kind: "error"
-  reason: "item-not-found"
+export type ResetResult =
+  | { kind: "success" }
+  | { kind: "error"; reason: ResetErrorReason; message: string }
+
+const enhanceErrorReason = (failure: ActionFailure): EnhanceErrorReason => {
+  if (failure.kind !== "refused") return "unavailable"
+  switch (failure.code) {
+    case "ITEM_NOT_FOUND":
+      return "item-not-found"
+    case "ITEM_NOT_ENHANCEABLE":
+      return "jewelry"
+    case "ITEM_ALREADY_ENHANCED":
+      return "has-options"
+    case "NOT_ENOUGH_STONES":
+      return "no-stone"
+    default:
+      return "unavailable"
+  }
 }
 
-export type DismantleResult = DismantleSuccess | DismantleError
-
-export interface UpgradePreview {
-  canAttempt: boolean
-  reason?: UpgradeErrorReason
-  diamondCost: number
-  successChance: number
-  demoteOnFailure: boolean
-  currentLevel: number
-  nextLevel: number
+const resetErrorReason = (failure: ActionFailure): ResetErrorReason => {
+  if (failure.kind !== "refused") return "unavailable"
+  switch (failure.code) {
+    case "ITEM_NOT_FOUND":
+      return "item-not-found"
+    case "ITEM_NOT_ENHANCEABLE":
+      return "jewelry"
+    case "ITEM_NOT_ENHANCED":
+      return "no-options"
+    case "NOT_ENOUGH_PURITY_STONES":
+      return "no-purity-stone"
+    default:
+      return "unavailable"
+  }
 }
 
-type Rng = () => number
-
-export interface UseEnhancementOptions {
-  rng?: Rng
-}
-
-export const useEnhancement = (options: UseEnhancementOptions = {}) => {
-  const rng = options.rng ?? Math.random
+/**
+ * Enhancing goes through the server, which rolls the options and decides (FR-006).
+ * `previewEnhance` stays local: it reads the shared option table, so the player sees the odds and
+ * ranges before spending a stone.
+ */
+export const useEnhancement = () => {
   const state = useGameState()
+  const actions = usePlayerActions()
 
-  const previewUpgrade = (itemId: ItemId): UpgradePreview | null => {
+  const previewEnhance = (itemId: ItemId): EnhancePreview => {
     const item = state.findItem(itemId)
-    if (!item) return null
-    const bracket = getUpgradeBracket(item.level)
-    if (!bracket) {
-      return {
-        canAttempt: false,
-        reason: "max-level",
-        diamondCost: 0,
-        successChance: 0,
-        demoteOnFailure: false,
-        currentLevel: item.level,
-        nextLevel: item.level,
-      }
-    }
-    const canAfford = state.canAfford({ diamonds: bracket.diamondCost })
+    // The same order as the server's checks, so the reason shown is the one it would answer.
+    let reason: EnhanceErrorReason | undefined
+    if (!item) reason = "item-not-found"
+    else if (!isEnhanceable(item)) reason = "jewelry"
+    else if (hasOptions(item)) reason = "has-options"
+    else if (!state.canAfford({ enhancementStones: 1 })) reason = "no-stone"
     return {
-      canAttempt: canAfford,
-      reason: canAfford ? undefined : "insufficient-diamonds",
-      diamondCost: bracket.diamondCost,
-      successChance: bracket.successChance,
-      demoteOnFailure: bracket.demoteOnFailure,
-      currentLevel: item.level,
-      nextLevel: item.level + 1,
+      canEnhance: reason === undefined,
+      ...(reason ? { reason } : {}),
+      stones: state.state.enhancementStones,
+      purityStones: state.state.purityStones,
+      countChances: OPTION_COUNT_CHANCES,
+      options: ITEM_OPTIONS,
     }
   }
 
-  const upgradeItem = (itemId: ItemId): UpgradeResult => {
-    const item = state.findItem(itemId)
-    if (!item) return { kind: "error", reason: "item-not-found" }
-    if (item.level >= MAX_ITEM_LEVEL) {
-      return { kind: "error", reason: "max-level" }
-    }
-    const bracket = getUpgradeBracket(item.level)
-    if (!bracket) return { kind: "error", reason: "max-level" }
-
-    if (!state.spendCurrency({ diamonds: bracket.diamondCost })) {
-      return { kind: "error", reason: "insufficient-diamonds" }
-    }
-
-    const previousLevel = item.level
-    const newInvested = item.investedDiamonds + bracket.diamondCost
-    const rolled = rng()
-
-    if (rolled < bracket.successChance) {
-      const newLevel = previousLevel + 1
-      state.updateItem(item.id, {
-        level: newLevel,
-        investedDiamonds: newInvested,
-      })
+  const enhanceItem = async (itemId: ItemId): Promise<EnhanceResult> => {
+    // The view-only check comes first, before the not-found refusal.
+    const viewOnly = refuseWhileRunElsewhere("enhancement")
+    if (viewOnly) return { kind: "error", reason: "unavailable", message: viewOnly.message }
+    if (!state.findItem(itemId)) {
       return {
-        kind: "success",
-        itemId: item.id,
-        previousLevel,
-        newLevel,
-        diamondsSpent: bracket.diamondCost,
+        kind: "error",
+        reason: "item-not-found",
+        message: playerMessageFor("ITEM_NOT_FOUND"),
       }
     }
 
-    const leveledDown = bracket.demoteOnFailure && previousLevel > 0
-    const newLevel = leveledDown ? previousLevel - 1 : previousLevel
-    state.updateItem(item.id, {
-      level: newLevel,
-      investedDiamonds: newInvested,
-    })
-    return {
-      kind: "failure",
-      itemId: item.id,
-      previousLevel,
-      newLevel,
-      leveledDown,
-      diamondsSpent: bracket.diamondCost,
+    const outcome = await actions.enhanceItem(itemId)
+    if (!outcome.ok) {
+      return { kind: "error", reason: enhanceErrorReason(outcome), message: outcome.message }
     }
+    const { result } = outcome
+    if (result.kind !== "enhance") {
+      return { kind: "error", reason: "unavailable", message: playerMessageFor("INTERNAL") }
+    }
+    return { kind: "success", options: result.options }
   }
 
-  const dismantleItem = (itemId: ItemId): DismantleResult => {
+  const previewReset = (itemId: ItemId): ResetPreview => {
     const item = state.findItem(itemId)
-    if (!item) return { kind: "error", reason: "item-not-found" }
-    const refund = computeDismantleRefund(item.rarity, item.level, item.investedDiamonds)
-    state.removeItem(item.id)
-    state.addCurrency(refund)
+    // The same order as the server's checks, so the reason shown is the one it would answer.
+    let reason: ResetErrorReason | undefined
+    if (!item) reason = "item-not-found"
+    else if (!isEnhanceable(item)) reason = "jewelry"
+    else if (!hasOptions(item)) reason = "no-options"
+    else if (!state.canAfford({ purityStones: 1 })) reason = "no-purity-stone"
     return {
-      kind: "success",
-      itemId: item.id,
-      refund: { gold: refund.gold, diamonds: refund.diamonds },
+      canReset: reason === undefined,
+      ...(reason ? { reason } : {}),
+      purityStones: state.state.purityStones,
     }
   }
 
-  const simulate = (
-    item: Item
-  ): { bracket: ReturnType<typeof getUpgradeBracket>; maxedOut: boolean } => ({
-    bracket: getUpgradeBracket(item.level),
-    maxedOut: item.level >= MAX_ITEM_LEVEL,
-  })
+  const resetItemOptions = async (itemId: ItemId): Promise<ResetResult> => {
+    // The view-only check comes first, before the not-found refusal.
+    const viewOnly = refuseWhileRunElsewhere("enhancement")
+    if (viewOnly) return { kind: "error", reason: "unavailable", message: viewOnly.message }
+    if (!state.findItem(itemId)) {
+      return {
+        kind: "error",
+        reason: "item-not-found",
+        message: playerMessageFor("ITEM_NOT_FOUND"),
+      }
+    }
 
-  return {
-    previewUpgrade,
-    upgradeItem,
-    dismantleItem,
-    simulate,
+    const outcome = await actions.resetItemOptions(itemId)
+    if (!outcome.ok) {
+      return { kind: "error", reason: resetErrorReason(outcome), message: outcome.message }
+    }
+    if (outcome.result.kind !== "resetOptions") {
+      return { kind: "error", reason: "unavailable", message: playerMessageFor("INTERNAL") }
+    }
+    return { kind: "success" }
   }
+
+  return { previewEnhance, enhanceItem, previewReset, resetItemOptions }
 }
 
 export type UseEnhancementApi = ReturnType<typeof useEnhancement>

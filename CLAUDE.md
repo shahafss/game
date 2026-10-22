@@ -6,7 +6,7 @@
 - **Dev:** `npm run dev`
 - **Lint:** `npm run lint`
 - **Unit tests:** `npm test` (Vitest, `tests/unit/**/*.spec.ts`); coverage: `npm run test:coverage`
-- **E2E tests:** `npm run test:e2e:ci` (Cypress, headless; needs the binary: `npx cypress install`)
+- **E2E tests:** `npm run test:e2e:ci` (Cypress, headless; needs the binary: `npx cypress install`). It needs the server running with `DEV_TOOLS=1` (and `RATE_LIMIT_PROFILE=test`, `NODE_ENV=development`) on a Postgres; see README.md#e2e-tests.
 - **Verification (must pass before a task is done):** `npm run lint && npm run build && npm test`
 - **Server verification:** `npm run verify:server` (server lint, typecheck, build, tests). Server tasks must pass it too. `npm --prefix server run test:pg` (real-Postgres lock tests, needs Docker) runs in CI as `server-test-pg`.
 - **Type checks:** `npm run typecheck:tests` (`tests/`), `npm run typecheck:cypress` (`cypress/`)
@@ -61,6 +61,6 @@
 ## Core Rules
 
 1. **No Cross-Imports:** Phaser logic must not import Vue components/composables. Vue must not import Phaser scenes/systems directly.
-2. **State Ownership:** Vue owns persistent "Meta" state (Gold, Inventory, Progression). Phaser owns ephemeral "Run" state (XP, Wave enemies).
+2. **State Ownership:** The server owns player state; Vue (`useGameState`) holds a copy filled from server responses; Phaser owns ephemeral run state.
 3. **Mobile First:** All UI must be optimized for touch. Forced GPU acceleration for animations using `translate3d` or `translateZ(0)`.
 4. **Performance:** Heavy calculations (stats, sorting) belong in `computed` properties or debounced actions, never directly in the render/return block.

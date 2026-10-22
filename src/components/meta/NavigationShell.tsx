@@ -4,13 +4,21 @@ import { useRunSession } from "@/composables/useRunSession"
 import { HomeView } from "@/components/meta/HomeView"
 import { CharacterView } from "@/components/meta/CharacterView"
 import { ShopView } from "@/components/meta/ShopView"
-import { EnhancementView } from "@/components/meta/EnhancementView"
-import { CharacterUpgradesView } from "@/components/meta/CharacterUpgradesView"
+import { BlacksmithView } from "@/components/meta/BlacksmithView"
+import { SkillTreeView } from "@/components/meta/SkillTreeView"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
 import { HeroEnvironment } from "@/components/meta/HeroEnvironment"
-import { colors, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
+import {
+  colors,
+  radius,
+  RUN_ELSEWHERE_TOP_INSET_VARIABLE,
+  shadow,
+  spacing,
+  transition,
+  zIndex,
+} from "@/styles/tokens"
 
-type TabId = "home" | "character" | "shop" | "blacksmith" | "upgrades"
+type TabId = "home" | "character" | "shop" | "blacksmith" | "skills"
 
 interface TabDef {
   id: TabId
@@ -23,7 +31,7 @@ const TABS: TabDef[] = [
   { id: "character", label: "Character", icon: "👤" },
   { id: "shop", label: "Shop", icon: "🛒" },
   { id: "blacksmith", label: "Blacksmith", icon: "🔨" },
-  { id: "upgrades", label: "Upgrades", icon: "⭐" },
+  { id: "skills", label: "Skills", icon: "⭐" },
 ]
 
 export const NavigationShell = defineComponent({
@@ -44,9 +52,9 @@ export const NavigationShell = defineComponent({
         case "shop":
           return <ShopView />
         case "blacksmith":
-          return <EnhancementView />
-        case "upgrades":
-          return <CharacterUpgradesView />
+          return <BlacksmithView />
+        case "skills":
+          return <SkillTreeView />
         default:
           return <HomeView />
       }
@@ -114,17 +122,20 @@ const shellStyle = css({
 
 const currencyBarWrapStyle = css({
   flexShrink: 0,
-  paddingTop: `env(safe-area-inset-top, 0)`,
+  // The run-elsewhere banner takes over the top inset while it shows (it sets this variable)
+  paddingTop: `var(${RUN_ELSEWHERE_TOP_INSET_VARIABLE}, env(safe-area-inset-top, 0))`,
   background: `rgba(20,14,8,0.95)`,
   borderBottom: `0.125rem solid ${colors.border}`,
   zIndex: zIndex.hud,
 })
 
+// No z-index: it would make the viewport a stacking context and trap every fixed overlay a view
+// opens (modals, tooltips) under the tab bar and currency bar. Being positioned and after the
+// vignette in the DOM is enough to paint the view above it.
 const viewportStyle = css({
   flex: 1,
   overflow: "hidden",
   position: "relative",
-  zIndex: 1,
 })
 
 const tabBarStyle = css({

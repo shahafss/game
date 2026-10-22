@@ -15,7 +15,7 @@ const RARITY_RANK: Record<Rarity, number> = {
 }
 
 /**
- * Power score: sum of absolute stat values scaled by enhancement level.
+ * Power score: sum of absolute stat values scaled by upgrade level.
  * Formula: Σ|baseStats| × (1 + level × 0.1)
  */
 export const computeItemPower = (item: Item): number => {
@@ -28,7 +28,8 @@ const slotMatchesFilter = (slot: EquipSlot, filter: InventoryFilter): boolean =>
     case "weapon":
       return slot === "weapon"
     case "armor":
-      return slot === "armor"
+      // Armor-like gear (feature 008): helmets, gloves and boots sit under "Armor" with the armor slot
+      return slot === "armor" || slot === "helmet" || slot === "gloves" || slot === "boots"
     case "jewelry":
       return slot === "amulet" || slot === "ring"
     default:

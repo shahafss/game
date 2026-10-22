@@ -5,6 +5,7 @@ import { MAX_ITEM_LEVEL } from "@/types/item"
 import {
   colors,
   fontSize,
+  getGlowStep,
   getGlowStyle,
   radius,
   rarityPalette,
@@ -14,6 +15,8 @@ import {
 import { RARITY_CONFIG } from "@/data/rarity.config"
 import { getItemBase } from "@/data/items.catalog"
 import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
+import { getGearThemeLine } from "@/components/meta/gearThemeLine"
+import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 
 /**
  * ItemCard
@@ -49,6 +52,11 @@ export const ItemCard = defineComponent({
       type: Boolean,
       default: false,
     },
+    /** Keeps the upgrade glow but stops its pulse (the anvil shows the item at rest). */
+    staticGlow: {
+      type: Boolean,
+      default: false,
+    },
   },
   emits: {
     select: (_item: Item) => true,
@@ -57,6 +65,7 @@ export const ItemCard = defineComponent({
   setup(props, { emit }) {
     const base = computed(() => getItemBase(props.item.baseId))
     const palette = computed(() => rarityPalette[props.item.rarity])
+    const themeLine = computed(() => getGearThemeLine(props.item.baseId))
 
     // Stats shown on the card MUST be the same numbers fed to in-run stats.
     // computed(scaleItemStats) re-runs reactively as item.level changes, so
@@ -100,8 +109,10 @@ export const ItemCard = defineComponent({
           cardStyle(palette.value.fg, palette.value.bg, palette.value.glow),
           props.selected ? selectedStyle(palette.value.fg) : undefined,
           props.compact ? compactStyle : undefined,
-          getGlowStyle(props.item.level)
+          getGlowStyle(props.item.level),
+          props.staticGlow ? staticGlowStyle : undefined
         )}
+        data-glow-step={getGlowStep(props.item.level)?.level}
         onClick={handleSelect}
         onKeydown={handleSelectKey}
       >
@@ -116,6 +127,12 @@ export const ItemCard = defineComponent({
         </header>
 
         <div class={titleStyle}>{base.value?.displayName ?? props.item.baseId}</div>
+
+        {themeLine.value && (
+          <div class={themeLineStyle} data-testid="item-theme">
+            {themeLine.value}
+          </div>
+        )}
 
         <div class={metaRowStyle}>
           <span class={slotStyle}>{props.item.slot}</span>
@@ -142,6 +159,8 @@ export const ItemCard = defineComponent({
             ))}
           </ul>
         )}
+
+        {!props.compact && <ItemOptionsList options={props.item.options} />}
 
         <footer class={footerStyle}>
           <span class={investedStyle}>
@@ -215,6 +234,14 @@ const selectedStyle = (fg: string) =>
     transform: "translateY(-0.125rem)",
   })
 
+// The glow's pulse lives on its `::after` overlay; holding it at full strength keeps the glow.
+const staticGlowStyle = css({
+  "&::after": {
+    animation: "none !important",
+    opacity: "1 !important",
+  },
+})
+
 const compactStyle = css({
   minHeight: "4.5rem",
 })
@@ -279,6 +306,11 @@ const slotStyle = css({
   textTransform: "uppercase",
   letterSpacing: "0.12em",
   color: colors.textMuted,
+})
+
+const themeLineStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
 })
 
 const multiplierStyle = css({

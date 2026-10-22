@@ -1,61 +1,23 @@
 import { computed } from "vue"
 import type { ItemId } from "@/types/ids"
-import type { Item, EquipSlot } from "@/types/item"
-import { EQUIP_SLOTS } from "@/types/item"
-import type { CharacterStats, StatBlock, StatKey } from "@/types/character"
-import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock } from "@/types/character"
-import { computePassiveBonus } from "@/data/passiveSkills.config"
+import type { Item, EquipSlot, ItemOption } from "@/types/item"
+import type { CharacterStats, StatKey } from "@/types/character"
+import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
+import { computeCharacterStats } from "@/data/characterStats.rules"
+import { countClassSetPieces } from "@/data/classSet.rules"
+import { heroAuraStepFor } from "@/data/heroAura.rules"
+import { ITEM_OPTIONS } from "@/data/itemOptions.config"
+import { computeItemOptionTotals } from "@/data/itemOptions.rules"
+import type { StatsContext } from "@/data/characterStats.rules"
 import { getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { useGameState } from "@/composables/useGameState"
 
-/**
- * Each level multiplies an item's baseStats by this factor.
- * Level 0 → 1.0×, level 10 → 2.0×. Linear for predictability.
- */
-export const LEVEL_SCALE_PER_LEVEL = 0.1
-
-export const scaleItemStats = (item: Item): StatBlock => {
-  const multiplier = 1 + item.level * LEVEL_SCALE_PER_LEVEL
-  const scaled: StatBlock = {}
-  for (const key of STAT_KEYS) {
-    const value = item.baseStats[key]
-    if (typeof value !== "number") continue
-    scaled[key] = Math.round(value * multiplier * 100) / 100
-  }
-  return scaled
-}
-
-export interface StatsContext {
-  inventory: readonly Item[]
-  equipped: Partial<Record<EquipSlot, ItemId>>
-  skillTree?: Record<string, boolean>
-  heroBaseStats?: StatBlock
-  /** Stat gain from the hero's level, merged between the archetype bonus and gear. */
-  heroLevelBonus?: StatBlock
-}
-
-const findItemById = (inventory: readonly Item[], id: ItemId | undefined): Item | undefined => {
-  if (!id) return undefined
-  for (const item of inventory) {
-    if (item.id === id) return item
-  }
-  return undefined
-}
-
-export const computeCharacterStats = (context: StatsContext): CharacterStats => {
-  const gearMods: StatBlock[] = []
-  for (const slot of EQUIP_SLOTS) {
-    const item = findItemById(context.inventory, context.equipped[slot])
-    if (!item) continue
-    gearMods.push(scaleItemStats(item))
-  }
-
-  const heroBonus: StatBlock = context.heroBaseStats ?? {}
-  const heroLevelBonus: StatBlock = context.heroLevelBonus ?? {}
-  const passiveBonus = context.skillTree ? computePassiveBonus(context.skillTree) : {}
-
-  return applyStatBlock(BASE_CHARACTER_STATS, heroBonus, heroLevelBonus, ...gearMods, passiveBonus)
-}
+export {
+  LEVEL_SCALE_PER_LEVEL,
+  computeCharacterStats,
+  scaleItemStats,
+} from "@/data/characterStats.rules"
+export type { StatsContext } from "@/data/characterStats.rules"
 
 export interface StatContribution {
   key: StatKey
@@ -65,15 +27,18 @@ export interface StatContribution {
   /** Stat gain from the hero's level. */
   fromLevel: number
   fromPassiveTree: number
+  /** What the equipped items' options add on top of everything else (feature 011). */
+  fromOptions: number
   total: number
 }
 
 /**
- * Splits the stats into base, gear, level and passive tree contributions with three
+ * Splits the stats into base, gear, level, passive tree and options contributions with four
  * computeCharacterStats calls: (a) without the level bonus and the tree, (b) with the level
- * bonus and without the tree, (c) the full total. Differences between consecutive steps keep
- * the tree contribution exactly 0 when no passive node is unlocked ((b) and (c) are then the
- * same sum), which `total - gearOnly - fromLevel` would not (float leftovers).
+ * bonus and without the tree, (c) with the tree, all three without item options, and (d) the
+ * full total with options. Differences between consecutive steps keep the tree contribution
+ * exactly 0 when no passive node is unlocked ((b) and (c) are then the same sum), which
+ * `total - gearOnly - fromLevel` would not (float leftovers). `fromOptions` is (d) - (c).
  */
 const buildBreakdown = (
   context: StatsContext
@@ -82,8 +47,14 @@ const buildBreakdown = (
     ...context,
     skillTree: undefined,
     heroLevelBonus: undefined,
+    ignoreItemOptions: true,
   })
-  const withoutTree = computeCharacterStats({ ...context, skillTree: undefined })
+  const withoutTree = computeCharacterStats({
+    ...context,
+    skillTree: undefined,
+    ignoreItemOptions: true,
+  })
+  const withoutOptions = computeCharacterStats({ ...context, ignoreItemOptions: true })
   const total = computeCharacterStats(context)
 
   const breakdown = STAT_KEYS.map((key) => ({
@@ -91,7 +62,8 @@ const buildBreakdown = (
     base: BASE_CHARACTER_STATS[key],
     fromGear: withoutLevelAndTree[key] - BASE_CHARACTER_STATS[key],
     fromLevel: withoutTree[key] - withoutLevelAndTree[key],
-    fromPassiveTree: total[key] - withoutTree[key],
+    fromPassiveTree: withoutOptions[key] - withoutTree[key],
+    fromOptions: total[key] - withoutOptions[key],
     total: total[key],
   }))
   return { stats: total, breakdown }
@@ -104,23 +76,23 @@ export const useCharacterStats = () => {
   const game = useGameState()
 
   const heroBaseStats = computed(() => {
-    const config = getHeroConfig(game.state.selectedHeroId)
+    const config = getHeroConfig(game.shownHeroId.value)
     return config?.baseStats
   })
 
   const heroSkillTree = computed(
-    () => (game.state.skillTree[game.state.selectedHeroId] ?? {}) as Record<string, boolean>
+    () => (game.state.skillTree[game.shownHeroId.value] ?? {}) as Record<string, boolean>
   )
 
   const heroLevelBonus = computed(() =>
     heroLevelBonusFromXp(
-      game.state.selectedHeroId,
-      game.state.heroProgression[game.state.selectedHeroId]?.xp ?? 0
+      game.shownHeroId.value,
+      game.state.heroProgression[game.shownHeroId.value]?.xp ?? 0
     )
   )
 
   const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
-    () => game.state.heroEquipment[game.state.selectedHeroId] ?? {}
+    () => game.state.heroEquipment[game.shownHeroId.value] ?? {}
   )
 
   /**
@@ -131,6 +103,7 @@ export const useCharacterStats = () => {
    */
   const _combined = computed(() => {
     const context: StatsContext = {
+      heroId: game.shownHeroId.value,
       inventory: game.state.inventory as readonly Item[],
       equipped: heroEquipped.value,
       skillTree: heroSkillTree.value,
@@ -143,7 +116,52 @@ export const useCharacterStats = () => {
   const stats = computed<CharacterStats>(() => _combined.value.stats)
   const breakdown = computed<StatContribution[]>(() => _combined.value.breakdown)
 
-  return { stats, breakdown }
+  /**
+   * The shown hero's non-zero effect totals (crit chance and damage points, lifesteal, freeze,
+   * more gold, skill cooldown), capped, in the option table's order.
+   */
+  const effects = computed<ItemOption[]>(() => {
+    const totals = computeItemOptionTotals(
+      game.state.inventory as readonly Item[],
+      heroEquipped.value
+    )
+    return ITEM_OPTIONS.filter(
+      (definition) => definition.group === "effect" && totals[definition.kind] > 0
+    ).map((definition) => ({ kind: definition.kind, value: totals[definition.kind] }))
+  })
+
+  return { stats, breakdown, effects }
+}
+
+/**
+ * How many own-class set pieces the shown hero wears (0-5), for the set line of the Character
+ * screen. Counted once per state change; it does not run the stats computation.
+ */
+export const useClassSetCount = () => {
+  const game = useGameState()
+
+  return computed<number>(() =>
+    countClassSetPieces(
+      game.shownHeroId.value,
+      game.state.inventory as readonly Item[],
+      game.state.heroEquipment[game.shownHeroId.value] ?? {}
+    )
+  )
+}
+
+/**
+ * The shown hero's aura step (11-15, or null), from the lowest level of the 5 class slots.
+ * Computed once per state change, never in a render function.
+ */
+export const useHeroAuraStep = () => {
+  const game = useGameState()
+
+  return computed<number | null>(() =>
+    heroAuraStepFor(
+      game.state.inventory as readonly Item[],
+      game.state.heroEquipment[game.shownHeroId.value] ?? {}
+    )
+  )
 }
 
 export type UseCharacterStatsApi = ReturnType<typeof useCharacterStats>

@@ -7,12 +7,13 @@ import { CLOCK } from "../common/clock"
 import type { Clock } from "../common/clock"
 import { DB } from "../db/db.module"
 import type { Database } from "../db/db.module"
-import { accounts } from "../db/schema"
+import { accounts, playerStates } from "../db/schema"
 import { CONFIG } from "../config/config"
 import type { AppConfig } from "../config/config"
 import { EMAIL_SENDER } from "../email/email-sender"
 import type { EmailSender } from "../email/email-sender"
 import { buildVerifyEmail } from "../email/templates"
+import { PlayerStateService } from "../player-core/player-state.service"
 import { EmailTokensService } from "./email-tokens.service"
 import { DUMMY_PASSWORD_HASH, PASSWORD_HASHER } from "./password"
 import type { PasswordHasher } from "./password"
@@ -32,7 +33,8 @@ export class AuthService {
     @Inject(EmailTokensService) private readonly emailTokens: EmailTokensService,
     @Inject(EMAIL_SENDER) private readonly emailSender: EmailSender,
     @Inject(CONFIG) private readonly config: AppConfig,
-    @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher
+    @Inject(PASSWORD_HASHER) private readonly hasher: PasswordHasher,
+    @Inject(PlayerStateService) private readonly playerState: PlayerStateService
   ) {}
 
   private readonly logger = new Logger(AuthService.name)
@@ -44,21 +46,38 @@ export class AuthService {
         .insert(accounts)
         .values({ kind: "guest", createdAt: this.clock() })
         .returning()
+      await this.playerState.createInitial(tx, created.id)
       const createdSession = await this.sessions.create(created.id, "guest", tx)
       return { account: created, session: createdSession }
     })
-    return this.issueTokenPair(account, session.sessionId, session.refreshToken)
+    // A new account has no ledger entry besides account_created, so it has no progress.
+    return this.issueTokenPair(account, session.sessionId, session.refreshToken, false)
   }
 
-  /** The only row -> AccountDto mapper: exactly the five public fields. */
-  toAccountDto(row: AccountRow): AccountDto {
+  /** The only row -> AccountDto mapper: exactly the public fields. */
+  toAccountDto(row: AccountRow, hasProgress: boolean): AccountDto {
     return {
       id: row.id,
       kind: row.kind,
       email: row.email,
       emailVerified: row.emailVerifiedAt !== null,
       createdAt: row.createdAt.toISOString(),
+      hasProgress,
     }
+  }
+
+  /** Same rule as `PlayerStateDto.hasProgress`: `player_states.progressed_at` is set. */
+  async loadHasProgress(accountId: string): Promise<boolean> {
+    const [state] = await this.db
+      .select({ progressedAt: playerStates.progressedAt })
+      .from(playerStates)
+      .where(eq(playerStates.accountId, accountId))
+    return state !== undefined && state.progressedAt !== null
+  }
+
+  /** The account row's public view, with `hasProgress` read from the player state. */
+  async toAccountDtoWithProgress(row: AccountRow): Promise<AccountDto> {
+    return this.toAccountDto(row, await this.loadHasProgress(row.id))
   }
 
   /** A missing row means the account is gone: SESSION_INVALID. */
@@ -68,7 +87,21 @@ export class AuthService {
     return row
   }
 
-  issueTokenPair(account: AccountRow, sessionId: string, refreshToken: string): TokenPairResponse {
+  async issueTokenPairForAccount(
+    account: AccountRow,
+    sessionId: string,
+    refreshToken: string
+  ): Promise<TokenPairResponse> {
+    const hasProgress = await this.loadHasProgress(account.id)
+    return this.issueTokenPair(account, sessionId, refreshToken, hasProgress)
+  }
+
+  issueTokenPair(
+    account: AccountRow,
+    sessionId: string,
+    refreshToken: string,
+    hasProgress: boolean
+  ): TokenPairResponse {
     const { token } = this.accessTokens.issue({
       accountId: account.id,
       sessionId,
@@ -78,7 +111,7 @@ export class AuthService {
       accessToken: token,
       accessTokenExpiresIn: ACCESS_TOKEN_LIFETIME_SECONDS,
       refreshToken,
-      account: this.toAccountDto(account),
+      account: this.toAccountDto(account, hasProgress),
     }
   }
 
@@ -127,7 +160,7 @@ export class AuthService {
     return {
       accessToken: token,
       accessTokenExpiresIn: ACCESS_TOKEN_LIFETIME_SECONDS,
-      account: this.toAccountDto(upgraded),
+      account: await this.toAccountDtoWithProgress(upgraded),
     }
   }
 
@@ -154,12 +187,14 @@ export class AuthService {
         }
         throw error
       }
+      await this.playerState.createInitial(tx, created.id)
       const createdSession = await this.sessions.create(created.id, "email", tx)
       return { account: created, session: createdSession }
     })
 
     await this.sendVerificationEmail(account)
-    return this.issueTokenPair(account, session.sessionId, session.refreshToken)
+    // A new account has no ledger entry besides account_created, so it has no progress.
+    return this.issueTokenPair(account, session.sessionId, session.refreshToken, false)
   }
 
   /**
@@ -189,7 +224,7 @@ export class AuthService {
       return { account: locked, session }
     })
     if (!signedIn) return null
-    return this.issueTokenPair(
+    return this.issueTokenPairForAccount(
       signedIn.account,
       signedIn.session.sessionId,
       signedIn.session.refreshToken

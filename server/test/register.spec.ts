@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { eq } from "drizzle-orm"
 import { PASSWORD_HASHER } from "../src/auth/password"
 import type { PasswordHasher } from "../src/auth/password"
-import { accounts, sessions } from "../src/db/schema"
+import { accounts, ledgerEntries, playerStates, sessions } from "../src/db/schema"
 import { EMAIL_SENDER } from "../src/email/email-sender"
 import type { EmailSender } from "../src/email/email-sender"
 import { createMovableClock } from "./helpers/fixtures"
@@ -111,14 +111,39 @@ describe("POST /auth/register", () => {
     expect(logged[0]).not.toContain("player@mail.com")
   })
 
-  it("returns exactly the five public account fields and no password data", async () => {
+  it("returns exactly the public account fields and no password data", async () => {
     const response = await register(validBody).expect(201)
     const body = response.body as TokenPairResponse
 
     expect(Object.keys(body.account).sort()).toEqual(
-      ["createdAt", "email", "emailVerified", "id", "kind"].sort()
+      ["createdAt", "email", "emailVerified", "hasProgress", "id", "kind"].sort()
     )
     expect(JSON.stringify(body)).not.toMatch(/password|scrypt\$|fake\$/)
+  })
+
+  it("creates the starting player state and its account_created entry with the account", async () => {
+    const response = await register(validBody).expect(201)
+    const body = response.body as TokenPairResponse
+
+    const states = await testApp.db
+      .select()
+      .from(playerStates)
+      .where(eq(playerStates.accountId, body.account.id))
+    const entries = await testApp.db
+      .select()
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.accountId, body.account.id))
+    expect(states).toHaveLength(1)
+    expect(states[0]).toMatchObject({ gold: 0, diamonds: 0, selectedStageId: "stage_1" })
+    expect(entries.map((entry) => entry.reason)).toEqual(["account_created"])
+  })
+
+  it("leaves no player state behind when the email is already taken", async () => {
+    await register(validBody).expect(201)
+    await register(validBody, "10.0.0.2").expect(409)
+
+    expect(await testApp.db.select().from(playerStates)).toHaveLength(1)
+    expect(await testApp.db.select().from(ledgerEntries)).toHaveLength(1)
   })
 
   it("rate limits the 11th registration from one IP within an hour", async () => {

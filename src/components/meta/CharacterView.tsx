@@ -2,6 +2,8 @@ import { computed, defineComponent, ref } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { useCharacterStats } from "@/composables/useCharacterStats"
 import { InventoryGrid } from "@/components/meta/InventoryGrid"
 import { CharacterStatsPanel } from "@/components/meta/CharacterStatsPanel"
@@ -44,6 +46,7 @@ export const CharacterView = defineComponent({
   name: "CharacterView",
   setup() {
     const game = useGameState()
+    const actions = usePlayerActions()
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
       useEquipWithTransfer()
     const selectedItemId = ref<ItemId | null>(null)
@@ -56,7 +59,7 @@ export const CharacterView = defineComponent({
      * tiles that haven't actually changed.
      */
     const heroEquipped = computed<Partial<Record<EquipSlot, ItemId>>>(
-      () => game.state.heroEquipment[game.state.selectedHeroId] ?? EMPTY_EQUIPPED
+      () => game.state.heroEquipment[game.shownHeroId.value] ?? EMPTY_EQUIPPED
     )
 
     const handleSelect = (item: Item): void => {
@@ -65,14 +68,15 @@ export const CharacterView = defineComponent({
 
     const handleEquipToggle = (item: Item): void => {
       if (import.meta.env.DEV) console.time("EquipAction")
-      // Both branches mutate only heroEquipment[heroId][slot] — the inventory
-      // array is never touched here, so Vue only re-renders tiles that read
-      // that specific slot key. InventoryGrid logs a warning if more than 2
-      // tiles receive new props, which would indicate a broader reactivity leak.
+      // Both branches show their change at once by writing only heroEquipment[heroId][slot] — the
+      // inventory array is never touched here, so Vue only re-renders tiles that read that
+      // specific slot key. The server then confirms it, or the change is put back and the
+      // equipment notice says why. InventoryGrid logs a warning if more than 2 tiles receive new
+      // props, which would indicate a broader reactivity leak.
       if (heroEquipped.value[item.slot] === item.id) {
-        game.unequipSlot(item.slot)
+        void actions.unequip(game.state.selectedHeroId, item.slot)
       } else {
-        requestEquip(item.id)
+        void requestEquip(item.id)
       }
       selectedItemId.value = null
       if (import.meta.env.DEV) console.timeEnd("EquipAction")
@@ -82,7 +86,11 @@ export const CharacterView = defineComponent({
       const equipped = heroEquipped.value
 
       return (
-        <div class={containerStyle}>
+        <div
+          class={containerStyle}
+          data-component="character-view"
+          data-pending={actions.isPending("equipment")}
+        >
           {/* ── Hero Stage ── */}
           <PaperDollView />
 
@@ -92,6 +100,8 @@ export const CharacterView = defineComponent({
           {/* ── Full stats ── */}
           <CharacterStatsPanel />
 
+          <PlayerActionNotice scope="equipment" />
+
           {/* ── Inventory ── */}
           <section class={sectionStyle}>
             <h3 class={sectionLabelStyle}>My Equipment</h3>
@@ -99,6 +109,7 @@ export const CharacterView = defineComponent({
               selectedItemId={selectedItemId.value}
               equipped={equipped}
               showControls={true}
+              showClassMatch={true}
               emptyLabel="No items yet — slay enemies and open chests to earn loot."
               onSelect={handleSelect}
               onEquipToggle={handleEquipToggle}
@@ -108,7 +119,7 @@ export const CharacterView = defineComponent({
           {pendingTransfer.value && (
             <TransferConfirmModal
               ownerId={pendingTransfer.value.ownerId}
-              onConfirm={confirmTransfer}
+              onConfirm={() => void confirmTransfer()}
               onCancel={cancelTransfer}
             />
           )}

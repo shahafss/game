@@ -13,7 +13,7 @@
 import type { BridgeEventMap } from "../../src/types/events"
 import type { MidRunSnapshot } from "../../src/types/save"
 import { getBridge } from "../support/bridge"
-import { readSave } from "../support/storage"
+import { readActiveRunRecord } from "../support/storage"
 
 type CooldownPayload = BridgeEventMap["run:special-cooldown"]
 
@@ -162,7 +162,7 @@ const waitForAutoBlink = (getWatcher: () => AutoBlinkWatcher): Cypress.Chainable
 
 describe("Special skill cooldown", () => {
   beforeEach(() => {
-    cy.clearLocalStorage()
+    cy.newGuestSession()
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
   })
@@ -282,8 +282,12 @@ describe("Special skill cooldown", () => {
       expect(cooling.remainingMs, "cooldown before the reload").to.be.greaterThan(0)
     })
     cy.waitForHeartbeat()
+    // The run is saved in the browser (the record resumes it) and is active on the server.
     cy.window().should((win) => {
-      expect(readSave(win)?.activeRun, "saved active run").to.not.equal(null)
+      expect(readActiveRunRecord(win)?.snapshot, "saved run snapshot").to.not.equal(null)
+    })
+    cy.playerState().then((state) => {
+      expect(state.activeRunRef, "active run on the server").to.not.equal(null)
     })
 
     // Reload and resume. The recorder is registered on the new page before the resume click.

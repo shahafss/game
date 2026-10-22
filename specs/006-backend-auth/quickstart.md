@@ -58,7 +58,7 @@ Clear the site data before each "fresh install" scenario (DevTools → Applicati
 | 3 | Guest | Online fresh install → "Continue as guest" | Within 5 s the account screen shows Guest; 5 reloads keep the same guest (`GET /auth/me` returns the same `id`); `accounts` has one new row | Story 2, SC-002 |
 | 4 | Resume after welcome | Seed a save with `activeRun` (or quit mid-run) → clear only the auth key `CapacitorStorage.gem-survivor.auth.v1` → reload | Welcome first; after a choice, the resume offer appears | FR-026, R13 |
 | 5 | Upgrade | As a guest → Add email → valid new email + 8-char password | Same `id`, the email is shown as "Not verified"; the server console prints a verification link | Story 3, SC-003 |
-| 6 | Verify | Open the printed verify link in any browser | "Email verified" page; the account screen (reopened) shows Verified; opening the link again shows "no longer valid" | Story 6, FR-015 |
+| 6 | Verify | Open the printed verify link in any browser | "Email verified" page; the account screen shows Verified within a few seconds without a reload, whether it stayed open or the player returns to the game (FR-015a); opening the link again shows "no longer valid" | Story 6, FR-015 |
 | 7 | Sign in elsewhere | Second browser profile → Sign in with the same credentials | Same account `id` | Story 4, SC-003 |
 | 8 | Wrong credentials | Sign in with a wrong password, then with an unknown email | Identical error text; the network tab shows identical bodies | FR-014, SC-008 |
 | 9 | Lockout | 6 wrong passwords for one email | The 6th returns "Too many attempts…" | FR-004 |

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { sql } from "drizzle-orm"
+import { randomUUID } from "node:crypto"
+import { MAX_ITEM_LEVEL } from "@/types/item"
 import { createTestDb, type TestDb } from "./helpers/testDb"
 
 const NOW = "2026-01-01T00:00:00Z"
@@ -147,5 +149,530 @@ describe("database schema invariants", () => {
     }
     expect(row.absolute_expires_at).toBeNull()
     expect(row.retired_refresh_tokens).toEqual([])
+  })
+})
+
+// Feature 007 T013 (data-model.md): the seven player-state tables. Every statement here inserts
+// rows that break one rule and checks that the database itself refuses them.
+describe("player-state schema invariants (feature 007)", () => {
+  let testDb: TestDb
+
+  beforeEach(async () => {
+    testDb = await createTestDb()
+  })
+
+  afterEach(async () => {
+    await testDb.close()
+  })
+
+  async function insertGuest(): Promise<string> {
+    const result = await testDb.db.execute(
+      sql`INSERT INTO accounts (kind, created_at) VALUES ('guest', ${NOW}) RETURNING id`
+    )
+    return (result.rows[0] as { id: string }).id
+  }
+
+  async function count(table: string, accountId?: string): Promise<number> {
+    const where = accountId ? ` WHERE account_id = '${accountId}'` : ""
+    const result = await testDb.db.execute(
+      sql.raw(`SELECT count(*)::int AS total FROM ${table}${where}`)
+    )
+    return (result.rows[0] as { total: number }).total
+  }
+
+  function insertState(
+    accountId: string,
+    overrides: {
+      gold?: number
+      diamonds?: number
+      passivePoints?: number
+      highestWave?: number
+    } = {}
+  ) {
+    return testDb.db.execute(
+      sql`INSERT INTO player_states (account_id, gold, diamonds, passive_points, highest_wave,
+            selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
+            hero_progression, skill_tree, updated_at)
+          VALUES (${accountId}, ${overrides.gold ?? 0}, ${overrides.diamonds ?? 0},
+            ${overrides.passivePoints ?? 0}, ${overrides.highestWave ?? 0},
+            'warrior', 'stage_1', 'normal', '["stage_1"]'::jsonb, '{}'::jsonb, '{}'::jsonb, ${NOW})`
+    )
+  }
+
+  async function insertItem(
+    accountId: string,
+    overrides: {
+      level?: number
+      equippedHeroId?: string | null
+      slot?: string
+      source?: string
+      investedDiamonds?: number
+    } = {}
+  ): Promise<string> {
+    const result = await testDb.db.execute(
+      sql`INSERT INTO items (account_id, base_id, slot, rarity, level, invested_diamonds,
+            base_stats, equipped_hero_id, created_at, source)
+          VALUES (${accountId}, 'dex_sword', ${overrides.slot ?? "weapon"}, 'common',
+            ${overrides.level ?? 0}, ${overrides.investedDiamonds ?? 0}, '{"atk":12}'::jsonb,
+            ${overrides.equippedHeroId ?? null}, ${NOW}, ${overrides.source ?? "gear_drop"})
+          RETURNING id`
+    )
+    return (result.rows[0] as { id: string }).id
+  }
+
+  async function insertRun(
+    accountId: string,
+    overrides: { status?: string; endReason?: string | null; difficulty?: string } = {}
+  ): Promise<string> {
+    const result = await testDb.db.execute(
+      sql`INSERT INTO runs (account_id, status, end_reason, hero_id, loadout, stage_id, difficulty,
+            seed, device_key, dev, started_at, last_activity_at)
+          VALUES (${accountId}, ${overrides.status ?? "active"}, ${overrides.endReason ?? null},
+            'warrior', '{}'::jsonb, 'stage_1', ${overrides.difficulty ?? "normal"},
+            '00112233445566778899aabbccddeeff', ${randomUUID()}, false, ${NOW}, ${NOW})
+          RETURNING id`
+    )
+    return (result.rows[0] as { id: string }).id
+  }
+
+  function insertClaim(
+    runId: string,
+    accountId: string,
+    overrides: { kind?: string; claimKey?: number } = {}
+  ) {
+    return testDb.db.execute(
+      sql`INSERT INTO run_claims (run_id, kind, claim_key, wave, account_id, granted, created_at)
+          VALUES (${runId}, ${overrides.kind ?? "gear"}, ${overrides.claimKey ?? 0}, 1,
+            ${accountId}, '{"itemIds":[],"gold":0,"diamonds":0}'::jsonb, ${NOW})`
+    )
+  }
+
+  function insertLedger(
+    accountId: string,
+    overrides: {
+      reason?: string
+      itemChange?: string | null
+      itemId?: string | null
+      runId?: string | null
+    } = {}
+  ) {
+    return testDb.db.execute(
+      sql`INSERT INTO ledger_entries (account_id, gold_delta, diamonds_delta, passive_points_delta,
+            item_id, item_change, reason, run_id, request_id, created_at)
+          VALUES (${accountId}, 0, 0, 0, ${overrides.itemId ?? null}, ${overrides.itemChange ?? null},
+            ${overrides.reason ?? "account_created"}, ${overrides.runId ?? null}, null, ${NOW})`
+    )
+  }
+
+  describe("player_states", () => {
+    it("accepts a starting state and one row per account", async () => {
+      const accountId = await insertGuest()
+      await insertState(accountId)
+      expect(await count("player_states")).toBe(1)
+      await expectViolation(insertState(accountId), UNIQUE_VIOLATION)
+    })
+
+    it.each([
+      ["gold", { gold: -1 }],
+      ["diamonds", { diamonds: -1 }],
+      ["passive_points", { passivePoints: -1 }],
+      ["highest_wave", { highestWave: -1 }],
+    ])("rejects a negative %s", async (_column, overrides) => {
+      const accountId = await insertGuest()
+      await expectViolation(insertState(accountId, overrides), CHECK_VIOLATION)
+    })
+
+    // Feature 010 T003: rare scrolls are a balance like gold and diamonds.
+    it("defaults rare_scrolls to 0 and refuses -1", async () => {
+      const accountId = await insertGuest()
+      await insertState(accountId)
+      const result = await testDb.db.execute(sql`SELECT rare_scrolls FROM player_states`)
+      expect((result.rows[0] as { rare_scrolls: number }).rare_scrolls).toBe(0)
+      await expectViolation(
+        testDb.db.execute(sql`UPDATE player_states SET rare_scrolls = -1`),
+        CHECK_VIOLATION
+      )
+    })
+
+    // Feature 011 T005: both stone balances work like rare scrolls.
+    it.each([["enhancement_stones"], ["purity_stones"]])(
+      "defaults %s to 0 and refuses -1",
+      async (column) => {
+        const accountId = await insertGuest()
+        await insertState(accountId)
+        const result = await testDb.db.execute(
+          sql.raw(`SELECT ${column} AS balance FROM player_states`)
+        )
+        expect((result.rows[0] as { balance: number }).balance).toBe(0)
+        await expectViolation(
+          testDb.db.execute(sql.raw(`UPDATE player_states SET ${column} = -1`)),
+          CHECK_VIOLATION
+        )
+      }
+    )
+
+    it("has a version that starts at 0 and cannot be null (T069)", async () => {
+      const accountId = await insertGuest()
+      await insertState(accountId)
+      const result = await testDb.db.execute(sql`SELECT version FROM player_states`)
+      expect(Number(result.rows[0]?.version)).toBe(0)
+      await expectViolation(
+        testDb.db.execute(sql`UPDATE player_states SET version = NULL`),
+        NOT_NULL_VIOLATION
+      )
+    })
+
+    it("rejects an unknown difficulty", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(
+        testDb.db.execute(
+          sql`INSERT INTO player_states (account_id, gold, diamonds, passive_points, highest_wave,
+                selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
+                hero_progression, skill_tree, updated_at)
+              VALUES (${accountId}, 0, 0, 0, 0, 'warrior', 'stage_1', 'nightmare',
+                '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, ${NOW})`
+        ),
+        CHECK_VIOLATION
+      )
+    })
+
+    it("allows a null progressed_at and has no timestamp default for updated_at", async () => {
+      const accountId = await insertGuest()
+      await insertState(accountId)
+      const result = await testDb.db.execute(sql`SELECT progressed_at FROM player_states`)
+      expect((result.rows[0] as { progressed_at: Date | null }).progressed_at).toBeNull()
+      await expectViolation(
+        testDb.db.execute(
+          sql`INSERT INTO player_states (account_id, gold, diamonds, passive_points, highest_wave,
+                selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
+                hero_progression, skill_tree)
+              VALUES (${await insertGuest()}, 0, 0, 0, 0, 'warrior', 'stage_1', 'normal',
+                '[]'::jsonb, '{}'::jsonb, '{}'::jsonb)`
+        ),
+        NOT_NULL_VIOLATION
+      )
+    })
+  })
+
+  describe("items", () => {
+    it("accepts level 15 and refuses level 16 (feature 010 raises the cap)", async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId, { level: 15 })
+      await expectViolation(insertItem(accountId, { level: 16 }), CHECK_VIOLATION)
+    })
+
+    it(`accepts levels 0 to ${MAX_ITEM_LEVEL} and rejects anything outside`, async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId, { level: 0 })
+      await insertItem(accountId, { level: MAX_ITEM_LEVEL })
+      await expectViolation(insertItem(accountId, { level: MAX_ITEM_LEVEL + 1 }), CHECK_VIOLATION)
+      await expectViolation(insertItem(accountId, { level: -1 }), CHECK_VIOLATION)
+    })
+
+    it("rejects negative invested diamonds and an unknown source", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertItem(accountId, { investedDiamonds: -1 }), CHECK_VIOLATION)
+      await expectViolation(insertItem(accountId, { source: "found" }), CHECK_VIOLATION)
+      for (const source of ["gear_drop", "chest", "dev"]) {
+        await insertItem(accountId, { source })
+      }
+    })
+
+    it("lets a hero wear only one item per slot (partial unique index)", async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId, { equippedHeroId: "warrior", slot: "weapon" })
+      await expectViolation(
+        insertItem(accountId, { equippedHeroId: "warrior", slot: "weapon" }),
+        UNIQUE_VIOLATION
+      )
+      // A different slot, a different hero and a different account are all fine.
+      await insertItem(accountId, { equippedHeroId: "warrior", slot: "armor" })
+      await insertItem(accountId, { equippedHeroId: "mage", slot: "weapon" })
+      await insertItem(await insertGuest(), { equippedHeroId: "warrior", slot: "weapon" })
+    })
+
+    // Feature 011 T005: options default to an empty list (existing items are not enhanced).
+    it("defaults options to an empty list and keeps stored options", async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId)
+      const result = await testDb.db.execute(sql`SELECT options FROM items`)
+      expect((result.rows[0] as { options: unknown }).options).toEqual([])
+
+      await testDb.db.execute(
+        sql`UPDATE items SET options = '[{"kind":"atkPct","value":7}]'::jsonb`
+      )
+      const updated = await testDb.db.execute(sql`SELECT options FROM items`)
+      expect((updated.rows[0] as { options: unknown }).options).toEqual([
+        { kind: "atkPct", value: 7 },
+      ])
+    })
+
+    it("allows any number of unequipped items in the same slot", async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId)
+      await insertItem(accountId)
+      await insertItem(accountId)
+      expect(await count("items", accountId)).toBe(3)
+    })
+  })
+
+  describe("runs", () => {
+    it("rejects an unknown status, end reason and difficulty", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertRun(accountId, { status: "paused" }), CHECK_VIOLATION)
+      await expectViolation(
+        insertRun(accountId, { status: "ended", endReason: "quit" }),
+        CHECK_VIOLATION
+      )
+      await expectViolation(insertRun(accountId, { difficulty: "nightmare" }), CHECK_VIOLATION)
+    })
+
+    it("accepts every allowed end reason", async () => {
+      const accountId = await insertGuest()
+      await insertRun(accountId, { status: "ended", endReason: "victory" })
+      await insertRun(accountId, { status: "ended", endReason: "death" })
+      await insertRun(accountId, { status: "ended", endReason: "surrender" })
+      await insertRun(accountId, { status: "abandoned", endReason: "abandoned" })
+      await insertRun(accountId, { status: "abandoned", endReason: "expired" })
+      expect(await count("runs", accountId)).toBe(5)
+    })
+
+    it("requires dev (not null, no default)", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(
+        testDb.db.execute(
+          sql`INSERT INTO runs (account_id, status, hero_id, loadout, stage_id, difficulty, seed,
+                device_key, started_at, last_activity_at)
+              VALUES (${accountId}, 'active', 'warrior', '{}'::jsonb, 'stage_1', 'normal',
+                '00112233445566778899aabbccddeeff', ${randomUUID()}, ${NOW}, ${NOW})`
+        ),
+        NOT_NULL_VIOLATION
+      )
+    })
+
+    it("allows only one active run per account (partial unique index)", async () => {
+      const accountId = await insertGuest()
+      await insertRun(accountId, { status: "active" })
+      await expectViolation(insertRun(accountId, { status: "active" }), UNIQUE_VIOLATION)
+      // Finished runs do not count, and other accounts have their own.
+      await insertRun(accountId, { status: "ended", endReason: "death" })
+      await insertRun(accountId, { status: "ended", endReason: "death" })
+      await insertRun(await insertGuest(), { status: "active" })
+    })
+  })
+
+  describe("run_claims", () => {
+    it("rejects an unknown kind and a missing wave", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await expectViolation(insertClaim(runId, accountId, { kind: "bonus" }), CHECK_VIOLATION)
+      await expectViolation(
+        testDb.db.execute(
+          sql`INSERT INTO run_claims (run_id, kind, claim_key, account_id, granted, created_at)
+              VALUES (${runId}, 'gear', 0, ${accountId}, '{}'::jsonb, ${NOW})`
+        ),
+        NOT_NULL_VIOLATION
+      )
+    })
+
+    // Feature 011 T005: stones that drop from enemies have their own claim kinds.
+    it("accepts the stone and purity claim kinds", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId, { kind: "stone", claimKey: 0 })
+      await insertClaim(runId, accountId, { kind: "purity", claimKey: 0 })
+      expect(await count("run_claims")).toBe(2)
+    })
+
+    it("makes (run, kind, claim_key) unique, with its own counter per kind", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId, { kind: "gear", claimKey: 0 })
+      await expectViolation(
+        insertClaim(runId, accountId, { kind: "gear", claimKey: 0 }),
+        UNIQUE_VIOLATION
+      )
+      await insertClaim(runId, accountId, { kind: "elite", claimKey: 0 })
+      await insertClaim(runId, accountId, { kind: "chest", claimKey: 0 })
+      await insertClaim(runId, accountId, { kind: "gear", claimKey: 1 })
+      expect(await count("run_claims")).toBe(4)
+    })
+
+    it("is removed with its run", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId)
+      await testDb.db.execute(sql`DELETE FROM runs WHERE id = ${runId}`)
+      expect(await count("run_claims")).toBe(0)
+    })
+  })
+
+  describe("ledger_entries", () => {
+    it("accepts every allowed reason and item change", async () => {
+      const accountId = await insertGuest()
+      for (const reason of [
+        "account_created",
+        "run_loot",
+        "run_end",
+        "run_surrender",
+        "upgrade",
+        "dismantle",
+        "skill_node",
+        "dev",
+        "enhance",
+        "reset_options",
+      ]) {
+        await insertLedger(accountId, { reason })
+      }
+      for (const itemChange of [
+        "created",
+        "upgraded",
+        "downgraded",
+        "upgrade_failed",
+        "dismantled",
+        "removed",
+        "enhanced",
+        "options_reset",
+      ]) {
+        await insertLedger(accountId, { itemChange, itemId: randomUUID() })
+      }
+      // Feature 011 added two reasons (enhance, reset_options) and two item changes.
+      expect(await count("ledger_entries")).toBe(18)
+    })
+
+    it("defaults both stone deltas to 0", async () => {
+      const accountId = await insertGuest()
+      await insertLedger(accountId)
+      const result = await testDb.db.execute(
+        sql`SELECT enhancement_stones_delta, purity_stones_delta FROM ledger_entries`
+      )
+      expect(result.rows[0]).toMatchObject({
+        enhancement_stones_delta: 0,
+        purity_stones_delta: 0,
+      })
+    })
+
+    it("defaults rare_scrolls_delta to 0", async () => {
+      const accountId = await insertGuest()
+      await insertLedger(accountId)
+      const result = await testDb.db.execute(sql`SELECT rare_scrolls_delta FROM ledger_entries`)
+      expect((result.rows[0] as { rare_scrolls_delta: number }).rare_scrolls_delta).toBe(0)
+    })
+
+    it("rejects an unknown reason and item change", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertLedger(accountId, { reason: "gift" }), CHECK_VIOLATION)
+      await expectViolation(insertLedger(accountId, { itemChange: "sold" }), CHECK_VIOLATION)
+    })
+
+    it("has no foreign key on item_id or run_id, so records outlive items and runs", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      const itemId = await insertItem(accountId)
+      await insertLedger(accountId, { itemId, itemChange: "created", runId })
+
+      await testDb.db.execute(sql`DELETE FROM items WHERE id = ${itemId}`)
+      await testDb.db.execute(sql`DELETE FROM runs WHERE id = ${runId}`)
+      expect(await count("ledger_entries", accountId)).toBe(1)
+
+      // An id that never existed is accepted too.
+      await insertLedger(accountId, { itemId: randomUUID(), runId: randomUUID() })
+      expect(await count("ledger_entries", accountId)).toBe(2)
+    })
+
+    it("numbers its rows with an increasing id", async () => {
+      const accountId = await insertGuest()
+      await insertLedger(accountId)
+      await insertLedger(accountId)
+      const result = await testDb.db.execute(sql`SELECT id FROM ledger_entries ORDER BY id`)
+      const ids = result.rows.map((row) => Number((row as { id: string | number }).id))
+      expect(ids[1]).toBeGreaterThan(ids[0])
+    })
+  })
+
+  describe("action_requests", () => {
+    function insertRequest(accountId: string, requestId: string, kind = "action") {
+      return testDb.db.execute(
+        sql`INSERT INTO action_requests (account_id, request_id, kind, result, created_at)
+            VALUES (${accountId}, ${requestId}, ${kind}, '{"kind":"ok"}'::jsonb, ${NOW})`
+      )
+    }
+
+    it("makes (account, request id) unique, per account", async () => {
+      const accountId = await insertGuest()
+      const requestId = randomUUID()
+      await insertRequest(accountId, requestId)
+      await expectViolation(insertRequest(accountId, requestId), UNIQUE_VIOLATION)
+      await insertRequest(await insertGuest(), requestId)
+    })
+
+    it("rejects an unknown kind", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertRequest(accountId, randomUUID(), "trade"), CHECK_VIOLATION)
+      for (const kind of ["action", "run_start", "run_end", "run_abandon"]) {
+        await insertRequest(accountId, randomUUID(), kind)
+      }
+    })
+  })
+
+  describe("review_flags", () => {
+    function insertFlag(accountId: string, reason: string, runId: string | null = null) {
+      return testDb.db.execute(
+        sql`INSERT INTO review_flags (account_id, run_id, reason, details, created_at)
+            VALUES (${accountId}, ${runId}, ${reason}, '{}'::jsonb, ${NOW})`
+      )
+    }
+
+    it("accepts the allowed reasons, an unknown run id, and rejects other reasons", async () => {
+      const accountId = await insertGuest()
+      for (const reason of [
+        "claim_over_limit",
+        "claim_rule",
+        "end_over_limit",
+        "end_rule",
+        "duration",
+      ]) {
+        await insertFlag(accountId, reason, randomUUID())
+      }
+      await expectViolation(insertFlag(accountId, "suspicious"), CHECK_VIOLATION)
+      expect(await count("review_flags", accountId)).toBe(5)
+    })
+  })
+
+  describe("account deletion", () => {
+    it("removes the rows of every player-state table for that account only", async () => {
+      const doomed = await insertGuest()
+      const survivor = await insertGuest()
+      for (const accountId of [doomed, survivor]) {
+        await insertState(accountId)
+        await insertItem(accountId)
+        const runId = await insertRun(accountId)
+        await insertClaim(runId, accountId)
+        await insertLedger(accountId)
+        await testDb.db.execute(
+          sql`INSERT INTO action_requests (account_id, request_id, kind, result, created_at)
+              VALUES (${accountId}, ${randomUUID()}, 'action', '{}'::jsonb, ${NOW})`
+        )
+        await testDb.db.execute(
+          sql`INSERT INTO review_flags (account_id, reason, details, created_at)
+              VALUES (${accountId}, 'duration', '{}'::jsonb, ${NOW})`
+        )
+      }
+
+      await testDb.db.execute(sql`DELETE FROM accounts WHERE id = ${doomed}`)
+
+      for (const table of [
+        "player_states",
+        "items",
+        "runs",
+        "run_claims",
+        "ledger_entries",
+        "action_requests",
+        "review_flags",
+      ]) {
+        expect(await count(table, doomed), table).toBe(0)
+        expect(await count(table, survivor), table).toBe(1)
+      }
+    })
   })
 })

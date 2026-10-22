@@ -1,23 +1,33 @@
-import { computed, defineComponent, onMounted, ref } from "vue"
+import { computed, defineComponent, onMounted, onUnmounted, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { AccountCredentialsForm } from "@/components/meta/AccountCredentialsForm"
 import { AuthError } from "@/components/meta/AuthError"
 import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
+import { GUEST_LEAVE_WARNING, GUEST_NOTICE } from "@/data/authMessages"
 import { PASSWORD_MAX_LENGTH } from "@/data/authValidation"
 import { useAuth } from "@/composables/useAuth"
 import { inputStyle, labelStyle } from "@/components/meta/authFormStyles"
-import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
+import {
+  colors,
+  fontSize,
+  radius,
+  RUN_ELSEWHERE_OFFSET_VARIABLE,
+  spacing,
+  transition,
+  zIndex,
+} from "@/styles/tokens"
 
-const NO_ACCOUNT_NOTICE =
-  "Your progress is stored only on this device and is not saved to the cloud."
 const UNAVAILABLE_TEXT = "Accounts aren't available in this version."
 const EXPIRED_TEXT = "Your session expired. Sign in again."
 const UNKNOWN_NOTICE = "Signed in (account details load when you're online)"
-const GUEST_WARNING = "This guest account can't be recovered once you leave it. Continue?"
 const DELETE_MESSAGE = "Permanently delete your account? Progress on this device stays."
 const RESEND_SENT_TEXT = "Verification email sent."
-const GUEST_NOTICE =
-  "You're playing as a guest. This account is tied to this device. Add an email to keep it safe."
+const WAITING_TEXT = "Waiting for verification…"
+// FR-015a: poll while the screen shows an unverified email, for at most 10 minutes after mount.
+const VERIFICATION_POLL_MS = 3000
+const VERIFICATION_POLL_WINDOW_MS = 10 * 60 * 1000
+
+const isOnline = (): boolean => typeof navigator === "undefined" || navigator.onLine !== false
 
 export const AccountView = defineComponent({
   name: "AccountView",
@@ -25,7 +35,9 @@ export const AccountView = defineComponent({
     const {
       status,
       account,
+      hasProgress,
       endedReason,
+      upgradeFormRequested,
       available,
       busy,
       lastError,
@@ -42,8 +54,66 @@ export const AccountView = defineComponent({
     } = useAuth()
 
     // The verification state may have changed (the player opened the link on another device).
+    // Checks run in the background: a failure is ignored and never overlaps a running check.
+    let checkInFlight = false
+    const checkAccount = (): void => {
+      if (checkInFlight) return
+      checkInFlight = true
+      void refreshAccount()
+        .catch(() => false)
+        .finally(() => {
+          checkInFlight = false
+        })
+    }
     onMounted(() => {
-      if (status.value !== "none") void refreshAccount()
+      if (status.value !== "none") checkAccount()
+    })
+
+    // FR-015a: while the email is unverified, the screen re-checks every few seconds.
+    const documentVisible = ref(document.visibilityState !== "hidden")
+    const online = ref(isOnline())
+    const pollWindowOpen = ref(true)
+    const polling = computed(
+      () =>
+        status.value === "email" &&
+        account.value?.emailVerified === false &&
+        available.value &&
+        documentVisible.value &&
+        online.value &&
+        pollWindowOpen.value
+    )
+    let pollTimer: ReturnType<typeof setInterval> | null = null
+    const stopPolling = (): void => {
+      if (pollTimer === null) return
+      clearInterval(pollTimer)
+      pollTimer = null
+    }
+    watch(
+      polling,
+      (active) => {
+        stopPolling()
+        if (active) pollTimer = setInterval(checkAccount, VERIFICATION_POLL_MS)
+      },
+      { immediate: true }
+    )
+    const handleVisibilityChange = (): void => {
+      documentVisible.value = document.visibilityState !== "hidden"
+    }
+    const handleConnectivityChange = (): void => {
+      online.value = isOnline()
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange)
+    window.addEventListener("online", handleConnectivityChange)
+    window.addEventListener("offline", handleConnectivityChange)
+    const pollWindowTimer = setTimeout(() => {
+      pollWindowOpen.value = false
+    }, VERIFICATION_POLL_WINDOW_MS)
+    onUnmounted(() => {
+      stopPolling()
+      clearTimeout(pollWindowTimer)
+      document.removeEventListener("visibilitychange", handleVisibilityChange)
+      window.removeEventListener("online", handleConnectivityChange)
+      window.removeEventListener("offline", handleConnectivityChange)
     })
 
     const resendSent = ref(false)
@@ -68,8 +138,11 @@ export const AccountView = defineComponent({
     const submittedSinceOpen = ref(false)
     const formAttempted = ref(false)
 
-    // Leaving a guest (or a session of unknown kind) abandons it, so it needs the warning.
+    // Leaving a guest (or a session of unknown kind) abandons it.
     const leavesGuest = computed(() => status.value === "guest" || status.value === "unknown")
+    // FR-019a: the warning is skipped only for a guest known to have no progress (the unused guest
+    // is still deleted in the background); an unknown value counts as progress.
+    const needsGuestWarning = computed(() => leavesGuest.value && hasProgress.value)
 
     const openUpgradeForm = (): void => {
       submittedSinceOpen.value = false
@@ -77,6 +150,15 @@ export const AccountView = defineComponent({
       registerFormOpen.value = false
       upgradeFormOpen.value = true
     }
+    // "Add email" from the guest reminder opens the screen with this form already open (FR-019b).
+    const stopWatchingUpgradeRequest = watch(
+      upgradeFormRequested,
+      (requested) => {
+        if (requested && status.value === "guest") openUpgradeForm()
+      },
+      { immediate: true }
+    )
+    onUnmounted(stopWatchingUpgradeRequest)
     const closeUpgradeForm = (): void => {
       upgradeFormOpen.value = false
     }
@@ -130,7 +212,7 @@ export const AccountView = defineComponent({
     }
 
     const handleSignInSubmit = async (email: string, password: string): Promise<boolean> => {
-      if (leavesGuest.value && !guestWarned.value) {
+      if (needsGuestWarning.value && !guestWarned.value) {
         heldCredentials.value = { email, password }
         warningContext.value = "submit"
         return false
@@ -140,7 +222,7 @@ export const AccountView = defineComponent({
 
     const handleSignInEntry = (): void => {
       formAttempted.value = false
-      if (leavesGuest.value) {
+      if (needsGuestWarning.value) {
         warningContext.value = "open"
         return
       }
@@ -209,13 +291,14 @@ export const AccountView = defineComponent({
       return "No account"
     })
 
+    // Every player has an account, so there is no notice without one (FR-019).
     const notice = computed(() => {
       if (status.value === "guest") return GUEST_NOTICE
       if (status.value === "unknown") return UNKNOWN_NOTICE
       if (status.value === "email") {
         return account.value?.emailVerified ? "Verified" : "Not verified"
       }
-      return NO_ACCOUNT_NOTICE
+      return null
     })
 
     const showUpgradeForm = computed(() => upgradeFormOpen.value && status.value === "guest")
@@ -233,9 +316,16 @@ export const AccountView = defineComponent({
           <p class={statusStyle} data-testid="account-status">
             {statusLabel.value}
           </p>
-          <p class={noticeStyle} data-testid="account-notice">
-            {notice.value}
-          </p>
+          {notice.value !== null && (
+            <p class={noticeStyle} data-testid="account-notice">
+              {notice.value}
+            </p>
+          )}
+          {polling.value && (
+            <p class={noticeStyle} role="status" data-testid="account-waiting">
+              {WAITING_TEXT}
+            </p>
+          )}
           {status.value === "none" && endedReason.value === "expired" && (
             <p class={endedNoticeStyle} data-testid="account-ended-notice">
               {EXPIRED_TEXT}
@@ -330,6 +420,11 @@ export const AccountView = defineComponent({
               Add email
             </button>
           )}
+          {/*
+            Reachable: App keeps this view open when its own sign out, delete or an ended session
+            leaves the device with no account (FR-019). Until the automatic guest exists, or if
+            creating it failed, these two entries are the player's way forward from here.
+          */}
           {status.value === "none" && available.value && (
             <button
               type="button"
@@ -394,7 +489,7 @@ export const AccountView = defineComponent({
         </div>
         {warningContext.value !== null && (
           <ConfirmDialog
-            message={GUEST_WARNING}
+            message={GUEST_LEAVE_WARNING}
             extraLabel={status.value === "guest" ? "Add an email first" : undefined}
             onCancel={closeWarning}
             onAccept={handleWarningAccept}
@@ -442,6 +537,8 @@ export const AccountView = defineComponent({
 const overlayStyle = css({
   position: "fixed",
   inset: 0,
+  // Pushed down by the run-elsewhere banner while it shows
+  top: `var(${RUN_ELSEWHERE_OFFSET_VARIABLE}, 0px)`,
   zIndex: zIndex.account,
   display: "flex",
   alignItems: "center",

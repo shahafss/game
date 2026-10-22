@@ -8,4 +8,5 @@ export const buildTokenSet = (pair: TokenPairResponse): TokenSetV1 => ({
   accessToken: pair.accessToken,
   accessTokenExpiresAt: new Date(Date.now() + pair.accessTokenExpiresIn * 1000).toISOString(),
   refreshToken: pair.refreshToken,
+  accountId: pair.account.id,
 })

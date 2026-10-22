@@ -45,11 +45,11 @@ isProject: false
 - **HeroSelectCarousel:** Compact selection in HomeView with level and XP display; stats (including the level contribution) are shown in the Character tab.
 - **HudLayer:** Special Skill button with 5s cooldown and visual sweep.
 
-## 16. M16 — Cloud Sync & Authentication
+## 16. M16 — Backend & Authentication; Server-Owned State (feature 007, shipped)
 
-- **Backend:** NestJS (Axios client in `src/api`).
-- **Auth:** `useAuth` composable; JWT stored in Capacitor Preferences.
-- **Sync:** Last-write-wins based on `updatedAt`. Local-first, opportunistic cloud sync.
+- **Backend:** NestJS (`server/`), Postgres via Drizzle; client API modules in `src/api`.
+- **Auth:** `useAuth` composable; every device gets a guest account automatically; guests upgrade to email accounts.
+- **State:** The server owns player state and runs (all changes are server actions with idempotency keys). `useGameState` holds a copy filled from server responses. There is no local save and no whole-save sync (the earlier last-write-wins draft is replaced). Run rewards are claimed from the server during a run. See `specs/007-server-owned-state/`.
 
 ## 17. M17 — Mobile Packaging
 
