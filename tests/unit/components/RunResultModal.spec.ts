@@ -21,7 +21,9 @@ import type { RunResultDto } from "@/types/api"
 import type { Item } from "@/types/item"
 import { phaserBridge } from "@/game/PhaserBridge"
 
-const published = vi.hoisted(() => ({ lastRunResult: null as unknown as Ref<RunSyncResult | null> }))
+const published = vi.hoisted(() => ({
+  lastRunResult: null as unknown as Ref<RunSyncResult | null>,
+}))
 vi.mock("@/composables/useRunSync", async () => {
   const { ref } = await import("vue")
   published.lastRunResult = ref<RunSyncResult | null>(null)
@@ -59,15 +61,12 @@ const makeDto = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   levelBefore: 1,
   levelAfter: 1,
   newlyUnlockedStageIds: [],
-  loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
+  loot: { items: [], gold: 0, diamonds: 0, materials: {} },
   capped: false,
   ...overrides,
 })
 
-const publishSaved = (
-  overrides: Partial<RunResultDto> = {},
-  victory = false
-): RunSyncResult => {
+const publishSaved = (overrides: Partial<RunResultDto> = {}, victory = false): RunSyncResult => {
   const next: RunSyncResult = {
     seq: ++seq,
     phase: "saved",
@@ -109,7 +108,10 @@ describe("RunResultModal saving state", () => {
       seq,
       phase: "saved",
       victory: true,
-      result: makeDto({ survivedWaves: 9, loot: { items: [], gold: 12, diamonds: 1, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } }),
+      result: makeDto({
+        survivedWaves: 9,
+        loot: { items: [], gold: 12, diamonds: 1, materials: {} },
+      }),
     }
     await nextTick()
 
@@ -145,7 +147,11 @@ describe("RunResultModal server numbers", () => {
   it("shows the loot gold plus the kill gold as the run's gold, with the skill points", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ killGold: 40, passivePointsEarned: 2, loot: { items: [], gold: 60, diamonds: 3, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({
+      killGold: 40,
+      passivePointsEarned: 2,
+      loot: { items: [], gold: 60, diamonds: 3, materials: {} },
+    })
     await nextTick()
 
     const text = wrapper.get('[data-testid="run-result-modal"]').text()
@@ -192,7 +198,10 @@ describe("RunResultModal server numbers", () => {
     const goldBefore = game.state.gold
     const wrapper = await mountModal()
 
-    publishSaved({ killGold: 40, loot: { items: makeItems(2), gold: 60, diamonds: 3, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({
+      killGold: 40,
+      loot: { items: makeItems(2), gold: 60, diamonds: 3, materials: {} },
+    })
     await nextTick()
 
     expect(wrapper.find('[data-testid="run-result-modal"]').exists()).toBe(true)
@@ -262,7 +271,7 @@ describe("RunResultModal lists the run's loot", () => {
     const items = [...makeItems(2), ...makeItems(1, "epic")]
     const wrapper = await mountModal()
 
-    publishSaved({ loot: { items, gold: 250, diamonds: 4, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } }, true)
+    publishSaved({ loot: { items, gold: 250, diamonds: 4, materials: {} } }, true)
     await nextTick()
 
     const text = wrapper.get('[data-testid="run-result-modal"]').text()
@@ -276,7 +285,7 @@ describe("RunResultModal lists the run's loot", () => {
   it("shows no item grid when the run collected no items", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, materials: {} } })
     await nextTick()
 
     expect(wrapper.find('[data-testid="run-result-items"]').exists()).toBe(false)
@@ -284,32 +293,105 @@ describe("RunResultModal lists the run's loot", () => {
   })
 })
 
-// Feature 010 T009: the run's rare scrolls are listed with the other currencies, only when there are some.
-describe("RunResultModal shows the rare scrolls", () => {
-  it("shows the scroll count with its label", async () => {
+// Feature 010 T009, moved to materials by feature 012 T006; T017 lists the scrolls by rank, in rank
+// order, before the stones (FR-007). A rank with 0 has no line.
+describe("RunResultModal shows the upgrade scrolls by rank", () => {
+  const SCROLL_TESTIDS = [
+    "result-scroll-low",
+    "result-scroll-medium",
+    "result-scroll-high",
+    "result-scroll-highest",
+  ]
+
+  it("shows one line per rank earned, in rank order, then the stone", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 2, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({
+      loot: {
+        items: [],
+        gold: 5,
+        diamonds: 0,
+        materials: { enhancement_stone: 1, scroll_highest: 1, scroll_low: 2 },
+      },
+    })
     await nextTick()
 
-    const row = wrapper.get('[data-testid="result-rare-scrolls"]')
-    expect(row.text()).toContain("2")
-    expect(row.text()).toContain("Rare Scrolls")
-  })
-
-  it("shows no scroll row with 0 scrolls", async () => {
-    const wrapper = await mountModal()
-
-    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
-    await nextTick()
-
+    expect(wrapper.get('[data-testid="result-scroll-low"]').text()).toContain("Low scroll ×2")
+    expect(wrapper.get('[data-testid="result-scroll-highest"]').text()).toContain(
+      "Highest scroll ×1"
+    )
+    expect(wrapper.find('[data-testid="result-scroll-medium"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="result-scroll-high"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="result-rare-scrolls"]').exists()).toBe(false)
+    const text = wrapper.get('[data-testid="run-result-modal"]').text()
+    const lowAt = text.indexOf("Low scroll ×2")
+    const highestAt = text.indexOf("Highest scroll ×1")
+    const stoneAt = text.indexOf("Enhancement Stone ×1")
+    expect(lowAt).toBeGreaterThanOrEqual(0)
+    expect(lowAt).toBeLessThan(highestAt)
+    expect(highestAt).toBeLessThan(stoneAt)
   })
 
-  it("copes with a result stored before 010 that has no rareScrolls field", async () => {
+  it("lists all four ranks in the order Low, Medium, High, Highest", async () => {
     const wrapper = await mountModal()
-    const stored = makeDto({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
-    const { rareScrolls: _removed, ...oldLoot } = stored.loot
+
+    publishSaved({
+      loot: {
+        items: [],
+        gold: 0,
+        diamonds: 0,
+        materials: { scroll_highest: 4, scroll_high: 3, scroll_medium: 2, scroll_low: 1 },
+      },
+    })
+    await nextTick()
+
+    const rows = SCROLL_TESTIDS.map((testId) => wrapper.get(`[data-testid="${testId}"]`).text())
+    expect(rows).toEqual([
+      expect.stringContaining("Low scroll ×1"),
+      expect.stringContaining("Medium scroll ×2"),
+      expect.stringContaining("High scroll ×3"),
+      expect.stringContaining("Highest scroll ×4"),
+    ])
+    const html = wrapper.html()
+    const positions = SCROLL_TESTIDS.map((testId) => html.indexOf(`data-testid="${testId}"`))
+    expect([...positions].sort((first, second) => first - second)).toEqual(positions)
+  })
+
+  it("shows no scroll line when none was earned", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, materials: { enhancement_stone: 1 } } })
+    await nextTick()
+
+    for (const testId of SCROLL_TESTIDS) {
+      expect(wrapper.find(`[data-testid="${testId}"]`).exists()).toBe(false)
+    }
+    expect(wrapper.get('[data-testid="run-result-modal"]').text()).not.toContain("scroll")
+  })
+
+  it.each([
+    ["won", true, "victory" as const],
+    ["lost", false, "death" as const],
+    ["quit", false, "surrender" as const],
+  ])("works for a %s result", async (_label, victory, outcome) => {
+    const wrapper = await mountModal()
+
+    publishSaved(
+      {
+        outcome,
+        loot: { items: [], gold: 0, diamonds: 0, materials: { scroll_medium: 3 } },
+      },
+      victory
+    )
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="result-scroll-medium"]').text()).toContain("Medium scroll ×3")
+  })
+
+  it("copes with a result stored before 012 that has no materials field", async () => {
+    const wrapper = await mountModal()
+    const stored = makeDto({ loot: { items: [], gold: 5, diamonds: 0, materials: {} } })
+    const { materials: _removed, ...oldLoot } = stored.loot
     published.lastRunResult.value = {
       seq: ++seq,
       phase: "saved",
@@ -318,7 +400,7 @@ describe("RunResultModal shows the rare scrolls", () => {
     }
     await nextTick()
 
-    expect(wrapper.find('[data-testid="result-rare-scrolls"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="result-scroll-low"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="run-result-modal"]').text()).toContain("5Gold")
   })
 })
@@ -326,7 +408,15 @@ describe("RunResultModal shows the rare scrolls", () => {
 // Feature 011 T018 (FR-015): the run's stones are listed with the other loot, only when earned.
 describe("RunResultModal shows the stones", () => {
   const withStones = (enhancementStones: number, purityStones: number) => ({
-    loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones, purityStones },
+    loot: {
+      items: [],
+      gold: 5,
+      diamonds: 0,
+      materials: {
+        ...(enhancementStones > 0 ? { enhancement_stone: enhancementStones } : {}),
+        ...(purityStones > 0 ? { purity_stone: purityStones } : {}),
+      },
+    },
   })
 
   it("shows the Enhancement Stone count and no Purity row when there is none", async () => {
@@ -335,7 +425,9 @@ describe("RunResultModal shows the stones", () => {
     publishSaved(withStones(1, 0))
     await nextTick()
 
-    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain("Enhancement Stone ×1")
+    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain(
+      "Enhancement Stone ×1"
+    )
     expect(wrapper.find('[data-testid="run-result-purity"]').exists()).toBe(false)
   })
 
@@ -345,7 +437,9 @@ describe("RunResultModal shows the stones", () => {
     publishSaved(withStones(2, 1))
     await nextTick()
 
-    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain("Enhancement Stone ×2")
+    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain(
+      "Enhancement Stone ×2"
+    )
     expect(wrapper.get('[data-testid="run-result-purity"]').text()).toContain("Purity Stone ×1")
   })
 
@@ -359,10 +453,10 @@ describe("RunResultModal shows the stones", () => {
     expect(wrapper.find('[data-testid="run-result-purity"]').exists()).toBe(false)
   })
 
-  it("copes with a result stored before 011 that has no stone fields", async () => {
+  it("copes with a result stored before 012 that has no materials field", async () => {
     const wrapper = await mountModal()
     const stored = makeDto(withStones(0, 0))
-    const { enhancementStones: _stones, purityStones: _purity, ...oldLoot } = stored.loot
+    const { materials: _removed, ...oldLoot } = stored.loot
     published.lastRunResult.value = {
       seq: ++seq,
       phase: "saved",
@@ -382,7 +476,10 @@ describe("RunResultModal keeps a long loot list on screen", () => {
 
   const showManyItems = async (): Promise<VueWrapper> => {
     const wrapper = await mountModal(document.body)
-    publishSaved({ loot: { items: makeItems(MANY_ITEMS), gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } }, true)
+    publishSaved(
+      { loot: { items: makeItems(MANY_ITEMS), gold: 0, diamonds: 0, materials: {} } },
+      true
+    )
     await nextTick()
     return wrapper
   }

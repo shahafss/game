@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { spawnDebugGearDrop } from "@/game/util/spawnDebugGearDrop"
 import { toItemId } from "@/types/ids"
+import type { BridgeEventMap } from "@/types/events"
 import type { Item } from "@/types/item"
 
 const item: Item = {
@@ -18,6 +19,7 @@ const buildGearDrops = () => ({
   spawnDebugItemAt: vi.fn(),
   spawnNextRegularDropAt: vi.fn(),
   spawnNextStoneDropAt: vi.fn(),
+  spawnNextScrollDropAt: vi.fn(),
 })
 
 describe("spawnDebugGearDrop", () => {
@@ -59,5 +61,25 @@ describe("spawnDebugGearDrop stone kinds", () => {
 
     expect(gearDrops.spawnNextRegularDropAt).toHaveBeenCalledWith(1, 2, 3)
     expect(gearDrops.spawnNextStoneDropAt).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 012 T016 (plan review W1): the DEV hook also spawns the run's next scroll drop, so the
+// pickup uses the next scroll index and sends a real claim.
+describe("spawnDebugGearDrop scroll kind", () => {
+  it("spawns the next scroll drop of the run", () => {
+    const gearDrops = buildGearDrops()
+
+    spawnDebugGearDrop(gearDrops, 10, 20, 4, undefined, "scroll")
+
+    expect(gearDrops.spawnNextScrollDropAt).toHaveBeenCalledWith(10, 20, 4)
+    expect(gearDrops.spawnNextStoneDropAt).not.toHaveBeenCalled()
+    expect(gearDrops.spawnNextRegularDropAt).not.toHaveBeenCalled()
+    expect(gearDrops.spawnDebugItemAt).not.toHaveBeenCalled()
+  })
+
+  it("is accepted by the cmd:debug-spawn-loot payload type", () => {
+    const payload: BridgeEventMap["cmd:debug-spawn-loot"] = { kind: "scroll", dx: 1, dy: 2 }
+    expect(payload.kind).toBe("scroll")
   })
 })

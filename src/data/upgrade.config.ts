@@ -2,7 +2,8 @@ import type { Rarity } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 
 /**
- * One row per target level (feature 010, spec FR-002). `levelDropChance` is the chance, after a
+ * One row per target level (feature 010, spec FR-002). `scrolls` is the count of the
+ * item's rank per attempt (feature 012 FR-003: 1, 2 or 3 by 5-level step). `levelDropChance` is the chance, after a
  * failed roll, that the item also loses one level; it is 0 for targets up to +7.
  */
 export interface UpgradeStep {
@@ -10,20 +11,20 @@ export interface UpgradeStep {
   successChance: number
   gold: number
   diamonds: number
-  rareScrolls: number
+  scrolls: number
   levelDropChance: number
 }
 
 export const UPGRADE_STEPS: readonly UpgradeStep[] = [
-  { targetLevel: 1, successChance: 1, gold: 70, diamonds: 0, rareScrolls: 0, levelDropChance: 0 },
-  { targetLevel: 2, successChance: 1, gold: 100, diamonds: 0, rareScrolls: 0, levelDropChance: 0 },
-  { targetLevel: 3, successChance: 1, gold: 180, diamonds: 0, rareScrolls: 0, levelDropChance: 0 },
+  { targetLevel: 1, successChance: 1, gold: 70, diamonds: 0, scrolls: 1, levelDropChance: 0 },
+  { targetLevel: 2, successChance: 1, gold: 100, diamonds: 0, scrolls: 1, levelDropChance: 0 },
+  { targetLevel: 3, successChance: 1, gold: 180, diamonds: 0, scrolls: 1, levelDropChance: 0 },
   {
     targetLevel: 4,
     successChance: 0.9,
     gold: 280,
     diamonds: 0,
-    rareScrolls: 0,
+    scrolls: 1,
     levelDropChance: 0,
   },
   {
@@ -31,7 +32,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.8,
     gold: 420,
     diamonds: 0,
-    rareScrolls: 0,
+    scrolls: 1,
     levelDropChance: 0,
   },
   {
@@ -39,7 +40,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.7,
     gold: 560,
     diamonds: 2,
-    rareScrolls: 0,
+    scrolls: 2,
     levelDropChance: 0,
   },
   {
@@ -47,7 +48,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.6,
     gold: 700,
     diamonds: 4,
-    rareScrolls: 0,
+    scrolls: 2,
     levelDropChance: 0,
   },
   {
@@ -55,7 +56,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.55,
     gold: 910,
     diamonds: 6,
-    rareScrolls: 0,
+    scrolls: 2,
     levelDropChance: 0.15,
   },
   {
@@ -63,7 +64,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.5,
     gold: 1120,
     diamonds: 8,
-    rareScrolls: 0,
+    scrolls: 2,
     levelDropChance: 0.2,
   },
   {
@@ -71,7 +72,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.45,
     gold: 1400,
     diamonds: 11,
-    rareScrolls: 0,
+    scrolls: 2,
     levelDropChance: 0.25,
   },
   {
@@ -79,7 +80,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.4,
     gold: 1750,
     diamonds: 14,
-    rareScrolls: 1,
+    scrolls: 3,
     levelDropChance: 0.3,
   },
   {
@@ -87,7 +88,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.35,
     gold: 2100,
     diamonds: 18,
-    rareScrolls: 1,
+    scrolls: 3,
     levelDropChance: 0.35,
   },
   {
@@ -95,7 +96,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.3,
     gold: 2450,
     diamonds: 21,
-    rareScrolls: 2,
+    scrolls: 3,
     levelDropChance: 0.4,
   },
   {
@@ -103,7 +104,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.25,
     gold: 2800,
     diamonds: 28,
-    rareScrolls: 2,
+    scrolls: 3,
     levelDropChance: 0.45,
   },
   {
@@ -111,7 +112,7 @@ export const UPGRADE_STEPS: readonly UpgradeStep[] = [
     successChance: 0.2,
     gold: 3500,
     diamonds: 35,
-    rareScrolls: 3,
+    scrolls: 3,
     levelDropChance: 0.5,
   },
 ] as const

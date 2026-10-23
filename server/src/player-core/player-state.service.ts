@@ -5,13 +5,14 @@ import { CLOCK } from "../common/clock"
 import type { Clock } from "../common/clock"
 import { DB } from "../db/db.module"
 import type { Database } from "../db/db.module"
-import { items, playerStates, runClaims, runs } from "../db/schema"
+import { items, playerMaterials, playerStates, runClaims, runs } from "../db/schema"
 import { LedgerService } from "./ledger.service"
 import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
 import type { PlayerStateDto } from "@/types/api"
 import type { ItemId } from "@/types/ids"
 import { toItemId } from "@/types/ids"
 import type { EquipSlot, Item } from "@/types/item"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import { DEFAULT_DIFFICULTY, DEFAULT_STAGE_ID } from "@/types/save"
 
 type ItemRow = typeof items.$inferSelect
@@ -52,14 +53,27 @@ export class PlayerStateService {
     await this.ledger.record(tx, [{ accountId, reason: "account_created" }])
   }
 
+  /**
+   * The account's non-zero material counts from `player_materials` (feature 012, research R11).
+   * Pass the transaction to read inside it, so a check sees the locked player's own balances.
+   */
+  async materialCounts(executor: Database, accountId: string): Promise<MaterialCounts> {
+    const rows = await executor
+      .select({ material: playerMaterials.material, count: playerMaterials.count })
+      .from(playerMaterials)
+      .where(eq(playerMaterials.accountId, accountId))
+    const counts: MaterialCounts = {}
+    for (const row of rows) {
+      if (row.count > 0) counts[row.material as MaterialId] = row.count
+    }
+    return counts
+  }
+
   /** The player-state columns of a new account (also what the dev reset puts back). */
   startingValues(): Omit<typeof playerStates.$inferInsert, "accountId" | "version"> {
     return {
       gold: 0,
       diamonds: 0,
-      rareScrolls: 0,
-      enhancementStones: 0,
-      purityStones: 0,
       passivePoints: 0,
       highestWave: 0,
       selectedHeroId: DEFAULT_HERO_ID,
@@ -175,9 +189,7 @@ export class PlayerStateService {
     return {
       gold: state.gold,
       diamonds: state.diamonds,
-      rareScrolls: state.rareScrolls,
-      enhancementStones: state.enhancementStones,
-      purityStones: state.purityStones,
+      materials: await this.materialCounts(executor, accountId),
       passivePoints: state.passivePoints,
       highestWave: state.highestWave,
       selectedHeroId: state.selectedHeroId,

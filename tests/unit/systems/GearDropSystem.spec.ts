@@ -16,7 +16,15 @@ import type { Item } from "@/types/item"
 import type * as Phaser from "phaser"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
-import { rollGearDrop, stoneDropChance } from "@/data/loot.rules"
+import { rollGearDrop } from "@/data/loot.rules"
+import {
+  materialDropChance,
+  materialDropScales,
+  rollScrollRank,
+  stageWaveTable,
+} from "@/data/materialDrops.rules"
+import { toStageId } from "@/types/ids"
+import type { MaterialDropScales } from "@/types/material"
 import { TEST_RUN_SEED, makeTestRng } from "../../helpers/runRandomFixture"
 
 const SPILL_IDENTITY = { dropKind: "chestSpill", dropIndex: 4, wave: 10 } as const
@@ -39,14 +47,26 @@ interface SystemOptions {
   dropChance?: Rng
   /** Replaces the stone stream (feature 011): the stone draw, then the Purity draw, per kill. */
   stoneDrops?: Rng
+  /** Replaces the scroll stream (feature 012): one draw per non-boss kill, after the stone draws. */
+  scrollDrops?: Rng
   stageNumber?: number
+  /** The run's material factor (feature 012); builds the default scales. Default 1. */
+  materialFactor?: number
+  scales?: MaterialDropScales
   initialDropIndices?: {
     nextGearDropIndex: number
     nextEliteDropIndex: number
     nextStoneDropIndex?: number
     nextPurityDropIndex?: number
+    nextScrollDropIndex?: number
   }
 }
+
+const STAGE_1 = toStageId("stage_1")
+
+/** The scales of a normal stage-1 run at the given factor, built the way the wiring builds them. */
+const scalesAt = (factor: number): MaterialDropScales =>
+  materialDropScales(1, stageWaveTable(STAGE_1, "normal"), "normal", factor)
 
 const createSystem = (systemOptions: SystemOptions = {}) => {
   const scene = createSceneStub({ holdTweens: true })
@@ -60,7 +80,9 @@ const createSystem = (systemOptions: SystemOptions = {}) => {
     runSeed: TEST_RUN_SEED,
     dropChance: systemOptions.dropChance ?? makeTestRng("dropChance"),
     stoneDrops: systemOptions.stoneDrops ?? makeTestRng("stoneDrops"),
+    scrollDrops: systemOptions.scrollDrops ?? makeTestRng("scrollDrops"),
     stageNumber: systemOptions.stageNumber ?? 1,
+    materialDropScales: systemOptions.scales ?? scalesAt(systemOptions.materialFactor ?? 1),
     initialDropIndices: systemOptions.initialDropIndices,
   })
   return { scene, player, onLootCollected, system }
@@ -419,6 +441,7 @@ describe("GearDropSystem drop rules", () => {
       nextEliteDropIndex: 0,
       nextStoneDropIndex: 0,
       nextPurityDropIndex: 0,
+      nextScrollDropIndex: 0,
     })
   })
 
@@ -457,6 +480,7 @@ describe("GearDropSystem drop rules", () => {
       nextEliteDropIndex: 2,
       nextStoneDropIndex: 0,
       nextPurityDropIndex: 0,
+      nextScrollDropIndex: 0,
     })
   })
 
@@ -507,6 +531,7 @@ describe("GearDropSystem drop rules", () => {
       nextEliteDropIndex: 4,
       nextStoneDropIndex: 0,
       nextPurityDropIndex: 0,
+      nextScrollDropIndex: 0,
     })
   })
 })
@@ -701,7 +726,8 @@ describe("GearDropSystem debug drops (T053)", () => {
 
 // Feature 011 T017 (research R6, R13): stones from enemies. Every non-boss kill draws twice from the
 // run's stoneDrops stream (the stone, then the Purity Stone), whatever the outcome, and never from
-// the gear drop-chance stream.
+// the gear drop-chance stream. Feature 012 T016: the chances come from the run's scales (stage-based
+// model); the seeded expectations changed with the reason "feature 012: stage-based model".
 describe("GearDropSystem stone drops (feature 011)", () => {
   const SCATTER_NONE = 0.5
   const DROP_WAVE = 6
@@ -742,7 +768,11 @@ describe("GearDropSystem stone drops (feature 011)", () => {
   it("draws exactly twice from stoneDrops per kill, whatever the outcome, and once from dropChance", () => {
     const stoneDrops = scripted([MISS, MISS, HIT, MISS, MISS, HIT, HIT, HIT])
     const dropChance = scripted([0.9, 0.9, 0.9, 0.9])
-    const { system } = createSystem({ stoneDrops, dropChance })
+    const { system } = createSystem({
+      stoneDrops,
+      dropChance,
+      scrollDrops: scripted([MISS, MISS, MISS, MISS]),
+    })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
     system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
@@ -759,6 +789,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       const { system } = createSystem({
         dropChance: scripted([0, 0.9, 0]),
         stoneDrops: scripted(stoneValues),
+        scrollDrops: scripted([MISS, MISS, MISS]),
       })
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
       system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
@@ -824,14 +855,16 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     expect(system.getDropIndices()).toMatchObject({ nextStoneDropIndex: 1, nextPurityDropIndex: 2 })
   })
 
-  it("compares the draws with the chance of the enemy's archetype, wave and stage", () => {
-    const grunt = stoneDropChance("grunt", DROP_WAVE, 3)
-    const elite = stoneDropChance("elite", DROP_WAVE, 3)
+  it("compares the stone draw with the chance of the enemy's archetype and wave on the run's scales", () => {
+    // Feature 012: the chance is materialDropChance(scales, "stone", ...) (stage-based model).
+    const scales = scalesAt(1)
+    const grunt = materialDropChance(scales, "stone", "grunt", DROP_WAVE)
+    const elite = materialDropChance(scales, "stone", "elite", DROP_WAVE)
     const between = (grunt + elite) / 2
     const { system } = createSystem({
       dropChance: scripted([0.9, 0.9]),
       stoneDrops: scripted([between, MISS, between, MISS]),
-      stageNumber: 3,
+      scales,
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
@@ -860,7 +893,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
     })
   })
 
@@ -881,7 +914,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       items: [],
       gold: 0,
       diamonds: 0,
-      purityStones: 1,
+      materials: { purity_stone: 1 },
     })
     expect(readStoneDrops(system)).toHaveLength(0)
   })
@@ -923,6 +956,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       nextEliteDropIndex: 0,
       nextStoneDropIndex: 4,
       nextPurityDropIndex: 2,
+      nextScrollDropIndex: 0,
     })
   })
 
@@ -948,7 +982,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       items: [],
       gold: 0,
       diamonds: 0,
-      purityStones: 1,
+      materials: { purity_stone: 1 },
     })
   })
 
@@ -971,8 +1005,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       { kind: "purity", index: 0, wave: 3 },
     ])
     expect(report.items).toHaveLength(1)
-    expect(report.enhancementStones).toBe(1)
-    expect(report.purityStones).toBe(1)
+    expect(report.materials).toEqual({ enhancement_stone: 1, purity_stone: 1 })
     expect(system.countAlive()).toBe(0)
   })
 
@@ -991,7 +1024,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
     })
   })
 
@@ -1046,7 +1079,369 @@ describe("GearDropSystem spawnNextStoneDropAt (DEV)", () => {
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected.mock.calls[0][0]).toMatchObject({
       claims: [{ kind: "stone", index: 0, wave: 4 }],
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
+    })
+  })
+})
+
+// Feature 012 T016 (research R7, R9, R13): scroll drops. Every non-boss kill draws exactly one
+// number from the run's scrollDrops stream, after the gear draw and the two stone draws, against
+// materialDropChance(scales, "scroll", ...). A hit is a pooled drop without an item; its rank is
+// derived on pickup from the run seed and the drop's index (the server derives it the same way).
+describe("GearDropSystem scroll drops (feature 012)", () => {
+  const SCATTER_NONE = 0.5
+  const DROP_WAVE = 6
+  const HIT = 0
+  const MISS = 0.99
+
+  const scripted = (values: number[], log?: string[], name = ""): Rng & { draws: number[] } => {
+    const draws: number[] = []
+    const stream = (() => {
+      const value = values[draws.length]
+      if (value === undefined) throw new Error("scripted stream exhausted")
+      draws.push(value)
+      log?.push(name)
+      return value
+    }) as Rng & { draws: number[] }
+    stream.draws = draws
+    return stream
+  }
+
+  const readScrollDrops = (system: GearDropSystem) => {
+    const found: Array<{ x: number; y: number; dropIndex: number; wave: number }> = []
+    system.forEachAliveScrollDrop((x, y, dropIndex, wave) =>
+      found.push({ x, y, dropIndex, wave })
+    )
+    return found
+  }
+
+  const expectedRank = (dropIndex: number, stageNumber = 1) =>
+    rollScrollRank(createRng(deriveSeed(TEST_RUN_SEED, "scroll:" + dropIndex)).next, stageNumber)
+
+  it("draws exactly once from scrollDrops per kill, after the gear draw and the two stone draws", () => {
+    const order: string[] = []
+    const scrollDrops = scripted([MISS, MISS, MISS], order, "scroll")
+    const stoneDrops = scripted([MISS, MISS, MISS, MISS, MISS, MISS], order, "stone")
+    const dropChance = scripted([0.9, 0.9, 0.9], order, "gear")
+    const { system } = createSystem({ dropChance, stoneDrops, scrollDrops })
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "brute", DROP_WAVE)
+
+    expect(scrollDrops.draws).toHaveLength(3)
+    expect(order.slice(0, 4)).toEqual(["gear", "stone", "stone", "scroll"])
+    expect(order).toHaveLength(12)
+  })
+
+  it("spawns a scroll drop without an item when the draw is below the archetype's chance", () => {
+    const { system } = createSystem({
+      dropChance: scripted([0.9]),
+      stoneDrops: scripted([MISS, MISS]),
+      scrollDrops: scripted([HIT]),
+    })
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+
+    expect(readDrops(system)).toHaveLength(0)
+    expect(readScrollDrops(system)).toEqual([{ x: 10, y: 20, dropIndex: 0, wave: DROP_WAVE }])
+    expect(system.countAlive()).toBe(1)
+    expect(system.getDropIndices().nextScrollDropIndex).toBe(1)
+  })
+
+  it("compares the draw with the chance of the enemy's archetype and wave on the run's scales", () => {
+    const scales = scalesAt(1)
+    const grunt = materialDropChance(scales, "scroll", "grunt", DROP_WAVE)
+    const elite = materialDropChance(scales, "scroll", "elite", DROP_WAVE)
+    const between = (grunt + elite) / 2
+    const { system } = createSystem({
+      dropChance: scripted([0.9, 0.9]),
+      stoneDrops: scripted([MISS, MISS, MISS, MISS]),
+      scrollDrops: scripted([between, between]),
+      scales,
+    })
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    expect(readScrollDrops(system)).toHaveLength(0)
+
+    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+    expect(readScrollDrops(system)).toHaveLength(1)
+  })
+
+  it("counts scroll drops apart from gear, elite and stone drops", () => {
+    const { system } = createSystem({
+      dropChance: scripted([0, 0.9]),
+      stoneDrops: scripted([HIT, MISS, MISS, MISS]),
+      scrollDrops: scripted([HIT, HIT]),
+    })
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+
+    expect(system.getDropIndices()).toEqual({
+      nextGearDropIndex: 1,
+      nextEliteDropIndex: 0,
+      nextStoneDropIndex: 1,
+      nextPurityDropIndex: 0,
+      nextScrollDropIndex: 2,
+    })
+  })
+
+  it("never changes the gear or stone drops of a seed whatever the scroll draws", () => {
+    const run = (scrollValues: number[]) => {
+      const { system } = createSystem({
+        dropChance: scripted([0, 0.9, 0]),
+        stoneDrops: scripted([HIT, MISS, MISS, HIT, MISS, MISS]),
+        scrollDrops: scripted(scrollValues),
+      })
+      vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+      system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+      system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+      system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+      const stones: Array<[string, number]> = []
+      system.forEachAliveStoneDrop((_material, _x, _y, dropKind, dropIndex) =>
+        stones.push([dropKind, dropIndex])
+      )
+      return { gear: readDropIdentities(system), stones }
+    }
+
+    expect(run([HIT, HIT, HIT])).toEqual(run([MISS, MISS, MISS]))
+  })
+
+  it("reports a collected scroll as one scroll claim and one scroll of the derived rank, with no item", () => {
+    const { system, onLootCollected, player } = createSystem({
+      dropChance: scripted([0.9]),
+      stoneDrops: scripted([MISS, MISS]),
+      scrollDrops: scripted([HIT]),
+    })
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+    player.container.x = 10
+    player.container.y = 20
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+
+    system.update(FRAME_MS)
+
+    expect(onLootCollected).toHaveBeenCalledTimes(1)
+    expect(onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "scroll", index: 0, wave: DROP_WAVE }],
+      items: [],
+      gold: 0,
+      diamonds: 0,
+      materials: { [`scroll_${expectedRank(0)}`]: 1 },
+    })
+    expect(readScrollDrops(system)).toHaveLength(0)
+  })
+
+  it("derives the rank from the run seed, the drop index and the stage, at the stage's odds", () => {
+    const seenRanks = new Set<string>()
+    for (let dropIndex = 0; dropIndex < 60; dropIndex++) {
+      const { system, onLootCollected } = createSystem({
+        dropChance: scripted([0.9]),
+        stoneDrops: scripted([MISS, MISS]),
+        scrollDrops: scripted([HIT]),
+        stageNumber: 5,
+        initialDropIndices: {
+          nextGearDropIndex: 0,
+          nextEliteDropIndex: 0,
+          nextScrollDropIndex: dropIndex,
+        },
+      })
+      vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+      system.tryDropFromEnemy(LOOT_COLLECT_RADIUS - 1, 0, "grunt", DROP_WAVE)
+
+      system.update(FRAME_MS)
+
+      const rank = expectedRank(dropIndex, 5)
+      seenRanks.add(rank)
+      expect(onLootCollected.mock.calls[0][0].materials).toEqual({ [`scroll_${rank}`]: 1 })
+      expect(onLootCollected.mock.calls[0][0].claims).toEqual([
+        { kind: "scroll", index: dropIndex, wave: DROP_WAVE },
+      ])
+    }
+    // The check is not trivial: more than one rank shows up among the indices.
+    expect(seenRanks.size).toBeGreaterThan(1)
+  })
+
+  it("pulls a scroll with the pickup magnet like gear: only inside the radius", () => {
+    const { system, onLootCollected } = createSystem({
+      dropChance: scripted([0.9]),
+      stoneDrops: scripted([MISS, MISS]),
+      scrollDrops: scripted([HIT]),
+    })
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+    system.tryDropFromEnemy(300, 0, "grunt", DROP_WAVE)
+
+    runFrames(system, 20)
+
+    expect(readScrollDrops(system)[0].x).toBe(300)
+    expect(onLootCollected).not.toHaveBeenCalled()
+  })
+
+  it("continues the scroll counter after a resume, and starts at 0 when the snapshot has none", () => {
+    const resumed = createSystem({
+      dropChance: scripted([0.9]),
+      stoneDrops: scripted([MISS, MISS]),
+      scrollDrops: scripted([HIT]),
+      initialDropIndices: { nextGearDropIndex: 0, nextEliteDropIndex: 0, nextScrollDropIndex: 7 },
+    })
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+    resumed.system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+
+    expect(readScrollDrops(resumed.system).map((drop) => drop.dropIndex)).toEqual([7])
+    expect(resumed.system.getDropIndices().nextScrollDropIndex).toBe(8)
+
+    const old = createSystem({
+      initialDropIndices: { nextGearDropIndex: 3, nextEliteDropIndex: 1 },
+    })
+    expect(old.system.getDropIndices().nextScrollDropIndex).toBe(0)
+  })
+
+  it("restores a saved scroll drop with its identity and claims it the same way", () => {
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+    const { system, onLootCollected } = createSystem({ stageNumber: 2 })
+
+    system.spawnScrollDropFromSave(LOOT_COLLECT_RADIUS - 1, 0, {
+      dropKind: "scroll",
+      dropIndex: 5,
+      wave: 9,
+    })
+    expect(readScrollDrops(system)).toEqual([
+      { x: LOOT_COLLECT_RADIUS - 1, y: 0, dropIndex: 5, wave: 9 },
+    ])
+    // A restore does not move the counters: they come from the snapshot.
+    expect(system.getDropIndices().nextScrollDropIndex).toBe(0)
+
+    system.update(FRAME_MS)
+
+    expect(onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "scroll", index: 5, wave: 9 }],
+      items: [],
+      gold: 0,
+      diamonds: 0,
+      materials: { [`scroll_${expectedRank(5, 2)}`]: 1 },
+    })
+  })
+
+  it("collectAllNow reports the scroll claims and the scroll counts by rank with the other drops", () => {
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+    const { system, onLootCollected } = createSystem({
+      dropChance: scripted([0, 0.9, 0.9]),
+      stoneDrops: scripted([MISS, MISS, HIT, MISS, MISS, MISS]),
+      scrollDrops: scripted([MISS, HIT, HIT]),
+    })
+    system.tryDropFromEnemy(500, 500, "grunt", 2) // gear 0
+    system.tryDropFromEnemy(500, 500, "grunt", 3) // stone 0 and scroll 0
+    system.tryDropFromEnemy(500, 500, "grunt", 4) // scroll 1
+
+    system.collectAllNow()
+
+    expect(onLootCollected).toHaveBeenCalledTimes(1)
+    const report = onLootCollected.mock.calls[0][0]
+    expect(report.claims).toEqual([
+      { kind: "gear", index: 0, wave: 2 },
+      { kind: "stone", index: 0, wave: 3 },
+      { kind: "scroll", index: 0, wave: 3 },
+      { kind: "scroll", index: 1, wave: 4 },
+    ])
+    expect(report.items).toHaveLength(1)
+    const expected: Record<string, number> = { enhancement_stone: 1 }
+    for (const dropIndex of [0, 1]) {
+      const material = `scroll_${expectedRank(dropIndex)}`
+      expected[material] = (expected[material] ?? 0) + 1
+    }
+    expect(report.materials).toEqual(expected)
+    expect(system.countAlive()).toBe(0)
+  })
+
+  it("collectAllNow reports a lone scroll even when no item is left", () => {
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+    const { system, onLootCollected } = createSystem({
+      dropChance: scripted([0.9]),
+      stoneDrops: scripted([MISS, MISS]),
+      scrollDrops: scripted([HIT]),
+    })
+    system.tryDropFromEnemy(500, 500, "grunt", 2)
+
+    system.collectAllNow()
+
+    expect(onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "scroll", index: 0, wave: 2 }],
+      items: [],
+      gold: 0,
+      diamonds: 0,
+      materials: { [`scroll_${expectedRank(0)}`]: 1 },
+    })
+  })
+
+  it("pulls a scroll on the victory pull and credits it once", () => {
+    vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+    const { system, onLootCollected } = createSystem({
+      dropChance: scripted([0.9]),
+      stoneDrops: scripted([MISS, MISS]),
+      scrollDrops: scripted([HIT]),
+    })
+    system.tryDropFromEnemy(1000, 0, "grunt", 2)
+
+    system.startVictoryPull()
+    runFrames(system, MAX_FRAMES)
+
+    expect(onLootCollected).toHaveBeenCalledTimes(1)
+    expect(onLootCollected.mock.calls[0][0].claims).toEqual([{ kind: "scroll", index: 0, wave: 2 }])
+  })
+
+  it("with factor 0.1 the same seed gives no more scroll drops than with factor 1", () => {
+    const KILLS = 6000
+    const countDrops = (materialFactor: number): number => {
+      const { system } = createSystem({ materialFactor })
+      vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
+      for (let kill = 0; kill < KILLS; kill++) system.tryDropFromEnemy(0, 0, "elite", 15)
+      return system.getDropIndices().nextScrollDropIndex
+    }
+
+    const atFull = countDrops(1)
+    const atTenth = countDrops(0.1)
+
+    expect(atFull).toBeGreaterThan(0)
+    expect(atTenth).toBeLessThanOrEqual(atFull)
+    expect(atTenth).toBeLessThan(atFull)
+  })
+})
+
+// DEV hook (feature 012 T016): spawns the run's next scroll drop exactly at (x, y); the counter
+// advances and the pickup sends a real claim, like spawnNextStoneDropAt.
+describe("GearDropSystem spawnNextScrollDropAt (DEV)", () => {
+  it("spawns the next scroll drop exactly at the offset, advancing only the scroll counter", () => {
+    const { system } = createSystem()
+
+    system.spawnNextScrollDropAt(40, -30, 4)
+    system.spawnNextScrollDropAt(41, -30, 4)
+
+    const found: Array<[number, number, number, number]> = []
+    system.forEachAliveScrollDrop((x, y, dropIndex, wave) => found.push([dropIndex, x, y, wave]))
+    expect(found).toEqual([
+      [0, 40, -30, 4],
+      [1, 41, -30, 4],
+    ])
+    expect(system.getDropIndices()).toMatchObject({
+      nextGearDropIndex: 0,
+      nextStoneDropIndex: 0,
+      nextScrollDropIndex: 2,
+    })
+  })
+
+  it("sends a real claim on pickup", () => {
+    const { system, onLootCollected } = createSystem()
+    system.spawnNextScrollDropAt(30, 0, 4)
+
+    runFrames(system, MAX_FRAMES)
+
+    expect(onLootCollected).toHaveBeenCalledTimes(1)
+    expect(onLootCollected.mock.calls[0][0]).toMatchObject({
+      claims: [{ kind: "scroll", index: 0, wave: 4 }],
     })
   })
 })

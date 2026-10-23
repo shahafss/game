@@ -5,6 +5,7 @@ import {
   maxEliteDrops,
   maxGearDrops,
   maxPurityDrops,
+  maxScrollDrops,
   maxStoneDrops,
   maxKillGold,
   minMsForVictory,
@@ -13,7 +14,8 @@ import {
 } from "@/data/runLimits"
 import { GEAR_DROP_CHANCE_ELITE, GEAR_DROP_CHANCE_REGULAR, goldForKill } from "@/data/loot.rules"
 import { createRunRandom } from "@/data/runRandom"
-import { STAGES } from "@/data/stages.config"
+import { materialDropChance, materialDropScales, stageWaveTable } from "@/data/materialDrops.rules"
+import { STAGES, stageNumberOf } from "@/data/stages.config"
 import {
   BREAK_DURATION_MS,
   ENEMY_ARCHETYPE_STATS,
@@ -23,6 +25,7 @@ import {
 import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
 import { toStageId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
+import type { DropMaterialKind } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
 // Feature 007 T010 (research R5): the plausibility limits the server checks claims and end reports
@@ -355,41 +358,105 @@ describe("run limits hold for simulated normal runs (SC-003)", () => {
   })
 })
 
-// Feature 011 T015 (research R6): the stone limits use the gear limit's formula (mean + 4
-// deviations + 3), with each non-boss wave's enemies counted at its highest stone multiplier.
-describe("maxStoneDrops and maxPurityDrops", () => {
+// Feature 011 T015 (research R6), moved to the stage scales by feature 012 T014 (research R9; reason:
+// "feature 012: stage-based model"): the material limits use the gear limit's formula (mean + 4
+// deviations + 3), with each non-boss wave's enemies counted at the wave's highest chance of the
+// run's scales (stage, difficulty and the run's stored factor).
+describe("maxScrollDrops, maxStoneDrops and maxPurityDrops", () => {
   const STAGE_5 = toStageId("stage_5")
+  const limits = [
+    ["scroll", maxScrollDrops],
+    ["stone", maxStoneDrops],
+    ["purity", maxPurityDrops],
+  ] as const
+
+  /** Σ quantity × share × chance over the non-boss waves up to `upToWave`, from the model itself. */
+  const analyticMean = (
+    kind: DropMaterialKind,
+    stageId: StageId,
+    difficulty: Difficulty,
+    upToWave: number,
+    factor: number
+  ): number => {
+    const scales = materialDropScales(
+      stageNumberOf(stageId),
+      stageWaveTable(stageId, difficulty),
+      difficulty,
+      factor
+    )
+    let mean = 0
+    for (const definition of stageWaveTable(stageId, difficulty)) {
+      if (definition.wave > upToWave || definition.isBossWave) continue
+      const totalWeight = definition.composition.reduce((sum, entry) => sum + entry.weight, 0)
+      for (const entry of definition.composition) {
+        mean +=
+          definition.quantity *
+          (entry.weight / totalWeight) *
+          materialDropChance(scales, kind, entry.archetype, definition.wave)
+      }
+    }
+    return mean
+  }
 
   it.each<[string, StageId, Difficulty, number, number]>([
-    ["stage 1 normal, wave 10", STAGE_1, "normal", 10, 4.3],
-    ["stage 5 normal, wave 30", STAGE_5, "normal", 30, 8.2],
-    ["stage 5 hard, wave 30", STAGE_5, "hard", 30, 17.4],
-  ])("%s: about %s", (_label, stageId, difficulty, wave, expected) => {
-    expect(Math.abs(maxStoneDrops(stageId, difficulty, wave) - expected)).toBeLessThan(0.1)
+    ["stage 1 normal, wave 10", STAGE_1, "normal", 10, 4.4],
+    ["stage 5 normal, wave 30", STAGE_5, "normal", 30, 7.8],
+    ["stage 5 hard, wave 30", STAGE_5, "hard", 30, 9.1],
+  ])("%s: the scroll limit is about %s", (_label, stageId, difficulty, wave, expected) => {
+    // feature 012: stage-based model (011's stone numbers 4.3 / 8.2 / 17.4 were for its own model)
+    expect(Math.abs(maxScrollDrops(stageId, difficulty, wave, 1) - expected)).toBeLessThan(0.1)
   })
 
-  it("has a Purity limit lower than the stone limit", () => {
+  for (const [kind, limit] of limits) {
+    for (const stageId of [STAGE_1, STAGE_5]) {
+      for (const difficulty of ["normal", "hard"] as const) {
+        const waveCount = stageWaveTable(stageId, difficulty).length
+        it(`${kind}, ${stageId} ${difficulty}: at least the analytic mean of non-boss kills + 3`, () => {
+          const mean = analyticMean(kind, stageId, difficulty, waveCount, 1)
+          expect(limit(stageId, difficulty, waveCount, 1)).toBeGreaterThanOrEqual(mean + 3)
+        })
+
+        it(`${kind}, ${stageId} ${difficulty}: factor 0.1 lowers the mean part tenfold`, () => {
+          const full = limit(stageId, difficulty, waveCount, 1)
+          const tenth = limit(stageId, difficulty, waveCount, 0.1)
+          const mean = analyticMean(kind, stageId, difficulty, waveCount, 0.1)
+          expect(analyticMean(kind, stageId, difficulty, waveCount, 1) / mean).toBeCloseTo(10, 6)
+          expect(tenth).toBeGreaterThanOrEqual(mean + 3)
+          expect(tenth).toBeLessThan(full)
+          // The deviation part falls with the square root, so the part above the allowance falls
+          // by at most 1 / sqrt(10).
+          expect(tenth - 3).toBeLessThanOrEqual((full - 3) * 0.32)
+        })
+      }
+    }
+  }
+
+  it("has a Purity limit lower than the stone limit, and a stone limit lower than the scroll limit", () => {
     for (const wave of [1, 10, 30]) {
-      expect(maxPurityDrops(STAGE_5, "normal", wave)).toBeLessThan(
-        maxStoneDrops(STAGE_5, "normal", wave)
+      expect(maxPurityDrops(STAGE_5, "normal", wave, 1)).toBeLessThan(
+        maxStoneDrops(STAGE_5, "normal", wave, 1)
+      )
+      expect(maxStoneDrops(STAGE_5, "normal", wave, 1)).toBeLessThan(
+        maxScrollDrops(STAGE_5, "normal", wave, 1)
       )
     }
   })
 
   it("grows with the wave", () => {
-    for (const limit of [maxStoneDrops, maxPurityDrops]) {
+    for (const [, limit] of limits) {
       let previous = 0
       for (let wave = 1; wave <= 30; wave++) {
-        const value = limit(STAGE_5, "normal", wave)
+        const value = limit(STAGE_5, "normal", wave, 1)
         expect(value).toBeGreaterThanOrEqual(previous)
         previous = value
       }
-      expect(limit(STAGE_5, "normal", 30)).toBeGreaterThan(limit(STAGE_5, "normal", 1))
+      expect(limit(STAGE_5, "normal", 30, 1)).toBeGreaterThan(limit(STAGE_5, "normal", 1, 1))
     }
   })
 
   it("has a flat allowance even for wave 1", () => {
-    expect(maxStoneDrops(STAGE_1, "normal", 1)).toBeGreaterThan(3)
-    expect(maxPurityDrops(STAGE_1, "normal", 1)).toBeGreaterThan(3)
+    for (const [, limit] of limits) {
+      expect(limit(STAGE_1, "normal", 1, 1)).toBeGreaterThan(3)
+    }
   })
 })

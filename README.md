@@ -73,7 +73,7 @@ The server runs the same game rules as the client. `src/types` and `src/data` ar
 
 ### Railway root directory and watch paths
 
-The Railway service uses the repository root as its root directory, because the server build copies `src/types` and `src/data` (a root directory of `server` cannot see `../src`, so `prebuild` fails). Settings: install `npm --prefix server ci`, variable `CYPRESS_INSTALL_BINARY=0`, build `npm --prefix server run build`, start `npm --prefix server run start:prod`, watch paths `server/**`, `src/types/**` and `src/data/**` (a change to a shared rule redeploys the server).
+The Railway service uses the repository root as its root directory (leave Root Directory unset, or `/`), because the server build copies `src/types` and `src/data`. With a root directory of `server`, the build cannot see `../src` and `prebuild` fails with `sync-shared: missing /src/types`. When that happens Railway keeps the previous deployment running, so check the deployment status rather than relying on `/health`. Service settings: build command `npm --prefix server ci && npm --prefix server run build` (Railway has no separate install command), start command `npm --prefix server run start:prod`, watch paths `server/**`, `src/types/**` and `src/data/**` (a change to a shared rule redeploys the server). In the service's Variables tab, set `CYPRESS_INSTALL_BINARY=0` so Railway's own root install skips the Cypress download.
 
 ### Environment variables
 
@@ -124,9 +124,9 @@ CI does the same in the `e2e` job with a Postgres service container.
 ### Deploy (once, by hand)
 
 1. **Railway:**
-   - A new service from this repository with the repository root as root directory, install command `npm --prefix server ci`, variable `CYPRESS_INSTALL_BINARY=0`, and watch paths `server/**`, `src/types/**`, `src/data/**`.
-   - Add the Postgres plugin and set the server's `DATABASE_URL` to `${{Postgres.DATABASE_URL}}` (the private URL, not `DATABASE_PUBLIC_URL`). Railway does not inject it into other services by itself.
-   - Build command `npm --prefix server run build`, start command `npm --prefix server run start:prod` (there is no `start` script). Check that the build log shows Node 22.
+   - A new service from this repository with no root directory (the repository root), the variable `CYPRESS_INSTALL_BINARY=0`, and watch paths `server/**`, `src/types/**`, `src/data/**`.
+   - Add a Postgres database and set the server's `DATABASE_URL` to `${{Postgres.DATABASE_URL}}` (the private URL, not `DATABASE_PUBLIC_URL`). Railway does not inject it into other services by itself. The reference uses the database service's name: if Railway names it differently (for example `Postgres-AbCd` while a deleted one is still staged), reference that name. The server creates the tables on startup.
+   - Build command `npm --prefix server ci && npm --prefix server run build`, start command `npm --prefix server run start:prod` (there is no `start` script). Check that the build log shows Node 22.
    - Generate a public domain for the service and use it as `PUBLIC_BASE_URL`.
    - Set `PUBLIC_BASE_URL`, `ALLOWED_ORIGINS=https://gem-survivor.netlify.app,http://localhost:5173`, `JWT_ACCESS_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM` and `NODE_ENV=production`. `ALLOWED_ORIGINS` entries must be exact origins (scheme, host, port, no trailing slash), so Netlify deploy previews will not match.
    - Health check path: `/health`.

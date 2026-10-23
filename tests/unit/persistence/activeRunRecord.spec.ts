@@ -39,6 +39,7 @@ const makeRecord = (overrides: Partial<ActiveRunRecordV1> = {}): ActiveRunRecord
   accountId: "account-1",
   runId: "run-1",
   seed: TEST_RUN_SEED,
+  materialFactor: 1,
   status: "running",
   snapshot: makeSnapshot(),
   pendingClaims: [],
@@ -50,6 +51,34 @@ const makeRecord = (overrides: Partial<ActiveRunRecordV1> = {}): ActiveRunRecord
 const storeRaw = async (value: unknown): Promise<void> => {
   await setRaw(JSON.stringify(value))
 }
+
+// Feature 012 T013 (research R17): the record keeps the run's material factor; an older record
+// without it reads 1 and is kept.
+describe("ActiveRunRecordV1 material factor", () => {
+  it("round-trips the factor", async () => {
+    await saveActiveRunRecord(makeRecord({ materialFactor: 0.5625 }))
+
+    expect((await loadActiveRunRecord())?.materialFactor).toBe(0.5625)
+  })
+
+  it("reads 1 from a stored record without it, and keeps the record", async () => {
+    const older: Partial<ActiveRunRecordV1> = makeRecord()
+    delete older.materialFactor
+    await storeRaw(older)
+
+    const loaded = await loadActiveRunRecord()
+
+    expect(loaded).not.toBeNull()
+    expect(loaded?.materialFactor).toBe(1)
+    expect(await getRaw()).not.toBeNull()
+  })
+
+  it("reads 1 from a factor that is not a number between 0.1 and 1", async () => {
+    await storeRaw({ ...makeRecord(), materialFactor: "0.5" })
+
+    expect((await loadActiveRunRecord())?.materialFactor).toBe(1)
+  })
+})
 
 describe("ActiveRunRecordV1 storage", () => {
   it("loads nothing when no record is stored", async () => {
@@ -139,10 +168,55 @@ describe("ActiveRunRecordV1 storage", () => {
       loot: [
         { type: "stone" as const, material: "enhancementStone" as const, x: 1, y: 2, dropIndex: 2, wave: 4 },
       ],
+      // A pre-012 record carries the old stone fields; they stay valid and are read on restore.
       collectedLoot: { items: [], gold: 0, diamonds: 0, enhancementStones: 2, purityStones: 1 },
     }
     await storeRaw(makeRecord({ snapshot: current }))
     expect((await loadActiveRunRecord())?.snapshot).toEqual(current)
+  })
+
+  // Feature 012 T016 (plan review C1): a pending scroll claim survives a reload, and the scroll
+  // counter and scroll drops in the snapshot are optional.
+  it("keeps a pending scroll claim", async () => {
+    const record = makeRecord({
+      pendingClaims: [
+        { kind: "scroll", index: 0, wave: 3 },
+        { kind: "gear", index: 2, wave: 4 },
+      ],
+      confirmedClaimKeys: ["scroll:1"],
+    })
+
+    await saveActiveRunRecord(record)
+
+    expect(await loadActiveRunRecord()).toEqual(record)
+    expect((await loadActiveRunRecord())?.pendingClaims).toContainEqual({
+      kind: "scroll",
+      index: 0,
+      wave: 3,
+    })
+  })
+
+  it("accepts a mid-run snapshot with and without nextScrollDropIndex", async () => {
+    const old = makeSnapshot()
+    delete (old as Partial<MidRunSnapshot>).nextScrollDropIndex
+    await storeRaw(makeRecord({ snapshot: old }))
+    expect((await loadActiveRunRecord())?.snapshot).toEqual(old)
+
+    const current = {
+      ...makeSnapshot(),
+      nextScrollDropIndex: 5,
+      loot: [{ type: "scroll" as const, x: 1, y: 2, dropIndex: 4, wave: 6 }],
+      collectedLoot: { items: [], gold: 0, diamonds: 0, materials: { scroll_low: 2 } },
+    }
+    await storeRaw(makeRecord({ snapshot: current }))
+    expect((await loadActiveRunRecord())?.snapshot).toEqual(current)
+  })
+
+  it("deletes a record whose scroll counter is not a whole number", async () => {
+    await storeRaw(makeRecord({ snapshot: { ...makeSnapshot(), nextScrollDropIndex: -1 } }))
+
+    expect(await loadActiveRunRecord()).toBeNull()
+    expect(await getRaw()).toBeNull()
   })
 
   it("deletes a record whose stone indices are not whole numbers", async () => {

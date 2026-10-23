@@ -49,9 +49,8 @@ export class DevGrantItemDto {
 export class DevGrantRequestDto {
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) gold?: number
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) diamonds?: number
-  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) rareScrolls?: number
-  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) enhancementStones?: number
-  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) purityStones?: number
+  // Keys and counts are checked by the service (the six material ids, whole numbers 0..max).
+  @IsOptional() @IsObject() materials?: Record<string, unknown>
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) passivePoints?: number
   @IsOptional() @IsObject() heroXp?: Record<string, unknown>
 

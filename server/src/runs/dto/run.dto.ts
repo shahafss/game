@@ -22,12 +22,13 @@ export class AbandonRunRequestDto {
 }
 
 export class RunClaimDto {
-  @IsIn(["gear", "elite", "chest", "stone", "purity"]) kind!:
+  @IsIn(["gear", "elite", "chest", "stone", "purity", "scroll"]) kind!:
     | "gear"
     | "elite"
     | "chest"
     | "stone"
     | "purity"
+    | "scroll"
   @IsInt() @Min(0) @Max(MAX_INDEX) index!: number
   @IsInt() @Min(1) @Max(MAX_WAVE) wave!: number
 }

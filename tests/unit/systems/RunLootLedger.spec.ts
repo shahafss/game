@@ -15,19 +15,16 @@ const makeItem = (id: string): Item => ({
 })
 
 describe("RunLootLedger", () => {
-  // Feature 011 T017: the snapshot also carries the two stone counts, so the three whole-snapshot
-  // expectations below gained `enhancementStones: 0, purityStones: 0`.
+  // Feature 012 T016: the snapshot carries `materials` (by id) instead of the two stone counts.
   it("starts empty", () => {
     const ledger = new RunLootLedger()
     expect(ledger.toSnapshot()).toEqual({
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 0,
-      purityStones: 0,
+      materials: {},
     })
-    expect(ledger.enhancementStones).toBe(0)
-    expect(ledger.purityStones).toBe(0)
+    expect(ledger.materials).toEqual({})
     expect(ledger.items).toEqual([])
     expect(ledger.gold).toBe(0)
     expect(ledger.diamonds).toBe(0)
@@ -36,14 +33,13 @@ describe("RunLootLedger", () => {
   it("seed(undefined) gives an empty ledger", () => {
     const ledger = new RunLootLedger()
     ledger.recordCurrency(5, 1)
-    ledger.recordStones(2, 1)
+    ledger.recordMaterials({ enhancement_stone: 2, purity_stone: 1 })
     ledger.seed(undefined)
     expect(ledger.toSnapshot()).toEqual({
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 0,
-      purityStones: 0,
+      materials: {},
     })
   })
 
@@ -106,41 +102,69 @@ describe("RunLootLedger", () => {
       items: [kept],
       gold: 1,
       diamonds: 0,
-      enhancementStones: 0,
-      purityStones: 0,
+      materials: {},
     })
   })
 })
 
-describe("RunLootLedger stones (feature 011)", () => {
-  it("recordStones adds up and shows in the snapshot", () => {
+describe("RunLootLedger materials (feature 012 T016)", () => {
+  it("recordMaterials adds up by id and shows in the snapshot", () => {
     const ledger = new RunLootLedger()
 
-    ledger.recordStones(1, 0)
-    ledger.recordStones(2, 1)
+    ledger.recordMaterials({ enhancement_stone: 1 })
+    ledger.recordMaterials({ enhancement_stone: 2, purity_stone: 1, scroll_low: 2 })
+    ledger.recordMaterials({ scroll_highest: 1 })
 
-    expect(ledger.enhancementStones).toBe(3)
-    expect(ledger.purityStones).toBe(1)
-    expect(ledger.toSnapshot()).toMatchObject({ enhancementStones: 3, purityStones: 1 })
+    expect(ledger.materials).toEqual({
+      enhancement_stone: 3,
+      purity_stone: 1,
+      scroll_low: 2,
+      scroll_highest: 1,
+    })
+    expect(ledger.toSnapshot().materials).toEqual({
+      enhancement_stone: 3,
+      purity_stone: 1,
+      scroll_low: 2,
+      scroll_highest: 1,
+    })
   })
 
-  it("seed copies the saved stones", () => {
+  it("toSnapshot returns a copy of the materials", () => {
     const ledger = new RunLootLedger()
+    ledger.recordMaterials({ scroll_low: 1 })
 
-    ledger.seed({ items: [], gold: 0, diamonds: 0, enhancementStones: 4, purityStones: 2 })
+    const snapshot = ledger.toSnapshot()
+    ledger.recordMaterials({ scroll_low: 1 })
 
-    expect(ledger.enhancementStones).toBe(4)
-    expect(ledger.purityStones).toBe(2)
+    expect(snapshot.materials).toEqual({ scroll_low: 1 })
+    expect(ledger.materials).toEqual({ scroll_low: 2 })
   })
 
-  it("seed of a snapshot without stones (saved before 011) gives 0", () => {
+  it("seed copies the saved materials", () => {
     const ledger = new RunLootLedger()
-    ledger.recordStones(5, 5)
+
+    ledger.seed({ items: [], gold: 0, diamonds: 0, materials: { scroll_medium: 4, purity_stone: 2 } })
+
+    expect(ledger.materials).toEqual({ scroll_medium: 4, purity_stone: 2 })
+  })
+
+  it("restoring a pre-012 snapshot with stone counts gives materials (decision: old fields are read)", () => {
+    const ledger = new RunLootLedger()
+
+    ledger.seed({ items: [], gold: 0, diamonds: 0, enhancementStones: 2, purityStones: 1 })
+
+    expect(ledger.materials).toEqual({ enhancement_stone: 2, purity_stone: 1 })
+    expect(ledger.toSnapshot()).not.toHaveProperty("enhancementStones")
+    expect(ledger.toSnapshot()).not.toHaveProperty("purityStones")
+  })
+
+  it("seed of a snapshot without materials gives none", () => {
+    const ledger = new RunLootLedger()
+    ledger.recordMaterials({ enhancement_stone: 5 })
 
     ledger.seed({ items: [], gold: 10, diamonds: 1 })
 
-    expect(ledger.enhancementStones).toBe(0)
-    expect(ledger.purityStones).toBe(0)
+    expect(ledger.materials).toEqual({})
     expect(ledger.gold).toBe(10)
   })
 })

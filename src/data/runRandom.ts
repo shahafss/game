@@ -14,10 +14,11 @@ export const REQUIRED_RUN_STREAM_NAMES = [
 ] as const
 
 /**
- * Streams added by feature 011 (research R13). A snapshot saved before it lacks them; a restore
- * then starts them fresh from the seed instead of refusing the resume.
+ * Streams added by feature 011 (research R13) and by feature 012 (`scrollDrops`, one draw per
+ * non-boss kill for a scroll drop). A snapshot saved before them lacks them; a restore then starts
+ * them fresh from the seed instead of refusing the resume.
  */
-export const OPTIONAL_RUN_STREAM_NAMES = ["stoneDrops", "effects"] as const
+export const OPTIONAL_RUN_STREAM_NAMES = ["stoneDrops", "effects", "scrollDrops"] as const
 
 export const RUN_STREAM_NAMES = [
   ...REQUIRED_RUN_STREAM_NAMES,

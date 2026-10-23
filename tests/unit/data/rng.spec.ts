@@ -190,9 +190,10 @@ describe("deriveSeed", () => {
 describe("createRunRandom", () => {
   it("has the seven named streams, the two added by feature 011 last", () => {
     expect([...RUN_STREAM_NAMES].sort()).toEqual(
-      ["combat", "dropChance", "effects", "levelup", "skills", "spawn", "stoneDrops"].sort()
+      ["combat", "dropChance", "effects", "levelup", "scrollDrops", "skills", "spawn", "stoneDrops"].sort()
     )
-    expect(RUN_STREAM_NAMES.slice(-2)).toEqual(["stoneDrops", "effects"])
+    // Feature 012 T016 appends `scrollDrops` after the 011 streams (optional on restore, like them).
+    expect(RUN_STREAM_NAMES.slice(-3)).toEqual(["stoneDrops", "effects", "scrollDrops"])
     expect(Object.keys(createRunRandom(SEED).streams).sort()).toEqual([...RUN_STREAM_NAMES].sort())
   })
 
@@ -228,10 +229,15 @@ describe("createRunRandom", () => {
     expect(new Set(firstValues).size).toBe(RUN_STREAM_NAMES.length)
   })
 
-  it("restores a pre-011 snapshot: the 5 old streams continue, the 2 new ones start fresh", () => {
+  it("restores a pre-011 snapshot: the 5 old streams continue, the newer ones start fresh", () => {
     const original = createRunRandom(SEED)
     for (const name of RUN_STREAM_NAMES) draw(original.streams[name], 9)
-    const { stoneDrops: _stones, effects: _effects, ...oldState } = original.snapshot()
+    const {
+      stoneDrops: _stones,
+      effects: _effects,
+      scrollDrops: _scrolls,
+      ...oldState
+    } = original.snapshot()
 
     const resumed = createRunRandom(SEED)
     resumed.restore(JSON.parse(JSON.stringify(oldState)))
@@ -242,6 +248,33 @@ describe("createRunRandom", () => {
     }
     expect(draw(resumed.streams.stoneDrops, 5)).toEqual(draw(fresh.streams.stoneDrops, 5))
     expect(draw(resumed.streams.effects, 5)).toEqual(draw(fresh.streams.effects, 5))
+    expect(draw(resumed.streams.scrollDrops, 5)).toEqual(draw(fresh.streams.scrollDrops, 5))
+  })
+
+  // Feature 012 T016: `scrollDrops` is optional on restore, like the 011 streams.
+  it("restores a pre-012 snapshot: the 011 streams continue, scrollDrops starts fresh", () => {
+    const original = createRunRandom(SEED)
+    for (const name of RUN_STREAM_NAMES) draw(original.streams[name], 9)
+    const { scrollDrops: _scrolls, ...oldState } = original.snapshot()
+
+    const resumed = createRunRandom(SEED)
+    resumed.restore(JSON.parse(JSON.stringify(oldState)))
+
+    const fresh = createRunRandom(SEED)
+    expect(draw(resumed.streams.stoneDrops, 5)).toEqual(draw(original.streams.stoneDrops, 5))
+    expect(draw(resumed.streams.effects, 5)).toEqual(draw(original.streams.effects, 5))
+    expect(draw(resumed.streams.scrollDrops, 5)).toEqual(draw(fresh.streams.scrollDrops, 5))
+  })
+
+  it("continues a saved scrollDrops stream exactly", () => {
+    const original = createRunRandom(SEED)
+    draw(original.streams.scrollDrops, 11)
+    const saved = JSON.parse(JSON.stringify(original.snapshot()))
+
+    const resumed = createRunRandom(SEED)
+    resumed.restore(saved)
+
+    expect(draw(resumed.streams.scrollDrops, 5)).toEqual(draw(original.streams.scrollDrops, 5))
   })
 
   it("still throws when an old stream is missing from the snapshot", () => {

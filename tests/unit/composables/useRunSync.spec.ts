@@ -113,6 +113,7 @@ const makeRecord = (overrides: Partial<ActiveRunRecordV1> = {}): ActiveRunRecord
   accountId: ACCOUNT_ID,
   runId: RUN_ID,
   seed: SEED,
+  materialFactor: 1,
   status: "running",
   snapshot: makeSnapshot(),
   pendingClaims: [],
@@ -130,7 +131,7 @@ const makeResult = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   levelBefore: 1,
   levelAfter: 2,
   newlyUnlockedStageIds: [],
-  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
+  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2, materials: {} },
   capped: false,
   ...overrides,
 })
@@ -159,19 +160,18 @@ const claimResponse = (overrides: Partial<RunClaimResponse> = {}): ApiResult<Run
     items: [],
     gold: 0,
     diamonds: 0,
-    rareScrolls: 0,
-    enhancementStones: 0,
-    purityStones: 0,
+    materials: {},
     repeat: false,
     ...overrides,
   })
 
-const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}) =>
+const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}, materialFactor = 1) =>
   ok({
     runId,
     seed,
     loadout: {} as never,
     state: buildPlayerStateDto({ gold: 77, ...stateOverrides }),
+    materialFactor,
   })
 
 const endResponse = (result: RunResultDto = makeResult(), stateOverrides = {}) =>
@@ -408,6 +408,7 @@ describe("startRun", () => {
       accountId: ACCOUNT_ID,
       runId: RUN_ID,
       seed: SEED,
+      materialFactor: 1,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -415,6 +416,18 @@ describe("startRun", () => {
       pendingEnd: null,
     })
     expect(useGameState().state.activeRun).toBeNull()
+  })
+
+  // Feature 012 T013 (research R17): the server's factor reaches the record and Phaser.
+  it("passes the server's material factor into the record and cmd:start-run", async () => {
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.startRun.mockResolvedValueOnce(startResponse(RUN_ID, SEED, {}, 0.5625))
+
+    await startRun()
+
+    expect((await storedRecord())?.materialFactor).toBe(0.5625)
+    expect(started.mock.calls[0][0]).toMatchObject({ materialFactor: 0.5625 })
   })
 
   it("reports a refused start without writing a record or emitting cmd:start-run", async () => {
@@ -849,61 +862,106 @@ describe("claims", () => {
     expect(useGameState().state.diamonds).toBe(diamonds + 3)
   })
 
-  it("adds the rare scrolls of a claim answer to the balance, but not those of a repeat (feature 010)", async () => {
+  it("adds the scrolls of a claim answer to the balance, but not those of a repeat", async () => {
     install()
     await startLiveRun()
-    const scrolls = useGameState().state.rareScrolls
+    const scrolls = useGameState().state.materials.scroll_medium
     runApi.claimLoot
-      .mockResolvedValueOnce(claimResponse({ rareScrolls: 1 }))
-      .mockResolvedValueOnce(claimResponse({ rareScrolls: 1, repeat: true }))
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_medium: 1 } }))
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_medium: 1 }, repeat: true }))
 
     emitLoot([GEAR_0])
     await settle()
-    expect(useGameState().state.rareScrolls).toBe(scrolls + 1)
+    expect(useGameState().state.materials.scroll_medium).toBe(scrolls + 1)
 
     emitLoot([GEAR_1])
     await settle()
-    expect(useGameState().state.rareScrolls).toBe(scrolls + 1)
+    expect(useGameState().state.materials.scroll_medium).toBe(scrolls + 1)
   })
 
-  // Feature 011 T017 (research R14): the stones of a claim answer reach the balance once.
+  // Feature 011 T017 (research R14), moved to materials by 012 T006: the stones of a claim answer
+  // reach the balance once.
   it("adds the stones of a claim answer to the balance, but not those of a repeat", async () => {
     install()
     await startLiveRun()
-    const stones = useGameState().state.enhancementStones
-    const purity = useGameState().state.purityStones
+    const stones = useGameState().state.materials.enhancement_stone
+    const purity = useGameState().state.materials.purity_stone
     const stoneClaim: RunClaim = { kind: "stone", index: 0, wave: 2 }
     const purityClaim: RunClaim = { kind: "purity", index: 0, wave: 2 }
     runApi.claimLoot
-      .mockResolvedValueOnce(claimResponse({ enhancementStones: 1 }))
-      .mockResolvedValueOnce(claimResponse({ purityStones: 1 }))
-      .mockResolvedValueOnce(claimResponse({ enhancementStones: 1, repeat: true }))
+      .mockResolvedValueOnce(claimResponse({ materials: { enhancement_stone: 1 } }))
+      .mockResolvedValueOnce(claimResponse({ materials: { purity_stone: 1 } }))
+      .mockResolvedValueOnce(
+        claimResponse({ materials: { enhancement_stone: 1 }, repeat: true })
+      )
 
     emitLoot([stoneClaim])
     await settle()
     emitLoot([purityClaim])
     await settle()
-    expect(useGameState().state.enhancementStones).toBe(stones + 1)
-    expect(useGameState().state.purityStones).toBe(purity + 1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(stones + 1)
+    expect(useGameState().state.materials.purity_stone).toBe(purity + 1)
 
     emitLoot([GEAR_0])
     await settle()
-    expect(useGameState().state.enhancementStones).toBe(stones + 1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(stones + 1)
+  })
+
+  // Feature 012 T016: a scroll drop's claim is sent on pickup and its answer (the rank the server
+  // derived) is merged through mergeRunGrant, once.
+  it("sends a scroll claim on pickup and merges the answer's scroll once", async () => {
+    install()
+    await startLiveRun()
+    const scrolls = useGameState().state.materials.scroll_high
+    const scrollClaim: RunClaim = { kind: "scroll", index: 2, wave: 5 }
+    runApi.claimLoot
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_high: 1 } }))
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_high: 1 }, repeat: true }))
+
+    emitLoot([scrollClaim])
+    await settle()
+
+    expect(claimCalls()).toEqual([{ runId: RUN_ID, claim: scrollClaim }])
+    expect(useGameState().state.materials.scroll_high).toBe(scrolls + 1)
+    expect((await storedRecord())?.pendingClaims).toEqual([])
+    expect((await storedRecord())?.confirmedClaimKeys).toContain("scroll:2")
+
+    // The same claim again is not sent and not merged again.
+    emitLoot([scrollClaim])
+    await settle()
+    expect(runApi.claimLoot).toHaveBeenCalledTimes(1)
+    expect(useGameState().state.materials.scroll_high).toBe(scrolls + 1)
+  })
+
+  it("drops a scroll claim refused with CLAIM_REFUSED like other refused loot", async () => {
+    install()
+    await startLiveRun()
+    const scrolls = useGameState().state.materials.scroll_low
+    runApi.claimLoot.mockResolvedValue(refused(409, "CLAIM_REFUSED"))
+
+    emitLoot([{ kind: "scroll", index: 0, wave: 1 }])
+    await settle()
+    await vi.advanceTimersByTimeAsync(120_000)
+    await settle()
+
+    expect(runApi.claimLoot).toHaveBeenCalledTimes(1)
+    expect((await storedRecord())?.pendingClaims).toEqual([])
+    expect(useGameState().state.materials.scroll_low).toBe(scrolls)
   })
 
   it("does not merge a stone claim whose key was already confirmed", async () => {
     install()
     await startLiveRun()
-    const stones = useGameState().state.enhancementStones
+    const stones = useGameState().state.materials.enhancement_stone
     const stoneClaim: RunClaim = { kind: "stone", index: 0, wave: 2 }
-    runApi.claimLoot.mockResolvedValue(claimResponse({ enhancementStones: 1 }))
+    runApi.claimLoot.mockResolvedValue(claimResponse({ materials: { enhancement_stone: 1 } }))
 
     emitLoot([stoneClaim])
     await settle()
     emitLoot([stoneClaim])
     await settle()
 
-    expect(useGameState().state.enhancementStones).toBe(stones + 1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(stones + 1)
     expect(runApi.claimLoot).toHaveBeenCalledTimes(1)
   })
 
@@ -927,7 +985,7 @@ describe("claims", () => {
     await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0], confirmedClaimKeys: ["gear:0"] }))
     install()
     const gold = useGameState().state.gold
-    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED }))
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
     runApi.claimLoot.mockResolvedValue(
       claimResponse({ items: [makeItem("granted-1")], gold: 12, repeat: false })
     )
@@ -1475,7 +1533,7 @@ describe("resumeRun", () => {
     await saveActiveRunRecord(makeRecord({ snapshot }))
     install()
     const started = spyOnBridge("cmd:start-run")
-    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED }))
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
 
     const outcome = await resumeRun()
 
@@ -1483,6 +1541,20 @@ describe("resumeRun", () => {
     expect(runApi.resumeRun).toHaveBeenCalledWith(RUN_ID)
     expect(started).toHaveBeenCalledTimes(1)
     expect(started.mock.calls[0][0]).toMatchObject({ seed: SEED, resumeSnapshot: snapshot })
+  })
+
+  // Feature 012 T013 (research R17): the stored factor comes back from the server on resume.
+  it("passes the factor from the resume answer into cmd:start-run and the record", async () => {
+    await saveActiveRunRecord(makeRecord({ materialFactor: 1 }))
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 0.75 }))
+
+    await resumeRun()
+    await settle()
+
+    expect(started.mock.calls[0][0]).toMatchObject({ materialFactor: 0.75 })
+    expect((await storedRecord())?.materialFactor).toBe(0.75)
   })
 
   it("does not start Phaser when the server cannot be reached", async () => {
@@ -1547,7 +1619,7 @@ describe("resumeRun", () => {
   it("re-sends the pending claims of a resumed record", async () => {
     await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, ELITE_0] }))
     install()
-    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED }))
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
     // Launch already sent them once and the player is offline.
     runApi.claimLoot.mockResolvedValueOnce(unreachable()).mockResolvedValueOnce(unreachable())
     await settle()

@@ -39,30 +39,30 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 
 Approved on 2026-10-19 (feature 010, ladder B, "steep, reachable"). Costs are per attempt; the level-drop chance applies only after a failed roll.
 
-| Target | Success | Gold | Diamonds | Rare scrolls | Level-drop chance on failure |
+| Target | Success | Gold | Diamonds | Scrolls (item's rank) | Level-drop chance on failure |
 |---|---|---|---|---|---|
-| +1 | 100% | 70 | – | – | – |
-| +2 | 100% | 100 | – | – | – |
-| +3 | 100% | 180 | – | – | – |
-| +4 | 90% | 280 | – | – | – |
-| +5 | 80% | 420 | – | – | – |
-| +6 | 70% | 560 | 2 | – | – |
-| +7 | 60% | 700 | 4 | – | – |
-| +8 | 55% | 910 | 6 | – | 15% |
-| +9 | 50% | 1,120 | 8 | – | 20% |
-| +10 | 45% | 1,400 | 11 | – | 25% |
-| +11 | 40% | 1,750 | 14 | 1 | 30% |
-| +12 | 35% | 2,100 | 18 | 1 | 35% |
-| +13 | 30% | 2,450 | 21 | 2 | 40% |
-| +14 | 25% | 2,800 | 28 | 2 | 45% |
+| +1 | 100% | 70 | – | 1 | – |
+| +2 | 100% | 100 | – | 1 | – |
+| +3 | 100% | 180 | – | 1 | – |
+| +4 | 90% | 280 | – | 1 | – |
+| +5 | 80% | 420 | – | 1 | – |
+| +6 | 70% | 560 | 2 | 2 | – |
+| +7 | 60% | 700 | 4 | 2 | – |
+| +8 | 55% | 910 | 6 | 2 | 15% |
+| +9 | 50% | 1,120 | 8 | 2 | 20% |
+| +10 | 45% | 1,400 | 11 | 2 | 25% |
+| +11 | 40% | 1,750 | 14 | 3 | 30% |
+| +12 | 35% | 2,100 | 18 | 3 | 35% |
+| +13 | 30% | 2,450 | 21 | 3 | 40% |
+| +14 | 25% | 2,800 | 28 | 3 | 45% |
 | +15 | 20% | 3,500 | 35 | 3 | 50% |
 
-Failure always loses the materials. Up to +7 the level stays; from +8 it can drop 1 level. Expected totals from +0, including retries and drops: about 11,000 gold and 70 diamonds to +10; about 167,000 gold, 1,460 diamonds and 100 rare scrolls to +15. The source of truth is `specs/010-upgrades-plus-15/spec.md` (FR-002).
+Failure always loses the materials. Up to +7 the level stays; from +8 it can drop 1 level. Every attempt now costs scrolls of the item's rank (feature 012: Low for common and uncommon items, Medium for rare, High for epic, Highest for legendary; 1 per attempt at +1 to +5, 2 at +6 to +10, 3 at +11 to +15). Expected totals from +0, including retries and drops: about 11,000 gold and 70 diamonds to +10; about 167,000 gold and 1,460 diamonds to +15; and about 5 scrolls to +5, 26 to +10 and 225 to +15. The source of truth is `specs/010-upgrades-plus-15/spec.md` (FR-002) for gold, diamonds and chances, and `specs/012-ranked-scrolls/spec.md` (FR-003) for scrolls.
 
 - An item is **never destroyed** by an upgrade.
 - The success chance is shown before every attempt.
 - Gear starts to **glow from +6**, and the glow grows with each level: 10 steps (+6 to +15), each visibly stronger than the one below (feature 010). The equipped weapon and armor glow along their own outline on the hero, in the run and on the Character screen; helmet, gloves, boots, amulet and rings do not glow on the hero. Item tiles in the lobby keep their glowing frame.
-- **Rare scrolls** (needed from +11) drop only by chance, never guaranteed: the wave-20 boss chest has a 30% chance of 1 scroll, the wave-30 boss chest 60%. (Dismantling used to give a 25% scroll chance; feature 011 removed it, see 4.3.) The odds are shown before the player commits.
+- **Scrolls** come in four ranks tied to the rarity bands (Low, Medium, High, Highest) and drop only by chance, from kills and boss chests (feature 012). They follow one stage-based budget: a full normal run gives 0.18 scrolls on stage 1, about 0.82 on stage 5, and the budget levels off near 3.7 on far stages (formula in `specs/012-ranked-scrolls/research.md` R7); boss chests are part of it, not on top; hard gives 1.5x per run. The rank odds depend on the stage: stage 1 is 85 / 11 / 3.5 / 0.5% (Low / Medium / High / Highest) and moves toward a limit of 40 / 30 / 20 / 10% (R8). A stage far below the best unlocked one gives only part of the drops (the below-frontier factor, R17: full for the best stage and the two below it, then 75% per further stage down, floor 10%; shown on the stage card before the run). Pacing target (R18): at 22 s per wave, 50% wins on the frontier and 1 hour of play a day on stage 5, a common item reaches +10 in about 9 days and +15 in about 75 days (simulated: 8.8 and 75 days); higher ranks are meant to come from later stages. (Dismantling used to give a 25% scroll chance; feature 011 removed it, see 4.3.)
 - **Hero aura**: when all 5 class slots (weapon, armor, helmet, gloves and boots; amulet and rings never count) hold items at +11 or higher, the hero wears an aura. Its step is the lowest of those 5 pieces (5 steps, +11 to +15). It is visual only.
 - Gems MUST NOT buy upgrade odds, protection from failure, or upgrade materials directly (see 5.3), because that is the classic pay-to-win hook.
 
@@ -91,9 +91,9 @@ Decided in feature 011 (2026-10-21).
 
 - **Options stay with the item.** They don't scale with the +level, survive every upgrade attempt (success, failure, level drop), move with the item between heroes, and are lost when the item is dismantled. Dismantling gives no stone of either kind.
 - **Reset needs a Purity Stone.** An enhanced item can't be enhanced again until it is reset; a reset removes all its options and costs 1 Purity Stone. Purity Stones drop 5 times less often than Enhancement Stones and have no dismantle source.
-- **Drop curve**: a stone can drop from any enemy and from boss chests. The base chance is multiplied per archetype (grunt and runner 1, brute and caster 3, elite 20, boss chest 300), grows 2% per wave and 5% per stage. Targets: about 0.05 stones per full normal run on stage 1 and 0.5 on stage 5; hard difficulty gives about 5 times as many.
+- **Drop curve**: a stone can drop from any enemy and from boss chests. Since feature 012 stones follow the same stage-based budget as scrolls (4.2): about 0.11 stones per full normal run on stage 1 and 0.5 on stage 5, hard gives 1.5 times as many per run, and the per-kill chance is derived from the budget and the stage's wave table (archetype weights grunt and runner 1, brute and caster 3, elite 20, boss chest 2000, +2% per wave). Purity Stones are one fifth of that.
 - **Blacksmith**: one screen with an Upgrade | Enhance switch, one tap. Dismantling an item that has options asks for confirmation and lists the options that would be lost; an item without options dismantles in one tap (decided 2026-10-21).
-- **Removed**: the 25% rare scroll chance when dismantling. Rare scrolls now come only from boss chests (4.2).
+- **Removed**: the 25% rare scroll chance when dismantling. Scrolls now come only from kills and boss chests (4.2, feature 012).
 - **Names**: the lobby tab that held the skill tree is called "Skills"; the Blacksmith holds both anvils.
 
 ### 4.4 Stages and class affinity
@@ -145,7 +145,7 @@ Timed events: new stages, modifiers, boss rushes, and leaderboard seasons. Event
 | Gold | Runs | Upgrades, general costs, trading |
 | Diamonds | Runs (rarer) | Upgrades +6 and up, trading |
 | **Gems** (premium) | **Real money (about $1 per gem, sold in bundles)**, or selling loot to other players | Cosmetics, inventory space, buying from other players (temporary buffs on hold, see 5.3) |
-| Materials (scrolls, stones) | Rare drops | Upgrades +11 to +15, enhancement; tradeable |
+| Materials (scrolls, stones) | Drops from kills and boss chests, by chance | Every upgrade (a scroll of the item's rank, four ranks tied to the rarity bands), enhancement (stones); stacks of 5 in the inventory's Materials tab; tradeable. Stones follow the same stage-based budget model |
 
 ### 5.2 Rules that never change
 
@@ -285,3 +285,4 @@ Answered on 2026-10-14 and moved into the sections above: failure rules for +6 t
 | 2026-10-21 | Feature 010 keeps the plain outline. A richer, MU Online-like glow (halo, flowing energy, sparks by level, made in code) moves to the visual polish milestone (roadmap step 9). |
 | 2026-10-21 | Enhancement (feature 011): 12 options with ranges and caps, 1/2/3 options at 65/27/8%, Purity Stone required to reset (drops 5x rarer, no dismantle source), drop curve with archetype multipliers, +2% per wave and +5% per stage (about 0.05 stones per normal stage-1 run, 0.5 on stage 5, hard about 5x). Options stay with the item. The dismantle rare scroll chance is removed. The skill tab is named "Skills". |
 | 2026-10-21 | Dismantling an enhanced item asks for confirmation and lists the options lost; an item without options dismantles in one tap. |
+| 2026-10-22 | Ranked scrolls (feature 012): four scroll ranks tied to the rarity bands, one scroll of the item's rank per attempt (1/2/3 by step, about 225 to +15), stacks of 5 in an inventory Materials tab, no scroll currency pill. Drops follow a stage-based budget (0.18 scrolls per normal stage-1 run, 0.82 on stage 5, boss chests inside it, hard 1.5x), rank odds by stage (85/11/3.5/0.5% moving to 40/30/20/10%) and a below-frontier factor; pacing target about 9 days to +10 and 75 days to +15 at 1 h a day on stage 5. Old scroll and stone balances are written off by the migration. |

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { mount, flushPromises } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { defineComponent, h } from "vue"
+import { defineComponent, h, type Component } from "vue"
 import { BlacksmithView } from "@/components/meta/BlacksmithView"
 import { useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
@@ -13,6 +13,7 @@ import { RARITIES } from "@/types/item"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
 import type { Item } from "@/types/item"
+import type { MaterialStack } from "@/types/material"
 import {
   buildPlayerStateDto,
   resetPlayerState,
@@ -30,40 +31,55 @@ vi.mock("@/api/player", () => ({
 // Heavy children are stubbed. The inventory stub offers one button that selects the first item,
 // so a spec can pick an item without the real grid. `@/components/shared/Button` is deliberately
 // NOT stubbed: the action labels and pending states render inside it.
-vi.mock("@/components/meta/InventoryGrid", () => ({
-  InventoryGrid: defineComponent({
-    name: "InventoryGridStub",
-    props: {
-      // The props the screen is expected to pass; the stub records them for the specs.
-      enhanceMode: { type: Boolean, default: false },
-      equipped: { type: Object, default: () => ({}) },
-      selectedItemId: { type: String, default: null },
-    },
-    emits: ["select", "equipToggle"],
-    setup(_props, { emit }) {
-      const game = useGameState()
-      return () => [
-        h(
-          "button",
-          {
-            "data-testid": "select-first-item",
-            onClick: () => emit("select", game.state.inventory[0]),
-          },
-          "select"
-        ),
-        // The tooltip's Equip/Unequip button (the real grid emits `equipToggle` from it).
-        h(
-          "button",
-          {
-            "data-testid": "tooltip-equip-first-item",
-            onClick: () => emit("equipToggle", game.state.inventory[0]),
-          },
-          "tooltip equip"
-        ),
-      ]
-    },
-  }),
-}))
+vi.mock("@/components/meta/InventoryGrid", async () => {
+  // The stub also renders the real grid, so the specs see the tab row and the material tiles
+  // (feature 012 T010/T011).
+  const actual = await vi.importActual<{ InventoryGrid: Component }>(
+    "@/components/meta/InventoryGrid"
+  )
+  return {
+    InventoryGrid: defineComponent({
+      name: "InventoryGridStub",
+      props: {
+        // The props the screen is expected to pass; the stub records them for the specs.
+        enhanceMode: { type: Boolean, default: false },
+        equipped: { type: Object, default: () => ({}) },
+        selectedItemId: { type: String, default: null },
+      },
+      inheritAttrs: false,
+      emits: ["select", "equipToggle", "openMaterial"],
+      setup(props, { emit, attrs }) {
+        const game = useGameState()
+        return () => [
+          h(
+            "button",
+            {
+              "data-testid": "select-first-item",
+              onClick: () => emit("select", game.state.inventory[0]),
+            },
+            "select"
+          ),
+          // The tooltip's Equip/Unequip button (the real grid emits `equipToggle` from it).
+          h(
+            "button",
+            {
+              "data-testid": "tooltip-equip-first-item",
+              onClick: () => emit("equipToggle", game.state.inventory[0]),
+            },
+            "tooltip equip"
+          ),
+          h(actual.InventoryGrid, {
+            ...attrs,
+            ...props,
+            onSelect: (item: Item) => emit("select", item),
+            onEquipToggle: (item: Item) => emit("equipToggle", item),
+            onOpenMaterial: (stack: MaterialStack) => emit("openMaterial", stack),
+          }),
+        ]
+      },
+    }),
+  }
+})
 vi.mock("@/components/meta/CurrencyBar", () => ({
   CurrencyBar: defineComponent({ name: "CurrencyBarStub", setup: () => () => null }),
 }))
@@ -103,7 +119,7 @@ const upgradeAnswer = (): ApiResult<PlayerActionResponse> => ({
       previousLevel: 3,
       newLevel: 4,
       leveledDown: false,
-      spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+      spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
     },
   },
 })
@@ -133,7 +149,7 @@ const buttonWithText = (wrapper: VueWrapper, label: string) =>
 
 const mountWithSelectedSword = async (): Promise<VueWrapper> => {
   // Feature 010: the +3 -> +4 attempt costs 280 gold (the old brackets charged diamonds only).
-  seedPlayerState({ gold: 280, diamonds: 10, inventory: [sword] })
+  seedPlayerState({ gold: 280, diamonds: 10, materials: { scroll_low: 1 }, inventory: [sword] })
   mountedWrapper = mount(BlacksmithView)
   await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
   return mountedWrapper
@@ -167,7 +183,19 @@ describe("BlacksmithView developer grant buttons", () => {
   it.each([
     ["+ 25 Diamonds", { diamonds: 25 }],
     ["+ 500 Gold", { gold: 500 }],
-    ["+ 5 Scrolls", { rareScrolls: 5 }],
+    [
+      "+ 5 Scrolls",
+      {
+        materials: {
+          scroll_low: 5,
+          scroll_medium: 5,
+          scroll_high: 5,
+          scroll_highest: 5,
+          enhancement_stone: 2,
+          purity_stone: 2,
+        },
+      },
+    ],
   ])("%s asks the dev endpoint for the grant", async (label, request) => {
     vi.stubEnv("DEV", true)
     seedPlayerState()
@@ -407,7 +435,7 @@ describe("BlacksmithView equip through the tooltip", () => {
       baseStats: { ...getItemBase("plate_helm")?.baseStats } as Item["baseStats"],
       investedDiamonds: 0,
     }
-    seedPlayerState({ gold: 180, diamonds: 10, inventory: [helmet] })
+    seedPlayerState({ gold: 180, diamonds: 10, materials: { scroll_low: 1 }, inventory: [helmet] })
     mountedWrapper = mount(BlacksmithView)
     await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
     expect(
@@ -460,7 +488,12 @@ describe("BlacksmithView mode switch", () => {
   })
 
   const mountInMode = (): VueWrapper => {
-    seedPlayerState({ enhancementStones: 2, gold: 280, diamonds: 10, inventory: [helmet] })
+    seedPlayerState({
+      materials: { enhancement_stone: 2 },
+      gold: 280,
+      diamonds: 10,
+      inventory: [helmet],
+    })
     mountedWrapper = mount(BlacksmithView)
     return mountedWrapper
   }
@@ -521,7 +554,7 @@ describe("BlacksmithView mode switch", () => {
     const enhancedHelmet: Item = { ...helmet, options: [{ kind: "atkPct", value: 7 }] }
     const states: Item[][] = [[], [helmet], [enhancedHelmet]]
     for (const inventory of states) {
-      seedPlayerState({ enhancementStones: 0, purityStones: 1, inventory })
+      seedPlayerState({ materials: { enhancement_stone: 0, purity_stone: 1 }, inventory })
       mountedWrapper = mount(BlacksmithView)
       if (inventory.length > 0) {
         await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
@@ -539,7 +572,7 @@ describe("BlacksmithView mode switch", () => {
   it("shows the empty-state text in Enhance mode when only jewelry and enhanced items remain", async () => {
     const ring = createItem({ id: toItemId("ring-1"), baseId: "dex_ring", rarity: "common" })
     const enhancedHelmet: Item = { ...helmet, options: [{ kind: "atkPct", value: 7 }] }
-    seedPlayerState({ enhancementStones: 2, inventory: [ring, enhancedHelmet] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [ring, enhancedHelmet] })
     mountedWrapper = mount(BlacksmithView)
 
     await mountedWrapper.get('[data-testid="mode-enhance"]').trigger("click")
@@ -547,5 +580,64 @@ describe("BlacksmithView mode switch", () => {
     expect(mountedWrapper.get('[data-testid="enhance-anvil"]').text()).toContain(
       "Nothing to enhance: jewelry can't take stones, and enhanced items need a reset first."
     )
+  })
+})
+
+// Feature 012 T010/T011 (FR-010, FR-011, US2 AC2/AC3/AC5): the Materials tab on the Blacksmith.
+describe("BlacksmithView materials tab", () => {
+  const openMaterialsTab = async (wrapper: VueWrapper): Promise<void> => {
+    await wrapper.get('[data-testid="inventory-tab-materials"]').trigger("click")
+  }
+  const tooltip = (): Element | null =>
+    document.body.querySelector('[data-testid="material-tooltip"]')
+
+  it("shows the Gear and Materials tab row (AC3)", () => {
+    seedPlayerState({ inventory: [sword] })
+    mountedWrapper = mount(BlacksmithView, { attachTo: document.body })
+
+    expect(mountedWrapper.find('[data-testid="inventory-tab-gear"]').exists()).toBe(true)
+    expect(mountedWrapper.find('[data-testid="inventory-tab-materials"]').exists()).toBe(true)
+  })
+
+  it.each(["upgrade", "enhance"] as const)(
+    "a tap on a material opens the tooltip and keeps the anvil's item in %s mode",
+    async (mode) => {
+      seedPlayerState({
+        gold: 1000,
+        inventory: [sword],
+        materials: { scroll_medium: 2, enhancement_stone: 1 },
+      })
+      mountedWrapper = mount(BlacksmithView, { attachTo: document.body })
+      await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+      await mountedWrapper.get(`[data-testid="mode-${mode}"]`).trigger("click")
+      const grid = mountedWrapper.findComponent({ name: "InventoryGridStub" })
+      expect(grid.props("selectedItemId")).toBe(sword.id)
+
+      await openMaterialsTab(mountedWrapper)
+      await mountedWrapper.get('[data-material="scroll_medium"]').trigger("click")
+
+      expect(tooltip()?.textContent).toContain("Medium Upgrade Scroll")
+      expect(grid.props("selectedItemId")).toBe(sword.id)
+      ;(
+        document.body.querySelector('[data-testid="material-tooltip"] button') as HTMLElement
+      ).click()
+      await flushPromises()
+      expect(tooltip()).toBeNull()
+    }
+  )
+
+  it("reads the scroll count by the selected item's rank and the stone counts from the materials (AC5)", async () => {
+    seedPlayerState({
+      gold: 1000,
+      inventory: [sword],
+      materials: { scroll_low: 3, scroll_medium: 9, enhancement_stone: 4, purity_stone: 1 },
+    })
+    mountedWrapper = mount(BlacksmithView, { attachTo: document.body })
+    await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+
+    expect(mountedWrapper.get('[data-testid="anvil-scroll-owned"]').text()).toContain("3")
+
+    await mountedWrapper.get('[data-testid="mode-enhance"]').trigger("click")
+    expect(mountedWrapper.get('[data-testid="enhance-stone-count"]').text()).toContain("4")
   })
 })

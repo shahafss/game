@@ -7,12 +7,13 @@ export interface RunLootTargets {
   gearDrops: {
     spawnDropFromSave(x: number, y: number, item: Item, identity: GearDropIdentity): void
     spawnStoneDropFromSave(x: number, y: number, identity: GearDropIdentity): void
+    spawnScrollDropFromSave(x: number, y: number, identity: GearDropIdentity): void
   }
   bossDir: { spawnChest(x: number, y: number, identity: ChestIdentity): void }
 }
 
 /**
- * Restores XP gems, uncollected gear and stone drops and unopened chests from a saved loot array.
+ * Restores XP gems, uncollected gear, stone and scroll drops and unopened chests from a saved loot array.
  * XP gems are re-spawned through XpSystem so they immediately home toward the player as
  * normal. Gear drops use the full saved Item so stats and id are identical. Drops and chests keep
  * their saved identity (kind, index, wave), so a restored pickup or opening claims the same loot.
@@ -35,6 +36,13 @@ export const hydrateRunLoot = (
       // A stone drop has no item; the material tells which of the two kinds it was.
       gearDrops.spawnStoneDropFromSave(loot.x, loot.y, {
         dropKind: loot.material === "purityStone" ? "purity" : "stone",
+        dropIndex: loot.dropIndex,
+        wave: loot.wave,
+      })
+    } else if (loot.type === "scroll") {
+      // A scroll drop has no item and no rank: the rank comes from the index when it is picked up.
+      gearDrops.spawnScrollDropFromSave(loot.x, loot.y, {
+        dropKind: "scroll",
         dropIndex: loot.dropIndex,
         wave: loot.wave,
       })

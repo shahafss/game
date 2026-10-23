@@ -1,3 +1,4 @@
+import { MATERIAL_FACTOR_FLOOR } from "@/data/materialDrops.config"
 import { Preferences } from "@capacitor/preferences"
 import type { AccountDto } from "@/types/api"
 import type { AuthRecordV1, DeviceRecordV1, TokenSetV1, TokenStore } from "@/types/auth"
@@ -207,7 +208,8 @@ const isRunClaim = (value: unknown): value is RunClaim =>
     value.kind === "elite" ||
     value.kind === "chest" ||
     value.kind === "stone" ||
-    value.kind === "purity") &&
+    value.kind === "purity" ||
+    value.kind === "scroll") &&
   isNonNegativeInteger(value.index) &&
   isNonNegativeInteger(value.wave)
 
@@ -265,9 +267,19 @@ const isMidRunSnapshot = (value: unknown): value is MidRunSnapshot => {
     isNonNegativeInteger(value.nextChestIndex) &&
     // Added by feature 011: a snapshot saved before it has neither counter.
     (value.nextStoneDropIndex === undefined || isNonNegativeInteger(value.nextStoneDropIndex)) &&
-    (value.nextPurityDropIndex === undefined || isNonNegativeInteger(value.nextPurityDropIndex))
+    (value.nextPurityDropIndex === undefined || isNonNegativeInteger(value.nextPurityDropIndex)) &&
+    // Added by feature 012: a snapshot saved before it has no scroll counter.
+    (value.nextScrollDropIndex === undefined || isNonNegativeInteger(value.nextScrollDropIndex))
   )
 }
+
+const readMaterialFactor = (value: unknown): number =>
+  typeof value === "number" &&
+  Number.isFinite(value) &&
+  value >= MATERIAL_FACTOR_FLOOR &&
+  value <= 1
+    ? value
+    : 1
 
 /** The record if it is valid, otherwise null (the caller then deletes it and resumes nothing). */
 export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | null => {
@@ -287,6 +299,8 @@ export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | nu
     accountId,
     runId,
     seed,
+    // Added by feature 012: an older record, or a damaged value, reads 1.
+    materialFactor: readMaterialFactor(value.materialFactor),
     status,
     snapshot,
     pendingClaims,

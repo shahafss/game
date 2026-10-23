@@ -68,6 +68,8 @@ interface RunSceneData {
   resumeSnapshot?: MidRunSnapshot
   /** The run's seed from cmd:start-run; absent on the idle cold boot. */
   seed?: string
+  /** The run's material factor from cmd:start-run (feature 012). Missing: 1. */
+  materialFactor?: number
 }
 
 /**
@@ -183,6 +185,8 @@ export class RunScene extends Phaser.Scene {
   private currentWeaponInfo: EquippedWeaponInfo | null = null
   private currentResumeSnapshot: MidRunSnapshot | null = null
   private currentSeed: string | null = null
+  /** Share of the material drops this run keeps (feature 012, research R17). */
+  private currentMaterialFactor = 1
   private runRandom!: RunRandom
   private shouldAutoStart = false
 
@@ -234,6 +238,7 @@ export class RunScene extends Phaser.Scene {
       equippedWeapon: data.equippedWeapon,
       resumeSnapshot: data.resumeSnapshot,
       seed: data.seed,
+      materialFactor: data.materialFactor,
     }
 
     if (incoming.stageId && incoming.difficulty && incoming.waveCount) {
@@ -243,6 +248,7 @@ export class RunScene extends Phaser.Scene {
       this.currentWeaponInfo = incoming.equippedWeapon ?? null
       this.currentResumeSnapshot = incoming.resumeSnapshot ?? null
       this.currentSeed = incoming.seed ?? null
+      this.currentMaterialFactor = incoming.materialFactor ?? 1
       this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
@@ -307,6 +313,9 @@ export class RunScene extends Phaser.Scene {
       seed: this.currentSeed,
       resumeSnapshot: this.currentResumeSnapshot,
       autoStart: this.shouldAutoStart,
+      stageId: this.currentStageId,
+      difficulty: this.currentDifficulty,
+      materialFactor: this.currentMaterialFactor,
     })
     if (wiring.missingSeed) {
       console.error("PHASER: run requested without a seed; staying idle")
@@ -332,6 +341,8 @@ export class RunScene extends Phaser.Scene {
       runSeed,
       dropChance: streams.dropChance,
       stoneDrops: streams.stoneDrops,
+      scrollDrops: streams.scrollDrops,
+      materialDropScales: wiring.materialDropScales,
       stageNumber: this.currentStageId ? stageNumberOf(this.currentStageId) : 1,
       initialDropIndices: wiring.dropIndices,
     })
@@ -339,6 +350,7 @@ export class RunScene extends Phaser.Scene {
       onLootCollected,
       runSeed,
       stageNumber: this.currentStageId ? stageNumberOf(this.currentStageId) : 1,
+      materialDropScales: wiring.materialDropScales,
       initialChestIndex: wiring.chestIndex,
       spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
     })
@@ -943,7 +955,7 @@ export class RunScene extends Phaser.Scene {
     this.deathEmitter.explode(6, x, y)
     this.runGold += goldForKill(enemy.goldValue, this.spawner.currentWave, this.goldBonus)
     this.xpSystem.spawnGem(x, y, xp)
-    // Gear drop chance: 1% regular, 5% elite; plus the two stone draws (feature 011)
+    // Gear drop chance: 1% regular, 5% elite; plus the two stone draws (feature 011) and the scroll draw (012)
     this.gearDrops.tryDropFromEnemy(x, y, enemy.archetypeId, this.spawner.currentWave)
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
     // Physics body is disabled immediately inside die(); pool release is deferred

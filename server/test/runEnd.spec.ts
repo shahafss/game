@@ -196,7 +196,7 @@ describe("POST /runs/:runId/end", () => {
         levelBefore: 1,
         levelAfter: heroLevelFromXp(xp),
         newlyUnlockedStageIds: [],
-        loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
+        loot: { items: [], gold: 0, diamonds: 0, materials: {} },
         capped: false,
       })
       expect(state).toMatchObject({
@@ -452,7 +452,8 @@ describe("POST /runs/:runId/end", () => {
       expect(state.inventory).toHaveLength(before.inventory.length)
     })
 
-    it("totals the rare scrolls of the run's claims in the result (feature 010)", async () => {
+    // Feature 012 T005 (research R14): the result sums `granted.materials` over the run's claims.
+    it("totals the materials of the run's claims in the result", async () => {
       const run = await startRun()
       onWave(STAGE_1, "normal", 10)
       await claim(run.runId, { kind: "chest", index: 0, wave: 10 })
@@ -465,23 +466,54 @@ describe("POST /runs/:runId/end", () => {
         createdAt: time.clock(),
       }
       await testApp.db.insert(runClaims).values([
-        { ...claimRowBase, claimKey: 7, granted: { itemIds: [], gold: 0, diamonds: 0, rareScrolls: 1 } },
-        { ...claimRowBase, claimKey: 8, granted: { itemIds: [], gold: 0, diamonds: 0, rareScrolls: 2 } },
+        {
+          ...claimRowBase,
+          claimKey: 7,
+          granted: { itemIds: [], gold: 0, diamonds: 0, materials: { scroll_medium: 1 } },
+        },
+        {
+          ...claimRowBase,
+          claimKey: 8,
+          granted: {
+            itemIds: [],
+            gold: 0,
+            diamonds: 0,
+            materials: { scroll_medium: 2, scroll_high: 1 },
+          },
+        },
       ])
 
       const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
 
-      expect(result.loot.rareScrolls).toBe(3)
+      expect(result.loot.materials.scroll_medium).toBe(3)
+      expect(result.loot.materials.scroll_high).toBe(1)
     })
 
-    // Feature 011 T016 (research R6, R14): the result sums both stones over the run's claims.
-    it("totals the stones of the run's claims in the result, old rows reading as 0", async () => {
+    // Feature 012 T015: scroll claims are summed into the result by rank.
+    it("totals the scroll claims of the run by rank in the result", async () => {
+      const run = await startRun()
+      onWave(STAGE_1, "normal", 10)
+      const ranks: string[] = []
+      for (const index of [0, 1, 2]) {
+        const body = await claim(run.runId, { kind: "scroll", index, wave: 5 })
+        const [material] = Object.keys(body.materials)
+        ranks.push(material)
+      }
+      const expected: Record<string, number> = {}
+      for (const material of ranks) expected[material] = (expected[material] ?? 0) + 1
+
+      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+
+      expect(result.loot.materials).toEqual(expected)
+    })
+
+    it("totals the stones of the run's claims and ignores rows written before 012", async () => {
       const run = await startRun()
       onWave(STAGE_1, "normal", 10)
       await claim(run.runId, { kind: "stone", index: 0, wave: 3 })
       await claim(run.runId, { kind: "stone", index: 1, wave: 4 })
       await claim(run.runId, { kind: "purity", index: 0, wave: 4 })
-      // A row written before feature 011 has no stone fields.
+      // A row written before feature 012 carries only the old counters, which add nothing.
       await testApp.db.insert(runClaims).values({
         runId: run.runId,
         kind: "chest",
@@ -489,13 +521,19 @@ describe("POST /runs/:runId/end", () => {
         wave: 10,
         accountId: session.accountId,
         createdAt: time.clock(),
-        granted: { itemIds: [], gold: 0, diamonds: 0 },
+        granted: {
+          itemIds: [],
+          gold: 0,
+          diamonds: 0,
+          rareScrolls: 4,
+          enhancementStones: 5,
+          purityStones: 6,
+        } as never,
       })
 
       const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
 
-      expect(result.loot.enhancementStones).toBe(2)
-      expect(result.loot.purityStones).toBe(1)
+      expect(result.loot.materials).toEqual({ enhancement_stone: 2, purity_stone: 1 })
     })
 
     it("flags claims made at a wave above the reported survivedWaves, and takes nothing back", async () => {

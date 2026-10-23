@@ -33,7 +33,7 @@ const MESSAGES: Partial<Record<ActionErrorKind, string>> = {
   ITEM_NOT_FOUND: "That item is no longer in your inventory.",
   NOT_ENOUGH_GOLD: "Not enough gold.",
   NOT_ENOUGH_DIAMONDS: "Not enough diamonds.",
-  NOT_ENOUGH_SCROLLS: "Not enough rare scrolls.",
+  NOT_ENOUGH_SCROLLS: "You don't have enough scrolls of the rank this item needs.",
   NOT_ENOUGH_POINTS: "Not enough passive points.",
   ITEM_NOT_ENHANCEABLE: "Jewelry can't be enhanced.",
   ITEM_ALREADY_ENHANCED: "This item already has options. Reset it with a Purity Stone first.",

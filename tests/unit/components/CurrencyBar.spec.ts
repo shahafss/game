@@ -5,27 +5,30 @@ import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
 
 // Feature 007 T077: the gold and diamond pills are always visible, including at 0.
+// Feature 012 T006 (FR-012, US2 AC4): the scroll pill is gone; scrolls live in the inventory.
 
 beforeEach(() => {
   clearState()
 })
 
 describe("CurrencyBar", () => {
-  // Feature 010 T004 adds a third pill (rare scrolls), so three values read 0 instead of two.
-  it("shows every pill with 0 when the player has no gold, diamonds or scrolls", () => {
-    applyServerState(buildPlayerStateDto({ gold: 0, diamonds: 0, rareScrolls: 0 }))
+  it("shows both pills with 0 when the player has no gold or diamonds", () => {
+    applyServerState(buildPlayerStateDto({ gold: 0, diamonds: 0 }))
     const bar = mount(CurrencyBar)
 
     expect(bar.text()).toContain("G")
     expect(bar.text()).toContain("D")
-    expect(bar.findAll("span").filter((node) => node.text() === "0")).toHaveLength(3)
+    expect(bar.findAll("span").filter((node) => node.text() === "0")).toHaveLength(2)
   })
 
-  it("shows the rare scroll balance next to gold and diamonds", () => {
-    applyServerState(buildPlayerStateDto({ gold: 5, diamonds: 6, rareScrolls: 9 }))
+  it("has no scroll pill, even when the player owns scrolls", () => {
+    applyServerState(
+      buildPlayerStateDto({ gold: 5, diamonds: 6, materials: { scroll_low: 9, scroll_high: 2 } })
+    )
     const bar = mount(CurrencyBar)
 
-    expect(bar.get('[data-testid="currency-rare-scrolls"]').text()).toContain("9")
+    expect(bar.find('[data-testid="currency-rare-scrolls"]').exists()).toBe(false)
+    expect(bar.text()).not.toContain("📜")
   })
 
   it("shows the balances when the player has some", () => {

@@ -70,8 +70,7 @@ beforeEach(() => {
 describe("useEnhancement().previewEnhance", () => {
   it("lets an un-enhanced armor piece be enhanced and shows the odds and the option table", () => {
     seedPlayerState({
-      enhancementStones: 3,
-      purityStones: 1,
+      materials: { enhancement_stone: 3, purity_stone: 1 },
       inventory: [makeHelmet()],
     })
 
@@ -102,7 +101,7 @@ describe("useEnhancement().previewEnhance", () => {
     ["ring", "dex_ring"],
   ] as const)("says jewelry for a %s, before it checks the stones", (slot, baseId) => {
     seedPlayerState({
-      enhancementStones: 2,
+      materials: { enhancement_stone: 2 },
       inventory: [makeHelmet({ slot, baseId, options: [{ kind: "hpPct", value: 5 }] })],
     })
 
@@ -114,7 +113,7 @@ describe("useEnhancement().previewEnhance", () => {
 
   it("says has-options for an item that already has options", () => {
     seedPlayerState({
-      enhancementStones: 2,
+      materials: { enhancement_stone: 2 },
       inventory: [makeHelmet({ options: [{ kind: "hpPct", value: 5 }] })],
     })
 
@@ -125,7 +124,7 @@ describe("useEnhancement().previewEnhance", () => {
   })
 
   it("says item-not-found for an unknown item and still reports the balances", () => {
-    seedPlayerState({ enhancementStones: 2, purityStones: 4 })
+    seedPlayerState({ materials: { enhancement_stone: 2, purity_stone: 4 } })
 
     expect(useEnhancement().previewEnhance(toItemId("missing"))).toMatchObject({
       canEnhance: false,
@@ -138,11 +137,11 @@ describe("useEnhancement().previewEnhance", () => {
 
 describe("useEnhancement().enhanceItem", () => {
   it("sends enhanceItem, shows the server's state and returns the rolled options", async () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [makeHelmet()] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [makeHelmet()] })
     sendActionMock.mockResolvedValue(
       answer(
         buildPlayerStateDto({
-          enhancementStones: 1,
+          materials: { enhancement_stone: 1 },
           inventory: [makeHelmet({ options: ROLLED })],
         }),
         { kind: "enhance", options: ROLLED }
@@ -155,7 +154,7 @@ describe("useEnhancement().enhanceItem", () => {
     expect(sendActionMock.mock.calls[0][1]).toEqual({ type: "enhanceItem", itemId: "helmet-1" })
     expect(result).toEqual({ kind: "success", options: ROLLED })
     const game = useGameState()
-    expect(game.state.enhancementStones).toBe(1)
+    expect(game.state.materials.enhancement_stone).toBe(1)
     expect(game.findItem(toItemId("helmet-1"))?.options).toEqual(ROLLED)
     // Nothing listens to bridge events about the lobby, so nothing is emitted.
     expect(emitSpy).not.toHaveBeenCalled()
@@ -169,19 +168,19 @@ describe("useEnhancement().enhanceItem", () => {
   ] as const)(
     "maps the server's %s refusal to the %s reason and its message",
     async (code, reason) => {
-      seedPlayerState({ enhancementStones: 1, inventory: [makeHelmet()] })
+      seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [makeHelmet()] })
       sendActionMock.mockResolvedValue(refused(code))
 
       const result = await useEnhancement().enhanceItem(toItemId("helmet-1"))
 
       expect(result).toEqual({ kind: "error", reason, message: playerMessageFor(code) })
-      expect(useGameState().state.enhancementStones).toBe(1)
+      expect(useGameState().state.materials.enhancement_stone).toBe(1)
       expect(useGameState().findItem(toItemId("helmet-1"))?.options).toBeUndefined()
     }
   )
 
   it("reports a request that could not be delivered as unavailable", async () => {
-    seedPlayerState({ enhancementStones: 1, inventory: [makeHelmet()] })
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [makeHelmet()] })
     sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
 
     const result = await useEnhancement().enhanceItem(toItemId("helmet-1"))
@@ -191,11 +190,11 @@ describe("useEnhancement().enhanceItem", () => {
       reason: "unavailable",
       message: playerMessageFor("unreachable"),
     })
-    expect(useGameState().state.enhancementStones).toBe(1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(1)
   })
 
   it("refuses an unknown item without a request", async () => {
-    seedPlayerState({ enhancementStones: 1 })
+    seedPlayerState({ materials: { enhancement_stone: 1 } })
 
     expect(await useEnhancement().enhanceItem(toItemId("missing"))).toMatchObject({
       kind: "error",
@@ -206,7 +205,7 @@ describe("useEnhancement().enhanceItem", () => {
 
   it("refuses a locked item locally with the server's text and sends nothing", async () => {
     seedPlayerState({
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
       inventory: [makeHelmet()],
       activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [toItemId("helmet-1")] },
     })
@@ -228,7 +227,7 @@ describe("useEnhancement while a run is on another device", () => {
 
   it("refuses locally, sends nothing and sets the enhancement notice", async () => {
     seedPlayerState({
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
       inventory: [makeHelmet()],
       activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
     })
@@ -253,7 +252,7 @@ const ENHANCED_OPTIONS: ItemOption[] = [{ kind: "atkPct", value: 7 }]
 describe("useEnhancement().previewReset", () => {
   it("lets an enhanced armor piece be reset when there is a Purity Stone", () => {
     seedPlayerState({
-      purityStones: 1,
+      materials: { purity_stone: 1 },
       inventory: [makeHelmet({ options: ENHANCED_OPTIONS })],
     })
 
@@ -284,7 +283,7 @@ describe("useEnhancement().previewReset", () => {
 
   it("says jewelry for a ring before it checks the options", () => {
     seedPlayerState({
-      purityStones: 1,
+      materials: { purity_stone: 1 },
       inventory: [makeHelmet({ slot: "ring", baseId: "dex_ring" })],
     })
 
@@ -295,7 +294,7 @@ describe("useEnhancement().previewReset", () => {
   })
 
   it("says item-not-found for an unknown item", () => {
-    seedPlayerState({ purityStones: 3 })
+    seedPlayerState({ materials: { purity_stone: 3 } })
 
     expect(useEnhancement().previewReset(toItemId("missing"))).toEqual({
       canReset: false,
@@ -308,11 +307,11 @@ describe("useEnhancement().previewReset", () => {
 describe("useEnhancement().resetItemOptions", () => {
   it("sends resetItemOptions and shows the server's state", async () => {
     seedPlayerState({
-      purityStones: 2,
+      materials: { purity_stone: 2 },
       inventory: [makeHelmet({ options: ENHANCED_OPTIONS })],
     })
     sendActionMock.mockResolvedValue(
-      answer(buildPlayerStateDto({ purityStones: 1, inventory: [makeHelmet()] }), {
+      answer(buildPlayerStateDto({ materials: { purity_stone: 1 }, inventory: [makeHelmet()] }), {
         kind: "resetOptions",
       })
     )
@@ -325,7 +324,7 @@ describe("useEnhancement().resetItemOptions", () => {
     })
     expect(result).toEqual({ kind: "success" })
     const game = useGameState()
-    expect(game.state.purityStones).toBe(1)
+    expect(game.state.materials.purity_stone).toBe(1)
     expect(game.findItem(toItemId("helmet-1"))?.options).toBeUndefined()
   })
 
@@ -338,7 +337,7 @@ describe("useEnhancement().resetItemOptions", () => {
     "maps the server's %s refusal to the %s reason and its message",
     async (code, reason) => {
       seedPlayerState({
-        purityStones: 1,
+        materials: { purity_stone: 1 },
         inventory: [makeHelmet({ options: ENHANCED_OPTIONS })],
       })
       sendActionMock.mockResolvedValue(refused(code))
@@ -346,13 +345,13 @@ describe("useEnhancement().resetItemOptions", () => {
       const result = await useEnhancement().resetItemOptions(toItemId("helmet-1"))
 
       expect(result).toEqual({ kind: "error", reason, message: playerMessageFor(code) })
-      expect(useGameState().state.purityStones).toBe(1)
+      expect(useGameState().state.materials.purity_stone).toBe(1)
       expect(useGameState().findItem(toItemId("helmet-1"))?.options).toEqual(ENHANCED_OPTIONS)
     }
   )
 
   it("reports a request that could not be delivered as unavailable", async () => {
-    seedPlayerState({ purityStones: 1, inventory: [makeHelmet({ options: ENHANCED_OPTIONS })] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [makeHelmet({ options: ENHANCED_OPTIONS })] })
     sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
 
     const result = await useEnhancement().resetItemOptions(toItemId("helmet-1"))
@@ -362,11 +361,11 @@ describe("useEnhancement().resetItemOptions", () => {
       reason: "unavailable",
       message: playerMessageFor("unreachable"),
     })
-    expect(useGameState().state.purityStones).toBe(1)
+    expect(useGameState().state.materials.purity_stone).toBe(1)
   })
 
   it("refuses an unknown item without a request", async () => {
-    seedPlayerState({ purityStones: 1 })
+    seedPlayerState({ materials: { purity_stone: 1 } })
 
     expect(await useEnhancement().resetItemOptions(toItemId("missing"))).toMatchObject({
       kind: "error",
@@ -377,7 +376,7 @@ describe("useEnhancement().resetItemOptions", () => {
 
   it("refuses a locked item locally in the enhancement scope and sends nothing", async () => {
     seedPlayerState({
-      purityStones: 1,
+      materials: { purity_stone: 1 },
       inventory: [makeHelmet({ options: ENHANCED_OPTIONS })],
       activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [toItemId("helmet-1")] },
     })
@@ -395,7 +394,7 @@ describe("useEnhancement().resetItemOptions", () => {
 
   it("refuses locally while a run is on another device", async () => {
     seedPlayerState({
-      purityStones: 1,
+      materials: { purity_stone: 1 },
       inventory: [makeHelmet({ options: ENHANCED_OPTIONS })],
       activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
     })

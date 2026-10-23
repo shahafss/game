@@ -13,12 +13,18 @@ import type { EquipSlot, Rarity } from "@/types/item"
 import {
   GEAR_DROP_CHANCE_ELITE,
   GEAR_DROP_CHANCE_REGULAR,
+  chestMaterials,
   goldForKill,
-  purityDropChance,
   rollChestLoot,
   rollGearDrop,
-  stoneDropChance,
 } from "@/data/loot.rules"
+import {
+  materialDropChance,
+  materialDropScales,
+  scrollRankOdds,
+  stageWaveTable,
+} from "@/data/materialDrops.rules"
+import type { MaterialDropScales, ScrollRank } from "@/types/material"
 
 // Balance lock (SC-006): the exact numbers a fixed random sequence produced before the rules moved.
 // Each test also checks how many draws the rule consumed, because the draw order is part of the
@@ -41,18 +47,34 @@ interface ChestRolls {
   items: { baseId: string; rarity: Rarity }[]
   gold: number
   diamonds: number
-  rareScrolls: number
+  scrollRank: ScrollRank | null
 }
 
-// Feature 011 T015 (research R7): a boss chest draws two more numbers after everything else, the
-// Enhancement Stone and then the Purity Stone. The pre-011 sequences below get two trailing 0.99
-// draws (no stone) and their consumed counts grow by 2; no expectation on items, gold, diamonds or
-// scrolls changed. `rollChest` returns only the pre-existing fields.
-const NO_STONE = [0.99, 0.99]
+// Feature 012 T014 (research R10): a boss chest draws, after the diamonds, the scroll hit, the
+// Enhancement Stone and the Purity Stone (three numbers at every wave; feature 012: the scroll hit
+// used to be drawn from wave 20 only), then the rank only on a scroll hit. The sequences below end
+// in three 0.99 draws (no scroll, no stone); their consumed counts grew with the scroll hit at
+// waves below 20. No expectation on items, gold or diamonds changed.
+const NO_MATERIALS = [0.99, 0.99, 0.99]
+
+/** The scales of a normal run of the stage at full rate, as the client and the server build them. */
+const scalesOf = (stageNumber: number, factor = 1): MaterialDropScales =>
+  materialDropScales(
+    stageNumber,
+    stageWaveTable(`stage_${stageNumber}`, "normal"),
+    "normal",
+    factor
+  )
 
 const rollChest = (wave: number, isBoss: boolean, rng: Rng, stageNumber = 1): ChestRolls => {
-  const { items, gold, diamonds, rareScrolls } = rollChestLoot(wave, isBoss, rng, stageNumber)
-  return { items, gold, diamonds, rareScrolls }
+  const { items, gold, diamonds, scrollRank } = rollChestLoot(
+    wave,
+    isBoss,
+    rng,
+    scalesOf(stageNumber),
+    stageNumber
+  )
+  return { items, gold, diamonds, scrollRank }
 }
 
 // Catalog order decides which base a draw picks: floor(draw * 21) (feature 008; it was * 6 before).
@@ -96,7 +118,7 @@ describe("catalog assumptions of these tests", () => {
 describe("rollChestLoot — boss chest", () => {
   it("rolls 3 items when the count draw is below 0.5, with the wave's gold and diamonds", () => {
     // wave 10: rarity weights 37/29/18/10/4 (total 98); gold 20 + 80 + 0.5 * 20 = 110, times 3
-    const rng = sequence([0.4, 0.0, 0.0, 0.5, 0.5, 0.99, 0.99, 0.5, 0.5, ...NO_STONE])
+    const rng = sequence([0.4, 0.0, 0.0, 0.5, 0.5, 0.99, 0.99, 0.5, 0.5, ...NO_MATERIALS])
 
     const rewards = rollChest(10, true, rng)
 
@@ -108,13 +130,13 @@ describe("rollChestLoot — boss chest", () => {
       ],
       gold: 330,
       diamonds: 6, // floor(10 * 0.5 + 0.5 * 3) = 6
-      rareScrolls: 0, // wave 10: no scroll roll
+      scrollRank: null, // 0.99 misses the scroll hit
     })
-    expect(rng.consumed()).toBe(11)
+    expect(rng.consumed()).toBe(12) // feature 012: the scroll hit is drawn at wave 10 too
   })
 
   it("rolls 2 items when the count draw is 0.5 or more", () => {
-    const rng = sequence([0.5, 0.2, 0.1, 0.9, 0.1, 0.0, 0.0, ...NO_STONE])
+    const rng = sequence([0.5, 0.2, 0.1, 0.9, 0.1, 0.0, 0.0, ...NO_MATERIALS])
 
     const rewards = rollChest(10, true, rng)
 
@@ -122,11 +144,11 @@ describe("rollChestLoot — boss chest", () => {
       { baseId: DEX_AMULET, rarity: "common" },
       { baseId: FURY_AMULET, rarity: "common" },
     ])
-    expect(rng.consumed()).toBe(9)
+    expect(rng.consumed()).toBe(10) // feature 012: + the scroll hit
   })
 
   it("gives at least 1 diamond at wave 1", () => {
-    const rewards = rollChest(1, true, sequence([0.9, 0, 0, 0, 0, 0, 0, ...NO_STONE]))
+    const rewards = rollChest(1, true, sequence([0.9, 0, 0, 0, 0, 0, 0, ...NO_MATERIALS]))
     expect(rewards.diamonds).toBe(1) // floor(0.5 + 0) = 0, raised to 1
     expect(rewards.gold).toBe(84) // round((20 + 8 + 0) * 3)
   })
@@ -134,82 +156,143 @@ describe("rollChestLoot — boss chest", () => {
   it("grows diamonds with the wave", () => {
     // Feature 010 T008: wave 20 draws one more number (the rare scroll roll) after the diamonds,
     // so the sequence gets a last value. The gold and diamonds draws are unchanged.
-    const rewards = rollChest(20, true, sequence([0.9, 0, 0, 0, 0, 0.5, 0.99, 0.9, ...NO_STONE]))
+    const rewards = rollChest(20, true, sequence([0.9, 0, 0, 0, 0, 0.5, 0.99, 0.9, ...NO_MATERIALS]))
     expect(rewards.diamonds).toBe(12) // floor(10 + 0.99 * 3)
     expect(rewards.gold).toBe(570) // round((20 + 160 + 10) * 3)
   })
 
   it("rounds gold after the boss multiplier", () => {
-    const rewards = rollChest(3, true, sequence([0.9, 0, 0, 0, 0, 0.3, 0, ...NO_STONE]))
+    const rewards = rollChest(3, true, sequence([0.9, 0, 0, 0, 0, 0.3, 0, ...NO_MATERIALS]))
     expect(rewards.gold).toBe(150) // round((20 + 24 + 6) * 3)
   })
 })
 
-describe("rollChestLoot — rare scrolls (feature 010)", () => {
-  // Boss chest with 2 items: count 0.9, then (base, rarity) x2, gold, diamonds, then the scroll roll.
-  const withScrollDraw = (scrollDraw: number | null): number[] => {
-    const draws = [0.9, 0, 0, 0, 0, 0.5, 0.5]
-    return scrollDraw === null ? [...draws, ...NO_STONE] : [...draws, scrollDraw, ...NO_STONE]
+describe("rollChestLoot — scrolls from the budget (feature 012 T014)", () => {
+  // Boss chest with 2 items: count 0.9, then (base, rarity) x2, gold, diamonds; then the scroll hit,
+  // the stone, the Purity Stone and (on a hit) the rank.
+  const BEFORE_MATERIALS = [0.9, 0, 0, 0, 0, 0.5, 0.5]
+  const rollWith = (
+    wave: number,
+    materialDraws: number[],
+    stageNumber = 1,
+    factor = 1
+  ): { roll: ReturnType<typeof rollChestLoot>; consumed: number } => {
+    const rng = sequence([...BEFORE_MATERIALS, ...materialDraws])
+    const roll = rollChestLoot(wave, true, rng, scalesOf(stageNumber, factor), stageNumber)
+    return { roll, consumed: rng.consumed() }
   }
 
-  it("draws no extra number before wave 20", () => {
-    for (const wave of [1, 10, 19]) {
-      const rng = sequence(withScrollDraw(null))
-      const rewards = rollChest(wave, true, rng)
-      expect(rewards.rareScrolls).toBe(0)
-      expect(rng.consumed()).toBe(9) // 7 + the two stone draws, no scroll draw
+  it("hits iff the first draw after the diamonds is below the boss chance, at every boss wave", () => {
+    for (const wave of [10, 20, 30]) {
+      const chance = materialDropChance(scalesOf(1), "scroll", "boss", wave)
+      expect(chance).toBeGreaterThan(0.05)
+      expect(chance).toBeLessThan(0.3)
+      expect(rollWith(wave, [chance - 1e-9, 0.99, 0.99, 0.5]).roll.scrollRank).not.toBeNull()
+      expect(rollWith(wave, [chance, 0.99, 0.99, 0.5]).roll.scrollRank).toBeNull()
     }
   })
 
-  it("at waves 20-29 gives a scroll when the last draw is below 0.3", () => {
-    for (const wave of [20, 25, 29]) {
-      expect(rollChest(wave, true, sequence(withScrollDraw(0.29))).rareScrolls).toBe(1)
-      expect(rollChest(wave, true, sequence(withScrollDraw(0.3))).rareScrolls).toBe(0)
-    }
-    const rng = sequence(withScrollDraw(0.1))
-    rollChest(20, true, rng)
-    expect(rng.consumed()).toBe(10) // 8 + the two stone draws
-  })
-
-  it("at wave 30 and later gives a scroll when the last draw is below 0.6", () => {
-    for (const wave of [30, 45]) {
-      expect(rollChest(wave, true, sequence(withScrollDraw(0.59))).rareScrolls).toBe(1)
-      expect(rollChest(wave, true, sequence(withScrollDraw(0.6))).rareScrolls).toBe(0)
+  it("draws the rank last: a miss consumes 3 numbers after the diamonds, a hit 4", () => {
+    for (const wave of [10, 20, 30]) {
+      expect(rollWith(wave, [0.99, 0.99, 0.99]).consumed).toBe(7 + 3)
+      expect(rollWith(wave, [0, 0.99, 0.99, 0.5]).consumed).toBe(7 + 4)
     }
   })
 
-  it("never rolls scrolls on a normal chest, at any wave (FR-007)", () => {
-    // Normal chest with 1 item: count 0.1, base, rarity, gold, diamonds. A scroll draw would be a 6th.
-    for (const wave of [20, 30]) {
+  it("gives each rank at the cumulative edges of the stage's odds (stages 1 and 5)", () => {
+    for (const stageNumber of [1, 5]) {
+      const odds = scrollRankOdds(stageNumber)
+      const lowEdge = odds.low
+      const mediumEdge = odds.low + odds.medium
+      const highEdge = mediumEdge + odds.high
+      const rankAt = (rankDraw: number): ScrollRank | null =>
+        rollWith(10, [0, 0.99, 0.99, rankDraw], stageNumber).roll.scrollRank
+      expect(rankAt(0)).toBe("low")
+      expect(rankAt(lowEdge - 1e-9)).toBe("low")
+      expect(rankAt(lowEdge)).toBe("medium")
+      expect(rankAt(mediumEdge - 1e-9)).toBe("medium")
+      expect(rankAt(mediumEdge)).toBe("high")
+      expect(rankAt(highEdge - 1e-9)).toBe("high")
+      expect(rankAt(highEdge)).toBe("highest")
+      expect(rankAt(0.999999)).toBe("highest")
+    }
+  })
+
+  it("uses the run's scales: a factor of 0.1 can miss where 1 hits, never the reverse", () => {
+    const wave = 10
+    const chanceAtOne = materialDropChance(scalesOf(1), "scroll", "boss", wave)
+    const between = chanceAtOne / 2
+    expect(rollWith(wave, [between, 0.99, 0.99, 0.5], 1, 1).roll.scrollRank).not.toBeNull()
+    expect(rollWith(wave, [between, 0.99, 0.99, 0.5], 1, 0.1).roll.scrollRank).toBeNull()
+    for (let draw = 0; draw < 1; draw += 0.01) {
+      const atTenth = rollWith(wave, [draw, 0.99, 0.99, 0.5], 1, 0.1).roll.scrollRank
+      const atOne = rollWith(wave, [draw, 0.99, 0.99, 0.5], 1, 1).roll.scrollRank
+      if (atTenth !== null) expect(atOne).not.toBeNull()
+    }
+  })
+
+  it("never draws a material number on a normal chest, at any wave", () => {
+    for (const wave of [10, 20, 30]) {
       const rng = sequence([0.1, 0, 0, 0, 0.9])
-      const rewards = rollChest(wave, false, rng)
-      expect(rewards.rareScrolls).toBe(0)
+      const roll = rollChestLoot(wave, false, rng, scalesOf(1), 1)
       expect(rng.consumed()).toBe(5)
+      expect(roll.scrollRank).toBeNull()
+      expect(roll.enhancementStones).toBe(0)
+      expect(roll.purityStones).toBe(0)
     }
   })
 
-  it("matches the configured rates over 20,000 seeded chests (SC-002)", () => {
-    const rate = (wave: number): number => {
-      let scrolls = 0
+  it("matches the derived chance over 20,000 seeded chests (SC-002)", () => {
+    for (const [stageNumber, wave] of [
+      [1, 10],
+      [5, 30],
+    ]) {
+      let hits = 0
       for (let chest = 0; chest < 20_000; chest++) {
         const rng = createRng(
           deriveSeed("0123456789abcdef0123456789abcdef", `${wave}:${chest}`)
         ).next
-        scrolls += rollChestLoot(wave, true, rng, 1).rareScrolls
+        const roll = rollChestLoot(wave, true, rng, scalesOf(stageNumber), stageNumber)
+        if (roll.scrollRank !== null) hits++
       }
-      return scrolls / 20_000
+      const chance = materialDropChance(scalesOf(stageNumber), "scroll", "boss", wave)
+      expect(Math.abs(hits / 20_000 - chance)).toBeLessThan(0.02)
     }
-    expect(Math.abs(rate(20) - 0.3)).toBeLessThan(0.02)
-    expect(Math.abs(rate(30) - 0.6)).toBeLessThan(0.02)
-    expect(rate(10)).toBe(0)
   })
 })
+
+describe("chestMaterials (feature 012 T014)", () => {
+  const roll = (
+    scrollRank: ScrollRank | null,
+    enhancementStones: number,
+    purityStones: number
+  ): Parameters<typeof chestMaterials>[0] => ({
+    items: [],
+    gold: 0,
+    diamonds: 0,
+    scrollRank,
+    enhancementStones,
+    purityStones,
+  })
+
+  it("maps the rank to its scroll and the stones to their ids, leaving out zeros", () => {
+    expect(chestMaterials(roll("medium", 1, 1))).toEqual({
+      scroll_medium: 1,
+      enhancement_stone: 1,
+      purity_stone: 1,
+    })
+    expect(chestMaterials(roll("highest", 0, 0))).toEqual({ scroll_highest: 1 })
+    expect(chestMaterials(roll(null, 1, 0))).toEqual({ enhancement_stone: 1 })
+    expect(chestMaterials(roll(null, 0, 0))).toEqual({})
+  })
+})
+
 
 describe("rollChestLoot — rarity by wave", () => {
   // The probe sequence: boss count 0.9 (2 items), then base, rarity for the first item. The last
   // value is the rare scroll roll that waves 20 and later draw (feature 010 T008; unused here).
   const firstItemRarity = (wave: number, rarityDraw: number): Rarity =>
-    rollChest(wave, true, sequence([0.9, 0, rarityDraw, 0, 0, 0, 0, 0.99, ...NO_STONE])).items[0]
+    rollChest(wave, true, sequence([0.9, 0, rarityDraw, 0, 0, 0, 0, 0.99, ...NO_MATERIALS])).items[0]
       .rarity
 
   it.each<[number, number, Rarity]>([
@@ -333,9 +416,13 @@ describe("gear drop chances", () => {
   })
 })
 
+
 // Feature 010 T002 (guarding), extended by feature 011 T002 (research R7, SC-007): golden chest loot
 // for seeded boss chests, captured from the code before feature 011 touched the loot rules. The
 // table pins items, gold, diamonds and rare scrolls (010 added the scroll roll after the others).
+// Feature 012 T014 (research R10): the `rareScrolls` column is removed on purpose, because the
+// scroll hit moved to the stage budget and now has a rank (a chest's scroll is pinned by the table
+// "boss chest material golden values" below); items, gold and diamonds pass unchanged.
 // Adding chest stones must not change any of them for a given seed, so this table stays as it is
 // (T015 gives rollChestLoot a 4th parameter, `stageNumber`; the test then passes 1 and 5 and
 // expects the same pre-existing fields).
@@ -352,7 +439,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 181,
       diamonds: 2,
-      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -365,7 +451,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 301,
       diamonds: 5,
-      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -378,7 +463,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 541,
       diamonds: 10,
-      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -391,7 +475,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 661,
       diamonds: 12,
-      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -404,7 +487,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 781,
       diamonds: 15,
-      rareScrolls: 1,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -417,7 +499,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 234,
       diamonds: 4,
-      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -430,7 +511,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 354,
       diamonds: 7,
-      rareScrolls: 0,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -443,7 +523,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 594,
       diamonds: 12,
-      rareScrolls: 1,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -456,7 +535,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 714,
       diamonds: 14,
-      rareScrolls: 1,
     },
     {
       seed: "00000000000000000000000000000001",
@@ -469,7 +547,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 834,
       diamonds: 17,
-      rareScrolls: 1,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -482,7 +559,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 182,
       diamonds: 3,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -495,7 +571,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 302,
       diamonds: 5,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -508,7 +583,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 542,
       diamonds: 10,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -521,7 +595,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 662,
       diamonds: 13,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -534,7 +607,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 782,
       diamonds: 15,
-      rareScrolls: 1,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -546,7 +618,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 203,
       diamonds: 2,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -558,7 +629,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 323,
       diamonds: 5,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -570,7 +640,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 563,
       diamonds: 10,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -582,7 +651,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 683,
       diamonds: 12,
-      rareScrolls: 0,
     },
     {
       seed: "0123456789abcdef0123456789abcdef",
@@ -594,7 +662,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 803,
       diamonds: 15,
-      rareScrolls: 1,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -607,7 +674,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 186,
       diamonds: 4,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -620,7 +686,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 306,
       diamonds: 7,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -633,7 +698,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 546,
       diamonds: 12,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -646,7 +710,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 666,
       diamonds: 14,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -659,7 +722,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 786,
       diamonds: 17,
-      rareScrolls: 1,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -671,7 +733,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 194,
       diamonds: 5,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -683,7 +744,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 314,
       diamonds: 7,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -695,7 +755,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 554,
       diamonds: 12,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -707,7 +766,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 674,
       diamonds: 15,
-      rareScrolls: 0,
     },
     {
       seed: "ffffffffffffffffffffffffffffffff",
@@ -719,7 +777,6 @@ describe("boss chest golden values", () => {
       ],
       gold: 794,
       diamonds: 17,
-      rareScrolls: 0,
     },
   ]
 
@@ -732,65 +789,203 @@ describe("boss chest golden values", () => {
           golden.wave,
           true,
           createRng(deriveSeed(golden.seed, "chest:" + golden.index)).next,
+          scalesOf(stageNumber),
           stageNumber
         )
         expect(roll.items).toEqual(golden.items)
         expect(roll.gold).toBe(golden.gold)
         expect(roll.diamonds).toBe(golden.diamonds)
-        expect(roll.rareScrolls).toBe(golden.rareScrolls)
       })
     }
   }
 })
 
-// Feature 011 T015 (research R7, FR-010, SC-007): the stone draws come last in a boss chest.
-describe("rollChestLoot — stones (feature 011)", () => {
-  // Boss chest, 2 items, then gold and diamonds: 7 draws; wave 10 has no scroll draw.
-  const BEFORE_STONES = [0.9, 0, 0, 0, 0, 0.5, 0.5]
 
-  it("gives an Enhancement Stone iff the draw after the diamonds is below the boss chance", () => {
-    const chance = stoneDropChance("boss", 10, 1)
-    const hit = rollChestLoot(10, true, sequence([...BEFORE_STONES, chance - 1e-9, 0.99]), 1)
-    const miss = rollChestLoot(10, true, sequence([...BEFORE_STONES, chance, 0.99]), 1)
+// Feature 012 T014 (research R10, SC-005; US3 AC5): the scroll hit, rank and stones of the same
+// seeded chests as the table above, captured AFTER the change from the stage-based model (stage
+// scales of a normal run at factor 1). Items, gold and diamonds are pinned unchanged above; these
+// are new literals, because the scroll and stone chances changed (FR-005a).
+describe("boss chest material golden values (feature 012 T014)", () => {
+  const materialGoldens: {
+    seed: string
+    index: number
+    wave: number
+    stage: number
+    scrollRank: ScrollRank | null
+    stones: number
+    purity: number
+  }[] = [
+    { seed: "00000000000000000000000000000001", index: 0, wave: 5, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 5, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 10, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 10, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 20, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 20, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 25, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 25, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 30, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 30, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 5, stage: 1, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 5, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 10, stage: 1, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 10, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 20, stage: 1, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 20, stage: 5, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 25, stage: 1, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 25, stage: 5, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 30, stage: 1, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 30, stage: 5, scrollRank: "low", stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 5, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 5, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 10, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 10, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 20, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 20, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 25, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 25, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 30, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 30, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 5, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 5, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 10, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 10, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 20, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 20, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 25, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 25, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 30, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 30, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 5, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 5, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 10, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 10, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 20, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 20, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 25, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 25, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 30, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 30, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 5, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 5, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 10, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 10, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 20, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 20, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 25, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 25, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 30, stage: 1, scrollRank: null, stones: 0, purity: 0 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 30, stage: 5, scrollRank: null, stones: 0, purity: 0 },
+  ]
+
+  for (const golden of materialGoldens) {
+    it(`seed ${golden.seed.slice(0, 8)} chest ${golden.index} wave ${golden.wave} stage ${golden.stage}`, () => {
+      const roll = rollChestLoot(
+        golden.wave,
+        true,
+        createRng(deriveSeed(golden.seed, "chest:" + golden.index)).next,
+        scalesOf(golden.stage),
+        golden.stage
+      )
+      expect(roll.scrollRank).toBe(golden.scrollRank)
+      expect(roll.enhancementStones).toBe(golden.stones)
+      expect(roll.purityStones).toBe(golden.purity)
+    })
+  }
+})
+
+
+// Feature 011 T015 (research R7, FR-010, SC-007), moved to the stage scales by feature 012 T014
+// (reason: "feature 012: stage-based model"): the stone draws follow the scroll hit in a boss chest.
+describe("rollChestLoot — stones (feature 011, stage-based model feature 012)", () => {
+  // Boss chest, 2 items, then gold and diamonds: 7 draws, then the scroll hit (a miss).
+  const BEFORE_STONES = [0.9, 0, 0, 0, 0, 0.5, 0.5, 0.99]
+  const roll = (wave: number, draws: number[], stageNumber = 1) =>
+    rollChestLoot(wave, true, sequence(draws), scalesOf(stageNumber), stageNumber)
+
+  it("gives an Enhancement Stone iff the draw after the scroll hit is below the boss chance", () => {
+    const chance = materialDropChance(scalesOf(1), "stone", "boss", 10)
+    const hit = roll(10, [...BEFORE_STONES, chance - 1e-9, 0.99])
+    const miss = roll(10, [...BEFORE_STONES, chance, 0.99])
     expect(hit.enhancementStones).toBe(1)
     expect(hit.purityStones).toBe(0)
     expect(miss.enhancementStones).toBe(0)
   })
 
-  it("draws the Purity Stone from the next draw, below purityDropChance", () => {
-    const chance = purityDropChance("boss", 10, 1)
-    const hit = rollChestLoot(10, true, sequence([...BEFORE_STONES, 0.99, chance - 1e-9]), 1)
-    const miss = rollChestLoot(10, true, sequence([...BEFORE_STONES, 0.99, chance]), 1)
+  it("draws the Purity Stone from the next draw, below its own chance", () => {
+    const chance = materialDropChance(scalesOf(1), "purity", "boss", 10)
+    const hit = roll(10, [...BEFORE_STONES, 0.99, chance - 1e-9])
+    const miss = roll(10, [...BEFORE_STONES, 0.99, chance])
     expect(hit.purityStones).toBe(1)
     expect(hit.enhancementStones).toBe(0)
     expect(miss.purityStones).toBe(0)
   })
 
-  it("draws after the scroll draw from wave 20, and uses the stage's chance", () => {
-    const stageFiveChance = stoneDropChance("boss", 20, 5)
-    const stageOneChance = stoneDropChance("boss", 20, 1)
-    expect(stageFiveChance).toBeGreaterThan(stageOneChance)
+  it("uses the stage's scales", () => {
+    const stageFiveChance = materialDropChance(scalesOf(5), "stone", "boss", 20)
+    const stageOneChance = materialDropChance(scalesOf(1), "stone", "boss", 20)
+    expect(stageFiveChance).not.toBe(stageOneChance)
     const between = (stageOneChance + stageFiveChance) / 2
-    const scrollDraw = 0.9
-    const draws = [...BEFORE_STONES, scrollDraw, between, 0.99]
-    expect(rollChestLoot(20, true, sequence(draws), 1).enhancementStones).toBe(0)
-    expect(rollChestLoot(20, true, sequence(draws), 5).enhancementStones).toBe(1)
+    const draws = [...BEFORE_STONES, between, 0.99]
+    const higherStage = stageFiveChance > stageOneChance ? 5 : 1
+    const lowerStage = higherStage === 5 ? 1 : 5
+    expect(roll(20, draws, higherStage).enhancementStones).toBe(1)
+    expect(roll(20, draws, lowerStage).enhancementStones).toBe(0)
   })
 
-  it("consumes exactly 2 more draws per boss chest than before", () => {
-    const below = sequence([...BEFORE_STONES, 0.99, 0.99])
-    rollChestLoot(10, true, below, 1)
-    expect(below.consumed()).toBe(9)
-    const atScrollWave = sequence([...BEFORE_STONES, 0.99, 0.99, 0.99])
-    rollChestLoot(20, true, atScrollWave, 1)
-    expect(atScrollWave.consumed()).toBe(10)
+  it("uses the factor of the run", () => {
+    const chance = materialDropChance(scalesOf(1), "stone", "boss", 10)
+    const draws = [...BEFORE_STONES, chance / 2, 0.99]
+    const atFull = rollChestLoot(10, true, sequence(draws), scalesOf(1, 1), 1)
+    const atTenth = rollChestLoot(10, true, sequence(draws), scalesOf(1, 0.1), 1)
+    expect(atFull.enhancementStones).toBe(1)
+    expect(atTenth.enhancementStones).toBe(0)
   })
+})
 
-  it("draws nothing extra on a normal chest", () => {
-    const rng = sequence([0.1, 0, 0, 0, 0.9])
-    const roll = rollChestLoot(10, false, rng, 1)
-    expect(rng.consumed()).toBe(5)
-    expect(roll.enhancementStones).toBe(0)
-    expect(roll.purityStones).toBe(0)
-  })
+
+// Feature 012 T002 (guarding; research R10, FR-006, SC-005): how many rng draws a seeded boss chest
+// consumes today, captured from the code before feature 012 touched the loot rules. The count
+// covers items, gold, diamonds, the rare scroll roll (waves 20 and later) and the two stone draws
+// (feature 011). T014 asserts against it: a boss chest at wave 20+ without a scroll keeps this
+// count, wave 10 gains one scroll-hit draw, and a chest with a scroll hit draws one more (the rank).
+// The items, gold and diamonds of the same chests are pinned by "boss chest golden values" above.
+describe("boss chest draw counts (feature 012 T002 numbers, T014 assertions)", () => {
+  const drawCounts = [
+    { seed: "00000000000000000000000000000001", index: 0, wave: 10, items: 3, draws: 11 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 20, items: 3, draws: 12 },
+    { seed: "00000000000000000000000000000001", index: 0, wave: 30, items: 3, draws: 12 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 10, items: 3, draws: 11 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 20, items: 3, draws: 12 },
+    { seed: "00000000000000000000000000000001", index: 1, wave: 30, items: 3, draws: 12 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 10, items: 3, draws: 11 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 20, items: 3, draws: 12 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 0, wave: 30, items: 3, draws: 12 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 10, items: 2, draws: 9 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 20, items: 2, draws: 10 },
+    { seed: "0123456789abcdef0123456789abcdef", index: 1, wave: 30, items: 2, draws: 10 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 10, items: 3, draws: 11 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 20, items: 3, draws: 12 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 0, wave: 30, items: 3, draws: 12 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 10, items: 2, draws: 9 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 20, items: 2, draws: 10 },
+    { seed: "ffffffffffffffffffffffffffffffff", index: 1, wave: 30, items: 2, draws: 10 },
+  ]
+
+  for (const golden of drawCounts) {
+    it(`seed ${golden.seed.slice(0, 8)} chest ${golden.index} wave ${golden.wave} consumed ${golden.draws} draws before feature 012`, () => {
+      const next = createRng(deriveSeed(golden.seed, "chest:" + golden.index)).next
+      let consumed = 0
+      const counting: Rng = () => {
+        consumed++
+        return next()
+      }
+      const roll = rollChestLoot(golden.wave, true, counting, scalesOf(1), 1)
+      expect(roll.items.length).toBe(golden.items)
+      // Feature 012 T014: wave 10 gains the scroll-hit draw (waves 20 and later drew it already);
+      // a scroll hit adds the rank, drawn last.
+      const scrollHitDraw = golden.wave < 20 ? 1 : 0
+      const rankDraw = roll.scrollRank === null ? 0 : 1
+      expect(consumed).toBe(golden.draws + scrollHitDraw + rankDraw)
+    })
+  }
 })

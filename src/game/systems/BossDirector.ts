@@ -5,13 +5,14 @@ import { Boss } from "@/game/entities/Boss"
 import type { HitListener } from "@/game/entities/HitListener"
 import { Chest } from "@/game/entities/Chest"
 import { createItem } from "@/data/itemFactory"
-import { rollChestLoot } from "@/data/loot.rules"
+import { chestMaterials, rollChestLoot } from "@/data/loot.rules"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import { scaleEnemyStats } from "@/data/waves.config"
 import type { Player } from "@/game/entities/Player"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
+import type { MaterialDropScales } from "@/types/material"
 import type { ChestIdentity, GearDropIdentity, LootCollectedCallback } from "@/types/save"
 
 export interface BossDirectorOptions {
@@ -24,8 +25,10 @@ export interface BossDirectorOptions {
   spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean
   /** The run's seed: the k-th chest is rolled from it and k (research R3). */
   runSeed: string
-  /** The run's stage number (1-based); a boss chest's stone chance depends on it (feature 011). */
+  /** The run's stage number (1-based); a chest scroll's rank odds depend on it (feature 012). */
   stageNumber: number
+  /** The run's material chance scales (feature 012), built once per run by the wiring. */
+  materialDropScales: MaterialDropScales
   /** Where the chest counter continues on a resumed run. Omitted: it starts at 0. */
   initialChestIndex?: number
 }
@@ -307,7 +310,13 @@ export class BossDirector {
     // The chest keeps the index and wave it got when its boss died (research R3).
     const { chestIndex, wave } = chest
     const chestRng = createRng(deriveSeed(this.options.runSeed, "chest:" + chestIndex))
-    const rewards = rollChestLoot(wave, true, chestRng.next, this.options.stageNumber)
+    const rewards = rollChestLoot(
+      wave,
+      true,
+      chestRng.next,
+      this.options.materialDropScales,
+      this.options.stageNumber
+    )
     const chestX = chest.sprite.x
     const chestY = chest.sprite.y
 
@@ -324,14 +333,15 @@ export class BossDirector {
       const spillIdentity: GearDropIdentity = { dropKind: "chestSpill", dropIndex: chestIndex, wave }
       if (!this.options.spawnSpilled(chestX, chestY, item, spillIdentity)) refusedItems.push(item)
     }
+    // The chest's materials (feature 012): its scroll as scroll_<rank> and its stones. The server
+    // grants them with the chest claim; the report lists them for the run ledger and the bridge.
+    const materials = chestMaterials(rewards)
     this.options.onLootCollected({
       claims: [{ kind: "chest", index: chestIndex, wave }],
       items: refusedItems,
       gold: applyGoldBonus(rewards.gold, this.goldBonus),
       diamonds: rewards.diamonds,
-      // The chest's own stone draws (feature 011); the server grants them with the chest claim.
-      ...(rewards.enhancementStones > 0 ? { enhancementStones: rewards.enhancementStones } : {}),
-      ...(rewards.purityStones > 0 ? { purityStones: rewards.purityStones } : {}),
+      ...(Object.keys(materials).length > 0 ? { materials } : {}),
     })
   }
 

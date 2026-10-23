@@ -3,11 +3,13 @@ import { asc, eq } from "drizzle-orm"
 import { expect } from "vitest"
 import type { Clock } from "../../src/common/clock"
 import type { Database } from "../../src/db/db.module"
-import { items, ledgerEntries, playerStates } from "../../src/db/schema"
+import { items, ledgerEntries, playerMaterials, playerStates } from "../../src/db/schema"
 import { LedgerService } from "../../src/player-core/ledger.service"
 import { createItem } from "@/data/itemFactory"
+import { MATERIAL_IDS } from "@/data/materials.config"
 import { toItemId } from "@/types/ids"
 import type { ItemOption, Rarity } from "@/types/item"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 
 // Checks the ledger invariants of data-model.md for one account (research R4). Call it in
 // `afterEach` of every 007 server spec, for each account the test used:
@@ -34,18 +36,17 @@ export async function assertLedgerBalanced(db: Database, accountId: string): Pro
   expect(state.diamonds, "diamonds must equal the ledger's diamonds sum").toBe(
     sum((e) => e.diamondsDelta)
   )
-  expect(state.rareScrolls, "rare scrolls must equal the ledger's sum").toBe(
-    sum((e) => e.rareScrollsDelta)
-  )
-  expect(state.enhancementStones, "enhancement stones must equal the ledger's sum").toBe(
-    sum((e) => e.enhancementStonesDelta)
-  )
-  expect(state.purityStones, "purity stones must equal the ledger's sum").toBe(
-    sum((e) => e.purityStonesDelta)
-  )
   expect(state.passivePoints, "passive points must equal the ledger's sum").toBe(
     sum((e) => e.passivePointsDelta)
   )
+
+  // Feature 012: every material count equals the sum of the ledger's material deltas.
+  const owned = await materialsOf(db, accountId)
+  for (const material of MATERIAL_IDS) {
+    expect(owned[material] ?? 0, `${material} must equal the ledger's sum`).toBe(
+      sum((e) => e.materialDeltas[material] ?? 0)
+    )
+  }
 
   const expectedLive = new Set<string>()
   for (const entry of entries) {
@@ -61,13 +62,22 @@ export async function assertLedgerBalanced(db: Database, accountId: string): Pro
   ).toEqual([...expectedLive].sort())
 }
 
+/** The account's non-zero material counts, read from `player_materials` (feature 012). */
+export async function materialsOf(db: Database, accountId: string): Promise<MaterialCounts> {
+  const rows = await db
+    .select({ material: playerMaterials.material, count: playerMaterials.count })
+    .from(playerMaterials)
+    .where(eq(playerMaterials.accountId, accountId))
+  const counts: MaterialCounts = {}
+  for (const row of rows) if (row.count > 0) counts[row.material as MaterialId] = row.count
+  return counts
+}
+
 export interface TestGrant {
   gold?: number
   diamonds?: number
   passivePoints?: number
-  rareScrolls?: number
-  enhancementStones?: number
-  purityStones?: number
+  materials?: MaterialCounts
   items?: { baseId: string; rarity: Rarity; level?: number; options?: ItemOption[] }[]
 }
 
@@ -87,9 +97,7 @@ export async function grantForTest(
       grant.gold ||
       grant.diamonds ||
       grant.passivePoints ||
-      grant.rareScrolls ||
-      grant.enhancementStones ||
-      grant.purityStones
+      (grant.materials && Object.keys(grant.materials).length > 0)
     if (hasCurrency) {
       await ledger.record(tx, [
         {
@@ -98,9 +106,7 @@ export async function grantForTest(
           goldDelta: grant.gold ?? 0,
           diamondsDelta: grant.diamonds ?? 0,
           passivePointsDelta: grant.passivePoints ?? 0,
-          rareScrollsDelta: grant.rareScrolls ?? 0,
-          enhancementStonesDelta: grant.enhancementStones ?? 0,
-          purityStonesDelta: grant.purityStones ?? 0,
+          materials: grant.materials,
         },
       ])
     }

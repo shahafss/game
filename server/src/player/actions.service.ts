@@ -6,6 +6,7 @@ import type { Database } from "../db/db.module"
 import { items, playerStates, runs } from "../db/schema"
 import type { LedgerItemChange } from "../db/schema"
 import { LedgerService } from "../player-core/ledger.service"
+import { notEnoughScrollsMessage } from "../player-core/material-messages"
 import { PlayerStateService, itemRowToDto } from "../player-core/player-state.service"
 import { IdempotencyService } from "./idempotency.service"
 import type { PlayerActionDto } from "./dto/player-action.dto"
@@ -14,6 +15,7 @@ import type { RollSource } from "./roll-source"
 import { applyEquip, applyUnequip } from "@/data/equipment.rules"
 import type { HeroEquipment } from "@/data/equipment.rules"
 import { getHeroConfig } from "@/data/heroes.config"
+import { scrollMaterialFor } from "@/data/materials.rules"
 import { canUnlockNode } from "@/data/passiveSkills.rules"
 import { getStageById } from "@/data/stages.config"
 import { getUpgradeStep } from "@/data/upgrade.config"
@@ -318,15 +320,23 @@ export class ActionsService {
       return apiError(409, "MAX_LEVEL", "The item is at its maximum level.")
     }
     // Refuse before rolling, so only an attempt that is paid for draws (and records) its rolls.
-    // The order matches the contract: gold, diamonds, then rare scrolls.
+    // The order matches the contract: gold, diamonds, then the scrolls of the item's rank.
     if (state.gold < step.gold) {
       return apiError(409, "NOT_ENOUGH_GOLD", "Not enough gold.")
     }
     if (state.diamonds < step.diamonds) {
       return apiError(409, "NOT_ENOUGH_DIAMONDS", "Not enough diamonds.")
     }
-    if (state.rareScrolls < step.rareScrolls) {
-      return apiError(409, "NOT_ENOUGH_SCROLLS", "Not enough rare scrolls.")
+    // Scrolls of any other rank never count (feature 012 FR-002). The count is read here, before
+    // the rolls; the ledger's own guard backs it up.
+    const scrollMaterial = scrollMaterialFor(item.rarity)
+    const owned = await this.playerState.materialCounts(tx, accountId)
+    if ((owned[scrollMaterial] ?? 0) < step.scrolls) {
+      return apiError(
+        409,
+        "NOT_ENOUGH_SCROLLS",
+        notEnoughScrollsMessage(scrollMaterial, step.scrolls)
+      )
     }
 
     // Both rolls are drawn for every attempt: the success roll first, then the level-drop roll.
@@ -344,7 +354,8 @@ export class ActionsService {
         reason: "upgrade",
         goldDelta: -outcome.spent.gold,
         diamondsDelta: -outcome.spent.diamonds,
-        rareScrollsDelta: -outcome.spent.rareScrolls,
+        materials:
+          outcome.spent.scrolls > 0 ? { [outcome.spent.scrollMaterial]: -outcome.spent.scrolls } : {},
         itemId: row.id,
         itemChange,
         requestId,
@@ -428,7 +439,8 @@ export class ActionsService {
         "This item already has options. Reset it with a Purity Stone first."
       )
     }
-    if (state.enhancementStones < 1) {
+    const owned = await this.playerState.materialCounts(tx, accountId)
+    if ((owned.enhancement_stone ?? 0) < 1) {
       return apiError(409, "NOT_ENOUGH_STONES", "You need an Enhancement Stone.")
     }
 
@@ -437,7 +449,7 @@ export class ActionsService {
       {
         accountId,
         reason: "enhance",
-        enhancementStonesDelta: -1,
+        materials: { enhancement_stone: -1 },
         itemId: row.id,
         itemChange: "enhanced",
         requestId,
@@ -466,7 +478,8 @@ export class ActionsService {
     if (!hasOptions(item)) {
       return apiError(409, "ITEM_NOT_ENHANCED", "This item has no options to reset.")
     }
-    if (state.purityStones < 1) {
+    const owned = await this.playerState.materialCounts(tx, accountId)
+    if ((owned.purity_stone ?? 0) < 1) {
       return apiError(409, "NOT_ENOUGH_PURITY_STONES", "You need a Purity Stone.")
     }
 
@@ -474,7 +487,7 @@ export class ActionsService {
       {
         accountId,
         reason: "reset_options",
-        purityStonesDelta: -1,
+        materials: { purity_stone: -1 },
         itemId: row.id,
         itemChange: "options_reset",
         requestId,

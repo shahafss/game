@@ -128,9 +128,7 @@ describe("PlayerStateService", () => {
       expect(dto).toEqual({
         gold: 0,
         diamonds: 0,
-        rareScrolls: 0,
-        enhancementStones: 0,
-        purityStones: 0,
+        materials: {},
         passivePoints: 0,
         highestWave: 0,
         selectedHeroId: DEFAULT_HERO_ID,
@@ -147,24 +145,27 @@ describe("PlayerStateService", () => {
       })
     })
 
-    it("reports the stored rare scroll balance (feature 010)", async () => {
+    // Feature 012 T005
+    it("reports the non-zero material counts of the account", async () => {
       const accountId = await stateAccount()
-      await grantForTest(testApp.db, accountId, { rareScrolls: 7 })
+      await grantForTest(testApp.db, accountId, {
+        materials: { scroll_medium: 7, enhancement_stone: 4, purity_stone: 2 },
+      })
 
       const dto = await service.toDto(accountId)
 
-      expect(dto.rareScrolls).toBe(7)
+      expect(dto.materials).toEqual({ scroll_medium: 7, enhancement_stone: 4, purity_stone: 2 })
     })
 
-    // Feature 011 T005
-    it("reports the stored enhancement stone and purity stone balances", async () => {
+    it("materialCounts returns every row of the account and nothing of other accounts", async () => {
       const accountId = await stateAccount()
-      await grantForTest(testApp.db, accountId, { enhancementStones: 4, purityStones: 2 })
+      const otherId = await stateAccount()
+      await grantForTest(testApp.db, accountId, { materials: { scroll_low: 2, scroll_high: 1 } })
+      await grantForTest(testApp.db, otherId, { materials: { scroll_low: 9 } })
 
-      const dto = await service.toDto(accountId)
+      const counts = await testApp.db.transaction((tx) => service.materialCounts(tx, accountId))
 
-      expect(dto.enhancementStones).toBe(4)
-      expect(dto.purityStones).toBe(2)
+      expect(counts).toEqual({ scroll_low: 2, scroll_high: 1 })
     })
 
     it("leaves options out of an item stored with none and carries them when there are some", async () => {

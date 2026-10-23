@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto"
+import type { HttpException } from "@nestjs/common"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { and, eq, ne, sql } from "drizzle-orm"
 import { ledgerEntries, playerStates } from "../src/db/schema"
 import { LedgerService } from "../src/player-core/ledger.service"
 import { expectApiError } from "./helpers/apiErrors"
 import { createMovableClock } from "./helpers/fixtures"
-import { assertLedgerBalanced, grantForTest } from "./helpers/ledger"
+import { assertLedgerBalanced, grantForTest, materialsOf } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp } from "./helpers/testApp"
 
@@ -169,48 +170,107 @@ describe("LedgerService", () => {
       expect((await stateOf(accountId)).updatedAt).toEqual(new Date(START.getTime() + 5_000))
     })
 
-    it("raises rare_scrolls by the entry's delta and stores the delta", async () => {
+    // Feature 012 T004 (research R3): materials replace the three counters.
+    it("creates material rows from an entry and stores the deltas in material_deltas", async () => {
       const accountId = await newAccount()
 
       await testApp.db.transaction((tx) =>
-        ledger.record(tx, [{ accountId, reason: "run_loot", rareScrollsDelta: 3 }])
+        ledger.record(tx, [
+          {
+            accountId,
+            reason: "run_loot",
+            materials: { scroll_medium: 3, enhancement_stone: 1 },
+          },
+        ])
       )
 
-      expect(await stateOf(accountId)).toMatchObject({ rareScrolls: 3 })
+      expect(await materialsOf(testApp.db, accountId)).toEqual({
+        scroll_medium: 3,
+        enhancement_stone: 1,
+      })
       const [entry] = await entriesOf(accountId)
-      expect(entry.rareScrollsDelta).toBe(3)
+      expect(entry.materialDeltas).toEqual({ scroll_medium: 3, enhancement_stone: 1 })
+      expect(entry.rareScrollsDelta).toBe(0)
+      expect(entry.enhancementStonesDelta).toBe(0)
+      expect(entry.purityStonesDelta).toBe(0)
     })
 
-    it("refuses a rare scroll delta that would go below zero and writes nothing", async () => {
+    it("adds to existing rows and lowers a count with a negative delta", async () => {
+      const accountId = await newAccount()
+      await grantForTest(testApp.db, accountId, { materials: { scroll_medium: 3 } })
+
+      await testApp.db.transaction((tx) =>
+        ledger.record(tx, [{ accountId, reason: "run_loot", materials: { scroll_medium: 2 } }])
+      )
+      expect(await materialsOf(testApp.db, accountId)).toEqual({ scroll_medium: 5 })
+
+      await testApp.db.transaction((tx) =>
+        ledger.record(tx, [{ accountId, reason: "upgrade", materials: { scroll_medium: -4 } }])
+      )
+      expect(await materialsOf(testApp.db, accountId)).toEqual({ scroll_medium: 1 })
+    })
+
+    it("refuses a material delta below zero (NOT_ENOUGH_SCROLLS) and writes nothing of the entry", async () => {
+      const accountId = await newAccount()
+      await grantForTest(testApp.db, accountId, {
+        gold: 10,
+        materials: { scroll_medium: 1 },
+      })
+      const before = await entriesOf(accountId)
+
+      await expectApiError(
+        testApp.db.transaction((tx) =>
+          ledger.record(tx, [
+            {
+              accountId,
+              reason: "upgrade",
+              goldDelta: 10,
+              materials: { enhancement_stone: 1, scroll_medium: -2 },
+            },
+          ])
+        ),
+        "NOT_ENOUGH_SCROLLS"
+      )
+
+      expect(await stateOf(accountId)).toMatchObject({ gold: 10 })
+      expect(await materialsOf(testApp.db, accountId)).toEqual({ scroll_medium: 1 })
+      expect(await entriesOf(accountId)).toEqual(before)
+    })
+
+    it("names the rank and the missing count in the NOT_ENOUGH_SCROLLS message", async () => {
+      const accountId = await newAccount()
+
+      const failure = await testApp.db
+        .transaction((tx) =>
+          ledger.record(tx, [{ accountId, reason: "upgrade", materials: { scroll_medium: -2 } }])
+        )
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        )
+
+      expect((failure as HttpException).getResponse()).toMatchObject({
+        code: "NOT_ENOUGH_SCROLLS",
+        message: "You need 2 Medium scrolls.",
+      })
+    })
+
+    it("refuses a negative delta on a material with no row", async () => {
       const accountId = await newAccount()
       await grantForTest(testApp.db, accountId, { gold: 10 })
       const before = await entriesOf(accountId)
 
       await expectApiError(
         testApp.db.transaction((tx) =>
-          ledger.record(tx, [{ accountId, reason: "upgrade", goldDelta: -5, rareScrollsDelta: -1 }])
+          ledger.record(tx, [
+            { accountId, reason: "upgrade", goldDelta: -5, materials: { scroll_highest: -1 } },
+          ])
         ),
         "NOT_ENOUGH_SCROLLS"
       )
 
-      expect(await stateOf(accountId)).toMatchObject({ gold: 10, rareScrolls: 0 })
+      expect(await stateOf(accountId)).toMatchObject({ gold: 10 })
       expect(await entriesOf(accountId)).toEqual(before)
-    })
-
-    // Feature 011 T005: both stone balances are counted like rare scrolls.
-    it("raises both stone balances by the entry's deltas and stores the deltas", async () => {
-      const accountId = await newAccount()
-
-      await testApp.db.transaction((tx) =>
-        ledger.record(tx, [
-          { accountId, reason: "run_loot", enhancementStonesDelta: 2, purityStonesDelta: 1 },
-        ])
-      )
-
-      expect(await stateOf(accountId)).toMatchObject({ enhancementStones: 2, purityStones: 1 })
-      const [entry] = await entriesOf(accountId)
-      expect(entry.enhancementStonesDelta).toBe(2)
-      expect(entry.purityStonesDelta).toBe(1)
     })
 
     it("refuses an enhancement stone delta below zero (NOT_ENOUGH_STONES) and writes nothing", async () => {
@@ -221,33 +281,36 @@ describe("LedgerService", () => {
       await expectApiError(
         testApp.db.transaction((tx) =>
           ledger.record(tx, [
-            { accountId, reason: "enhance", goldDelta: -5, enhancementStonesDelta: -1 },
+            { accountId, reason: "enhance", goldDelta: -5, materials: { enhancement_stone: -1 } },
           ])
         ),
         "NOT_ENOUGH_STONES"
       )
 
-      expect(await stateOf(accountId)).toMatchObject({ gold: 10, enhancementStones: 0 })
+      expect(await stateOf(accountId)).toMatchObject({ gold: 10 })
+      expect(await materialsOf(testApp.db, accountId)).toEqual({})
       expect(await entriesOf(accountId)).toEqual(before)
     })
 
     it("refuses a purity stone delta below zero (NOT_ENOUGH_PURITY_STONES) and writes nothing", async () => {
       const accountId = await newAccount()
-      await grantForTest(testApp.db, accountId, { enhancementStones: 3 })
+      await grantForTest(testApp.db, accountId, { materials: { enhancement_stone: 3 } })
       const before = await entriesOf(accountId)
 
       await expectApiError(
         testApp.db.transaction((tx) =>
-          ledger.record(tx, [{ accountId, reason: "reset_options", purityStonesDelta: -1 }])
+          ledger.record(tx, [
+            { accountId, reason: "reset_options", materials: { purity_stone: -1 } },
+          ])
         ),
         "NOT_ENOUGH_PURITY_STONES"
       )
 
-      expect(await stateOf(accountId)).toMatchObject({ enhancementStones: 3, purityStones: 0 })
+      expect(await materialsOf(testApp.db, accountId)).toEqual({ enhancement_stone: 3 })
       expect(await entriesOf(accountId)).toEqual(before)
     })
 
-    it("explains a refusal in the order gold, diamonds, scrolls, stones, purity stones, points", async () => {
+    it("explains a refusal in the order gold, diamonds, materials (MATERIAL_IDS order), points", async () => {
       const accountId = await newAccount()
       const short = (delta: Parameters<typeof ledger.record>[1][number]) =>
         testApp.db.transaction((tx) => ledger.record(tx, [delta]))
@@ -256,9 +319,28 @@ describe("LedgerService", () => {
         short({
           accountId,
           reason: "dev",
-          rareScrollsDelta: -1,
-          enhancementStonesDelta: -1,
-          purityStonesDelta: -1,
+          goldDelta: -1,
+          diamondsDelta: -1,
+          materials: { scroll_low: -1, enhancement_stone: -1, purity_stone: -1 },
+          passivePointsDelta: -1,
+        }),
+        "NOT_ENOUGH_GOLD"
+      )
+      await expectApiError(
+        short({
+          accountId,
+          reason: "dev",
+          diamondsDelta: -1,
+          materials: { scroll_low: -1 },
+          passivePointsDelta: -1,
+        }),
+        "NOT_ENOUGH_DIAMONDS"
+      )
+      await expectApiError(
+        short({
+          accountId,
+          reason: "dev",
+          materials: { purity_stone: -1, enhancement_stone: -1, scroll_high: -1 },
           passivePointsDelta: -1,
         }),
         "NOT_ENOUGH_SCROLLS"
@@ -267,14 +349,18 @@ describe("LedgerService", () => {
         short({
           accountId,
           reason: "dev",
-          enhancementStonesDelta: -1,
-          purityStonesDelta: -1,
+          materials: { purity_stone: -1, enhancement_stone: -1 },
           passivePointsDelta: -1,
         }),
         "NOT_ENOUGH_STONES"
       )
       await expectApiError(
-        short({ accountId, reason: "dev", purityStonesDelta: -1, passivePointsDelta: -1 }),
+        short({
+          accountId,
+          reason: "dev",
+          materials: { purity_stone: -1 },
+          passivePointsDelta: -1,
+        }),
         "NOT_ENOUGH_PURITY_STONES"
       )
       await expectApiError(
@@ -314,15 +400,8 @@ describe("LedgerService", () => {
         })
       )
 
-      // Feature 011 T005: Balances also carries both stone counts.
-      expect(balances).toEqual({
-        gold: 100,
-        diamonds: 4,
-        rareScrolls: 0,
-        enhancementStones: 0,
-        purityStones: 0,
-        passivePoints: 0,
-      })
+      // Feature 012 T004: Balances holds gold, diamonds and passive points only.
+      expect(balances).toEqual({ gold: 100, diamonds: 4, passivePoints: 0 })
       const entries = await entriesOf(accountId)
       expect(entries).toHaveLength(1)
       expect(entries[0]).toMatchObject({

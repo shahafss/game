@@ -3,6 +3,8 @@ import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
 import { useRunSync } from "@/composables/useRunSync"
+import { MATERIALS } from "@/data/materials.config"
+import { scrollRankLabel, scrollRankRarity } from "@/data/materials.rules"
 import { getStageById } from "@/data/stages.config"
 import {
   colors,
@@ -94,11 +96,20 @@ export const RunResultModal = defineComponent({
       // The run's gold: what the claims granted plus the kill gold the server paid at the end.
       const gold = dto.loot.gold + dto.killGold
       const diamonds = dto.loot.diamonds
-      // A result stored before feature 010 has no scroll count (a repeated end request returns it).
-      const rareScrolls = dto.loot.rareScrolls ?? 0
-      // A result stored before feature 011 has no stone counts.
-      const enhancementStones = dto.loot.enhancementStones ?? 0
-      const purityStones = dto.loot.purityStones ?? 0
+      // A result stored before feature 012 has no materials map (a repeated end request returns it).
+      const materials = dto.loot.materials ?? {}
+      // One line per scroll rank earned, in rank order (MATERIALS order), before the stones.
+      const scrollLines = MATERIALS.filter(
+        (material) => material.kind === "scroll" && (materials[material.id] ?? 0) > 0
+      ).map((material) => ({
+        id: material.id,
+        testId: `result-${material.id.replace("_", "-")}`,
+        label: `${scrollRankLabel(material.id)} scroll`,
+        count: materials[material.id] ?? 0,
+        color: rarityPalette[scrollRankRarity(material.id)].fg,
+      }))
+      const enhancementStones = materials.enhancement_stone ?? 0
+      const purityStones = materials.purity_stone ?? 0
       const passivePointsEarned = dto.passivePointsEarned
       const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
       const unlocked = dto.newlyUnlockedStageIds.map(
@@ -149,16 +160,14 @@ export const RunResultModal = defineComponent({
                   <span class={currencyValueStyle}>{diamonds}</span>
                   <span class={currencyLabelStyle}>Diamonds</span>
                 </div>
-                {rareScrolls > 0 && (
-                  <div
-                    class={currencyChipStyle(rarityPalette.epic.fg)}
-                    data-testid="result-rare-scrolls"
-                  >
+                {scrollLines.map((line) => (
+                  <div key={line.id} class={currencyChipStyle(line.color)} data-testid={line.testId}>
                     <span class={currencyIconStyle}>📜</span>
-                    <span class={currencyValueStyle}>{rareScrolls}</span>
-                    <span class={currencyLabelStyle}>Rare Scrolls</span>
+                    <span class={currencyLabelStyle}>
+                      {line.label} ×{line.count}
+                    </span>
                   </div>
-                )}
+                ))}
                 {enhancementStones > 0 && (
                   <div
                     class={currencyChipStyle(STONE_CHIP_COLOR)}

@@ -107,7 +107,7 @@ describe("applyServerState", () => {
     const dto = buildPlayerStateDto({
       gold: 120,
       diamonds: 7,
-      rareScrolls: 4,
+      materials: { scroll_low: 4 },
       passivePoints: 3,
       highestWave: 9,
       selectedHeroId: "mage",
@@ -126,7 +126,7 @@ describe("applyServerState", () => {
     const { state } = useGameState()
     expect(state.gold).toBe(120)
     expect(state.diamonds).toBe(7)
-    expect(state.rareScrolls).toBe(4)
+    expect(state.materials.scroll_low).toBe(4)
     expect(state.passivePoints).toBe(3)
     expect(state.highestWave).toBe(9)
     expect(state.selectedHeroId).toBe("mage")
@@ -869,93 +869,83 @@ describe("snapshot stats with hero level", () => {
   })
 })
 
-// ─── Rare scrolls (feature 010 T004) ───────────────────────────────────────────
+// ─── Materials (feature 012 T006, research R11) ───────────────────────────────
+// Feature 012 replaced the rare scroll and the two stone counters with one materials map.
 
-describe("rare scrolls", () => {
+describe("materials", () => {
   beforeEach(() => {
     clearState()
   })
 
-  it("canAfford needs all three of gold, diamonds and rare scrolls", () => {
-    seedPlayerState({ gold: 100, diamonds: 2, rareScrolls: 1 })
-
-    expect(canAfford({ gold: 100, diamonds: 2, rareScrolls: 1 })).toBe(true)
-    expect(canAfford({ gold: 101, diamonds: 2, rareScrolls: 1 })).toBe(false)
-    expect(canAfford({ gold: 100, diamonds: 3, rareScrolls: 1 })).toBe(false)
-    expect(canAfford({ gold: 100, diamonds: 2, rareScrolls: 2 })).toBe(false)
-    expect(canAfford({ gold: 100 })).toBe(true)
+  it("the blank state has all six materials at 0", () => {
+    const { state } = useGameState()
+    expect(state.materials).toEqual({
+      scroll_low: 0,
+      scroll_medium: 0,
+      scroll_high: 0,
+      scroll_highest: 0,
+      enhancement_stone: 0,
+      purity_stone: 0,
+    })
   })
 
-  it("mergeRunGrant adds the scrolls of a claim", () => {
-    seedPlayerState({ gold: 10, diamonds: 1, rareScrolls: 2 })
+  it("applyServerState fills the map from the DTO, a missing key reading 0", () => {
+    applyServerState(buildPlayerStateDto({ materials: { scroll_medium: 6, purity_stone: 2 } }))
 
-    mergeRunGrant([], 5, 1, 3, 0, 0)
+    const { state } = useGameState()
+    expect(state.materials.scroll_medium).toBe(6)
+    expect(state.materials.purity_stone).toBe(2)
+    expect(state.materials.scroll_low).toBe(0)
+    expect(state.materials.enhancement_stone).toBe(0)
+  })
+
+  it("a newer state without a key puts that material back to 0", () => {
+    seedPlayerState({ materials: { scroll_high: 4 } })
+    seedPlayerState({ materials: {} })
+
+    expect(useGameState().state.materials.scroll_high).toBe(0)
+  })
+
+  it("clearState puts every material back to 0", () => {
+    seedPlayerState({ materials: { enhancement_stone: 3, scroll_low: 1 } })
+    clearState()
+
+    const { state } = useGameState()
+    expect(Object.values(state.materials).every((count) => count === 0)).toBe(true)
+  })
+
+  it("canAfford follows gold, diamonds and each material count", () => {
+    seedPlayerState({ gold: 100, diamonds: 2, materials: { scroll_medium: 2, purity_stone: 1 } })
+
+    expect(canAfford({ gold: 100, diamonds: 2 })).toBe(true)
+    expect(canAfford({ gold: 101 })).toBe(false)
+    expect(canAfford({}, { scroll_medium: 2 })).toBe(true)
+    expect(canAfford({}, { scroll_medium: 3 })).toBe(false)
+    expect(canAfford({}, { scroll_low: 1 })).toBe(false)
+    expect(canAfford({ gold: 100 }, { scroll_medium: 1, purity_stone: 1 })).toBe(true)
+    expect(canAfford({ gold: 100 }, { scroll_medium: 1, purity_stone: 2 })).toBe(false)
+  })
+
+  it("the snapshot carries a copy of the counts", () => {
+    seedPlayerState({ materials: { enhancement_stone: 4, purity_stone: 2 } })
+
+    const snapshot = useGameState().snapshot()
+
+    expect(snapshot.materials.enhancement_stone).toBe(4)
+    expect(snapshot.materials.purity_stone).toBe(2)
+  })
+
+  it("mergeRunGrant adds the materials of a claim along with gold and diamonds", () => {
+    seedPlayerState({ gold: 10, diamonds: 1, materials: { scroll_low: 2, enhancement_stone: 1 } })
+
+    mergeRunGrant([], 5, 1, { scroll_low: 1, enhancement_stone: 1 })
 
     const { state } = useGameState()
     expect(state.gold).toBe(15)
     expect(state.diamonds).toBe(2)
-    expect(state.rareScrolls).toBe(5)
-  })
-})
-
-// ─── Enhancement and Purity Stones (feature 011 T006) ─────────────────────────
-
-describe("enhancement stones and purity stones", () => {
-  beforeEach(() => {
-    clearState()
-  })
-
-  it("the blank state has none of either", () => {
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(0)
-    expect(state.purityStones).toBe(0)
-  })
-
-  it("applyServerState copies both counts", () => {
-    applyServerState(buildPlayerStateDto({ enhancementStones: 6, purityStones: 2 }))
-
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(6)
-    expect(state.purityStones).toBe(2)
-  })
-
-  it("clearState puts both back to 0", () => {
-    seedPlayerState({ enhancementStones: 3, purityStones: 1 })
-    clearState()
-
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(0)
-    expect(state.purityStones).toBe(0)
-  })
-
-  it("canAfford follows each balance", () => {
-    seedPlayerState({ enhancementStones: 2, purityStones: 1 })
-
-    expect(canAfford({ enhancementStones: 2 })).toBe(true)
-    expect(canAfford({ enhancementStones: 3 })).toBe(false)
-    expect(canAfford({ purityStones: 1 })).toBe(true)
-    expect(canAfford({ purityStones: 2 })).toBe(false)
-    expect(canAfford({ gold: 0, enhancementStones: 1, purityStones: 1 })).toBe(true)
-  })
-
-  // Gap from the T006 review: the snapshot (what Phaser and the bridge read) carries both counts.
-  it("the snapshot carries both counts", () => {
-    seedPlayerState({ enhancementStones: 4, purityStones: 2 })
-
-    const snapshot = useGameState().snapshot()
-
-    expect(snapshot.enhancementStones).toBe(4)
-    expect(snapshot.purityStones).toBe(2)
-  })
-
-  it("mergeRunGrant adds the stones of a claim", () => {
-    seedPlayerState({ enhancementStones: 1, purityStones: 0 })
-
-    mergeRunGrant([], 0, 0, 0, 2, 1)
-
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(3)
-    expect(state.purityStones).toBe(1)
+    expect(state.materials.scroll_low).toBe(3)
+    expect(state.materials.enhancement_stone).toBe(2)
+    expect(state.materials.purity_stone).toBe(0)
   })
 })
 

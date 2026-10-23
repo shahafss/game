@@ -3,6 +3,8 @@ import type { Item } from "@/types/item"
 import type { GearDropIdentity } from "@/types/save"
 import type { BossDirector as BossDirectorType } from "@/game/systems/BossDirector"
 import type * as LootRules from "@/data/loot.rules"
+import { chestMaterials } from "@/data/loot.rules"
+import type { ScrollRank } from "@/types/material"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
@@ -37,8 +39,10 @@ const isItemB = (item: Item): boolean => item.baseId === ROLL_B.baseId
 const CHEST_GOLD = 90
 const CHEST_DIAMONDS = 3
 const FRAME_MS = 16
-// Feature 011 T015: the run's stage number reaches the chest roll.
+// Feature 011 T015: the run's stage number reaches the chest roll. Feature 012 T014: so do the
+// run's material scales (built once per run by buildRunRandomWiring).
 const STAGE_NUMBER = 3
+const MATERIAL_SCALES = { scroll: 0.0011, stone: 0.0007, purity: 0.00014 }
 
 const createDirector = () => {
   const options = {
@@ -46,6 +50,7 @@ const createDirector = () => {
     spawnSpilled: vi.fn(() => true),
     runSeed: TEST_RUN_SEED,
     stageNumber: STAGE_NUMBER,
+    materialDropScales: MATERIAL_SCALES,
   }
   const director = new BossDirector(
     createSceneStub() as unknown as Phaser.Scene,
@@ -127,7 +132,7 @@ const createHeldDirector = (
     items: [ROLL_A, ROLL_B],
     gold: CHEST_GOLD,
     diamonds: CHEST_DIAMONDS,
-    rareScrolls: 0,
+    scrollRank: null,
     enhancementStones: 0,
     purityStones: 0,
   })
@@ -138,6 +143,7 @@ const createHeldDirector = (
     spawnSpilled: vi.fn(spawnSpilled),
     runSeed: TEST_RUN_SEED,
     stageNumber: STAGE_NUMBER,
+    materialDropScales: MATERIAL_SCALES,
     initialChestIndex,
   }
   const director = new BossDirector(
@@ -327,7 +333,13 @@ describe("BossDirector chest items", () => {
 
     openChestAt(director, scene)
 
-    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function), STAGE_NUMBER)
+    expect(rollChestLoot).toHaveBeenLastCalledWith(
+      10,
+      true,
+      expect.any(Function),
+      MATERIAL_SCALES,
+      STAGE_NUMBER
+    )
     const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
     expect(spilled).toHaveLength(2)
     expect(spilled[0]).toMatchObject({
@@ -372,7 +384,7 @@ describe("BossDirector chest items", () => {
       items: [ROLL_A, ROLL_A, ROLL_A],
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
-      rareScrolls: 0,
+      scrollRank: null,
     enhancementStones: 0,
     purityStones: 0,
     })
@@ -382,6 +394,7 @@ describe("BossDirector chest items", () => {
       spawnSpilled: vi.fn((_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true),
       runSeed: TEST_RUN_SEED,
       stageNumber: STAGE_NUMBER,
+      materialDropScales: MATERIAL_SCALES,
     }
     const director = new BossDirector(
       scene as unknown as Phaser.Scene,
@@ -441,7 +454,13 @@ describe("BossDirector chest identity and claims", () => {
     director.openAllChests()
     scene.tweens.__completeHeld()
 
-    expect(rollChestLoot).toHaveBeenLastCalledWith(10, true, expect.any(Function), STAGE_NUMBER)
+    expect(rollChestLoot).toHaveBeenLastCalledWith(
+      10,
+      true,
+      expect.any(Function),
+      MATERIAL_SCALES,
+      STAGE_NUMBER
+    )
     const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[2]
     expect(rollRng?.()).toBe(createRng(deriveSeed(TEST_RUN_SEED, "chest:5")).next())
     expect(options.onLootCollected).toHaveBeenCalledTimes(1)
@@ -505,17 +524,25 @@ describe("BossDirector debug chest (T053)", () => {
   })
 })
 
-// Feature 011 T017 (FR-010): the stones a boss chest rolled are reported with its one claim.
-describe("BossDirector chest stones", () => {
-  const openOnly = (stones: { enhancementStones: number; purityStones: number }) => {
+// Feature 011 T017 (FR-010), moved to `materials` in feature 012 T016: the materials a boss chest
+// rolled (its scroll by rank and its stones) are reported with its one claim.
+describe("BossDirector chest materials", () => {
+  const rollOf = (
+    stones: { enhancementStones: number; purityStones: number },
+    scrollRank: ScrollRank | null = null
+  ) => ({
+    items: [],
+    gold: CHEST_GOLD,
+    diamonds: CHEST_DIAMONDS,
+    scrollRank,
+    ...stones,
+  })
+  const openOnly = (
+    stones: { enhancementStones: number; purityStones: number },
+    scrollRank: ScrollRank | null = null
+  ) => {
     const { director, options, scene } = createHeldDirector(() => true)
-    vi.mocked(rollChestLoot).mockReturnValue({
-      items: [],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
-      rareScrolls: 0,
-      ...stones,
-    })
+    vi.mocked(rollChestLoot).mockReturnValue(rollOf(stones, scrollRank))
     director.setWave(10)
     director.spawnChest(60, 0)
     director.update(FRAME_MS)
@@ -523,22 +550,44 @@ describe("BossDirector chest stones", () => {
     return options
   }
 
-  it("reports the chest's Enhancement and Purity Stone with its claim", () => {
+  it("reports the chest's Enhancement and Purity Stone as materials with its claim", () => {
     const options = openOnly({ enhancementStones: 1, purityStones: 1 })
 
     expect(options.onLootCollected).toHaveBeenCalledTimes(1)
     expect(options.onLootCollected.mock.calls[0][0]).toMatchObject({
       claims: [{ kind: "chest", index: 0, wave: 10 }],
-      enhancementStones: 1,
-      purityStones: 1,
+      materials: { enhancement_stone: 1, purity_stone: 1 },
     })
   })
 
-  it("adds no stone fields to the report of a chest without stones", () => {
+  it.each(["low", "medium", "high", "highest"] as const)(
+    "reports the chest's scroll of rank %s as scroll_<rank> in the report itself (feature 012 T014/T016)",
+    (rank) => {
+      const options = openOnly({ enhancementStones: 1, purityStones: 0 }, rank)
+
+      const report = options.onLootCollected.mock.calls[0][0]
+      expect(report.materials).toEqual({ [`scroll_${rank}`]: 1, enhancement_stone: 1 })
+      expect(report).not.toHaveProperty("enhancementStones")
+      expect(report).not.toHaveProperty("purityStones")
+    }
+  )
+
+  it("reports a scroll alone when the chest holds no stones", () => {
+    const options = openOnly({ enhancementStones: 0, purityStones: 0 }, "medium")
+
+    expect(options.onLootCollected.mock.calls[0][0].materials).toEqual({ scroll_medium: 1 })
+  })
+
+  it("adds no materials field to the report of a chest without scroll or stones", () => {
     const options = openOnly({ enhancementStones: 0, purityStones: 0 })
 
-    const report = options.onLootCollected.mock.calls[0][0]
-    expect(report).not.toHaveProperty("enhancementStones")
-    expect(report).not.toHaveProperty("purityStones")
+    expect(options.onLootCollected.mock.calls[0][0]).not.toHaveProperty("materials")
+  })
+
+  it("maps the roll to counts with chestMaterials", () => {
+    expect(chestMaterials(rollOf({ enhancementStones: 1, purityStones: 0 }, "high"))).toEqual({
+      scroll_high: 1,
+      enhancement_stone: 1,
+    })
   })
 })

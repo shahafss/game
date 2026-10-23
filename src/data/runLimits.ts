@@ -6,12 +6,8 @@
 // enemy gold do not differ per stage yet, so `stageId` only matters where the stage's wave count
 // does (`minMsForVictory`); it stays in every signature so callers do not change when stages get
 // their own waves.
-import {
-  GEAR_DROP_CHANCE_ELITE,
-  GEAR_DROP_CHANCE_REGULAR,
-  purityDropChance,
-  stoneDropChance,
-} from "@/data/loot.rules"
+import { GEAR_DROP_CHANCE_ELITE, GEAR_DROP_CHANCE_REGULAR } from "@/data/loot.rules"
+import { materialDropChance, materialDropScales, stageWaveTable } from "@/data/materialDrops.rules"
 import { getStageById, stageNumberOf } from "@/data/stages.config"
 import {
   BREAK_DURATION_MS,
@@ -20,6 +16,7 @@ import {
   effectiveWaveDefinition,
 } from "@/data/waves.config"
 import type { StageId } from "@/types/ids"
+import type { DropMaterialKind } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
 /** Frame timing and tick granularity let a fast player beat the spawn clock by up to 20%. */
@@ -113,25 +110,34 @@ export const maxEliteDrops = (
 }
 
 /**
- * Most stones of one kind by `upToWave` (feature 011, research R6): the gear limit's formula (mean
- * + 4 deviations + 3), with every non-boss enemy of a wave counted at the wave's highest chance
- * (an elite wave counts every enemy as an elite). A boss wave counts no kills: its chest is
- * covered by the flat allowance.
+ * Most drops of one material kind by `upToWave` (feature 011, research R6; feature 012, R9): the
+ * gear limit's formula (mean + 4 deviations + 3), with every non-boss enemy of a wave counted at
+ * the wave's highest chance of the run's scales (an elite wave counts every enemy as an elite).
+ * The scales come from the stage, the difficulty and the run's stored material `factor`. A boss
+ * wave counts no kills: its chest is covered by the flat allowance.
  */
 const maxMaterialDrops = (
+  kind: DropMaterialKind,
   stageId: StageId,
   difficulty: Difficulty,
   upToWave: number,
-  chanceOf: typeof stoneDropChance
+  factor: number
 ): number => {
-  const stageNumber = stageNumberOf(stageId)
+  const scales = materialDropScales(
+    stageNumberOf(stageId),
+    stageWaveTable(stageId, difficulty),
+    difficulty,
+    factor
+  )
   let mean = 0
   let variance = 0
   for (let wave = 1; wave <= upToWave; wave++) {
     const definition = effectiveWaveDefinition(wave, difficulty)
     if (definition.isBossWave) continue
     const bestChance = Math.max(
-      ...definition.composition.map((entry) => chanceOf(entry.archetype, wave, stageNumber))
+      ...definition.composition.map((entry) =>
+        materialDropChance(scales, kind, entry.archetype, wave)
+      )
     )
     mean += definition.quantity * bestChance
     variance += definition.quantity * bestChance * (1 - bestChance)
@@ -139,16 +145,29 @@ const maxMaterialDrops = (
   return mean + DROP_STANDARD_DEVIATIONS * Math.sqrt(variance) + DROP_FLAT_ALLOWANCE
 }
 
+/** Most scrolls (any rank) from enemies by `upToWave`. */
+export const maxScrollDrops = (
+  stageId: StageId,
+  difficulty: Difficulty,
+  upToWave: number,
+  factor: number
+): number => maxMaterialDrops("scroll", stageId, difficulty, upToWave, factor)
+
 /** Most Enhancement Stones from enemies by `upToWave`. */
-export const maxStoneDrops = (stageId: StageId, difficulty: Difficulty, upToWave: number): number =>
-  maxMaterialDrops(stageId, difficulty, upToWave, stoneDropChance)
+export const maxStoneDrops = (
+  stageId: StageId,
+  difficulty: Difficulty,
+  upToWave: number,
+  factor: number
+): number => maxMaterialDrops("stone", stageId, difficulty, upToWave, factor)
 
 /** Most Purity Stones from enemies by `upToWave`. */
 export const maxPurityDrops = (
   stageId: StageId,
   difficulty: Difficulty,
-  upToWave: number
-): number => maxMaterialDrops(stageId, difficulty, upToWave, purityDropChance)
+  upToWave: number,
+  factor: number
+): number => maxMaterialDrops("purity", stageId, difficulty, upToWave, factor)
 
 /** Whether enemies of this wave can be elites, so an elite claim at this wave can be real. */
 export const isEliteClaimWave = (wave: number): boolean =>

@@ -5,18 +5,11 @@
 //
 // The order of the draws is part of each rule, so the game and the server agree on which draw
 // decides what. It is the order the rules had inside LootSystem and GearDropSystem.
-import {
-  PURITY_CHANCE_DIVISOR,
-  RARE_SCROLL_CHEST_CHANCES,
-  STONE_ARCHETYPE_MULTIPLIER,
-  STONE_BASE_CHANCE,
-  STONE_STAGE_GROWTH,
-  STONE_WAVE_GROWTH,
-} from "@/data/loot.config"
 import { ITEM_CATALOG } from "@/data/items.catalog"
+import { materialDropChance, rollScrollRank } from "@/data/materialDrops.rules"
 import type { Rng } from "@/data/rng"
-import type { EnemyArchetype } from "@/data/waves.config"
 import type { Rarity } from "@/types/item"
+import type { MaterialCounts, MaterialDropScales, ScrollRank } from "@/types/material"
 
 /** What a drop is, before anyone gave it an id. */
 export interface ItemRoll {
@@ -28,8 +21,8 @@ export interface ChestRoll {
   items: ItemRoll[]
   gold: number
   diamonds: number
-  /** 0 or 1; only boss chests from wave 20 can hold one (feature 010). */
-  rareScrolls: number
+  /** The rank of the chest's scroll, or null; only boss chests can hold one (feature 012). */
+  scrollRank: ScrollRank | null
   /** 0 or 1; only boss chests can hold one (feature 011). */
   enhancementStones: number
   /** 0 or 1; only boss chests can hold one (feature 011). */
@@ -84,15 +77,17 @@ const rollRarity = (wave: number, rng: Rng): Rarity => {
  *   - guaranteed at least 1 diamond every other wave
  *
  * Draw order: item count, then (base, rarity) per item, then gold, then diamonds, then (boss
- * chests from wave 20 only) the rare scroll roll, then (boss chests only) the Enhancement Stone
- * draw and the Purity Stone draw. Each new roll comes last so the items, gold, diamonds and
- * scrolls a seed produces are the same as before features 010 and 011. A boss chest draws exactly
- * two numbers for stones, always both.
+ * chests only, at every wave) the scroll hit, the Enhancement Stone draw and the Purity Stone
+ * draw, then (only on a scroll hit) the rank, drawn last. The items, gold and diamonds a seed
+ * produces are the same as before features 010, 011 and 012. A boss chest draws exactly three
+ * numbers for materials, always all three, plus one on a scroll hit; a normal chest draws none.
+ * The chances come from the run's `scales` (research R10).
  */
 export const rollChestLoot = (
   wave: number,
   isBoss: boolean,
   rng: Rng,
+  scales: MaterialDropScales,
   stageNumber: number
 ): ChestRoll => {
   const itemCount = isBoss ? (rng() < 0.5 ? 3 : 2) : rng() < 0.6 ? 1 : 2
@@ -108,37 +103,23 @@ export const rollChestLoot = (
 
   const diamonds = isBoss ? Math.max(1, Math.floor(wave * 0.5 + rng() * 3)) : rng() < 0.35 ? 1 : 0
 
-  const scrollChance = isBoss
-    ? RARE_SCROLL_CHEST_CHANCES.find((entry) => wave >= entry.fromWave)?.chance
-    : undefined
-  const rareScrolls = scrollChance !== undefined && rng() < scrollChance ? 1 : 0
+  const scrollHit = isBoss && rng() < materialDropChance(scales, "scroll", "boss", wave)
+  const enhancementStones =
+    isBoss && rng() < materialDropChance(scales, "stone", "boss", wave) ? 1 : 0
+  const purityStones = isBoss && rng() < materialDropChance(scales, "purity", "boss", wave) ? 1 : 0
+  const scrollRank = scrollHit ? rollScrollRank(rng, stageNumber) : null
 
-  const enhancementStones = isBoss && rng() < stoneDropChance("boss", wave, stageNumber) ? 1 : 0
-  const purityStones = isBoss && rng() < purityDropChance("boss", wave, stageNumber) ? 1 : 0
-
-  return { items, gold, diamonds, rareScrolls, enhancementStones, purityStones }
+  return { items, gold, diamonds, scrollRank, enhancementStones, purityStones }
 }
 
-/**
- * Chance that one kill of an `archetype` in `wave` of the stage numbered `stageNumber` (1-based)
- * drops an Enhancement Stone (feature 011, research R5). A boss's chance is its chest's draw.
- */
-export const stoneDropChance = (
-  archetype: EnemyArchetype,
-  wave: number,
-  stageNumber: number
-): number =>
-  STONE_BASE_CHANCE *
-  STONE_ARCHETYPE_MULTIPLIER[archetype] *
-  Math.pow(STONE_WAVE_GROWTH, wave - 1) *
-  Math.pow(STONE_STAGE_GROWTH, stageNumber - 1)
-
-/** Chance of a Purity Stone for the same kill: its own draw, `PURITY_CHANCE_DIVISOR` times rarer. */
-export const purityDropChance = (
-  archetype: EnemyArchetype,
-  wave: number,
-  stageNumber: number
-): number => stoneDropChance(archetype, wave, stageNumber) / PURITY_CHANCE_DIVISOR
+/** The materials of a chest roll as counts: its scroll by rank and its stones; zeros left out. */
+export const chestMaterials = (roll: ChestRoll): MaterialCounts => {
+  const counts: MaterialCounts = {}
+  if (roll.scrollRank !== null) counts[`scroll_${roll.scrollRank}`] = 1
+  if (roll.enhancementStones > 0) counts.enhancement_stone = roll.enhancementStones
+  if (roll.purityStones > 0) counts.purity_stone = roll.purityStones
+  return counts
+}
 
 /**
  * What a gear drop contains, once the chance roll (`GEAR_DROP_CHANCE_*`) said it drops.
