@@ -122,35 +122,37 @@ describe("dev tools", () => {
         expect(devRows.filter((row) => row.itemChange === "created")).toHaveLength(2)
       }, 60_000)
 
-      it("grants rare scrolls with a dev ledger entry and accepts item level 15", async () => {
+      it("grants materials with one dev ledger entry and accepts item level 15", async () => {
         await open(withDevTools)
 
         const response = await post("/dev/player/grant", {
-          rareScrolls: 5,
+          materials: { scroll_high: 5, purity_stone: 2 },
           items: [{ baseId: weaponBaseId, rarity: "rare", level: 15 }],
         })
 
         expect(response.status, JSON.stringify(response.body)).toBe(200)
         const state = response.body as PlayerStateDto
-        expect(state.rareScrolls).toBe(5)
+        expect(state.materials).toEqual({ scroll_high: 5, purity_stone: 2 })
         expect(state.inventory.map((item) => item.level)).toEqual([15])
-        const devRows = (await ledgerRows()).filter((row) => row.reason === "dev")
-        expect(devRows.reduce((total, row) => total + row.rareScrollsDelta, 0)).toBe(5)
+        const materialRows = (await ledgerRows()).filter(
+          (row) => row.reason === "dev" && Object.keys(row.materialDeltas).length > 0
+        )
+        expect(materialRows).toHaveLength(1)
+        expect(materialRows[0].materialDeltas).toEqual({ scroll_high: 5, purity_stone: 2 })
       }, 60_000)
 
-      // Feature 011 T005
-      it("grants enhancement stones and purity stones with a dev ledger entry", async () => {
+      it("adds a second grant to the first", async () => {
         await open(withDevTools)
 
-        const response = await post("/dev/player/grant", { enhancementStones: 5, purityStones: 2 })
+        await post("/dev/player/grant", { materials: { scroll_low: 3 } })
+        const response = await post("/dev/player/grant", {
+          materials: { scroll_low: 2, enhancement_stone: 1 },
+        })
 
-        expect(response.status, JSON.stringify(response.body)).toBe(200)
-        const state = response.body as PlayerStateDto
-        expect(state.enhancementStones).toBe(5)
-        expect(state.purityStones).toBe(2)
-        const devRows = (await ledgerRows()).filter((row) => row.reason === "dev")
-        expect(devRows.reduce((total, row) => total + row.enhancementStonesDelta, 0)).toBe(5)
-        expect(devRows.reduce((total, row) => total + row.purityStonesDelta, 0)).toBe(2)
+        expect((response.body as PlayerStateDto).materials).toEqual({
+          scroll_low: 5,
+          enhancement_stone: 1,
+        })
       }, 60_000)
 
       it("stores the options of a granted item and carries them in the state", async () => {
@@ -206,16 +208,15 @@ describe("dev tools", () => {
           "an item level above the maximum",
           { items: [{ baseId: weaponBaseId, rarity: "rare", level: 16 }] },
         ],
-        ["a negative rare scroll amount", { rareScrolls: -1 }],
-        ["a rare scroll amount above the maximum", { rareScrolls: DEV_MAX_AMOUNT + 1 }],
         ["a negative amount", { gold: -5 }],
-        ["a negative enhancement stone amount", { enhancementStones: -1 }],
+        ["a negative material amount", { materials: { scroll_low: -1 } }],
         [
-          "an enhancement stone amount above the maximum",
-          { enhancementStones: DEV_MAX_AMOUNT + 1 },
+          "a material amount above the maximum",
+          { materials: { enhancement_stone: DEV_MAX_AMOUNT + 1 } },
         ],
-        ["a negative purity stone amount", { purityStones: -1 }],
-        ["a purity stone amount above the maximum", { purityStones: DEV_MAX_AMOUNT + 1 }],
+        ["a non-integer material amount", { materials: { purity_stone: 1.5 } }],
+        ["an unknown material", { materials: { scroll_mythic: 1 } }],
+        ["materials that are not an object", { materials: 5 }],
         [
           "an option of an unknown kind",
           {
@@ -294,9 +295,7 @@ describe("dev tools", () => {
         await post("/dev/player/grant", {
           gold: 900,
           diamonds: 25,
-          rareScrolls: 6,
-          enhancementStones: 7,
-          purityStones: 3,
+          materials: { scroll_medium: 6, enhancement_stone: 7, purity_stone: 3 },
           passivePoints: 4,
           heroXp: { warrior: 3000 },
           items: [
@@ -330,9 +329,7 @@ describe("dev tools", () => {
         expect(state).toEqual({ ...starting, version: versionBefore + 1 })
         expect(state.inventory).toEqual([])
         expect(state.activeRunRef).toBeNull()
-        expect(state.rareScrolls).toBe(0)
-        expect(state.enhancementStones).toBe(0)
-        expect(state.purityStones).toBe(0)
+        expect(state.materials).toEqual({})
         expect(await getState()).toEqual(state)
 
         expect(await testApp.db.select().from(items)).toEqual([])
@@ -349,6 +346,14 @@ describe("dev tools", () => {
         expect(added.every((row) => row.reason === "dev")).toBe(true)
         const removed = added.filter((row) => row.itemChange === "removed")
         expect(removed.map((row) => row.itemId).sort()).toEqual([...itemIds].sort())
+        // Feature 012: every material is zeroed by one dev entry that reverses the counts.
+        const materialReversals = added.filter((row) => Object.keys(row.materialDeltas).length > 0)
+        expect(materialReversals).toHaveLength(1)
+        expect(materialReversals[0].materialDeltas).toEqual({
+          scroll_medium: -6,
+          enhancement_stone: -7,
+          purity_stone: -3,
+        })
       }, 60_000)
 
       it("works on a fresh account and a second reset changes only the version", async () => {

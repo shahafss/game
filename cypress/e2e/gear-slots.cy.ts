@@ -7,10 +7,9 @@
  *    specs/008-gear-slots/contracts/gear-catalog.md);
  *  - a run started afterwards reports the same eight stats as the panel (the first
  *    `run:stats-changed` of the run, emitted by `RunScene.beginRun()` before `run:started`);
- *  - the "Armor" inventory filter lists the three items and no weapon or jewelry, "Jewelry" and
- *    "Weapon" list theirs, "All" lists everything.
- * The tiles carry no item name, so the filter is checked by counting tiles. The slot picker rows
- * show the catalog display name (T023).
+ *  - the inventory has a Gear and a Materials tab (feature 012 FR-010; the slot-group filter
+ *    buttons are gone): Gear lists all the items, Materials lists none of them.
+ * The slot picker rows show the catalog display name (T023).
  */
 
 import type { BridgeEventMap } from "../../src/types/events"
@@ -118,12 +117,9 @@ const ALL_SEVEN_PIECES: readonly GearPiece[] = [
   MIGHT_RING,
 ]
 
-const ARMOR_LIKE_ITEM_COUNT = 3
-const JEWELRY_ITEM_COUNT = 1
-const WEAPON_ITEM_COUNT = 1
+const GRANTED_ITEM_COUNT = 5
 
 const INVENTORY_TILE_SELECTOR = '[data-component="inventory-tiles"] [role="button"]'
-const INVENTORY_GRID_SELECTOR = '[data-component="inventory-grid"]'
 
 /** The panel's text for a stat as a number: "1.15x" -> 1.15, "5%" -> 0.05, "220" -> 220. */
 const parsePanelValue = (key: StatKey, text: string): number => {
@@ -185,10 +181,6 @@ const equipThroughSlotCard = (slotLabel: string, displayName: string): void => {
   cy.contains("span", `Select ${slotLabel}`).should("not.exist")
   // The slot now holds the item, so its empty card is gone.
   cy.get(`button[title="Equip ${slotLabel}"]`).should("not.exist")
-}
-
-const clickFilter = (label: string): void => {
-  cy.get(INVENTORY_GRID_SELECTOR).contains("button", label).click()
 }
 
 describe("Gear slots", () => {
@@ -282,7 +274,8 @@ describe("Gear slots", () => {
     })
   })
 
-  it("filters the inventory by slot group", () => {
+  // Reason: feature 012 FR-010 replaced the All/Weapon/Armor/Jewelry filter by the tabs.
+  it("switches the inventory between the Gear and Materials tabs", () => {
     cy.devGrant({
       items: [
         { baseId: "leather_cap", rarity: "common", level: 0 },
@@ -297,20 +290,14 @@ describe("Gear slots", () => {
     cy.contains("nav button", "Character").click()
     cy.get('[data-component="character-view"]').should("be.visible")
 
-    const everyItemCount = ARMOR_LIKE_ITEM_COUNT + JEWELRY_ITEM_COUNT + WEAPON_ITEM_COUNT
+    cy.get(INVENTORY_TILE_SELECTOR).should("have.length", GRANTED_ITEM_COUNT)
+    cy.get('[data-testid="inventory-tab-gear"]').should("have.attr", "aria-pressed", "true")
 
-    cy.get(INVENTORY_TILE_SELECTOR).should("have.length", everyItemCount)
+    cy.get('[data-testid="inventory-tab-materials"]').click()
+    cy.get('[data-testid="inventory-materials-empty"]').should("be.visible")
+    cy.get(INVENTORY_TILE_SELECTOR).should("not.exist")
 
-    clickFilter("Armor")
-    cy.get(INVENTORY_TILE_SELECTOR).should("have.length", ARMOR_LIKE_ITEM_COUNT)
-
-    clickFilter("Jewelry")
-    cy.get(INVENTORY_TILE_SELECTOR).should("have.length", JEWELRY_ITEM_COUNT)
-
-    clickFilter("Weapon")
-    cy.get(INVENTORY_TILE_SELECTOR).should("have.length", WEAPON_ITEM_COUNT)
-
-    clickFilter("All")
-    cy.get(INVENTORY_TILE_SELECTOR).should("have.length", everyItemCount)
+    cy.get('[data-testid="inventory-tab-gear"]').click()
+    cy.get(INVENTORY_TILE_SELECTOR).should("have.length", GRANTED_ITEM_COUNT)
   })
 })

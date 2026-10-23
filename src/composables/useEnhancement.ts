@@ -113,12 +113,12 @@ export const useEnhancement = () => {
     if (!item) reason = "item-not-found"
     else if (!isEnhanceable(item)) reason = "jewelry"
     else if (hasOptions(item)) reason = "has-options"
-    else if (!state.canAfford({ enhancementStones: 1 })) reason = "no-stone"
+    else if (!state.canAfford({}, { enhancement_stone: 1 })) reason = "no-stone"
     return {
       canEnhance: reason === undefined,
       ...(reason ? { reason } : {}),
-      stones: state.state.enhancementStones,
-      purityStones: state.state.purityStones,
+      stones: state.state.materials.enhancement_stone,
+      purityStones: state.state.materials.purity_stone,
       countChances: OPTION_COUNT_CHANCES,
       options: ITEM_OPTIONS,
     }
@@ -154,11 +154,11 @@ export const useEnhancement = () => {
     if (!item) reason = "item-not-found"
     else if (!isEnhanceable(item)) reason = "jewelry"
     else if (!hasOptions(item)) reason = "no-options"
-    else if (!state.canAfford({ purityStones: 1 })) reason = "no-purity-stone"
+    else if (!state.canAfford({}, { purity_stone: 1 })) reason = "no-purity-stone"
     return {
       canReset: reason === undefined,
       ...(reason ? { reason } : {}),
-      purityStones: state.state.purityStones,
+      purityStones: state.state.materials.purity_stone,
     }
   }
 

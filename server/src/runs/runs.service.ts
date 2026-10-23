@@ -28,8 +28,12 @@ import {
   heroXpForRun,
 } from "@/data/heroes.config"
 import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
+import {
+  highestUnlockedStageNumber,
+  materialFactor as computeMaterialFactor,
+} from "@/data/materialDrops.rules"
 import { computePassivePointsReward } from "@/data/rewards.rules"
-import { STAGES, getStageById } from "@/data/stages.config"
+import { STAGES, getStageById, stageNumberOf } from "@/data/stages.config"
 import { evaluateUnlocks, markStageCompleted } from "@/data/stages.rules"
 import type {
   AbandonRunResponse,
@@ -48,6 +52,10 @@ const SEED_BYTES = 16
 
 export { loadoutEffects }
 
+/** The below-frontier factor of a run on `stageId` for a player with these stages unlocked. */
+const materialFactorFor = (stageId: string, unlockedStages: readonly string[]): number =>
+  computeMaterialFactor(stageNumberOf(stageId), highestUnlockedStageNumber(unlockedStages))
+
 /** What an end stores for its `requestId`: the run too, so another run's end can't reuse it. */
 interface StoredEnd {
   runId: string
@@ -55,7 +63,7 @@ interface StoredEnd {
 }
 
 /** What a start stores for its `requestId`: the run, not the state (a repeat gets the current one). */
-type StartedRun = Pick<StartRunResponse, "runId" | "seed" | "loadout">
+type StartedRun = Pick<StartRunResponse, "runId" | "seed" | "loadout" | "materialFactor">
 
 // The lifecycle of a run outside loot claims and the end report: start, ping, resume and abandon
 // (contracts/player-api.md, research R6). Writes that change the player state run in one
@@ -146,7 +154,7 @@ export class RunsService {
           eq(runs.deviceKey, deviceKey)
         )
       )
-      .returning({ runId: runs.id, seed: runs.seed })
+      .returning({ runId: runs.id, seed: runs.seed, materialFactor: runs.materialFactor })
     if (resumed.length > 0) return resumed[0]
 
     const [run] = await this.db
@@ -425,6 +433,9 @@ export class RunsService {
     const runId = randomUUID()
     const seed = randomBytes(SEED_BYTES).toString("hex")
     const now = this.clock()
+    // Decided now from the locked row and stored: unlocking a stage mid-run changes nothing
+    // (feature 012, research R17).
+    const materialFactor = materialFactorFor(stage.id, state.unlockedStages)
     await tx.insert(runs).values({
       id: runId,
       accountId,
@@ -436,6 +447,7 @@ export class RunsService {
       seed,
       deviceKey,
       dev: body.dev === true,
+      materialFactor,
       startedAt: now,
       lastActivityAt: now,
     })
@@ -445,7 +457,7 @@ export class RunsService {
       .set({ selectedStageId: stage.id, selectedDifficulty: body.difficulty })
       .where(eq(playerStates.accountId, accountId))
     await this.playerState.bumpVersion(tx, accountId)
-    return { runId, seed, loadout }
+    return { runId, seed, loadout, materialFactor }
   }
 
   // The hero's equipped items and the stats they give, as of now. Never changes afterwards.

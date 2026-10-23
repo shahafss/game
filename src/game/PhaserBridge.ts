@@ -152,6 +152,7 @@ class PhaserBridge {
     stageId: StageId
     difficulty: Difficulty
     seed: string
+    materialFactor?: number
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
   }): void {
@@ -161,6 +162,7 @@ class PhaserBridge {
       stageId: event.stageId,
       difficulty: event.difficulty,
       seed: event.seed,
+      materialFactor: event.materialFactor,
       waveCount: stage?.waveCount,
       resumeSnapshot: event.resumeSnapshot,
       equippedWeapon: event.equippedWeapon,

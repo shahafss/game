@@ -14,7 +14,8 @@ import type {
   PlayerActionResponse,
   PlayerStateDto,
 } from "@/types/api"
-import type { Item } from "@/types/item"
+import type { Item, Rarity } from "@/types/item"
+import { scrollMaterialFor } from "@/data/materials.rules"
 import {
   buildPlayerStateDto,
   resetPlayerState,
@@ -76,7 +77,7 @@ describe("useUpgrade().upgradeItem", () => {
           previousLevel: 3,
           newLevel: 4,
           leveledDown: false,
-          spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+          spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
         }
       )
     )
@@ -91,7 +92,7 @@ describe("useUpgrade().upgradeItem", () => {
       itemId: "sword-1",
       previousLevel: 3,
       newLevel: 4,
-      spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+      spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
     })
     const game = useGameState()
     expect(game.state.diamonds).toBe(8)
@@ -112,7 +113,7 @@ describe("useUpgrade().upgradeItem", () => {
           previousLevel: 3,
           newLevel: 2,
           leveledDown: true,
-          spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+          spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
         }
       )
     )
@@ -124,7 +125,7 @@ describe("useUpgrade().upgradeItem", () => {
       previousLevel: 3,
       newLevel: 2,
       leveledDown: true,
-      spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+      spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
     })
     expect(useGameState().findItem(toItemId("sword-1"))?.level).toBe(2)
   })
@@ -234,12 +235,17 @@ describe("useUpgrade().dismantleItem", () => {
   })
 })
 
-// Feature 010 T007: the preview reads the per-level table (gold, diamonds, rare scrolls, success
+// Feature 010 T007: the preview reads the per-level table (gold, diamonds, scrolls of the item's rank, success
 // chance, level-drop chance) and names every missing material. It replaces the diamond-only
 // bracket preview ({ diamondCost, demoteOnFailure }).
 describe("useUpgrade().previewUpgrade", () => {
   it("shows the step's cost and odds before confirming (FR-005)", () => {
-    seedPlayerState({ gold: 910, diamonds: 6, inventory: [makeSword({ level: 7 })] })
+    seedPlayerState({
+      gold: 910,
+      diamonds: 6,
+      materials: { scroll_low: 2 },
+      inventory: [makeSword({ level: 7 })],
+    })
 
     const preview = useUpgrade().previewUpgrade(toItemId("sword-1"))
 
@@ -249,7 +255,9 @@ describe("useUpgrade().previewUpgrade", () => {
       nextLevel: 8,
       gold: 910,
       diamonds: 6,
-      rareScrolls: 0,
+      scrolls: 2,
+      scrollMaterial: "scroll_low",
+      ownedScrolls: 2,
       successChance: 0.55,
       levelDropChance: 0.15,
       missing: [],
@@ -257,7 +265,12 @@ describe("useUpgrade().previewUpgrade", () => {
   })
 
   it("names the one missing material", () => {
-    seedPlayerState({ gold: 900, diamonds: 6, inventory: [makeSword({ level: 7 })] })
+    seedPlayerState({
+      gold: 900,
+      diamonds: 6,
+      materials: { scroll_low: 2 },
+      inventory: [makeSword({ level: 7 })],
+    })
 
     expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
       canAttempt: false,
@@ -266,12 +279,12 @@ describe("useUpgrade().previewUpgrade", () => {
     })
   })
 
-  it("names gold and diamonds with nothing, and lists scrolls only when the step needs them", () => {
+  it("names gold, diamonds and scrolls with nothing, every step needing scrolls (feature 012 FR-003)", () => {
     seedPlayerState({ inventory: [makeSword({ level: 7 })] })
 
     expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
       canAttempt: false,
-      missing: ["gold", "diamonds"],
+      missing: ["gold", "diamonds", "scrolls"],
     })
   })
 
@@ -281,8 +294,42 @@ describe("useUpgrade().previewUpgrade", () => {
     expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
       canAttempt: false,
       reason: "insufficient-scrolls",
-      rareScrolls: 1,
-      missing: ["rareScrolls"],
+      scrolls: 3,
+      scrollMaterial: "scroll_low",
+      ownedScrolls: 0,
+      missing: ["scrolls"],
+    })
+  })
+
+  // Feature 012 T006 (FR-002): only scrolls of the item's own rank count.
+  it("does not count scrolls of another rank", () => {
+    seedPlayerState({
+      gold: 1750,
+      diamonds: 14,
+      materials: { scroll_medium: 5, scroll_high: 5, scroll_highest: 5 },
+      inventory: [makeSword({ level: 10 })],
+    })
+
+    expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
+      canAttempt: false,
+      missing: ["scrolls"],
+      ownedScrolls: 0,
+    })
+  })
+
+  it("counts the scrolls of a rare item's rank", () => {
+    seedPlayerState({
+      gold: 1750,
+      diamonds: 14,
+      materials: { scroll_medium: 3 },
+      inventory: [makeSword({ level: 10, rarity: "rare" })],
+    })
+
+    expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
+      canAttempt: true,
+      scrollMaterial: "scroll_medium",
+      ownedScrolls: 3,
+      missing: [],
     })
   })
 
@@ -290,7 +337,7 @@ describe("useUpgrade().previewUpgrade", () => {
     seedPlayerState({
       gold: 1750,
       diamonds: 14,
-      rareScrolls: 1,
+      materials: { scroll_low: 3 },
       inventory: [makeSword({ level: 10 })],
     })
 
@@ -301,7 +348,12 @@ describe("useUpgrade().previewUpgrade", () => {
   })
 
   it("reports the diamonds as the reason when only they are short", () => {
-    seedPlayerState({ gold: 910, diamonds: 1, inventory: [makeSword({ level: 7 })] })
+    seedPlayerState({
+      gold: 910,
+      diamonds: 1,
+      materials: { scroll_low: 2 },
+      inventory: [makeSword({ level: 7 })],
+    })
 
     expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
       reason: "insufficient-diamonds",
@@ -309,11 +361,79 @@ describe("useUpgrade().previewUpgrade", () => {
     })
   })
 
+  // Feature 012 T009 (FR-004, US1 AC1, AC3, AC5, AC6): guarding. The missing text names the rank.
+  it.each<[string, Rarity, number, number, string]>([
+    ["1 short with some owned", "rare", 10, 2, "Needs 1 more Medium scroll"],
+    ["none owned, 1 needed", "legendary", 4, 0, "Needs a Highest scroll"],
+    ["none owned, 2 needed", "epic", 9, 0, "Needs 2 more High scrolls"],
+    ["none owned, 3 needed", "common", 14, 0, "Needs 3 more Low scrolls"],
+  ])("names the rank of a short scroll: %s", (_label, rarity, level, owned, text) => {
+    const material = scrollMaterialFor(rarity)
+    seedPlayerState({
+      gold: 100_000,
+      diamonds: 1_000,
+      materials: owned > 0 ? { [material]: owned } : {},
+      inventory: [makeSword({ level, rarity })],
+    })
+
+    expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
+      canAttempt: false,
+      reason: "insufficient-scrolls",
+      scrollMaterial: material,
+      ownedScrolls: owned,
+      missingText: text,
+    })
+  })
+
+  it("joins every missing material in one text", () => {
+    seedPlayerState({ gold: 100, diamonds: 0, inventory: [makeSword({ level: 7 })] })
+
+    expect(useUpgrade().previewUpgrade(toItemId("sword-1"))?.missingText).toBe(
+      "Needs 810 more gold, 6 more diamonds, 2 more Low scrolls"
+    )
+  })
+
+  it("has no missing text when the attempt is affordable", () => {
+    seedPlayerState({
+      gold: 70,
+      materials: { scroll_low: 1 },
+      inventory: [makeSword({ level: 0 })],
+    })
+
+    expect(useUpgrade().previewUpgrade(toItemId("sword-1"))).toMatchObject({
+      canAttempt: true,
+      missingText: "",
+    })
+  })
+
+  it("a common item at +0 can attempt with 1 Low scroll and cannot with 0 (AC5)", () => {
+    seedPlayerState({
+      gold: 70,
+      materials: { scroll_low: 1 },
+      inventory: [makeSword({ level: 0 })],
+    })
+    expect(useUpgrade().previewUpgrade(toItemId("sword-1"))?.canAttempt).toBe(true)
+
+    seedPlayerState({ gold: 70, inventory: [makeSword({ level: 0 })] })
+    expect(useUpgrade().previewUpgrade(toItemId("sword-1"))?.canAttempt).toBe(false)
+  })
+
+  it("costs 1, 2 and 3 scrolls at +4, +9 and +14 (AC6)", () => {
+    for (const [level, cost] of [
+      [4, 1],
+      [9, 2],
+      [14, 3],
+    ] as const) {
+      seedPlayerState({ inventory: [makeSword({ level })] })
+      expect(useUpgrade().previewUpgrade(toItemId("sword-1"))?.scrolls).toBe(cost)
+    }
+  })
+
   it("says max-level at +15", () => {
     seedPlayerState({
       gold: 9999,
       diamonds: 99,
-      rareScrolls: 9,
+      materials: { scroll_low: 9 },
       inventory: [makeSword({ level: 15 })],
     })
 

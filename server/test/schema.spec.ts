@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { sql } from "drizzle-orm"
 import { randomUUID } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { PGlite } from "@electric-sql/pglite"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import { createTestDb, type TestDb } from "./helpers/testDb"
 
@@ -282,32 +285,15 @@ describe("player-state schema invariants (feature 007)", () => {
       await expectViolation(insertState(accountId, overrides), CHECK_VIOLATION)
     })
 
-    // Feature 010 T003: rare scrolls are a balance like gold and diamonds.
-    it("defaults rare_scrolls to 0 and refuses -1", async () => {
-      const accountId = await insertGuest()
-      await insertState(accountId)
-      const result = await testDb.db.execute(sql`SELECT rare_scrolls FROM player_states`)
-      expect((result.rows[0] as { rare_scrolls: number }).rare_scrolls).toBe(0)
-      await expectViolation(
-        testDb.db.execute(sql`UPDATE player_states SET rare_scrolls = -1`),
-        CHECK_VIOLATION
-      )
-    })
-
-    // Feature 011 T005: both stone balances work like rare scrolls.
-    it.each([["enhancement_stones"], ["purity_stones"]])(
-      "defaults %s to 0 and refuses -1",
+    // Feature 012 T004: the three counters moved to player_materials (migration 0004).
+    it.each([["rare_scrolls"], ["enhancement_stones"], ["purity_stones"]])(
+      "has no %s column any more",
       async (column) => {
-        const accountId = await insertGuest()
-        await insertState(accountId)
         const result = await testDb.db.execute(
-          sql.raw(`SELECT ${column} AS balance FROM player_states`)
+          sql`SELECT column_name FROM information_schema.columns
+              WHERE table_name = 'player_states' AND column_name = ${column}`
         )
-        expect((result.rows[0] as { balance: number }).balance).toBe(0)
-        await expectViolation(
-          testDb.db.execute(sql.raw(`UPDATE player_states SET ${column} = -1`)),
-          CHECK_VIOLATION
-        )
+        expect(result.rows).toHaveLength(0)
       }
     )
 
@@ -476,6 +462,13 @@ describe("player-state schema invariants (feature 007)", () => {
     })
 
     // Feature 011 T005: stones that drop from enemies have their own claim kinds.
+    it("accepts the scroll claim kind (feature 012)", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId, { kind: "scroll", claimKey: 0 })
+      expect(await count("run_claims")).toBe(1)
+    })
+
     it("accepts the stone and purity claim kinds", async () => {
       const accountId = await insertGuest()
       const runId = await insertRun(accountId)
@@ -507,6 +500,167 @@ describe("player-state schema invariants (feature 007)", () => {
     })
   })
 
+  // Feature 012 T004 (research R3, R4, R17).
+  describe("player_materials", () => {
+    const insertMaterial = (accountId: string, material: string, materialCount: number) =>
+      testDb.db.execute(
+        sql`INSERT INTO player_materials (account_id, material, count)
+            VALUES (${accountId}, ${material}, ${materialCount})`
+      )
+
+    it("keeps one row per account and material", async () => {
+      const accountId = await insertGuest()
+      await insertMaterial(accountId, "scroll_low", 1)
+      await insertMaterial(accountId, "scroll_medium", 1)
+      await expectViolation(insertMaterial(accountId, "scroll_low", 2), UNIQUE_VIOLATION)
+      expect(await count("player_materials")).toBe(2)
+    })
+
+    it("refuses a negative count", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertMaterial(accountId, "scroll_low", -1), CHECK_VIOLATION)
+    })
+
+    it("refuses an unknown material", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertMaterial(accountId, "scroll_mythic", 1), CHECK_VIOLATION)
+    })
+
+    it("accepts the six material ids", async () => {
+      const accountId = await insertGuest()
+      for (const material of [
+        "scroll_low",
+        "scroll_medium",
+        "scroll_high",
+        "scroll_highest",
+        "enhancement_stone",
+        "purity_stone",
+      ]) {
+        await insertMaterial(accountId, material, 3)
+      }
+      expect(await count("player_materials")).toBe(6)
+    })
+
+    it("is removed with its account", async () => {
+      const accountId = await insertGuest()
+      await insertMaterial(accountId, "scroll_low", 1)
+      await testDb.db.execute(sql`DELETE FROM accounts WHERE id = ${accountId}`)
+      expect(await count("player_materials")).toBe(0)
+    })
+
+    it("has no hero column: materials belong to the account (FR-015)", async () => {
+      const result = await testDb.db.execute(
+        sql`SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'player_materials' ORDER BY column_name`
+      )
+      expect(result.rows.map((row) => (row as { column_name: string }).column_name)).toEqual([
+        "account_id",
+        "count",
+        "material",
+      ])
+    })
+  })
+
+  describe("runs.material_factor", () => {
+    const insertRunWithFactor = (accountId: string, factor: number) =>
+      testDb.db.execute(
+        sql`INSERT INTO runs (account_id, status, hero_id, loadout, stage_id, difficulty, seed,
+              device_key, dev, started_at, last_activity_at, material_factor)
+            VALUES (${accountId}, 'ended', 'warrior', '{}'::jsonb, 'stage_1', 'normal',
+              '00112233445566778899aabbccddeeff', ${randomUUID()}, false, ${NOW}, ${NOW}, ${factor})`
+      )
+
+    it("defaults to 1", async () => {
+      const accountId = await insertGuest()
+      await insertRun(accountId)
+      const result = await testDb.db.execute(sql`SELECT material_factor FROM runs`)
+      expect(result.rows[0]).toMatchObject({ material_factor: 1 })
+    })
+
+    it("refuses 0.05 and 1.5 and accepts the bounds", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertRunWithFactor(accountId, 0.05), CHECK_VIOLATION)
+      await expectViolation(insertRunWithFactor(accountId, 1.5), CHECK_VIOLATION)
+      await insertRunWithFactor(accountId, 0.1)
+      await insertRunWithFactor(accountId, 1)
+      expect(await count("runs")).toBe(2)
+    })
+  })
+
+  describe("migration 0004 (feature 012)", () => {
+    const drizzleDirectory = join(__dirname, "..", "drizzle")
+
+    // Applies the migration files 0000 to 0003 first, then 0004, the way a deployed database
+    // gets them, so old balances exist when 0004 runs.
+    const applyMigration = async (client: PGlite, prefix: string): Promise<void> => {
+      const journal = JSON.parse(
+        readFileSync(join(drizzleDirectory, "meta", "_journal.json"), "utf8")
+      ) as { entries: { tag: string }[] }
+      for (const entry of journal.entries.filter((item) => item.tag.startsWith(prefix))) {
+        const text = readFileSync(join(drizzleDirectory, `${entry.tag}.sql`), "utf8")
+        for (const statement of text.split("--> statement-breakpoint")) {
+          if (statement.trim()) await client.exec(statement)
+        }
+      }
+    }
+
+    it("writes off old balances with one materials_reset entry and starts materials empty", async () => {
+      const client = new PGlite()
+      try {
+        for (const prefix of ["0000", "0001", "0002", "0003"]) await applyMigration(client, prefix)
+        const insertAccount = async (
+          scrolls: number,
+          enhancementStones: number,
+          purityStones: number
+        ): Promise<string> => {
+          const account = await client.query<{ id: string }>(
+            `INSERT INTO accounts (kind, created_at) VALUES ('guest', '${NOW}') RETURNING id`
+          )
+          const id = account.rows[0].id
+          await client.exec(
+            `INSERT INTO player_states (account_id, gold, diamonds, rare_scrolls, enhancement_stones,
+               purity_stones, passive_points, highest_wave, selected_hero_id, selected_stage_id,
+               selected_difficulty, unlocked_stages, hero_progression, skill_tree, updated_at)
+             VALUES ('${id}', 0, 0, ${scrolls}, ${enhancementStones}, ${purityStones}, 0, 0,
+               'warrior', 'stage_1', 'normal', '["stage_1"]'::jsonb, '{}'::jsonb, '{}'::jsonb, '${NOW}')`
+          )
+          return id
+        }
+        const withBalances = await insertAccount(4, 2, 0)
+        const withoutBalances = await insertAccount(0, 0, 0)
+
+        await applyMigration(client, "0004")
+
+        const entries = await client.query<Record<string, unknown>>(
+          `SELECT * FROM ledger_entries WHERE reason = 'materials_reset' ORDER BY id`
+        )
+        expect(entries.rows).toHaveLength(1)
+        expect(entries.rows[0]).toMatchObject({
+          account_id: withBalances,
+          rare_scrolls_delta: -4,
+          enhancement_stones_delta: -2,
+          purity_stones_delta: 0,
+          gold_delta: 0,
+          diamonds_delta: 0,
+          passive_points_delta: 0,
+          details: { feature: "012" },
+          material_deltas: {},
+        })
+        expect(entries.rows.map((row) => row.account_id)).not.toContain(withoutBalances)
+        const materials = await client.query(`SELECT * FROM player_materials`)
+        expect(materials.rows).toHaveLength(0)
+        const columns = await client.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_name = 'player_states' AND column_name IN
+             ('rare_scrolls','enhancement_stones','purity_stones')`
+        )
+        expect(columns.rows).toHaveLength(0)
+      } finally {
+        await client.close()
+      }
+    })
+  })
+
   describe("ledger_entries", () => {
     it("accepts every allowed reason and item change", async () => {
       const accountId = await insertGuest()
@@ -521,6 +675,7 @@ describe("player-state schema invariants (feature 007)", () => {
         "dev",
         "enhance",
         "reset_options",
+        "materials_reset",
       ]) {
         await insertLedger(accountId, { reason })
       }
@@ -536,27 +691,31 @@ describe("player-state schema invariants (feature 007)", () => {
       ]) {
         await insertLedger(accountId, { itemChange, itemId: randomUUID() })
       }
-      // Feature 011 added two reasons (enhance, reset_options) and two item changes.
-      expect(await count("ledger_entries")).toBe(18)
+      // Feature 011 added two reasons (enhance, reset_options) and two item changes; 012 added
+      // materials_reset.
+      expect(await count("ledger_entries")).toBe(19)
     })
 
-    it("defaults both stone deltas to 0", async () => {
+    it("keeps the three history delta columns, defaulting to 0", async () => {
       const accountId = await insertGuest()
       await insertLedger(accountId)
       const result = await testDb.db.execute(
-        sql`SELECT enhancement_stones_delta, purity_stones_delta FROM ledger_entries`
+        sql`SELECT rare_scrolls_delta, enhancement_stones_delta, purity_stones_delta
+            FROM ledger_entries`
       )
       expect(result.rows[0]).toMatchObject({
+        rare_scrolls_delta: 0,
         enhancement_stones_delta: 0,
         purity_stones_delta: 0,
       })
     })
 
-    it("defaults rare_scrolls_delta to 0", async () => {
+    // Feature 012 T004
+    it("defaults material_deltas to {}", async () => {
       const accountId = await insertGuest()
       await insertLedger(accountId)
-      const result = await testDb.db.execute(sql`SELECT rare_scrolls_delta FROM ledger_entries`)
-      expect((result.rows[0] as { rare_scrolls_delta: number }).rare_scrolls_delta).toBe(0)
+      const result = await testDb.db.execute(sql`SELECT material_deltas FROM ledger_entries`)
+      expect(result.rows[0]).toMatchObject({ material_deltas: {} })
     })
 
     it("rejects an unknown reason and item change", async () => {

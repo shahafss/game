@@ -8,6 +8,8 @@ import type { HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { ActiveRunRefDto, PlayerStateDto } from "@/types/api"
 import type { Difficulty } from "@/types/stages"
+import type { MaterialCounts, MaterialId } from "@/types/material"
+import { MATERIAL_IDS } from "@/data/materials.config"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import type { HeroEquipment } from "@/data/equipment.rules"
 import { getHeroConfig, heroLevelBonusFromXp, DEFAULT_HERO_ID } from "@/data/heroes.config"
@@ -24,9 +26,8 @@ import { useConnection } from "@/composables/useConnection"
 interface GameStateContainer {
   gold: number
   diamonds: number
-  rareScrolls: number
-  enhancementStones: number
-  purityStones: number
+  /** Scrolls by rank and the two stones; all six keys are always present (feature 012). */
+  materials: Record<MaterialId, number>
   passivePoints: number
   inventory: Item[]
   /** heroId → slot → itemId. Inventory is global; loadouts are per-hero. */
@@ -49,9 +50,7 @@ interface GameStateContainer {
 interface GameStateSnapshot {
   gold: number
   diamonds: number
-  rareScrolls: number
-  enhancementStones: number
-  purityStones: number
+  materials: Record<MaterialId, number>
   passivePoints: number
   inventory: Item[]
   /** Current hero's equipped slots — kept flat for Phaser/bridge consumers. */
@@ -71,13 +70,18 @@ interface GameStateSnapshot {
 
 type Listener = (snapshot: GameStateSnapshot) => void
 
+/** All six materials at 0. */
+const blankMaterials = (): Record<MaterialId, number> => {
+  const counts = {} as Record<MaterialId, number>
+  for (const material of MATERIAL_IDS) counts[material] = 0
+  return counts
+}
+
 /** A new account's state, before the server has said anything. */
 const createBlankState = (): GameStateContainer => ({
   gold: 0,
   diamonds: 0,
-  rareScrolls: 0,
-  enhancementStones: 0,
-  purityStones: 0,
+  materials: blankMaterials(),
   passivePoints: 0,
   inventory: [],
   heroEquipment: {},
@@ -136,9 +140,7 @@ const toSnapshot = (): GameStateSnapshot => {
   return {
     gold: state.gold,
     diamonds: state.diamonds,
-    rareScrolls: state.rareScrolls,
-    enhancementStones: state.enhancementStones,
-    purityStones: state.purityStones,
+    materials: { ...state.materials },
     passivePoints: state.passivePoints,
     inventory,
     equipped,
@@ -315,9 +317,11 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
   lastAppliedVersion = dto.version
   state.gold = dto.gold
   state.diamonds = dto.diamonds
-  state.rareScrolls = dto.rareScrolls
-  state.enhancementStones = dto.enhancementStones
-  state.purityStones = dto.purityStones
+  for (const material of MATERIAL_IDS) {
+    const count = dto.materials[material] ?? 0
+    // Idempotent: a repeat of the same state touches nothing (Reactivity Hygiene).
+    if (state.materials[material] !== count) state.materials[material] = count
+  }
   state.passivePoints = dto.passivePoints
   state.highestWave = dto.highestWave
   state.hasProgress = dto.hasProgress
@@ -423,19 +427,11 @@ export const restoreServerEquipment = (): void => {
 export const findItem = (itemId: ItemId): Item | undefined =>
   state.inventory.find((item) => item.id === itemId)
 
-export const canAfford = (delta: CurrencyDelta): boolean => {
+export const canAfford = (delta: CurrencyDelta, materials: MaterialCounts = {}): boolean => {
   const goldCost = delta.gold ?? 0
   const diamondCost = delta.diamonds ?? 0
-  const scrollCost = delta.rareScrolls ?? 0
-  const stoneCost = delta.enhancementStones ?? 0
-  const purityStoneCost = delta.purityStones ?? 0
-  return (
-    state.gold >= goldCost &&
-    state.diamonds >= diamondCost &&
-    state.rareScrolls >= scrollCost &&
-    state.enhancementStones >= stoneCost &&
-    state.purityStones >= purityStoneCost
-  )
+  if (state.gold < goldCost || state.diamonds < diamondCost) return false
+  return MATERIAL_IDS.every((material) => state.materials[material] >= (materials[material] ?? 0))
 }
 
 export const findItemOwner = (itemId: ItemId): string | null => {
@@ -461,9 +457,7 @@ export const mergeRunGrant = (
   items: Item[],
   gold: number,
   diamonds: number,
-  rareScrolls: number,
-  enhancementStones: number,
-  purityStones: number
+  materials: MaterialCounts
 ): void => {
   for (const item of items) {
     if (state.inventory.some((owned) => owned.id === item.id)) continue
@@ -474,9 +468,9 @@ export const mergeRunGrant = (
   }
   state.gold = clampAtZero(state.gold + gold)
   state.diamonds = clampAtZero(state.diamonds + diamonds)
-  state.rareScrolls = clampAtZero(state.rareScrolls + rareScrolls)
-  state.enhancementStones = clampAtZero(state.enhancementStones + enhancementStones)
-  state.purityStones = clampAtZero(state.purityStones + purityStones)
+  for (const material of MATERIAL_IDS) {
+    state.materials[material] = clampAtZero(state.materials[material] + (materials[material] ?? 0))
+  }
 }
 
 /** The run snapshot the lobby offers to resume (kept in step with the local run record). */

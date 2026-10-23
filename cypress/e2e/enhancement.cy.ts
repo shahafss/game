@@ -46,8 +46,7 @@ describe("Blacksmith: Enhance and Reset", () => {
     cy.newGuestSession()
     cy.devGrant({
       gold: START_GOLD,
-      enhancementStones: START_STONES,
-      purityStones: START_PURITY_STONES,
+      materials: { enhancement_stone: START_STONES, purity_stone: START_PURITY_STONES },
       items: [
         { baseId: "plate_helm", rarity: "common" },
         { baseId: "dex_ring", rarity: "common" },
@@ -93,7 +92,7 @@ describe("Blacksmith: Enhance and Reset", () => {
           .and("have.attr", "data-option-count", String(optionCount))
         waitForPlayerState(
           (state) =>
-            state.enhancementStones === START_STONES - 1 &&
+            (state.materials.enhancement_stone ?? 0) === START_STONES - 1 &&
             state.inventory.some((item) => item.options?.length === optionCount),
           "one stone spent and the helmet's options stored"
         )
@@ -130,8 +129,8 @@ describe("Blacksmith: Enhance and Reset", () => {
     cy.get('[data-testid="enhance-button"]').should("not.be.disabled")
     waitForPlayerState(
       (state) =>
-        state.purityStones === START_PURITY_STONES - 1 &&
-        state.enhancementStones === START_STONES - 1 &&
+        (state.materials.purity_stone ?? 0) === START_PURITY_STONES - 1 &&
+        (state.materials.enhancement_stone ?? 0) === START_STONES - 1 &&
         state.inventory.every((item) => (item.options?.length ?? 0) === 0),
       "one Purity Stone spent and no options left"
     )
@@ -174,7 +173,7 @@ describe("Earning a stone in a run", () => {
 
     // A stone at the hero is collected at once; the server grants it through one claim.
     cy.spawnLoot("stone", 0, 0)
-    waitForPlayerState((state) => state.enhancementStones === 1, "one Enhancement Stone")
+    waitForPlayerState((state) => (state.materials.enhancement_stone ?? 0) === 1, "one Enhancement Stone")
 
     cy.get('[data-testid="hud-pause"]').click()
     let ended: Promise<BridgeEventMap["run:ended"]>
@@ -198,7 +197,7 @@ describe("Earning a stone in a run", () => {
     cy.get('[data-testid="mode-enhance"]').click()
     cy.get('[data-testid="enhance-stone-count"]').should("have.text", "Enhancement Stones: 1")
     waitForPlayerState(
-      (state) => state.enhancementStones === 1 && state.activeRunRef === null,
+      (state) => (state.materials.enhancement_stone ?? 0) === 1 && state.activeRunRef === null,
       "exactly one stone and no active run"
     )
   })

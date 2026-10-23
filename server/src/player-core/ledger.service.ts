@@ -1,10 +1,13 @@
 import { Inject, Injectable } from "@nestjs/common"
 import { and, eq, gte, sql } from "drizzle-orm"
+import { MATERIAL_IDS } from "@/data/materials.config"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import { apiError } from "../common/api-error"
 import { CLOCK } from "../common/clock"
 import type { Clock } from "../common/clock"
 import type { Database } from "../db/db.module"
-import { ledgerEntries, playerStates } from "../db/schema"
+import { notEnoughScrollsMessage } from "./material-messages"
+import { ledgerEntries, playerMaterials, playerStates } from "../db/schema"
 import type { LedgerItemChange, LedgerReason } from "../db/schema"
 
 /** Where a ledger entry came from: the run, the request and the item it belongs to. */
@@ -19,10 +22,9 @@ export interface LedgerRefs {
 export interface CurrencyChange {
   gold?: number
   diamonds?: number
-  rareScrolls?: number
-  enhancementStones?: number
-  purityStones?: number
   passivePoints?: number
+  /** Signed material deltas (feature 012). */
+  materials?: MaterialCounts
 }
 
 export interface LedgerEntryInput extends LedgerRefs {
@@ -30,18 +32,14 @@ export interface LedgerEntryInput extends LedgerRefs {
   reason: LedgerReason
   goldDelta?: number
   diamondsDelta?: number
-  rareScrollsDelta?: number
-  enhancementStonesDelta?: number
-  purityStonesDelta?: number
   passivePointsDelta?: number
+  /** Signed material deltas (feature 012, research R3). */
+  materials?: MaterialCounts
 }
 
 export interface Balances {
   gold: number
   diamonds: number
-  rareScrolls: number
-  enhancementStones: number
-  purityStones: number
   passivePoints: number
 }
 
@@ -66,10 +64,8 @@ export class LedgerService {
         accountId: entry.accountId,
         goldDelta: entry.goldDelta ?? 0,
         diamondsDelta: entry.diamondsDelta ?? 0,
-        rareScrollsDelta: entry.rareScrollsDelta ?? 0,
-        enhancementStonesDelta: entry.enhancementStonesDelta ?? 0,
-        purityStonesDelta: entry.purityStonesDelta ?? 0,
         passivePointsDelta: entry.passivePointsDelta ?? 0,
+        materialDeltas: nonZeroMaterials(entry.materials),
         itemId: entry.itemId ?? null,
         itemChange: entry.itemChange ?? null,
         reason: entry.reason,
@@ -95,10 +91,8 @@ export class LedgerService {
         reason,
         goldDelta: delta.gold ?? 0,
         diamondsDelta: delta.diamonds ?? 0,
-        rareScrollsDelta: delta.rareScrolls ?? 0,
-        enhancementStonesDelta: delta.enhancementStones ?? 0,
-        purityStonesDelta: delta.purityStones ?? 0,
         passivePointsDelta: delta.passivePoints ?? 0,
+        materials: delta.materials,
         ...refs,
       },
     ])
@@ -106,9 +100,6 @@ export class LedgerService {
       .select({
         gold: playerStates.gold,
         diamonds: playerStates.diamonds,
-        rareScrolls: playerStates.rareScrolls,
-        enhancementStones: playerStates.enhancementStones,
-        purityStones: playerStates.purityStones,
         passivePoints: playerStates.passivePoints,
       })
       .from(playerStates)
@@ -119,18 +110,14 @@ export class LedgerService {
   private async applyToState(tx: Database, entry: LedgerEntryInput): Promise<void> {
     const goldDelta = entry.goldDelta ?? 0
     const diamondsDelta = entry.diamondsDelta ?? 0
-    const rareScrollsDelta = entry.rareScrollsDelta ?? 0
-    const enhancementStonesDelta = entry.enhancementStonesDelta ?? 0
-    const purityStonesDelta = entry.purityStonesDelta ?? 0
+    const materialDeltas = nonZeroMaterials(entry.materials)
     const passivePointsDelta = entry.passivePointsDelta ?? 0
     const marksProgress = entry.reason !== "account_created"
     const changesBalances =
       goldDelta !== 0 ||
       diamondsDelta !== 0 ||
-      rareScrollsDelta !== 0 ||
-      enhancementStonesDelta !== 0 ||
-      purityStonesDelta !== 0 ||
-      passivePointsDelta !== 0
+      passivePointsDelta !== 0 ||
+      Object.keys(materialDeltas).length > 0
     if (!marksProgress && !changesBalances) return
 
     const now = this.clock()
@@ -140,9 +127,6 @@ export class LedgerService {
       .set({
         gold: sql`${playerStates.gold} + ${goldDelta}`,
         diamonds: sql`${playerStates.diamonds} + ${diamondsDelta}`,
-        rareScrolls: sql`${playerStates.rareScrolls} + ${rareScrollsDelta}`,
-        enhancementStones: sql`${playerStates.enhancementStones} + ${enhancementStonesDelta}`,
-        purityStones: sql`${playerStates.purityStones} + ${purityStonesDelta}`,
         passivePoints: sql`${playerStates.passivePoints} + ${passivePointsDelta}`,
         progressedAt: marksProgress
           ? sql`coalesce(${playerStates.progressedAt}, ${now.toISOString()}::timestamptz)`
@@ -154,29 +138,61 @@ export class LedgerService {
           eq(playerStates.accountId, entry.accountId),
           gte(sql`${playerStates.gold} + ${goldDelta}`, 0),
           gte(sql`${playerStates.diamonds} + ${diamondsDelta}`, 0),
-          gte(sql`${playerStates.rareScrolls} + ${rareScrollsDelta}`, 0),
-          gte(sql`${playerStates.enhancementStones} + ${enhancementStonesDelta}`, 0),
-          gte(sql`${playerStates.purityStones} + ${purityStonesDelta}`, 0),
           gte(sql`${playerStates.passivePoints} + ${passivePointsDelta}`, 0)
         )
       )
       .returning({ accountId: playerStates.accountId })
-    if (updated.length > 0) return
+    if (updated.length === 0) {
+      await this.explainRefusal(
+        tx,
+        entry.accountId,
+        { gold: goldDelta, diamonds: diamondsDelta, passivePoints: passivePointsDelta },
+        materialDeltas
+      )
+    }
+    await this.applyMaterials(tx, entry.accountId, materialDeltas)
+  }
 
-    await this.explainRefusal(tx, entry.accountId, {
-      gold: goldDelta,
-      diamonds: diamondsDelta,
-      rareScrolls: rareScrollsDelta,
-      enhancementStones: enhancementStonesDelta,
-      purityStones: purityStonesDelta,
-      passivePoints: passivePointsDelta,
-    })
+  // Research R3: in MATERIAL_IDS order, a gain is an upsert and a loss is a conditional update, so
+  // a count can never go below zero. A refusal throws and the caller's transaction rolls back the
+  // whole entry (gold, diamonds and every other material included).
+  private async applyMaterials(
+    tx: Database,
+    accountId: string,
+    deltas: MaterialCounts
+  ): Promise<void> {
+    for (const material of MATERIAL_IDS) {
+      const delta = deltas[material] ?? 0
+      if (delta > 0) {
+        await tx
+          .insert(playerMaterials)
+          .values({ accountId, material, count: delta })
+          .onConflictDoUpdate({
+            target: [playerMaterials.accountId, playerMaterials.material],
+            set: { count: sql`${playerMaterials.count} + ${delta}` },
+          })
+      } else if (delta < 0) {
+        const updated = await tx
+          .update(playerMaterials)
+          .set({ count: sql`${playerMaterials.count} + ${delta}` })
+          .where(
+            and(
+              eq(playerMaterials.accountId, accountId),
+              eq(playerMaterials.material, material),
+              gte(sql`${playerMaterials.count} + ${delta}`, 0)
+            )
+          )
+          .returning({ material: playerMaterials.material })
+        if (updated.length === 0) throw materialRefusal(material, -delta)
+      }
+    }
   }
 
   private async explainRefusal(
     tx: Database,
     accountId: string,
-    delta: Required<CurrencyChange>
+    delta: { gold: number; diamonds: number; passivePoints: number },
+    materialDeltas: MaterialCounts
   ): Promise<never> {
     const [state] = await tx
       .select()
@@ -189,14 +205,14 @@ export class LedgerService {
     if (state.diamonds + delta.diamonds < 0) {
       return apiError(409, "NOT_ENOUGH_DIAMONDS", "Not enough diamonds.")
     }
-    if (state.rareScrolls + delta.rareScrolls < 0) {
-      return apiError(409, "NOT_ENOUGH_SCROLLS", "Not enough rare scrolls.")
-    }
-    if (state.enhancementStones + delta.enhancementStones < 0) {
-      return apiError(409, "NOT_ENOUGH_STONES", "You need an Enhancement Stone.")
-    }
-    if (state.purityStones + delta.purityStones < 0) {
-      return apiError(409, "NOT_ENOUGH_PURITY_STONES", "You need a Purity Stone.")
+    const owned = await tx
+      .select({ material: playerMaterials.material, count: playerMaterials.count })
+      .from(playerMaterials)
+      .where(eq(playerMaterials.accountId, accountId))
+    for (const material of MATERIAL_IDS) {
+      const delta = materialDeltas[material] ?? 0
+      const count = owned.find((row) => row.material === material)?.count ?? 0
+      if (delta < 0 && count + delta < 0) throw materialRefusal(material, -delta)
     }
     if (state.passivePoints + delta.passivePoints < 0) {
       return apiError(409, "NOT_ENOUGH_POINTS", "Not enough passive points.")
@@ -204,4 +220,25 @@ export class LedgerService {
     // Every balance was checked above, so the update only missed because the row is gone.
     throw new Error("The account has no player state to change")
   }
+}
+
+/** Drops zero entries, so the stored `material_deltas` only lists what changed. */
+function nonZeroMaterials(materials: MaterialCounts | undefined): MaterialCounts {
+  const result: MaterialCounts = {}
+  for (const material of MATERIAL_IDS) {
+    const delta = materials?.[material] ?? 0
+    if (delta !== 0) result[material] = delta
+  }
+  return result
+}
+
+/** The refusal for a material the account does not own enough of (research R3). */
+function materialRefusal(material: MaterialId, needed: number): never {
+  if (material === "enhancement_stone") {
+    return apiError(409, "NOT_ENOUGH_STONES", "You need an Enhancement Stone.")
+  }
+  if (material === "purity_stone") {
+    return apiError(409, "NOT_ENOUGH_PURITY_STONES", "You need a Purity Stone.")
+  }
+  return apiError(409, "NOT_ENOUGH_SCROLLS", notEnoughScrollsMessage(material, needed))
 }

@@ -3,7 +3,7 @@ import type { LootCollectedCallback, MidRunSnapshot } from "@/types/save"
 import type { RunLootLedger } from "@/game/systems/RunLootLedger"
 
 export interface LootCollectedHandlerDeps {
-  ledger: Pick<RunLootLedger, "recordItem" | "recordCurrency" | "recordStones">
+  ledger: Pick<RunLootLedger, "recordItem" | "recordCurrency" | "recordMaterials">
   /** False before the run started and after it ended: nothing may be recorded or emitted then. */
   isRunLive: () => boolean
   buildSnapshot: () => MidRunSnapshot
@@ -21,18 +21,14 @@ export const createLootCollectedHandler =
     if (!deps.isRunLive()) return
     for (const item of loot.items) deps.ledger.recordItem(item)
     if (loot.gold !== 0 || loot.diamonds !== 0) deps.ledger.recordCurrency(loot.gold, loot.diamonds)
-    const enhancementStones = loot.enhancementStones ?? 0
-    const purityStones = loot.purityStones ?? 0
-    if (enhancementStones !== 0 || purityStones !== 0) {
-      deps.ledger.recordStones(enhancementStones, purityStones)
-    }
+    const hasMaterials = loot.materials !== undefined && Object.keys(loot.materials).length > 0
+    if (hasMaterials) deps.ledger.recordMaterials(loot.materials ?? {})
     deps.emit({
       claims: [...loot.claims],
       items: [...loot.items],
       gold: loot.gold,
       diamonds: loot.diamonds,
-      ...(enhancementStones !== 0 ? { enhancementStones } : {}),
-      ...(purityStones !== 0 ? { purityStones } : {}),
+      ...(hasMaterials ? { materials: { ...loot.materials } } : {}),
       snapshot: deps.buildSnapshot(),
       ...(loot.debugItems && loot.debugItems.length > 0
         ? { debugItems: loot.debugItems.map((debugItem) => ({ ...debugItem })) }

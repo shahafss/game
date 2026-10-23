@@ -5,15 +5,17 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { ACCOUNT_RATE_LIMITS } from "../src/common/account-throttler.guard"
 import type { AccountLimits, AccountRateLimitOptions } from "../src/common/account-throttler.guard"
 import { items, ledgerEntries, playerStates } from "../src/db/schema"
-import { assertLedgerBalanced, grantForTest } from "../test/helpers/ledger"
+import { assertLedgerBalanced, grantForTest, materialsOf } from "../test/helpers/ledger"
 import { createPgApp, startPostgres } from "./helpers/pgApp"
 import type { PgApp, PgSession } from "./helpers/pgApp"
+import { MATERIAL_IDS } from "@/data/materials.config"
 import { createRng } from "@/data/rng"
 import { getUpgradeStep } from "@/data/upgrade.config"
 import { getPassiveNode } from "@/data/passiveSkills.config"
 import type { ActionResultDto, ApiErrorCode } from "@/types/api"
 import { toStageId } from "@/types/ids"
 import type { Rarity } from "@/types/item"
+import type { MaterialCounts } from "@/types/material"
 
 // Feature 007 T022 (SC-002, research R4): 1,000 mixed actions with repeated request ids, 8 at a
 // time, against a real Postgres and the real production roll source. Afterwards every account's
@@ -26,7 +28,13 @@ const PARALLEL_REQUESTS = 8
 const ACCOUNT_COUNT = 2
 const STARTING_GOLD = 30_000
 const STARTING_DIAMONDS = 30
-const STARTING_RARE_SCROLLS = 3
+// Every rank, so an upgrade of any rarity can be paid (feature 012).
+const STARTING_SCROLLS: MaterialCounts = {
+  scroll_low: 400,
+  scroll_medium: 400,
+  scroll_high: 400,
+  scroll_highest: 400,
+}
 const STARTING_PASSIVE_POINTS = 14
 const ITEMS_PER_ACCOUNT = 25
 const HEROES = ["warrior", "mage", "archer"]
@@ -139,7 +147,7 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
       const initialItemIds = await grantForTest(pgApp.db, session.accountId, {
         gold: STARTING_GOLD,
         diamonds: STARTING_DIAMONDS,
-        rareScrolls: STARTING_RARE_SCROLLS,
+        materials: STARTING_SCROLLS,
         passivePoints: STARTING_PASSIVE_POINTS,
         items: Array.from({ length: ITEMS_PER_ACCOUNT }, () => ({
           baseId: pick(BASE_IDS),
@@ -304,18 +312,20 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
         .where(eq(playerStates.accountId, session.accountId))
       expect(state.gold).toBeGreaterThanOrEqual(0)
       expect(state.diamonds).toBeGreaterThanOrEqual(0)
-      expect(state.rareScrolls).toBeGreaterThanOrEqual(0)
+      const materials = await materialsOf(pgApp.db, session.accountId)
+      for (const count of Object.values(materials)) expect(count).toBeGreaterThanOrEqual(0)
       expect(state.passivePoints).toBeGreaterThanOrEqual(0)
 
       // Balances explained by the answers the player got, independently of the ledger.
       let expectedGold = STARTING_GOLD
       let expectedDiamonds = STARTING_DIAMONDS
-      let expectedScrolls = STARTING_RARE_SCROLLS
+      const expectedScrolls: MaterialCounts = { ...STARTING_SCROLLS }
       for (const result of results) {
         if (result?.kind === "upgrade") {
           expectedGold -= result.spent.gold
           expectedDiamonds -= result.spent.diamonds
-          expectedScrolls -= result.spent.rareScrolls
+          expectedScrolls[result.spent.scrollMaterial] =
+            (expectedScrolls[result.spent.scrollMaterial] ?? 0) - result.spent.scrolls
         }
         if (result?.kind === "dismantle") {
           expectedGold += result.refund.gold
@@ -325,7 +335,9 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
       }
       expect(state.gold).toBe(expectedGold)
       expect(state.diamonds).toBe(expectedDiamonds)
-      expect(state.rareScrolls).toBe(expectedScrolls)
+      for (const material of MATERIAL_IDS) {
+        expect(materials[material] ?? 0, material).toBe(expectedScrolls[material] ?? 0)
+      }
 
       const unlocked = Object.values(state.skillTree).flatMap((tree) => Object.keys(tree))
       const spentPoints = unlocked.reduce(

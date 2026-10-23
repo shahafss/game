@@ -8,9 +8,11 @@ import { useCharacterStats } from "@/composables/useCharacterStats"
 import { InventoryGrid } from "@/components/meta/InventoryGrid"
 import { CharacterStatsPanel } from "@/components/meta/CharacterStatsPanel"
 import { PaperDollView } from "@/components/meta/PaperDollView"
+import { MaterialTooltip } from "@/components/meta/MaterialTooltip"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
+import type { MaterialStack } from "@/types/material"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
 
 const EMPTY_EQUIPPED: Partial<Record<EquipSlot, ItemId>> = Object.freeze({})
@@ -66,6 +68,15 @@ export const CharacterView = defineComponent({
       selectedItemId.value = selectedItemId.value === item.id ? null : item.id
     }
 
+    // The tapped material stack; its tooltip has only a Close button (feature 012 FR-011).
+    const openedMaterial = ref<MaterialStack | null>(null)
+    const openMaterial = (stack: MaterialStack): void => {
+      openedMaterial.value = stack
+    }
+    const closeMaterial = (): void => {
+      openedMaterial.value = null
+    }
+
     const handleEquipToggle = (item: Item): void => {
       if (import.meta.env.DEV) console.time("EquipAction")
       // Both branches show their change at once by writing only heroEquipment[heroId][slot] — the
@@ -113,8 +124,17 @@ export const CharacterView = defineComponent({
               emptyLabel="No items yet — slay enemies and open chests to earn loot."
               onSelect={handleSelect}
               onEquipToggle={handleEquipToggle}
+              onOpenMaterial={openMaterial}
             />
           </section>
+
+          {openedMaterial.value && (
+            <MaterialTooltip
+              stack={openedMaterial.value}
+              owned={game.state.materials[openedMaterial.value.material]}
+              onClose={closeMaterial}
+            />
+          )}
 
           {pendingTransfer.value && (
             <TransferConfirmModal

@@ -19,6 +19,7 @@ import type {
 } from "@/types/api"
 import type { HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import { toItemId, toStageId } from "@/types/ids"
 import type { ItemId } from "@/types/ids"
 
@@ -41,9 +42,7 @@ const sword: Item = {
 
 const playerState: PlayerStateDto = {
   gold: 10,
-  rareScrolls: 0,
-  enhancementStones: 0,
-  purityStones: 0,
+  materials: {},
   diamonds: 2,
   passivePoints: 1,
   highestWave: 3,
@@ -136,7 +135,7 @@ describe("ActionResultDto", () => {
         previousLevel: 4,
         newLevel: 3,
         leveledDown: true,
-        spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+        spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
       },
       { kind: "dismantle", refund: { gold: 74, diamonds: 3 } },
     ]
@@ -146,7 +145,8 @@ describe("ActionResultDto", () => {
         expectTypeOf(result.spent).toEqualTypeOf<{
           gold: number
           diamonds: number
-          rareScrolls: number
+          scrolls: number
+          scrollMaterial: MaterialId
         }>()
       } else if (result.kind === "dismantle") {
         // FR-019a (feature 011) removed the dismantle scroll chance, so the refund has no scrolls.
@@ -175,14 +175,14 @@ describe("run types", () => {
 
   it("RunClaim has a kind, an index and a wave; RunClaimResponse says if it was a repeat", () => {
     const claim: RunClaim = { kind: "chest", index: 0, wave: 5 }
-    expectTypeOf(claim.kind).toEqualTypeOf<"gear" | "elite" | "chest" | "stone" | "purity">()
+    expectTypeOf(claim.kind).toEqualTypeOf<
+      "gear" | "elite" | "chest" | "stone" | "purity" | "scroll"
+    >()
     expectTypeOf<RunClaimResponse>().toEqualTypeOf<{
       items: Item[]
       gold: number
       diamonds: number
-      rareScrolls: number
-      enhancementStones: number
-      purityStones: number
+      materials: MaterialCounts
       repeat: boolean
     }>()
   })
@@ -205,16 +205,14 @@ describe("run types", () => {
       levelBefore: 1,
       levelAfter: 1,
       newlyUnlockedStageIds: [],
-      loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
+      loot: { items: [], gold: 0, diamonds: 0, materials: {} },
       capped: false,
     }
     expectTypeOf(result.loot).toEqualTypeOf<{
       items: Item[]
       gold: number
       diamonds: number
-      rareScrolls: number
-      enhancementStones: number
-      purityStones: number
+      materials: MaterialCounts
     }>()
     expectTypeOf(result.capped).toEqualTypeOf<boolean>()
     expect(result.loot.items).toEqual([])
@@ -222,9 +220,14 @@ describe("run types", () => {
 
   it("AbandonRunRequest and ResumeRunResponse", () => {
     const abandon: AbandonRunRequest = { requestId: "r-3" }
-    const resume: ResumeRunResponse = { runId: "run-1", seed: "00112233445566778899aabbccddeeff" }
+    const resume: ResumeRunResponse = {
+      runId: "run-1",
+      seed: "00112233445566778899aabbccddeeff",
+      materialFactor: 0.75,
+    }
     expect(abandon.requestId).toBe("r-3")
     expect(resume.runId).toBe("run-1")
+    expect(resume.materialFactor).toBe(0.75)
   })
 })
 

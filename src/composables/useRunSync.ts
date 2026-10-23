@@ -322,9 +322,7 @@ const sendClaim = (runId: string, claim: RunClaim): Promise<void> => {
           result.data.items,
           result.data.gold,
           result.data.diamonds,
-          result.data.rareScrolls,
-          result.data.enhancementStones,
-          result.data.purityStones
+          result.data.materials
         )
       }
       setRecord({
@@ -999,13 +997,14 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       return startFailure(isNetworkFailure(error) ? "connection" : "refused", failureMessage(error))
     }
 
-    const { runId, seed, state } = result.data
+    const { runId, seed, state, materialFactor } = result.data
     applyServerState(state)
     setRecord({
       version: 1,
       accountId,
       runId,
       seed,
+      materialFactor,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -1026,6 +1025,7 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       stageId,
       difficulty,
       seed,
+      materialFactor,
       equippedWeapon: resolveEquippedWeapon(snapshot.inventory, snapshot.equipped),
     })
     return { ok: true, runId, seed }
@@ -1065,8 +1065,10 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
   if (!resumed || resumed.runId !== current.runId) {
     return { ok: false, kind: "no-record", message: playerMessageFor("not-ready") }
   }
-  if (resumed.seed !== result.data.seed) {
-    setRecord({ ...resumed, seed: result.data.seed })
+  // The server's stored factor is the one applied (feature 012, research R17).
+  const { materialFactor } = result.data
+  if (resumed.seed !== result.data.seed || resumed.materialFactor !== materialFactor) {
+    setRecord({ ...resumed, seed: result.data.seed, materialFactor })
     void persist()
   }
   beginLiveRun({ stageId: snapshot.stageId, difficulty: snapshot.difficulty })
@@ -1078,6 +1080,7 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
     stageId: snapshot.stageId,
     difficulty: snapshot.difficulty,
     seed: result.data.seed,
+    materialFactor,
     resumeSnapshot: snapshot,
     equippedWeapon:
       snapshot.equippedWeapon ??

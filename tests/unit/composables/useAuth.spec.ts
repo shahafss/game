@@ -2541,9 +2541,7 @@ describe("useAuth game state on account change", () => {
     ok: true,
     data: {
       gold,
-      rareScrolls: 0,
-      enhancementStones: 0,
-      purityStones: 0,
+      materials: {},
       diamonds: 0,
       passivePoints: 0,
       highestWave: 0,

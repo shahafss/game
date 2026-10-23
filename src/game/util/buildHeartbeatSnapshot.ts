@@ -61,6 +61,7 @@ export interface HeartbeatSnapshotContext {
       nextEliteDropIndex: number
       nextStoneDropIndex: number
       nextPurityDropIndex: number
+      nextScrollDropIndex: number
     }
     forEachAliveDrop(
       cb: (
@@ -81,6 +82,9 @@ export interface HeartbeatSnapshotContext {
         dropIndex: number,
         wave: number
       ) => void
+    ): void
+    forEachAliveScrollDrop(
+      cb: (x: number, y: number, dropIndex: number, wave: number) => void
     ): void
   }
 
@@ -137,6 +141,9 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
   ctx.gearDrops.forEachAliveStoneDrop((material, x, y, _dropKind, dropIndex, wave) => {
     loot.push({ type: "stone", material, x, y, dropIndex, wave })
   })
+  ctx.gearDrops.forEachAliveScrollDrop((x, y, dropIndex, wave) => {
+    loot.push({ type: "scroll", dropIndex, wave, x, y })
+  })
   ctx.bossDir.forEachAliveChest((x, y, chestIndex, wave) => {
     loot.push({ type: "chest", x, y, chestIndex, wave })
   })
@@ -166,5 +173,6 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
     nextChestIndex: ctx.bossDir.getNextChestIndex(),
     nextStoneDropIndex: dropIndices.nextStoneDropIndex,
     nextPurityDropIndex: dropIndices.nextPurityDropIndex,
+    nextScrollDropIndex: dropIndices.nextScrollDropIndex,
   }
 }

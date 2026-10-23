@@ -160,10 +160,10 @@ export const EnhanceAnvil = defineComponent({
 
     // Developer grants (DEV only): the server writes them to the ledger with reason `dev`.
     const grantDebugStones = (): void => {
-      void devTools.grant({ enhancementStones: 5 })
+      void devTools.grant({ materials: { enhancement_stone: 5 } })
     }
     const grantDebugPurity = (): void => {
-      void devTools.grant({ purityStones: 2 })
+      void devTools.grant({ materials: { purity_stone: 2 } })
     }
 
     return () => {
@@ -211,10 +211,10 @@ export const EnhanceAnvil = defineComponent({
 
             <div class={countsStyle}>
               <span data-testid="enhance-stone-count">
-                Enhancement Stones: {gameState.state.enhancementStones}
+                Enhancement Stones: {gameState.state.materials.enhancement_stone}
               </span>
               <span data-testid="enhance-purity-count">
-                Purity Stones: {gameState.state.purityStones}
+                Purity Stones: {gameState.state.materials.purity_stone}
               </span>
             </div>
 

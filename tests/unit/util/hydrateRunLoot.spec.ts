@@ -17,7 +17,11 @@ const item: Item = {
 
 const makeTargets = () => ({
   xpSystem: { spawnGem: vi.fn() },
-  gearDrops: { spawnDropFromSave: vi.fn(), spawnStoneDropFromSave: vi.fn() },
+  gearDrops: {
+    spawnDropFromSave: vi.fn(),
+    spawnStoneDropFromSave: vi.fn(),
+    spawnScrollDropFromSave: vi.fn(),
+  },
   bossDir: { spawnChest: vi.fn() },
 })
 
@@ -78,6 +82,24 @@ describe("hydrateRunLoot", () => {
       wave: 7,
     })
     expect(targets.gearDrops.spawnDropFromSave).not.toHaveBeenCalled()
+  })
+
+  // Feature 012 T016: a saved scroll drop keeps its index, so its rank (derived from the seed and
+  // the index) is the same after a resume.
+  it("re-spawns a saved scroll drop with its identity and no item", () => {
+    const targets = makeTargets()
+    const saved: LootSnapshot[] = [{ type: "scroll", x: 1, y: 2, dropIndex: 3, wave: 8 }]
+
+    hydrateRunLoot(saved, targets)
+
+    expect(targets.gearDrops.spawnScrollDropFromSave).toHaveBeenCalledTimes(1)
+    expect(targets.gearDrops.spawnScrollDropFromSave).toHaveBeenCalledWith(1, 2, {
+      dropKind: "scroll",
+      dropIndex: 3,
+      wave: 8,
+    })
+    expect(targets.gearDrops.spawnDropFromSave).not.toHaveBeenCalled()
+    expect(targets.gearDrops.spawnStoneDropFromSave).not.toHaveBeenCalled()
   })
 
   it("skips a gear entry without an item", () => {

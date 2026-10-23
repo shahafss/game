@@ -373,3 +373,101 @@ describe("InventoryGrid enhance mode", () => {
     expect(mountedWrapper.find("[data-enhanceable]").exists()).toBe(false)
   })
 })
+
+// Feature 012 T010 (FR-010, US2 AC1): two tabs, Gear and Materials.
+describe("InventoryGrid tabs", () => {
+  const tabsOf = (wrapper: VueWrapper): string[] =>
+    wrapper.findAll("button").map((button) => button.text())
+
+  it("shows the Gear and Materials tabs and no slot filter", () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    const gearTab = mountedWrapper.get('[data-testid="inventory-tab-gear"]')
+    const materialsTab = mountedWrapper.get('[data-testid="inventory-tab-materials"]')
+    expect(gearTab.attributes("aria-pressed")).toBe("true")
+    expect(materialsTab.attributes("aria-pressed")).toBe("false")
+    const labels = tabsOf(mountedWrapper).join(" ")
+    expect(labels).not.toMatch(/Weapon|Armor|Jewelry/)
+  })
+
+  it("keeps the tab buttons at least 2.75rem tall", () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    const tabClass = mountedWrapper.get('[data-testid="inventory-tab-gear"]').attributes("class")
+    expect(tabClass).toBeTruthy()
+    const css = Array.from(document.querySelectorAll("style"))
+      .map(
+        (style) =>
+          style.textContent +
+          Array.from((style as HTMLStyleElement).sheet?.cssRules ?? [])
+            .map((rule) => rule.cssText)
+            .join("")
+      )
+      .join("")
+    expect(css).toContain("min-height:2.75rem")
+  })
+
+  it("shows the sort select on the Gear tab only", async () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    expect(mountedWrapper.find("select").exists()).toBe(true)
+
+    await mountedWrapper.get('[data-testid="inventory-tab-materials"]').trigger("click")
+
+    expect(
+      mountedWrapper.get('[data-testid="inventory-tab-materials"]').attributes("aria-pressed")
+    ).toBe("true")
+    expect(mountedWrapper.find("select").exists()).toBe(false)
+  })
+
+  it("lists the material stacks in order on the Materials tab (AC1)", async () => {
+    seedPlayerState({
+      inventory: [sword],
+      materials: { scroll_low: 7, scroll_highest: 1, enhancement_stone: 2 },
+    })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    await mountedWrapper.get('[data-testid="inventory-tab-materials"]').trigger("click")
+
+    const tiles = mountedWrapper.findAll('[data-testid="material-tile"]')
+    expect(
+      tiles.map((tile) => `${tile.attributes("data-material")} ×${tile.attributes("data-count")}`)
+    ).toEqual(["scroll_low ×5", "scroll_low ×2", "scroll_highest ×1", "enhancement_stone ×2"])
+    expect(mountedWrapper.find('[data-material="purity_stone"]').exists()).toBe(false)
+  })
+
+  it("says so when there are no materials", async () => {
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    await mountedWrapper.get('[data-testid="inventory-tab-materials"]').trigger("click")
+
+    expect(mountedWrapper.get('[data-testid="inventory-materials-empty"]').text()).toBe(
+      "No materials yet. Scrolls and stones drop in runs."
+    )
+  })
+
+  it("emits openMaterial for a tap on a tile and never select or equipToggle", async () => {
+    seedPlayerState({ inventory: [sword], materials: { scroll_medium: 2 } })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+    await mountedWrapper.get('[data-testid="inventory-tab-materials"]').trigger("click")
+
+    await mountedWrapper.get('[data-testid="material-tile"]').trigger("click")
+
+    const opened = mountedWrapper.emitted("openMaterial")
+    expect(opened).toHaveLength(1)
+    expect(opened?.[0][0]).toMatchObject({ material: "scroll_medium", count: 2 })
+    expect(mountedWrapper.emitted("select")).toBeUndefined()
+    expect(mountedWrapper.emitted("equipToggle")).toBeUndefined()
+  })
+
+  it("selects a gear tile as before on the Gear tab, amulets and rings included", async () => {
+    const ring: Item = { ...sword, id: toItemId("ring-1"), baseId: "dex_ring", slot: "ring" }
+    seedPlayerState({ inventory: [sword, ring] })
+    mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
+
+    const tiles = mountedWrapper.findAll('[role="button"]')
+    expect(tiles).toHaveLength(2)
+    await tiles[0].trigger("click")
+
+    expect(mountedWrapper.emitted("select")).toHaveLength(1)
+  })
+})

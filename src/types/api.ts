@@ -2,6 +2,7 @@
 import type { HeroLoadout } from "@/types/events"
 import type { StageId, ItemId } from "@/types/ids"
 import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
 export type AccountKind = "guest" | "email"
@@ -150,12 +151,11 @@ export interface ActiveRunRefDto {
 export interface PlayerStateDto {
   gold: number
   diamonds: number
-  /** Rare scrolls, the third upgrade material (feature 010). */
-  rareScrolls: number
-  /** Enhancement Stones, spent to roll options on an item (feature 011). */
-  enhancementStones: number
-  /** Purity Stones, spent to reset an item's options (feature 011). */
-  purityStones: number
+  /**
+   * Scrolls by rank and the two stones (feature 012): only the non-zero counts, a missing key is
+   * 0. The client derives inventory stacks from it (research R2).
+   */
+  materials: MaterialCounts
   passivePoints: number
   highestWave: number
   selectedHeroId: string
@@ -201,7 +201,7 @@ export type ActionResultDto =
       previousLevel: number
       newLevel: number
       leveledDown: boolean
-      spent: { gold: number; diamonds: number; rareScrolls: number }
+      spent: { gold: number; diamonds: number; scrolls: number; scrollMaterial: MaterialId }
     }
   | { kind: "dismantle"; refund: { gold: number; diamonds: number } }
   | { kind: "enhance"; options: ItemOption[] }
@@ -234,11 +234,13 @@ export interface StartRunResponse {
   seed: string
   loadout: HeroLoadout
   state: PlayerStateDto
+  /** Share of the material drops this run keeps (feature 012, research R17): 1 down to 0.1. */
+  materialFactor: number
 }
 
 /** One piece of collected loot the game asks the server to grant. */
 export interface RunClaim {
-  kind: "gear" | "elite" | "chest" | "stone" | "purity"
+  kind: "gear" | "elite" | "chest" | "stone" | "purity" | "scroll"
   /** The drop's index within its kind (each kind counts on its own). */
   index: number
   wave: number
@@ -248,12 +250,8 @@ export interface RunClaimResponse {
   items: Item[]
   gold: number
   diamonds: number
-  /** 0 for gear and elite claims and for chests before wave 20 (feature 010). */
-  rareScrolls: number
-  /** 1 for a stone claim and for a chest whose roll held one (feature 011); otherwise 0. */
-  enhancementStones: number
-  /** 1 for a purity claim and for a chest whose roll held one (feature 011); otherwise 0. */
-  purityStones: number
+  /** Scrolls and stones this claim granted (feature 012); {} for gear and elite claims. */
+  materials: MaterialCounts
   /** True when an earlier copy of this claim already made the grant: do not add it again. */
   repeat: boolean
 }
@@ -284,10 +282,8 @@ export interface RunResultDto {
     items: Item[]
     gold: number
     diamonds: number
-    rareScrolls: number
-    /** Summed over the run's claims (feature 011; rows written before it read as 0). */
-    enhancementStones: number
-    purityStones: number
+    /** Summed over the run's claims written since feature 012. */
+    materials: MaterialCounts
   }
   /** The reported wave, outcome or gold was cut back to what the server allows. */
   capped: boolean
@@ -309,6 +305,8 @@ export interface AbandonRunResponse {
 export interface ResumeRunResponse {
   runId: string
   seed: string
+  /** The value stored at the start; never recomputed (feature 012, research R17). */
+  materialFactor: number
 }
 
 // ─── Development tools (research R13) ────────────────────────────────────────
@@ -317,9 +315,8 @@ export interface ResumeRunResponse {
 export interface DevGrantRequest {
   gold?: number
   diamonds?: number
-  rareScrolls?: number
-  enhancementStones?: number
-  purityStones?: number
+  /** Each count 0..DEV_MAX_AMOUNT; unknown keys are refused (feature 012). */
+  materials?: MaterialCounts
   passivePoints?: number
   heroXp?: Record<string, number>
   items?: { baseId: string; rarity: Rarity; level?: number; options?: ItemOption[] }[]

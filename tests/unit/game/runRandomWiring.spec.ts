@@ -4,6 +4,7 @@ import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { createSceneStub } from "../../helpers/phaserStub"
 import { buildRunRandomWiring, IDLE_SEED } from "@/game/util/buildRunRandomWiring"
 import { buildRunRandom } from "@/game/util/buildRunRandom"
+import { materialDropScales, stageWaveTable } from "@/data/materialDrops.rules"
 import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
 
@@ -68,6 +69,7 @@ describe("buildRunRandomWiring", () => {
       nextEliteDropIndex: 3,
       nextStoneDropIndex: 0,
       nextPurityDropIndex: 0,
+      nextScrollDropIndex: 0,
     })
     expect(wiring.chestIndex).toBe(4)
     expect(drawFrom(wiring.runRandom.streams.spawn, DRAW_COUNT)).toEqual(
@@ -113,6 +115,50 @@ describe("buildRunRandomWiring", () => {
   })
 })
 
+// Feature 012 T013 (research R17): the run's drop scales are built once from the stage, the
+// difficulty and the server's material factor.
+describe("buildRunRandomWiring material drop scales", () => {
+  it("builds the scales from the stage, difficulty and factor", () => {
+    const wiring = buildRunRandomWiring({
+      seed: SEED,
+      resumeSnapshot: null,
+      autoStart: true,
+      stageId: toStageId("stage_3"),
+      difficulty: "hard",
+      materialFactor: 0.75,
+    })
+
+    expect(wiring.materialFactor).toBe(0.75)
+    expect(wiring.materialDropScales).toEqual(
+      materialDropScales(3, stageWaveTable("stage_3", "hard"), "hard", 0.75)
+    )
+  })
+
+  it("defaults the factor to 1 when the run arrived without one", () => {
+    const wiring = buildRunRandomWiring({
+      seed: SEED,
+      resumeSnapshot: null,
+      autoStart: true,
+      stageId: toStageId("stage_1"),
+      difficulty: "normal",
+    })
+
+    expect(wiring.materialFactor).toBe(1)
+    expect(wiring.materialDropScales).toEqual(
+      materialDropScales(1, stageWaveTable("stage_1", "normal"), "normal", 1)
+    )
+  })
+
+  it("gives the idle wiring factor 1 and the stage 1 normal scales", () => {
+    const wiring = buildRunRandomWiring({ seed: null, resumeSnapshot: null, autoStart: false })
+
+    expect(wiring.materialFactor).toBe(1)
+    expect(wiring.materialDropScales).toEqual(
+      materialDropScales(1, stageWaveTable("stage_1", "normal"), "normal", 1)
+    )
+  })
+})
+
 // Feature 011 T017 (research R13): a resumed run continues the stone counters. Otherwise it would
 // reuse index 0, the server would answer the stored grant, and the new stone would be lost.
 describe("buildRunRandomWiring stone counters", () => {
@@ -128,6 +174,7 @@ describe("buildRunRandomWiring stone counters", () => {
       nextEliteDropIndex: 0,
       nextStoneDropIndex: 3,
       nextPurityDropIndex: 1,
+      nextScrollDropIndex: 0,
     })
   })
 
@@ -144,6 +191,8 @@ describe("buildRunRandomWiring stone counters", () => {
         runSeed: wiring.runSeed,
         dropChance: () => 0.9,
         stoneDrops: ALWAYS_HIT,
+        scrollDrops: () => 0.99,
+        materialDropScales: wiring.materialDropScales,
         stageNumber: 1,
         initialDropIndices: wiring.dropIndices,
       }
@@ -170,5 +219,39 @@ describe("buildRunRandomWiring stone counters", () => {
     })
 
     expect(wiring.dropIndices).toMatchObject({ nextStoneDropIndex: 0, nextPurityDropIndex: 0 })
+  })
+})
+
+// Feature 012 T016: a resumed run continues the scroll counter, and rebuilds the same scales from
+// the record's material factor.
+describe("buildRunRandomWiring scroll counter and scales", () => {
+  it("hands a resumed run its scroll counter, 0 when the snapshot has none", () => {
+    const resumed = buildRunRandomWiring({
+      seed: SEED,
+      resumeSnapshot: makeSnapshot({ nextScrollDropIndex: 6 }),
+      autoStart: true,
+    })
+    const old = buildRunRandomWiring({
+      seed: SEED,
+      resumeSnapshot: makeSnapshot(),
+      autoStart: true,
+    })
+
+    expect(resumed.dropIndices).toMatchObject({ nextScrollDropIndex: 6 })
+    expect(old.dropIndices).toMatchObject({ nextScrollDropIndex: 0 })
+  })
+
+  it("rebuilds the same scales on a resume from the record's material factor", () => {
+    const fresh = buildRunRandomWiring({ seed: SEED, resumeSnapshot: null, autoStart: true, materialFactor: 0.5625 })
+    const resumed = buildRunRandomWiring({
+      seed: SEED,
+      resumeSnapshot: makeSnapshot(),
+      autoStart: true,
+      materialFactor: 0.5625,
+    })
+    const full = buildRunRandomWiring({ seed: SEED, resumeSnapshot: null, autoStart: true })
+
+    expect(resumed.materialDropScales).toEqual(fresh.materialDropScales)
+    expect(resumed.materialDropScales.scroll).toBeCloseTo(full.materialDropScales.scroll * 0.5625, 12)
   })
 })

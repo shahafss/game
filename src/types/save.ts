@@ -4,6 +4,7 @@ import type { Difficulty } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { EnemyArchetype } from "@/data/waves.config"
 import type { RunStreamStates } from "@/data/runRandom"
+import type { MaterialCounts } from "@/types/material"
 import type { DevClaimDebugItemRequest, EndRunRequest, RunClaim } from "@/types/api"
 import { toStageId } from "@/types/ids"
 
@@ -23,14 +24,22 @@ export interface XpLootSnapshot {
 }
 
 /**
- * What kind of drop a ground item is. `gear`, `elite`, `stone` and `purity` drops are claimed on
- * pickup (a `stone` or `purity` drop carries no item: it is an Enhancement or Purity Stone,
- * feature 011); a
+ * What kind of drop a ground item is. `gear`, `elite`, `stone`, `purity` and `scroll` drops are
+ * claimed on pickup (a `stone`, `purity` or `scroll` drop carries no item: it is an Enhancement
+ * Stone, a Purity Stone (feature 011) or an upgrade scroll whose rank is derived on pickup from
+ * the run seed and the drop's index (feature 012)); a
  * `chestSpill` is visual only (its chest claim already granted it) and is pulled to the hero. A
  * `debug` drop (DEV only, an explicit item) sends no run claim and has no index in the run's
  * sequence: picking it up reports it in `debugItems` instead.
  */
-export type GearDropKind = "gear" | "elite" | "stone" | "purity" | "chestSpill" | "debug"
+export type GearDropKind =
+  | "gear"
+  | "elite"
+  | "stone"
+  | "purity"
+  | "scroll"
+  | "chestSpill"
+  | "debug"
 
 /** The drop kinds that carry a stone instead of an item. */
 export type StoneDropKind = "stone" | "purity"
@@ -78,7 +87,22 @@ export interface StoneLootSnapshot {
   y: number
 }
 
-export type LootSnapshot = XpLootSnapshot | GearLootSnapshot | ChestLootSnapshot | StoneLootSnapshot
+/** A scroll on the ground (feature 012): no item and no rank, which comes from the index on pickup. */
+export interface ScrollLootSnapshot {
+  type: "scroll"
+  /** Index within the run's scroll drops. */
+  dropIndex: number
+  wave: number
+  x: number
+  y: number
+}
+
+export type LootSnapshot =
+  | XpLootSnapshot
+  | GearLootSnapshot
+  | ChestLootSnapshot
+  | StoneLootSnapshot
+  | ScrollLootSnapshot
 
 /** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
 export interface RunLootSnapshot {
@@ -86,7 +110,9 @@ export interface RunLootSnapshot {
   items: ReadonlyArray<Item>
   gold: number
   diamonds: number
-  /** Missing in a run saved before feature 011: it reads as 0. */
+  /** Scrolls and stones collected, by material id. Missing in a run saved before feature 012. */
+  materials?: MaterialCounts
+  /** Pre-012 fields, only read on restore (a run saved before feature 012); never written. */
   enhancementStones?: number
   purityStones?: number
 }
@@ -95,7 +121,7 @@ export interface RunLootSnapshot {
  * Reports loot that was just collected: the ledger's shape plus the claims the server must be
  * asked to grant. A chest spill picked up later has no claim (the chest claim covered it).
  */
-export interface LootReport extends RunLootSnapshot {
+export interface LootReport extends Omit<RunLootSnapshot, "enhancementStones" | "purityStones"> {
   claims: ReadonlyArray<RunClaim>
   /** DEV only: items of picked-up debug drops, granted through the dev endpoint (not a claim). */
   debugItems?: ReadonlyArray<DevClaimDebugItemRequest>
@@ -134,6 +160,8 @@ export interface MidRunSnapshot {
   nextStoneDropIndex?: number
   /** Index of the next Purity Stone drop. Counted apart from stones. Missing: 0. */
   nextPurityDropIndex?: number
+  /** Index of the next scroll drop (feature 012). Counted apart from the others. Missing: 0. */
+  nextScrollDropIndex?: number
 }
 
 /**
@@ -147,6 +175,8 @@ export interface ActiveRunRecordV1 {
   accountId: string
   runId: string
   seed: string
+  /** The run's material factor from the server (feature 012). A record without it reads 1. */
+  materialFactor?: number
   status: "running" | "ending"
   snapshot: MidRunSnapshot | null
   pendingClaims: RunClaim[]

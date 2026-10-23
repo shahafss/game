@@ -157,6 +157,7 @@ describe("BossDirector.setHitListener", () => {
         spawnSpilled: vi.fn(() => true),
         runSeed: TEST_RUN_SEED,
         stageNumber: 1,
+        materialDropScales: { scroll: 0.001, stone: 0.001, purity: 0.0002 },
       }
     )
 

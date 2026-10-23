@@ -34,7 +34,7 @@ const snapshot: MidRunSnapshot = {
 }
 
 const makeDeps = (isRunLive: boolean) => ({
-  ledger: { recordItem: vi.fn(), recordCurrency: vi.fn(), recordStones: vi.fn() },
+  ledger: { recordItem: vi.fn(), recordCurrency: vi.fn(), recordMaterials: vi.fn() },
   isRunLive: vi.fn(() => isRunLive),
   buildSnapshot: vi.fn(() => snapshot),
   emit: vi.fn(),
@@ -117,10 +117,10 @@ describe("createLootCollectedHandler", () => {
   })
 })
 
-// Feature 011 T017 (research R14): a stone pickup is recorded in the ledger before the snapshot is
-// built, and the payload carries the stone counts.
-describe("createLootCollectedHandler stones", () => {
-  it("records a stone pickup in the ledger and emits the stone count with its claim", () => {
+// Feature 011 T017 (research R14), moved to `materials` in feature 012 T016: a material pickup is
+// recorded in the ledger before the snapshot is built, and the payload carries the counts.
+describe("createLootCollectedHandler materials", () => {
+  it("records a stone pickup in the ledger and emits the materials with its claim", () => {
     const deps = makeDeps(true)
 
     createLootCollectedHandler(deps)({
@@ -128,11 +128,11 @@ describe("createLootCollectedHandler stones", () => {
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
     })
 
-    expect(deps.ledger.recordStones).toHaveBeenCalledWith(1, 0)
-    expect(deps.ledger.recordStones.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(deps.ledger.recordMaterials).toHaveBeenCalledWith({ enhancement_stone: 1 })
+    expect(deps.ledger.recordMaterials.mock.invocationCallOrder[0]).toBeLessThan(
       deps.buildSnapshot.mock.invocationCallOrder[0]
     )
     expect(deps.emit).toHaveBeenCalledWith({
@@ -140,35 +140,46 @@ describe("createLootCollectedHandler stones", () => {
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
       snapshot,
     })
   })
 
-  it("carries the Purity count and records both counts of a mixed report", () => {
+  it("records and emits a scroll by rank", () => {
     const deps = makeDeps(true)
 
     createLootCollectedHandler(deps)({
-      claims: [],
+      claims: [{ kind: "scroll", index: 2, wave: 5 }],
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 2,
-      purityStones: 1,
+      materials: { scroll_high: 1 },
     })
 
-    expect(deps.ledger.recordStones).toHaveBeenCalledWith(2, 1)
-    expect(deps.emit.mock.calls[0][0]).toMatchObject({ enhancementStones: 2, purityStones: 1 })
+    expect(deps.ledger.recordMaterials).toHaveBeenCalledWith({ scroll_high: 1 })
+    expect(deps.emit.mock.calls[0][0]).toMatchObject({ materials: { scroll_high: 1 } })
   })
 
-  it("records and emits no stone fields when the report holds none", () => {
+  it("records and emits all materials of a mixed report, as copies", () => {
+    const deps = makeDeps(true)
+    const materials = { enhancement_stone: 2, purity_stone: 1, scroll_low: 1 }
+
+    createLootCollectedHandler(deps)({ claims: [], items: [], gold: 0, diamonds: 0, materials })
+
+    expect(deps.ledger.recordMaterials).toHaveBeenCalledWith(materials)
+    expect(deps.emit.mock.calls[0][0].materials).toEqual(materials)
+    expect(deps.emit.mock.calls[0][0].materials).not.toBe(materials)
+  })
+
+  it("records and emits no materials when the report holds none", () => {
     const deps = makeDeps(true)
 
     createLootCollectedHandler(deps)({ claims: [], items: [], gold: 5, diamonds: 0 })
+    createLootCollectedHandler(deps)({ claims: [], items: [], gold: 5, diamonds: 0, materials: {} })
 
-    expect(deps.ledger.recordStones).not.toHaveBeenCalled()
-    expect(deps.emit.mock.calls[0][0]).not.toHaveProperty("enhancementStones")
-    expect(deps.emit.mock.calls[0][0]).not.toHaveProperty("purityStones")
+    expect(deps.ledger.recordMaterials).not.toHaveBeenCalled()
+    expect(deps.emit.mock.calls[0][0]).not.toHaveProperty("materials")
+    expect(deps.emit.mock.calls[1][0]).not.toHaveProperty("materials")
   })
 
   it("records nothing while the run is not live", () => {
@@ -179,10 +190,10 @@ describe("createLootCollectedHandler stones", () => {
       items: [],
       gold: 0,
       diamonds: 0,
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
     })
 
-    expect(deps.ledger.recordStones).not.toHaveBeenCalled()
+    expect(deps.ledger.recordMaterials).not.toHaveBeenCalled()
     expect(deps.emit).not.toHaveBeenCalled()
   })
 })

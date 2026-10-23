@@ -16,8 +16,10 @@ import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
 import { createItem } from "@/data/itemFactory"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
-import { rollChestLoot, rollGearDrop } from "@/data/loot.rules"
+import { chestMaterials, rollChestLoot, rollGearDrop } from "@/data/loot.rules"
 import type { ItemRoll } from "@/data/loot.rules"
+import { addMaterials } from "@/data/materials.rules"
+import { materialDropScales, rollScrollRank, stageWaveTable } from "@/data/materialDrops.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import {
   bossesInWave,
@@ -25,6 +27,7 @@ import {
   maxEliteDrops,
   maxGearDrops,
   maxPurityDrops,
+  maxScrollDrops,
   maxStoneDrops,
   minMsToReachWave,
 } from "@/data/runLimits"
@@ -32,10 +35,29 @@ import { getStageById, stageNumberOf } from "@/data/stages.config"
 import type { RunClaimResponse, RunResultDto } from "@/types/api"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
+import type { MaterialCounts, MaterialDropScales } from "@/types/material"
 
 type RunRow = typeof runs.$inferSelect
 
 const DAY_MS = 24 * 3_600_000
+
+// The scales of a run depend only on the stage, the difficulty and the run's stored material
+// factor, so they are built once per combination (feature 012, research R7).
+const scalesCache = new Map<string, MaterialDropScales>()
+const scalesOf = (run: RunRow): MaterialDropScales => {
+  const key = `${run.stageId}|${run.difficulty}|${run.materialFactor}`
+  let scales = scalesCache.get(key)
+  if (!scales) {
+    scales = materialDropScales(
+      stageNumberOf(run.stageId),
+      stageWaveTable(run.stageId, run.difficulty),
+      run.difficulty,
+      run.materialFactor
+    )
+    scalesCache.set(key, scales)
+  }
+  return scales
+}
 
 /** What a claim decided: a grant (maybe a repeat), or a refusal that was written to the flags. */
 type ClaimOutcome = { refused: false; response: RunClaimResponse } | { refused: true }
@@ -179,14 +201,20 @@ export class ClaimsService {
           ? { reason: "claim_over_limit", rule: "elite_index_over_limit", limits: { limit } }
           : null
       }
+      case "scroll": {
+        const limit = maxScrollDrops(stage.id, run.difficulty, claim.wave, run.materialFactor)
+        return claim.index >= limit
+          ? { reason: "claim_over_limit", rule: "scroll_index_over_limit", limits: { limit } }
+          : null
+      }
       case "stone": {
-        const limit = maxStoneDrops(stage.id, run.difficulty, claim.wave)
+        const limit = maxStoneDrops(stage.id, run.difficulty, claim.wave, run.materialFactor)
         return claim.index >= limit
           ? { reason: "claim_over_limit", rule: "stone_index_over_limit", limits: { limit } }
           : null
       }
       case "purity": {
-        const limit = maxPurityDrops(stage.id, run.difficulty, claim.wave)
+        const limit = maxPurityDrops(stage.id, run.difficulty, claim.wave, run.materialFactor)
         return claim.index >= limit
           ? { reason: "claim_over_limit", rule: "purity_index_over_limit", limits: { limit } }
           : null
@@ -231,31 +259,43 @@ export class ClaimsService {
     let rolls: ItemRoll[]
     let gold = 0
     let diamonds = 0
-    let rareScrolls = 0
-    let enhancementStones = 0
-    let purityStones = 0
+    let materials: MaterialCounts = {}
     let source: ItemSource = "gear_drop"
     if (claim.kind === "chest") {
-      const chest = rollChestLoot(claim.wave, true, rng, stageNumberOf(run.stageId))
+      const chest = rollChestLoot(
+        claim.wave,
+        true,
+        rng,
+        scalesOf(run),
+        stageNumberOf(run.stageId)
+      )
       rolls = chest.items
       // The bonus comes after the roll, so the roll itself is unchanged (research R4).
       gold = applyGoldBonus(chest.gold, loadoutEffects(run).goldBonus)
       diamonds = chest.diamonds
-      rareScrolls = chest.rareScrolls
-      enhancementStones = chest.enhancementStones
-      purityStones = chest.purityStones
+      materials = chestMaterials(chest)
       source = "chest"
+    } else if (claim.kind === "scroll") {
+      // A scroll claim grants exactly one scroll; its rank is the server's draw (research R9).
+      rolls = []
+      const rank = rollScrollRank(rng, stageNumberOf(run.stageId))
+      materials = { [`scroll_${rank}`]: 1 }
     } else if (claim.kind === "stone" || claim.kind === "purity") {
       // A stone claim grants exactly one stone of its kind and needs no roll (research R6).
       rolls = []
-      if (claim.kind === "stone") enhancementStones = 1
-      else purityStones = 1
+      materials = claim.kind === "stone" ? { enhancement_stone: 1 } : { purity_stone: 1 }
     } else {
       rolls = [rollGearDrop(rng, claim.kind === "elite")]
     }
 
     const refs = { runId: run.id }
-    const claimDetails = { kind: claim.kind, index: claim.index, wave: claim.wave }
+    const claimDetails = {
+      kind: claim.kind,
+      index: claim.index,
+      wave: claim.wave,
+      // A scroll claim names the scroll it granted (contracts/player-api.md).
+      ...(claim.kind === "scroll" ? { material: Object.keys(materials)[0] } : {}),
+    }
     const granted: Item[] = []
     for (const roll of rolls) {
       const item = createItem({ id: toItemId(randomUUID()), ...roll })
@@ -285,22 +325,14 @@ export class ClaimsService {
       ])
       granted.push(item)
     }
-    if (
-      gold !== 0 ||
-      diamonds !== 0 ||
-      rareScrolls !== 0 ||
-      enhancementStones !== 0 ||
-      purityStones !== 0
-    ) {
+    if (gold !== 0 || diamonds !== 0 || Object.keys(materials).length > 0) {
       await this.ledger.record(tx, [
         {
           accountId: run.accountId,
           reason: "run_loot",
           goldDelta: gold,
           diamondsDelta: diamonds,
-          rareScrollsDelta: rareScrolls,
-          enhancementStonesDelta: enhancementStones,
-          purityStonesDelta: purityStones,
+          materials,
           details: claimDetails,
           ...refs,
         },
@@ -317,15 +349,13 @@ export class ClaimsService {
         itemIds: granted.map((item) => item.id),
         gold,
         diamonds,
-        rareScrolls,
-        enhancementStones,
-        purityStones,
+        materials,
       },
       createdAt: now,
     })
     await tx.update(runs).set({ lastActivityAt: now }).where(eq(runs.id, run.id))
     await this.playerState.bumpVersion(tx, run.accountId)
-    return { items: granted, gold, diamonds, rareScrolls, enhancementStones, purityStones, repeat: false }
+    return { items: granted, gold, diamonds, materials, repeat: false }
   }
 
   /**
@@ -359,12 +389,11 @@ export class ClaimsService {
         }),
         gold: rows.reduce((total, row) => total + row.granted.gold, 0),
         diamonds: rows.reduce((total, row) => total + row.granted.diamonds, 0),
-        rareScrolls: rows.reduce((total, row) => total + (row.granted.rareScrolls ?? 0), 0),
-        enhancementStones: rows.reduce(
-          (total, row) => total + (row.granted.enhancementStones ?? 0),
-          0
+        // Rows written before feature 012 have no `materials`; their balances were reset (R14).
+        materials: rows.reduce<MaterialCounts>(
+          (total, row) => addMaterials(total, row.granted.materials ?? {}),
+          {}
         ),
-        purityStones: rows.reduce((total, row) => total + (row.granted.purityStones ?? 0), 0),
       },
       claims: rows.map((row) => ({ kind: row.kind, index: row.claimKey, wave: row.wave })),
     }
@@ -393,9 +422,7 @@ export class ClaimsService {
       items: granted,
       gold: stored.gold,
       diamonds: stored.diamonds,
-      rareScrolls: stored.rareScrolls ?? 0,
-      enhancementStones: stored.enhancementStones ?? 0,
-      purityStones: stored.purityStones ?? 0,
+      materials: stored.materials ?? {},
       repeat: true,
     }
   }

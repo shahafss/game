@@ -53,8 +53,10 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
       nextEliteDropIndex: 1,
       nextStoneDropIndex: 2,
       nextPurityDropIndex: 1,
+      nextScrollDropIndex: 4,
     })),
     forEachAliveStoneDrop: vi.fn(),
+    forEachAliveScrollDrop: vi.fn(),
     forEachAliveDrop: vi.fn((cb: (item: Item, x: number, y: number, dropKind: GearDropKind, dropIndex: number, wave: number) => void) => {
       const fakeItem: Item = {
         id: "item-drop-1" as ItemId,
@@ -228,9 +230,11 @@ describe("buildHeartbeatSnapshot", () => {
           nextEliteDropIndex: 0,
           nextStoneDropIndex: 0,
           nextPurityDropIndex: 0,
+          nextScrollDropIndex: 0,
         })),
         forEachAliveDrop: vi.fn(),
         forEachAliveStoneDrop: vi.fn(),
+        forEachAliveScrollDrop: vi.fn(),
       },
       bossDir: {
         getNextChestIndex: vi.fn(() => 0),
@@ -309,6 +313,48 @@ describe("buildHeartbeatSnapshot stones", () => {
 
   it("round-trips a stone loot entry through JSON", () => {
     const snap = buildHeartbeatSnapshot(stoneContext())
+
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
+  })
+})
+
+// Feature 012 T016 (plan review C1): a scroll on the ground is part of the snapshot, and so is its
+// counter, so a resumed run restores the drop with the same index (and the same rank).
+describe("buildHeartbeatSnapshot scrolls", () => {
+  const scrollContext = (): HeartbeatSnapshotContext => {
+    const base = makeContext()
+    return {
+      ...base,
+      gearDrops: {
+        ...base.gearDrops,
+        forEachAliveScrollDrop: vi.fn(
+          (cb: (x: number, y: number, dropIndex: number, wave: number) => void) => {
+            cb(10, 20, 3, 5)
+            cb(-3, 4, 4, 6)
+          }
+        ),
+      },
+    }
+  }
+
+  it("writes every alive scroll drop into loot as { type: scroll, dropIndex, wave, x, y }", () => {
+    const snap = buildHeartbeatSnapshot(scrollContext())
+
+    expect(snap.loot.filter((entry) => entry.type === "scroll")).toEqual([
+      { type: "scroll", dropIndex: 3, wave: 5, x: 10, y: 20 },
+      { type: "scroll", dropIndex: 4, wave: 6, x: -3, y: 4 },
+    ])
+  })
+
+  it("saves the scroll counter with the other drop indices", () => {
+    const snap = buildHeartbeatSnapshot(makeContext())
+
+    expect(snap.nextScrollDropIndex).toBe(4)
+    expect(snap.nextStoneDropIndex).toBe(2)
+  })
+
+  it("round-trips a scroll loot entry through JSON", () => {
+    const snap = buildHeartbeatSnapshot(scrollContext())
 
     expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
   })

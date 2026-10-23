@@ -58,6 +58,7 @@ describe("player actions on a real Postgres", () => {
     const session = await newSession()
     const [firstSword, secondSword] = await grantForTest(pgApp.db, session.accountId, {
       gold: 70,
+      materials: { scroll_low: 2 },
       items: [
         { baseId: "dex_sword", rarity: "common", level: 0 },
         { baseId: "dex_bow", rarity: "common", level: 0 },
@@ -88,6 +89,7 @@ describe("player actions on a real Postgres", () => {
     const session = await newSession()
     const swordIds = await grantForTest(pgApp.db, session.accountId, {
       gold: 210,
+      materials: { scroll_low: 10 },
       items: Array.from({ length: 10 }, () => ({
         baseId: "dex_sword",
         rarity: "common" as const,
@@ -114,7 +116,7 @@ describe("player actions on a real Postgres", () => {
   it("lets exactly one of two parallel enhancements of one item succeed and spends one stone", async () => {
     const session = await newSession()
     const [helmetId] = await grantForTest(pgApp.db, session.accountId, {
-      enhancementStones: 2,
+      materials: { enhancement_stone: 2 },
       items: [{ baseId: "plate_helm", rarity: "common" }],
     })
 
@@ -127,7 +129,7 @@ describe("player actions on a real Postgres", () => {
     const refused = responses.find((response) => response.status === 409)
     expect(refused?.body).toMatchObject({ code: "ITEM_ALREADY_ENHANCED" })
     const state = await readState(session)
-    expect(state.enhancementStones).toBe(1)
+    expect(state.materials.enhancement_stone).toBe(1)
     const options = state.inventory.find((item) => item.id === helmetId)?.options
     expect(options?.length).toBeGreaterThanOrEqual(1)
     const entries = await pgApp.db
@@ -169,6 +171,7 @@ describe("player actions on a real Postgres", () => {
     const session = await newSession()
     const [swordId] = await grantForTest(pgApp.db, session.accountId, {
       gold: 500,
+      materials: { scroll_low: 2 },
       items: [{ baseId: "dex_sword", rarity: "common", level: 0 }],
     })
     const requestId = randomUUID()
@@ -186,6 +189,34 @@ describe("player actions on a real Postgres", () => {
     const state = await readState(session)
     expect(state.gold).toBe(430)
     expect(state.inventory[0].level).toBe(1)
+    // The scroll is spent once as well (feature 012 SC-003).
+    expect(state.materials).toEqual({ scroll_low: 1 })
+  })
+
+  // Feature 012 T008 (SC-003, guarding): scrolls for one attempt, two attempts at once on two
+  // items of the same rank. One spends them, the other is refused, and the count ends at 0.
+  it("lets exactly one of two parallel upgrades spend the last scroll", async () => {
+    const session = await newSession()
+    const [firstSword, secondSword] = await grantForTest(pgApp.db, session.accountId, {
+      gold: 1_000,
+      materials: { scroll_low: 1 },
+      items: [
+        { baseId: "dex_sword", rarity: "common", level: 0 },
+        { baseId: "dex_bow", rarity: "uncommon", level: 0 },
+      ],
+    })
+
+    const responses = await Promise.all([
+      send(session, { type: "upgradeItem", itemId: toItemId(firstSword) }),
+      send(session, { type: "upgradeItem", itemId: toItemId(secondSword) }),
+    ])
+
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+    const refused = responses.find((response) => response.status === 409)
+    expect(refused?.body).toMatchObject({ code: "NOT_ENOUGH_SCROLLS" })
+    const state = await readState(session)
+    expect(state.materials).toEqual({})
+    expect(state.gold).toBe(930)
   })
 
   it("puts an item that two parallel equips send to different heroes on exactly one hero", async () => {

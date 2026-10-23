@@ -174,7 +174,7 @@ describe("upgrade, dismantle and unlock", () => {
         previousLevel: 2,
         newLevel: 3,
         leveledDown: false,
-        spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+        spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
       })
     )
     const outcome = await pendingOutcome
@@ -256,20 +256,20 @@ describe("enhanceItem", () => {
   const rolled = [{ kind: "atkPct" as const, value: 7 }]
 
   it("sends the action and shows the server's state", async () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [makeItem("helmet", "helmet")] })
     sendActionMock.mockResolvedValue(
-      success(buildPlayerStateDto({ enhancementStones: 1 }), { kind: "enhance", options: rolled })
+      success(buildPlayerStateDto({ materials: { enhancement_stone: 1 } }), { kind: "enhance", options: rolled })
     )
 
     const outcome = await usePlayerActions().enhanceItem(toItemId("helmet"))
 
     expect(outcome).toEqual({ ok: true, result: { kind: "enhance", options: rolled } })
     expect(calls()[0].action).toEqual({ type: "enhanceItem", itemId: "helmet" })
-    expect(useGameState().state.enhancementStones).toBe(1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(1)
   })
 
   it("shows a refusal in the enhancement scope and keeps the state", async () => {
-    seedPlayerState({ enhancementStones: 0, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({ materials: { enhancement_stone: 0 }, inventory: [makeItem("helmet", "helmet")] })
     sendActionMock.mockResolvedValue(refused(409, "NOT_ENOUGH_STONES"))
     const actions = usePlayerActions()
 
@@ -281,7 +281,7 @@ describe("enhanceItem", () => {
   })
 
   it("is pending in the enhancement scope while in flight", async () => {
-    seedPlayerState({ enhancementStones: 1, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [makeItem("helmet", "helmet")] })
     const reply = deferred()
     sendActionMock.mockReturnValue(reply.promise)
     const actions = usePlayerActions()
@@ -332,20 +332,20 @@ describe("resetItemOptions", () => {
     ({ ...makeItem("helmet", "helmet"), options: [{ kind: "atkPct", value: 7 }] }) as Item
 
   it("sends the action and shows the server's state", async () => {
-    seedPlayerState({ purityStones: 2, inventory: [enhancedHelmet()] })
+    seedPlayerState({ materials: { purity_stone: 2 }, inventory: [enhancedHelmet()] })
     sendActionMock.mockResolvedValue(
-      success(buildPlayerStateDto({ purityStones: 1 }), { kind: "resetOptions" })
+      success(buildPlayerStateDto({ materials: { purity_stone: 1 } }), { kind: "resetOptions" })
     )
 
     const outcome = await usePlayerActions().resetItemOptions(toItemId("helmet"))
 
     expect(outcome).toEqual({ ok: true, result: { kind: "resetOptions" } })
     expect(calls()[0].action).toEqual({ type: "resetItemOptions", itemId: "helmet" })
-    expect(useGameState().state.purityStones).toBe(1)
+    expect(useGameState().state.materials.purity_stone).toBe(1)
   })
 
   it("shows a refusal in the enhancement scope", async () => {
-    seedPlayerState({ purityStones: 0, inventory: [enhancedHelmet()] })
+    seedPlayerState({ materials: { purity_stone: 0 }, inventory: [enhancedHelmet()] })
     sendActionMock.mockResolvedValue(refused(409, "NOT_ENOUGH_PURITY_STONES"))
     const actions = usePlayerActions()
 
@@ -357,7 +357,7 @@ describe("resetItemOptions", () => {
   })
 
   it("is pending in the enhancement scope while in flight", async () => {
-    seedPlayerState({ purityStones: 1, inventory: [enhancedHelmet()] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [enhancedHelmet()] })
     const reply = deferred()
     sendActionMock.mockReturnValue(reply.promise)
     const actions = usePlayerActions()

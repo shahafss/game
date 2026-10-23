@@ -237,13 +237,12 @@ describe("Run loot — ledger and reload-safe grants", () => {
     cy.startRun({ heroId: "warrior" })
     cy.get("@startSnapshot").then((snapshotRaw) => {
       const snapshot = snapshotRaw as unknown as { collectedLoot?: unknown } | null
-      // Feature 011 (T023): the ledger also counts stones, so an empty one carries two zeros.
+      // Feature 012 (T016): the ledger counts scrolls and stones by material id, empty at the start.
       expect(snapshot?.collectedLoot, "new run's collectedLoot").to.deep.equal({
         items: [],
         gold: 0,
         diamonds: 0,
-        enhancementStones: 0,
-        purityStones: 0,
+        materials: {},
       })
     })
   })
@@ -951,5 +950,49 @@ describe("Run loot — result with many items", () => {
       })
       cy.get('[data-testid="run-result-return"]').scrollIntoView().should("be.visible")
     })
+  })
+})
+
+// Feature 012 T019 (US3 AC4): a scroll on the ground is claimed once, its rank comes from the seed,
+// and the result lists it under that rank.
+describe("Run loot — scroll drop", () => {
+  beforeEach(() => {
+    cy.newGuestSession()
+  })
+
+  it("collects a spawned scroll once and lists it by rank in the run result", () => {
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.startRun({ heroId: "warrior" })
+
+    cy.spawnLoot("scroll", 0, 0)
+    // The rank is the seed's, so wait for exactly one scroll of any rank.
+    waitForPlayerState(
+      (state) =>
+        Object.entries(state.materials).reduce(
+          (total, [material, count]) =>
+            material.startsWith("scroll_") ? total + (count ?? 0) : total,
+          0
+        ) === 1,
+      "one scroll of some rank"
+    )
+
+    cy.get('[data-testid="hud-pause"]').click()
+    let ended: Promise<BridgeEventMap["run:ended"]>
+    cy.window().then((win) => {
+      ended = new Promise((resolve) => {
+        getBridge(win).once("run:ended", resolve)
+      })
+    })
+    cy.get('[data-testid="pause-surrender"]').click()
+    cy.then(() =>
+      cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
+        timeout: RUN_ENDED_TIMEOUT_MS,
+      })
+    )
+
+    cy.get('[data-testid^="result-scroll-"]').should("have.length", 1).and("contain.text", "scroll ×1")
+    cy.get('[data-testid="run-result-return"]').click()
+    cy.get('[data-testid="home-root"]').should("be.visible")
   })
 })

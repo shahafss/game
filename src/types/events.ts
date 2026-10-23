@@ -4,6 +4,7 @@ import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { CharacterStats, RunEffects } from "@/types/character"
+import type { MaterialCounts } from "@/types/material"
 import type { MidRunSnapshot } from "@/types/save"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
 
@@ -122,9 +123,8 @@ export interface BridgeEventMap {
     items: Item[]
     gold: number
     diamonds: number
-    /** Stones just collected (feature 011); set only when more than 0. */
-    enhancementStones?: number
-    purityStones?: number
+    /** Scrolls (by rank) and stones just collected (feature 012); set only when not empty. */
+    materials?: MaterialCounts
     snapshot: MidRunSnapshot
     debugItems?: DevClaimDebugItemRequest[]
   }
@@ -139,6 +139,8 @@ export interface BridgeEventMap {
     difficulty: Difficulty
     /** The run's seed (32 hex characters). Every random draw that affects the result comes from it. */
     seed: string
+    /** Share of the material drops the run keeps (feature 012, research R17). Missing: 1. */
+    materialFactor?: number
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
   }
@@ -164,7 +166,7 @@ export interface BridgeEventMap {
    * run ended, or while paused.
    */
   "cmd:debug-spawn-loot": {
-    kind: "gear" | "chest" | "stone" | "purity"
+    kind: "gear" | "chest" | "stone" | "purity" | "scroll"
     dx: number
     dy: number
     item?: Item

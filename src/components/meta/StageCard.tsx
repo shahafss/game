@@ -1,7 +1,10 @@
-import { defineComponent, type PropType } from "vue"
+import { computed, defineComponent, type PropType } from "vue"
 import { css } from "@emotion/css"
 import type { StageConfig } from "@/types/stages"
 import type { Difficulty } from "@/types/stages"
+import { useGameState } from "@/composables/useGameState"
+import { highestUnlockedStageNumber, materialFactor } from "@/data/materialDrops.rules"
+import { stageNumberOf } from "@/data/stages.config"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const StageCard = defineComponent({
@@ -35,6 +38,18 @@ export const StageCard = defineComponent({
       return "Complete previous stage"
     }
 
+    // Feature 012 (FR-005c): an unlocked stage far below the best unlocked one keeps only part of
+    // the material drops. Computed here, not in render; empty at 100% and on locked stages.
+    const { state } = useGameState()
+    const materialDropsLabel = computed((): string => {
+      if (!props.unlocked) return ""
+      const factor = materialFactor(
+        stageNumberOf(props.stage.id),
+        highestUnlockedStageNumber(state.unlockedStages)
+      )
+      return factor < 1 ? `Material drops ${Math.round(factor * 100)}%` : ""
+    })
+
     const handleDifficulty = (d: Difficulty): void => {
       emit("difficulty", d)
     }
@@ -63,6 +78,11 @@ export const StageCard = defineComponent({
                   <span class={wavePillStyle(true)}>Best: Wave {highestWave}</span>
                 )}
               </div>
+              {materialDropsLabel.value !== "" && (
+                <span class={materialFactorStyle} data-testid="stage-material-factor">
+                  {materialDropsLabel.value}
+                </span>
+              )}
             </div>
           </div>
 
@@ -173,6 +193,12 @@ const wavePillStyle = (unlocked: boolean) =>
     fontWeight: 600,
     letterSpacing: "0.06em",
   })
+
+const materialFactorStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+  fontStyle: "italic",
+})
 
 const lockHintStyle = css({
   fontSize: fontSize.xs,

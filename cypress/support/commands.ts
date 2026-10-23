@@ -278,8 +278,12 @@ Cypress.Commands.add("answerLevelUpIfOpen", () => {
   })
 })
 
-/** The kinds `spawnLoot` can drop (the dev hook's kinds, feature 011 adds the two stones). */
-type SpawnLootKind = "gear" | "chest" | "stone" | "purity"
+/** The kinds `spawnLoot` can drop (the dev hook's kinds; feature 011 adds the stones, 012 the scroll). */
+type SpawnLootKind = "gear" | "chest" | "stone" | "purity" | "scroll"
+
+/** True when a collection event holds a scroll of any rank (feature 012). */
+const holdsScroll = (materials: Partial<Record<string, number>> | undefined): boolean =>
+  Object.entries(materials ?? {}).some(([material, count]) => material.startsWith("scroll_") && (count ?? 0) > 0)
 
 /** The material a `stone` or `purity` drop holds, as saved in the snapshot. */
 const STONE_MATERIALS = { stone: "enhancementStone", purity: "purityStone" } as const
@@ -306,9 +310,11 @@ Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, 
             collected = true
           }
         } else if (kind === "stone") {
-          if ((event.enhancementStones ?? 0) > 0) collected = true
+          if ((event.materials?.enhancement_stone ?? 0) > 0) collected = true
         } else if (kind === "purity") {
-          if ((event.purityStones ?? 0) > 0) collected = true
+          if ((event.materials?.purity_stone ?? 0) > 0) collected = true
+        } else if (kind === "scroll") {
+          if (holdsScroll(event.materials)) collected = true
         } else if (event.gold > 0) {
           collected = true
         }
@@ -331,6 +337,16 @@ Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, 
         }
         const expectedX = snapshot.heroPosition.x + dx
         const expectedY = snapshot.heroPosition.y + dy
+        if (kind === "scroll") {
+          const foundScroll = snapshot.loot.some(
+            (entry) =>
+              entry.type === "scroll" &&
+              Math.abs(entry.x - expectedX) <= CHEST_POSITION_TOLERANCE_PX &&
+              Math.abs(entry.y - expectedY) <= CHEST_POSITION_TOLERANCE_PX
+          )
+          expect(foundScroll, "spawned scroll in the next heartbeat").to.equal(true)
+          return
+        }
         if (kind === "stone" || kind === "purity") {
           const foundStone = snapshot.loot.some(
             (entry) =>
