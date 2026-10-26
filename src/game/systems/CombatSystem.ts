@@ -1,10 +1,9 @@
 import type { Player } from "@/game/entities/Player"
-import type { Enemy } from "@/game/entities/Enemy"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { WeaponLevelConfig } from "@/types/skills"
 import type { Rng } from "@/data/rng"
-import { nearest } from "@/game/util/math"
+import { nearestTarget } from "@/game/util/math"
 
 const TARGET_RANGE = 520
 const TARGET_RANGE_SQ = TARGET_RANGE * TARGET_RANGE
@@ -204,9 +203,8 @@ export interface CombatContext {
   enemies: EnemyPool
   projectiles: ProjectilePool
   /**
-   * Optional boss source. When provided, bosses are prioritised over
-   * regular enemies — if any boss is alive within TARGET_RANGE the
-   * player fires at the nearest boss, otherwise falls back to enemies.
+   * Optional boss source. Bosses are ordinary targets: the player fires at
+   * the nearest alive enemy or boss within TARGET_RANGE, with no boss priority.
    */
   bosses?: { allBosses: readonly Targetable[] }
   /** The run's combat stream (crit rolls). */
@@ -231,11 +229,6 @@ export interface WeaponRegistry {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-
-const isAlive = (e: Targetable): boolean => e.alive
-const positionOf = (e: Targetable): { x: number; y: number } => e.sprite
-const isEnemyAlive = (e: Enemy): boolean => e.alive
-const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite
 
 // ─── CombatSystem ─────────────────────────────────────────────────────────────
 
@@ -328,13 +321,12 @@ export class CombatSystem implements WeaponRegistry {
     enemies: EnemyPool,
     bosses?: { allBosses: readonly Targetable[] }
   ): Targetable | null {
-    const bossAll = bosses?.allBosses ?? []
-    const nearestBoss =
-      bossAll.length > 0 ? nearest(origin, bossAll, isAlive, positionOf, TARGET_RANGE_SQ) : null
-    const nearestEnemy = nearestBoss
-      ? null
-      : nearest(origin, enemies.all, isEnemyAlive, enemyPosition, TARGET_RANGE_SQ)
-    return nearestBoss ?? nearestEnemy
+    return nearestTarget<Targetable>(
+      origin,
+      enemies.all,
+      bosses?.allBosses ?? [],
+      TARGET_RANGE_SQ
+    )
   }
 
   private fireWeapon(

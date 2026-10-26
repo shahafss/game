@@ -40,6 +40,8 @@ const STAGE_2 = toStageId("stage_2")
 const STAGE_3 = toStageId("stage_3")
 const STAGE_4 = toStageId("stage_4")
 const STAGE_5 = toStageId("stage_5")
+const STAGE_41 = toStageId("stage_41")
+const STAGE_50 = toStageId("stage_50")
 
 // These tests send 60 to 300 requests in a row; a loaded machine needs more than the default 5 s.
 const RATE_LIMIT_TEST_TIMEOUT_MS = 60_000
@@ -168,8 +170,13 @@ describe("POST /runs/:runId/end", () => {
 
   const errorOf = (response: { body: unknown }): ApiErrorBody => response.body as ApiErrorBody
 
-  /** Server time since the start, in ms. */
-  const setElapsed = (elapsedMs: number): void => time.set(new Date(START.getTime() + elapsedMs))
+  /**
+   * Server time since the start, in ms. Rounded up: a Date holds whole ms, and since feature 013
+   * the earliest victory time of a stage can have a fraction (0.8 of a spawn time), which a
+   * truncated Date would put just under the limit.
+   */
+  const setElapsed = (elapsedMs: number): void =>
+    time.set(new Date(START.getTime() + Math.ceil(elapsedMs)))
 
   const onWave = (stageId: StageId, difficulty: Difficulty, wave: number): void =>
     setElapsed(minMsToReachWave(stageId, difficulty, wave))
@@ -301,15 +308,26 @@ describe("POST /runs/:runId/end", () => {
       expect(state.heroProgression.mage).toBeUndefined()
     })
 
-    it("unlocks a stage by highest wave through the unlock rules", async () => {
+    // feature 013: unlock only by clearing (FR-003); the old "highest wave unlocks a stage" case is gone.
+    it("unlocks nothing for a death, even at a high wave", async () => {
+      await setUnlocked([STAGE_1, STAGE_41])
+      const run = await startRun({ stageId: STAGE_41 })
+      onWave(STAGE_41, "normal", 30)
+
+      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 30 })
+
+      expect(result.newlyUnlockedStageIds).toEqual([])
+      expect(state.unlockedStages).toEqual([STAGE_1, STAGE_41])
+    })
+
+    it("unlocks nothing for a death at wave 10 of stage 1", async () => {
       const run = await startRun()
       onWave(STAGE_1, "normal", 10)
 
       const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
 
-      expect(result.newlyUnlockedStageIds).toEqual([STAGE_2])
-      expect(state.unlockedStages).toEqual([STAGE_1, STAGE_2])
-      expect(state.selectedStageId).toBe(STAGE_2)
+      expect(result.newlyUnlockedStageIds).toEqual([])
+      expect(state.unlockedStages).toEqual([STAGE_1])
     })
 
     it("keeps the selected stage when nothing was unlocked", async () => {
@@ -367,17 +385,27 @@ describe("POST /runs/:runId/end", () => {
       expect(await runRow(run.runId)).toMatchObject({ status: "ended", endReason: "victory" })
     })
 
-    it("selects the newly unlocked stage that comes last in stage order, not the last one unlocked", async () => {
-      // stage_2 is locked although stage_3 and stage_5 are open (for example after a dev grant).
+    // feature 013: a victory unlocks only the next stage (FR-003); stage 3 has 10 waves.
+    it("unlocks exactly the next stage and selects it", async () => {
       await setUnlocked([STAGE_1, STAGE_3, STAGE_5])
       const run = await startRun({ stageId: STAGE_3 })
       setElapsed(minMsForVictory(STAGE_3, "normal"))
 
-      const { result, state } = await ended(run.runId, { outcome: "victory", survivedWaves: 20 })
+      const { result, state } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
 
-      // The next stage (stage_4) comes first, then the condition-based one (stage_2).
-      expect(result.newlyUnlockedStageIds).toEqual([STAGE_4, STAGE_2])
+      expect(result.newlyUnlockedStageIds).toEqual([STAGE_4])
       expect(state.selectedStageId).toBe(STAGE_4)
+    })
+
+    it("unlocks nothing after a victory on stage 50", async () => {
+      await setUnlocked([STAGE_1, STAGE_50])
+      const run = await startRun({ stageId: STAGE_50 })
+      setElapsed(minMsForVictory(STAGE_50, "normal"))
+
+      const { result, state } = await ended(run.runId, { outcome: "victory", survivedWaves: 30 })
+
+      expect(result).toMatchObject({ outcome: "victory", newlyUnlockedStageIds: [] })
+      expect(state.unlockedStages).toEqual([STAGE_1, STAGE_50])
     })
   })
 
@@ -681,13 +709,14 @@ describe("POST /runs/:runId/end", () => {
       const run = await startRun({ stageId: STAGE_2 })
       setElapsed(minMsForVictory(STAGE_2, "normal") - 1)
 
-      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 15 })
+      // feature 013: 10 waves on stages 1-10 (stage 2 had 15)
+      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
 
       // The last wave was reachable, but not yet fully spawned: the waves stay, the victory goes.
       expect(result).toMatchObject({
         outcome: "death",
-        survivedWaves: 15,
-        heroXp: heroXpForRun(15, false),
+        survivedWaves: 10,
+        heroXp: heroXpForRun(10, false),
         newlyUnlockedStageIds: [],
         capped: true,
       })
@@ -697,9 +726,10 @@ describe("POST /runs/:runId/end", () => {
     })
 
     it("cuts a victory at the last wave of a stage whose boss wave isn't reachable yet", async () => {
-      // The last wave of stage_1 is a boss wave that spawns at once, so being on it is the victory time.
+      // feature 013: a boss wave has company and a spawn time, so being on it is no longer the
+      // victory time (that is later); the time to reach wave 10 is the one to miss here.
       const run = await startRun()
-      setElapsed(minMsForVictory(STAGE_1, "normal") - 1)
+      setElapsed(minMsToReachWave(STAGE_1, "normal", 10) - 1)
 
       const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
 

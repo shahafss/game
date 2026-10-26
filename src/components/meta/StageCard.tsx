@@ -4,7 +4,7 @@ import type { StageConfig } from "@/types/stages"
 import type { Difficulty } from "@/types/stages"
 import { useGameState } from "@/composables/useGameState"
 import { highestUnlockedStageNumber, materialFactor } from "@/data/materialDrops.rules"
-import { stageNumberOf } from "@/data/stages.config"
+import { STAGES, stageNumberOf } from "@/data/stages.config"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const StageCard = defineComponent({
@@ -32,10 +32,9 @@ export const StageCard = defineComponent({
   },
   setup(props, { emit }) {
     const unlockHint = (): string => {
-      const cond = props.stage.unlockCondition
-      if (!cond) return ""
-      if ("highestWave" in cond) return `Reach wave ${cond.highestWave}`
-      return "Complete previous stage"
+      // Feature 013 (FR-003): a stage opens by clearing the one before it.
+      const previousStage = STAGES[props.stage.stageNumber - 2]
+      return previousStage ? `Clear ${previousStage.name}` : ""
     }
 
     // Feature 012 (FR-005c): an unlocked stage far below the best unlocked one keeps only part of
@@ -57,7 +56,7 @@ export const StageCard = defineComponent({
     return () => {
       const { stage, unlocked, selectedDifficulty, highestWave } = props
       return (
-        <div class={cardStyle(unlocked)}>
+        <div class={cardStyle(unlocked)} data-testid={`stage-card-${stage.id}`}>
           <div class={topRowStyle}>
             <div class={thumbnailStyle(unlocked)}>
               {unlocked ? (
@@ -68,6 +67,7 @@ export const StageCard = defineComponent({
             </div>
 
             <div class={infoStyle}>
+              <span class={stageNumberStyle}>Stage {stage.stageNumber}</span>
               <span class={nameStyle(unlocked)}>{stage.name}</span>
               <span class={descStyle}>{stage.description}</span>
 
@@ -164,6 +164,13 @@ const nameStyle = (unlocked: boolean) =>
     color: unlocked ? colors.text : colors.textMuted,
     lineHeight: 1.2,
   })
+
+const stageNumberStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+  letterSpacing: "0.08em",
+  textTransform: "uppercase",
+})
 
 const descStyle = css({
   fontSize: fontSize.xs,

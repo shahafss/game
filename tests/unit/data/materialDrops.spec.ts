@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest"
 import {
   HARD_MATERIAL_MULTIPLIER,
   MATERIAL_ARCHETYPE_WEIGHT,
-  MATERIAL_BUDGET_STAGE_1,
+  MATERIAL_BUDGET_PER_WAVE_STAGE_1,
+  MATERIAL_CURVE_GAIN,
   MATERIAL_CURVE_LEVELLING,
   MATERIAL_FACTOR_FLOOR,
   MATERIAL_FACTOR_FULL_STAGES,
@@ -13,18 +14,19 @@ import {
   SCROLL_RANK_ODDS_STAGE_1,
 } from "@/data/materialDrops.config"
 import {
+  chestMaterialChance,
   highestUnlockedStageNumber,
   materialBudget,
+  materialBudgetCurve,
   materialDropChance,
   materialDropScales,
   materialFactor,
   rollScrollRank,
   scrollRankOdds,
-  stageCurve,
   stageWaveTable,
 } from "@/data/materialDrops.rules"
 import { createRng } from "@/data/rng"
-import { STAGES } from "@/data/stages.config"
+import { STAGES, waveCountForStage } from "@/data/stages.config"
 import { buildWaveDefinition, effectiveWaveDefinition } from "@/data/waves.config"
 import type { WaveDefinition } from "@/data/waves.config"
 import type { DropMaterialKind, ScrollRank } from "@/types/material"
@@ -40,11 +42,14 @@ const HARD_DURATION_FACTOR = 2
 
 const stageId = (stageNumber: number): string => `stage_${stageNumber}`
 
-/** A 30-wave table for the synthetic late stages (50, 100, 200). */
+/** A 30-wave table for the synthetic late stages (stage 50): stage 41's waves (feature 013). */
 const syntheticTable = (waveCount: number): WaveDefinition[] =>
-  Array.from({ length: waveCount }, (_, index) => buildWaveDefinition(index + 1))
+  Array.from({ length: waveCount }, (_, index) => buildWaveDefinition(41, index + 1))
 
-/** Σ quantity × share × chance over a table, bosses included (the boss row is the chest). */
+/**
+ * Σ quantity × share × chance over a table, plus one chest roll per boss (feature 013: bosses are
+ * counted by `bossCount`, no longer rows of the composition).
+ */
 const expectedDrops = (
   scales: Record<DropMaterialKind, number>,
   kind: DropMaterialKind,
@@ -59,14 +64,23 @@ const expectedDrops = (
         (entry.weight / totalWeight) *
         materialDropChance(scales, kind, entry.archetype, definition.wave)
     }
+    expected +=
+      definition.bossCount *
+      chestMaterialChance(scales, kind, definition.wave, definition.bossCount)
   }
   return expected
 }
 
 describe("constants (data-model.md)", () => {
   it("match the approved model", () => {
-    expect(MATERIAL_BUDGET_STAGE_1).toEqual({ scroll: 0.18, stone: 0.11, purity: 0.022 })
-    expect(MATERIAL_CURVE_LEVELLING).toBe(20)
+    // feature 013: budget per wave played, FR-013, research R6
+    expect(MATERIAL_BUDGET_PER_WAVE_STAGE_1).toEqual({
+      scroll: 0.01303,
+      stone: 0.007963,
+      purity: 0.001593,
+    })
+    expect(MATERIAL_CURVE_GAIN).toBe(18.84)
+    expect(MATERIAL_CURVE_LEVELLING).toBe(51.75)
     expect(HARD_MATERIAL_MULTIPLIER).toBe(1.5)
     expect(MATERIAL_ARCHETYPE_WEIGHT).toEqual({
       grunt: 1,
@@ -91,39 +105,36 @@ describe("constants (data-model.md)", () => {
   })
 })
 
-describe("stageCurve", () => {
-  it("is 1 on stage 1, strictly rising, and 4.54 on stage 5", () => {
-    expect(stageCurve(1)).toBeCloseTo(1, 12)
-    expect(stageCurve(5)).toBeCloseTo(4.54, 2)
-    // Strictly rising while the curve is distinguishable in floating point, never falling after.
-    for (let stage = 1; stage < 200; stage++) {
-      expect(stageCurve(stage + 1)).toBeGreaterThan(stageCurve(stage))
-    }
-    for (let stage = 200; stage < 1000; stage++) {
-      expect(stageCurve(stage + 1)).toBeGreaterThanOrEqual(stageCurve(stage))
-    }
+describe("materialBudgetCurve", () => {
+  it("is 1 on stage 1 and rises to about 2.401 / 6.789 / 12.53 on stages 5 / 20 / 50", () => {
+    expect(materialBudgetCurve(1)).toBe(1)
+    expect(Math.abs(materialBudgetCurve(5) - 2.401)).toBeLessThan(0.01)
+    expect(Math.abs(materialBudgetCurve(20) - 6.789)).toBeLessThan(0.01)
+    expect(Math.abs(materialBudgetCurve(50) - 12.53)).toBeLessThan(0.01)
   })
 
-  it("is bounded (below 20.6 up to stage 1,000) and levels off", () => {
-    for (let stage = 1; stage <= 1000; stage++) {
-      expect(stageCurve(stage)).toBeLessThan(20.6)
+  it("is strictly rising over stages 1-200 and treats stages below 1 as stage 1", () => {
+    for (let stage = 1; stage < 200; stage++) {
+      expect(materialBudgetCurve(stage + 1)).toBeGreaterThan(materialBudgetCurve(stage))
     }
-    expect(stageCurve(200) / stageCurve(100)).toBeLessThan(1.01)
+    expect(materialBudgetCurve(0)).toBe(1)
   })
 })
 
 describe("materialBudget", () => {
-  it("gives the scroll budget of R7 on stages 1 / 5 / 50 / 100 / 200", () => {
-    const expected: [number, number][] = [
-      [1, 0.18],
-      [5, 0.82],
-      [50, 3.39],
-      [100, 3.67],
-      [200, 3.69],
-    ]
-    for (const [stage, budget] of expected) {
-      expect(materialBudget("scroll", stage, "normal")).toBeCloseTo(budget, 1)
-      expect(Math.abs(materialBudget("scroll", stage, "normal") - budget)).toBeLessThan(0.01)
+  it("is the per-wave budget times the curve times the wave count (normal)", () => {
+    // feature 013: budget per wave played, FR-013
+    expect(Math.abs(materialBudget("scroll", 1, "normal") - 0.01303 * 10)).toBeLessThan(1e-9)
+    expect(
+      Math.abs(materialBudget("scroll", 11, "normal") - 0.01303 * materialBudgetCurve(11) * 15)
+    ).toBeLessThan(1e-9)
+    for (const stage of [1, 5, 11, 21, 41, 50]) {
+      expect(
+        Math.abs(
+          materialBudget("scroll", stage, "normal") -
+            0.01303 * materialBudgetCurve(stage) * waveCountForStage(stage)
+        )
+      ).toBeLessThan(1e-9)
     }
   })
 
@@ -136,31 +147,49 @@ describe("materialBudget", () => {
     }
   })
 
-  it("makes a Purity Stone five times rarer than an Enhancement Stone", () => {
-    for (const stage of [1, 5, 50]) {
-      expect(materialBudget("purity", stage, "normal")).toBeCloseTo(
-        materialBudget("stone", stage, "normal") / 5,
-        12
-      )
+  // The per-wave constants are rounded to 4 significant digits (research R6), so the ratios hold
+  // to a relative 5e-4, not to floating point.
+  it("makes a stone 0.11 / 0.18 of a scroll and a Purity Stone a fifth of a stone on every stage", () => {
+    for (let stage = 1; stage <= 50; stage++) {
+      const scroll = materialBudget("scroll", stage, "normal")
+      const stone = materialBudget("stone", stage, "normal")
+      const purity = materialBudget("purity", stage, "normal")
+      expect(Math.abs(stone / ((scroll * 0.11) / 0.18) - 1)).toBeLessThan(5e-4)
+      expect(Math.abs(purity / (stone / 5) - 1)).toBeLessThan(5e-4)
     }
   })
 })
 
 describe("stageWaveTable", () => {
   it("lists the effective definition of every wave of the stage", () => {
+    // feature 013: stage 3 has 10 waves and its own counts
     const table = stageWaveTable("stage_3", "hard")
-    expect(table).toHaveLength(20)
+    expect(table).toHaveLength(10)
     table.forEach((definition, index) => {
-      expect(definition).toEqual(effectiveWaveDefinition(index + 1, "hard"))
+      expect(definition).toEqual(effectiveWaveDefinition(3, index + 1, "hard"))
     })
+  })
+
+  it("has the stage's 20 waves with 1 boss at wave 10 and 2 at wave 20 on stage 21", () => {
+    const table = stageWaveTable("stage_21", "normal")
+    expect(table).toHaveLength(20)
+    expect(table.map((definition) => definition.bossCount).filter((count) => count > 0)).toEqual([
+      1, 2,
+    ])
+    expect(table[9].bossCount).toBe(1)
+    expect(table[19].bossCount).toBe(2)
+  })
+
+  it("throws for an unknown stage", () => {
+    expect(() => stageWaveTable("stage_99", "normal")).toThrow()
   })
 })
 
 describe("materialDropScales and materialDropChance", () => {
   const difficulties: Difficulty[] = ["normal", "hard"]
 
-  it("the expected drops of a full run equal the budget times the factor (stages 1-5)", () => {
-    for (let stage = 1; stage <= STAGES.length; stage++) {
+  it("the expected drops of a full run equal the budget times the factor (stages 1, 5, 11, 21, 41, 50)", () => {
+    for (const stage of [1, 5, 11, 21, 41, 50]) {
       for (const difficulty of difficulties) {
         const table = stageWaveTable(stageId(stage), difficulty)
         for (const factor of [1, 0.5625]) {
@@ -184,13 +213,14 @@ describe("materialDropScales and materialDropChance", () => {
         spawnIntervalMs: 500,
         isEliteWave: true,
         isBossWave: false,
+        bossCount: 0,
         composition: [
           { archetype: "brute", weight: 50 },
           { archetype: "caster", weight: 30 },
           { archetype: "elite", weight: 20 },
         ],
       },
-      buildWaveDefinition(4),
+      buildWaveDefinition(1, 4),
     ]
     const tables = [syntheticTable(7), syntheticTable(30), handMade]
     for (const table of tables) {
@@ -221,11 +251,12 @@ describe("materialDropScales and materialDropChance", () => {
     }
   })
 
-  it("gives a grunt in wave 1 of stage 1 a small chance above zero (about 0.0057% for scrolls)", () => {
+  // feature 013: budget per wave played, FR-013 (was about 0.0057% with the per-run budget)
+  it("gives a grunt in wave 1 of stage 1 a small chance above zero (about 0.0041% for scrolls)", () => {
     const scales = materialDropScales(1, stageWaveTable("stage_1", "normal"), "normal", 1)
     const chance = materialDropChance(scales, "scroll", "grunt", 1)
     expect(chance).toBeGreaterThan(0)
-    expect(chance * 100).toBeCloseTo(0.0057, 3)
+    expect(chance * 100).toBeCloseTo(0.0041, 3)
   })
 
   it("multiplies by the archetype weight and grows 2% per wave", () => {
@@ -240,33 +271,69 @@ describe("materialDropScales and materialDropChance", () => {
     ).toBeCloseTo(1.02, 12)
   })
 
-  it("gives boss chests the scroll chances of R7 on stage 1 and stage 5", () => {
+  // feature 013: budget per wave played, FR-013 (was 13.6 / 59.3 with the per-run budget). The
+  // numbers are pinned from the first green run of this batch (see the T014 report).
+  it("gives boss chests the scroll chances of the per-wave budget on stage 1 and stage 5", () => {
     const stage1 = materialDropScales(1, stageWaveTable("stage_1", "normal"), "normal", 1)
-    expect(materialDropChance(stage1, "scroll", "boss", 10) * 100).toBeCloseTo(13.9, 0)
-    expect(Math.abs(materialDropChance(stage1, "scroll", "boss", 10) * 100 - 13.9)).toBeLessThan(
-      0.1
-    )
+    expect(chestMaterialChance(stage1, "scroll", 10, 1) * 100).toBeCloseTo(9.83, 1)
     const stage5 = materialDropScales(5, stageWaveTable("stage_5", "normal"), "normal", 1)
-    const expected: [number, number][] = [
-      [10, 11.8],
-      [20, 14.4],
-      [30, 17.6],
-    ]
-    for (const [wave, percent] of expected) {
-      expect(
-        Math.abs(materialDropChance(stage5, "scroll", "boss", wave) * 100 - percent)
-      ).toBeLessThan(0.1)
+    expect(chestMaterialChance(stage5, "scroll", 10, 1) * 100).toBeCloseTo(22.74, 1)
+  })
+
+  it("shares a boss wave's one boss weight between its chests", () => {
+    const scales = materialDropScales(21, stageWaveTable("stage_21", "normal"), "normal", 1)
+    for (const kind of KINDS) {
+      const whole = chestMaterialChance(scales, kind, 20, 1)
+      expect(chestMaterialChance(scales, kind, 20, 2)).toBeCloseTo(whole / 2, 12)
+      expect(chestMaterialChance(scales, kind, 20, 5)).toBeCloseTo(whole / 5, 12)
     }
   })
 
-  it("keeps every chance at or below 1 up to stage 200 on hard", () => {
+  it("uses divisor 1 for a chest on a wave without a boss (dev chests), finite also with scales 0", () => {
+    const scales = materialDropScales(1, stageWaveTable("stage_1", "normal"), "normal", 1)
+    const none = { scroll: 0, stone: 0, purity: 0 }
+    for (const kind of KINDS) {
+      expect(chestMaterialChance(scales, kind, 5, 0)).toBe(chestMaterialChance(scales, kind, 5, 1))
+      expect(Number.isFinite(chestMaterialChance(scales, kind, 5, 0))).toBe(true)
+      expect(chestMaterialChance(none, kind, 5, 0)).toBe(0)
+    }
+  })
+
+  it("weighs stage 21's wave 20 as its regular enemies plus one boss weight, not two", () => {
+    const table = stageWaveTable("stage_21", "normal")
+    const wave20 = table[19]
+    const totalWeight = wave20.composition.reduce((sum, entry) => sum + entry.weight, 0)
+    let regular = 0
+    for (const entry of wave20.composition) {
+      regular +=
+        wave20.quantity *
+        (entry.weight / totalWeight) *
+        MATERIAL_ARCHETYPE_WEIGHT[entry.archetype] *
+        Math.pow(MATERIAL_WAVE_GROWTH, 19)
+    }
+    const scales = materialDropScales(21, table, "normal", 1)
+    const waveExpected =
+      wave20.composition.reduce(
+        (sum, entry) =>
+          sum +
+          wave20.quantity *
+            (entry.weight / totalWeight) *
+            materialDropChance(scales, "scroll", entry.archetype, 20),
+        0
+      ) + 2 * chestMaterialChance(scales, "scroll", 20, 2)
+    expect(waveExpected / scales.scroll).toBeCloseTo(regular + 2000 * Math.pow(1.02, 19), 6)
+  })
+
+  // feature 013: up to stage 50; the budget multiplies by the stage's wave count, which a 30-wave
+  // table does not match above stage 50 (stages that do not exist).
+  it("keeps every chance at or below 1 up to stage 50 on hard", () => {
     const archetypes = Object.keys(
       MATERIAL_ARCHETYPE_WEIGHT
     ) as (keyof typeof MATERIAL_ARCHETYPE_WEIGHT)[]
-    for (let stage = 1; stage <= 200; stage++) {
-      const waveCount = stage <= STAGES.length ? STAGES[stage - 1].waveCount : 30
+    for (let stage = 1; stage <= STAGES.length; stage++) {
+      const waveCount = STAGES[stage - 1].waveCount
       const table = Array.from({ length: waveCount }, (_, index) =>
-        effectiveWaveDefinition(index + 1, "hard")
+        effectiveWaveDefinition(stage, index + 1, "hard")
       )
       const scales = materialDropScales(stage, table, "hard", 1)
       for (const kind of KINDS) {
@@ -396,10 +463,15 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
     ...[1, 2, 3, 4, 5].map((stage) => ({
       stage,
       table: stageWaveTable(stageId(stage), "normal"),
-      runs: stage === 1 ? 5000 : 2000,
+      // feature 013: stages 2-5 have 10 waves and small purity budgets (about 0.1 per run on stage
+      // 5), so 2,000 runs on a fixed seed left the sample mean about 10% off; 6,000 runs bring
+      // the noise well inside the unchanged tolerance.
+      runs: stage === 1 ? 5000 : 6000,
       seed: seedFor(stage),
     })),
-    ...[50, 100, 200].map((stage) => ({
+    // feature 013: the budget multiplies by the stage's wave count (104 on stage 200), so a 30-wave
+    // synthetic table only fits stage 50; stages above 50 do not exist.
+    ...[50].map((stage) => ({
       stage,
       table: syntheticTable(30),
       runs: 1000,
@@ -440,6 +512,20 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
               }
             }
           }
+          for (let boss = 0; boss < definition.bossCount; boss++) {
+            for (const kind of KINDS) {
+              if (
+                rng() <
+                chestMaterialChance(scales, kind, definition.wave, definition.bossCount)
+              ) {
+                totals[kind]++
+                if (kind === "scroll") {
+                  rankCounts[rollScrollRank(rng, stage)]++
+                  rankDraws++
+                }
+              }
+            }
+          }
         }
       }
       while (rankDraws < MIN_RANK_DRAWS) {
@@ -456,14 +542,16 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
       for (const rank of RANKS) {
         expect(Math.abs(rankCounts[rank] / rankDraws - odds[rank])).toBeLessThan(0.02)
       }
-    })
+      // feature 013: stage 41's waves hold 2.5 times the enemies; the synthetic late stages take
+      // about 6 s, over the default 5 s limit.
+    }, 30_000)
   }
 
   for (const stage of [1, 5]) {
     it(`stage ${stage}: boss-chest scroll hits are within 2 points of the derived chance`, () => {
       const table = stageWaveTable(stageId(stage), "normal")
       const scales = materialDropScales(stage, table, "normal", 1)
-      const chance = materialDropChance(scales, "scroll", "boss", 10)
+      const chance = chestMaterialChance(scales, "scroll", 10, 1)
       const rng = createRng(seedFor(stage + 1000)).next
       const chests = 20_000
       let hits = 0

@@ -4,18 +4,13 @@ import { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { Targetable } from "@/game/systems/CombatSystem"
 import type { WeaponType } from "@/types/item"
-import { nearest } from "@/game/util/math"
+import { nearestTarget } from "@/game/util/math"
 
 const BOLT_TINT = 0xb37bff
 const BOLT_DEPTH = 12
 const BOLT_DURATION_MS = 180
 const BOLT_THICKNESS = 4
 const HALO_RADIUS = 22
-
-const isAlive = (e: Targetable): boolean => e.alive
-const positionOf = (e: Targetable): { x: number; y: number } => e.sprite
-const isEnemyAlive = (e: Enemy): boolean => e.alive
-const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite
 
 /**
  * STAFF archetype — instant-hit lightning. No projectiles are spawned;
@@ -35,11 +30,12 @@ export class HitscanLightning implements AttackStrategy {
     const origin = player.getWorldPosition()
     const rangeSq = stats.range * stats.range
 
-    const bossAll = bosses?.allBosses ?? []
-    const firstBoss =
-      bossAll.length > 0 ? nearest(origin, bossAll, isAlive, positionOf, rangeSq) : null
-    const firstTarget: Targetable | null =
-      firstBoss ?? nearest(origin, enemies.all, isEnemyAlive, enemyPosition, rangeSq)
+    const firstTarget = nearestTarget<Targetable>(
+      origin,
+      enemies.all,
+      bosses?.allBosses ?? [],
+      rangeSq
+    )
     if (!firstTarget) return
 
     const crit = ctx.random() < player.critChance

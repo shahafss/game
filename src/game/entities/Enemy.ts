@@ -28,7 +28,7 @@ const STOP_DISTANCE_SQ = STOP_DISTANCE * STOP_DISTANCE
 // ─── Attack hit zone ─────────────────────────────────────────────────────────
 
 // Attack animation frames (0-indexed) during which the orc's axe is extended.
-// 10-frame clip at 10 fps = 1 s/cycle. Frames 3-6 cover the swing arc.
+// 10-frame clip at 20 fps = 0.5 s/cycle (feature 013: 2x swing). Frames 3-6 cover the swing arc.
 const ATTACK_DAMAGE_FRAME_MIN = 3
 const ATTACK_DAMAGE_FRAME_MAX = 6
 

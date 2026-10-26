@@ -140,6 +140,11 @@ export interface MidRunSnapshot {
   collectedGold: number
   activeUpgrades: ReadonlyArray<string>
   currentWave: number
+  /**
+   * How many enemies of the current wave had spawned (feature 013). A resume spawns the rest.
+   * Missing in an older snapshot: the resume waits for the restored enemies, as before.
+   */
+  spawnedThisWave?: number
   enemies: ReadonlyArray<EnemySnapshot>
   loot: ReadonlyArray<LootSnapshot>
   /** cardKey array for the offer that was on-screen when the snapshot was taken; null otherwise. */

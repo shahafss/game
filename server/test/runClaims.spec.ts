@@ -18,6 +18,7 @@ import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import {
   bossesInWave,
+  bossesUpToWave,
   isEliteClaimWave,
   maxEliteDrops,
   maxGearDrops,
@@ -49,22 +50,42 @@ const DAY_MS = 24 * HOUR_MS
 const DEVICE_KEY = "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5c"
 const OTHER_DEVICE_KEY = "6f1d7a52-3c0b-4a58-8b8e-0d2f4c6a8e10"
 const STAGE_1 = toStageId("stage_1")
-const STAGE_3 = toStageId("stage_3")
+const STAGE_11 = toStageId("stage_11")
+const STAGE_41 = toStageId("stage_41")
 const STAGE_5 = toStageId("stage_5")
+const STAGE_20 = toStageId("stage_20")
+const STAGE_21 = toStageId("stage_21")
 
 /** The rank the server draws for a kill scroll: the run's seed, the claim index and the stage. */
 const scrollRankOf = (seed: string, index: number, stageId = STAGE_1) =>
   rollScrollRank(createRng(deriveSeed(seed, `scroll:${index}`)).next, stageNumberOf(stageId))
 
 /** The chest the server rolls for a seed: the run's stage and stored material factor (T014). */
-const chestRoll = (seed: string, wave: number, stageId = STAGE_1, factor = 1, index = 0) =>
+const chestRoll = (
+  seed: string,
+  wave: number,
+  stageId = STAGE_1,
+  factor = 1,
+  index = 0,
+  forceGear = false
+) =>
   rollChestLoot(
     wave,
-    true,
     createRng(deriveSeed(seed, `chest:${index}`)).next,
     materialDropScales(stageNumberOf(stageId), stageWaveTable(stageId, "normal"), "normal", factor),
-    stageNumberOf(stageId)
+    stageNumberOf(stageId),
+    bossesInWave(stageId, wave, "normal"),
+    forceGear
   )
+
+/** A run seed whose first chest at `wave` holds an item (or none), found by search (feature 013). */
+const seedWithChestItem = (wave: number, wantItem: boolean, stageId = STAGE_1): string => {
+  for (let candidate = 1; candidate < 100_000; candidate++) {
+    const seed = candidate.toString(16).padStart(32, "0")
+    if ((chestRoll(seed, wave, stageId).items.length === 1) === wantItem) return seed
+  }
+  throw new Error("no seed found")
+}
 
 // These tests send 60 to 300 requests in a row; a loaded machine needs more than the default 5 s.
 const RATE_LIMIT_TEST_TIMEOUT_MS = 60_000
@@ -113,7 +134,19 @@ describe("POST /runs/:runId/claims", () => {
   const unlockAllStages = async (): Promise<void> => {
     await testApp.db
       .update(playerStates)
-      .set({ unlockedStages: ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5"].map(toStageId) })
+      .set({
+        unlockedStages: [
+          "stage_1",
+          "stage_2",
+          "stage_3",
+          "stage_4",
+          "stage_5",
+          "stage_11",
+          "stage_20",
+          "stage_21",
+          "stage_41",
+        ].map(toStageId),
+      })
       .where(eq(playerStates.accountId, session.accountId))
   }
 
@@ -177,8 +210,13 @@ describe("POST /runs/:runId/claims", () => {
     testApp.db.select().from(runClaims).where(eq(runClaims.runId, runId))
 
   /** Moves the clock to just enough server time for the player to be on `wave`. */
-  const advanceToWave = (stageId: ReturnType<typeof toStageId>, difficulty: Difficulty, wave: number) =>
-    time.set(new Date(START.getTime() + minMsToReachWave(stageId, difficulty, wave)))
+  const advanceToWave = (
+    stageId: ReturnType<typeof toStageId>,
+    difficulty: Difficulty,
+    wave: number
+  ) =>
+    // feature 013: the earliest time can be fractional (stage scaling), so round it up to a whole ms
+    time.set(new Date(START.getTime() + Math.ceil(minMsToReachWave(stageId, difficulty, wave))))
 
   const endRunDirectly = (
     runId: string,
@@ -238,11 +276,24 @@ describe("POST /runs/:runId/claims", () => {
     expect(flags[flags.length - 1].details).toMatchObject({ claim: body })
   }
 
+  /** A refusal as above, plus the rule and limits the review flag records (feature 013 T013). */
+  const expectRefusedBy = async (
+    runId: string,
+    body: RunClaim,
+    reason: "claim_rule" | "claim_over_limit",
+    rule: string,
+    limits: Record<string, number>
+  ): Promise<void> => {
+    await expectRefused(runId, body, reason)
+    const flags = await flagsOf()
+    expect(flags[flags.length - 1].details).toMatchObject({ rule, limits })
+  }
+
   describe("what a claim grants", () => {
     it("grants the regular drop that the seed gives for its index", async () => {
       const run = await startRun()
       const before = await stateOf()
-      const expected = rollGearDrop(createRng(deriveSeed(run.seed, "gear:3")).next, false)
+      const expected = rollGearDrop(createRng(deriveSeed(run.seed, "gear:3")).next, "regular", 1)
 
       const body = await granted(run.runId, { kind: "gear", index: 3, wave: 1 })
 
@@ -276,21 +327,27 @@ describe("POST /runs/:runId/claims", () => {
       })
       expect(ledger[0].details).toMatchObject({ kind: "gear", index: 3, wave: 1 })
       expect(await claimRows(run.runId)).toMatchObject([
-        { kind: "gear", claimKey: 3, wave: 1, granted: { itemIds: [item.id], gold: 0, diamonds: 0 } },
+        {
+          kind: "gear",
+          claimKey: 3,
+          wave: 1,
+          granted: { itemIds: [item.id], gold: 0, diamonds: 0 },
+        },
       ])
     })
 
-    it("grants the elite drop that the seed gives for its index, an uncommon or rare item", async () => {
+    it("grants the elite drop that the seed gives for its index (common on stage 1)", async () => {
       const run = await startRun()
       advanceToWave(STAGE_1, "normal", 5)
-      expect(isEliteClaimWave(5)).toBe(true)
-      const expected = rollGearDrop(createRng(deriveSeed(run.seed, "elite:0")).next, true)
+      expect(isEliteClaimWave(STAGE_1, 5)).toBe(true)
+      const expected = rollGearDrop(createRng(deriveSeed(run.seed, "elite:0")).next, "elite", 1)
 
       const body = await granted(run.runId, { kind: "elite", index: 0, wave: 5 })
 
       expect(body.items).toHaveLength(1)
       expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected }))
-      expect(["uncommon", "rare"]).toContain(body.items[0].rarity)
+      // feature 013: stages 1-7 drop only common gear, elites too (FR-008)
+      expect(body.items[0].rarity).toBe("common")
       const [row] = await itemsOf()
       expect(row.source).toBe("gear_drop")
     })
@@ -304,8 +361,95 @@ describe("POST /runs/:runId/claims", () => {
       const elite = await granted(run.runId, { kind: "elite", index: 0, wave: 5 })
 
       expect(gear.items[0].rarity).toBe("common")
-      expect(["uncommon", "rare"]).toContain(elite.items[0].rarity)
+      expect(elite.items[0].rarity).toBe("common") // feature 013: no better tier on stage 1
+      expect(gear.items[0].baseId).not.toBeUndefined()
       expect(await itemsOf()).toHaveLength(2)
+    })
+
+    // Feature 013 T008 (FR-008, FR-010, FR-011, research R3, R4): the rarity follows the run's stage.
+    describe("rarity bands and the chest gear chance (feature 013)", () => {
+      const setSeed = (runId: string, seed: string) =>
+        testApp.db.update(runs).set({ seed }).where(eq(runs.id, runId))
+
+      it("grants the rarity rollGearDrop gives on a stage-20 run for a regular claim", async () => {
+        await unlockAllStages()
+        const run = await startRun({ stageId: STAGE_20 })
+        const expected = rollGearDrop(createRng(deriveSeed(run.seed, "gear:0")).next, "regular", 20)
+
+        const body = await granted(run.runId, { kind: "gear", index: 0, wave: 1 })
+
+        expect(["uncommon", "rare"]).toContain(expected.rarity)
+        expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected }))
+      })
+
+      it("grants the rarity rollGearDrop gives on a stage-20 run for an elite claim", async () => {
+        await unlockAllStages()
+        const run = await startRun({ stageId: STAGE_20 })
+        advanceToWave(STAGE_20, "normal", 5)
+        const expected = rollGearDrop(createRng(deriveSeed(run.seed, "elite:0")).next, "elite", 20)
+
+        const body = await granted(run.runId, { kind: "elite", index: 0, wave: 5 })
+
+        expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected }))
+      })
+
+      it.each([true, false])(
+        "grants exactly the items of the chest roll (an item: %s)",
+        async (wantItem) => {
+          await unlockAllStages()
+          const seed = seedWithChestItem(10, wantItem, STAGE_20)
+          const run = await startRun({ stageId: STAGE_20 })
+          await setSeed(run.runId, seed)
+          advanceToWave(STAGE_20, "normal", 10)
+          const expected = chestRoll(seed, 10, STAGE_20)
+          expect(expected.items.length).toBe(wantItem ? 1 : 0)
+          const before = await stateOf()
+
+          const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+
+          expect(body.items).toHaveLength(expected.items.length)
+          body.items.forEach((item, position) => {
+            expect(item).toEqual(createItem({ id: item.id, ...expected.items[position] }))
+            expect(item.rarity).toBe("rare") // the chest odds of stage 20
+          })
+          expect(body.gold).toBe(expected.gold)
+          expect(body.diamonds).toBe(expected.diamonds)
+          const after = await stateOf()
+          expect(after.gold).toBe(before.gold + expected.gold)
+          expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
+        }
+      )
+
+      // Hard has 5x the kills but the stage's hard factor (about 0.27) as the chance, so its limit is
+      // a little above normal's (not 5x as before): an index between the two limits is granted on
+      // hard and refused on normal, and the hard limit itself refuses.
+      const wave = 10
+      const normalLimit = maxGearDrops(STAGE_1, "normal", wave)
+      const hardLimit = maxGearDrops(STAGE_1, "hard", wave)
+      const between = Math.ceil(normalLimit)
+
+      it("grants a hard run an index between the two limits and refuses the hard limit itself", async () => {
+        expect(between).toBeLessThan(Math.ceil(hardLimit))
+        expect(hardLimit).toBeLessThan(normalLimit * 2)
+        const run = await startRun({ difficulty: "hard" })
+        advanceToWave(STAGE_1, "hard", wave)
+
+        expect((await granted(run.runId, { kind: "gear", index: between, wave })).repeat).toBe(
+          false
+        )
+        await expectRefused(
+          run.runId,
+          { kind: "gear", index: Math.ceil(hardLimit), wave },
+          "claim_over_limit"
+        )
+      })
+
+      it("refuses the same index on a normal run", async () => {
+        const run = await startRun()
+        advanceToWave(STAGE_1, "normal", wave)
+
+        await expectRefused(run.runId, { kind: "gear", index: between, wave }, "claim_over_limit")
+      })
     })
 
     // Feature 011 T014 (research R4, US2 AC4): chest gold carries the loadout's goldBonus, applied
@@ -374,19 +518,22 @@ describe("POST /runs/:runId/claims", () => {
       const seedWithScroll = (wave: number, wantScroll: boolean, rank?: string): string => {
         for (let candidate = 1; candidate < 100_000; candidate++) {
           const seed = candidate.toString(16).padStart(32, "0")
-          const roll = chestRoll(seed, wave, STAGE_3)
-          if ((roll.scrollRank !== null) === wantScroll && (rank === undefined || roll.scrollRank === rank)) {
+          const roll = chestRoll(seed, wave, STAGE_41)
+          if (
+            (roll.scrollRank !== null) === wantScroll &&
+            (rank === undefined || roll.scrollRank === rank)
+          ) {
             return seed
           }
         }
         throw new Error("no seed found")
       }
 
-      const startStage3Run = async (seed: string): Promise<StartRunResponse> => {
+      const startStage41Run = async (seed: string): Promise<StartRunResponse> => {
         await unlockAllStages()
-        const run = await startRun({ stageId: STAGE_3 })
+        const run = await startRun({ stageId: STAGE_41 })
         await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
-        advanceToWave(STAGE_3, "normal", 20)
+        advanceToWave(STAGE_41, "normal", 20)
         return run
       }
 
@@ -394,8 +541,8 @@ describe("POST /runs/:runId/claims", () => {
         "grants the scroll_%s the roll drew with the chest's gold and diamonds in one ledger entry",
         async (rank) => {
           const seed = seedWithScroll(20, true, rank)
-          const run = await startStage3Run(seed)
-          const expected = chestRoll(seed, 20, STAGE_3)
+          const run = await startStage41Run(seed)
+          const expected = chestRoll(seed, 20, STAGE_41)
           expect(expected.scrollRank).toBe(rank)
           const material = `scroll_${rank}` as const
           const before = await stateOf()
@@ -469,7 +616,7 @@ describe("POST /runs/:runId/claims", () => {
       })
 
       it("answers a repeat with the stored value and grants nothing more", async () => {
-        const run = await startStage3Run(seedWithScroll(20, true))
+        const run = await startStage41Run(seedWithScroll(20, true))
         const first = await granted(run.runId, { kind: "chest", index: 0, wave: 20 })
         const stateAfterFirst = await stateOf()
         const ledgerCount = (await ledgerOf()).length
@@ -483,7 +630,7 @@ describe("POST /runs/:runId/claims", () => {
       })
 
       it("grants no scroll when the seeded roll says none", async () => {
-        const run = await startStage3Run(seedWithScroll(20, false))
+        const run = await startStage41Run(seedWithScroll(20, false))
 
         const body = await granted(run.runId, { kind: "chest", index: 0, wave: 20 })
 
@@ -494,7 +641,7 @@ describe("POST /runs/:runId/claims", () => {
       })
 
       it("answers a repeat of a claim written before 012 (old counters only) with no materials", async () => {
-        const run = await startStage3Run(seedWithScroll(20, true))
+        const run = await startStage41Run(seedWithScroll(20, true))
         await granted(run.runId, { kind: "chest", index: 0, wave: 20 })
         const [row] = await claimRows(run.runId)
         const { itemIds, gold, diamonds } = row.granted
@@ -767,13 +914,20 @@ describe("POST /runs/:runId/claims", () => {
         const second = await newSession()
         await testApp.db
           .update(playerStates)
-          .set({ unlockedStages: ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5"].map(toStageId) })
+          .set({
+            unlockedStages: ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5"].map(toStageId),
+          })
           .where(eq(playerStates.accountId, second.accountId))
         const stage5 = await startRun({ stageId: STAGE_5, who: second })
         await testApp.db.update(runs).set({ seed }).where(eq(runs.id, stage5.runId))
-        // The second run starts at the moved clock, so the wait is relative to its start.
-        time.advanceMs(minMsToReachWave(STAGE_5, "normal", 3))
-        const response = await claim(stage5.runId, { kind: "scroll", index: 0, wave: 3 }, { who: second })
+        // The second run starts at the moved clock, so the wait is relative to its start. Rounded
+        // up (feature 013): stage 5's reach time has a fraction and the clock holds whole ms.
+        time.advanceMs(Math.ceil(minMsToReachWave(STAGE_5, "normal", 3)))
+        const response = await claim(
+          stage5.runId,
+          { kind: "scroll", index: 0, wave: 3 },
+          { who: second }
+        )
         expect(response.status, JSON.stringify(response.body)).toBe(200)
         const onStage5 = response.body as RunClaimResponse
 
@@ -864,9 +1018,14 @@ describe("POST /runs/:runId/claims", () => {
     // ended less than 24 hours ago is still answered.
     it("leaves an item dismantled since out of a repeat, with the same gold and diamonds", async () => {
       const run = await startRun()
+      await testApp.db
+        .update(runs)
+        .set({ seed: seedWithChestItem(10, true) })
+        .where(eq(runs.id, run.runId))
       advanceToWave(STAGE_1, "normal", 10)
       const first = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
-      expect(first.items.length).toBeGreaterThanOrEqual(2)
+      // feature 013: a chest holds at most one item; the seed is replaced by one whose chest has it
+      expect(first.items.length).toBe(1)
       const ended = await authorized(
         testApp.http.post(`/runs/${run.runId}/end`).send({
           requestId: randomUUID(),
@@ -928,9 +1087,13 @@ describe("POST /runs/:runId/claims", () => {
     it("refuses another device key with RUN_OTHER_DEVICE and grants nothing", async () => {
       const run = await startRun()
 
-      const response = await claim(run.runId, { kind: "gear", index: 0, wave: 1 }, {
-        deviceKey: OTHER_DEVICE_KEY,
-      })
+      const response = await claim(
+        run.runId,
+        { kind: "gear", index: 0, wave: 1 },
+        {
+          deviceKey: OTHER_DEVICE_KEY,
+        }
+      )
 
       expect(response.status).toBe(409)
       expect(errorOf(response).code).toBe("RUN_OTHER_DEVICE")
@@ -942,9 +1105,13 @@ describe("POST /runs/:runId/claims", () => {
     it("needs an X-Device-Key", async () => {
       const run = await startRun()
 
-      const response = await claim(run.runId, { kind: "gear", index: 0, wave: 1 }, {
-        deviceKey: null,
-      })
+      const response = await claim(
+        run.runId,
+        { kind: "gear", index: 0, wave: 1 },
+        {
+          deviceKey: null,
+        }
+      )
 
       expect(response.status).toBe(400)
       expect(errorOf(response).code).toBe("VALIDATION_FAILED")
@@ -954,9 +1121,13 @@ describe("POST /runs/:runId/claims", () => {
       const run = await startRun()
       await granted(run.runId, { kind: "gear", index: 0, wave: 1 })
 
-      const response = await claim(run.runId, { kind: "gear", index: 0, wave: 1 }, {
-        deviceKey: OTHER_DEVICE_KEY,
-      })
+      const response = await claim(
+        run.runId,
+        { kind: "gear", index: 0, wave: 1 },
+        {
+          deviceKey: OTHER_DEVICE_KEY,
+        }
+      )
 
       expect(errorOf(response).code).toBe("RUN_OTHER_DEVICE")
     })
@@ -1016,9 +1187,32 @@ describe("POST /runs/:runId/claims", () => {
     it("refuses an elite claim at a wave without an elite", async () => {
       const run = await startRun()
       time.advanceMs(2 * HOUR_MS)
-      expect(isEliteClaimWave(2)).toBe(false)
+      expect(isEliteClaimWave(STAGE_1, 2)).toBe(false)
 
       await expectRefused(run.runId, { kind: "elite", index: 0, wave: 2 }, "claim_rule")
+    })
+
+    // feature 013: stage 11 has 15 waves and only wave 10 is a boss wave
+    it("refuses a chest at wave 15 of stage 11, which has no boss", async () => {
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_11 })
+      advanceToWave(STAGE_11, "normal", 15)
+      expect(bossesInWave(STAGE_11, 15, "normal")).toBe(0)
+
+      await expectRefused(run.runId, { kind: "chest", index: 0, wave: 15 }, "claim_rule")
+    })
+
+    it("accepts a gear claim at a boss wave: its company counts as kills", async () => {
+      const run = await startRun()
+      advanceToWave(STAGE_1, "normal", 10)
+      // wave 10 added kills over wave 9, so the limit is higher than at wave 9
+      expect(maxGearDrops(STAGE_1, "normal", 10)).toBeGreaterThan(
+        maxGearDrops(STAGE_1, "normal", 9)
+      )
+
+      const body = await granted(run.runId, { kind: "gear", index: 0, wave: 10 })
+
+      expect(body.repeat).toBe(false)
     })
 
     it("refuses a chest at a wave without a boss", async () => {
@@ -1028,13 +1222,21 @@ describe("POST /runs/:runId/claims", () => {
       await expectRefused(run.runId, { kind: "chest", index: 0, wave: 5 }, "claim_rule")
     })
 
-    it("refuses more chests in a wave than it has bosses", async () => {
+    it("refuses index 1 at wave 10 on stage 1 by the chest index limit", async () => {
       const run = await startRun()
       advanceToWave(STAGE_1, "normal", 10)
-      expect(bossesInWave(10, "normal")).toBe(1)
+      expect(bossesInWave(STAGE_1, 10, "normal")).toBe(1)
       await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
 
-      await expectRefused(run.runId, { kind: "chest", index: 1, wave: 10 }, "claim_rule")
+      // feature 013: index 1 is above the bosses so far (1), so the index limit answers first
+      // (FR-017); the count limit itself is tested on stage 21 below, where indexes allow it.
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 1, wave: 10 },
+        "claim_over_limit",
+        "chest_index_over_bosses",
+        { limit: 1 }
+      )
     })
 
     it("refuses a regular drop index at or above maxGearDrops", async () => {
@@ -1045,7 +1247,11 @@ describe("POST /runs/:runId/claims", () => {
       const accepted = await granted(run.runId, { kind: "gear", index: lastAllowed, wave: 1 })
       expect(accepted.repeat).toBe(false)
 
-      await expectRefused(run.runId, { kind: "gear", index: Math.ceil(limit), wave: 1 }, "claim_over_limit")
+      await expectRefused(
+        run.runId,
+        { kind: "gear", index: Math.ceil(limit), wave: 1 },
+        "claim_over_limit"
+      )
     })
 
     it("refuses an elite drop index at or above maxEliteDrops", async () => {
@@ -1054,7 +1260,11 @@ describe("POST /runs/:runId/claims", () => {
       const limit = maxEliteDrops(STAGE_1, "normal", 5)
       await granted(run.runId, { kind: "elite", index: Math.ceil(limit) - 1, wave: 5 })
 
-      await expectRefused(run.runId, { kind: "elite", index: Math.ceil(limit), wave: 5 }, "claim_over_limit")
+      await expectRefused(
+        run.runId,
+        { kind: "elite", index: Math.ceil(limit), wave: 5 },
+        "claim_over_limit"
+      )
     })
 
     // Feature 011 T016 (research R6): the stone limits, like the gear limits; feature 012 T014: on
@@ -1071,7 +1281,11 @@ describe("POST /runs/:runId/claims", () => {
         const accepted = await granted(run.runId, { kind, index: Math.ceil(limit) - 1, wave: 1 })
         expect(accepted.repeat).toBe(false)
 
-        await expectRefused(run.runId, { kind, index: Math.ceil(limit), wave: 1 }, "claim_over_limit")
+        await expectRefused(
+          run.runId,
+          { kind, index: Math.ceil(limit), wave: 1 },
+          "claim_over_limit"
+        )
         const flags = await flagsOf()
         expect(flags[flags.length - 1].details).toMatchObject({ rule })
       })
@@ -1109,22 +1323,36 @@ describe("POST /runs/:runId/claims", () => {
       })
     })
 
-    // Wave 9 of stage 1 normal is where the factor changes the whole-number limit (5 at factor 1,
-    // 4 at 0.1); at wave 1 both round to the same index, so such a test could not fail if the
-    // server ignored the run's stored factor. Purity's limits are covered by runLimits.spec.ts.
+    // Wave 10 of stage 5 normal is where the factor changes the whole-number limit of both kinds
+    // (scroll 6 at factor 1, 4 at 0.1; stone 5 and 4); at wave 1 both round to the same index, so
+    // such a test could not fail if the server ignored the run's stored factor. Feature 013 T014
+    // (budget per wave played): stage 1 no longer separates the stone limit at any wave, so the
+    // test moved from stage 1 wave 9 to stage 5 wave 10. Purity's limits are covered by
+    // runLimits.spec.ts.
     describe.each([
       ["scroll", maxScrollDrops],
       ["stone", maxStoneDrops],
     ] as const)("%s claims use the run's stored factor", (kind, limitOf) => {
-      const WAVE = 9
+      const WAVE = 10
+
+      // Stages 1-5 only, so stage 5 is the frontier and the run's factor is 1.
+      const unlockUpToStage5 = async (): Promise<void> => {
+        await testApp.db
+          .update(playerStates)
+          .set({
+            unlockedStages: ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5"].map(toStageId),
+          })
+          .where(eq(playerStates.accountId, session.accountId))
+      }
 
       it("accepts at factor 1 the index that factor 0.1 refuses", async () => {
-        const atFull = Math.ceil(limitOf(STAGE_1, "normal", WAVE, 1))
-        const atTenth = Math.ceil(limitOf(STAGE_1, "normal", WAVE, 0.1))
+        const atFull = Math.ceil(limitOf(STAGE_5, "normal", WAVE, 1))
+        const atTenth = Math.ceil(limitOf(STAGE_5, "normal", WAVE, 0.1))
         expect(atTenth).toBeLessThan(atFull)
-        const run = await startRun()
+        await unlockUpToStage5()
+        const run = await startRun({ stageId: STAGE_5 })
         expect(run.materialFactor).toBe(1)
-        advanceToWave(STAGE_1, "normal", WAVE)
+        advanceToWave(STAGE_5, "normal", WAVE)
 
         const body = await granted(run.runId, { kind, index: atFull - 1, wave: WAVE })
 
@@ -1132,12 +1360,13 @@ describe("POST /runs/:runId/claims", () => {
       })
 
       it("refuses at factor 0.1 the index that factor 1 accepts", async () => {
-        const atFull = Math.ceil(limitOf(STAGE_1, "normal", WAVE, 1))
-        const atTenth = Math.ceil(limitOf(STAGE_1, "normal", WAVE, 0.1))
+        const atFull = Math.ceil(limitOf(STAGE_5, "normal", WAVE, 1))
+        const atTenth = Math.ceil(limitOf(STAGE_5, "normal", WAVE, 0.1))
         expect(atTenth).toBeLessThan(atFull)
-        const run = await startRun()
+        await unlockUpToStage5()
+        const run = await startRun({ stageId: STAGE_5 })
         await testApp.db.update(runs).set({ materialFactor: 0.1 }).where(eq(runs.id, run.runId))
-        advanceToWave(STAGE_1, "normal", WAVE)
+        advanceToWave(STAGE_5, "normal", WAVE)
 
         await granted(run.runId, { kind, index: atTenth - 1, wave: WAVE })
         await expectRefused(run.runId, { kind, index: atFull - 1, wave: WAVE }, "claim_over_limit")
@@ -1164,11 +1393,11 @@ describe("POST /runs/:runId/claims", () => {
   })
 
   describe("normal play passes", () => {
-    it("accepts the 3rd regular drop and the 1st elite drop in stage 3, wave 15", async () => {
+    it("accepts the 3rd regular drop and the 1st elite drop in stage 41, wave 15", async () => {
       await unlockAllStages()
-      const run = await startRun({ stageId: STAGE_3 })
-      advanceToWave(STAGE_3, "normal", 15)
-      expect(isEliteClaimWave(15)).toBe(true)
+      const run = await startRun({ stageId: STAGE_41 })
+      advanceToWave(STAGE_41, "normal", 15)
+      expect(isEliteClaimWave(STAGE_41, 15)).toBe(true)
 
       await granted(run.runId, { kind: "gear", index: 0, wave: 15 })
       await granted(run.runId, { kind: "gear", index: 1, wave: 15 })
@@ -1182,9 +1411,9 @@ describe("POST /runs/:runId/claims", () => {
 
     it("counts regular and elite drops apart: regular drops never push the elite indices", async () => {
       await unlockAllStages()
-      const run = await startRun({ stageId: STAGE_3 })
-      advanceToWave(STAGE_3, "normal", 15)
-      const regularLimit = Math.ceil(maxGearDrops(STAGE_3, "normal", 15))
+      const run = await startRun({ stageId: STAGE_41 })
+      advanceToWave(STAGE_41, "normal", 15)
+      const regularLimit = Math.ceil(maxGearDrops(STAGE_41, "normal", 15))
       for (let index = 0; index < Math.min(regularLimit, 5); index++) {
         await granted(run.runId, { kind: "gear", index, wave: 15 })
       }
@@ -1197,13 +1426,167 @@ describe("POST /runs/:runId/claims", () => {
     it("accepts 5 chests at a boss wave on hard and refuses the 6th", async () => {
       const run = await startRun({ difficulty: "hard" })
       advanceToWave(STAGE_1, "hard", 10)
-      expect(bossesInWave(10, "hard")).toBe(5)
+      expect(bossesInWave(STAGE_1, 10, "hard")).toBe(5)
       for (let index = 0; index < 5; index++) {
         const body = await granted(run.runId, { kind: "chest", index, wave: 10 })
         expect(body.repeat).toBe(false)
       }
 
-      await expectRefused(run.runId, { kind: "chest", index: 5, wave: 10 }, "claim_rule")
+      // feature 013: index 5 is at or above the 5 bosses of waves up to 10 (chest index limit, FR-017)
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 5, wave: 10 },
+        "claim_over_limit",
+        "chest_index_over_bosses",
+        { limit: 5 }
+      )
+    })
+  })
+
+  // Feature 013 T013 (FR-017, research R7): a chest's index counts boss deaths in order, so an
+  // index at or above the bosses up to the claim's wave cannot be real.
+  describe("the chest index limit", () => {
+    it("on stage 21 normal: 1 boss by wave 10, 3 by wave 20", async () => {
+      expect(bossesUpToWave(STAGE_21, 10, "normal")).toBe(1)
+      expect(bossesUpToWave(STAGE_21, 20, "normal")).toBe(3)
+    })
+
+    it("refuses index 1 at wave 10 although the wave has a boss, with limit 1", async () => {
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_21 })
+      advanceToWave(STAGE_21, "normal", 10)
+      expect(bossesInWave(STAGE_21, 10, "normal")).toBe(1)
+
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 1, wave: 10 },
+        "claim_over_limit",
+        "chest_index_over_bosses",
+        { limit: 1 }
+      )
+      expect((await granted(run.runId, { kind: "chest", index: 0, wave: 10 })).repeat).toBe(false)
+    })
+
+    it("refuses index 3 and index 1_000 at wave 20, with limit 3", async () => {
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_21 })
+      advanceToWave(STAGE_21, "normal", 20)
+
+      for (const index of [3, 1_000]) {
+        await expectRefusedBy(
+          run.runId,
+          { kind: "chest", index, wave: 20 },
+          "claim_over_limit",
+          "chest_index_over_bosses",
+          { limit: 3 }
+        )
+      }
+    })
+
+    it("grants indexes 1 and 2 at wave 20, then refuses a third wave-20 chest by the count limit", async () => {
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_21 })
+      advanceToWave(STAGE_21, "normal", 20)
+
+      for (const index of [1, 2]) {
+        expect((await granted(run.runId, { kind: "chest", index, wave: 20 })).repeat).toBe(false)
+      }
+
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 0, wave: 20 },
+        "claim_rule",
+        "chests_over_bosses",
+        { bosses: 2, claimed: 2 }
+      )
+    })
+
+    // Feature 013 T014 (research R6): on a 2-boss wave each chest carries half the material chance.
+    // Same seed and index give the same materials on both sides, with bossCount 2.
+    it("rolls a stage 21 wave 20 chest's materials with bossCount 2, as the client does", async () => {
+      const scales = materialDropScales(21, stageWaveTable(STAGE_21, "normal"), "normal", 1)
+      const rollWithBosses = (seed: string, bossCount: number) =>
+        rollChestLoot(20, createRng(deriveSeed(seed, "chest:1")).next, scales, 21, bossCount)
+      // A seed whose chest hits a scroll with the whole chance but misses with the half chance.
+      let seed = ""
+      for (let candidate = 1; candidate < 100_000 && seed === ""; candidate++) {
+        const probe = candidate.toString(16).padStart(32, "0")
+        if (
+          rollWithBosses(probe, 1).scrollRank !== null &&
+          rollWithBosses(probe, 2).scrollRank === null
+        ) {
+          seed = probe
+        }
+      }
+      expect(seed).not.toBe("")
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_21 })
+      await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
+      advanceToWave(STAGE_21, "normal", 20)
+
+      const body = await granted(run.runId, { kind: "chest", index: 1, wave: 20 })
+
+      expect(body.materials).toEqual(chestMaterials(chestRoll(seed, 20, STAGE_21, 1, 1)))
+      expect(body.materials).toEqual(chestMaterials(rollWithBosses(seed, 2)))
+      expect(Object.keys(body.materials).some((key) => key.startsWith("scroll_"))).toBe(false)
+    })
+
+    it("does not count a repeated claim twice: it returns the stored grant", async () => {
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_21 })
+      advanceToWave(STAGE_21, "normal", 20)
+      const first = await granted(run.runId, { kind: "chest", index: 1, wave: 20 })
+      const repeat = await granted(run.runId, { kind: "chest", index: 1, wave: 20 })
+      expect(repeat.repeat).toBe(true)
+      expect(repeat.items).toEqual(first.items)
+
+      expect((await granted(run.runId, { kind: "chest", index: 2, wave: 20 })).repeat).toBe(false)
+    })
+
+    it("on stage 41 normal, wave 30: grants indexes 2, 3 and 4 and refuses 5", async () => {
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_41 })
+      advanceToWave(STAGE_41, "normal", 30)
+      expect(bossesUpToWave(STAGE_41, 30, "normal")).toBe(5)
+
+      for (const index of [2, 3, 4]) {
+        expect((await granted(run.runId, { kind: "chest", index, wave: 30 })).repeat).toBe(false)
+      }
+
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 5, wave: 30 },
+        "claim_over_limit",
+        "chest_index_over_bosses",
+        { limit: 5 }
+      )
+    })
+
+    it("on hard stage 1, wave 10: grants indexes 0 to 4 and refuses 5", async () => {
+      const run = await startRun({ difficulty: "hard" })
+      advanceToWave(STAGE_1, "hard", 10)
+      for (let index = 0; index < 5; index++) {
+        expect((await granted(run.runId, { kind: "chest", index, wave: 10 })).repeat).toBe(false)
+      }
+
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 5, wave: 10 },
+        "claim_over_limit",
+        "chest_index_over_bosses",
+        { limit: 5 }
+      )
+    })
+
+    it("is skipped by a dev run, like the count limit", async () => {
+      await testApp.close()
+      await open(true)
+      const run = await startRun({ dev: true })
+
+      const body = await granted(run.runId, { kind: "chest", index: 1_000, wave: 10 })
+
+      expect(body.repeat).toBe(false)
+      expect(await flagsOf()).toHaveLength(0)
     })
   })
 
@@ -1222,10 +1605,40 @@ describe("POST /runs/:runId/claims", () => {
       const hugeIndex = await granted(run.runId, { kind: "gear", index: 500_000, wave: 1 })
       const beyondStage = await granted(run.runId, { kind: "gear", index: 0, wave: 99 })
 
-      for (const body of [chestAtNonBossWave, secondChest, eliteAtPlainWave, hugeIndex, beyondStage]) {
+      for (const body of [
+        chestAtNonBossWave,
+        secondChest,
+        eliteAtPlainWave,
+        hugeIndex,
+        beyondStage,
+      ]) {
         expect(body.repeat).toBe(false)
       }
       expect(await flagsOf()).toHaveLength(0)
+    })
+
+    // Feature 013 T008 (FR-022, research R13): the test-only chest switch. A dev run's chest on a wave
+    // without a boss holds one item; a boss-wave chest follows the normal gear chance. The normal run
+    // refuses the same claim ("refuses a chest at a wave without a boss", guard 4).
+    it("grants a chest on a wave without a boss exactly one item (forceGear)", async () => {
+      const run = await startRun({ dev: true })
+
+      for (let index = 0; index < 20; index++) {
+        const body = await granted(run.runId, { kind: "chest", index, wave: 5 })
+        const expected = chestRoll(run.seed, 5, STAGE_1, 1, index, true)
+        expect(body.items).toHaveLength(1)
+        expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected.items[0] }))
+      }
+    })
+
+    it("grants a boss-wave chest the normal gear chance, not the switch", async () => {
+      const run = await startRun({ dev: true })
+      const withoutItem = seedWithChestItem(10, false)
+      await testApp.db.update(runs).set({ seed: withoutItem }).where(eq(runs.id, run.runId))
+
+      const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+
+      expect(body.items).toEqual([])
     })
 
     it("still answer a repeat with the stored grant", async () => {
@@ -1242,9 +1655,13 @@ describe("POST /runs/:runId/claims", () => {
     it("still check the device key", async () => {
       const run = await startRun({ dev: true })
 
-      const response = await claim(run.runId, { kind: "gear", index: 0, wave: 1 }, {
-        deviceKey: OTHER_DEVICE_KEY,
-      })
+      const response = await claim(
+        run.runId,
+        { kind: "gear", index: 0, wave: 1 },
+        {
+          deviceKey: OTHER_DEVICE_KEY,
+        }
+      )
 
       expect(errorOf(response).code).toBe("RUN_OTHER_DEVICE")
     })
@@ -1253,7 +1670,10 @@ describe("POST /runs/:runId/claims", () => {
     // so dev runs keep the refusal, but a dev run never writes a review flag.
     it("still refuse a wave above the survivedWaves of an ended run, without a review flag", async () => {
       const run = await startRun({ dev: true })
-      await endRunDirectly(run.runId, { endedAt: new Date(START.getTime() + 1_000), survivedWaves: 3 })
+      await endRunDirectly(run.runId, {
+        endedAt: new Date(START.getTime() + 1_000),
+        survivedWaves: 3,
+      })
 
       await expectRefused(run.runId, { kind: "gear", index: 0, wave: 5 }, null)
       expect(await flagsOf()).toHaveLength(0)
@@ -1361,19 +1781,23 @@ describe("POST /runs/:runId/claims", () => {
   })
 
   describe("rate limit", () => {
-    it("allows 300 claims per minute per account and then answers 429 with Retry-After", async () => {
-      const run = await startRun()
-      await granted(run.runId, { kind: "gear", index: 0, wave: 1 })
-      for (let attempt = 1; attempt < 300; attempt++) {
-        expect((await claim(run.runId, { kind: "gear", index: 0, wave: 1 })).status).toBe(200)
-      }
+    it(
+      "allows 300 claims per minute per account and then answers 429 with Retry-After",
+      async () => {
+        const run = await startRun()
+        await granted(run.runId, { kind: "gear", index: 0, wave: 1 })
+        for (let attempt = 1; attempt < 300; attempt++) {
+          expect((await claim(run.runId, { kind: "gear", index: 0, wave: 1 })).status).toBe(200)
+        }
 
-      const limited = await claim(run.runId, { kind: "gear", index: 0, wave: 1 })
+        const limited = await claim(run.runId, { kind: "gear", index: 0, wave: 1 })
 
-      expect(limited.status).toBe(429)
-      expect(errorOf(limited).code).toBe("RATE_LIMITED")
-      expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0)
-    }, RATE_LIMIT_TEST_TIMEOUT_MS)
+        expect(limited.status).toBe(429)
+        expect(errorOf(limited).code).toBe("RATE_LIMITED")
+        expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0)
+      },
+      RATE_LIMIT_TEST_TIMEOUT_MS
+    )
   })
 
   // Feature 008 T012 (FR-006, FR-008): the new slots drop and are claimed like any gear. The claim
@@ -1381,15 +1805,16 @@ describe("POST /runs/:runId/claims", () => {
   describe("drops of the helmet, gloves and boots slots", () => {
     const NEW_SLOTS: readonly EquipSlot[] = ["helmet", "gloves", "boots"]
 
-    // Hard allows far more drops than normal (about 43 regular indices by wave 10 against 15), so a
-    // roll of a new slot (3 of 7 slots) is found for any run seed (a miss is about 1 in 10^10).
+    // Feature 013: hard has its own, lower gear chance, so stage 41 (2.5x the kills) is used: its
+    // hard limit at wave 10 gives enough indices that a roll of a new slot (3 of 7 slots) exists for
+    // any run seed.
     const DIFFICULTY: Difficulty = "hard"
 
     /** The first regular drop index, within the limit at `wave`, whose roll is a base of a new slot. */
     const newSlotDropIndex = (seed: string, wave: number): number => {
-      const limit = maxGearDrops(STAGE_1, DIFFICULTY, wave)
+      const limit = maxGearDrops(STAGE_41, DIFFICULTY, wave)
       for (let index = 0; index < limit; index++) {
-        const roll = rollGearDrop(createRng(deriveSeed(seed, "gear:" + index)).next, false)
+        const roll = rollGearDrop(createRng(deriveSeed(seed, "gear:" + index)).next, "regular", 41)
         const slot = getItemBase(roll.baseId)?.slot
         if (slot !== undefined && NEW_SLOTS.includes(slot)) return index
       }
@@ -1399,11 +1824,18 @@ describe("POST /runs/:runId/claims", () => {
     const WAVE = 10
 
     it("grants an item whose slot and base stats come from the catalog, with a run_loot ledger row", async () => {
-      const run = await startRun({ difficulty: DIFFICULTY })
-      advanceToWave(STAGE_1, DIFFICULTY, WAVE)
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_41, difficulty: DIFFICULTY })
+      advanceToWave(STAGE_41, DIFFICULTY, WAVE)
       const index = newSlotDropIndex(run.seed, WAVE)
-      const expected = rollGearDrop(createRng(deriveSeed(run.seed, "gear:" + index)).next, false)
+      const expected = rollGearDrop(
+        createRng(deriveSeed(run.seed, "gear:" + index)).next,
+        "regular",
+        41
+      )
       const base = getItemBase(expected.baseId)
+      // feature 013: on stage 41 the item's rarity multiplies the catalog stats
+      const expectedStats = createItem({ id: toItemId("x"), ...expected }).baseStats
 
       const body = await granted(run.runId, { kind: "gear", index, wave: WAVE })
 
@@ -1412,11 +1844,11 @@ describe("POST /runs/:runId/claims", () => {
       expect(NEW_SLOTS).toContain(item.slot)
       expect(item.slot).toBe(base?.slot)
       expect(item.baseId).toBe(expected.baseId)
-      expect(item.baseStats).toEqual(base?.baseStats)
+      expect(item.baseStats).toEqual(expectedStats)
       const state = await stateOf()
       expect(state.inventory.find((owned) => owned.id === item.id)).toMatchObject({
         slot: base?.slot,
-        baseStats: base?.baseStats,
+        baseStats: expectedStats,
       })
       const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
       expect(ledger).toHaveLength(1)
@@ -1424,8 +1856,9 @@ describe("POST /runs/:runId/claims", () => {
     })
 
     it("locks the item while the run is active: equip is refused with ITEM_IN_RUN", async () => {
-      const run = await startRun({ difficulty: DIFFICULTY })
-      advanceToWave(STAGE_1, DIFFICULTY, WAVE)
+      await unlockAllStages()
+      const run = await startRun({ stageId: STAGE_41, difficulty: DIFFICULTY })
+      advanceToWave(STAGE_41, DIFFICULTY, WAVE)
       const index = newSlotDropIndex(run.seed, WAVE)
       const body = await granted(run.runId, { kind: "gear", index, wave: WAVE })
       const [item] = body.items
@@ -1462,6 +1895,11 @@ describe("POST /runs/:runId/claims", () => {
 
     it("lists every item of a chest, then the items of a later claim too", async () => {
       const run = await startRun()
+      // feature 013: a chest may hold no item, so the run gets a seed whose first chest has one
+      await testApp.db
+        .update(runs)
+        .set({ seed: seedWithChestItem(10, true) })
+        .where(eq(runs.id, run.runId))
       advanceToWave(STAGE_1, "normal", 10)
       const chest = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
       const gear = await granted(run.runId, { kind: "gear", index: 0, wave: 10 })

@@ -6,10 +6,14 @@
 // The order of the draws is part of each rule, so the game and the server agree on which draw
 // decides what. It is the order the rules had inside LootSystem and GearDropSystem.
 import { ITEM_CATALOG } from "@/data/items.catalog"
-import { materialDropChance, rollScrollRank } from "@/data/materialDrops.rules"
+import { chestGearChance, gearRarityOdds, rollRarityFromOdds } from "@/data/gearRarity.rules"
+import { chestMaterialChance, rollScrollRank } from "@/data/materialDrops.rules"
 import type { Rng } from "@/data/rng"
+import { waveCountForStage } from "@/data/stages.config"
+import { effectiveWaveDefinition } from "@/data/waves.config"
 import type { Rarity } from "@/types/item"
 import type { MaterialCounts, MaterialDropScales, ScrollRank } from "@/types/material"
+import type { Difficulty } from "@/types/stages"
 
 /** What a drop is, before anyone gave it an id. */
 export interface ItemRoll {
@@ -34,79 +38,112 @@ export const GEAR_DROP_CHANCE_REGULAR = 0.01
 /** 5% drop chance for elite enemies. */
 export const GEAR_DROP_CHANCE_ELITE = 0.05
 
-const RARITIES: readonly Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"]
-
-// Base weights for rarity rolls. Higher wave numbers shift probability
-// toward better rarities (5 tiers × +wave/5 shift).
-const BASE_WEIGHTS: Record<Rarity, number> = {
-  common: 55,
-  uncommon: 25,
-  rare: 12,
-  epic: 6,
-  legendary: 2,
-}
+/**
+ * A full hard run's expected gear items divided by a full normal run's (feature 013, research R5;
+ * FR-011, SC-006). `hardGearChanceFactor` is derived from it.
+ */
+export const HARD_GEAR_RUN_MULTIPLIER = 1.5
 
 const catalogKeys = Object.keys(ITEM_CATALOG)
 
 const rollBaseId = (rng: Rng): string => catalogKeys[Math.floor(rng() * catalogKeys.length)]
 
-const rollRarity = (wave: number, rng: Rng): Rarity => {
-  const shift = Math.min(Math.floor(wave / 5), 5)
-  const weights = {
-    common: Math.max(5, BASE_WEIGHTS.common - shift * 9),
-    uncommon: BASE_WEIGHTS.uncommon + shift * 2,
-    rare: BASE_WEIGHTS.rare + shift * 3,
-    epic: BASE_WEIGHTS.epic + shift * 2,
-    legendary: BASE_WEIGHTS.legendary + shift * 1,
+/** Expected gear items from the kills of a full run of the stage (unrounded shares). */
+const expectedKillItems = (stageNumber: number, difficulty: Difficulty): number => {
+  let items = 0
+  for (let wave = 1; wave <= waveCountForStage(stageNumber); wave++) {
+    const definition = effectiveWaveDefinition(stageNumber, wave, difficulty)
+    let totalWeight = 0
+    for (const entry of definition.composition) totalWeight += entry.weight
+    for (const entry of definition.composition) {
+      const chance = entry.archetype === "elite" ? GEAR_DROP_CHANCE_ELITE : GEAR_DROP_CHANCE_REGULAR
+      items += definition.quantity * (entry.weight / totalWeight) * chance
+    }
   }
-  const total = weights.common + weights.uncommon + weights.rare + weights.epic + weights.legendary
-  let roll = rng() * total
-  for (const rarity of RARITIES) {
-    roll -= weights[rarity]
-    if (roll <= 0) return rarity
+  return items
+}
+
+/** Expected gear items from the boss chests of a full run: every boss drops its own chest. */
+const expectedChestItems = (stageNumber: number, difficulty: Difficulty): number => {
+  let items = 0
+  for (let wave = 1; wave <= waveCountForStage(stageNumber); wave++) {
+    items +=
+      effectiveWaveDefinition(stageNumber, wave, difficulty).bossCount * chestGearChance(wave)
   }
-  return "common"
+  return items
+}
+
+const hardFactorByStage = new Map<number, number>()
+
+/**
+ * The factor on hard's per-kill gear chance (research R5): a full hard run (kills at the factor,
+ * plus its chests) gives `HARD_GEAR_RUN_MULTIPLIER` times a full normal run's items.
+ * `(1.5 x (Nk + Nc) - Hc) / Hk` over the stage's wave tables; in (0, 1) on stages 1-50. Memoized.
+ */
+export const hardGearChanceFactor = (stageNumber: number): number => {
+  let factor = hardFactorByStage.get(stageNumber)
+  if (factor === undefined) {
+    const normalItems =
+      expectedKillItems(stageNumber, "normal") + expectedChestItems(stageNumber, "normal")
+    factor =
+      (HARD_GEAR_RUN_MULTIPLIER * normalItems - expectedChestItems(stageNumber, "hard")) /
+      expectedKillItems(stageNumber, "hard")
+    hardFactorByStage.set(stageNumber, factor)
+  }
+  return factor
+}
+
+/** The chance that a kill drops gear: 1% regular, 5% elite; on hard times the stage's factor. */
+export const gearDropChance = (
+  isElite: boolean,
+  difficulty: Difficulty,
+  stageNumber: number
+): number => {
+  const normalChance = isElite ? GEAR_DROP_CHANCE_ELITE : GEAR_DROP_CHANCE_REGULAR
+  return difficulty === "hard" ? normalChance * hardGearChanceFactor(stageNumber) : normalChance
 }
 
 /**
- * Roll loot for a chest dropped at `wave` depth.
+ * Roll loot for a boss chest (chests come only from bosses; a developer chest on a wave without a
+ * boss is rolled the same way).
  *
- * Boss chests are more generous:
- *   - 2–3 items (normal chests yield 1–2)
- *   - 3× gold multiplier
- *   - guaranteed at least 1 diamond every other wave
+ * Boss chests are generous:
+ *   - 3x gold multiplier
+ *   - at least 1 diamond, more on later waves
  *
- * Draw order: item count, then (base, rarity) per item, then gold, then diamonds, then (boss
- * chests only, at every wave) the scroll hit, the Enhancement Stone draw and the Purity Stone
- * draw, then (only on a scroll hit) the rank, drawn last. The items, gold and diamonds a seed
- * produces are the same as before features 010, 011 and 012. A boss chest draws exactly three
- * numbers for materials, always all three, plus one on a scroll hit; a normal chest draws none.
- * The chances come from the run's `scales` (research R10).
+ * Draw order (feature 013, research R4): the gear chance (a hit when it is below
+ * `chestGearChance(wave)`, or whatever it is when `forceGear`), then the base, then the rarity
+ * (against the chest odds of the stage), then gold, then diamonds, then the scroll hit, the Enhancement Stone draw and the Purity Stone draw, then (only on
+ * a scroll hit) the rank, drawn last. The base and the rarity are always drawn and used only on a
+ * hit, so a chest draws 8 numbers, 9 on a scroll hit, whatever it holds.
+ * `items` has 0 or 1 entry. The chances come from the run's `scales` (research R10).
+ *
+ * `forceGear` is the test-only chest switch (FR-022, research R13): the caller passes it only for a
+ * dev run's chest on a wave without a boss. `bossCount` is the wave's boss count; the chest's
+ * material chances are shared by the wave's bosses (`chestMaterialChance`, research R6).
  */
 export const rollChestLoot = (
   wave: number,
-  isBoss: boolean,
   rng: Rng,
   scales: MaterialDropScales,
-  stageNumber: number
+  stageNumber: number,
+  bossCount: number,
+  forceGear = false
 ): ChestRoll => {
-  const itemCount = isBoss ? (rng() < 0.5 ? 3 : 2) : rng() < 0.6 ? 1 : 2
-
-  const items: ItemRoll[] = []
-  for (let itemIndex = 0; itemIndex < itemCount; itemIndex++) {
-    const baseId = rollBaseId(rng)
-    items.push({ baseId, rarity: rollRarity(wave, rng) })
-  }
+  const gearDraw = rng()
+  const baseId = rollBaseId(rng)
+  const rarity = rollRarityFromOdds(rng, gearRarityOdds("chest", stageNumber))
+  const items: ItemRoll[] =
+    forceGear || gearDraw < chestGearChance(wave) ? [{ baseId, rarity }] : []
 
   const baseGold = 20 + wave * 8 + rng() * 20
-  const gold = Math.round(baseGold * (isBoss ? 3 : 1))
+  const gold = Math.round(baseGold * 3)
 
-  const diamonds = isBoss ? Math.max(1, Math.floor(wave * 0.5 + rng() * 3)) : rng() < 0.35 ? 1 : 0
+  const diamonds = Math.max(1, Math.floor(wave * 0.5 + rng() * 3))
 
-  const scrollHit = isBoss && rng() < materialDropChance(scales, "scroll", "boss", wave)
-  const enhancementStones =
-    isBoss && rng() < materialDropChance(scales, "stone", "boss", wave) ? 1 : 0
-  const purityStones = isBoss && rng() < materialDropChance(scales, "purity", "boss", wave) ? 1 : 0
+  const scrollHit = rng() < chestMaterialChance(scales, "scroll", wave, bossCount)
+  const enhancementStones = rng() < chestMaterialChance(scales, "stone", wave, bossCount) ? 1 : 0
+  const purityStones = rng() < chestMaterialChance(scales, "purity", wave, bossCount) ? 1 : 0
   const scrollRank = scrollHit ? rollScrollRank(rng, stageNumber) : null
 
   return { items, gold, diamonds, scrollRank, enhancementStones, purityStones }
@@ -122,14 +159,24 @@ export const chestMaterials = (roll: ChestRoll): MaterialCounts => {
 }
 
 /**
- * What a gear drop contains, once the chance roll (`GEAR_DROP_CHANCE_*`) said it drops.
- * Regular enemies drop Common; elites drop Uncommon (60%) or Rare (40%). The base is random.
+ * What a gear drop contains, once the chance roll (`gearDropChance`) said it drops. The base is
+ * random; the rarity follows the stage's bands for the source (feature 013, research R3).
  *
- * Draw order: elite rarity (elites only), then the base.
+ * Draw order: elite = rarity, then base; regular = base, then rarity. So the base of every drop for
+ * a seed is the same as before feature 013 (the regular rarity draw is new and comes last).
  */
-export const rollGearDrop = (rng: Rng, isElite: boolean): ItemRoll => {
-  const rarity: Rarity = isElite ? (rng() < 0.6 ? "uncommon" : "rare") : "common"
-  return { baseId: rollBaseId(rng), rarity }
+export const rollGearDrop = (
+  rng: Rng,
+  source: "regular" | "elite",
+  stageNumber: number
+): ItemRoll => {
+  const odds = gearRarityOdds(source, stageNumber)
+  if (source === "elite") {
+    const rarity = rollRarityFromOdds(rng, odds)
+    return { baseId: rollBaseId(rng), rarity }
+  }
+  const baseId = rollBaseId(rng)
+  return { baseId, rarity: rollRarityFromOdds(rng, odds) }
 }
 
 /**

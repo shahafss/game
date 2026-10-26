@@ -466,6 +466,17 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(errorOf(response).code).toBe("INVALID_ACTION")
     })
 
+    // feature 013: there are 50 stages; stage 51 does not exist and stage 12 is locked.
+    it("refuses stage_51 with INVALID_ACTION and a locked stage_12 with STAGE_LOCKED", async () => {
+      const beyond = await startRun({ stageId: "stage_51" })
+      expect(beyond.status).toBe(400)
+      expect(errorOf(beyond).code).toBe("INVALID_ACTION")
+
+      const locked = await startRun({ stageId: "stage_12" })
+      expect(locked.status).toBe(409)
+      expect(errorOf(locked).code).toBe("STAGE_LOCKED")
+    })
+
     it("refuses an unknown difficulty and unknown fields with VALIDATION_FAILED", async () => {
       expect(errorOf(await startRun({ difficulty: "nightmare" })).code).toBe("VALIDATION_FAILED")
       expect(errorOf(await startRun({ heroId: "mage" })).code).toBe("VALIDATION_FAILED")

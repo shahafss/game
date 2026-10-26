@@ -134,6 +134,23 @@ describe("buildRunRandomWiring material drop scales", () => {
     )
   })
 
+  // feature 013 (guarding; already true by construction): stage 21's scales come from its 20-wave
+  // table, with its two bosses on wave 20.
+  it("builds the scales of stage 21 from its own 20-wave table", () => {
+    const wiring = buildRunRandomWiring({
+      seed: SEED,
+      resumeSnapshot: null,
+      autoStart: true,
+      stageId: toStageId("stage_21"),
+      difficulty: "normal",
+    })
+    const table = stageWaveTable("stage_21", "normal")
+
+    expect(table).toHaveLength(20)
+    expect(table[19].bossCount).toBe(2)
+    expect(wiring.materialDropScales).toEqual(materialDropScales(21, table, "normal", 1))
+  })
+
   it("defaults the factor to 1 when the run arrived without one", () => {
     const wiring = buildRunRandomWiring({
       seed: SEED,
@@ -194,6 +211,7 @@ describe("buildRunRandomWiring stone counters", () => {
         scrollDrops: () => 0.99,
         materialDropScales: wiring.materialDropScales,
         stageNumber: 1,
+        difficulty: "normal",
         initialDropIndices: wiring.dropIndices,
       }
     )

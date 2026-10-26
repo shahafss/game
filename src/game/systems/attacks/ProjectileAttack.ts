@@ -1,19 +1,13 @@
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import type { WeaponType } from "@/types/item"
-import type { Enemy } from "@/game/entities/Enemy"
 import type { Targetable } from "@/game/systems/CombatSystem"
-import { nearest } from "@/game/util/math"
+import { nearestTarget } from "@/game/util/math"
 
 const PROJECTILE_TINT = 0xfff1a8
 const PROJECTILE_SPEED = 540
 const PROJECTILE_RANGE_MS = 1400
 const PROJECTILE_SCALE = 1
 const SPREAD_DEG = 14
-
-const isAlive = (e: Targetable): boolean => e.alive
-const positionOf = (e: Targetable): { x: number; y: number } => e.sprite
-const isEnemyAlive = (e: Enemy): boolean => e.alive
-const enemyPosition = (e: Enemy): { x: number; y: number } => e.sprite
 
 /**
  * BOW archetype — finds the nearest target within range and fires N
@@ -31,10 +25,7 @@ export class ProjectileAttack implements AttackStrategy {
     const origin = player.getWorldPosition()
     const rangeSq = stats.range * stats.range
 
-    const bossAll = bosses?.allBosses ?? []
-    const nearestBoss =
-      bossAll.length > 0 ? nearest(origin, bossAll, isAlive, positionOf, rangeSq) : null
-    const target = nearestBoss ?? nearest(origin, enemies.all, isEnemyAlive, enemyPosition, rangeSq)
+    const target = nearestTarget<Targetable>(origin, enemies.all, bosses?.allBosses ?? [], rangeSq)
     if (!target) return
 
     const dx = target.sprite.x - origin.x

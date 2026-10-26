@@ -30,6 +30,7 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
 
   spawner: {
     currentWave: 4,
+    spawnedInWave: 17,
   },
 
   enemies: {
@@ -106,6 +107,12 @@ describe("buildHeartbeatSnapshot", () => {
   it("captures spawner wave", () => {
     const snap = buildHeartbeatSnapshot(makeContext())
     expect(snap.currentWave).toBe(4)
+  })
+
+  // feature 013: a resume continues spawning the rest of the wave
+  it("captures how many enemies of the wave had spawned", () => {
+    const snap = buildHeartbeatSnapshot(makeContext())
+    expect(snap.spawnedThisWave).toBe(17)
   })
 
   it("includes only alive enemies and preserves all fields", () => {

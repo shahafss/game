@@ -23,6 +23,7 @@ import { materialDropScales, rollScrollRank, stageWaveTable } from "@/data/mater
 import { createRng, deriveSeed } from "@/data/rng"
 import {
   bossesInWave,
+  bossesUpToWave,
   isEliteClaimWave,
   maxEliteDrops,
   maxGearDrops,
@@ -136,7 +137,8 @@ export class ClaimsService {
       return { refused: false, response: await this.storedGrant(tx, existing.granted, accountId) }
     }
 
-    const refusal = this.findRefusal(run, claim, now) ?? (await this.findChestRefusal(tx, run, claim))
+    const refusal =
+      this.findRefusal(run, claim, now) ?? (await this.findChestRefusal(tx, run, claim))
     if (refusal) {
       // A dev run is refused like any other, but never flagged for review (research R13).
       if (!run.dev) {
@@ -144,7 +146,11 @@ export class ClaimsService {
           accountId,
           runId,
           reason: refusal.reason,
-          details: { claim, rule: refusal.rule, ...(refusal.limits ? { limits: refusal.limits } : {}) },
+          details: {
+            claim,
+            rule: refusal.rule,
+            ...(refusal.limits ? { limits: refusal.limits } : {}),
+          },
         })
       }
       return { refused: true }
@@ -176,7 +182,11 @@ export class ClaimsService {
     const stage = getStageById(run.stageId)
     if (!stage) throw new Error(`Run ${run.id} has an unknown stage`)
     if (claim.wave > stage.waveCount) {
-      return { reason: "claim_rule", rule: "wave_beyond_stage", limits: { waveCount: stage.waveCount } }
+      return {
+        reason: "claim_rule",
+        rule: "wave_beyond_stage",
+        limits: { waveCount: stage.waveCount },
+      }
     }
     // The limits use server time since the start; for an ended run it stops at the end, so they
     // never loosen afterwards.
@@ -195,7 +205,8 @@ export class ClaimsService {
           : null
       }
       case "elite": {
-        if (!isEliteClaimWave(claim.wave)) return { reason: "claim_rule", rule: "no_elite_in_wave" }
+        if (!isEliteClaimWave(stage.id, claim.wave))
+          return { reason: "claim_rule", rule: "no_elite_in_wave" }
         const limit = maxEliteDrops(stage.id, run.difficulty, claim.wave)
         return claim.index >= limit
           ? { reason: "claim_over_limit", rule: "elite_index_over_limit", limits: { limit } }
@@ -219,10 +230,17 @@ export class ClaimsService {
           ? { reason: "claim_over_limit", rule: "purity_index_over_limit", limits: { limit } }
           : null
       }
-      case "chest":
-        return bossesInWave(claim.wave, run.difficulty) === 0
-          ? { reason: "claim_rule", rule: "no_boss_in_wave" }
+      case "chest": {
+        if (bossesInWave(stage.id, claim.wave, run.difficulty) === 0) {
+          return { reason: "claim_rule", rule: "no_boss_in_wave" }
+        }
+        // Feature 013 (FR-017): the chest index counts boss deaths in order, so it is below the
+        // bosses of all waves up to this one.
+        const limit = bossesUpToWave(stage.id, claim.wave, run.difficulty)
+        return claim.index >= limit
+          ? { reason: "claim_over_limit", rule: "chest_index_over_bosses", limits: { limit } }
           : null
+      }
     }
   }
 
@@ -233,7 +251,7 @@ export class ClaimsService {
     claim: RunClaimDto
   ): Promise<Refusal | null> {
     if (run.dev || claim.kind !== "chest") return null
-    const bosses = bossesInWave(claim.wave, run.difficulty)
+    const bosses = bossesInWave(run.stageId, claim.wave, run.difficulty)
     const [{ claimed }] = await tx
       .select({ claimed: count() })
       .from(runClaims)
@@ -262,12 +280,16 @@ export class ClaimsService {
     let materials: MaterialCounts = {}
     let source: ItemSource = "gear_drop"
     if (claim.kind === "chest") {
+      // The test-only chest switch (FR-022, research R13): only a dev run's chest on a wave without
+      // a boss; a normal run never reaches that wave (guard `no_boss_in_wave`).
+      const bossCount = bossesInWave(run.stageId, claim.wave, run.difficulty)
       const chest = rollChestLoot(
         claim.wave,
-        true,
         rng,
         scalesOf(run),
-        stageNumberOf(run.stageId)
+        stageNumberOf(run.stageId),
+        bossCount,
+        run.dev && bossCount === 0
       )
       rolls = chest.items
       // The bonus comes after the roll, so the roll itself is unchanged (research R4).
@@ -285,7 +307,9 @@ export class ClaimsService {
       rolls = []
       materials = claim.kind === "stone" ? { enhancement_stone: 1 } : { purity_stone: 1 }
     } else {
-      rolls = [rollGearDrop(rng, claim.kind === "elite")]
+      rolls = [
+        rollGearDrop(rng, claim.kind === "elite" ? "elite" : "regular", stageNumberOf(run.stageId)),
+      ]
     }
 
     const refs = { runId: run.id }
@@ -366,7 +390,10 @@ export class ClaimsService {
     tx: Database,
     accountId: string,
     runId: string
-  ): Promise<{ loot: RunResultDto["loot"]; claims: { kind: string; index: number; wave: number }[] }> {
+  ): Promise<{
+    loot: RunResultDto["loot"]
+    claims: { kind: string; index: number; wave: number }[]
+  }> {
     const rows = await tx
       .select()
       .from(runClaims)

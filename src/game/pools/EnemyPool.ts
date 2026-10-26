@@ -69,6 +69,11 @@ export class EnemyPool {
     return this.pool.countAlive()
   }
 
+  /** How many more enemies fit (feature 013: the spawner waits for room instead of dropping one). */
+  freeSlots(): number {
+    return this.pool.all.length - this.pool.countAlive()
+  }
+
   releaseAll(): void {
     // ObjectPool.releaseAll() skips items where alive=false, which includes
     // dying enemies. Flush them first so their deathCleanup listeners and

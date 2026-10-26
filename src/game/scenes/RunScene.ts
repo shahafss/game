@@ -19,7 +19,7 @@ import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/data/loot.rules"
-import { stageNumberOf } from "@/data/stages.config"
+import { stageNumberOf, waveCountForStage } from "@/data/stages.config"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type {
   MidRunSnapshot,
@@ -59,6 +59,7 @@ import orcAttackBack from "@/assets/enemies/orc/Back - Attacking.png"
 import orcAttackLeft from "@/assets/enemies/orc/Left - Attacking.png"
 import orcAttackRight from "@/assets/enemies/orc/Right - Attacking.png"
 import orcDeath from "@/assets/enemies/orc/Dying.png"
+import { createTouchWindowState, tickTouchWindow, tryTouchHit } from "@/game/util/touchDamage"
 
 interface RunSceneData {
   stageId?: StageId
@@ -96,7 +97,6 @@ const COMBAT_STATS_EMIT_INTERVAL_MS = 500
 // gating is done by Enemy.hasDealtDamageThisCycle so all surrounding orcs
 // can still deal damage independently within their own animation cycles.
 const PLAYER_HURT_COOLDOWN_MS = 50
-const BOSS_HURT_COOLDOWN_MS = 400
 
 const COLOR_BORDER = 0x6b5e4b
 const COLOR_BORDER_RIM = 0xe0b45a
@@ -161,7 +161,9 @@ export class RunScene extends Phaser.Scene {
   private lastHpEmit = 0
   private lastCombatEmit = 0
   private playerHurtCooldownMs = 0
-  private bossHurtCooldownMs = 0
+  private readonly touchWindow = createTouchWindowState()
+  /** Dev-only (cmd:debug-invulnerable): the hero takes no damage while true. */
+  private debugInvulnerable = false
   // Lifesteal heals: the HP event goes out at most every HEAL_EMIT_INTERVAL_MS.
   private healEmitPending = false
   private healEmitCooldownMs = 0
@@ -182,6 +184,10 @@ export class RunScene extends Phaser.Scene {
   private currentStageId: StageId | null = null
   private currentDifficulty: Difficulty = "normal"
   private currentWaveCount: number | undefined = undefined
+  /** The stage's 1-based number; 1 when no stage is set (tests that boot the scene bare). */
+  private get stageNumber(): number {
+    return this.currentStageId ? stageNumberOf(this.currentStageId) : 1
+  }
   private currentWeaponInfo: EquippedWeaponInfo | null = null
   private currentResumeSnapshot: MidRunSnapshot | null = null
   private currentSeed: string | null = null
@@ -275,7 +281,8 @@ export class RunScene extends Phaser.Scene {
     this.lastHpEmit = 0
     this.lastCombatEmit = 0
     this.playerHurtCooldownMs = 0
-    this.bossHurtCooldownMs = 0
+    this.touchWindow.windowMs = 0
+    this.debugInvulnerable = false
 
     this.buildTileTexture()
     this.buildParticleTexture()
@@ -343,13 +350,16 @@ export class RunScene extends Phaser.Scene {
       stoneDrops: streams.stoneDrops,
       scrollDrops: streams.scrollDrops,
       materialDropScales: wiring.materialDropScales,
-      stageNumber: this.currentStageId ? stageNumberOf(this.currentStageId) : 1,
+      stageNumber: this.stageNumber,
+      difficulty: this.currentDifficulty,
       initialDropIndices: wiring.dropIndices,
     })
     this.bossDir = new BossDirector(this, this.player, {
       onLootCollected,
       runSeed,
-      stageNumber: this.currentStageId ? stageNumberOf(this.currentStageId) : 1,
+      stageNumber: this.stageNumber,
+      difficulty: this.currentDifficulty,
+      devRun: import.meta.env.DEV,
       materialDropScales: wiring.materialDropScales,
       initialChestIndex: wiring.chestIndex,
       spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
@@ -412,11 +422,13 @@ export class RunScene extends Phaser.Scene {
       worldMax: WORLD_MAX,
       random: streams.spawn,
       difficulty: this.currentDifficulty,
+      stageNumber: this.stageNumber,
       bossDir: this.bossDir,
       maxWave: this.currentWaveCount,
       onVictory: () => this.handleVictory(),
       initialWave: this.currentResumeSnapshot?.currentWave,
       restoreMode: !!this.currentResumeSnapshot,
+      spawnedThisWave: this.currentResumeSnapshot?.spawnedThisWave,
     })
 
     this.specialSkills = new SpecialSkillSystem(this, this.player, this.enemies, this.projectiles, {
@@ -567,7 +579,7 @@ export class RunScene extends Phaser.Scene {
       this.levelUpDir.forceEmitCurrentState()
       phaserBridge.emit("run:wave-changed", {
         wave: this.spawner.currentWave,
-        isBossWave: isBossWaveNumber(this.spawner.currentWave),
+        isBossWave: isBossWaveNumber(this.spawner.currentWave, waveCountForStage(this.stageNumber)),
       })
       this.emitHpNow()
       this.emitStatsNow()
@@ -607,7 +619,7 @@ export class RunScene extends Phaser.Scene {
       const enemy = this.enemies.acquire()
       if (!enemy) continue
 
-      const stats = scaleEnemyStats(snap.archetypeId, wave)
+      const stats = scaleEnemyStats(snap.archetypeId, wave, this.stageNumber)
       enemy.spawn({ archetypeId: snap.archetypeId, x: snap.x, y: snap.y, ...stats })
 
       // Override HP with the actual saved value — the enemy may have been
@@ -732,6 +744,11 @@ export class RunScene extends Phaser.Scene {
       })
       this.unsubs.push(unsubDebugTriggerVictory)
 
+      const unsubDebugInvulnerable = phaserBridge.on("cmd:debug-invulnerable", () => {
+        this.debugInvulnerable = true
+      })
+      this.unsubs.push(unsubDebugInvulnerable)
+
       // Reports the cooldown state on request, also while paused (the update loop is not running).
       const unsubDebugEmitCooldown = phaserBridge.on("cmd:debug-emit-cooldown", () => {
         if (this.waitingForStart) return
@@ -794,7 +811,7 @@ export class RunScene extends Phaser.Scene {
     this.spawner.update(effectiveDelta)
 
     if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= delta
-    if (this.bossHurtCooldownMs > 0) this.bossHurtCooldownMs -= delta
+    tickTouchWindow(this.touchWindow, delta)
 
     this.healEmitCooldownMs -= delta
     if (this.healEmitPending && this.healEmitCooldownMs <= 0) {
@@ -898,12 +915,11 @@ export class RunScene extends Phaser.Scene {
       }
     )
 
-    // Player → Enemy attack damage (axe-frame-gated).
-    // Passive body-contact damage is removed in favour of animation-driven
-    // precision: the orc only hurts the player during the specific frames
-    // where the axe is extended AND the player's torso falls inside the
-    // axe hit circle.  This removes the "invisible wall of death" from
-    // touching an orc's visual edge during idle or walk states.
+    // Player → Enemy damage. Two sources (feature 013, FR-023):
+    //  1. Touch: a body overlap hurts the hero, one 400 ms window shared with bosses. It sets
+    //     neither the 50 ms cooldown nor the per-swing flag.
+    //  2. Axe swing: only during the axe frames AND with the player's torso inside the axe hit
+    //     circle, once per swing. Both can land in the same frame.
     this.physics.add.overlap(
       this.player.container,
       this.enemies.group,
@@ -913,6 +929,20 @@ export class RunScene extends Phaser.Scene {
           | undefined
         if (!enemy || !enemy.alive) return
         if (this.victoryCollector.isCollecting) return
+        if (this.debugInvulnerable) return
+
+        const touchDamage = tryTouchHit(
+          this.touchWindow,
+          enemy.damage,
+          enemy.alive,
+          enemy.isFrozen,
+          this.victoryCollector.isCollecting
+        )
+        if (touchDamage > 0) {
+          this.player.takeDamage(touchDamage)
+          this.emitHpNow()
+        }
+
         if (this.playerHurtCooldownMs > 0) return
 
         const playerPos = this.player.getWorldPosition()
@@ -936,11 +966,17 @@ export class RunScene extends Phaser.Scene {
           | Boss
           | undefined
         if (!boss || !boss.alive) return
-        if (this.victoryCollector.isCollecting) return
-        if (this.bossHurtCooldownMs > 0) return
+        if (this.debugInvulnerable) return
+        const touchDamage = tryTouchHit(
+          this.touchWindow,
+          boss.damage,
+          boss.alive,
+          false,
+          this.victoryCollector.isCollecting
+        )
+        if (touchDamage <= 0) return
 
-        this.player.takeDamage(boss.damage)
-        this.bossHurtCooldownMs = BOSS_HURT_COOLDOWN_MS
+        this.player.takeDamage(touchDamage)
         this.emitHpNow()
       }
     )
@@ -1056,6 +1092,8 @@ export class RunScene extends Phaser.Scene {
     const WALK_FRAMES = 20
     const ACTION_FRAMES = 10
     const FRAME_RATE = 10
+    // Feature 013 FR-023: the swing is 2x faster (0.5 s per cycle); walk and death stay at 10.
+    const ATTACK_FRAME_RATE = 20
 
     const walkDirs: [string, string][] = [
       [ORC_TEXTURES.walkFront, ORC_TEXTURES.walkFront],
@@ -1082,7 +1120,7 @@ export class RunScene extends Phaser.Scene {
       this.anims.create({
         key,
         frames: this.anims.generateFrameNumbers(tex, { start: 0, end: ACTION_FRAMES - 1 }),
-        frameRate: FRAME_RATE,
+        frameRate: ATTACK_FRAME_RATE,
         repeat: -1,
       })
     }

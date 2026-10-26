@@ -1,51 +1,93 @@
 import { describe, expect, it } from "vitest"
-// Moved from useStageManager.ts (feature 007 T009). The expectations were written against the old
-// code and kept unchanged.
-import { evaluateUnlocks, markStageCompleted } from "@/data/stages.rules"
-import { stageNumberOf } from "@/data/stages.config"
+import { markStageCompleted } from "@/data/stages.rules"
+import {
+  STAGES,
+  STAGE_COUNT,
+  getStageById,
+  stageNumberOf,
+  waveCountForStage,
+} from "@/data/stages.config"
 import { toStageId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
 
-const [STAGE_1, STAGE_2, STAGE_3, STAGE_4, STAGE_5] = [1, 2, 3, 4, 5].map((number) =>
-  toStageId(`stage_${number}`)
-)
+const stageId = (number: number): StageId => toStageId(`stage_${number}`)
+const [STAGE_1, STAGE_2] = [1, 2].map(stageId)
+const STAGE_50 = stageId(50)
 
-// Balance lock (SC-006): stage 2 needs wave 10, stage 3 wave 20, stages 4 and 5 follow the stage
-// before them. Today's rule checks "unlocked", not "completed", and cascades within one call.
-describe("evaluateUnlocks", () => {
-  it.each<[number, StageId[]]>([
-    [0, []],
-    [9, []],
-    [10, [STAGE_2]],
-    [19, [STAGE_2]],
-    // Reaching wave 20 unlocks stage 3, and stage 4 and 5 follow in the same call: their condition
-    // is "the stage before is unlocked", not "completed". This is today's rule and is kept.
-    [20, [STAGE_2, STAGE_3, STAGE_4, STAGE_5]],
-  ])("from stage 1 only, highest wave %i unlocks %j", (highestWave, expected) => {
-    expect(evaluateUnlocks([STAGE_1], highestWave)).toEqual(expected)
+// Feature 013 T002 (FR-001, FR-002, FR-003): 50 generated stages. The old `evaluateUnlocks`
+// cases are removed: feature 013 unlocks a stage only by clearing the one before it (FR-003).
+describe("generated stages", () => {
+  it("has 50 stages with ids stage_1..stage_50 in order", () => {
+    expect(STAGE_COUNT).toBe(50)
+    expect(STAGES).toHaveLength(50)
+    STAGES.forEach((stage, index) => {
+      expect(stage.id).toBe(`stage_${index + 1}`)
+      expect(stage.stageNumber).toBe(index + 1)
+    })
   })
 
-  it("does not list a stage that is already unlocked", () => {
-    expect(evaluateUnlocks([STAGE_1, STAGE_2], 20)).toEqual([STAGE_3, STAGE_4, STAGE_5])
+  it.each<[number, string]>([
+    [1, "Cursed Crypt"],
+    [2, "Ashen Forest"],
+    [5, "Abyssal Throne"],
+    [6, "Cursed Crypt II"],
+    [11, "Cursed Crypt III"],
+    [21, "Cursed Crypt V"],
+    [50, "Abyssal Throne X"],
+  ])("names stage %i %s", (number, name) => {
+    expect(getStageById(`stage_${number}`)?.name).toBe(name)
   })
 
-  it("lists only the stages the highest wave opens when stage 3 is not reached", () => {
-    expect(evaluateUnlocks([STAGE_1], 12)).toEqual([STAGE_2])
+  it("cycles the five backgrounds", () => {
+    const cycle = ["bg_crypt", "bg_forest", "bg_citadel", "bg_volcano", "bg_abyss"]
+    STAGES.forEach((stage, index) => expect(stage.background).toBe(cycle[index % 5]))
   })
 
-  it("unlocks stage 4 and 5 for an account that has stage 3 and a low highest wave", () => {
-    expect(evaluateUnlocks([STAGE_1, STAGE_2, STAGE_3], 0)).toEqual([STAGE_4, STAGE_5])
+  it("has a flavour-only description without unlock wording", () => {
+    for (const stage of STAGES) {
+      expect(stage.description.length).toBeGreaterThan(0)
+      expect(stage.description.toLowerCase()).not.toMatch(/wave|unlock|complete/)
+    }
   })
 
-  it("returns nothing when every stage is unlocked", () => {
-    expect(evaluateUnlocks([STAGE_1, STAGE_2, STAGE_3, STAGE_4, STAGE_5], 50)).toEqual([])
+  it("has no unlock condition field", () => {
+    expect("unlockCondition" in STAGES[0]).toBe(false)
+  })
+
+  it.each<[number, number]>([
+    [1, 10],
+    [10, 10],
+    [11, 15],
+    [20, 15],
+    [21, 20],
+    [30, 20],
+    [31, 25],
+    [40, 25],
+    [41, 30],
+    [50, 30],
+  ])("stage %i has %i waves", (number, waves) => {
+    expect(STAGES[number - 1].waveCount).toBe(waves)
+    expect(waveCountForStage(number)).toBe(waves)
+  })
+
+  it("reads the stage number from the id", () => {
+    expect(stageNumberOf("stage_37")).toBe(37)
+    expect(() => stageNumberOf("stage_51")).toThrow()
+    expect(() => stageNumberOf("constructor")).toThrow()
+  })
+
+  it("does not find ids that are not stages", () => {
+    expect(getStageById("constructor")).toBeUndefined()
+    expect(getStageById("__proto__")).toBeUndefined()
+    expect(getStageById("stage_51")).toBeUndefined()
+    expect(getStageById("stage_50")?.stageNumber).toBe(50)
   })
 })
 
 describe("markStageCompleted", () => {
   it("unlocks the next stage in order", () => {
     expect(markStageCompleted([STAGE_1], STAGE_1)).toBe(STAGE_2)
-    expect(markStageCompleted([STAGE_1, STAGE_2], STAGE_2)).toBe(STAGE_3)
+    expect(markStageCompleted([STAGE_1, STAGE_2], STAGE_2)).toBe(stageId(3))
   })
 
   it("returns null when the next stage is already unlocked", () => {
@@ -53,7 +95,7 @@ describe("markStageCompleted", () => {
   })
 
   it("returns null after the last stage", () => {
-    expect(markStageCompleted([STAGE_1, STAGE_5], STAGE_5)).toBeNull()
+    expect(markStageCompleted([STAGE_1, STAGE_50], STAGE_50)).toBeNull()
   })
 
   it("returns null for an unknown stage", () => {
@@ -61,33 +103,12 @@ describe("markStageCompleted", () => {
   })
 
   it("does not require the completed stage to be unlocked", () => {
-    expect(markStageCompleted([STAGE_1], STAGE_3)).toBe(STAGE_4)
+    expect(markStageCompleted([STAGE_1], stageId(3))).toBe(stageId(4))
   })
-})
 
-describe("stage rules are pure", () => {
   it("does not change the unlocked list it is given", () => {
     const unlocked = Object.freeze([STAGE_1]) as readonly StageId[]
-
-    expect(() => evaluateUnlocks(unlocked, 25)).not.toThrow()
     expect(() => markStageCompleted(unlocked, STAGE_1)).not.toThrow()
     expect(unlocked).toEqual([STAGE_1])
-  })
-
-  it("gives the same answer when called twice", () => {
-    expect(evaluateUnlocks([STAGE_1], 20)).toEqual(evaluateUnlocks([STAGE_1], 20))
-  })
-})
-
-// Feature 011 T015 (research R5): the 1-based position of a stage in STAGES.
-describe("stageNumberOf", () => {
-  it("is the 1-based position of the stage", () => {
-    expect(stageNumberOf(STAGE_1)).toBe(1)
-    expect(stageNumberOf(STAGE_3)).toBe(3)
-    expect(stageNumberOf(STAGE_5)).toBe(5)
-  })
-
-  it("throws for an unknown stage", () => {
-    expect(() => stageNumberOf(toStageId("stage_99"))).toThrow()
   })
 })

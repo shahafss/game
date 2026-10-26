@@ -34,7 +34,7 @@ import {
 } from "@/data/materialDrops.rules"
 import { computePassivePointsReward } from "@/data/rewards.rules"
 import { STAGES, getStageById, stageNumberOf } from "@/data/stages.config"
-import { evaluateUnlocks, markStageCompleted } from "@/data/stages.rules"
+import { markStageCompleted } from "@/data/stages.rules"
 import type {
   AbandonRunResponse,
   EndRunResponse,
@@ -321,20 +321,15 @@ export class RunsService {
       ? 0
       : computePassivePointsReward(survivedWaves, run.difficulty)
 
-    // The next stage on victory first, then the condition-based unlocks on top (as the game did).
+    // Feature 013 (FR-003): only a server-accepted victory unlocks, and only the next stage.
     const newlyUnlockedStageIds: StageId[] = []
     let unlockedStages = state.unlockedStages
-    if (!isSurrender) {
-      if (isVictory) {
-        const nextStageId = markStageCompleted(unlockedStages, run.stageId)
-        if (nextStageId) {
-          newlyUnlockedStageIds.push(nextStageId)
-          unlockedStages = [...unlockedStages, nextStageId]
-        }
+    if (isVictory) {
+      const nextStageId = markStageCompleted(unlockedStages, run.stageId)
+      if (nextStageId) {
+        newlyUnlockedStageIds.push(nextStageId)
+        unlockedStages = [...unlockedStages, nextStageId]
       }
-      const byCondition = evaluateUnlocks(unlockedStages, highestWave)
-      newlyUnlockedStageIds.push(...byCondition)
-      unlockedStages = [...unlockedStages, ...byCondition]
     }
     // The lobby lands on the newly unlocked stage that comes last in stage order.
     const newestStage = STAGES.filter((stage) => newlyUnlockedStageIds.includes(stage.id)).at(-1)

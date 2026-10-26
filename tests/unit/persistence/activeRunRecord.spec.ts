@@ -212,6 +212,24 @@ describe("ActiveRunRecordV1 storage", () => {
     expect((await loadActiveRunRecord())?.snapshot).toEqual(current)
   })
 
+  it("accepts a mid-run snapshot with and without spawnedThisWave (feature 013)", async () => {
+    const old = makeSnapshot()
+    delete (old as Partial<MidRunSnapshot>).spawnedThisWave
+    await storeRaw(makeRecord({ snapshot: old }))
+    expect((await loadActiveRunRecord())?.snapshot).toEqual(old)
+
+    const current = { ...makeSnapshot(), spawnedThisWave: 12 }
+    await storeRaw(makeRecord({ snapshot: current }))
+    expect((await loadActiveRunRecord())?.snapshot).toEqual(current)
+  })
+
+  it("deletes a record whose spawnedThisWave is not a whole number", async () => {
+    await storeRaw(makeRecord({ snapshot: { ...makeSnapshot(), spawnedThisWave: -1 } }))
+
+    expect(await loadActiveRunRecord()).toBeNull()
+    expect(await getRaw()).toBeNull()
+  })
+
   it("deletes a record whose scroll counter is not a whole number", async () => {
     await storeRaw(makeRecord({ snapshot: { ...makeSnapshot(), nextScrollDropIndex: -1 } }))
 

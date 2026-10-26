@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from "vitest"
 import { SpawnDirector } from "@/game/systems/SpawnDirector"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { createSceneStub } from "tests/helpers/phaserStub"
-import { buildWaveDefinition } from "@/data/waves.config"
+import { buildWaveDefinition, scaleEnemyStats } from "@/data/waves.config"
 import type * as Phaser from "phaser"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { BossDirector } from "@/game/systems/BossDirector"
@@ -32,10 +32,17 @@ const createSpawnEnemyShape = () => ({
  * Enemy pool stub for SpawnDirector.
  * `countAliveValue` is a ref so tests can change it after construction.
  */
-const createSpawnEnemyPool = (countAliveValue = { current: 0 }) => {
+const STUB_POOL_CAPACITY = 500
+
+const createSpawnEnemyPool = (
+  countAliveValue = { current: 0 },
+  capacity = STUB_POOL_CAPACITY
+) => {
+  // feature 013: like the real pool, it hands out nothing when full and reports its free slots.
   const pool = {
     countAlive: vi.fn(() => countAliveValue.current),
-    acquire: vi.fn(() => createSpawnEnemyShape()),
+    freeSlots: vi.fn(() => Math.max(0, capacity - countAliveValue.current)),
+    acquire: vi.fn(() => (countAliveValue.current >= capacity ? null : createSpawnEnemyShape())),
     release: vi.fn(),
     releaseAll: vi.fn(),
   }
@@ -54,17 +61,19 @@ const makeSceneWithWorldView = () => {
 interface MakeSpawnDirectorOpts extends Partial<SpawnDirectorOptions> {
   countAliveRef?: { current: number }
   bossCountRef?: { current: number }
+  poolCapacity?: number
 }
 
 const makeSpawnDirector = (opts: MakeSpawnDirectorOpts = {}) => {
   const scene = makeSceneWithWorldView()
   const countAliveRef = opts.countAliveRef ?? { current: 0 }
-  const enemyPool = createSpawnEnemyPool(countAliveRef)
+  const enemyPool = createSpawnEnemyPool(countAliveRef, opts.poolCapacity)
   const player = createSpawnPlayerStub()
   const onVictory = opts.onVictory ?? vi.fn()
   const bossCountRef = opts.bossCountRef
+  const spawnBoss = vi.fn()
   const bossDir = bossCountRef
-    ? { setWave: vi.fn(), countAlive: vi.fn(() => bossCountRef.current) }
+    ? { setWave: vi.fn(), countAlive: vi.fn(() => bossCountRef.current), spawnBoss }
     : undefined
 
   const director = new SpawnDirector(
@@ -76,15 +85,17 @@ const makeSpawnDirector = (opts: MakeSpawnDirectorOpts = {}) => {
       worldMax: 1000,
       random: makeTestRng("spawn"),
       difficulty: opts.difficulty ?? "normal",
+      stageNumber: opts.stageNumber ?? 1,
       maxWave: opts.maxWave,
       onVictory,
       bossDir: bossDir as unknown as BossDirector | undefined,
       initialWave: opts.initialWave,
       restoreMode: opts.restoreMode ?? false,
+      spawnedThisWave: opts.spawnedThisWave,
     }
   )
 
-  return { director, scene, enemyPool, player, onVictory, countAliveRef }
+  return { director, scene, enemyPool, player, onVictory, countAliveRef, spawnBoss }
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
@@ -132,7 +143,7 @@ describe("SpawnDirector — construction", () => {
   })
 
   it("restoreMode=false begins fresh spawning (acquire called after spawnIntervalMs)", () => {
-    const wave1Def = buildWaveDefinition(1)
+    const wave1Def = buildWaveDefinition(1, 1)
     const { director, enemyPool } = makeSpawnDirector({ restoreMode: false })
 
     director.update(wave1Def.spawnIntervalMs)
@@ -277,10 +288,10 @@ describe("SpawnDirector — difficulty scaling", () => {
     const player = createSpawnPlayerStub() as unknown as Player
 
     const normalDir = new SpawnDirector(makeScene(), normalPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "normal",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "normal", stageNumber: 1,
     })
     const hardDir = new SpawnDirector(makeScene(), hardPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "hard",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "hard", stageNumber: 1,
     })
 
     normalDir.update(400)
@@ -302,10 +313,10 @@ describe("SpawnDirector — difficulty scaling", () => {
     const player = createSpawnPlayerStub() as unknown as Player
 
     const normalDir = new SpawnDirector(makeScene(), normalPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "normal",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "normal", stageNumber: 1,
     })
     const hardDir = new SpawnDirector(makeScene(), hardPool as unknown as EnemyPool, player, {
-      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "hard",
+      worldMin: -1000, worldMax: 1000, random: makeTestRng("spawn"), difficulty: "hard", stageNumber: 1,
     })
 
     // Tick in 100ms steps for 30 seconds — long enough to exhaust both waves
@@ -343,6 +354,7 @@ describe("SpawnDirector — spawn rules (lock)", () => {
         worldMax: 1000,
         random: makeTestRng("spawn"),
         difficulty,
+        stageNumber: 1,
         initialWave,
         bossDir: bossDir as unknown as BossDirector,
       }
@@ -397,21 +409,240 @@ describe("SpawnDirector — spawn rules (lock)", () => {
     expect(countAcquires(onTime.enemyPool)).toBe(5)
   })
 
-  it("hard boss wave spawns 5 bosses at a 60 ms interval", () => {
-    const { director, spawnBoss } = createDirector("hard", 10)
-
-    director.update(59)
-    expect(spawnBoss).not.toHaveBeenCalled()
-    director.update(1)
+  // feature 013: a boss wave spawns its bosses in beginWave itself (no interval), then its company.
+  it("hard boss wave spawns 5 bosses at once, before any interval passes", () => {
+    const { spawnBoss } = createDirector("hard", 10)
 
     expect(spawnBoss).toHaveBeenCalledTimes(5)
   })
 
-  it("normal boss wave spawns 1 boss", () => {
-    const { director, spawnBoss } = createDirector("normal", 10)
-
-    director.update(1)
+  it("normal boss wave spawns 1 boss at once", () => {
+    const { spawnBoss } = createDirector("normal", 10)
 
     expect(spawnBoss).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("SpawnDirector — boss waves with company (feature 013)", () => {
+  it("spawns 1 boss on stage 1 wave 10 in the constructor, then round(80 * 0.5) = 40 enemies by interval", () => {
+    const { director, enemyPool, spawnBoss } = makeSpawnDirector({
+      initialWave: 10,
+      bossCountRef: { current: 1 },
+      countAliveRef: { current: 0 },
+    })
+
+    expect(spawnBoss).toHaveBeenCalledTimes(1)
+    expect(enemyPool.acquire).not.toHaveBeenCalled()
+
+    // 550 ms interval (800 - 250), 40 enemies = 8 batches of 5
+    for (let batch = 0; batch < 8; batch++) director.update(550)
+    expect(enemyPool.acquire).toHaveBeenCalledTimes(40)
+    director.update(550)
+    expect(enemyPool.acquire).toHaveBeenCalledTimes(40)
+    expect(spawnBoss).toHaveBeenCalledTimes(1)
+  })
+
+  it.each<[string, number, number, "normal" | "hard", number]>([
+    ["stage 21 wave 20", 21, 20, "normal", 2],
+    ["stage 41 wave 30", 41, 30, "normal", 3],
+    ["stage 1 wave 10 on hard", 1, 10, "hard", 5],
+    ["stage 21 wave 10", 21, 10, "normal", 1],
+  ])("%s spawns %i boss(es) through BossDirector.spawnBoss", (_label, stageNumber, wave, difficulty, bosses) => {
+    const { spawnBoss } = makeSpawnDirector({
+      stageNumber,
+      initialWave: wave,
+      difficulty,
+      maxWave: wave,
+      bossCountRef: { current: 0 },
+    })
+
+    expect(spawnBoss).toHaveBeenCalledTimes(bosses)
+  })
+
+  it("goes to break only when the enemies and the bosses are all dead", () => {
+    const waveBreakSpy = spyOnBridge("run:wave-break")
+    const bossCountRef = { current: 1 }
+    const countAliveRef = { current: 0 }
+    const { director } = makeSpawnDirector({ initialWave: 10, bossCountRef, countAliveRef })
+
+    for (let tick = 0; tick < 12; tick++) director.update(550) // every enemy spawned
+    expect(waveBreakSpy).not.toHaveBeenCalled()
+
+    countAliveRef.current = 3
+    bossCountRef.current = 0
+    director.update(16)
+    expect(waveBreakSpy).not.toHaveBeenCalled() // enemies still alive
+
+    countAliveRef.current = 0
+    bossCountRef.current = 1
+    director.update(16)
+    expect(waveBreakSpy).not.toHaveBeenCalled() // the boss is still alive
+
+    bossCountRef.current = 0
+    director.update(16)
+    expect(waveBreakSpy).toHaveBeenCalledWith({ wave: 10 })
+  })
+
+  it("makes wave 15 of stage 11 a regular wave (isBossWave false)", () => {
+    const waveChangedSpy = spyOnBridge("run:wave-changed")
+
+    makeSpawnDirector({ stageNumber: 11, initialWave: 15 })
+
+    expect(waveChangedSpy).toHaveBeenCalledWith({ wave: 15, isBossWave: false })
+  })
+
+  it("restoreMode on wave 10 of stage 11 still emits isBossWave true", () => {
+    const waveChangedSpy = spyOnBridge("run:wave-changed")
+
+    makeSpawnDirector({ stageNumber: 11, initialWave: 10, restoreMode: true })
+
+    expect(waveChangedSpy).toHaveBeenCalledWith({ wave: 10, isBossWave: true })
+  })
+
+  it("scales a regular enemy with the stage (stage 2 grunt HP above stage 1's at the same wave)", () => {
+    const spawnedHp = (stageNumber: number): number => {
+      const { director, enemyPool } = makeSpawnDirector({ stageNumber, initialWave: 8 })
+      director.update(10_000)
+      const enemy = enemyPool.acquire.mock.results[0].value as ReturnType<typeof createSpawnEnemyShape>
+      return (enemy.spawn.mock.calls[0][0] as { hp: number; archetypeId: string }).hp
+    }
+    // Any archetype of wave 8; grunt HP is 12 * 1.15^7 = 32 on stage 1.
+    const stage1 = spawnedHp(1)
+    const stage2 = spawnedHp(2)
+    const stage30 = spawnedHp(30)
+
+    expect(stage2).toBeGreaterThanOrEqual(stage1)
+    expect(stage30).toBeGreaterThan(stage1)
+    expect(scaleEnemyStats("grunt", 8, 2).hp).toBeGreaterThan(scaleEnemyStats("grunt", 8, 1).hp)
+  })
+})
+
+describe("SpawnDirector — resume keeps unspawned enemies (feature 013)", () => {
+  it("exposes how many enemies of the wave have spawned", () => {
+    const { director } = makeSpawnDirector({ initialWave: 1 })
+
+    expect(director.spawnedInWave).toBe(0)
+    director.update(775)
+    expect(director.spawnedInWave).toBe(5)
+  })
+
+  it("continues spawning the rest of the wave from a snapshot's spawnedThisWave", () => {
+    // wave 3 on stage 1: 20 + 18 = 38 enemies; 30 had spawned when the snapshot was taken
+    const total = buildWaveDefinition(1, 3).quantity
+    const { director, enemyPool } = makeSpawnDirector({
+      initialWave: 3,
+      restoreMode: true,
+      spawnedThisWave: 30,
+      countAliveRef: { current: 12 },
+    })
+
+    for (let tick = 0; tick < 20; tick++) director.update(700)
+
+    expect(enemyPool.acquire).toHaveBeenCalledTimes(total - 30)
+    expect(director.spawnedInWave).toBe(total)
+  })
+
+  it("restores a boss wave started just before the snapshot with its boss alive and not spawning another", () => {
+    const waveBreakSpy = spyOnBridge("run:wave-break")
+    const bossCountRef = { current: 1 } // restored by RunScene from the snapshot
+    const countAliveRef = { current: 0 }
+    const { director, enemyPool, spawnBoss } = makeSpawnDirector({
+      initialWave: 10,
+      restoreMode: true,
+      spawnedThisWave: 0,
+      bossCountRef,
+      countAliveRef,
+    })
+
+    expect(spawnBoss).not.toHaveBeenCalled()
+    director.update(16)
+    expect(waveBreakSpy).not.toHaveBeenCalled() // not a boss wave in "waiting" with the boss gone
+
+    for (let tick = 0; tick < 8; tick++) director.update(550)
+    expect(enemyPool.acquire).toHaveBeenCalledTimes(40)
+    bossCountRef.current = 0
+    director.update(16)
+    expect(waveBreakSpy).toHaveBeenCalledWith({ wave: 10 })
+  })
+
+  it("resumes a snapshot without the field as today: waiting, nothing more spawns", () => {
+    const { director, enemyPool } = makeSpawnDirector({ initialWave: 3, restoreMode: true })
+
+    director.update(10_000)
+
+    expect(enemyPool.acquire).not.toHaveBeenCalled()
+  })
+})
+
+describe("SpawnDirector — no enemy is thrown away (FR-006)", () => {
+  // feature 013: "no enemy is ever thrown away"; before, a full pool lost the enemy and the caller
+  // still counted the spawn.
+  it("never has more alive than the pool holds and spawns every enemy of the wave in the end", () => {
+    const waveBreakSpy = spyOnBridge("run:wave-break")
+    const total = buildWaveDefinition(1, 1).quantity // 26
+    const countAliveRef = { current: 0 }
+    const { director, enemyPool } = makeSpawnDirector({ poolCapacity: 10, countAliveRef })
+    const spawnedNow = (): number => enemyPool.acquire.mock.results.filter((r) => r.value).length
+    let maxAlive = 0
+    let killedTotal = 0
+
+    for (let frame = 0; frame < 400 && killedTotal < total; frame++) {
+      const before = spawnedNow()
+      director.update(775)
+      countAliveRef.current += spawnedNow() - before
+      maxAlive = Math.max(maxAlive, countAliveRef.current)
+      expect(countAliveRef.current).toBeLessThanOrEqual(10)
+      // Spawning stays on while enemies are left, whatever the pool does
+      if (spawnedNow() < total) expect(waveBreakSpy).not.toHaveBeenCalled()
+      // Kill everything as it comes
+      killedTotal += countAliveRef.current
+      countAliveRef.current = 0
+    }
+
+    expect(spawnedNow()).toBe(total)
+    expect(killedTotal).toBe(total)
+    expect(maxAlive).toBeLessThanOrEqual(10)
+    director.update(16)
+    expect(waveBreakSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("spawns nothing and counts nothing while the pool is full", () => {
+    const { director, enemyPool } = makeSpawnDirector({
+      poolCapacity: 10,
+      countAliveRef: { current: 10 },
+    })
+
+    director.update(10_000)
+    director.update(10_000)
+
+    expect(director.spawnedInWave).toBe(0)
+    expect(enemyPool.acquire).not.toHaveBeenCalled()
+  })
+
+  it("spawns bosses even when the enemy pool is full", () => {
+    const { spawnBoss } = makeSpawnDirector({
+      initialWave: 10,
+      poolCapacity: 10,
+      countAliveRef: { current: 10 },
+      bossCountRef: { current: 0 },
+    })
+
+    expect(spawnBoss).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not stretch short intervals to whole frames (10 frames of 16 ms at 24 ms: 6 batches)", () => {
+    // hard wave 29 on stage 50 is far beyond the sample; use hard wave 2 on stage 50: 800-50=750,
+    // hard 300, / 2.5 = 120 ms. A 24 ms interval needs hard wave 29+ on stage 50: 120*0.4 = 48 -> 60
+    // -> 24 ms. 150 waves of enemies keep it going.
+    const { director, enemyPool } = makeSpawnDirector({
+      stageNumber: 50,
+      initialWave: 29,
+      difficulty: "hard",
+      countAliveRef: { current: 0 },
+    })
+
+    for (let frame = 0; frame < 10; frame++) director.update(16)
+
+    expect(enemyPool.acquire).toHaveBeenCalledTimes(6 * 5)
   })
 })

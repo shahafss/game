@@ -1,10 +1,13 @@
 import { computed } from "vue"
 import type { StageId } from "@/types/ids"
-import type { Difficulty } from "@/types/stages"
+import type { Difficulty, StageBlock } from "@/types/stages"
 import { useGameState } from "@/composables/useGameState"
 import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 import type { ActionOutcome } from "@/composables/usePlayerActions"
-import { STAGES, getStageById } from "@/data/stages.config"
+import { STAGES, STAGE_COUNT, getStageById, stageNumberOf } from "@/data/stages.config"
+import { highestUnlockedStageNumber } from "@/data/materialDrops.rules"
+
+const STAGES_PER_BLOCK = 10
 
 /**
  * Derived composable over useGameState that exposes stage selection and unlock logic. Selections
@@ -32,12 +35,37 @@ export const useStageManager = () => {
   const selectDifficulty = (difficulty: Difficulty): Promise<ActionOutcome> =>
     actions.selectDifficulty(difficulty)
 
+  // Feature 013 (FR-018): the data behind the jump bar. The frontier is the highest unlocked stage
+  // by number, whatever the order of the unlocked list.
+  const frontierStageId = computed(
+    (): StageId => STAGES[highestUnlockedStageNumber(game.state.unlockedStages) - 1].id
+  )
+
+  const stageBlocks = computed((): StageBlock[] => {
+    const unlockedNumbers = game.state.unlockedStages
+      .filter((stageId) => getStageById(stageId) !== undefined)
+      .map((stageId) => stageNumberOf(stageId))
+    const blocks: StageBlock[] = []
+    for (let firstNumber = 1; firstNumber <= STAGE_COUNT; firstNumber += STAGES_PER_BLOCK) {
+      blocks.push({
+        label: `${firstNumber}–${firstNumber + STAGES_PER_BLOCK - 1}`,
+        firstStageId: STAGES[firstNumber - 1].id,
+        hasUnlocked: unlockedNumbers.some(
+          (stageNumber) => stageNumber >= firstNumber && stageNumber < firstNumber + STAGES_PER_BLOCK
+        ),
+      })
+    }
+    return blocks
+  })
+
   const allStages = STAGES
 
   const getStage = getStageById
 
   return {
     allStages,
+    frontierStageId,
+    stageBlocks,
     unlockedStages,
     selectedStage,
     selectedDifficulty,
