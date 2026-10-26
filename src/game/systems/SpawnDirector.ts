@@ -2,12 +2,13 @@ import type * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
 import {
   BREAK_DURATION_MS,
-  MAX_BATCH,
   effectiveWaveDefinition,
   isBossWaveNumber,
   scaleEnemyStats,
+  spawnBatchSize,
 } from "@/data/waves.config"
-import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
+import { waveCountForStage } from "@/data/stages.config"
+import type { EnemyArchetype, WaveComposition, WaveDefinition } from "@/data/waves.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
 import type { BossDirector } from "@/game/systems/BossDirector"
@@ -31,6 +32,8 @@ export interface SpawnDirectorOptions {
   /** The run's spawn stream: archetype picks and spawn edges. */
   random: Rng
   difficulty?: Difficulty
+  /** The run's stage number (1-based): its wave tables and enemy scaling (feature 013). */
+  stageNumber: number
   /** Optional BossDirector — wired in RunScene after both are created. */
   bossDir?: BossDirector
   /**
@@ -52,6 +55,12 @@ export interface SpawnDirectorOptions {
    * RunScene — the director just watches for them to die, then proceeds normally.
    */
   restoreMode?: boolean
+  /**
+   * With `restoreMode`: how many enemies of the wave had spawned when the snapshot was taken.
+   * The director keeps spawning the rest. Omitted (an older snapshot): it waits for the restored
+   * enemies to die, as before feature 013.
+   */
+  spawnedThisWave?: number
 }
 
 /**
@@ -63,7 +72,8 @@ export interface SpawnDirectorOptions {
  *
  * New in M7:
  *   - `spawnOne()` rolls a weighted archetype from the wave composition.
- *   - "boss" archetype is forwarded to BossDirector.spawnBoss().
+ *   - Feature 013: bosses are not part of the composition. `beginWave` forwards the wave's
+ *     `bossCount` to BossDirector.spawnBoss() at once; the regular enemies follow by interval.
  *   - "elite" archetype spawns from EnemyPool with elite stats + orange tint.
  *   - `tickWaiting()` also checks BossDirector.countAlive() so the break
  *     phase only starts after the boss is defeated.
@@ -76,6 +86,7 @@ export class SpawnDirector {
   private readonly worldMax: number
   private readonly random: Rng
   private readonly difficulty: Difficulty
+  private readonly stageNumber: number
   private readonly bossDir?: BossDirector
   private readonly maxWave?: number
   private readonly onVictory?: () => void
@@ -86,6 +97,7 @@ export class SpawnDirector {
   private spawnedThisWave = 0
   private spawnIntervalMs = 200
   private spawnTimer = 0
+  private readonly batchState = { spawned: 0, total: 0, freeSlots: 0 }
   private breakTimer = 0
   private waveComposition: WaveComposition[] = []
   private victoryFired = false
@@ -98,6 +110,7 @@ export class SpawnDirector {
     this.worldMax = opts.worldMax
     this.random = opts.random
     this.difficulty = opts.difficulty ?? "normal"
+    this.stageNumber = opts.stageNumber
     this.bossDir = opts.bossDir
     this.maxWave = opts.maxWave
     this.onVictory = opts.onVictory
@@ -109,7 +122,18 @@ export class SpawnDirector {
       this.waveNumber = opts.initialWave
       this.phase = "waiting"
       this.bossDir?.setWave(opts.initialWave)
-      phaserBridge.emit("run:wave-changed", { wave: opts.initialWave, isBossWave: isBossWaveNumber(opts.initialWave) })
+      if (opts.spawnedThisWave !== undefined) {
+        // Feature 013 (research R2): the enemies of the wave that had not spawned yet are not lost.
+        // The bosses were spawned in beginWave, so they are part of the restored enemies.
+        const def = effectiveWaveDefinition(this.stageNumber, opts.initialWave, this.difficulty)
+        this.setUpWave(def)
+        this.spawnedThisWave = Math.min(opts.spawnedThisWave, def.quantity)
+        this.phase = this.spawnedThisWave < this.totalForWave ? "spawning" : "waiting"
+      }
+      phaserBridge.emit("run:wave-changed", {
+        wave: opts.initialWave,
+        isBossWave: isBossWaveNumber(opts.initialWave, waveCountForStage(this.stageNumber)),
+      })
     } else {
       this.beginWave(opts.initialWave ?? 1)
     }
@@ -141,20 +165,36 @@ export class SpawnDirector {
     return this.waveNumber
   }
 
+  /** How many enemies of the current wave have spawned; saved in the heartbeat snapshot. */
+  get spawnedInWave(): number {
+    return this.spawnedThisWave
+  }
+
   // ─── private ────────────────────────────────────────────────────────────────
 
-  private beginWave(wave: number): void {
-    this.waveNumber = wave
-    const def = effectiveWaveDefinition(wave, this.difficulty)
-
+  /** Reads the wave's definition into the director's fields (no spawning). */
+  private setUpWave(def: WaveDefinition): void {
+    this.waveNumber = def.wave
     this.totalForWave = def.quantity
     this.spawnIntervalMs = def.spawnIntervalMs
     this.spawnedThisWave = 0
     this.spawnTimer = 0
     this.waveComposition = def.composition
     this.phase = "spawning"
+    this.bossDir?.setWave(def.wave)
+  }
 
-    this.bossDir?.setWave(wave)
+  private beginWave(wave: number): void {
+    const def = effectiveWaveDefinition(this.stageNumber, wave, this.difficulty)
+    this.setUpWave(def)
+
+    // Bosses come at once, before any interval passes, so a snapshot taken right after the wave
+    // starts already holds them (a resume then never meets a boss wave with no boss). Their pool is
+    // their own, so a full enemy pool never blocks them.
+    for (let boss = 0; boss < def.bossCount; boss++) {
+      const { x, y } = this.pickEdgeSpawnPoint()
+      this.bossDir?.spawnBoss(x, y)
+    }
 
     phaserBridge.emit("run:wave-changed", {
       wave,
@@ -165,11 +205,22 @@ export class SpawnDirector {
   private tickSpawning(deltaMs: number): void {
     this.spawnTimer += deltaMs
     if (this.spawnTimer >= this.spawnIntervalMs && this.spawnedThisWave < this.totalForWave) {
-      this.spawnTimer = 0
-      const batch = Math.min(MAX_BATCH, this.totalForWave - this.spawnedThisWave)
-      for (let i = 0; i < batch; i++) {
-        this.spawnOne()
-        this.spawnedThisWave++
+      // Reused scratch object: this runs every frame while the pool is full (no allocation).
+      this.batchState.spawned = this.spawnedThisWave
+      this.batchState.total = this.totalForWave
+      this.batchState.freeSlots = this.enemies.freeSlots()
+      const batch = spawnBatchSize(this.batchState)
+      if (batch > 0) {
+        // Subtract the interval instead of resetting, so a short interval is not stretched to whole
+        // frames. The carry-over is capped at one interval: at most one batch per frame.
+        this.spawnTimer = Math.min(this.spawnTimer - this.spawnIntervalMs, this.spawnIntervalMs)
+        for (let i = 0; i < batch; i++) {
+          if (!this.spawnOne()) break
+          this.spawnedThisWave++
+        }
+      } else {
+        // The pool is full: the rest of the wave waits for room and spawns as soon as kills make it.
+        this.spawnTimer = this.spawnIntervalMs
       }
     }
     if (this.spawnedThisWave >= this.totalForWave) {
@@ -207,20 +258,16 @@ export class SpawnDirector {
     this.onVictory?.()
   }
 
-  private spawnOne(): void {
+  /** Spawns one regular or elite enemy; false (and nothing consumed) when the pool is full. */
+  private spawnOne(): boolean {
+    // Check for room first: no spawn point and no archetype draw for a spawn that cannot happen.
+    const enemy = this.enemies.acquire()
+    if (!enemy) return false
+
     const { x, y } = this.pickEdgeSpawnPoint()
     const archetype = this.pickArchetype()
 
-    // Boss waves: delegate entirely to BossDirector
-    if (archetype === "boss") {
-      this.bossDir?.spawnBoss(x, y)
-      return
-    }
-
-    const enemy = this.enemies.acquire()
-    if (!enemy) return
-
-    const stats = scaleEnemyStats(archetype, this.waveNumber)
+    const stats = scaleEnemyStats(archetype, this.waveNumber, this.stageNumber)
     enemy.spawn({ archetypeId: archetype, x, y, ...stats })
 
     // Elite visual distinction: orange tint + 1.5× scale + isElite flag for drop rolls.
@@ -230,6 +277,7 @@ export class SpawnDirector {
       enemy.sprite.setTint(ELITE_TINT)
       enemy.sprite.setScale(enemy.sprite.scaleX * ELITE_SCALE_MULTIPLIER)
     }
+    return true
   }
 
   /** Weighted random sample from the wave composition. */

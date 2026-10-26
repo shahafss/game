@@ -48,3 +48,31 @@ export const nearest = <T>(
   }
   return best
 }
+
+interface TargetLike {
+  alive: boolean
+  readonly sprite: Point2
+}
+
+const isTargetAlive = (candidate: TargetLike): boolean => candidate.alive
+const targetPosition = (candidate: TargetLike): Point2 => candidate.sprite
+
+/**
+ * Nearest alive target within range across regular enemies and bosses, by
+ * squared distance. Bosses get no priority; ties go to the regular enemy.
+ * Allocation-free.
+ */
+export const nearestTarget = <T extends TargetLike>(
+  origin: Point2,
+  enemies: readonly T[],
+  bosses: readonly T[],
+  rangeSq: number
+): T | null => {
+  const nearestEnemy = nearest(origin, enemies, isTargetAlive, targetPosition, rangeSq)
+  const nearestBoss = nearest(origin, bosses, isTargetAlive, targetPosition, rangeSq)
+  if (!nearestEnemy) return nearestBoss
+  if (!nearestBoss) return nearestEnemy
+  return distanceSquared(origin, nearestBoss.sprite) < distanceSquared(origin, nearestEnemy.sprite)
+    ? nearestBoss
+    : nearestEnemy
+}

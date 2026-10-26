@@ -16,7 +16,8 @@ import type { Item } from "@/types/item"
 import type * as Phaser from "phaser"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
-import { rollGearDrop } from "@/data/loot.rules"
+import { hardGearChanceFactor, rollGearDrop } from "@/data/loot.rules"
+import type { Difficulty } from "@/types/stages"
 import {
   materialDropChance,
   materialDropScales,
@@ -50,6 +51,8 @@ interface SystemOptions {
   /** Replaces the scroll stream (feature 012): one draw per non-boss kill, after the stone draws. */
   scrollDrops?: Rng
   stageNumber?: number
+  /** The run's difficulty (feature 013): hard has its own gear chance. Default "normal". */
+  difficulty?: Difficulty
   /** The run's material factor (feature 012); builds the default scales. Default 1. */
   materialFactor?: number
   scales?: MaterialDropScales
@@ -82,6 +85,7 @@ const createSystem = (systemOptions: SystemOptions = {}) => {
     stoneDrops: systemOptions.stoneDrops ?? makeTestRng("stoneDrops"),
     scrollDrops: systemOptions.scrollDrops ?? makeTestRng("scrollDrops"),
     stageNumber: systemOptions.stageNumber ?? 1,
+    difficulty: systemOptions.difficulty ?? "normal",
     materialDropScales: systemOptions.scales ?? scalesAt(systemOptions.materialFactor ?? 1),
     initialDropIndices: systemOptions.initialDropIndices,
   })
@@ -418,8 +422,14 @@ describe("GearDropSystem drop rules", () => {
     return { system, drops: readDrops(system), onLootCollected }
   }
 
-  const expectedRoll = (label: string, isElite: boolean) =>
-    rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, label)).next, isElite)
+  // Feature 013: the rule takes the source and the stage (rarity bands); on stage 1 every rarity is
+  // common for regular kills and elites alike.
+  const expectedRoll = (label: string, isElite: boolean, stageNumber = 1) =>
+    rollGearDrop(
+      createRng(deriveSeed(TEST_RUN_SEED, label)).next,
+      isElite ? "elite" : "regular",
+      stageNumber
+    )
 
   it("drops a regular item below the 1% chance draw, rolled from the seed and index 0", () => {
     const { drops } = killWithChance(0.0099, false)
@@ -463,6 +473,49 @@ describe("GearDropSystem drop rules", () => {
   it("uses the 5% elite chance, not the 1% regular chance, for an elite", () => {
     expect(killWithChance(0.03, true).drops).toHaveLength(1)
     expect(killWithChance(0.03, false).drops).toHaveLength(0)
+  })
+
+  // Feature 013 T008 (FR-011, FR-008): hard has its own per-kill chance, the rarity follows the stage.
+  it("uses 1% x the hard factor for a regular and 5% x the factor for an elite on hard", () => {
+    const factor = hardGearChanceFactor(1)
+    const regular = 0.01 * factor
+    const elite = 0.05 * factor
+    expect(killWithChance(regular - 1e-9, false, { difficulty: "hard" }).drops).toHaveLength(1)
+    expect(killWithChance(regular, false, { difficulty: "hard" }).drops).toHaveLength(0)
+    expect(killWithChance(elite - 1e-9, true, { difficulty: "hard" }).drops).toHaveLength(1)
+    expect(killWithChance(elite, true, { difficulty: "hard" }).drops).toHaveLength(0)
+  })
+
+  it("rolls the rarity of the drop with the stage's odds (rollGearDrop with the stage number)", () => {
+    for (const stageNumber of [3, 20, 45]) {
+      for (const isElite of [false, true]) {
+        const { drops } = killWithChance(0, isElite, { stageNumber })
+        const roll = expectedRoll(isElite ? "elite:0" : "gear:0", isElite, stageNumber)
+        expect(drops[0].item.rarity, `stage ${stageNumber} elite ${isElite}`).toBe(roll.rarity)
+        expect(drops[0].item.baseId).toBe(roll.baseId)
+      }
+    }
+    expect(killWithChance(0, false, { stageNumber: 3 }).drops[0].item.rarity).toBe("common")
+  })
+
+  it("draws exactly once from the drop-chance stream per non-boss kill", () => {
+    let draws = 0
+    const counting: Rng = () => {
+      draws++
+      return 0.5
+    }
+    const { system } = createSystem({ dropChance: counting })
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+    expect(draws).toBe(2)
+  })
+
+  it("keeps the same gear threshold and rarity whatever the material factor (FR-012)", () => {
+    const atFull = killWithChance(0.0099, false, { materialFactor: 1, stageNumber: 20 })
+    const atTenth = killWithChance(0.0099, false, { materialFactor: 0.1, stageNumber: 20 })
+    expect(atTenth.drops).toHaveLength(1)
+    expect(atTenth.drops[0].item.rarity).toBe(atFull.drops[0].item.rarity)
+    expect(killWithChance(0.01, false, { materialFactor: 0.1, stageNumber: 20 }).drops).toHaveLength(0)
   })
 
   it("counts regular and elite drops apart, and only successful drops", () => {
@@ -715,7 +768,7 @@ describe("GearDropSystem debug drops (T053)", () => {
 
   it("rolls a drop without an item from the seed as the next regular drop", () => {
     const { system } = createSystem()
-    const expected = rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, "gear:0")).next, false)
+    const expected = rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, "gear:0")).next, "regular", 1)
 
     system.spawnNextRegularDropAt(500, 500, 2)
 

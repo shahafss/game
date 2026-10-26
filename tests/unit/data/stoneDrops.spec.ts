@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
-import { PURITY_CHANCE_DIVISOR, MATERIAL_BUDGET_STAGE_1 } from "@/data/materialDrops.config"
+import { PURITY_CHANCE_DIVISOR, MATERIAL_BUDGET_PER_WAVE_STAGE_1 } from "@/data/materialDrops.config"
 import {
+  chestMaterialChance,
   materialBudget,
   materialDropChance,
   materialDropScales,
@@ -40,25 +41,23 @@ describe("stone chances on the stage budget", () => {
       const scales = scalesOf(stageNumber)
       for (const archetype of ARCHETYPES) {
         for (const wave of WAVES) {
-          expect(materialDropChance(scales, "purity", archetype, wave)).toBeCloseTo(
-            materialDropChance(scales, "stone", archetype, wave) / PURITY_CHANCE_DIVISOR,
-            12
-          )
+          // feature 013: the per-wave constants are rounded (4 digits), so the ratio holds to 5e-4
+          const stone = materialDropChance(scales, "stone", archetype, wave)
+          const purity = materialDropChance(scales, "purity", archetype, wave)
+          expect(Math.abs(purity / (stone / PURITY_CHANCE_DIVISOR) - 1)).toBeLessThan(5e-4)
         }
       }
     }
   })
 
+  // feature 013: budget per wave played, FR-013 (the per-wave constants replace the per-run ones)
   it("keeps the budget ratio: the Purity budget is the stone budget divided by 5", () => {
-    expect(MATERIAL_BUDGET_STAGE_1.purity).toBeCloseTo(
-      MATERIAL_BUDGET_STAGE_1.stone / PURITY_CHANCE_DIVISOR,
-      12
-    )
+    const { stone, purity } = MATERIAL_BUDGET_PER_WAVE_STAGE_1
+    expect(Math.abs(purity / (stone / PURITY_CHANCE_DIVISOR) - 1)).toBeLessThan(5e-4)
     for (const stageNumber of [1, 5]) {
-      expect(materialBudget("purity", stageNumber, "normal")).toBeCloseTo(
-        materialBudget("stone", stageNumber, "normal") / PURITY_CHANCE_DIVISOR,
-        12
-      )
+      const purity = materialBudget("purity", stageNumber, "normal")
+      const stone = materialBudget("stone", stageNumber, "normal")
+      expect(Math.abs(purity / (stone / PURITY_CHANCE_DIVISOR) - 1)).toBeLessThan(5e-4)
     }
   })
 
@@ -72,7 +71,7 @@ describe("stone chances on the stage budget", () => {
     expect(stage5Tenth).toBeCloseTo(stage5 * 0.1, 12)
   })
 
-  it("weights archetypes 1 / 1 / 3 / 3 / 20 and the boss row is its chest's draw", () => {
+  it("weights archetypes 1 / 1 / 3 / 3 / 20 and a one-boss chest weighs 2000 grunts", () => {
     const scales = scalesOf(1)
     const grunt = materialDropChance(scales, "stone", "grunt", 1)
 
@@ -80,6 +79,8 @@ describe("stone chances on the stage budget", () => {
     expect(materialDropChance(scales, "stone", "brute", 1)).toBeCloseTo(grunt * 3, 12)
     expect(materialDropChance(scales, "stone", "caster", 1)).toBeCloseTo(grunt * 3, 12)
     expect(materialDropChance(scales, "stone", "elite", 1)).toBeCloseTo(grunt * 20, 12)
-    expect(materialDropChance(scales, "stone", "boss", 1)).toBeCloseTo(grunt * 2000, 12)
+    // feature 013: the chest draw is chestMaterialChance (shared by the wave's bosses, R6)
+    expect(chestMaterialChance(scales, "stone", 1, 1)).toBeCloseTo(grunt * 2000, 12)
+    expect(chestMaterialChance(scales, "stone", 1, 2)).toBeCloseTo(grunt * 1000, 12)
   })
 })

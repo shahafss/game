@@ -23,7 +23,7 @@ const MAX_ID_LENGTH = 64
 // Far above anything a test needs, and inside the database's integer columns.
 export const DEV_MAX_AMOUNT = 100_000_000
 const MAX_ITEMS = 100
-const MAX_STAGES = 20
+const MAX_STAGES = 50
 
 const OPTION_KINDS = ITEM_OPTIONS.map((definition) => definition.kind)
 

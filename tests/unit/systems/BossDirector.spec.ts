@@ -50,6 +50,7 @@ const createDirector = () => {
     spawnSpilled: vi.fn(() => true),
     runSeed: TEST_RUN_SEED,
     stageNumber: STAGE_NUMBER,
+    difficulty: "normal" as const,
     materialDropScales: MATERIAL_SCALES,
   }
   const director = new BossDirector(
@@ -91,11 +92,24 @@ const collectBosses = (director: BossDirectorType): Array<{ x: number; y: number
   return found
 }
 
+describe("BossDirector boss stats (feature 013)", () => {
+  it("spawns a boss with the stage's scaled stats", () => {
+    const { director } = createDirector()
+    director.setWave(BOSS_WAVE)
+
+    director.spawnBoss(10, 20)
+
+    const boss = director.allBosses.filter((candidate) => candidate.alive)[0]
+    expect(boss.maxHp).toBe(scaleEnemyStats("boss", BOSS_WAVE, STAGE_NUMBER).hp)
+    expect(boss.maxHp).toBeGreaterThan(scaleEnemyStats("boss", BOSS_WAVE, 1).hp)
+  })
+})
+
 describe("BossDirector restoreBoss", () => {
   it("spawns a live boss at the saved position with the saved hp and the wave's maxHp", () => {
     const { director } = createDirector()
     director.setWave(BOSS_WAVE)
-    const waveMaxHp = scaleEnemyStats("boss", BOSS_WAVE).hp
+    const waveMaxHp = scaleEnemyStats("boss", BOSS_WAVE, STAGE_NUMBER).hp
 
     director.restoreBoss(300, -50, 500)
 
@@ -107,7 +121,7 @@ describe("BossDirector restoreBoss", () => {
   it("clamps a saved hp above maxHp", () => {
     const { director } = createDirector()
     director.setWave(BOSS_WAVE)
-    const waveMaxHp = scaleEnemyStats("boss", BOSS_WAVE).hp
+    const waveMaxHp = scaleEnemyStats("boss", BOSS_WAVE, STAGE_NUMBER).hp
 
     director.restoreBoss(0, 0, waveMaxHp * 10)
 
@@ -126,7 +140,9 @@ describe("BossDirector restoreBoss", () => {
 
 const createHeldDirector = (
   spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean,
-  initialChestIndex?: number
+  initialChestIndex?: number,
+  devRun?: boolean,
+  stageNumber: number = STAGE_NUMBER
 ) => {
   vi.mocked(rollChestLoot).mockReturnValue({
     items: [ROLL_A, ROLL_B],
@@ -142,9 +158,11 @@ const createHeldDirector = (
     onLootCollected: vi.fn(),
     spawnSpilled: vi.fn(spawnSpilled),
     runSeed: TEST_RUN_SEED,
-    stageNumber: STAGE_NUMBER,
+    stageNumber,
+    difficulty: "normal" as const,
     materialDropScales: MATERIAL_SCALES,
     initialChestIndex,
+    devRun,
   }
   const director = new BossDirector(
     scene as unknown as Phaser.Scene,
@@ -335,10 +353,11 @@ describe("BossDirector chest items", () => {
 
     expect(rollChestLoot).toHaveBeenLastCalledWith(
       10,
-      true,
       expect.any(Function),
       MATERIAL_SCALES,
-      STAGE_NUMBER
+      STAGE_NUMBER,
+      1, // feature 013: wave 10 of stage 3 has one boss
+      false // feature 013: a normal run never forces gear
     )
     const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
     expect(spilled).toHaveLength(2)
@@ -347,6 +366,96 @@ describe("BossDirector chest items", () => {
       slot: "weapon",
       rarity: ROLL_A.rarity,
       level: 0,
+    })
+  })
+
+  // Feature 013 T008 (FR-008, FR-022, research R13).
+  it("creates the chest's items from rollChestLoot with the run's stage, seed and index", async () => {
+    const actual = await vi.importActual<typeof LootRules>("@/data/loot.rules")
+    const { director, options, scene } = createHeldDirector(() => true, 2)
+    vi.mocked(rollChestLoot).mockImplementation(actual.rollChestLoot)
+    director.setWave(10)
+
+    openChestAt(director, scene)
+
+    const expected = actual.rollChestLoot(
+      10,
+      createRng(deriveSeed(TEST_RUN_SEED, "chest:2")).next,
+      MATERIAL_SCALES,
+      STAGE_NUMBER,
+      1
+    )
+    expect(expected.items.length).toBeLessThanOrEqual(1)
+    const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
+    expect(spilled.map((item) => ({ baseId: item.baseId, rarity: item.rarity }))).toEqual(
+      expected.items
+    )
+  })
+
+  // Feature 013 T014: the chest of stage 21's wave 20 rolls its materials with bossCount 2 (R6),
+  // the same call the server makes for the same seed and index.
+  it("passes the wave's boss count to rollChestLoot (stage 21 wave 20: 2)", async () => {
+    const actual = await vi.importActual<typeof LootRules>("@/data/loot.rules")
+    const { director, scene } = createHeldDirector(() => true, 1, false, 21)
+    vi.mocked(rollChestLoot).mockImplementation(actual.rollChestLoot)
+    director.setWave(20)
+
+    openChestAt(director, scene)
+
+    expect(rollChestLoot).toHaveBeenLastCalledWith(
+      20,
+      expect.any(Function),
+      MATERIAL_SCALES,
+      21,
+      2,
+      false
+    )
+  })
+
+  it("still grants gold, diamonds and materials and reports its claim when the chest has no item", () => {
+    const { director, options, scene } = createHeldDirector(() => true)
+    vi.mocked(rollChestLoot).mockReturnValue({
+      items: [],
+      gold: CHEST_GOLD,
+      diamonds: CHEST_DIAMONDS,
+      scrollRank: "low",
+      enhancementStones: 1,
+      purityStones: 0,
+    })
+    director.setWave(10)
+
+    openChestAt(director, scene)
+
+    expect(options.spawnSpilled).not.toHaveBeenCalled()
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
+    expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: 0, wave: 10 }],
+      items: [],
+      gold: CHEST_GOLD,
+      diamonds: CHEST_DIAMONDS,
+      materials: { scroll_low: 1, enhancement_stone: 1 },
+    })
+  })
+
+  describe("test-only chest switch (forceGear, FR-022)", () => {
+    const forceGearOf = (wave: number, devRun: boolean | undefined): unknown => {
+      const { director, scene } = createHeldDirector(() => true, undefined, devRun)
+      director.setWave(wave)
+      openChestAt(director, scene)
+      return vi.mocked(rollChestLoot).mock.calls.at(-1)?.[5]
+    }
+
+    it("forces gear only for a dev run's chest on a wave without a boss", () => {
+      expect(forceGearOf(7, true)).toBe(true)
+    })
+
+    it("never forces gear on a boss wave of a dev run", () => {
+      expect(forceGearOf(10, true)).toBe(false)
+    })
+
+    it("never forces gear in a run that is not a dev run", () => {
+      expect(forceGearOf(7, false)).toBe(false)
+      expect(forceGearOf(7, undefined)).toBe(false)
     })
   })
 
@@ -359,7 +468,7 @@ describe("BossDirector chest items", () => {
     openChestAt(director, scene)
 
     expect(director.getNextChestIndex()).toBe(2)
-    const rollRngs = vi.mocked(rollChestLoot).mock.calls.map(([, , rng]) => rng)
+    const rollRngs = vi.mocked(rollChestLoot).mock.calls.map(([, rng]) => rng)
     const expectedFirst = createRng(deriveSeed(TEST_RUN_SEED, "chest:0")).next
     const expectedSecond = createRng(deriveSeed(TEST_RUN_SEED, "chest:1")).next
     expect(rollRngs[0]()).toBe(expectedFirst())
@@ -374,7 +483,7 @@ describe("BossDirector chest items", () => {
     openChestAt(director, scene)
 
     expect(director.getNextChestIndex()).toBe(4)
-    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[2]
+    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[1]
     const expectedRng = createRng(deriveSeed(TEST_RUN_SEED, "chest:3")).next
     expect(rollRng?.()).toBe(expectedRng())
   })
@@ -385,15 +494,18 @@ describe("BossDirector chest items", () => {
       gold: CHEST_GOLD,
       diamonds: CHEST_DIAMONDS,
       scrollRank: null,
-    enhancementStones: 0,
-    purityStones: 0,
+      enhancementStones: 0,
+      purityStones: 0,
     })
     const scene = createSceneStub({ holdTweens: true })
     const options = {
       onLootCollected: vi.fn(),
-      spawnSpilled: vi.fn((_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true),
+      spawnSpilled: vi.fn(
+        (_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true
+      ),
       runSeed: TEST_RUN_SEED,
       stageNumber: STAGE_NUMBER,
+      difficulty: "normal" as const,
       materialDropScales: MATERIAL_SCALES,
     }
     const director = new BossDirector(
@@ -456,17 +568,61 @@ describe("BossDirector chest identity and claims", () => {
 
     expect(rollChestLoot).toHaveBeenLastCalledWith(
       10,
-      true,
       expect.any(Function),
       MATERIAL_SCALES,
-      STAGE_NUMBER
+      STAGE_NUMBER,
+      1, // feature 013: the boss count of wave 10
+      false
     )
-    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[2]
+    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[1]
     expect(rollRng?.()).toBe(createRng(deriveSeed(TEST_RUN_SEED, "chest:5")).next())
     expect(options.onLootCollected).toHaveBeenCalledTimes(1)
     expect(options.onLootCollected.mock.calls[0][0].claims).toEqual([
       { kind: "chest", index: 5, wave: 10 },
     ])
+  })
+
+  // Feature 013 T013 (FR-005, research R7): stage 21 wave 20 has 2 bosses, each with its own chest.
+  describe("several bosses in one wave (stage 21, wave 20)", () => {
+    const STAGE_21 = 21
+    const killTwoBossesAtWave20 = () => {
+      const held = createHeldDirector(() => true, undefined, undefined, STAGE_21)
+      held.director.setWave(20)
+      held.director.spawnBoss(0, 0)
+      held.director.spawnBoss(10, 10)
+      for (const boss of held.director.allBosses.filter((candidate) => candidate.alive)) {
+        held.director.onBossKilled(boss, 300, 300)
+      }
+      return held
+    }
+
+    it("drops two chests with consecutive indexes, both on wave 20", () => {
+      const { director } = killTwoBossesAtWave20()
+
+      expect(collectChestIdentities(director)).toEqual([
+        { chestIndex: 0, wave: 20 },
+        { chestIndex: 1, wave: 20 },
+      ])
+      expect(director.getNextChestIndex()).toBe(2)
+    })
+
+    it("reports each chest's own claim and rolls each from its own seed", () => {
+      const { director, options } = killTwoBossesAtWave20()
+
+      director.completeOpeningNow()
+
+      const claims = options.onLootCollected.mock.calls.map((call) => call[0].claims)
+      expect(claims).toEqual([
+        [{ kind: "chest", index: 0, wave: 20 }],
+        [{ kind: "chest", index: 1, wave: 20 }],
+      ])
+      const calls = vi.mocked(rollChestLoot).mock.calls
+      expect(calls).toHaveLength(2)
+      expect(calls[0][1]()).toBe(createRng(deriveSeed(TEST_RUN_SEED, "chest:0")).next())
+      expect(calls[1][1]()).toBe(createRng(deriveSeed(TEST_RUN_SEED, "chest:1")).next())
+      expect(calls[0][4]).toBe(2) // bossCount of the wave
+      expect(calls[1][4]).toBe(2)
+    })
   })
 
   it("emits exactly one chest claim per chest, however it opens", () => {

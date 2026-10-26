@@ -123,6 +123,8 @@ type OverlapProbe = {
   bossDir: { bossGroup: object }
   victoryCollector: { isCollecting: boolean }
   playerHurtCooldownMs: number
+  touchWindow: { windowMs: number }
+  debugInvulnerable?: boolean
   emitHpNow: ReturnType<typeof vi.fn>
   wireOverlaps: () => void
 }
@@ -143,6 +145,7 @@ describe("RunScene enemy overlap", () => {
     scene.bossDir = { bossGroup: { name: "boss group" } }
     scene.victoryCollector = { isCollecting: false }
     scene.playerHurtCooldownMs = 0
+    scene.touchWindow = { windowMs: 0 }
     scene.emitHpNow = vi.fn()
     scene.wireOverlaps()
     const call = scene.physics.add.overlap.mock.calls.find(
@@ -163,6 +166,54 @@ describe("RunScene enemy overlap", () => {
     }
     return { enemy, sprite: { getData: () => enemy } }
   }
+
+  // Feature 013 FR-023: touch damage lands before the axe checks and consumes neither the
+  // 50 ms cooldown nor the per-swing flag; the swing hit lands in the same frame.
+  it("applies a touch hit even when the enemy's axe is out of range", () => {
+    const { scene, overlap } = wire()
+    const { enemy, sprite } = buildAttackingEnemy(false)
+    enemy.isPlayerInAxeRange.mockReturnValue(false)
+
+    overlap(scene.player.container, sprite)
+
+    expect(scene.player.takeDamage).toHaveBeenCalledTimes(1)
+    expect(scene.player.takeDamage).toHaveBeenCalledWith(ENEMY_DAMAGE)
+    expect(enemy.hasDealtDamageThisCycle).toBe(false)
+    expect(scene.playerHurtCooldownMs).toBe(0)
+    expect(scene.touchWindow.windowMs).toBe(400)
+    expect(scene.emitHpNow).toHaveBeenCalled()
+  })
+
+  it("applies both the touch hit and the swing hit in the same frame", () => {
+    const { scene, overlap } = wire()
+    const { enemy, sprite } = buildAttackingEnemy(false)
+
+    overlap(scene.player.container, sprite)
+
+    expect(scene.player.takeDamage).toHaveBeenCalledTimes(2)
+    expect(enemy.hasDealtDamageThisCycle).toBe(true)
+  })
+
+  it("deals no damage at all while the dev invulnerable flag is set (touch and swing)", () => {
+    const { scene, overlap } = wire()
+    scene.debugInvulnerable = true
+    const { sprite } = buildAttackingEnemy(false)
+
+    overlap(scene.player.container, sprite)
+
+    expect(scene.player.takeDamage).not.toHaveBeenCalled()
+  })
+
+  it("deals no touch damage inside the window", () => {
+    const { scene, overlap } = wire()
+    scene.touchWindow.windowMs = 200
+    const { enemy, sprite } = buildAttackingEnemy(false)
+    enemy.isPlayerInAxeRange.mockReturnValue(false)
+
+    overlap(scene.player.container, sprite)
+
+    expect(scene.player.takeDamage).not.toHaveBeenCalled()
+  })
 
   it("does not hurt the hero when the attacking enemy is frozen", () => {
     const { scene, overlap } = wire()

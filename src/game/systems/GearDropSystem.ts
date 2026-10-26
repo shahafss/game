@@ -5,14 +5,11 @@ import { GearDrop } from "@/game/entities/GearDrop"
 import { createItem } from "@/data/itemFactory"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
-import {
-  GEAR_DROP_CHANCE_ELITE,
-  GEAR_DROP_CHANCE_REGULAR,
-  rollGearDrop,
-} from "@/data/loot.rules"
+import { gearDropChance, rollGearDrop } from "@/data/loot.rules"
 import { materialDropChance, rollScrollRank } from "@/data/materialDrops.rules"
 import type { EnemyArchetype } from "@/data/waves.config"
 import type { Item } from "@/types/item"
+import type { Difficulty } from "@/types/stages"
 import type { MaterialCounts, MaterialDropScales, MaterialId } from "@/types/material"
 import { toItemId } from "@/types/ids"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
@@ -63,8 +60,10 @@ export interface GearDropSystemOptions {
   scrollDrops: Rng
   /** The run's drop chance scales (stage, difficulty and material factor), built once per run. */
   materialDropScales: MaterialDropScales
-  /** The run's stage number (1-based); the scroll rank odds depend on it. */
+  /** The run's stage number (1-based); the scroll rank odds and the gear rarity bands depend on it. */
   stageNumber: number
+  /** The run's difficulty (feature 013): hard has its own per-kill gear chance (FR-011). */
+  difficulty: Difficulty
   /** Where the drop counters continue on a resumed run. Omitted: all start at 0. */
   initialDropIndices?: {
     nextGearDropIndex: number
@@ -87,9 +86,9 @@ export interface DropIndices {
 /**
  * GearDropSystem — manages pooled ground-loot gems dropped by enemies.
  *
- * Drop chances:
- *   Regular enemies → 1 % chance → Common item
- *   Elite enemies   → 5 % chance → Uncommon (60 %) or Rare (40 %) item
+ * Drop chances (`gearDropChance`, computed once per run):
+ *   Regular enemies → 1 % chance;  elite enemies → 5 % chance (hard: times the stage's factor)
+ *   The rarity of a drop follows the stage's bands (`gearRarityOdds`, feature 013).
  *   Every non-boss kill also draws twice from the `stoneDrops` stream (feature 011): an
  *   Enhancement Stone, then a Purity Stone, and once from the `scrollDrops` stream (feature 012):
  *   an upgrade scroll. The chances are `materialDropChance(scales, kind, archetype, wave)` on the
@@ -127,6 +126,8 @@ export class GearDropSystem {
   private readonly scrollDrops: Rng
   private readonly scales: MaterialDropScales
   private readonly stageNumber: number
+  private readonly regularDropChance: number
+  private readonly eliteDropChance: number
   private nextGearDropIndex: number
   private nextEliteDropIndex: number
   private nextStoneDropIndex: number
@@ -148,6 +149,8 @@ export class GearDropSystem {
     this.scrollDrops = options.scrollDrops
     this.scales = options.materialDropScales
     this.stageNumber = options.stageNumber
+    this.regularDropChance = gearDropChance(false, options.difficulty, options.stageNumber)
+    this.eliteDropChance = gearDropChance(true, options.difficulty, options.stageNumber)
     // A snapshot saved before feature 011 has no stone counters.
     this.nextStoneDropIndex = options.initialDropIndices?.nextStoneDropIndex ?? 0
     this.nextPurityDropIndex = options.initialDropIndices?.nextPurityDropIndex ?? 0
@@ -230,7 +233,7 @@ export class GearDropSystem {
    */
   tryDropFromEnemy(x: number, y: number, archetype: EnemyArchetype, wave: number): void {
     const isElite = archetype === "elite"
-    const chance = isElite ? GEAR_DROP_CHANCE_ELITE : GEAR_DROP_CHANCE_REGULAR
+    const chance = isElite ? this.eliteDropChance : this.regularDropChance
     if (this.dropChance() < chance) {
       // Regular and elite drops are counted apart; the contents depend only on the seed and index.
       const dropKind = isElite ? "elite" : "gear"
@@ -542,7 +545,8 @@ export class GearDropSystem {
     const label = dropKind + ":" + dropIndex
     const { baseId, rarity } = rollGearDrop(
       createRng(deriveSeed(this.runSeed, label)).next,
-      dropKind === "elite"
+      dropKind === "elite" ? "elite" : "regular",
+      this.stageNumber
     )
     return createItem({ id: toItemId(nanoid(10)), baseId, rarity })
   }

@@ -8,11 +8,12 @@ import { createItem } from "@/data/itemFactory"
 import { chestMaterials, rollChestLoot } from "@/data/loot.rules"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
-import { scaleEnemyStats } from "@/data/waves.config"
+import { effectiveWaveDefinition, scaleEnemyStats } from "@/data/waves.config"
 import type { Player } from "@/game/entities/Player"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
 import type { MaterialDropScales } from "@/types/material"
+import type { Difficulty } from "@/types/stages"
 import type { ChestIdentity, GearDropIdentity, LootCollectedCallback } from "@/types/save"
 
 export interface BossDirectorOptions {
@@ -27,6 +28,13 @@ export interface BossDirectorOptions {
   runSeed: string
   /** The run's stage number (1-based); a chest scroll's rank odds depend on it (feature 012). */
   stageNumber: number
+  /** The run's difficulty (feature 013): the bosses' count and chests follow it. */
+  difficulty: Difficulty
+  /**
+   * True in a run started from a development build (`import.meta.env.DEV`, feature 013, research
+   * R13): the test-only chest switch fills a chest that is on a wave without a boss. Omitted: false.
+   */
+  devRun?: boolean
   /** The run's material chance scales (feature 012), built once per run by the wiring. */
   materialDropScales: MaterialDropScales
   /** Where the chest counter continues on a resumed run. Omitted: it starts at 0. */
@@ -131,7 +139,7 @@ export class BossDirector {
   spawnBoss(x: number, y: number): void {
     const boss = this.bossPool.acquire()
     if (!boss) return
-    const stats = scaleEnemyStats("boss", this.currentWave)
+    const stats = scaleEnemyStats("boss", this.currentWave, this.options.stageNumber)
     boss.spawn({ x, y, ...stats })
   }
 
@@ -144,7 +152,7 @@ export class BossDirector {
     if (!Number.isFinite(hp) || hp <= 0) return
     const boss = this.bossPool.acquire()
     if (!boss) return
-    const stats = scaleEnemyStats("boss", this.currentWave)
+    const stats = scaleEnemyStats("boss", this.currentWave, this.options.stageNumber)
     boss.spawn({ x, y, ...stats })
     boss.hp = Math.min(hp, boss.maxHp)
   }
@@ -273,11 +281,7 @@ export class BossDirector {
   spawnChest(x: number, y: number, identity?: ChestIdentity): void {
     const chest = this.chestPool.acquire()
     if (!chest) return
-    chest.spawn(
-      x,
-      y,
-      identity ?? { chestIndex: this.nextChestIndex++, wave: this.currentWave }
-    )
+    chest.spawn(x, y, identity ?? { chestIndex: this.nextChestIndex++, wave: this.currentWave })
   }
 
   /** Releases every alive boss (chests stay). Dev hook for cmd:debug-trigger-victory. */
@@ -310,12 +314,18 @@ export class BossDirector {
     // The chest keeps the index and wave it got when its boss died (research R3).
     const { chestIndex, wave } = chest
     const chestRng = createRng(deriveSeed(this.options.runSeed, "chest:" + chestIndex))
+    const bossCount = effectiveWaveDefinition(
+      this.options.stageNumber,
+      wave,
+      this.options.difficulty
+    ).bossCount
     const rewards = rollChestLoot(
       wave,
-      true,
       chestRng.next,
       this.options.materialDropScales,
-      this.options.stageNumber
+      this.options.stageNumber,
+      bossCount,
+      this.options.devRun === true && bossCount === 0
     )
     const chestX = chest.sprite.x
     const chestY = chest.sprite.y
@@ -330,7 +340,11 @@ export class BossDirector {
         baseId: roll.baseId,
         rarity: roll.rarity,
       })
-      const spillIdentity: GearDropIdentity = { dropKind: "chestSpill", dropIndex: chestIndex, wave }
+      const spillIdentity: GearDropIdentity = {
+        dropKind: "chestSpill",
+        dropIndex: chestIndex,
+        wave,
+      }
       if (!this.options.spawnSpilled(chestX, chestY, item, spillIdentity)) refusedItems.push(item)
     }
     // The chest's materials (feature 012): its scroll as scroll_<rank> and its stones. The server

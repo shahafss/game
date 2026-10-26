@@ -269,7 +269,9 @@ const isMidRunSnapshot = (value: unknown): value is MidRunSnapshot => {
     (value.nextStoneDropIndex === undefined || isNonNegativeInteger(value.nextStoneDropIndex)) &&
     (value.nextPurityDropIndex === undefined || isNonNegativeInteger(value.nextPurityDropIndex)) &&
     // Added by feature 012: a snapshot saved before it has no scroll counter.
-    (value.nextScrollDropIndex === undefined || isNonNegativeInteger(value.nextScrollDropIndex))
+    (value.nextScrollDropIndex === undefined || isNonNegativeInteger(value.nextScrollDropIndex)) &&
+    // Added by feature 013: a snapshot saved before it does not know how many enemies had spawned.
+    (value.spawnedThisWave === undefined || isNonNegativeInteger(value.spawnedThisWave))
   )
 }
 

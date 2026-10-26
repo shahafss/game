@@ -122,6 +122,21 @@ describe("dev tools", () => {
         expect(devRows.filter((row) => row.itemChange === "created")).toHaveLength(2)
       }, 60_000)
 
+      // feature 013 (FR-001): unlockStages takes up to 50 ids (was 20)
+      it("accepts all 50 stage ids in unlockStages and refuses 51 entries", async () => {
+        await open(withDevTools)
+        const allStages = Array.from({ length: 50 }, (_, index) => `stage_${index + 1}`)
+
+        const response = await post("/dev/player/grant", { unlockStages: allStages })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+        expect((response.body as PlayerStateDto).unlockedStages).toEqual(allStages)
+
+        const tooMany = await post("/dev/player/grant", { unlockStages: [...allStages, "stage_1"] })
+        expect(tooMany.status).toBe(400)
+        expect((tooMany.body as ApiErrorBody).code).toBe("VALIDATION_FAILED")
+      }, 60_000)
+
       it("grants materials with one dev ledger entry and accepts item level 15", async () => {
         await open(withDevTools)
 

@@ -5,6 +5,7 @@ import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { StageCard } from "@/components/meta/StageCard"
+import { StageJumpBar } from "@/components/meta/StageJumpBar"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
@@ -76,6 +77,18 @@ export const StageCarousel = defineComponent({
       }
     )
     onUnmounted(stopWatchingSelection)
+
+    // ── Jump bar ────────────────────────────────────────────────────────────
+    // Instant, so a jump across many cards lands on the target in one step and never settles on a
+    // card in between (see the note at showSelectedStage). The viewed card follows at once; the
+    // selection is sent when the scroll settles, and only for an unlocked stage.
+
+    const scrollToStage = (stageId: StageId): void => {
+      const index = stageManager.allStages.findIndex((stage) => stage.id === stageId)
+      if (index < 0) return
+      viewCard(index)
+      scrollToCard(index, "instant")
+    }
 
     // ── Arrow handlers ──────────────────────────────────────────────────────
 
@@ -181,6 +194,13 @@ export const StageCarousel = defineComponent({
           data-component="stage-carousel"
           data-pending={actions.isPending("stage")}
         >
+          <StageJumpBar
+            frontierStageId={stageManager.frontierStageId.value}
+            blocks={stageManager.stageBlocks.value}
+            viewedStageId={allStages[currentIndex.value].id}
+            onJump={scrollToStage}
+          />
+
           {/* Track + overlay arrows */}
           <div class={trackWrapStyle}>
             <div

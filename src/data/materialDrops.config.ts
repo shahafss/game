@@ -2,24 +2,36 @@ import type { EnemyArchetype } from "@/data/waves.config"
 import type { DropMaterialKind, ScrollRank } from "@/types/material"
 
 // Stage-based material drop model (feature 012, research R7, R8, R17; user's Phase B answer A:
-// boss-chest scrolls are part of the budget). Pure constants; the rules are in materialDrops.rules.
+// boss-chest scrolls are part of the budget; feature 013 research R6: the budget is per wave).
+// Pure constants; the rules are in materialDrops.rules.
 
 /**
- * Expected drops of one full normal stage-1 run, kills and boss chests together (R7).
- * Scroll: tuned to the pacing target (R18). Stone: 011's stage-5 value of 0.5 per run, reached by
- * the stage curve. Purity: the stone budget divided by 5 (a Purity Stone is five times rarer, 011).
+ * Expected drops of one wave played on stage 1, kills and boss chests together (feature 013,
+ * research R6, FR-013). A run's budget is this times the stage curve times the stage's wave count.
+ * Scroll: fitted to the first Low scroll in about 45 minutes. Stone: scroll x 0.11 / 0.18 (012's
+ * ratio). Purity: the stone budget divided by 5 (a Purity Stone is five times rarer, 011).
  */
-export const MATERIAL_BUDGET_STAGE_1: Record<DropMaterialKind, number> = {
-  scroll: 0.18,
-  stone: 0.11,
-  purity: 0.022,
+export const MATERIAL_BUDGET_PER_WAVE_STAGE_1: Record<DropMaterialKind, number> = {
+  scroll: 0.01303,
+  stone: 0.007963,
+  purity: 0.001593,
 }
 
 /** A Purity Stone is this many times rarer than an Enhancement Stone (feature 011, FR-007). */
 export const PURITY_CHANCE_DIVISOR = 5
 
-/** Levelling length of the stage curve: stage 5 gives 4.54 times stage 1, the ceiling is about 20.5 (R7). */
-export const MATERIAL_CURVE_LEVELLING = 20
+/**
+ * Gain of the budget curve: the per-wave budget rises from 1 towards 1 + gain (research R6; fitted
+ * with the levelling below to the pacing anchors and to SC-004).
+ */
+export const MATERIAL_CURVE_GAIN = 18.84
+
+/**
+ * Levelling length of the budget curve, on (stage - 1). Longer than the rank odds' 20 because the
+ * model's wave length grows 0.2 s per stage, so the budget per wave must keep growing for
+ * materials per hour not to drop (research R6).
+ */
+export const MATERIAL_CURVE_LEVELLING = 51.75
 
 /** Hard gives 1.5 times the budget per run; hard waves take about twice as long (R7, FR-005a). */
 export const HARD_MATERIAL_MULTIPLIER = 1.5

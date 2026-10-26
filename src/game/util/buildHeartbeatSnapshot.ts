@@ -39,6 +39,7 @@ export interface HeartbeatSnapshotContext {
 
   spawner: {
     currentWave: number
+    spawnedInWave: number
   }
 
   enemies: {
@@ -162,6 +163,7 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
     collectedGold: ctx.runGold,
     activeUpgrades: ctx.levelUpDir.getActiveUpgradesSnapshot(),
     currentWave: ctx.spawner.currentWave,
+    spawnedThisWave: ctx.spawner.spawnedInWave,
     enemies,
     loot,
     pendingLevelUpChoices: ctx.levelUpDir.getPendingChoiceKeys(),

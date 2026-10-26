@@ -32,6 +32,7 @@ const makeCtx = (overrides: {
   enemies?: ReturnType<typeof createEnemyStub>[]
   stats?: Partial<BasicAttackStats>
   projectilePool?: ReturnType<typeof createProjectilePoolStub>
+  bosses?: { alive: boolean; sprite: { x: number; y: number } }[]
 } = {}): AttackContext => {
   const scene = createSceneStub()
   const player = {
@@ -52,6 +53,7 @@ const makeCtx = (overrides: {
     projectiles: projectilePool as unknown as ProjectilePool,
     stats: makeStats(overrides.stats),
     random: makeTestRng("combat"),
+    bosses: overrides.bosses ? { allBosses: overrides.bosses } : undefined,
     onEnemyKilled: vi.fn(),
     onBossKilled: vi.fn(),
     onDamageDealt: vi.fn(),
@@ -94,6 +96,19 @@ describe("ProjectileAttack", () => {
     // The direction should point toward (50, 0) — angle ≈ 0
     expect(fireArgs.dirX).toBeCloseTo(1, 1)
     expect(fireArgs.dirY).toBeCloseTo(0, 1)
+  })
+
+  it("shoots a closer enemy instead of a farther boss in range", () => {
+    const pool = createProjectilePoolStub()
+    const closeEnemy = createEnemyStub(0, 100)
+    const farBoss = { alive: true, sprite: { x: 300, y: 0 } }
+    const ctx = makeCtx({ enemies: [closeEnemy], bosses: [farBoss], projectilePool: pool })
+
+    strategy.execute(ctx)
+
+    const fireArgs = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
+    expect(fireArgs.dirX).toBeCloseTo(0, 1)
+    expect(fireArgs.dirY).toBeCloseTo(1, 1)
   })
 
   it("fires count projectiles in a spread fan when count > 1", () => {

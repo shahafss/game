@@ -179,6 +179,12 @@ export interface BridgeEventMap {
   "cmd:debug-trigger-victory": Record<string, never>
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * The hero takes no damage (touch, axe swing or boss contact) for the rest of this scene
+   * instance; a resumed run starts vulnerable again.
+   */
+  "cmd:debug-invulnerable": Record<string, never>
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
    * Makes SpecialSkillSystem.emitCooldownNow() emit one run:special-cooldown with the
    * current state, even while paused. Ignored while waiting for start. Changes no state.
    */
