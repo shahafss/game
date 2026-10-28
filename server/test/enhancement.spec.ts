@@ -330,6 +330,86 @@ describe("POST /player/actions enhancement (enhanceItem, resetItemOptions)", () 
     expect((response.body as ActionBody).state.heroEquipment.warrior?.helmet).toBe(helmetId)
   })
 
+  // Feature 014 T003 (research R2, R4; FR-005, FR-006): drop options are a second, permanent group.
+  describe("items with drop options", () => {
+    const DROP: ItemOption[] = [
+      { kind: "atkPct", value: 6 },
+      { kind: "hpPct", value: 9 },
+    ]
+
+    it("enhances an item with only drop options, never rolls a kind it has and keeps them", async () => {
+      const [helmetId] = await grant({
+        materials: { enhancement_stone: 1 },
+        items: [{ baseId: "plate_helm", rarity: "common", dropOptions: DROP }],
+      })
+      // Kind draw 0 would be atkPct; with atkPct and hpPct excluded it is defPct.
+      scriptedRolls = [0.1, 0, 0.5]
+
+      const response = await postAction(enhance(helmetId))
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+      const body = response.body as ActionBody
+      expect(body.result).toEqual({ kind: "enhance", options: [{ kind: "defPct", value: 7 }] })
+      const row = await itemRow(helmetId)
+      expect(row.options).toEqual([{ kind: "defPct", value: 7 }])
+      expect(row.dropOptions).toEqual(DROP)
+      expect(body.state.inventory.find((item) => item.id === helmetId)?.dropOptions).toEqual(DROP)
+    })
+
+    it("still refuses an item with stone options with ITEM_ALREADY_ENHANCED", async () => {
+      const [helmetId] = await grant({
+        materials: { enhancement_stone: 1 },
+        items: [
+          { baseId: "plate_helm", rarity: "common", options: EXISTING_OPTIONS, dropOptions: DROP },
+        ],
+      })
+
+      await expectRefusedWithoutTrace(enhance(helmetId), "ITEM_ALREADY_ENHANCED")
+    })
+
+    it("refuses a reset of an item with only drop options with ITEM_NOT_ENHANCED, spending nothing", async () => {
+      const [helmetId] = await grant({
+        materials: { purity_stone: 1 },
+        items: [{ baseId: "plate_helm", rarity: "common", dropOptions: DROP }],
+      })
+
+      await expectRefusedWithoutTrace(reset(helmetId), "ITEM_NOT_ENHANCED")
+      expect((await itemRow(helmetId)).dropOptions).toEqual(DROP)
+    })
+
+    it("resets only the stone options of an item with both groups", async () => {
+      const [helmetId] = await grant({
+        materials: { purity_stone: 1 },
+        items: [
+          { baseId: "plate_helm", rarity: "common", options: EXISTING_OPTIONS, dropOptions: DROP },
+        ],
+      })
+
+      const response = await postAction(reset(helmetId))
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+      const row = await itemRow(helmetId)
+      expect(row.options).toEqual([])
+      expect(row.dropOptions).toEqual(DROP)
+      const entry = (await ledgerOf()).find((candidate) => candidate.reason === "reset_options")
+      expect(entry?.details).toEqual({ removed: EXISTING_OPTIONS })
+    })
+
+    it("records both groups in the dismantled ledger entry", async () => {
+      const [helmetId] = await grant({
+        items: [
+          { baseId: "plate_helm", rarity: "common", options: EXISTING_OPTIONS, dropOptions: DROP },
+        ],
+      })
+
+      const response = await postAction({ type: "dismantleItem", itemId: toItemId(helmetId) })
+
+      expect(response.status, JSON.stringify(response.body)).toBe(200)
+      const entry = (await ledgerOf()).find((candidate) => candidate.reason === "dismantle")
+      expect(entry?.details).toMatchObject({ options: EXISTING_OPTIONS, dropOptions: DROP })
+    })
+  })
+
   describe("resetItemOptions", () => {
     const OPTIONS: ItemOption[] = [
       { kind: "atkPct", value: 7 },

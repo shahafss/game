@@ -10,6 +10,7 @@
 //   - a hard wave takes the same time as a normal one on that stage.
 import { chestGearChance, gearRarityOdds } from "@/data/gearRarity.rules"
 import { gearDropChance } from "@/data/loot.rules"
+import { waveSeconds } from "@/data/pacing.config"
 import {
   chestMaterialChance,
   materialDropChance,
@@ -22,13 +23,6 @@ import type { Difficulty } from "@/types/stages"
 
 export const WIN_RATE = 0.5
 export const HOURS_PER_DAY = 1
-const BASE_WAVE_SECONDS = 22
-const WAVE_SECONDS_PER_STAGE = 0.2
-const MAX_WAVE_SECONDS = 30
-
-/** Seconds one wave takes on the stage (FR-014): 22 s on stage 1, 30 s from stage 41. */
-export const waveSeconds = (stageNumber: number): number =>
-  Math.min(MAX_WAVE_SECONDS, BASE_WAVE_SECONDS + WAVE_SECONDS_PER_STAGE * (stageNumber - 1))
 
 export type TierCounts = Record<Rarity, number>
 

@@ -81,6 +81,9 @@ export class Player {
   private readonly layers: BuiltLayers
   private readonly animator: PlayerAnimator
   private facingX = 1
+  /** Unit vector of the last non-zero movement; a new run starts facing right. */
+  private aimX = 1
+  private aimY = 0
   private currentWeaponType: WeaponType | undefined = undefined
   private hurtFlashMs = 0
   private readonly scene: Phaser.Scene
@@ -207,6 +210,12 @@ export class Player {
   ): void {
     const moving = vector.x !== 0 || vector.y !== 0
 
+    if (moving) {
+      const length = Math.hypot(vector.x, vector.y)
+      this.aimX = vector.x / length
+      this.aimY = vector.y / length
+    }
+
     if (vector.x !== 0) {
       this.facingX = vector.x >= 0 ? 1 : -1
       this.container.scaleX = this.facingX
@@ -233,8 +242,13 @@ export class Player {
   }
 
   /** Trigger the one-shot attack clip with weapon-type-specific animation. */
-  playAttack(): void {
-    this.animator.triggerAttack(this.currentWeaponType)
+  playAttack(aimY = this.aimY): void {
+    this.animator.triggerAttack(this.currentWeaponType, aimY)
+  }
+
+  /** Exact (unsnapped) unit vector of the last movement; standing still keeps it. */
+  getAimDirection(): { x: number; y: number } {
+    return { x: this.aimX, y: this.aimY }
   }
 
   takeDamage(amount: number): void {

@@ -5,11 +5,12 @@ import { HERO_CONFIGS } from "@/data/heroes.config"
 import { BASIC_ATTACK_CONFIG, cloneBasicAttackStats } from "@/data/basicAttack.config"
 
 describe("applyHeroWeaponSynergy", () => {
-  it("warrior + sword widens the sword hit radius by 30% (140 -> 182)", () => {
+  // feature 014 Phase D: swing follows last movement, smaller sword area (140 -> 90)
+  it("warrior + sword widens the sword hit radius by 30% (90 -> 117)", () => {
     const stats = cloneBasicAttackStats("sword")
     const label = applyHeroWeaponSynergy("warrior", "sword", stats)
     expect(label).not.toBeNull()
-    expect(stats.range).toBeCloseTo(182, 6)
+    expect(stats.range).toBeCloseTo(117, 6)
     expect(stats.cooldownMs).toBe(BASIC_ATTACK_CONFIG.sword.cooldownMs)
     expect(stats.count).toBe(BASIC_ATTACK_CONFIG.sword.count)
   })

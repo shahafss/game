@@ -138,17 +138,16 @@ export type LedgerReason =
   | "enhance"
   | "reset_options"
   | "materials_reset"
+  | "progress_reset"
   | "dev"
 export type ActionRequestKind = "action" | "run_start" | "run_end" | "run_abandon"
 export type ReviewFlagReason =
-  | "claim_over_limit"
-  | "claim_rule"
-  | "end_over_limit"
-  | "end_rule"
-  | "duration"
+  "claim_over_limit" | "claim_rule" | "end_over_limit" | "end_rule" | "duration"
 
 export interface HeroProgressionRow {
   xp: number
+  /** Highest stage this hero has cleared, 0 to 50; absent = 0 (feature 014). */
+  highestClearedStage?: number
 }
 
 export const playerStates = pgTable(
@@ -159,7 +158,6 @@ export const playerStates = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     gold: integer("gold").notNull(),
     diamonds: integer("diamonds").notNull(),
-    passivePoints: integer("passive_points").notNull(),
     highestWave: integer("highest_wave").notNull(),
     selectedHeroId: text("selected_hero_id").notNull(),
     selectedStageId: text("selected_stage_id").$type<StageId>().notNull(),
@@ -168,7 +166,7 @@ export const playerStates = pgTable(
     heroProgression: jsonb("hero_progression")
       .$type<Record<string, HeroProgressionRow>>()
       .notNull(),
-    skillTree: jsonb("skill_tree").$type<Record<string, Record<string, true>>>().notNull(),
+    skillTree: jsonb("skill_tree").$type<Record<string, Record<string, number>>>().notNull(),
     /** Set by LedgerService on the first ledger entry other than account_created; never cleared. */
     progressedAt: timestamp("progressed_at", { withTimezone: true }),
     /**
@@ -181,7 +179,6 @@ export const playerStates = pgTable(
   (table) => [
     check("player_states_gold_check", sql`${table.gold} >= 0`),
     check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
-    check("player_states_passive_points_check", sql`${table.passivePoints} >= 0`),
     check("player_states_highest_wave_check", sql`${table.highestWave} >= 0`),
     check(
       "player_states_selected_difficulty_check",
@@ -234,6 +231,11 @@ export const items = pgTable(
       .$type<ItemOption[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    /** Options rolled when a boss chest dropped the item (feature 014); never changed. */
+    dropOptions: jsonb("drop_options")
+      .$type<ItemOption[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     equippedHeroId: text("equipped_hero_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     source: text("source").$type<ItemSource>().notNull(),
@@ -280,6 +282,8 @@ export const runs = pgTable(
     result: jsonb("result").$type<RunResultDto>(),
     /** Scales every material drop chance of the run (feature 012, research R17); set at start. */
     materialFactor: doublePrecision("material_factor").notNull().default(1),
+    /** Share of the run's hero XP the hero keeps (feature 014, research R6); set at start. */
+    xpFactor: doublePrecision("xp_factor").notNull().default(1),
   },
   (table) => [
     // One active run per account (FR-014).
@@ -298,6 +302,7 @@ export const runs = pgTable(
       "runs_material_factor_check",
       sql`${table.materialFactor} >= 0.1 AND ${table.materialFactor} <= 1`
     ),
+    check("runs_xp_factor_check", sql`${table.xpFactor} >= 0.1 AND ${table.xpFactor} <= 1`),
   ]
 )
 
@@ -332,7 +337,10 @@ export const runClaims = pgTable(
   },
   (table) => [
     primaryKey({ name: "run_claims_pkey", columns: [table.runId, table.kind, table.claimKey] }),
-    check("run_claims_kind_check", sql`${table.kind} IN ('gear','elite','chest','stone','purity','scroll')`),
+    check(
+      "run_claims_kind_check",
+      sql`${table.kind} IN ('gear','elite','chest','stone','purity','scroll')`
+    ),
   ]
 )
 
@@ -373,7 +381,7 @@ export const ledgerEntries = pgTable(
     ),
     check(
       "ledger_entries_reason_check",
-      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','materials_reset','dev')`
+      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','materials_reset','progress_reset','dev')`
     ),
   ]
 )

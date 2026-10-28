@@ -8,6 +8,7 @@ import type { Database } from "../db/db.module"
 import { items, playerMaterials, playerStates, runClaims, runs } from "../db/schema"
 import { LedgerService } from "./ledger.service"
 import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
+import { availablePassivePoints } from "@/data/passiveSkills.rules"
 import type { PlayerStateDto } from "@/types/api"
 import type { ItemId } from "@/types/ids"
 import { toItemId } from "@/types/ids"
@@ -29,6 +30,8 @@ export const itemRowToDto = (row: ItemRow): Item => ({
   ...(row.weaponType ? { weaponType: row.weaponType } : {}),
   // Only an enhanced item carries options (feature 011), like weaponType above.
   ...(row.options.length > 0 ? { options: row.options } : {}),
+  // Likewise only an item that dropped with drop options carries them (feature 014).
+  ...(row.dropOptions.length > 0 ? { dropOptions: row.dropOptions } : {}),
 })
 
 // The player's server-owned state: its starting values and the DTO the API answers with
@@ -74,7 +77,6 @@ export class PlayerStateService {
     return {
       gold: 0,
       diamonds: 0,
-      passivePoints: 0,
       highestWave: 0,
       selectedHeroId: DEFAULT_HERO_ID,
       selectedStageId: DEFAULT_STAGE_ID,
@@ -183,14 +185,19 @@ export class PlayerStateService {
 
     const heroProgression: PlayerStateDto["heroProgression"] = {}
     for (const [heroId, progress] of Object.entries(state.heroProgression)) {
-      heroProgression[heroId] = { xp: progress.xp, level: heroLevelFromXp(progress.xp) }
+      const level = heroLevelFromXp(progress.xp)
+      heroProgression[heroId] = {
+        xp: progress.xp,
+        level,
+        passivePoints: availablePassivePoints(level, state.skillTree[heroId] ?? {}),
+        highestClearedStage: progress.highestClearedStage ?? 0,
+      }
     }
 
     return {
       gold: state.gold,
       diamonds: state.diamonds,
       materials: await this.materialCounts(executor, accountId),
-      passivePoints: state.passivePoints,
       highestWave: state.highestWave,
       selectedHeroId: state.selectedHeroId,
       selectedStageId: state.selectedStageId,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
-import { HOURS_PER_DAY, scrollsPerHour, waveSeconds, wonScrolls } from "./helpers/frontierModel"
+import { waveSeconds } from "@/data/pacing.config"
+import { HOURS_PER_DAY, scrollsPerHour, wonScrolls } from "./helpers/frontierModel"
 import { scrollRankOdds } from "@/data/materialDrops.rules"
 import { UPGRADE_STEPS } from "@/data/upgrade.config"
 import type { ScrollRank } from "@/types/material"

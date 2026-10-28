@@ -1055,9 +1055,10 @@ export class RunScene extends Phaser.Scene {
 
     const wave = this.spawner.currentWave
 
-    // Hero XP for the run (50 per wave survived + 500 bonus for victory). Only reported here:
+    // Hero XP for the run (XP per wave scaled by wave length, doubled on a win; the server applies
+    // the replay factor). Only reported here:
     // the Vue gameplay sync applies it, together with the kill gold, on run:ended.
-    const heroXp = heroXpForRun(wave, victory)
+    const heroXp = heroXpForRun(this.stageNumber, wave, victory)
 
     phaserBridge.emit("run:ended", {
       survivedWaves: wave,

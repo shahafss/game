@@ -15,6 +15,7 @@ import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { EquipSlot } from "@/types/item"
 import type { ActionResultDto, ApiErrorCode, PlayerAction, PlayerStateDto } from "@/types/api"
 import { toItemId, toStageId } from "@/types/ids"
+import { xpForLevel } from "@/data/heroes.config"
 
 // Feature 007 T020 (contracts/player-api.md): GET /player/state and POST /player/actions.
 
@@ -145,7 +146,6 @@ describe("GET /player/state and POST /player/actions", () => {
         diamonds: 0,
         // Feature 012 T005: scrolls and stones travel as one materials map.
         materials: {},
-        passivePoints: 0,
         highestWave: 0,
         selectedHeroId: "warrior",
         selectedStageId: "stage_1",
@@ -637,121 +637,132 @@ describe("GET /player/state and POST /player/actions", () => {
     })
   })
 
-  describe("unlockSkillNode", () => {
-    it("spends the node's points, unlocks it and writes a skill_node ledger entry", async () => {
-      await grant({ passivePoints: 3 })
+  // Feature 014 T008: a hero's points are derived (level - 1 - ranks); one rank per request.
+  describe("rankUpSkillNode", () => {
+    // Puts the hero at a level (through its XP) and, optionally, a tree.
+    const setHero = async (
+      heroId: string,
+      level: number,
+      ranks?: Record<string, number>
+    ): Promise<void> => {
+      const row = await stateRow()
+      await testApp.db
+        .update(playerStates)
+        .set({
+          heroProgression: { ...row.heroProgression, [heroId]: { xp: xpForLevel(level) } },
+          skillTree: ranks ? { ...row.skillTree, [heroId]: ranks } : row.skillTree,
+        })
+        .where(eq(playerStates.accountId, session.accountId))
+    }
+
+    const rankUp = (heroId: string, nodeId: string) =>
+      ({ type: "rankUpSkillNode", heroId, nodeId }) as const
+
+    it("adds one rank, derives the points and writes a skill_node entry without deltas", async () => {
+      await setHero("warrior", 6)
       const requestId = randomUUID()
 
-      const { state, result } = await act(
-        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
-        { requestId }
-      )
+      const { state, result } = await act(rankUp("warrior", "vitality"), { requestId })
 
       expect(result).toEqual({ kind: "ok" })
-      expect(state.skillTree).toEqual({ warrior: { vitality_1: true } })
-      expect(state.passivePoints).toBe(2)
+      expect(state.skillTree).toEqual({ warrior: { vitality: 1 } })
+      expect(state.heroProgression.warrior.passivePoints).toBe(4)
       const entry = (await ledgerOf()).find((row) => row.reason === "skill_node")
       expect(entry).toMatchObject({
-        passivePointsDelta: -1,
+        passivePointsDelta: 0,
         goldDelta: 0,
         diamondsDelta: 0,
         requestId,
-        details: { heroId: "warrior", nodeId: "vitality_1" },
+        details: { heroId: "warrior", nodeId: "vitality", rank: 1 },
       })
     })
 
-    it("unlocks a node that needs prerequisites once they are unlocked", async () => {
-      await grant({ passivePoints: 5 })
-      await act({ type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" })
+    it("ranks a child once its parent is at max rank, and a node again up to its max", async () => {
+      await setHero("warrior", 8, { vitality: 4 })
 
-      const { state } = await act({
-        type: "unlockSkillNode",
-        heroId: "warrior",
-        nodeId: "iron_body",
-      })
+      await act(rankUp("warrior", "strength"))
+      const { state } = await act(rankUp("warrior", "strength"))
 
-      expect(state.skillTree.warrior).toEqual({ vitality_1: true, iron_body: true })
-      expect(state.passivePoints).toBe(3)
+      expect(state.skillTree.warrior).toEqual({ vitality: 4, strength: 2 })
+      expect(state.heroProgression.warrior.passivePoints).toBe(1)
     })
 
-    it("keeps each hero's tree on its own", async () => {
-      await grant({ passivePoints: 2 })
-      await act({ type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" })
+    it("lets the Mage take Guard while the Warrior has Might, each on its own points", async () => {
+      await setHero("warrior", 8, { vitality: 4, strength: 1 })
+      await setHero("mage", 7, { vitality: 4 })
 
-      const { state } = await act({ type: "unlockSkillNode", heroId: "mage", nodeId: "vitality_1" })
+      const { state } = await act(rankUp("mage", "toughness"))
 
       expect(state.skillTree).toEqual({
-        warrior: { vitality_1: true },
-        mage: { vitality_1: true },
+        warrior: { vitality: 4, strength: 1 },
+        mage: { vitality: 4, toughness: 1 },
       })
+      expect(state.heroProgression.mage.passivePoints).toBe(1)
+      // Ranking one hero never changes another hero's points: 8 - 1 - 5 = 2.
+      expect(state.heroProgression.warrior.passivePoints).toBe(2)
     })
 
-    it("refuses an unknown node with 400 INVALID_ACTION", async () => {
-      await grant({ passivePoints: 3 })
+    it("refuses an unknown node and an unknown hero with 400 INVALID_ACTION", async () => {
+      await setHero("warrior", 6)
 
-      await expectRefused(
-        { type: "unlockSkillNode", heroId: "warrior", nodeId: "nope" },
-        400,
-        "INVALID_ACTION"
-      )
+      await expectRefused(rankUp("warrior", "nope"), 400, "INVALID_ACTION")
+      await expectRefused(rankUp("necromancer", "vitality"), 400, "INVALID_ACTION")
     })
 
-    it("refuses an unknown hero with 400 INVALID_ACTION", async () => {
-      await grant({ passivePoints: 3 })
+    it("refuses a node at max rank with 409 NODE_MAXED", async () => {
+      await setHero("warrior", 10, { vitality: 4 })
 
-      await expectRefused(
-        { type: "unlockSkillNode", heroId: "necromancer", nodeId: "vitality_1" },
-        400,
-        "INVALID_ACTION"
-      )
+      await expectRefused(rankUp("warrior", "vitality"), 409, "NODE_MAXED")
+
+      expect((await stateRow()).skillTree).toEqual({ warrior: { vitality: 4 } })
     })
 
-    it("refuses an already unlocked node with 409 NODE_LOCKED", async () => {
-      await grant({ passivePoints: 3 })
-      await act({ type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" })
+    it("refuses the other side of a fork, even deep down, with 409 NODE_FORK_LOCKED", async () => {
+      await setHero("warrior", 50, { vitality: 4, strength: 1 })
 
-      await expectRefused(
-        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
-        409,
-        "NODE_LOCKED"
-      )
+      await expectRefused(rankUp("warrior", "toughness"), 409, "NODE_FORK_LOCKED")
+      // Colossus sits deep under Guard: the lock reports the fork, not the missing parent.
+      await expectRefused(rankUp("warrior", "colossus"), 409, "NODE_FORK_LOCKED")
 
-      expect((await stateRow()).passivePoints).toBe(2)
+      expect((await stateRow()).skillTree).toEqual({ warrior: { vitality: 4, strength: 1 } })
     })
 
-    it("refuses a node whose prerequisites are missing with 409 NODE_LOCKED", async () => {
-      await grant({ passivePoints: 5 })
+    it("refuses a node whose parent is not at max rank with 409 NODE_LOCKED", async () => {
+      await setHero("warrior", 10, { vitality: 3 })
 
-      await expectRefused(
-        { type: "unlockSkillNode", heroId: "warrior", nodeId: "iron_body" },
-        409,
-        "NODE_LOCKED"
-      )
+      await expectRefused(rankUp("warrior", "strength"), 409, "NODE_LOCKED")
 
-      expect((await stateRow()).passivePoints).toBe(5)
+      expect((await stateRow()).skillTree).toEqual({ warrior: { vitality: 3 } })
     })
 
-    it("refuses with 409 NOT_ENOUGH_POINTS when the points do not cover the cost", async () => {
-      await expectRefused(
-        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
-        409,
-        "NOT_ENOUGH_POINTS"
-      )
+    it("refuses with 409 NOT_ENOUGH_POINTS when the hero has no unspent point", async () => {
+      await expectRefused(rankUp("warrior", "vitality"), 409, "NOT_ENOUGH_POINTS")
+      await setHero("warrior", 3, { vitality: 2 })
+      await expectRefused(rankUp("warrior", "vitality"), 409, "NOT_ENOUGH_POINTS")
 
-      expect((await stateRow()).skillTree).toEqual({})
+      expect((await stateRow()).skillTree).toEqual({ warrior: { vitality: 2 } })
     })
 
     it("a refusal leaves no ledger entry", async () => {
-      await grant({ passivePoints: 1 })
+      await setHero("warrior", 10, { vitality: 3 })
       const entriesBefore = await ledgerOf()
 
-      await expectRefused(
-        { type: "unlockSkillNode", heroId: "warrior", nodeId: "iron_body" },
-        409,
-        "NODE_LOCKED"
-      )
+      await expectRefused(rankUp("warrior", "strength"), 409, "NODE_LOCKED")
 
       expect(await ledgerOf()).toHaveLength(entriesBefore.length)
+    })
+
+    it("returns the stored answer of a repeated request and ranks once", async () => {
+      await setHero("warrior", 6)
+      const requestId = randomUUID()
+
+      const first = await act(rankUp("warrior", "vitality"), { requestId })
+      const second = await act(rankUp("warrior", "vitality"), { requestId })
+
+      expect(second.result).toEqual(first.result)
+      expect(second.state).toEqual(first.state)
+      expect((await stateRow()).skillTree).toEqual({ warrior: { vitality: 1 } })
+      expect((await ledgerOf()).filter((row) => row.reason === "skill_node")).toHaveLength(1)
     })
   })
 
@@ -1576,13 +1587,16 @@ describe("GET /player/state and POST /player/actions", () => {
         async () => ({ type: "selectDifficulty", difficulty: "hard" }) as PlayerAction,
       ],
       [
-        "unlockSkillNode",
+        "rankUpSkillNode",
         async () => {
-          await grant({ passivePoints: 3 })
+          await testApp.db
+            .update(playerStates)
+            .set({ heroProgression: { warrior: { xp: xpForLevel(4) } } })
+            .where(eq(playerStates.accountId, session.accountId))
           return {
-            type: "unlockSkillNode",
+            type: "rankUpSkillNode",
             heroId: "warrior",
-            nodeId: "vitality_1",
+            nodeId: "vitality",
           } as PlayerAction
         },
       ],
@@ -1962,13 +1976,16 @@ describe("GET /player/state and POST /player/actions", () => {
       await grant({
         gold: 100,
         diamonds: 50,
-        passivePoints: 3,
         items: [
           { baseId: "dex_sword", rarity: "common" },
           { baseId: "dex_bow", rarity: "common" },
           { baseId: "dex_staff", rarity: "common" },
         ],
       })
+      await testApp.db
+        .update(playerStates)
+        .set({ heroProgression: { warrior: { xp: xpForLevel(4) } } })
+        .where(eq(playerStates.accountId, session.accountId))
       const [first, second, third] = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto)
         .inventory
       return [
@@ -1977,7 +1994,7 @@ describe("GET /player/state and POST /player/actions", () => {
         { type: "selectHero", heroId: "mage" },
         { type: "selectStage", stageId: toStageId("stage_1") },
         { type: "selectDifficulty", difficulty: "hard" },
-        { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+        { type: "rankUpSkillNode", heroId: "warrior", nodeId: "vitality" },
         { type: "upgradeItem", itemId: second.id },
         { type: "dismantleItem", itemId: third.id },
       ]

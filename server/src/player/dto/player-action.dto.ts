@@ -49,8 +49,8 @@ export class SelectDifficultyActionDto {
   @IsString() @MaxLength(MAX_ID_LENGTH) difficulty!: string
 }
 
-export class UnlockSkillNodeActionDto {
-  @Equals("unlockSkillNode") type!: "unlockSkillNode"
+export class RankUpSkillNodeActionDto {
+  @Equals("rankUpSkillNode") type!: "rankUpSkillNode"
   @IsString() @MaxLength(MAX_ID_LENGTH) heroId!: string
   @IsString() @MaxLength(MAX_ID_LENGTH) nodeId!: string
 }
@@ -86,7 +86,7 @@ export type PlayerActionDto =
   | SelectHeroActionDto
   | SelectStageActionDto
   | SelectDifficultyActionDto
-  | UnlockSkillNodeActionDto
+  | RankUpSkillNodeActionDto
   | UpgradeItemActionDto
   | DismantleItemActionDto
   | EnhanceItemActionDto
@@ -98,7 +98,7 @@ const ACTION_SUBTYPES = [
   { value: SelectHeroActionDto, name: "selectHero" },
   { value: SelectStageActionDto, name: "selectStage" },
   { value: SelectDifficultyActionDto, name: "selectDifficulty" },
-  { value: UnlockSkillNodeActionDto, name: "unlockSkillNode" },
+  { value: RankUpSkillNodeActionDto, name: "rankUpSkillNode" },
   { value: UpgradeItemActionDto, name: "upgradeItem" },
   { value: DismantleItemActionDto, name: "dismantleItem" },
   { value: EnhanceItemActionDto, name: "enhanceItem" },

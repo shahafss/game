@@ -81,7 +81,7 @@ export const useCharacterStats = () => {
   })
 
   const heroSkillTree = computed(
-    () => (game.state.skillTree[game.shownHeroId.value] ?? {}) as Record<string, boolean>
+    () => (game.state.skillTree[game.shownHeroId.value] ?? {}) as Record<string, number>
   )
 
   const heroLevelBonus = computed(() =>

@@ -10,8 +10,12 @@ import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
-import { DEFAULT_HERO_ID, XP_PER_HERO_LEVEL, heroLevelFromXp, heroXpForRun } from "@/data/heroes.config"
-import { computePassivePointsReward } from "@/data/rewards.rules"
+import {
+  DEFAULT_HERO_ID,
+  heroLevelFromXp,
+  heroXpForRun,
+  xpForLevel,
+} from "@/data/heroes.config"
 import { maxKillGold, minMsForVictory, minMsToReachWave } from "@/data/runLimits"
 import type {
   ApiErrorBody,
@@ -182,7 +186,7 @@ describe("POST /runs/:runId/end", () => {
     setElapsed(minMsToReachWave(stageId, difficulty, wave))
 
   describe("death", () => {
-    it("grants today's applyRunOutcome rewards: highest wave, kill gold, hero XP and passive points", async () => {
+    it("grants today's applyRunOutcome rewards: highest wave, kill gold, hero XP and the level-ups", async () => {
       const run = await startRun()
       onWave(STAGE_1, "normal", 6)
       const before = await stateOf()
@@ -193,13 +197,15 @@ describe("POST /runs/:runId/end", () => {
         killGold: 100,
       })
 
-      const xp = heroXpForRun(6, false)
+      const xp = heroXpForRun(1, 6, false)
       expect(result).toEqual({
         outcome: "death",
         survivedWaves: 6,
         heroXp: xp,
+        xpFactor: 1,
         killGold: 100,
-        passivePointsEarned: computePassivePointsReward(6, "normal"),
+        // feature 014: one point per level gained, none from the run itself.
+        passivePointsEarned: heroLevelFromXp(xp) - 1,
         levelBefore: 1,
         levelAfter: heroLevelFromXp(xp),
         newlyUnlockedStageIds: [],
@@ -209,8 +215,14 @@ describe("POST /runs/:runId/end", () => {
       expect(state).toMatchObject({
         highestWave: 6,
         gold: 100,
-        passivePoints: computePassivePointsReward(6, "normal"),
-        heroProgression: { [DEFAULT_HERO_ID]: { xp, level: heroLevelFromXp(xp) } },
+        heroProgression: {
+          [DEFAULT_HERO_ID]: {
+            xp,
+            level: heroLevelFromXp(xp),
+            passivePoints: heroLevelFromXp(xp) - 1,
+            highestClearedStage: 0,
+          },
+        },
         activeRunRef: null,
         hasProgress: true,
         unlockedStages: [STAGE_1],
@@ -243,20 +255,37 @@ describe("POST /runs/:runId/end", () => {
       expect(rows[0]).toMatchObject({
         goldDelta: 40,
         diamondsDelta: 0,
-        passivePointsDelta: computePassivePointsReward(5, "normal"),
+        // feature 014: a run writes no passive point delta.
+        passivePointsDelta: 0,
         runId: run.runId,
         requestId,
       })
     })
 
-    it("gives the hard-mode bonus of passive points", async () => {
-      const run = await startRun({ difficulty: "hard" })
-      onWave(STAGE_1, "hard", 5)
+    // feature 014 (FR-011): the wave thresholds and the hard bonus are gone; the number is the
+    // levels the XP gained, and the points themselves are derived from level and ranks.
+    it.each<[string, Difficulty, number]>([
+      ["fresh hero, normal", "normal", 0],
+      ["fresh hero, hard", "hard", 0],
+      ["hero just under a level, normal", "normal", xpForLevel(2) - 1],
+      ["hero just under a level, hard", "hard", xpForLevel(2) - 1],
+    ])("reports the levels gained, no run bonus (%s)", async (_name, difficulty, xpBefore) => {
+      await testApp.db
+        .update(playerStates)
+        .set({ heroProgression: xpBefore > 0 ? { [DEFAULT_HERO_ID]: { xp: xpBefore } } : {} })
+        .where(eq(playerStates.accountId, session.accountId))
+      const run = await startRun({ difficulty })
+      onWave(STAGE_1, difficulty, 5)
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 5 })
+      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 5 })
 
-      expect(result.passivePointsEarned).toBe(computePassivePointsReward(5, "hard"))
-      expect(result.passivePointsEarned).toBe(computePassivePointsReward(5, "normal") + 1)
+      const xpAfter = xpBefore + heroXpForRun(1, 5, false)
+      expect(result.levelBefore).toBe(heroLevelFromXp(xpBefore))
+      expect(result.levelAfter).toBe(heroLevelFromXp(xpAfter))
+      expect(result.passivePointsEarned).toBe(result.levelAfter - result.levelBefore)
+      expect(state.heroProgression[DEFAULT_HERO_ID].passivePoints).toBe(result.levelAfter - 1)
+      const rows = (await ledgerOf()).filter((entry) => entry.reason === "run_end")
+      for (const row of rows) expect(row.passivePointsDelta).toBe(0)
     })
 
     it("never lowers the highest wave", async () => {
@@ -275,7 +304,7 @@ describe("POST /runs/:runId/end", () => {
     it("reports the hero level before and after when the XP crosses a level", async () => {
       await testApp.db
         .update(playerStates)
-        .set({ heroProgression: { [DEFAULT_HERO_ID]: { xp: XP_PER_HERO_LEVEL - 10 } } })
+        .set({ heroProgression: { [DEFAULT_HERO_ID]: { xp: xpForLevel(2) - 10 } } })
         .where(eq(playerStates.accountId, session.accountId))
       const run = await startRun()
       onWave(STAGE_1, "normal", 2)
@@ -285,8 +314,24 @@ describe("POST /runs/:runId/end", () => {
       expect(result.levelBefore).toBe(1)
       expect(result.levelAfter).toBe(2)
       expect(state.heroProgression[DEFAULT_HERO_ID].xp).toBe(
-        XP_PER_HERO_LEVEL - 10 + heroXpForRun(2, false)
+        xpForLevel(2) - 10 + heroXpForRun(1, 2, false)
       )
+    })
+
+    // feature 014 (carried over from T008): passivePointsEarned = levels gained
+    it("counts one passive point per level when a run crosses two levels", async () => {
+      await testApp.db
+        .update(playerStates)
+        .set({ heroProgression: { [DEFAULT_HERO_ID]: { xp: xpForLevel(2) - 10 } } })
+        .where(eq(playerStates.accountId, session.accountId))
+      const run = await startRun()
+      onWave(STAGE_1, "normal", 4)
+
+      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+
+      expect(result.levelBefore).toBe(1)
+      expect(result.levelAfter).toBe(3)
+      expect(result.passivePointsEarned).toBe(2)
     })
 
     it("gives the XP to the hero the run started with, not the one selected since", async () => {
@@ -304,7 +349,7 @@ describe("POST /runs/:runId/end", () => {
       const { state } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
 
       expect(state.selectedHeroId).toBe("mage")
-      expect(state.heroProgression[DEFAULT_HERO_ID]?.xp).toBe(heroXpForRun(4, false))
+      expect(state.heroProgression[DEFAULT_HERO_ID]?.xp).toBe(heroXpForRun(1, 4, false))
       expect(state.heroProgression.mage).toBeUndefined()
     })
 
@@ -350,9 +395,105 @@ describe("POST /runs/:runId/end", () => {
       })
 
       expect(result).toMatchObject({ heroXp: 0, killGold: 0, passivePointsEarned: 0, capped: false })
-      expect(state).toMatchObject({ gold: 0, passivePoints: 0, highestWave: 0 })
+      expect(state).toMatchObject({ gold: 0, highestWave: 0 })
       expect(state.hasProgress).toBe(false)
       expect(state.activeRunRef).toBeNull()
+    })
+  })
+
+  // Feature 014 T013 (research R6): the run's XP factor and the hero's highest cleared stage.
+  describe("xp factor and highest cleared stage", () => {
+    const STAGES_1_TO_8 = [1, 2, 3, 4, 5, 6, 7, 8].map((number) => toStageId(`stage_${number}`))
+
+    const setHeroes = async (
+      heroProgression: Record<string, { xp: number; highestClearedStage?: number }>,
+      stages: StageId[] = STAGES_1_TO_8
+    ): Promise<void> => {
+      await testApp.db
+        .update(playerStates)
+        .set({ heroProgression, unlockedStages: stages })
+        .where(eq(playerStates.accountId, session.accountId))
+    }
+
+    const clearedOf = async (heroId: string): Promise<number | undefined> =>
+      (await stateOf()).heroProgression[heroId]?.highestClearedStage
+
+    it("scales the hero XP by the run's factor and reports it", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 12 } }, [
+        ...STAGES_1_TO_8,
+        ...[9, 10, 11, 12].map((number) => toStageId(`stage_${number}`)),
+      ])
+      const stage8 = toStageId("stage_8")
+      const run = await startRun({ stageId: stage8 })
+      onWave(stage8, "normal", 4)
+
+      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+
+      const expectedXp = Math.round(heroXpForRun(8, 4, false) * 0.5625)
+      expect(result.xpFactor).toBeCloseTo(0.5625, 12)
+      expect(result.heroXp).toBe(expectedXp)
+      expect(state.heroProgression.warrior.xp).toBe(expectedXp)
+      expect(result.levelAfter).toBe(heroLevelFromXp(expectedXp))
+    })
+
+    it("reports the factor 1 and the full XP for a hero that cleared nothing", async () => {
+      const run = await startRun()
+      onWave(STAGE_1, "normal", 4)
+
+      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+
+      expect(result.xpFactor).toBe(1)
+      expect(result.heroXp).toBe(heroXpForRun(1, 4, false))
+    })
+
+    it("sets the highest cleared stage on a victory and keeps the higher one after a lower victory", async () => {
+      await setHeroes({
+        warrior: { xp: 0, highestClearedStage: 3 },
+        archer: { xp: 40, highestClearedStage: 9 },
+      })
+      const first = await startRun({ stageId: STAGE_5 })
+      setElapsed(minMsForVictory(STAGE_5, "normal"))
+      await ended(first.runId, { outcome: "victory", survivedWaves: 10 })
+      expect(await clearedOf("warrior")).toBe(5)
+
+      const second = await startRun({ stageId: STAGE_2 })
+      setElapsed(minMsForVictory(STAGE_2, "normal"))
+      await ended(second.runId, { outcome: "victory", survivedWaves: 10 })
+
+      expect(await clearedOf("warrior")).toBe(5)
+      // The other heroes' entries are untouched.
+      const archer = (await stateOf()).heroProgression.archer
+      expect(archer.xp).toBe(40)
+      expect(archer.highestClearedStage).toBe(9)
+    })
+
+    it("never changes it on a death or a surrender, and a death after a victory keeps it", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 2 } })
+      const won = await startRun({ stageId: STAGE_5 })
+      setElapsed(minMsForVictory(STAGE_5, "normal"))
+      await ended(won.runId, { outcome: "victory", survivedWaves: 10 })
+      expect(await clearedOf("warrior")).toBe(5)
+
+      const died = await startRun({ stageId: STAGE_5 })
+      onWave(STAGE_5, "normal", 6)
+      await ended(died.runId, { outcome: "death", survivedWaves: 6 })
+      expect(await clearedOf("warrior")).toBe(5)
+
+      const surrendered = await startRun({ stageId: STAGE_5 })
+      onWave(STAGE_5, "normal", 3)
+      await ended(surrendered.runId, { outcome: "surrender", survivedWaves: 3 })
+      expect(await clearedOf("warrior")).toBe(5)
+    })
+
+    it("does not record a clear for a victory cut to a death", async () => {
+      await setHeroes({ warrior: { xp: 0 } })
+      const run = await startRun({ stageId: STAGE_5 })
+      setElapsed(minMsForVictory(STAGE_5, "normal") - 1000)
+
+      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
+
+      expect(result.outcome).toBe("death")
+      expect(await clearedOf("warrior")).toBe(0)
     })
   })
 
@@ -370,9 +511,9 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "victory",
         survivedWaves: 10,
-        heroXp: heroXpForRun(10, true),
+        heroXp: heroXpForRun(1, 10, true),
         killGold: 25,
-        passivePointsEarned: computePassivePointsReward(10, "normal"),
+        passivePointsEarned: heroLevelFromXp(heroXpForRun(1, 10, true)) - 1,
         newlyUnlockedStageIds: [STAGE_2],
         capped: false,
       })
@@ -423,21 +564,20 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "surrender",
         survivedWaves: 4,
-        heroXp: heroXpForRun(4, false),
+        heroXp: heroXpForRun(1, 4, false),
         killGold: 30,
-        passivePointsEarned: 0,
+        passivePointsEarned: heroLevelFromXp(heroXpForRun(1, 4, false)) - 1, // feature 014: one per level
         newlyUnlockedStageIds: [],
         capped: false,
       })
       expect(state).toMatchObject({
         gold: 30,
-        passivePoints: 0,
         highestWave: 0,
         unlockedStages: [STAGE_1],
         activeRunRef: null,
         hasProgress: true,
       })
-      expect(state.heroProgression[DEFAULT_HERO_ID].xp).toBe(heroXpForRun(4, false))
+      expect(state.heroProgression[DEFAULT_HERO_ID].xp).toBe(heroXpForRun(1, 4, false))
       const rows = (await ledgerOf()).filter((entry) => entry.reason !== "account_created")
       expect(rows).toHaveLength(1)
       expect(rows[0]).toMatchObject({ reason: "run_surrender", goldDelta: 30, passivePointsDelta: 0 })
@@ -695,7 +835,7 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "death",
         survivedWaves: 9,
-        heroXp: heroXpForRun(9, false),
+        heroXp: heroXpForRun(1, 9, false),
         newlyUnlockedStageIds: [],
         capped: true,
       })
@@ -716,7 +856,7 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "death",
         survivedWaves: 10,
-        heroXp: heroXpForRun(10, false),
+        heroXp: heroXpForRun(2, 10, false),
         newlyUnlockedStageIds: [],
         capped: true,
       })
@@ -736,7 +876,7 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "death",
         survivedWaves: 9,
-        heroXp: heroXpForRun(9, false),
+        heroXp: heroXpForRun(1, 9, false),
         capped: true,
       })
       expect(await flagsOf()).toHaveLength(1)
@@ -765,8 +905,8 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "death",
         survivedWaves: 4,
-        heroXp: heroXpForRun(4, false),
-        passivePointsEarned: computePassivePointsReward(4, "normal"),
+        heroXp: heroXpForRun(1, 4, false),
+        passivePointsEarned: heroLevelFromXp(heroXpForRun(1, 4, false)) - 1,
         capped: true,
       })
       expect(state.highestWave).toBe(4)
@@ -800,7 +940,7 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "surrender",
         survivedWaves: 2,
-        heroXp: heroXpForRun(2, false),
+        heroXp: heroXpForRun(1, 2, false),
         passivePointsEarned: 0,
         capped: true,
       })
@@ -853,7 +993,7 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "victory",
         survivedWaves: 1,
-        heroXp: heroXpForRun(1, true),
+        heroXp: heroXpForRun(1, 1, true),
         killGold: 5_000_000,
         newlyUnlockedStageIds: [STAGE_2],
         capped: false,
@@ -873,7 +1013,7 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "death",
         survivedWaves: 10,
-        heroXp: heroXpForRun(10, false),
+        heroXp: heroXpForRun(1, 10, false),
         capped: true,
       })
       expect(state.highestWave).toBe(10)
@@ -892,7 +1032,7 @@ describe("POST /runs/:runId/end", () => {
       expect(result).toMatchObject({
         outcome: "victory",
         survivedWaves: 10,
-        heroXp: heroXpForRun(10, true),
+        heroXp: heroXpForRun(1, 10, true),
         killGold: 1_000,
         capped: true,
       })

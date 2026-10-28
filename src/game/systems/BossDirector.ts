@@ -339,6 +339,7 @@ export class BossDirector {
         id: toItemId(nanoid(10)),
         baseId: roll.baseId,
         rarity: roll.rarity,
+        dropOptions: roll.dropOptions,
       })
       const spillIdentity: GearDropIdentity = {
         dropKind: "chestSpill",

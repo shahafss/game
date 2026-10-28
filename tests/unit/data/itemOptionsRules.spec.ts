@@ -5,6 +5,7 @@ import {
   computeItemOptionTotals,
   computeRunEffects,
   effectiveSkillCooldownMs,
+  hasDropOptions,
   hasOptions,
   isEnhanceable,
   lifestealHeal,
@@ -365,5 +366,72 @@ describe("run effects", () => {
   it("applyGoldBonus multiplies and rounds", () => {
     expect(applyGoldBonus(101, 0.4)).toBe(141)
     expect(applyGoldBonus(100, 0)).toBe(100)
+  })
+})
+
+// Feature 014 T002 (research R1-R3; FR-002-FR-004): drop options are a second, permanent group.
+describe("drop options (feature 014)", () => {
+  const SEED = "0123456789abcdef0123456789abcdef"
+
+  it("rollItemOptions never returns an excluded kind and still draws 1 + 2 x count numbers", () => {
+    const excluded: ItemOptionKind[] = ["atkPct", "hpPct", "defPct"]
+    for (let index = 0; index < 10_000; index++) {
+      const next = createRng(deriveSeed(SEED, String(index))).next
+      let drawn = 0
+      const counting = () => {
+        drawn++
+        return next()
+      }
+      const { options } = rollItemOptions(counting, excluded)
+      expect(drawn).toBe(1 + 2 * options.length)
+      for (const option of options) expect(excluded).not.toContain(option.kind)
+    }
+  })
+
+  it("with no exclusions rolls what it rolled before (guarding)", () => {
+    for (let index = 0; index < 200; index++) {
+      const first = rollItemOptions(createRng(deriveSeed(SEED, String(index))).next)
+      const second = rollItemOptions(createRng(deriveSeed(SEED, String(index))).next, [])
+      expect(second).toEqual(first)
+    }
+  })
+
+  it("hasDropOptions is true only for a non-empty dropOptions", () => {
+    const item = createItem({ id: toItemId("drop"), baseId: "dex_sword", rarity: "common" })
+    expect(hasDropOptions(item)).toBe(false)
+    expect(hasDropOptions({ ...item, dropOptions: [] })).toBe(false)
+    expect(hasDropOptions({ ...item, dropOptions: [{ kind: "atkPct", value: 5 }] })).toBe(true)
+  })
+
+  it("hasOptions ignores dropOptions", () => {
+    const item = createItem({ id: toItemId("drop"), baseId: "dex_sword", rarity: "common" })
+    expect(hasOptions({ ...item, dropOptions: [{ kind: "atkPct", value: 5 }] })).toBe(false)
+  })
+
+  it("totals sum options and dropOptions of worn items, then cap the sum", () => {
+    const base = createItem({ id: toItemId("worn"), baseId: "dex_sword", rarity: "common" })
+    const worn: Item = {
+      ...base,
+      options: [{ kind: "atkPct", value: 15 }],
+      dropOptions: [{ kind: "hpPct", value: 20 }],
+    }
+    const second: Item = {
+      ...base,
+      id: toItemId("worn-2"),
+      slot: "armor",
+      dropOptions: [{ kind: "atkPct", value: 20 }],
+    }
+    const loose: Item = {
+      ...base,
+      id: toItemId("loose"),
+      dropOptions: [{ kind: "goldBonus", value: 12 }],
+    }
+    const totals = computeItemOptionTotals([worn, second, loose], {
+      weapon: worn.id,
+      armor: second.id,
+    })
+    expect(totals.atkPct).toBe(30) // drop 20 + stone 15 = 35, capped at 30
+    expect(totals.hpPct).toBe(20)
+    expect(totals.goldBonus).toBe(0)
   })
 })

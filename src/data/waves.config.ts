@@ -31,8 +31,13 @@ export const ELITE_WAVE_INTERVAL = 5
 export const STAGE_COUNT_GROWTH = 0.04
 /** ...up to x2.5 (reached at stage 39). */
 export const STAGE_COUNT_CAP = 2.5
-/** Enemy HP and damage grow 6% per stage. */
-export const STAGE_HP_DAMAGE_GROWTH = 1.06
+/**
+ * Enemy HP grows 1.0372 per stage (feature 014, FR-013): stage 20 has twice the HP of stage 1
+ * (2^(1/19)), so a 3-hit enemy on stage 1 takes 6 hits on stage 20.
+ */
+export const STAGE_HP_GROWTH = 1.0372
+/** Enemy damage grows 6% per stage (unchanged since feature 013). */
+export const STAGE_DAMAGE_GROWTH = 1.06
 /** Enemy speed grows 0.5% of stage 1's per stage... */
 export const STAGE_SPEED_GROWTH = 0.005
 /** ...up to x1.2 (reached at stage 41). */
@@ -59,9 +64,13 @@ export const ENEMY_START_STAGE: Readonly<Record<RegularArchetype, number>> = {
 export const stageCountMultiplier = (stageNumber: number): number =>
   Math.min(STAGE_COUNT_CAP, 1 + STAGE_COUNT_GROWTH * (stageNumber - 1))
 
-/** HP and damage multiplier of the stage, unrounded. */
-export const stageStatMultiplier = (stageNumber: number): number =>
-  Math.pow(STAGE_HP_DAMAGE_GROWTH, stageNumber - 1)
+/** HP multiplier of the stage, unrounded. */
+export const stageHpScale = (stageNumber: number): number =>
+  Math.pow(STAGE_HP_GROWTH, stageNumber - 1)
+
+/** Damage multiplier of the stage, unrounded. */
+export const stageDamageScale = (stageNumber: number): number =>
+  Math.pow(STAGE_DAMAGE_GROWTH, stageNumber - 1)
 
 export const stageSpeedMultiplier = (stageNumber: number): number =>
   Math.min(STAGE_SPEED_CAP, 1 + STAGE_SPEED_GROWTH * (stageNumber - 1))
@@ -207,18 +216,26 @@ export interface EnemyArchetypeStats {
   goldValue: number
 }
 
+/**
+ * Every archetype's HP is its old value times this (feature 014, FR-013): a stage-1 grunt takes
+ * 3 hits instead of 1. Elites and bosses keep their proportion. Rounded per archetype below.
+ */
+export const ENEMY_HP_MULTIPLIER = 88 / 12
+
+const withBaseHp = (oldHp: number): number => Math.round(oldHp * ENEMY_HP_MULTIPLIER)
+
 export const ENEMY_ARCHETYPE_STATS: Record<EnemyArchetype, EnemyArchetypeStats> = {
-  grunt: { hp: 12, damage: 6, moveSpeed: 70, xpValue: 1, goldValue: 1 },
-  runner: { hp: 8, damage: 4, moveSpeed: 130, xpValue: 1, goldValue: 1 },
-  brute: { hp: 40, damage: 14, moveSpeed: 55, xpValue: 3, goldValue: 4 },
-  caster: { hp: 20, damage: 10, moveSpeed: 65, xpValue: 3, goldValue: 4 },
-  elite: { hp: 120, damage: 22, moveSpeed: 75, xpValue: 5, goldValue: 20 },
-  boss: { hp: 1200, damage: 35, moveSpeed: 60, xpValue: 25, goldValue: 200 },
+  grunt: { hp: withBaseHp(12), damage: 6, moveSpeed: 70, xpValue: 1, goldValue: 1 },
+  runner: { hp: withBaseHp(8), damage: 4, moveSpeed: 130, xpValue: 1, goldValue: 1 },
+  brute: { hp: withBaseHp(40), damage: 14, moveSpeed: 55, xpValue: 3, goldValue: 4 },
+  caster: { hp: withBaseHp(20), damage: 10, moveSpeed: 65, xpValue: 3, goldValue: 4 },
+  elite: { hp: withBaseHp(120), damage: 22, moveSpeed: 75, xpValue: 5, goldValue: 20 },
+  boss: { hp: withBaseHp(1200), damage: 35, moveSpeed: 60, xpValue: 25, goldValue: 200 },
 }
 
 /**
- * Exponential difficulty curve: Stat_New = Stat_Base × 1.15^(wave-1) × 1.06^(stage-1) for HP and
- * damage. Speed is softer: 1.05^(wave-1) × min(1.2, 1 + 0.005 (stage-1)), so enemies don't become
+ * Exponential difficulty curve: Stat_New = Stat_Base × 1.15^(wave-1) × stage scale, where HP uses
+ * 1.0372^(stage-1) and damage 1.06^(stage-1) (feature 014, FR-013). Speed is softer: 1.05^(wave-1) × min(1.2, 1 + 0.005 (stage-1)), so enemies don't become
  * impossible to kite at high waves (feature 013, research R2).
  */
 export const scaleEnemyStats = (
@@ -227,9 +244,8 @@ export const scaleEnemyStats = (
   stageNumber: number
 ): EnemyArchetypeStats => {
   const base = ENEMY_ARCHETYPE_STATS[archetype]
-  const stageScale = stageStatMultiplier(stageNumber)
-  const hpScale = Math.pow(1.15, wave - 1) * stageScale
-  const dmgScale = Math.pow(1.15, wave - 1) * stageScale
+  const hpScale = Math.pow(1.15, wave - 1) * stageHpScale(stageNumber)
+  const dmgScale = Math.pow(1.15, wave - 1) * stageDamageScale(stageNumber)
   const spdScale = Math.pow(1.05, wave - 1) * stageSpeedMultiplier(stageNumber)
   return {
     hp: Math.round(base.hp * hpScale),

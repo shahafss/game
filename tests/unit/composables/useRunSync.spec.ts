@@ -126,6 +126,7 @@ const makeResult = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   outcome: "death",
   survivedWaves: 4,
   heroXp: 40,
+  xpFactor: 1,
   killGold: 25,
   passivePointsEarned: 1,
   levelBefore: 1,

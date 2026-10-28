@@ -170,3 +170,47 @@ describe("ItemTile option pip", () => {
     expect(mountedWrapper.find('[data-testid="item-option-pip"]').exists()).toBe(false)
   })
 })
+
+// Feature 014 T005 (FR-008): the badge counts both groups; ◆ marks drop options.
+describe("ItemTile drop option badge", () => {
+  const dropOptions = [
+    { kind: "atkPct" as const, value: 7 },
+    { kind: "lifesteal" as const, value: 0.8 },
+  ]
+  const options = [
+    { kind: "freezeChance" as const, value: 3 },
+    { kind: "skillCooldown" as const, value: 5 },
+    { kind: "hpPct" as const, value: 6 },
+  ]
+
+  it("counts both groups in the aria-label and shows the drop mark", () => {
+    const item: Item = {
+      ...buildItem("plate_helm", "helmet"),
+      dropOptions: dropOptions.slice(0, 1),
+      options,
+    }
+    mountedWrapper = mount(ItemTile, { props: { item } })
+
+    expect(mountedWrapper.get('[data-testid="item-option-pip"]').attributes("aria-label")).toBe(
+      "4 options"
+    )
+    expect(mountedWrapper.find('[data-testid="tile-drop-options"]').exists()).toBe(true)
+  })
+
+  it("shows the drop mark for an item with drop options only", () => {
+    const item: Item = { ...buildItem("plate_helm", "helmet"), dropOptions }
+    mountedWrapper = mount(ItemTile, { props: { item } })
+
+    expect(mountedWrapper.get('[data-testid="item-option-pip"]').attributes("aria-label")).toBe(
+      "2 options"
+    )
+    expect(mountedWrapper.find('[data-testid="tile-drop-options"]').exists()).toBe(true)
+  })
+
+  it("shows no drop mark for stone options only", () => {
+    const item: Item = { ...buildItem("plate_helm", "helmet"), options }
+    mountedWrapper = mount(ItemTile, { props: { item } })
+
+    expect(mountedWrapper.find('[data-testid="tile-drop-options"]').exists()).toBe(false)
+  })
+})

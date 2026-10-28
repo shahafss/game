@@ -13,7 +13,7 @@ import { createItem } from "@/data/itemFactory"
 import { DEFAULT_HERO_ID, getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
 import { ITEM_CATALOG, getItemClassHero } from "@/data/items.catalog"
 import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock } from "@/types/character"
-import { computePassiveBonus } from "@/data/passiveSkills.config"
+import { computePassiveBonus } from "@/data/passiveSkills.rules"
 import { EQUIP_SLOTS } from "@/types/item"
 import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
 import { CLASS_SET_SLOTS } from "@/data/classSet.rules"
@@ -93,12 +93,13 @@ describe("characterStats.rules", () => {
     )
   })
 
+  // feature 014: the tree holds ranks, not booleans.
   // Guarding (feature 008, T009, SC-002): the computation loops over EQUIP_SLOTS, so the new
   // slots count at once.
   it("counts all seven slots: base + hero + level + scaled gear + passive stats", () => {
     const hero = getHeroConfig(DEFAULT_HERO_ID)
     const levelBonus = heroLevelBonusFromXp(DEFAULT_HERO_ID, 2_500)
-    const skillTree = { vitality_1: true, iron_body: true }
+    const skillTree = { vitality: 4, toughness: 2 }
     const rarities: readonly Rarity[] = ["common", "uncommon", "rare", "epic", "legendary"]
     const gear = EQUIP_SLOTS.map((slot, index) => {
       const baseId = Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === slot)
@@ -321,7 +322,7 @@ describe("item options in the stats", () => {
       equipped: equippedOf(items),
       heroBaseStats: hero?.baseStats,
       heroLevelBonus: heroLevelBonusFromXp("warrior", 2_500),
-      skillTree: { vitality_1: true },
+      skillTree: { vitality: 4 },
       ...extra,
     })
 
@@ -358,7 +359,7 @@ describe("item options in the stats", () => {
       heroBaseStats: hero?.baseStats,
       heroLevelBonus: heroLevelBonusFromXp("warrior", 2_500),
     })
-    const treeBonus = computePassiveBonus({ vitality_1: true })
+    const treeBonus = computePassiveBonus({ vitality: 4 })
 
     expect(treeBonus.hp ?? 0).toBeGreaterThan(0)
     expect(withTree.hp).toBe(round2(statsOf([plain(hpOption)]).hp * 1.1))
@@ -398,7 +399,7 @@ describe("item options in the stats", () => {
     ]
     const mage = getHeroConfig("mage")
     const levelBonus = heroLevelBonusFromXp("mage", 2_500)
-    const skillTree = { vitality_1: true }
+    const skillTree = { vitality: 4 }
 
     const stats = computeCharacterStats({
       heroId: "mage",
@@ -418,5 +419,21 @@ describe("item options in the stats", () => {
         computePassiveBonus(skillTree)
       )
     )
+  })
+})
+
+// feature 014: the passive part of computeCharacterStats reads ranks.
+describe("computeCharacterStats passive ranks", () => {
+  it("adds effectPerRank x rank (Vitality 4 + Toughness 5 = +60 HP)", () => {
+    const hero = getHeroConfig("warrior")
+    const stats = (skillTree?: Record<string, number>) =>
+      computeCharacterStats({
+        heroId: "warrior",
+        inventory: [],
+        equipped: {},
+        heroBaseStats: hero?.baseStats,
+        skillTree,
+      })
+    expect(stats({ vitality: 4, toughness: 5 }).hp - stats().hp).toBe(60)
   })
 })

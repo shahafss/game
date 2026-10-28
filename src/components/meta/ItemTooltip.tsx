@@ -16,7 +16,7 @@ import { RARITY_CONFIG } from "@/data/rarity.config"
 import { getItemBase } from "@/data/items.catalog"
 import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
 import { getGearThemeLine } from "@/components/meta/gearThemeLine"
-import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
+import { ItemOptionGroups } from "@/components/meta/ItemOptionsList"
 import type { StatBlock } from "@/types/character"
 
 export const TOOLTIP_WIDTH_PX = 240 // 15rem
@@ -129,8 +129,10 @@ export const ItemTooltip = defineComponent({
             ))}
           </ul>
 
-          {(props.item.options?.length ?? 0) > 0 && <div class={dividerStyle} />}
-          <ItemOptionsList options={props.item.options} />
+          {(props.item.options?.length ?? 0) + (props.item.dropOptions?.length ?? 0) > 0 && (
+            <div class={dividerStyle} />
+          )}
+          <ItemOptionGroups dropOptions={props.item.dropOptions} options={props.item.options} />
 
           <div class={dividerStyle} />
 

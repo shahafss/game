@@ -25,6 +25,7 @@ import {
   getHeroConfig,
   heroLevelBonusFromXp,
   heroLevelFromXp,
+  heroXpFactor,
   heroXpForRun,
 } from "@/data/heroes.config"
 import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
@@ -32,7 +33,6 @@ import {
   highestUnlockedStageNumber,
   materialFactor as computeMaterialFactor,
 } from "@/data/materialDrops.rules"
-import { computePassivePointsReward } from "@/data/rewards.rules"
 import { STAGES, getStageById, stageNumberOf } from "@/data/stages.config"
 import { markStageCompleted } from "@/data/stages.rules"
 import type {
@@ -63,7 +63,7 @@ interface StoredEnd {
 }
 
 /** What a start stores for its `requestId`: the run, not the state (a repeat gets the current one). */
-type StartedRun = Pick<StartRunResponse, "runId" | "seed" | "loadout" | "materialFactor">
+type StartedRun = Pick<StartRunResponse, "runId" | "seed" | "loadout" | "materialFactor" | "xpFactor">
 
 // The lifecycle of a run outside loot claims and the end report: start, ping, resume and abandon
 // (contracts/player-api.md, research R6). Writes that change the player state run in one
@@ -309,17 +309,22 @@ export class RunsService {
     }
 
     // Rewards. A surrender is only kill gold and the XP of the waves; the other two outcomes
-    // also record the highest wave, give passive points and unlock stages.
+    // also record the highest wave and unlock stages. Passive points are not granted here: a hero
+    // gets 1 per level (feature 014).
     const heroId = run.heroId
     const isVictory = outcome === "victory"
     const isSurrender = outcome === "surrender"
-    const heroXp = heroXpForRun(survivedWaves, isVictory)
+    const stageNumber = stageNumberOf(run.stageId)
+    // The factor was decided at the start and stored (feature 014, research R6).
+    const xpFactor = run.xpFactor
+    const heroXp = Math.round(heroXpForRun(stageNumber, survivedWaves, isVictory) * xpFactor)
     const xpBefore = state.heroProgression[heroId]?.xp ?? 0
     const xpAfter = xpBefore + heroXp
     const highestWave = isSurrender ? state.highestWave : Math.max(state.highestWave, survivedWaves)
-    const passivePointsEarned = isSurrender
-      ? 0
-      : computePassivePointsReward(survivedWaves, run.difficulty)
+    const levelBefore = heroLevelFromXp(xpBefore)
+    const levelAfter = heroLevelFromXp(xpAfter)
+    // One point per level gained (FR-011); the points themselves are derived, never stored.
+    const passivePointsEarned = levelAfter - levelBefore
 
     // Feature 013 (FR-003): only a server-accepted victory unlocks, and only the next stage.
     const newlyUnlockedStageIds: StageId[] = []
@@ -334,27 +339,43 @@ export class RunsService {
     // The lobby lands on the newly unlocked stage that comes last in stage order.
     const newestStage = STAGES.filter((stage) => newlyUnlockedStageIds.includes(stage.id)).at(-1)
 
-    if (killGold !== 0 || passivePointsEarned !== 0) {
+    // A death or victory with a wave survived always leaves a run_end row (zero deltas when there
+    // is no gold), which marks the account as having progress; this was the rule while the run
+    // granted passive points (feature 014 keeps it).
+    if (killGold !== 0 || (!isSurrender && survivedWaves >= 1)) {
       await this.ledger.record(tx, [
         {
           accountId,
           reason: isSurrender ? "run_surrender" : "run_end",
           goldDelta: killGold,
-          passivePointsDelta: passivePointsEarned,
           runId,
           requestId: body.requestId,
           details: { outcome, survivedWaves, capped },
         },
       ])
     }
+    // A server-accepted victory raises the hero's highest cleared stage (feature 014, R6). Every
+    // write of the hero's row keeps its other fields.
+    const clearedBefore = state.heroProgression[heroId]?.highestClearedStage ?? 0
+    const clearedAfter = isVictory ? Math.max(clearedBefore, stageNumber) : clearedBefore
+    const heroRowChanged = heroXp > 0 || clearedAfter !== clearedBefore
     await tx
       .update(playerStates)
       .set({
         highestWave,
         unlockedStages,
         ...(newestStage ? { selectedStageId: newestStage.id } : {}),
-        ...(heroXp > 0
-          ? { heroProgression: { ...state.heroProgression, [heroId]: { xp: xpAfter } } }
+        ...(heroRowChanged
+          ? {
+              heroProgression: {
+                ...state.heroProgression,
+                [heroId]: {
+                  ...state.heroProgression[heroId],
+                  xp: xpAfter,
+                  ...(isVictory ? { highestClearedStage: clearedAfter } : {}),
+                },
+              },
+            }
           : {}),
       })
       .where(eq(playerStates.accountId, accountId))
@@ -376,10 +397,11 @@ export class RunsService {
       outcome,
       survivedWaves,
       heroXp,
+      xpFactor,
       killGold,
       passivePointsEarned,
-      levelBefore: heroLevelFromXp(xpBefore),
-      levelAfter: heroLevelFromXp(xpAfter),
+      levelBefore,
+      levelAfter,
       newlyUnlockedStageIds,
       loot,
       capped,
@@ -431,6 +453,10 @@ export class RunsService {
     // Decided now from the locked row and stored: unlocking a stage mid-run changes nothing
     // (feature 012, research R17).
     const materialFactor = materialFactorFor(stage.id, state.unlockedStages)
+    const xpFactor = heroXpFactor(
+      stage.stageNumber,
+      state.heroProgression[state.selectedHeroId]?.highestClearedStage ?? 0
+    )
     await tx.insert(runs).values({
       id: runId,
       accountId,
@@ -443,6 +469,7 @@ export class RunsService {
       deviceKey,
       dev: body.dev === true,
       materialFactor,
+      xpFactor,
       startedAt: now,
       lastActivityAt: now,
     })
@@ -452,7 +479,7 @@ export class RunsService {
       .set({ selectedStageId: stage.id, selectedDifficulty: body.difficulty })
       .where(eq(playerStates.accountId, accountId))
     await this.playerState.bumpVersion(tx, accountId)
-    return { runId, seed, loadout, materialFactor }
+    return { runId, seed, loadout, materialFactor, xpFactor }
   }
 
   // The hero's equipped items and the stats they give, as of now. Never changes afterwards.

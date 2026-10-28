@@ -44,14 +44,13 @@ const playerState: PlayerStateDto = {
   gold: 10,
   materials: {},
   diamonds: 2,
-  passivePoints: 1,
   highestWave: 3,
   selectedHeroId: "warrior",
   selectedStageId: STAGE_1,
   selectedDifficulty: "normal",
   unlockedStages: [STAGE_1],
-  heroProgression: { warrior: { xp: 120, level: 2 } },
-  skillTree: { warrior: { vitality_1: true } },
+  heroProgression: { warrior: { xp: 120, level: 2, passivePoints: 0, highestClearedStage: 0 } },
+  skillTree: { warrior: { vitality: 1 } },
   inventory: [sword],
   heroEquipment: { warrior: { weapon: sword.id } },
   activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
@@ -66,7 +65,10 @@ describe("PlayerStateDto", () => {
     expectTypeOf(playerState.hasProgress).toEqualTypeOf<boolean>()
     expectTypeOf(playerState.version).toEqualTypeOf<number>()
     expectTypeOf(playerState.heroProgression).toEqualTypeOf<
-      Record<string, { xp: number; level: number }>
+      Record<
+        string,
+        { xp: number; level: number; passivePoints: number; highestClearedStage: number }
+      >
     >()
     expectTypeOf(playerState.activeRunRef).toEqualTypeOf<{
       runId: string
@@ -90,7 +92,7 @@ describe("PlayerAction", () => {
       | "selectHero"
       | "selectStage"
       | "selectDifficulty"
-      | "unlockSkillNode"
+      | "rankUpSkillNode"
       | "upgradeItem"
       | "dismantleItem"
       | "enhanceItem"
@@ -105,7 +107,7 @@ describe("PlayerAction", () => {
       { type: "selectHero", heroId: "mage" },
       { type: "selectStage", stageId: STAGE_1 },
       { type: "selectDifficulty", difficulty: "hard" },
-      { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+      { type: "rankUpSkillNode", heroId: "warrior", nodeId: "vitality" },
       { type: "upgradeItem", itemId: sword.id },
       { type: "dismantleItem", itemId: sword.id },
       { type: "enhanceItem", itemId: sword.id },
@@ -200,6 +202,7 @@ describe("run types", () => {
       outcome: "death",
       survivedWaves: 4,
       heroXp: 40,
+      xpFactor: 1,
       killGold: 90,
       passivePointsEarned: 0,
       levelBefore: 1,
@@ -244,12 +247,15 @@ describe("ApiErrorCode", () => {
       "ITEM_NOT_FOUND",
       "ITEM_IN_RUN",
       "NODE_LOCKED",
+      // feature 014
+      "NODE_MAXED",
+      "NODE_FORK_LOCKED",
       "STAGE_LOCKED",
       "MAX_LEVEL",
       "INVALID_ACTION",
     ]
     const body: ApiErrorBody = { code: codes[0], message: "A run is already active." }
-    expect(codes).toHaveLength(13)
+    expect(codes).toHaveLength(15)
     expect(body.code).toBe("RUN_ACTIVE")
   })
 

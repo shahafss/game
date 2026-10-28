@@ -10,19 +10,19 @@ const SWORD_TINT = 0xffe0a0
 const PUNCH_TINT = 0xffd6b0
 
 /**
- * SWORD / PUNCH archetype — sweeps a forward-facing arc in front of the
- * player, applying damage and a knockback impulse to every alive enemy
+ * SWORD / PUNCH archetype — sweeps an arc along the player's last movement
+ * direction, applying damage and a short knockback slide to every alive enemy
  * inside the wedge.
  *
  * The wedge is approximated as: enemies within `stats.range` whose bearing
- * from the player falls inside `stats.arcDeg / 2` of the facing direction.
+ * from the player falls inside `stats.arcDeg / 2` of the aim direction.
  * Squared-distance check filters out distant enemies cheaply before the
  * (more expensive) angular gate runs.
  *
  * Difference between SWORD and NONE:
- *  - SWORD has medium range / wide arc / strong knockback (passed via stats).
+ *  - SWORD has medium range / wide arc / a short push-back (passed via stats).
  *  - PUNCH (NONE) inherits the same logic with shorter range / smaller arc
- *    / softer knockback — the per-archetype defaults live in basicAttack.config.
+ *    / no push-back — the per-archetype defaults live in basicAttack.config.
  */
 export class MeleeCleave implements AttackStrategy {
   readonly weaponType: WeaponType
@@ -35,8 +35,8 @@ export class MeleeCleave implements AttackStrategy {
     const { player, enemies, bosses, stats, scene, onEnemyKilled, onBossKilled, onDamageDealt } =
       ctx
     const origin = player.getWorldPosition()
-    const facingX = player.container.scaleX >= 0 ? 1 : -1
-    const baseAngle = facingX === 1 ? 0 : Math.PI
+    const aim = player.getAimDirection()
+    const baseAngle = Math.atan2(aim.y, aim.x)
 
     const rangeSq = stats.range * stats.range
     const halfArcRad = ((stats.arcDeg / 2) * Math.PI) / 180
@@ -64,7 +64,7 @@ export class MeleeCleave implements AttackStrategy {
       if (distSq < 1) {
         if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
         onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
-        applyKnockback(enemy, dx, dy, stats.knockback)
+        if (stats.knockback > 0) enemy.applyKnockback(dx, dy, stats.knockback)
         continue
       }
 
@@ -75,7 +75,7 @@ export class MeleeCleave implements AttackStrategy {
       const dot = nx * cosBase + ny * sinBase
       if (dot < cosHalf) continue
 
-      applyKnockback(enemy, dx, dy, stats.knockback)
+      if (stats.knockback > 0) enemy.applyKnockback(dx, dy, stats.knockback)
       if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
       onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
     }
@@ -103,7 +103,7 @@ export class MeleeCleave implements AttackStrategy {
     }
 
     this.playSweepVfx(scene, origin.x, origin.y, baseAngle, stats.range, halfArcRad)
-    player.playAttack()
+    player.playAttack(aim.y)
 
     // Process kills after the iteration so we don't mutate pools mid-loop.
     for (const e of killedEnemies) onEnemyKilled(e)
@@ -141,12 +141,4 @@ export class MeleeCleave implements AttackStrategy {
       onComplete: () => g.destroy(),
     })
   }
-}
-
-const applyKnockback = (enemy: Enemy, dx: number, dy: number, force: number): void => {
-  if (force <= 0) return
-  const len = Math.sqrt(dx * dx + dy * dy) || 1
-  const body = enemy.sprite.body as Phaser.Physics.Arcade.Body | null
-  if (!body) return
-  body.setVelocity((dx / len) * force, (dy / len) * force)
 }

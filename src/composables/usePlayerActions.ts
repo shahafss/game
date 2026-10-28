@@ -66,7 +66,7 @@ const ACTION_SCOPES: Record<PlayerAction["type"], NoticeScope> = {
   selectHero: "hero",
   selectStage: "stage",
   selectDifficulty: "stage",
-  unlockSkillNode: "skills",
+  rankUpSkillNode: "skills",
   upgradeItem: "upgrade",
   dismantleItem: "upgrade",
   enhanceItem: "enhancement",
@@ -467,8 +467,8 @@ export const usePlayerActions = () => {
   const selectDifficulty = (difficulty: Difficulty): Promise<ActionOutcome> =>
     select("difficulty", difficulty)
 
-  const unlockSkillNode = (nodeId: string): Promise<ActionOutcome> =>
-    runAction({ type: "unlockSkillNode", heroId: game.state.selectedHeroId, nodeId })
+  const rankUpSkillNode = (nodeId: string): Promise<ActionOutcome> =>
+    runAction({ type: "rankUpSkillNode", heroId: game.state.selectedHeroId, nodeId })
 
   const upgradeItem = (itemId: ItemId): Promise<ActionOutcome> => {
     const refusal = refuseBeforeItemChecks("upgrade")
@@ -531,7 +531,7 @@ export const usePlayerActions = () => {
     selectHero,
     selectStage,
     selectDifficulty,
-    unlockSkillNode,
+    rankUpSkillNode,
     upgradeItem,
     dismantleItem,
     enhanceItem,

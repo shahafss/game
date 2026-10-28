@@ -116,4 +116,13 @@ describe("Stage lock — START follows the viewed stage", () => {
     cy.get('[data-testid="stage-jump-21"]').should("have.attr", "data-active", "true")
     cy.get(START_BUTTON_SELECTOR).should("be.enabled")
   })
+
+  // Feature 014 (FR-010): an unlocked stage card lists the three heroes with their XP share.
+  it("shows the three hero XP rows on the unlocked stage card", () => {
+    cy.get(`[data-testid="stage-card-${FIRST_STAGE_ID}"]`).within(() => {
+      for (const heroId of ["warrior", "mage", "archer"]) {
+        cy.get(`[data-testid="stage-hero-xp-${heroId}"]`).should("contain.text", "XP 100%")
+      }
+    })
+  })
 })

@@ -308,6 +308,7 @@ export interface PlayerStub {
   container: { x: number; y: number }
   getWorldPosition: ReturnType<typeof vi.fn>
   playAttack: ReturnType<typeof vi.fn>
+  getAimDirection: ReturnType<typeof vi.fn>
   takeDamage: ReturnType<typeof vi.fn>
 }
 
@@ -329,6 +330,7 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     container: { x: 0, y: 0 },
     getWorldPosition: vi.fn(() => ({ x: 0, y: 0 })),
     playAttack: vi.fn(),
+    getAimDirection: vi.fn(() => ({ x: 1, y: 0 })),
     takeDamage: vi.fn(),
   }
   return { ...base, ...overrides }

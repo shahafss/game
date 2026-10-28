@@ -68,3 +68,40 @@ describe("ItemTooltip options", () => {
     expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
   })
 })
+
+// Feature 014 T005 (FR-008): drop options first (◆), then stone options (✧).
+describe("ItemTooltip drop options", () => {
+  const dropOptions = [{ kind: "atkPct" as const, value: 7 }]
+  const options = [{ kind: "freezeChance" as const, value: 3 }]
+  const mountWith = (extra: object): VueWrapper =>
+    mount(ItemTooltip, { props: { item: { ...buildItem("plate_helm"), ...extra }, left: 0, top: 0 } })
+
+  it("renders the drop group before the stone group", () => {
+    mountedWrapper = mountWith({ dropOptions, options })
+
+    const drop = mountedWrapper.get('[data-testid="item-drop-options"]')
+    expect(drop.text()).toContain("Drop options")
+    expect(drop.text()).toContain("◆")
+    expect(mountedWrapper.get('[data-testid="item-options"]').text()).toContain("✧")
+    const html = mountedWrapper.html()
+    expect(html.indexOf("item-drop-options")).toBeLessThan(html.indexOf('data-testid="item-options"'))
+  })
+
+  it("renders only the group the item has", () => {
+    mountedWrapper = mountWith({ dropOptions })
+    expect(mountedWrapper.find('[data-testid="item-drop-options"]').exists()).toBe(true)
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
+    mountedWrapper.unmount()
+
+    mountedWrapper = mountWith({ options })
+    expect(mountedWrapper.find('[data-testid="item-drop-options"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(true)
+  })
+
+  it("renders neither group for an item without options", () => {
+    mountedWrapper = mountTooltip("plate_helm")
+
+    expect(mountedWrapper.find('[data-testid="item-drop-options"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
+  })
+})
