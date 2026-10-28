@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest"
 import {
   BOSS_WAVE_COMPANY_SHARE,
   BREAK_DURATION_MS,
+  ENEMY_ARCHETYPE_STATS,
+  ENEMY_HP_MULTIPLIER,
   ENEMY_START_STAGE,
   HARD_INTERVAL_MIN_MS,
   HARD_INTERVAL_MULTIPLIER,
@@ -11,7 +13,8 @@ import {
   SPAWN_INTERVAL_FLOOR_MS,
   STAGE_COUNT_CAP,
   STAGE_COUNT_GROWTH,
-  STAGE_HP_DAMAGE_GROWTH,
+  STAGE_DAMAGE_GROWTH,
+  STAGE_HP_GROWTH,
   STAGE_SPEED_CAP,
   STAGE_SPEED_GROWTH,
   buildWaveDefinition,
@@ -20,7 +23,8 @@ import {
   scaleEnemyStats,
   spawnBatchSize,
   stageCountMultiplier,
-  stageStatMultiplier,
+  stageDamageScale,
+  stageHpScale,
 } from "@/data/waves.config"
 import type { WaveDefinition } from "@/data/waves.config"
 import { STAGE_COUNT, waveCountForStage } from "@/data/stages.config"
@@ -44,7 +48,9 @@ describe("spawn rule constants", () => {
   it("has the stage scaling constants of research R2", () => {
     expect(STAGE_COUNT_GROWTH).toBe(0.04)
     expect(STAGE_COUNT_CAP).toBe(2.5)
-    expect(STAGE_HP_DAMAGE_GROWTH).toBe(1.06)
+    expect(STAGE_HP_GROWTH).toBe(1.0372)
+    expect(STAGE_DAMAGE_GROWTH).toBe(1.06)
+    expect(ENEMY_HP_MULTIPLIER).toBe(88 / 12)
     expect(STAGE_SPEED_GROWTH).toBe(0.005)
     expect(STAGE_SPEED_CAP).toBe(1.2)
     expect(HARD_MAX_BOSSES).toBe(5)
@@ -240,14 +246,14 @@ describe("stage count multiplier", () => {
 describe("scaleEnemyStats", () => {
   it("matches the old per-wave curve on stage 1", () => {
     expect(scaleEnemyStats("grunt", 1, 1)).toEqual({
-      hp: 12,
+      hp: 88,
       damage: 6,
       moveSpeed: 70,
       xpValue: 1,
       goldValue: 1,
     })
     expect(scaleEnemyStats("grunt", 10, 1)).toEqual({
-      hp: Math.round(12 * Math.pow(1.15, 9)),
+      hp: Math.round(88 * Math.pow(1.15, 9)),
       damage: Math.round(6 * Math.pow(1.15, 9)),
       moveSpeed: Math.round(70 * Math.pow(1.05, 9)),
       xpValue: 1,
@@ -255,10 +261,30 @@ describe("scaleEnemyStats", () => {
     })
   })
 
-  it("raises HP and damage by 1.06 per stage before rounding", () => {
+  it("has the base HP of feature 014 (x 88 / 12, rounded per archetype)", () => {
+    const baseHp = Object.fromEntries(
+      (["grunt", "runner", "brute", "caster", "elite", "boss"] as const).map((archetype) => [
+        archetype,
+        ENEMY_ARCHETYPE_STATS[archetype].hp,
+      ])
+    )
+    expect(baseHp).toEqual({
+      grunt: 88,
+      runner: 59,
+      brute: 293,
+      caster: 147,
+      elite: 880,
+      boss: 8800,
+    })
+  })
+
+  it("raises HP by 1.0372 per stage (stage 20 = 2x stage 1) and damage by 1.06 (feature 014, FR-013)", () => {
+    expect(stageHpScale(1)).toBe(1)
+    expect(stageDamageScale(1)).toBe(1)
+    expect(stageHpScale(20) / stageHpScale(1)).toBeCloseTo(2.0, 2)
     for (let stageNumber = 1; stageNumber < STAGE_COUNT; stageNumber++) {
-      expect(stageStatMultiplier(stageNumber + 1)).toBeGreaterThan(stageStatMultiplier(stageNumber))
-      expect(stageStatMultiplier(stageNumber + 1) / stageStatMultiplier(stageNumber)).toBeCloseTo(
+      expect(stageHpScale(stageNumber + 1) / stageHpScale(stageNumber)).toBeCloseTo(1.0372, 10)
+      expect(stageDamageScale(stageNumber + 1) / stageDamageScale(stageNumber)).toBeCloseTo(
         1.06,
         10
       )
@@ -270,7 +296,6 @@ describe("scaleEnemyStats", () => {
         expect(next.damage).toBeGreaterThanOrEqual(current.damage)
       }
     }
-    expect(stageStatMultiplier(1)).toBe(1)
   })
 
   it("raises speed by 0.5% per stage up to x1.2 at stage 41", () => {
@@ -281,7 +306,7 @@ describe("scaleEnemyStats", () => {
 
   it("applies the same rule to bosses and leaves xp and gold unchanged", () => {
     const boss = scaleEnemyStats("boss", 10, 30)
-    expect(boss.hp).toBe(Math.round(1200 * Math.pow(1.15, 9) * Math.pow(1.06, 29)))
+    expect(boss.hp).toBe(Math.round(8800 * Math.pow(1.15, 9) * Math.pow(1.0372, 29)))
     expect(boss.damage).toBe(Math.round(35 * Math.pow(1.15, 9) * Math.pow(1.06, 29)))
     expect(boss.xpValue).toBe(25)
     expect(boss.goldValue).toBe(200)
@@ -321,9 +346,7 @@ describe("spawn interval", () => {
       wave,
       quantity: difficulty === "hard" ? normalQuantity * 5 : normalQuantity,
       spawnIntervalMs:
-        difficulty === "hard"
-          ? Math.max(60, Math.round(normalInterval * 0.4))
-          : normalInterval,
+        difficulty === "hard" ? Math.max(60, Math.round(normalInterval * 0.4)) : normalInterval,
       composition: [],
       isEliteWave: isElite,
       isBossWave: isBoss,
@@ -353,7 +376,10 @@ describe("spawn interval", () => {
           const definition = effectiveWaveDefinition(stageNumber, wave, difficulty)
           const reference = referenceDefinition(wave, difficulty)
           const ratio = spawnTime(definition) / spawnTime(reference)
-          expect(Math.abs(ratio - 1), `stage ${stageNumber} wave ${wave} ${difficulty}`).toBeLessThan(0.15)
+          expect(
+            Math.abs(ratio - 1),
+            `stage ${stageNumber} wave ${wave} ${difficulty}`
+          ).toBeLessThan(0.15)
           expect(definition.spawnIntervalMs).toBeGreaterThanOrEqual(SPAWN_INTERVAL_FLOOR_MS)
           smallestInterval = Math.min(smallestInterval, definition.spawnIntervalMs)
         }

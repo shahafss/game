@@ -196,4 +196,8 @@ export const DEFAULT_DIFFICULTY: Difficulty = "normal"
 export interface HeroProgressionEntry {
   xp: number
   level: number
+  /** Unspent passive points of this hero (derived by the server, feature 014). */
+  passivePoints: number
+  /** Highest stage this hero has cleared, 0 = none (feature 014). */
+  highestClearedStage: number
 }

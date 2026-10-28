@@ -5,6 +5,7 @@ import type { ApiResult } from "@/api/client"
 import { clearState, useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { usePlayerActions } from "@/composables/usePlayerActions"
+import { xpForLevel } from "@/data/heroes.config"
 import { playerMessageFor } from "@/data/playerMessages"
 import { toItemId, toStageId } from "@/types/ids"
 import type { ActionResultDto, ApiErrorCode, PlayerActionResponse, PlayerStateDto } from "@/types/api"
@@ -204,32 +205,32 @@ describe("upgrade, dismantle and unlock", () => {
     expect(game.state.gold).toBe(12)
   })
 
-  it("unlockSkillNode sends the selected hero and the node, and waits", async () => {
-    seedPlayerState({ selectedHeroId: "mage", passivePoints: 3 })
+  it("rankUpSkillNode sends the selected hero and the node, and waits", async () => {
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: xpForLevel(4) } })
     const reply = deferred()
     sendActionMock.mockReturnValue(reply.promise)
     const game = useGameState()
 
-    const pendingOutcome = usePlayerActions().unlockSkillNode("vitality_1")
-    expect(game.state.skillTree.mage?.vitality_1).toBeUndefined()
+    const pendingOutcome = usePlayerActions().rankUpSkillNode("vitality")
+    expect(game.state.skillTree.mage?.vitality).toBeUndefined()
     reply.resolve(
       success(
         buildPlayerStateDto({
           selectedHeroId: "mage",
-          passivePoints: 2,
-          skillTree: { mage: { vitality_1: true } },
+          heroXp: { mage: xpForLevel(4) },
+          skillTree: { mage: { vitality: 1 } },
         })
       )
     )
     await pendingOutcome
 
     expect(calls()[0].action).toEqual({
-      type: "unlockSkillNode",
+      type: "rankUpSkillNode",
       heroId: "mage",
-      nodeId: "vitality_1",
+      nodeId: "vitality",
     })
-    expect(game.state.skillTree.mage?.vitality_1).toBe(true)
-    expect(game.state.passivePoints).toBe(2)
+    expect(game.state.skillTree.mage?.vitality).toBe(1)
+    expect(game.state.heroProgression.mage.passivePoints).toBe(2)
   })
 
   it("keeps the state and returns the refusal's text when the server refuses", async () => {
@@ -729,7 +730,7 @@ describe("while not online", () => {
     const outcomes = await Promise.all([
       actions.upgradeItem(toItemId("sword")),
       actions.dismantleItem(toItemId("sword")),
-      actions.unlockSkillNode("node-1"),
+      actions.rankUpSkillNode("node-1"),
       actions.equip(toItemId("sword"), "warrior"),
       actions.selectHero("mage"),
       actions.selectStage(toStageId("stage_2")),
@@ -1297,7 +1298,7 @@ describe("a run on another device", () => {
       actions.selectHero("mage"),
       actions.selectStage(toStageId("stage_2")),
       actions.selectDifficulty("hard"),
-      actions.unlockSkillNode("node-1"),
+      actions.rankUpSkillNode("node-1"),
       actions.upgradeItem(sword.id),
       actions.dismantleItem(sword.id),
     ])
@@ -1316,7 +1317,7 @@ describe("a run on another device", () => {
     await actions.equip(toItemId("sword"), "warrior")
     await actions.selectHero("mage")
     await actions.selectStage(toStageId("stage_2"))
-    await actions.unlockSkillNode("node-1")
+    await actions.rankUpSkillNode("node-1")
     await actions.upgradeItem(toItemId("sword"))
 
     for (const scope of ["equipment", "hero", "stage", "skills", "upgrade"] as const) {

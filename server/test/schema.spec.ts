@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { sql } from "drizzle-orm"
 import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
@@ -188,16 +188,15 @@ describe("player-state schema invariants (feature 007)", () => {
     overrides: {
       gold?: number
       diamonds?: number
-      passivePoints?: number
       highestWave?: number
     } = {}
   ) {
     return testDb.db.execute(
-      sql`INSERT INTO player_states (account_id, gold, diamonds, passive_points, highest_wave,
+      sql`INSERT INTO player_states (account_id, gold, diamonds, highest_wave,
             selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
             hero_progression, skill_tree, updated_at)
           VALUES (${accountId}, ${overrides.gold ?? 0}, ${overrides.diamonds ?? 0},
-            ${overrides.passivePoints ?? 0}, ${overrides.highestWave ?? 0},
+            ${overrides.highestWave ?? 0},
             'warrior', 'stage_1', 'normal', '["stage_1"]'::jsonb, '{}'::jsonb, '{}'::jsonb, ${NOW})`
     )
   }
@@ -278,7 +277,6 @@ describe("player-state schema invariants (feature 007)", () => {
     it.each([
       ["gold", { gold: -1 }],
       ["diamonds", { diamonds: -1 }],
-      ["passive_points", { passivePoints: -1 }],
       ["highest_wave", { highestWave: -1 }],
     ])("rejects a negative %s", async (_column, overrides) => {
       const accountId = await insertGuest()
@@ -297,6 +295,16 @@ describe("player-state schema invariants (feature 007)", () => {
       }
     )
 
+    // Feature 014 T008: points are per hero and derived, so the shared balance column is gone
+    // (migration 0006).
+    it("has no passive_points column any more", async () => {
+      const result = await testDb.db.execute(
+        sql`SELECT column_name FROM information_schema.columns
+            WHERE table_name = 'player_states' AND column_name = 'passive_points'`
+      )
+      expect(result.rows).toHaveLength(0)
+    })
+
     it("has a version that starts at 0 and cannot be null (T069)", async () => {
       const accountId = await insertGuest()
       await insertState(accountId)
@@ -312,10 +320,10 @@ describe("player-state schema invariants (feature 007)", () => {
       const accountId = await insertGuest()
       await expectViolation(
         testDb.db.execute(
-          sql`INSERT INTO player_states (account_id, gold, diamonds, passive_points, highest_wave,
+          sql`INSERT INTO player_states (account_id, gold, diamonds, highest_wave,
                 selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
                 hero_progression, skill_tree, updated_at)
-              VALUES (${accountId}, 0, 0, 0, 0, 'warrior', 'stage_1', 'nightmare',
+              VALUES (${accountId}, 0, 0, 0, 'warrior', 'stage_1', 'nightmare',
                 '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, ${NOW})`
         ),
         CHECK_VIOLATION
@@ -329,10 +337,10 @@ describe("player-state schema invariants (feature 007)", () => {
       expect((result.rows[0] as { progressed_at: Date | null }).progressed_at).toBeNull()
       await expectViolation(
         testDb.db.execute(
-          sql`INSERT INTO player_states (account_id, gold, diamonds, passive_points, highest_wave,
+          sql`INSERT INTO player_states (account_id, gold, diamonds, highest_wave,
                 selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
                 hero_progression, skill_tree)
-              VALUES (${await insertGuest()}, 0, 0, 0, 0, 'warrior', 'stage_1', 'normal',
+              VALUES (${await insertGuest()}, 0, 0, 0, 'warrior', 'stage_1', 'normal',
                 '[]'::jsonb, '{}'::jsonb, '{}'::jsonb)`
         ),
         NOT_NULL_VIOLATION
@@ -390,6 +398,29 @@ describe("player-state schema invariants (feature 007)", () => {
       const updated = await testDb.db.execute(sql`SELECT options FROM items`)
       expect((updated.rows[0] as { options: unknown }).options).toEqual([
         { kind: "atkPct", value: 7 },
+      ])
+    })
+
+    // Feature 014 T003: drop options default to an empty list and live in their own column.
+    it("defaults drop_options to an empty list (jsonb, not null) and keeps stored ones", async () => {
+      const accountId = await insertGuest()
+      await insertItem(accountId)
+      const column = await testDb.db.execute(
+        sql`SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = 'items' AND column_name = 'drop_options'`
+      )
+      expect(column.rows[0]).toMatchObject({ data_type: "jsonb", is_nullable: "NO" })
+      expect(String((column.rows[0] as { column_default: string }).column_default)).toContain(
+        "'[]'"
+      )
+      const result = await testDb.db.execute(sql`SELECT drop_options FROM items`)
+      expect((result.rows[0] as { drop_options: unknown }).drop_options).toEqual([])
+
+      await testDb.db.execute(
+        sql`UPDATE items SET drop_options = '[{"kind":"hpPct","value":9}]'::jsonb`
+      )
+      const updated = await testDb.db.execute(sql`SELECT drop_options FROM items`)
+      expect((updated.rows[0] as { drop_options: unknown }).drop_options).toEqual([
+        { kind: "hpPct", value: 9 },
       ])
     })
 
@@ -587,11 +618,46 @@ describe("player-state schema invariants (feature 007)", () => {
     })
   })
 
-  describe("migration 0004 (feature 012)", () => {
-    const drizzleDirectory = join(__dirname, "..", "drizzle")
+  // feature 014 T013
+  describe("runs.xp_factor", () => {
+    const insertRunWithXpFactor = (accountId: string, factor: number) =>
+      testDb.db.execute(
+        sql`INSERT INTO runs (account_id, status, hero_id, loadout, stage_id, difficulty, seed,
+              device_key, dev, started_at, last_activity_at, xp_factor)
+            VALUES (${accountId}, 'ended', 'warrior', '{}'::jsonb, 'stage_1', 'normal',
+              '00112233445566778899aabbccddeeff', ${randomUUID()}, false, ${NOW}, ${NOW}, ${factor})`
+      )
 
-    // Applies the migration files 0000 to 0003 first, then 0004, the way a deployed database
-    // gets them, so old balances exist when 0004 runs.
+    it("is a double precision column, not null, default 1", async () => {
+      const accountId = await insertGuest()
+      await insertRun(accountId)
+      const result = await testDb.db.execute(sql`SELECT xp_factor FROM runs`)
+      expect(result.rows[0]).toMatchObject({ xp_factor: 1 })
+      const column = await testDb.db.execute(
+        sql`SELECT data_type, is_nullable FROM information_schema.columns
+            WHERE table_name = 'runs' AND column_name = 'xp_factor'`
+      )
+      expect(column.rows[0]).toMatchObject({ data_type: "double precision", is_nullable: "NO" })
+    })
+
+    it("refuses 0.05 and 1.5 and accepts the bounds", async () => {
+      const accountId = await insertGuest()
+      await expectViolation(insertRunWithXpFactor(accountId, 0.05), CHECK_VIOLATION)
+      await expectViolation(insertRunWithXpFactor(accountId, 1.5), CHECK_VIOLATION)
+      await insertRunWithXpFactor(accountId, 0.1)
+      await insertRunWithXpFactor(accountId, 1)
+      expect(await count("runs")).toBe(2)
+    })
+  })
+
+  describe("migration replay (features 012 and 014)", () => {
+    const drizzleDirectory = join(__dirname, "..", "drizzle")
+    // Database dumps taken right before 0004 and right before 0006, with no player data yet.
+    let before0004: Blob
+    let before0006: Blob
+
+    // Applies the migration files whose tag starts with the prefix, the way a deployed database
+    // gets them.
     const applyMigration = async (client: PGlite, prefix: string): Promise<void> => {
       const journal = JSON.parse(
         readFileSync(join(drizzleDirectory, "meta", "_journal.json"), "utf8")
@@ -604,10 +670,30 @@ describe("player-state schema invariants (feature 007)", () => {
       }
     }
 
-    it("writes off old balances with one materials_reset entry and starts materials empty", async () => {
+    const loadDump = async (dump: Blob): Promise<PGlite> => {
+      const client = new PGlite({ loadDataDir: dump })
+      await client.waitReady
+      return client
+    }
+
+    // Replays 0000 to 0005 once for both tests (each test used to replay them on its own and
+    // hit the 5 s timeout under full-suite load). The explicit hook timeout gives that one replay
+    // room on a loaded machine.
+    beforeAll(async () => {
       const client = new PGlite()
       try {
         for (const prefix of ["0000", "0001", "0002", "0003"]) await applyMigration(client, prefix)
+        before0004 = await client.dumpDataDir("none")
+        for (const prefix of ["0004", "0005"]) await applyMigration(client, prefix)
+        before0006 = await client.dumpDataDir("none")
+      } finally {
+        await client.close()
+      }
+    }, 30_000)
+
+    it("writes off old balances with one materials_reset entry and starts materials empty", async () => {
+      const client = await loadDump(before0004)
+      try {
         const insertAccount = async (
           scrolls: number,
           enhancementStones: number,
@@ -659,6 +745,58 @@ describe("player-state schema invariants (feature 007)", () => {
         await client.close()
       }
     })
+
+    it("writes off passive points with one progress_reset entry and resets hero data", async () => {
+      const client = await loadDump(before0006)
+      try {
+        const insertAccount = async (passivePoints: number): Promise<string> => {
+          const account = await client.query<{ id: string }>(
+            `INSERT INTO accounts (kind, created_at) VALUES ('guest', '${NOW}') RETURNING id`
+          )
+          const id = account.rows[0].id
+          await client.exec(
+            `INSERT INTO player_states (account_id, gold, diamonds, passive_points, highest_wave,
+               selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
+               hero_progression, skill_tree, updated_at)
+             VALUES ('${id}', 0, 0, ${passivePoints}, 0, 'warrior', 'stage_1', 'normal',
+               '["stage_1"]'::jsonb, '{"warrior":{"xp":4200}}'::jsonb,
+               '{"warrior":{"vitality_1":true}}'::jsonb, '${NOW}')`
+          )
+          return id
+        }
+        const withPoints = await insertAccount(7)
+        const withoutPoints = await insertAccount(0)
+
+        await applyMigration(client, "0006")
+
+        const entries = await client.query<Record<string, unknown>>(
+          `SELECT * FROM ledger_entries WHERE reason = 'progress_reset' ORDER BY id`
+        )
+        expect(entries.rows).toHaveLength(1)
+        expect(entries.rows[0]).toMatchObject({
+          account_id: withPoints,
+          passive_points_delta: -7,
+          gold_delta: 0,
+          diamonds_delta: 0,
+          details: { feature: "014" },
+        })
+        expect(entries.rows.map((row) => row.account_id)).not.toContain(withoutPoints)
+        const states = await client.query<Record<string, unknown>>(
+          `SELECT hero_progression, skill_tree FROM player_states`
+        )
+        expect(states.rows).toHaveLength(2)
+        for (const row of states.rows) {
+          expect(row).toMatchObject({ hero_progression: {}, skill_tree: {} })
+        }
+        const columns = await client.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_name = 'player_states' AND column_name = 'passive_points'`
+        )
+        expect(columns.rows).toHaveLength(0)
+      } finally {
+        await client.close()
+      }
+    })
   })
 
   describe("ledger_entries", () => {
@@ -676,6 +814,7 @@ describe("player-state schema invariants (feature 007)", () => {
         "enhance",
         "reset_options",
         "materials_reset",
+        "progress_reset",
       ]) {
         await insertLedger(accountId, { reason })
       }
@@ -692,8 +831,8 @@ describe("player-state schema invariants (feature 007)", () => {
         await insertLedger(accountId, { itemChange, itemId: randomUUID() })
       }
       // Feature 011 added two reasons (enhance, reset_options) and two item changes; 012 added
-      // materials_reset.
-      expect(await count("ledger_entries")).toBe(19)
+      // materials_reset; 014 added progress_reset.
+      expect(await count("ledger_entries")).toBe(20)
     })
 
     it("keeps the three history delta columns, defaulting to 0", async () => {

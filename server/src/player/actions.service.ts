@@ -14,12 +14,17 @@ import { ROLL_SOURCE } from "./roll-source"
 import type { RollSource } from "./roll-source"
 import { applyEquip, applyUnequip } from "@/data/equipment.rules"
 import type { HeroEquipment } from "@/data/equipment.rules"
-import { getHeroConfig } from "@/data/heroes.config"
+import { getHeroConfig, heroLevelFromXp } from "@/data/heroes.config"
 import { scrollMaterialFor } from "@/data/materials.rules"
-import { canUnlockNode } from "@/data/passiveSkills.rules"
+import { availablePassivePoints, canRankUpNode } from "@/data/passiveSkills.rules"
 import { getStageById } from "@/data/stages.config"
 import { getUpgradeStep } from "@/data/upgrade.config"
-import { hasOptions, isEnhanceable, rollItemOptions } from "@/data/itemOptions.rules"
+import {
+  hasDropOptions,
+  hasOptions,
+  isEnhanceable,
+  rollItemOptions,
+} from "@/data/itemOptions.rules"
 import { applyUpgradeRoll, dismantle } from "@/data/upgrade.rules"
 import type { ActionResultDto, PlayerActionResponse } from "@/types/api"
 import { toItemId } from "@/types/ids"
@@ -118,8 +123,8 @@ export class ActionsService {
         return this.selectStage(tx, state, action.stageId)
       case "selectDifficulty":
         return this.selectDifficulty(tx, state.accountId, action.difficulty)
-      case "unlockSkillNode":
-        return this.unlockSkillNode(tx, state, requestId, action.heroId, action.nodeId)
+      case "rankUpSkillNode":
+        return this.rankUpSkillNode(tx, state, requestId, action.heroId, action.nodeId)
       case "upgradeItem":
         return this.upgradeItem(tx, state, requestId, action.itemId)
       case "dismantleItem":
@@ -247,7 +252,7 @@ export class ActionsService {
 
   // ── Passive skill tree ───────────────────────────────────────────────────────────────────────
 
-  private async unlockSkillNode(
+  private async rankUpSkillNode(
     tx: Database,
     state: StateRow,
     requestId: string,
@@ -256,31 +261,36 @@ export class ActionsService {
   ): Promise<ActionResultDto> {
     if (!getHeroConfig(heroId)) return apiError(400, "INVALID_ACTION", "Unknown hero.")
     const heroTree = state.skillTree[heroId] ?? {}
-    const check = canUnlockNode(heroTree, state.passivePoints, nodeId)
+    const level = heroLevelFromXp(state.heroProgression[heroId]?.xp ?? 0)
+    const check = canRankUpNode(heroTree, availablePassivePoints(level, heroTree), nodeId)
     if (!check.ok) {
       switch (check.reason) {
         case "unknown":
           return apiError(400, "INVALID_ACTION", "Unknown skill node.")
-        case "unlocked":
+        case "maxed":
+          return apiError(409, "NODE_MAXED", "The skill node is already at max rank.")
+        case "fork_locked":
+          return apiError(409, "NODE_FORK_LOCKED", "The skill node is locked by an earlier choice.")
         case "prerequisites":
-          return apiError(409, "NODE_LOCKED", "The skill node cannot be unlocked.")
+          return apiError(409, "NODE_LOCKED", "The skill node cannot be ranked up yet.")
         case "points":
           return apiError(409, "NOT_ENOUGH_POINTS", "Not enough passive points.")
       }
     }
 
+    const rank = (heroTree[nodeId] ?? 0) + 1
+    // No balance changes: a hero's points are derived from level and ranks (feature 014, R7).
     await this.ledger.record(tx, [
       {
         accountId: state.accountId,
         reason: "skill_node",
-        passivePointsDelta: -check.cost,
         requestId,
-        details: { heroId, nodeId },
+        details: { heroId, nodeId, rank },
       },
     ])
     await tx
       .update(playerStates)
-      .set({ skillTree: { ...state.skillTree, [heroId]: { ...heroTree, [nodeId]: true } } })
+      .set({ skillTree: { ...state.skillTree, [heroId]: { ...heroTree, [nodeId]: rank } } })
       .where(eq(playerStates.accountId, state.accountId))
     return { kind: "ok" }
   }
@@ -355,7 +365,9 @@ export class ActionsService {
         goldDelta: -outcome.spent.gold,
         diamondsDelta: -outcome.spent.diamonds,
         materials:
-          outcome.spent.scrolls > 0 ? { [outcome.spent.scrollMaterial]: -outcome.spent.scrolls } : {},
+          outcome.spent.scrolls > 0
+            ? { [outcome.spent.scrollMaterial]: -outcome.spent.scrolls }
+            : {},
         itemId: row.id,
         itemChange,
         requestId,
@@ -407,6 +419,7 @@ export class ActionsService {
           rarity: row.rarity,
           level: row.level,
           ...(hasOptions(item) ? { options: item.options } : {}),
+          ...(hasDropOptions(item) ? { dropOptions: item.dropOptions } : {}),
         },
       },
     ])
@@ -444,7 +457,11 @@ export class ActionsService {
       return apiError(409, "NOT_ENOUGH_STONES", "You need an Enhancement Stone.")
     }
 
-    const { options, rolls } = rollItemOptions(this.rollSource)
+    // A stone never rolls a kind the item's drop options already have (feature 014).
+    const { options, rolls } = rollItemOptions(
+      this.rollSource,
+      (item.dropOptions ?? []).map((option) => option.kind)
+    )
     await this.ledger.record(tx, [
       {
         accountId,

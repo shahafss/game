@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm"
 import { afterEach, describe, expect, it } from "vitest"
 import type { Test } from "supertest"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
-import { items, ledgerEntries, runClaims, runs } from "../src/db/schema"
+import { items, ledgerEntries, playerStates, runClaims, runs } from "../src/db/schema"
 import { DEV_MAX_AMOUNT } from "../src/dev/dev.dto"
 import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
@@ -90,7 +90,6 @@ describe("dev tools", () => {
         const response = await post("/dev/player/grant", {
           gold: 500,
           diamonds: 40,
-          passivePoints: 3,
           heroXp: { warrior: 2500 },
           items: [
             { baseId: weaponBaseId, rarity: "rare", level: 2 },
@@ -103,8 +102,12 @@ describe("dev tools", () => {
         const state = response.body as PlayerStateDto
         expect(state.gold).toBe(500)
         expect(state.diamonds).toBe(40)
-        expect(state.passivePoints).toBe(3)
-        expect(state.heroProgression.warrior).toEqual({ xp: 2500, level: heroLevelFromXp(2500) })
+        expect(state.heroProgression.warrior).toEqual({
+          xp: 2500,
+          level: heroLevelFromXp(2500),
+          passivePoints: heroLevelFromXp(2500) - 1,
+          highestClearedStage: 0,
+        })
         expect(state.unlockedStages).toContain(STAGE_2)
         expect(state.inventory.map((item) => [item.baseId, item.rarity, item.level])).toEqual([
           [weaponBaseId, "rare", 2],
@@ -118,9 +121,19 @@ describe("dev tools", () => {
         expect(devRows.length).toBeGreaterThan(0)
         expect(devRows.reduce((total, row) => total + row.goldDelta, 0)).toBe(500)
         expect(devRows.reduce((total, row) => total + row.diamondsDelta, 0)).toBe(40)
-        expect(devRows.reduce((total, row) => total + row.passivePointsDelta, 0)).toBe(3)
+        expect(devRows.reduce((total, row) => total + row.passivePointsDelta, 0)).toBe(0)
         expect(devRows.filter((row) => row.itemChange === "created")).toHaveLength(2)
       }, 60_000)
+
+      // feature 014: points are derived from hero levels, so the grant has no passivePoints field.
+      it("refuses a passivePoints field with 400", async () => {
+        await open(withDevTools)
+
+        const response = await post("/dev/player/grant", { passivePoints: 3 })
+
+        expect(response.status).toBe(400)
+        expect(((await getState()) as PlayerStateDto).heroProgression).toEqual({})
+      })
 
       // feature 013 (FR-001): unlockStages takes up to 50 ids (was 20)
       it("accepts all 50 stage ids in unlockStages and refuses 51 entries", async () => {
@@ -201,6 +214,39 @@ describe("dev tools", () => {
         expect(stored.options).toEqual(state.inventory[0].options)
       }, 60_000)
 
+      // Feature 014 T003: the dev grant can create an item with drop options.
+      it("stores the drop options of a granted item and carries them in the state", async () => {
+        await open(withDevTools)
+
+        const response = await post("/dev/player/grant", {
+          items: [
+            {
+              baseId: weaponBaseId,
+              rarity: "rare",
+              dropOptions: [
+                { kind: "lifesteal", value: 1 },
+                { kind: "atkPct", value: 7 },
+              ],
+              options: [{ kind: "hpPct", value: 5 }],
+            },
+            { baseId: armorBaseId, rarity: "common" },
+          ],
+        })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+        const state = response.body as PlayerStateDto
+        expect(state.inventory[0].dropOptions).toEqual([
+          { kind: "lifesteal", value: 1 },
+          { kind: "atkPct", value: 7 },
+        ])
+        expect("dropOptions" in state.inventory[1]).toBe(false)
+        const [stored] = await testApp.db
+          .select()
+          .from(items)
+          .where(eq(items.id, state.inventory[0].id))
+        expect(stored.dropOptions).toEqual(state.inventory[0].dropOptions)
+      }, 60_000)
+
       it("adds to hero XP already there and an empty body still increases the version once", async () => {
         await open(withDevTools)
         await post("/dev/player/grant", { heroXp: { warrior: 1000 } })
@@ -214,6 +260,21 @@ describe("dev tools", () => {
         const empty = await post("/dev/player/grant", {})
         expect(empty.status).toBe(200)
         expect((empty.body as PlayerStateDto).version).toBe(state.version + 1)
+      })
+
+      // feature 014 T013: a hero row keeps its other fields when XP is granted
+      it("keeps the hero's highest cleared stage when XP is granted", async () => {
+        await open(withDevTools)
+        await testApp.db
+          .update(playerStates)
+          .set({ heroProgression: { warrior: { xp: 10, highestClearedStage: 7 } } })
+          .where(eq(playerStates.accountId, session.accountId))
+
+        const response = await post("/dev/player/grant", { heroXp: { warrior: 500 } })
+
+        const state = response.body as PlayerStateDto
+        expect(state.heroProgression.warrior.xp).toBe(510)
+        expect(state.heroProgression.warrior.highestClearedStage).toBe(7)
       })
 
       it.each([
@@ -279,6 +340,71 @@ describe("dev tools", () => {
             ],
           },
         ],
+        [
+          "more than 3 drop options",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                dropOptions: [
+                  { kind: "atkPct", value: 5 },
+                  { kind: "hpPct", value: 5 },
+                  { kind: "defPct", value: 5 },
+                  { kind: "critDmg", value: 5 },
+                ],
+              },
+            ],
+          },
+        ],
+        [
+          "two drop options of the same kind",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                dropOptions: [
+                  { kind: "atkPct", value: 5 },
+                  { kind: "atkPct", value: 6 },
+                ],
+              },
+            ],
+          },
+        ],
+        [
+          "a drop option value above its cap",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                dropOptions: [{ kind: "atkPct", value: 31 }],
+              },
+            ],
+          },
+        ],
+        [
+          "drop options on a ring",
+          {
+            items: [
+              { baseId: ringBaseId, rarity: "rare", dropOptions: [{ kind: "atkPct", value: 5 }] },
+            ],
+          },
+        ],
+        [
+          "a drop option kind the item's stone options have",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                options: [{ kind: "atkPct", value: 5 }],
+                dropOptions: [{ kind: "atkPct", value: 6 }],
+              },
+            ],
+          },
+        ],
         ["an unknown hero", { heroXp: { nobody: 100 } }],
         ["an unknown stage", { unlockStages: ["stage_99"] }],
       ])(
@@ -311,7 +437,6 @@ describe("dev tools", () => {
           gold: 900,
           diamonds: 25,
           materials: { scroll_medium: 6, enhancement_stone: 7, purity_stone: 3 },
-          passivePoints: 4,
           heroXp: { warrior: 3000 },
           items: [
             { baseId: weaponBaseId, rarity: "rare" },
@@ -319,6 +444,11 @@ describe("dev tools", () => {
           ],
           unlockStages: [STAGE_2],
         })
+        // feature 014: the reset also clears hero progression and skill trees.
+        await testApp.db
+          .update(playerStates)
+          .set({ skillTree: { warrior: { vitality: 2 } } })
+          .where(eq(playerStates.accountId, session.accountId))
         const granted = await getState()
         const equip = await authorized(
           testApp.http.post("/player/actions").send({

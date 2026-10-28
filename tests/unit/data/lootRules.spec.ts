@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
+import { ENHANCEABLE_SLOTS } from "@/data/itemOptions.config"
 import { EQUIP_SLOTS } from "@/types/item"
 import type { EquipSlot, Rarity } from "@/types/item"
 // The rules moved from src/game/systems/LootSystem.ts (feature 007 T008). These expectations were
@@ -40,11 +41,17 @@ interface Sequence extends Rng {
   consumed: () => number
 }
 
+// Feature 014 T002 (reason: "a chest draws the drop option chance last, on every chest"): a
+// sequence ends with one 0.99 draw, a miss of the 3% drop option chance, so the sequences written
+// before feature 014 keep their meaning. The consumed counts of chest tests grew by 1.
+const DROP_OPTION_MISS = 0.99
+
 const sequence = (values: number[]): Sequence => {
+  const drawn = [...values, DROP_OPTION_MISS]
   let index = 0
   const rng = () => {
-    if (index >= values.length) throw new Error("random sequence exhausted")
-    return values[index++]
+    if (index >= drawn.length) throw new Error("random sequence exhausted")
+    return drawn[index++]
   }
   return Object.assign(rng, { consumed: () => index })
 }
@@ -129,7 +136,7 @@ describe("rollChestLoot — boss chest (feature 013: a gear chance, at most one 
       diamonds: 6, // floor(10 * 0.5 + 0.5 * 3) = 6
       scrollRank: null, // 0.99 misses the scroll hit
     })
-    expect(rng.consumed()).toBe(8)
+    expect(rng.consumed()).toBe(9)
   })
 
   it("holds no item on a miss and still gives the same gold and diamonds", () => {
@@ -140,7 +147,7 @@ describe("rollChestLoot — boss chest (feature 013: a gear chance, at most one 
     expect(rewards.items).toEqual([])
     expect(rewards.gold).toBe(330)
     expect(rewards.diamonds).toBe(6)
-    expect(rng.consumed()).toBe(8)
+    expect(rng.consumed()).toBe(9)
   })
 
   it("gives at least 1 diamond at wave 1", () => {
@@ -206,10 +213,10 @@ describe("rollChestLoot — scrolls from the budget (feature 012 T014)", () => {
     expect(rollFor(2, half - 1e-9).scrollRank).not.toBeNull()
   })
 
-  it("draws the rank last: a miss consumes 3 numbers after the diamonds, a hit 4", () => {
+  it("draws the rank last: a miss consumes 3 numbers after the diamonds, a hit 4 (plus the drop option chance, feature 014)", () => {
     for (const wave of [10, 20, 30]) {
-      expect(rollWith(wave, [0.99, 0.99, 0.99]).consumed).toBe(5 + 3)
-      expect(rollWith(wave, [0, 0.99, 0.99, 0.5]).consumed).toBe(5 + 4)
+      expect(rollWith(wave, [0.99, 0.99, 0.99]).consumed).toBe(5 + 3 + 1)
+      expect(rollWith(wave, [0, 0.99, 0.99, 0.5]).consumed).toBe(5 + 4 + 1)
     }
   })
 
@@ -398,7 +405,7 @@ describe("rollChestLoot — draw order and the gear chance (feature 013 T008, SC
     expect(roll.items).toEqual([{ baseId: CLOTH_HOOD, rarity: "legendary" }])
     expect(roll.gold).toBe(330) // round((20 + 80 + 0.5 * 20) * 3)
     expect(roll.diamonds).toBe(6) // floor(5 + 0.5 * 3)
-    expect(rng.consumed()).toBe(8)
+    expect(rng.consumed()).toBe(9)
   })
 
   it("holds an item iff draw 1 is below chestGearChance(wave), and draws the same on a miss", () => {
@@ -412,8 +419,8 @@ describe("rollChestLoot — draw order and the gear chance (feature 013 T008, SC
       expect(miss.items).toEqual([])
       expect(miss.gold).toBe(hit.gold)
       expect(miss.diamonds).toBe(hit.diamonds)
-      expect(hitRng.consumed()).toBe(8)
-      expect(missRng.consumed()).toBe(8)
+      expect(hitRng.consumed()).toBe(9)
+      expect(missRng.consumed()).toBe(9)
     }
   })
 
@@ -423,7 +430,7 @@ describe("rollChestLoot — draw order and the gear chance (feature 013 T008, SC
       const rng = sequence([gearDraw, 0.5, 0.5, 0.5, 0.5, 0.0, 0.99, 0.99, 0.5])
       const roll = rollChestLoot(10, rng, scales, 1, 1)
       expect(roll.scrollRank).not.toBeNull()
-      expect(rng.consumed()).toBe(9)
+      expect(rng.consumed()).toBe(10)
     }
   })
 
@@ -440,7 +447,7 @@ describe("rollChestLoot — draw order and the gear chance (feature 013 T008, SC
     expect(withoutForce.items).toEqual([])
     expect(forced.items).toEqual([{ baseId: CLOTH_HOOD, rarity: "common" }])
     expect(forced.gold).toBe(withoutForce.gold)
-    expect(forceRng.consumed()).toBe(8)
+    expect(forceRng.consumed()).toBe(9)
   })
 })
 
@@ -1336,7 +1343,7 @@ describe("boss chest draw counts (feature 013 T008)", () => {
 
   for (const seed of seeds) {
     for (const wave of [10, 20, 30]) {
-      it(`seed ${seed.slice(0, 8)} wave ${wave} consumes 8 draws, 9 on a scroll hit`, () => {
+      it(`seed ${seed.slice(0, 8)} wave ${wave} consumes 9 draws, 10 on a scroll hit`, () => {
         for (let index = 0; index < 20; index++) {
           const next = createRng(deriveSeed(seed, "chest:" + index)).next
           let consumed = 0
@@ -1345,7 +1352,7 @@ describe("boss chest draw counts (feature 013 T008)", () => {
             return next()
           }
           const roll = rollChestLoot(wave, counting, scalesOf(1), 1, 1)
-          expect(consumed).toBe(roll.scrollRank === null ? 8 : 9)
+          expect(consumed).toBe(roll.scrollRank === null ? 9 : 10)
         }
       })
     }
@@ -1447,4 +1454,94 @@ describe("gear drop base golden values (feature 013 T006)", () => {
       expect(bases).toEqual(expectedBases)
     })
   }
+})
+
+// Feature 014 T002 (research R1-R3; FR-001-FR-004, SC-001): a boss chest's gear item on an
+// enhanceable slot has a 3% chance of 1-3 permanent drop options. The chance number is drawn last
+// on every chest, so everything drawn before it (the feature 013 golden values) is unchanged.
+describe("boss chest drop options (feature 014 T002)", () => {
+  const SEED = "0123456789abcdef0123456789abcdef"
+  const CHEST_COUNT = 200_000
+  const baseDrawCount = (scrollRank: ScrollRank | null): number => (scrollRank === null ? 8 : 9)
+
+  const rollWith = (index: number, forceGear: boolean) => {
+    const next = createRng(deriveSeed(SEED, "chest:" + index)).next
+    let consumed = 0
+    const counting: Rng = () => {
+      consumed++
+      return next()
+    }
+    const roll = rollChestLoot(10, counting, scalesOf(1), 1, 1, forceGear)
+    return { roll, consumed }
+  }
+
+  it("gives 3% of forced-gear chests drop options, split 65/27/8 over 1, 2 and 3", () => {
+    let withOptions = 0
+    let enhanceableChests = 0
+    const byCount = [0, 0, 0, 0]
+    for (let index = 0; index < CHEST_COUNT; index++) {
+      const { roll } = rollWith(index, true)
+      const dropOptions = roll.items[0].dropOptions
+      if (!ENHANCEABLE_SLOTS.includes(ITEM_CATALOG[roll.items[0].baseId].slot)) {
+        expect(dropOptions).toBeUndefined()
+        continue
+      }
+      enhanceableChests++
+      if (dropOptions) {
+        withOptions++
+        byCount[dropOptions.length]++
+      }
+    }
+    const share = (withOptions / enhanceableChests) * 100
+    expect(Math.abs(share - 3)).toBeLessThan(0.3)
+    expect(Math.abs((byCount[1] / withOptions) * 100 - 65)).toBeLessThan(2)
+    expect(Math.abs((byCount[2] / withOptions) * 100 - 27)).toBeLessThan(2)
+    expect(Math.abs((byCount[3] / withOptions) * 100 - 8)).toBeLessThan(2)
+  })
+
+  it("never gives an amulet or a ring drop options", () => {
+    let seen = 0
+    for (let index = 0; index < 5000 && seen < 50; index++) {
+      const { roll } = rollWith(index, true)
+      if (ENHANCEABLE_SLOTS.includes(ITEM_CATALOG[roll.items[0].baseId].slot)) continue
+      seen++
+      expect(roll.items[0].dropOptions).toBeUndefined()
+    }
+    expect(seen).toBeGreaterThan(10)
+  })
+
+  it("draws the chance number but never rolls options for a chest without an item", () => {
+    let seen = 0
+    for (let index = 0; index < 200; index++) {
+      const { roll, consumed } = rollWith(index, false)
+      if (roll.items.length > 0) continue
+      seen++
+      expect(consumed).toBe(baseDrawCount(roll.scrollRank) + 1)
+    }
+    expect(seen).toBeGreaterThan(10)
+  })
+
+  it("makes 1 more draw than feature 013, and 1 + 2 x count more when it rolls options", () => {
+    let withOptions = 0
+    for (let index = 0; index < CHEST_COUNT && withOptions < 20; index++) {
+      const { roll, consumed } = rollWith(index, true)
+      const dropOptions = roll.items[0].dropOptions
+      const base = baseDrawCount(roll.scrollRank) + 1
+      if (dropOptions) {
+        withOptions++
+        expect(consumed).toBe(base + 1 + 2 * dropOptions.length)
+      } else {
+        expect(consumed).toBe(base)
+      }
+    }
+    expect(withOptions).toBe(20)
+  })
+
+  it("never gives a regular or elite gear drop drop options", () => {
+    for (let index = 0; index < 2000; index++) {
+      const rng = createRng(deriveSeed(SEED, "drop:" + index)).next
+      expect(rollGearDrop(rng, "regular", 10).dropOptions).toBeUndefined()
+      expect(rollGearDrop(rng, "elite", 10).dropOptions).toBeUndefined()
+    }
+  })
 })

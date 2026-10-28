@@ -80,3 +80,64 @@ describe("StageCard stage number", () => {
     expect(wrapper.find('[data-testid="stage-card-stage_7"]').exists()).toBe(true)
   })
 })
+
+// Feature 014 T014 (FR-010, contracts/ui.md "Stage card"): one row per hero with a cleared mark
+// and the share of XP that hero would earn on this stage.
+describe("StageCard hero XP rows", () => {
+  const rowOf = (wrapper: VueWrapper, heroId: string) =>
+    wrapper.get(`[data-testid="stage-hero-xp-${heroId}"]`)
+
+  const seedCleared = (warrior: number, archer = 0, mage = 0): void => {
+    seedPlayerState({
+      unlockedStages: STAGES.slice(0, 12).map((stage) => stage.id),
+      heroProgression: {
+        warrior: { xp: 0, level: 1, passivePoints: 0, highestClearedStage: warrior },
+        archer: { xp: 0, level: 1, passivePoints: 0, highestClearedStage: archer },
+        mage: { xp: 0, level: 1, passivePoints: 0, highestClearedStage: mage },
+      },
+    })
+  }
+
+  it("shows the Warrior (cleared 12) on stage 8 with a mark and 56%, the others at 100% without", () => {
+    seedCleared(12)
+
+    const wrapper = mountCard(8)
+
+    expect(rowOf(wrapper, "warrior").text()).toContain("✓")
+    expect(rowOf(wrapper, "warrior").text()).toContain("XP 56%")
+    expect(rowOf(wrapper, "archer").text()).toContain("XP 100%")
+    expect(rowOf(wrapper, "archer").text()).not.toContain("✓")
+    expect(rowOf(wrapper, "mage").text()).toContain("XP 100%")
+    expect(rowOf(wrapper, "mage").text()).not.toContain("✓")
+  })
+
+  it("marks a hero that cleared exactly this stage and shows 100%", () => {
+    seedCleared(0, 8)
+
+    const wrapper = mountCard(8)
+
+    expect(rowOf(wrapper, "archer").text()).toContain("✓")
+    expect(rowOf(wrapper, "archer").text()).toContain("XP 100%")
+  })
+
+  it("lists the three heroes by name", () => {
+    seedCleared(0)
+
+    const wrapper = mountCard(1)
+
+    expect(wrapper.findAll('[data-testid^="stage-hero-xp-"]')).toHaveLength(3)
+    expect(rowOf(wrapper, "mage").text()).toContain("Mage")
+  })
+
+  it("leaves the material line as it was", () => {
+    seedCleared(12)
+    seedPlayerState({
+      unlockedStages: ALL_FIVE,
+      heroProgression: {
+        warrior: { xp: 0, level: 1, passivePoints: 0, highestClearedStage: 12 },
+      },
+    })
+
+    expect(mountCard(2).get(FACTOR_TESTID).text()).toBe("Material drops 75%")
+  })
+})

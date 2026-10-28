@@ -139,6 +139,9 @@ describe("HTTP plumbing", () => {
     "ITEM_NOT_ENHANCEABLE",
     "ITEM_ALREADY_ENHANCED",
     "ITEM_NOT_ENHANCED",
+    // Feature 014 T008
+    "NODE_MAXED",
+    "NODE_FORK_LOCKED",
   ])("passes the %s error code through unchanged", async (code) => {
     const response = await testApp.http.get(`/__test/coded/${code}`)
     expect(response.status).toBe(409)

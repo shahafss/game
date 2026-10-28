@@ -6,7 +6,7 @@ import { colors, fontSize, radius, shadow, spacing } from "@/styles/tokens"
 import { Button } from "@/components/shared/Button"
 import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
 import { ItemCard } from "@/components/meta/ItemCard"
-import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
+import { ItemOptionGroups } from "@/components/meta/ItemOptionsList"
 import { useGameState } from "@/composables/useGameState"
 import { useEnhancement } from "@/composables/useEnhancement"
 import type {
@@ -17,9 +17,14 @@ import type {
 } from "@/composables/useEnhancement"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useDevTools } from "@/composables/useDevTools"
-import { ITEM_OPTIONS, OPTION_COUNT_CHANCES, formatItemOption } from "@/data/itemOptions.config"
+import {
+  DROP_OPTION_CHANCE,
+  ITEM_OPTIONS,
+  OPTION_COUNT_CHANCES,
+  formatItemOption,
+} from "@/data/itemOptions.config"
 import type { ItemOptionDefinition } from "@/data/itemOptions.config"
-import { hasOptions, isEnhanceable } from "@/data/itemOptions.rules"
+import { hasDropOptions, hasOptions, isEnhanceable } from "@/data/itemOptions.rules"
 
 const BLOCKED_REASONS: Partial<Record<EnhanceErrorReason, string>> = {
   "no-stone": "You need an Enhancement Stone.",
@@ -28,16 +33,21 @@ const BLOCKED_REASONS: Partial<Record<EnhanceErrorReason, string>> = {
 }
 
 const RESET_BLOCKED_REASONS: Partial<Record<ResetErrorReason, string>> = {
-  "no-options": "This item has no options.",
+  "no-options": "This item has no stone options",
   "no-purity-stone": "You need a Purity Stone.",
   // Jewelry: the Enhance reason above already says it; it is not repeated under Reset.
 }
 
 const RESET_CONFIRM_MESSAGE =
-  "Reset this item? All of its options are lost and one Purity Stone is used."
+  "Reset this item? Its stone options are lost and one Purity Stone is used."
 
 const NOTHING_TO_ENHANCE =
   "Nothing to enhance: jewelry can't take stones, and enhanced items need a reset first."
+
+const DROP_OPTIONS_STAY_NOTE =
+  "Drop options stay; a stone never rolls an option the item already has."
+
+const DROP_OPTION_CHANCE_NOTE = `Boss chest gear has a ${Math.round(DROP_OPTION_CHANCE * 100)}% chance to come with 1–3 drop options.`
 
 const EQUAL_CHANCE_NOTE =
   "Each option is equally likely (1 in 12, never twice on one item); values are random within the range."
@@ -173,6 +183,7 @@ export const EnhanceAnvil = defineComponent({
       const canEnhance = previewValue?.canEnhance === true
 
       const itemOptions = item?.options ?? []
+      const excludedKinds = (item?.dropOptions ?? []).map((option) => option.kind)
 
       return (
         <>
@@ -200,9 +211,12 @@ export const EnhanceAnvil = defineComponent({
               <div class={sectionStyle}>
                 <span class={sectionTitleStyle}>Options</span>
                 <div data-testid="enhance-item-options">
-                  {hasOptions(item) ? (
-                    <ItemOptionsList options={item.options} testId="enhance-item-options-list" />
-                  ) : (
+                  <ItemOptionGroups
+                    dropOptions={item.dropOptions}
+                    options={item.options}
+                    stoneTestId="enhance-item-options-list"
+                  />
+                  {!hasOptions(item) && !hasDropOptions(item) && (
                     <span class={mutedLineStyle}>No options yet</span>
                   )}
                 </div>
@@ -226,6 +240,9 @@ export const EnhanceAnvil = defineComponent({
                     `${index + 1} ${index === 0 ? "option" : "options"} ${percentText(chance)}`
                 ).join(" · ")}
               </span>
+              <span class={noteStyle} data-testid="drop-option-chance">
+                {DROP_OPTION_CHANCE_NOTE}
+              </span>
             </div>
 
             <div class={sectionStyle}>
@@ -233,11 +250,18 @@ export const EnhanceAnvil = defineComponent({
               <div data-testid="enhance-option-list">
                 <ul class={optionListStyle}>
                   {ITEM_OPTIONS.map((definition) => (
-                    <li key={definition.kind} class={optionRowStyle}>
+                    <li
+                      key={definition.kind}
+                      class={
+                        excludedKinds.includes(definition.kind) ? excludedRowStyle : optionRowStyle
+                      }
+                      data-excluded={excludedKinds.includes(definition.kind) ? "true" : undefined}
+                    >
                       {optionRangeLine(definition)}
                     </li>
                   ))}
                 </ul>
+                {excludedKinds.length > 0 && <p class={noteStyle}>{DROP_OPTIONS_STAY_NOTE}</p>}
                 <p class={noteStyle}>{EQUAL_CHANCE_NOTE}</p>
               </div>
             </div>
@@ -325,6 +349,7 @@ export const EnhanceAnvil = defineComponent({
                   </li>
                 ))}
               </ul>
+              {excludedKinds.length > 0 && <p class={noteStyle}>Drop options are kept.</p>}
             </ConfirmDialog>
           )}
         </>
@@ -425,6 +450,13 @@ const optionListStyle = css({
 const optionRowStyle = css({
   fontSize: fontSize.xs,
   color: colors.text,
+})
+
+const excludedRowStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+  opacity: 0.5,
+  textDecoration: "line-through",
 })
 
 const noteStyle = css({

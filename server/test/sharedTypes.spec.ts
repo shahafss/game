@@ -51,7 +51,7 @@ describe("shared client types", () => {
       | "selectHero"
       | "selectStage"
       | "selectDifficulty"
-      | "unlockSkillNode"
+      | "rankUpSkillNode"
       | "upgradeItem"
       | "dismantleItem"
       // Feature 011 T007 added the enhance action and its result.

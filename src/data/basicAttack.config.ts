@@ -23,9 +23,14 @@ export interface BasicAttackStats {
   piercing: number
   /** Sweep arc in degrees (SWORD/PUNCH). 360 = full circle. Ignored by BOW/STAFF. */
   arcDeg: number
-  /** Knockback impulse applied to enemies hit by SWORD/PUNCH. Ignored by BOW/STAFF. */
+  /** Knockback distance in px for enemies hit by SWORD/PUNCH (0 = no push). Ignored by BOW/STAFF. */
   knockback: number
 }
+
+/** How far a sword hit slides a regular enemy away from the hero. */
+export const SWORD_KNOCKBACK_DISTANCE_PX = 24
+/** How long (game time) the slide lasts; the enemy neither chases nor attacks meanwhile. */
+export const SWORD_KNOCKBACK_DURATION_MS = 120
 
 /**
  * Tunable defaults for each weapon archetype. Damage values are intentionally
@@ -36,11 +41,11 @@ export const BASIC_ATTACK_CONFIG: Readonly<Record<WeaponType, BasicAttackStats>>
   sword: {
     cooldownMs: 700,
     damageMultiplier: 1.5,
-    range: 140,
+    range: 90,
     count: 1,
     piercing: 0,
-    arcDeg: 130,
-    knockback: 320,
+    arcDeg: 90,
+    knockback: SWORD_KNOCKBACK_DISTANCE_PX,
   },
   bow: {
     cooldownMs: 1000,
@@ -67,7 +72,7 @@ export const BASIC_ATTACK_CONFIG: Readonly<Record<WeaponType, BasicAttackStats>>
     count: 1,
     piercing: 0,
     arcDeg: 90,
-    knockback: 180,
+    knockback: 0,
   },
 })
 

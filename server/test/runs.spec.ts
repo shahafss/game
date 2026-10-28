@@ -583,6 +583,50 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
     })
   })
 
+  // Feature 014 T013 (research R6): the hero's replay XP factor is decided at the start.
+  describe("xp factor", () => {
+    const setHeroes = async (
+      heroProgression: Record<string, { xp: number; highestClearedStage?: number }>,
+      selectedHeroId: string
+    ): Promise<void> => {
+      await testApp.db
+        .update(playerStates)
+        .set({
+          heroProgression,
+          selectedHeroId,
+          unlockedStages: ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5", "stage_6", "stage_7", "stage_8", "stage_9"].map(toStageId),
+        })
+        .where(eq(playerStates.accountId, session.accountId))
+    }
+
+    it("stores and returns the selected hero's factor (Warrior cleared 12, stage 8: 0.5625)", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 12 } }, "warrior")
+
+      const body = await started({ stageId: "stage_8" })
+
+      expect(body.xpFactor).toBeCloseTo(0.5625, 12)
+      expect((await runRow(body.runId)).xpFactor).toBeCloseTo(0.5625, 12)
+    })
+
+    it("gives a hero that cleared nothing the factor 1, whatever the others cleared", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 12 } }, "archer")
+
+      const body = await started({ stageId: "stage_8" })
+
+      expect(body.xpFactor).toBe(1)
+      expect((await runRow(body.runId)).xpFactor).toBe(1)
+    })
+
+    it("leaves the material factor as it was, following the player's unlocks", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 12 } }, "warrior")
+
+      const body = await started({ stageId: "stage_8" })
+
+      // Stages 1-9 are unlocked: stage 8 is within the free window of the material factor.
+      expect(body.materialFactor).toBe(1)
+    })
+  })
+
   // Feature 012 T013 (research R17, FR-005c): the below-frontier factor is decided at the start.
   describe("material factor", () => {
     const FIVE_STAGES = ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5"].map(toStageId)
@@ -886,7 +930,6 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(after).toMatchObject({
         gold: before.gold,
         diamonds: before.diamonds,
-        passivePoints: before.passivePoints,
         highestWave: before.highestWave,
       })
       expect(after.inventory).toEqual(before.inventory)

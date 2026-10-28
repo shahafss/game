@@ -70,6 +70,8 @@ describe("http layer", () => {
       "ITEM_NOT_FOUND",
       "ITEM_IN_RUN",
       "NODE_LOCKED",
+      "NODE_MAXED",
+      "NODE_FORK_LOCKED",
       "STAGE_LOCKED",
       "MAX_LEVEL",
       "INVALID_ACTION",

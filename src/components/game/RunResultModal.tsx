@@ -16,6 +16,7 @@ import {
   zIndex,
   rarityPalette,
 } from "@/styles/tokens"
+import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 
 /**
  * RunResultModal — full-screen post-run summary.
@@ -110,6 +111,7 @@ export const RunResultModal = defineComponent({
       }))
       const enhancementStones = materials.enhancement_stone ?? 0
       const purityStones = materials.purity_stone ?? 0
+      // One passive point per level gained, for that hero (feature 014).
       const passivePointsEarned = dto.passivePointsEarned
       const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
       const unlocked = dto.newlyUnlockedStageIds.map(
@@ -134,12 +136,25 @@ export const RunResultModal = defineComponent({
               </div>
             </div>
 
+            {/* ── Hero XP (feature 014): the share is shown only when below 100% ── */}
+            {dto.heroXp > 0 && (
+              <span class={xpLineStyle} data-testid="run-result-xp">
+                {`+${dto.heroXp} XP`}
+                {dto.xpFactor < 1 ? ` (${Math.round(dto.xpFactor * 100)}%)` : ""}
+              </span>
+            )}
+
             {/* ── Level up ── */}
             {levelUpTo !== null && (
               <div class={levelUpSectionStyle} data-testid="run-result-level-up">
                 <span class={levelUpLabelStyle}>Level up!</span>
                 <span class={levelUpValueStyle} data-testid="run-result-new-level">
                   Lv.{levelUpTo}
+                </span>
+                <span class={levelUpLineStyle} data-testid="run-result-level-line">
+                  Level {dto.levelBefore} → {dto.levelAfter}
+                  {passivePointsEarned > 0 &&
+                    ` · +${passivePointsEarned} passive ${passivePointsEarned === 1 ? "point" : "points"}`}
                 </span>
               </div>
             )}
@@ -186,13 +201,6 @@ export const RunResultModal = defineComponent({
                     <span class={currencyLabelStyle}>Purity Stone ×{purityStones}</span>
                   </div>
                 )}
-                {passivePointsEarned > 0 && (
-                  <div class={currencyChipStyle("#d4a548")}>
-                    <span class={currencyIconStyle}>✦</span>
-                    <span class={currencyValueStyle}>+{passivePointsEarned}</span>
-                    <span class={currencyLabelStyle}>Skill Pts</span>
-                  </div>
-                )}
               </div>
 
               {/* Items */}
@@ -205,6 +213,7 @@ export const RunResultModal = defineComponent({
                         <span class={itemRarityStyle(pal.fg)}>{rarityLabel[item.rarity]}</span>
                         <span class={itemNameStyle}>{item.baseId.replace(/_/g, " ")}</span>
                         <span class={itemSlotStyle}>{item.slot}</span>
+                        <ItemOptionsList options={item.dropOptions} variant="drop" />
                       </div>
                     )
                   })}
@@ -367,6 +376,7 @@ const waveCountStyle = css({
 
 const levelUpSectionStyle = css({
   display: "flex",
+  flexWrap: "wrap" as const,
   alignItems: "center",
   justifyContent: "center",
   gap: spacing.md,
@@ -389,6 +399,21 @@ const levelUpValueStyle = css({
   fontSize: fontSize.lg,
   fontWeight: 900,
   color: colors.text,
+})
+
+const levelUpLineStyle = css({
+  flexBasis: "100%",
+  textAlign: "center" as const,
+  fontSize: fontSize.sm,
+  fontWeight: 700,
+  color: colors.textMuted,
+})
+
+const xpLineStyle = css({
+  textAlign: "center" as const,
+  fontSize: fontSize.sm,
+  fontWeight: 700,
+  color: colors.textMuted,
 })
 
 const sectionStyle = css({

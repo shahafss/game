@@ -17,7 +17,7 @@ import {
 } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { computeCharacterStats, useCharacterStats } from "@/composables/useCharacterStats"
-import { HERO_CONFIGS, MAX_HERO_LEVEL, XP_PER_HERO_LEVEL } from "@/data/heroes.config"
+import { HERO_CONFIGS, MAX_HERO_LEVEL, xpForLevel } from "@/data/heroes.config"
 import { STAT_KEYS } from "@/types/character"
 import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
 import { toItemId, toStageId } from "@/types/ids"
@@ -108,14 +108,15 @@ describe("applyServerState", () => {
       gold: 120,
       diamonds: 7,
       materials: { scroll_low: 4 },
-      passivePoints: 3,
       highestWave: 9,
       selectedHeroId: "mage",
       selectedStageId: toStageId("stage_2"),
       selectedDifficulty: "hard",
       unlockedStages: [toStageId("stage_1"), toStageId("stage_2")],
-      heroProgression: { mage: { xp: 2400, level: 3 } },
-      skillTree: { mage: { vitality_1: true } },
+      heroProgression: {
+        mage: { xp: 2400, level: 6, passivePoints: 3, highestClearedStage: 2 },
+      },
+      skillTree: { mage: { vitality: 2 } },
       inventory: [sword],
       heroEquipment: { mage: { weapon: sword.id } },
       hasProgress: true,
@@ -127,14 +128,19 @@ describe("applyServerState", () => {
     expect(state.gold).toBe(120)
     expect(state.diamonds).toBe(7)
     expect(state.materials.scroll_low).toBe(4)
-    expect(state.passivePoints).toBe(3)
+    expect(state).not.toHaveProperty("passivePoints")
     expect(state.highestWave).toBe(9)
     expect(state.selectedHeroId).toBe("mage")
     expect(state.selectedStage).toBe("stage_2")
     expect(state.selectedDifficulty).toBe("hard")
     expect(state.unlockedStages).toEqual(["stage_1", "stage_2"])
-    expect(state.heroProgression.mage).toEqual({ xp: 2400, level: 3 })
-    expect(state.skillTree.mage?.vitality_1).toBe(true)
+    expect(state.heroProgression.mage).toEqual({
+      xp: 2400,
+      level: 6,
+      passivePoints: 3,
+      highestClearedStage: 2,
+    })
+    expect(state.skillTree.mage?.vitality).toBe(2)
     expect(state.inventory).toEqual([sword])
     expect(state.heroEquipment.mage?.weapon).toBe(sword.id)
     expect(state.hasProgress).toBe(true)
@@ -276,6 +282,20 @@ describe("applyServerState", () => {
     expect(game.isItemLocked(toItemId("item-2"))).toBe(true)
   })
 
+  // feature 014: a hero the server has no entry for starts at level 1 with nothing earned.
+  it("heroProgressOf answers the defaults for a hero without an entry", () => {
+    seedPlayerState({ heroXp: { mage: 500 } })
+    const game = useGameState()
+
+    expect(game.heroProgressOf("archer")).toEqual({
+      xp: 0,
+      level: 1,
+      passivePoints: 0,
+      highestClearedStage: 0,
+    })
+    expect(game.heroProgressOf("mage").xp).toBe(500)
+  })
+
   it("marks the state ready", () => {
     clearState()
     expect(useGameState().isReady.value).toBe(false)
@@ -289,7 +309,7 @@ describe("applyServerState", () => {
     seedPlayerState({
       inventory: [makeWeapon("gone")],
       heroEquipment: { warrior: { weapon: toItemId("gone") } },
-      skillTree: { warrior: { vitality_1: true } },
+      skillTree: { warrior: { vitality: 1 } },
     })
 
     applyServerState(buildPlayerStateDto())
@@ -297,7 +317,7 @@ describe("applyServerState", () => {
     const { state } = useGameState()
     expect(state.inventory).toEqual([])
     expect(state.heroEquipment.warrior?.weapon).toBeUndefined()
-    expect(state.skillTree.warrior?.vitality_1).toBeUndefined()
+    expect(state.skillTree.warrior?.vitality).toBeUndefined()
   })
 
   it("does not notify subscribers again for a state it already has", async () => {
@@ -721,7 +741,7 @@ describe("run-side writers", () => {
   })
 
   it("clearState empties the hero progression", () => {
-    seedPlayerState({ heroXp: { warrior: 3000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(4) } })
     clearState()
     expect(useGameState().state.heroProgression).toEqual({})
   })
@@ -762,7 +782,7 @@ describe("snapshot stats with hero level", () => {
       for (let level = 1; level <= MAX_HERO_LEVEL; level++) {
         seedPlayerState({
           selectedHeroId: heroId,
-          heroXp: { [heroId]: (level - 1) * XP_PER_HERO_LEVEL },
+          heroXp: { [heroId]: xpForLevel(level) },
         })
         const stats = snapshotStats()
         for (const key of STAT_KEYS) {
@@ -775,7 +795,7 @@ describe("snapshot stats with hero level", () => {
 
   it("raises only HP and DEF for a level 4 Warrior", () => {
     const levelOne = snapshotStats()
-    seedPlayerState({ heroXp: { warrior: 3000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(4) } })
     const levelFour = snapshotStats()
     expect(levelFour.hp).toBe(levelOne.hp + 24)
     expect(levelFour.def).toBeCloseTo(levelOne.def + 1.5, 6)
@@ -794,7 +814,7 @@ describe("snapshot stats with hero level", () => {
   })
 
   it("includes the Archer's own level bonus after switching hero", () => {
-    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: 3000 } })
+    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: xpForLevel(4) } })
     const archer = HERO_CONFIGS.find((config) => config.id === "archer")
     const levelOne = computeCharacterStats({
       heroId: "archer",
@@ -817,7 +837,7 @@ describe("snapshot stats with hero level", () => {
       equipped: {},
       heroBaseStats: mage?.baseStats,
     })
-    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: 60000 } })
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: 2_000_000 } })
     const stats = snapshotStats()
     expect(stats.hp).toBeCloseTo(levelOne.hp + 98, 6)
     expect(stats.atk).toBeCloseTo(levelOne.atk + 49, 6)
@@ -831,12 +851,12 @@ describe("snapshot stats with hero level", () => {
       selectedHeroId: "mage",
       inventory: [weapon],
       heroEquipment: { mage: { weapon: weapon.id } },
-      skillTree: { mage: { vitality_1: true } },
+      skillTree: { mage: { vitality: 1 } },
     }
     seedPlayerState(mageState)
     const levelOneHp = snapshotStats().hp
 
-    seedPlayerState({ ...mageState, heroXp: { mage: 4000 } }) // level 5
+    seedPlayerState({ ...mageState, heroXp: { mage: xpForLevel(5) } }) // level 5
 
     const runStats = snapshotStats()
     expect(useCharacterStats().stats.value).toEqual(runStats)

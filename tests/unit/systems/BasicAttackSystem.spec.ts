@@ -26,7 +26,6 @@ const makeSystem = (
   const scene = createSceneStub()
   const player = {
     ...createPlayerStub(playerOverrides),
-    container: { scaleX: 1 }, // MeleeCleave reads this for facing direction
     addRunBonus: vi.fn(),
     def: 0,
     moveSpeed: 200,

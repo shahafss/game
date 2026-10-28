@@ -21,6 +21,23 @@ export class InputAdapter {
   } | null
   private readonly keyboard: Phaser.Input.Keyboard.KeyboardPlugin | null
   private readonly unsubJoystick: () => void
+  private readonly canvas: HTMLCanvasElement | null
+
+  /**
+   * A context menu swallows the key-up of a held key, so Phaser would keep the key down. Clears the
+   * keys on any context menu, and suppresses the menu over the game canvas while a run is active.
+   * (A window blur already resets the keys inside Phaser's KeyboardPlugin; a hidden tab does not,
+   * so that case is handled by onVisibilityChange.)
+   */
+  private readonly onContextMenu = (event: Event): void => {
+    this.keyboard?.resetKeys()
+    if (this.canvas && event.target === this.canvas) event.preventDefault()
+  }
+
+  /** A hidden tab swallows the key-ups, and Phaser only pauses its loop, so clear the keys here. */
+  private readonly onVisibilityChange = (): void => {
+    if (document.hidden) this.keyboard?.resetKeys()
+  }
 
   constructor(scene: Phaser.Scene) {
     const keyboard = scene.input.keyboard
@@ -43,6 +60,10 @@ export class InputAdapter {
     // Phaser's captures are global (they call preventDefault on the page) and survive the scene,
     // so the lobby holds none: the account forms need space, the arrows and the letters.
     keyboard?.clearCaptures()
+
+    this.canvas = scene.game?.canvas ?? null
+    window.addEventListener("contextmenu", this.onContextMenu)
+    document.addEventListener("visibilitychange", this.onVisibilityChange)
 
     this.unsubJoystick = phaserBridge.on("cmd:apply-joystick", (event) => {
       this.joystick.x = event.x
@@ -100,6 +121,8 @@ export class InputAdapter {
 
   destroy(): void {
     this.keyboard?.clearCaptures()
+    window.removeEventListener("contextmenu", this.onContextMenu)
+    document.removeEventListener("visibilitychange", this.onVisibilityChange)
     this.unsubJoystick()
   }
 }

@@ -100,6 +100,10 @@ export type ApiErrorCode =
   /** the item was granted by the account's active run and can't be used until the run is over */
   | "ITEM_IN_RUN"
   | "NODE_LOCKED"
+  /** the passive node is already at its max rank (feature 014) */
+  | "NODE_MAXED"
+  /** the node, or one above it, sits on a fork side the hero gave up (feature 014) */
+  | "NODE_FORK_LOCKED"
   | "STAGE_LOCKED"
   | "MAX_LEVEL"
   /** well-formed, but names something that does not exist in the game data */
@@ -127,10 +131,17 @@ export interface ApiErrorBody {
 
 // ─── Player state (feature 007, data-model.md "Shared types") ────────────────
 
-/** A hero's XP and its level, which the server always derives from the XP. */
+/**
+ * A hero's XP, its level and its unspent passive points, which the server derives (feature 014):
+ * the level from the XP, the points as `(level - 1) - sum of ranks`.
+ */
 export interface HeroProgressionDto {
   xp: number
   level: number
+  /** Unspent passive points of this hero; never negative. */
+  passivePoints: number
+  /** Highest stage this hero has cleared, 0 to 50; 0 = none. */
+  highestClearedStage: number
 }
 
 export interface ActiveRunRefDto {
@@ -156,16 +167,15 @@ export interface PlayerStateDto {
    * 0. The client derives inventory stacks from it (research R2).
    */
   materials: MaterialCounts
-  passivePoints: number
   highestWave: number
   selectedHeroId: string
   selectedStageId: StageId
   selectedDifficulty: Difficulty
   unlockedStages: StageId[]
-  /** heroId -> XP and derived level */
+  /** heroId -> XP, derived level, derived passive points and highest cleared stage */
   heroProgression: Record<string, HeroProgressionDto>
-  /** heroId -> nodeId -> unlocked */
-  skillTree: Record<string, Record<string, boolean>>
+  /** heroId -> nodeId -> rank (1 to the node's max rank; a missing node is rank 0) */
+  skillTree: Record<string, Record<string, number>>
   inventory: Item[]
   /** heroId -> slot -> itemId */
   heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
@@ -187,7 +197,7 @@ export type PlayerAction =
   | { type: "selectHero"; heroId: string }
   | { type: "selectStage"; stageId: StageId }
   | { type: "selectDifficulty"; difficulty: Difficulty }
-  | { type: "unlockSkillNode"; heroId: string; nodeId: string }
+  | { type: "rankUpSkillNode"; heroId: string; nodeId: string }
   | { type: "upgradeItem"; itemId: ItemId }
   | { type: "dismantleItem"; itemId: ItemId }
   | { type: "enhanceItem"; itemId: ItemId }
@@ -236,6 +246,8 @@ export interface StartRunResponse {
   state: PlayerStateDto
   /** Share of the material drops this run keeps (feature 012, research R17): 1 down to 0.1. */
   materialFactor: number
+  /** Share of the run's hero XP the selected hero keeps (feature 014, research R6): 1 down to 0.1. */
+  xpFactor: number
 }
 
 /** One piece of collected loot the game asks the server to grant. */
@@ -271,7 +283,10 @@ export interface EndRunRequest {
 export interface RunResultDto {
   outcome: RunEndOutcome
   survivedWaves: number
+  /** After the replay factor (`xpFactor`). */
   heroXp: number
+  /** Share of the run's hero XP the hero kept (feature 014): 1 down to 0.1. */
+  xpFactor: number
   killGold: number
   passivePointsEarned: number
   levelBefore: number
@@ -317,9 +332,14 @@ export interface DevGrantRequest {
   diamonds?: number
   /** Each count 0..DEV_MAX_AMOUNT; unknown keys are refused (feature 012). */
   materials?: MaterialCounts
-  passivePoints?: number
   heroXp?: Record<string, number>
-  items?: { baseId: string; rarity: Rarity; level?: number; options?: ItemOption[] }[]
+  items?: {
+    baseId: string
+    rarity: Rarity
+    level?: number
+    options?: ItemOption[]
+    dropOptions?: ItemOption[]
+  }[]
   unlockStages?: StageId[]
 }
 

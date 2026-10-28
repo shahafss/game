@@ -22,7 +22,7 @@ import { useUpgrade } from "@/composables/useUpgrade"
 import type { UpgradeResult } from "@/composables/useUpgrade"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { formatItemOption } from "@/data/itemOptions.config"
-import { hasOptions } from "@/data/itemOptions.rules"
+import { hasDropOptions, hasOptions } from "@/data/itemOptions.rules"
 import { scrollRankLabel, scrollRankRarity } from "@/data/materials.rules"
 
 export type UpgradeBannerFlavor = "success" | "failure-demoted" | "failure-held" | "error"
@@ -148,11 +148,11 @@ export const UpgradeAnvil = defineComponent({
       }
     )
 
-    // An enhanced item asks first (its options are lost); any other dismantles in one tap.
+    // An item with options asks first (they are lost); any other dismantles in one tap.
     const handleDismantleTap = (): void => {
       const item = currentItem.value
       if (!item) return
-      if (hasOptions(item)) confirmingDismantle.value = true
+      if (hasOptions(item) || hasDropOptions(item)) confirmingDismantle.value = true
       else void handleDismantle()
     }
 
@@ -313,13 +313,24 @@ export const UpgradeAnvil = defineComponent({
               }}
               onAccept={handleDismantleConfirmed}
             >
-              <ul class={confirmListStyle}>
-                {(item.options ?? []).map((option) => (
-                  <li key={option.kind} class={confirmLineStyle}>
-                    <span class={confirmMarkStyle}>✧</span> {formatItemOption(option)}
-                  </li>
-                ))}
-              </ul>
+              {hasDropOptions(item) && (
+                <ul class={confirmListStyle} data-testid="dismantle-confirm-drop-options">
+                  {(item.dropOptions ?? []).map((option) => (
+                    <li key={option.kind} class={confirmLineStyle}>
+                      <span class={confirmMarkStyle}>◆</span> {formatItemOption(option)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {hasOptions(item) && (
+                <ul class={confirmListStyle} data-testid="dismantle-confirm-options">
+                  {(item.options ?? []).map((option) => (
+                    <li key={option.kind} class={confirmLineStyle}>
+                      <span class={confirmMarkStyle}>✧</span> {formatItemOption(option)}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </ConfirmDialog>
           )}
         </>

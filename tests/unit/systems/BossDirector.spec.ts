@@ -392,6 +392,35 @@ describe("BossDirector chest items", () => {
     )
   })
 
+  // Feature 014 T004 (research R2): the item the chest spills carries the roll's drop options, so
+  // the run's copy matches what the server grants for the same seed and chest index.
+  it("passes the drop options of the roll to the spilled item", async () => {
+    const actual = await vi.importActual<typeof LootRules>("@/data/loot.rules")
+    const rollAt = (chestIndex: number) =>
+      actual.rollChestLoot(
+        10,
+        createRng(deriveSeed(TEST_RUN_SEED, "chest:" + chestIndex)).next,
+        MATERIAL_SCALES,
+        STAGE_NUMBER,
+        1
+      )
+    let chestIndex = 0
+    while (!rollAt(chestIndex).items[0]?.dropOptions) {
+      chestIndex++
+      if (chestIndex > 500_000) throw new Error("no chest index with drop options found")
+    }
+    const expectedDropOptions = rollAt(chestIndex).items[0].dropOptions
+    const { director, options, scene } = createHeldDirector(() => true, chestIndex)
+    vi.mocked(rollChestLoot).mockImplementation(actual.rollChestLoot)
+    director.setWave(10)
+
+    openChestAt(director, scene)
+
+    const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
+    expect(spilled).toHaveLength(1)
+    expect(spilled[0].dropOptions).toEqual(expectedDropOptions)
+  })
+
   // Feature 013 T014: the chest of stage 21's wave 20 rolls its materials with bossCount 2 (R6),
   // the same call the server makes for the same seed and index.
   it("passes the wave's boss count to rollChestLoot (stage 21 wave 20: 2)", async () => {

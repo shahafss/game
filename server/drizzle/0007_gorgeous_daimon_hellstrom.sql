@@ -1,0 +1,2 @@
+ALTER TABLE "runs" ADD COLUMN "xp_factor" double precision DEFAULT 1 NOT NULL;--> statement-breakpoint
+ALTER TABLE "runs" ADD CONSTRAINT "runs_xp_factor_check" CHECK ("runs"."xp_factor" >= 0.1 AND "runs"."xp_factor" <= 1);

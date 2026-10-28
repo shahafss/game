@@ -28,14 +28,13 @@ interface GameStateContainer {
   diamonds: number
   /** Scrolls by rank and the two stones; all six keys are always present (feature 012). */
   materials: Record<MaterialId, number>
-  passivePoints: number
   inventory: Item[]
   /** heroId → slot → itemId. Inventory is global; loadouts are per-hero. */
   heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
   selectedHeroId: string
   heroProgression: Record<string, HeroProgressionEntry>
-  /** heroId → nodeId → unlocked */
-  skillTree: Record<string, Record<string, boolean>>
+  /** heroId → nodeId → rank (feature 014) */
+  skillTree: Record<string, Record<string, number>>
   highestWave: number
   unlockedStages: StageId[]
   selectedStage: StageId
@@ -51,14 +50,13 @@ interface GameStateSnapshot {
   gold: number
   diamonds: number
   materials: Record<MaterialId, number>
-  passivePoints: number
   inventory: Item[]
   /** Current hero's equipped slots — kept flat for Phaser/bridge consumers. */
   equipped: Partial<Record<EquipSlot, ItemId>>
   heroEquipment: Record<string, Partial<Record<EquipSlot, ItemId>>>
   selectedHeroId: string
   heroProgression: Record<string, HeroProgressionEntry>
-  skillTree: Record<string, Record<string, boolean>>
+  skillTree: Record<string, Record<string, number>>
   highestWave: number
   stats: CharacterStats
   unlockedStages: StageId[]
@@ -82,7 +80,6 @@ const createBlankState = (): GameStateContainer => ({
   gold: 0,
   diamonds: 0,
   materials: blankMaterials(),
-  passivePoints: 0,
   inventory: [],
   heroEquipment: {},
   selectedHeroId: DEFAULT_HERO_ID,
@@ -141,7 +138,6 @@ const toSnapshot = (): GameStateSnapshot => {
     gold: state.gold,
     diamonds: state.diamonds,
     materials: { ...state.materials },
-    passivePoints: state.passivePoints,
     inventory,
     equipped,
     heroEquipment: { ...state.heroEquipment },
@@ -322,7 +318,6 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
     // Idempotent: a repeat of the same state touches nothing (Reactivity Hygiene).
     if (state.materials[material] !== count) state.materials[material] = count
   }
-  state.passivePoints = dto.passivePoints
   state.highestWave = dto.highestWave
   state.hasProgress = dto.hasProgress
 
@@ -528,6 +523,18 @@ const lockedItemIds = computed<ReadonlySet<ItemId>>(
 const isItemLocked = (itemId: ItemId): boolean => lockedItemIds.value.has(itemId)
 
 /**
+ * A hero's progression with the defaults of a hero the server has no entry for: XP 0, level 1,
+ * 0 passive points, no stage cleared (contracts/player-api.md).
+ */
+const heroProgressOf = (heroId: string): HeroProgressionEntry =>
+  state.heroProgression[heroId] ?? {
+    xp: 0,
+    level: 1,
+    passivePoints: 0,
+    highestClearedStage: 0,
+  }
+
+/**
  * True while an active run belongs to another device (FR-014b, R17): the lobby is view-only, every
  * action is refused locally and Start run is refused.
  */
@@ -563,6 +570,7 @@ const browseHero = (heroId: string): void => {
 export const useGameState = () => ({
   state: readonly(state),
   shownHeroId,
+  heroProgressOf,
   browseHero,
   isReady,
   loadFailed,

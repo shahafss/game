@@ -5,6 +5,7 @@ import type { VueWrapper } from "@vue/test-utils"
 import { CharacterStatsPanel } from "@/components/meta/CharacterStatsPanel"
 import { useGameState } from "@/composables/useGameState"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import { xpForLevel } from "@/data/heroes.config"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
 import type { Item, ItemOption } from "@/types/item"
@@ -33,7 +34,7 @@ const existsIn = (wrapper: VueWrapper, testId: string): boolean =>
 
 describe("CharacterStatsPanel level contribution", () => {
   it("shows the Warrior level 5 contribution as its own line and the total", () => {
-    seedPlayerState({ heroXp: { warrior: 4000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(5) } })
     const wrapper = mountPanel()
 
     expect(textOf(wrapper, "stat-level-hp")).toBe("+32 Lv")
@@ -43,7 +44,7 @@ describe("CharacterStatsPanel level contribution", () => {
   })
 
   it("shows DEF with one decimal when it is not whole", () => {
-    seedPlayerState({ heroXp: { warrior: 1000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(2) } })
     const wrapper = mountPanel()
 
     expect(textOf(wrapper, "stat-total-def")).toBe("5.5")
@@ -56,39 +57,39 @@ describe("CharacterStatsPanel level contribution", () => {
   })
 
   it("does not show a passive tree line for a levelled Mage or Archer without passive nodes", () => {
-    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: 1000 } })
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: xpForLevel(2) } })
     const mageWrapper = mountPanel()
     expect(mageWrapper.find('[data-testid^="stat-tree-"]').exists()).toBe(false)
     mageWrapper.unmount()
 
-    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: 1000 } })
+    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: xpForLevel(2) } })
     const archerWrapper = mountPanel()
     expect(archerWrapper.find('[data-testid^="stat-tree-"]').exists()).toBe(false)
   })
 
   it("shows the passive tree line when a node is unlocked (positive control)", () => {
-    seedPlayerState({ skillTree: { warrior: { vitality_1: true } } })
+    seedPlayerState({ skillTree: { warrior: { vitality: 2 } } })
     const wrapper = mountPanel()
 
     expect(existsIn(wrapper, "stat-tree-hp")).toBe(true)
   })
 
   it("keeps the total element free of the bonus spans", () => {
-    seedPlayerState({ heroXp: { warrior: 4000 }, skillTree: { warrior: { vitality_1: true } } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(5) }, skillTree: { warrior: { vitality: 2 } } })
     const wrapper = mountPanel()
 
     expect(textOf(wrapper, "stat-total-hp")).toBe("202")
   })
 
   it("formats the Archer level 4 attack speed total", () => {
-    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: 3000 } })
+    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: xpForLevel(4) } })
     const wrapper = mountPanel()
 
     expect(textOf(wrapper, "stat-total-attackSpeed")).toBe("1.65x")
   })
 
   it("formats the Mage level 4 crit chance total (5% base + 10% archetype + 3% level)", () => {
-    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: 3000 } })
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: xpForLevel(4) } })
     const wrapper = mountPanel()
 
     expect(textOf(wrapper, "stat-total-critChance")).toBe("18%")
@@ -98,7 +99,7 @@ describe("CharacterStatsPanel level contribution", () => {
     const wrapper = mountPanel()
     expect(existsIn(wrapper, "stat-level-hp")).toBe(false)
 
-    seedPlayerState({ heroXp: { warrior: 4000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(5) } })
     await nextTick()
 
     expect(existsIn(wrapper, "stat-level-hp")).toBe(true)
@@ -108,7 +109,7 @@ describe("CharacterStatsPanel level contribution", () => {
 describe("CharacterStatsPanel while a run is on another device (view-only)", () => {
   it("shows the browsed hero's name and stats, not the server's hero", async () => {
     seedPlayerState({
-      heroXp: { warrior: 4000 },
+      heroXp: { warrior: xpForLevel(5) },
       activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
     })
     const wrapper = mountPanel()

@@ -13,6 +13,8 @@ describe("playerMessageFor", () => {
     "NOT_ENOUGH_SCROLLS",
     "NOT_ENOUGH_POINTS",
     "NODE_LOCKED",
+    "NODE_MAXED",
+    "NODE_FORK_LOCKED",
     "STAGE_LOCKED",
     "MAX_LEVEL",
     "INVALID_ACTION",

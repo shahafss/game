@@ -3,6 +3,7 @@ import { css } from "@emotion/css"
 import type { StageConfig } from "@/types/stages"
 import type { Difficulty } from "@/types/stages"
 import { useGameState } from "@/composables/useGameState"
+import { HERO_CONFIGS, heroXpFactor } from "@/data/heroes.config"
 import { highestUnlockedStageNumber, materialFactor } from "@/data/materialDrops.rules"
 import { STAGES, stageNumberOf } from "@/data/stages.config"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
@@ -49,6 +50,22 @@ export const StageCard = defineComponent({
       return factor < 1 ? `Material drops ${Math.round(factor * 100)}%` : ""
     })
 
+    // Feature 014 (FR-010): one row per hero with a cleared mark and the share of XP the hero
+    // would earn here. Same pure rule as the server's, computed here, not in render.
+    const heroXpRows = computed(() =>
+      props.unlocked
+        ? HERO_CONFIGS.map((hero) => {
+            const highestCleared = state.heroProgression[hero.id]?.highestClearedStage ?? 0
+            return {
+              id: hero.id,
+              name: hero.name,
+              cleared: highestCleared >= props.stage.stageNumber,
+              percent: Math.round(heroXpFactor(props.stage.stageNumber, highestCleared) * 100),
+            }
+          })
+        : []
+    )
+
     const handleDifficulty = (d: Difficulty): void => {
       emit("difficulty", d)
     }
@@ -83,6 +100,13 @@ export const StageCard = defineComponent({
                   {materialDropsLabel.value}
                 </span>
               )}
+              {heroXpRows.value.map((row) => (
+                <span class={heroXpRowStyle} key={row.id} data-testid={`stage-hero-xp-${row.id}`}>
+                  <span>{row.name}</span>
+                  {row.cleared && <span class={clearedMarkStyle}>✓</span>}
+                  <span>XP {row.percent}%</span>
+                </span>
+              ))}
             </div>
           </div>
 
@@ -205,6 +229,19 @@ const materialFactorStyle = css({
   fontSize: fontSize.xs,
   color: colors.textDim,
   fontStyle: "italic",
+})
+
+const heroXpRowStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.xs,
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+})
+
+const clearedMarkStyle = css({
+  color: colors.accent,
+  fontWeight: 700,
 })
 
 const lockHintStyle = css({

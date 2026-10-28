@@ -333,6 +333,7 @@ export class ClaimsService {
         investedDiamonds: item.investedDiamonds,
         baseStats: item.baseStats,
         weaponType: item.weaponType ?? null,
+        dropOptions: item.dropOptions ? [...item.dropOptions] : [],
         equippedHeroId: null,
         createdAt: now,
         source,
@@ -343,7 +344,12 @@ export class ClaimsService {
           reason: "run_loot",
           itemId: item.id,
           itemChange: "created",
-          details: { ...claimDetails, baseId: item.baseId, rarity: item.rarity },
+          details: {
+            ...claimDetails,
+            baseId: item.baseId,
+            rarity: item.rarity,
+            ...(item.dropOptions ? { dropOptions: item.dropOptions } : {}),
+          },
           ...refs,
         },
       ])

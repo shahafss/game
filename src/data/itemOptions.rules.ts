@@ -23,8 +23,11 @@ const roundTo = (value: number, decimals: number): number => {
 /** True for the slots a stone can enhance (weapon, armor, helmet, gloves, boots). */
 export const isEnhanceable = (item: Item): boolean => ENHANCEABLE_SLOTS.includes(item.slot)
 
-/** True when the item carries at least one option. */
+/** True when the item carries at least one stone option (drop options are not counted). */
 export const hasOptions = (item: Item): boolean => (item.options?.length ?? 0) > 0
+
+/** True when the item carries at least one drop option (feature 014). */
+export const hasDropOptions = (item: Item): boolean => (item.dropOptions?.length ?? 0) > 0
 
 /** The number of options for a count draw: 1, 2 or 3 at 65%, 27% and 8%. */
 const optionCountFor = (draw: number): number => {
@@ -44,9 +47,14 @@ const pickIndex = (draw: number, size: number): number =>
  * Rolls the options of one enhancement: one draw for the count, then for each option one draw for
  * the kind (uniform over the kinds not taken yet, so never twice) and one for the value (uniform
  * over the grid from min to max). Draws exactly `1 + 2 x count` numbers; `rolls` lists them in
- * order so the server can record them.
+ * order so the server can record them. `excludedKinds` are left out of the kind pool before the first
+ * kind draw (feature 014: a stone never rolls a kind the item's drop options have); the number of
+ * draws does not change.
  */
-export const rollItemOptions = (rng: Rng): { options: ItemOption[]; rolls: number[] } => {
+export const rollItemOptions = (
+  rng: Rng,
+  excludedKinds: readonly ItemOptionKind[] = []
+): { options: ItemOption[]; rolls: number[] } => {
   const rolls: number[] = []
   const draw = (): number => {
     const value = rng()
@@ -54,7 +62,7 @@ export const rollItemOptions = (rng: Rng): { options: ItemOption[]; rolls: numbe
     return value
   }
   const count = optionCountFor(draw())
-  const remaining = [...ITEM_OPTIONS]
+  const remaining = ITEM_OPTIONS.filter((definition) => !excludedKinds.includes(definition.kind))
   const options: ItemOption[] = []
   for (let slot = 0; slot < count; slot++) {
     const [definition] = remaining.splice(pickIndex(draw(), remaining.length), 1)
@@ -72,7 +80,7 @@ const emptyTotals = (): ItemOptionTotals => {
   return totals
 }
 
-/** Sums the options of the equipped items per kind and caps each kind. Unequipped items add nothing. */
+/** Sums the stone and drop options of the equipped items per kind and caps each kind. Unequipped items add nothing. */
 export const computeItemOptionTotals = (
   inventory: readonly Item[],
   equipped: Partial<Record<EquipSlot, ItemId>>
@@ -84,7 +92,7 @@ export const computeItemOptionTotals = (
   }
   for (const item of inventory) {
     if (!wornIds.has(item.id)) continue
-    for (const option of item.options ?? []) {
+    for (const option of [...(item.options ?? []), ...(item.dropOptions ?? [])]) {
       totals[option.kind] += option.value
     }
   }

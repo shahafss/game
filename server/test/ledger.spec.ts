@@ -120,11 +120,11 @@ describe("LedgerService", () => {
 
       await testApp.db.transaction((tx) =>
         ledger.record(tx, [
-          { accountId, reason: "run_end", goldDelta: 40, diamondsDelta: 3, passivePointsDelta: 2 },
+          { accountId, reason: "run_end", goldDelta: 40, diamondsDelta: 3 },
         ])
       )
 
-      expect(await stateOf(accountId)).toMatchObject({ gold: 40, diamonds: 3, passivePoints: 2 })
+      expect(await stateOf(accountId)).toMatchObject({ gold: 40, diamonds: 3 })
     })
 
     it("sets progressed_at on the first entry other than account_created, and keeps it", async () => {
@@ -310,7 +310,7 @@ describe("LedgerService", () => {
       expect(await entriesOf(accountId)).toEqual(before)
     })
 
-    it("explains a refusal in the order gold, diamonds, materials (MATERIAL_IDS order), points", async () => {
+    it("explains a refusal in the order gold, diamonds, materials (MATERIAL_IDS order)", async () => {
       const accountId = await newAccount()
       const short = (delta: Parameters<typeof ledger.record>[1][number]) =>
         testApp.db.transaction((tx) => ledger.record(tx, [delta]))
@@ -322,7 +322,6 @@ describe("LedgerService", () => {
           goldDelta: -1,
           diamondsDelta: -1,
           materials: { scroll_low: -1, enhancement_stone: -1, purity_stone: -1 },
-          passivePointsDelta: -1,
         }),
         "NOT_ENOUGH_GOLD"
       )
@@ -332,7 +331,6 @@ describe("LedgerService", () => {
           reason: "dev",
           diamondsDelta: -1,
           materials: { scroll_low: -1 },
-          passivePointsDelta: -1,
         }),
         "NOT_ENOUGH_DIAMONDS"
       )
@@ -341,7 +339,6 @@ describe("LedgerService", () => {
           accountId,
           reason: "dev",
           materials: { purity_stone: -1, enhancement_stone: -1, scroll_high: -1 },
-          passivePointsDelta: -1,
         }),
         "NOT_ENOUGH_SCROLLS"
       )
@@ -350,7 +347,6 @@ describe("LedgerService", () => {
           accountId,
           reason: "dev",
           materials: { purity_stone: -1, enhancement_stone: -1 },
-          passivePointsDelta: -1,
         }),
         "NOT_ENOUGH_STONES"
       )
@@ -359,13 +355,8 @@ describe("LedgerService", () => {
           accountId,
           reason: "dev",
           materials: { purity_stone: -1 },
-          passivePointsDelta: -1,
         }),
         "NOT_ENOUGH_PURITY_STONES"
-      )
-      await expectApiError(
-        short({ accountId, reason: "dev", passivePointsDelta: -1 }),
-        "NOT_ENOUGH_POINTS"
       )
     })
 
@@ -400,8 +391,8 @@ describe("LedgerService", () => {
         })
       )
 
-      // Feature 012 T004: Balances holds gold, diamonds and passive points only.
-      expect(balances).toEqual({ gold: 100, diamonds: 4, passivePoints: 0 })
+      // Feature 014: Balances holds gold and diamonds only (passive points are derived per hero).
+      expect(balances).toEqual({ gold: 100, diamonds: 4 })
       const entries = await entriesOf(accountId)
       expect(entries).toHaveLength(1)
       expect(entries[0]).toMatchObject({
@@ -438,19 +429,6 @@ describe("LedgerService", () => {
       )
 
       expect((await stateOf(accountId)).diamonds).toBe(2)
-    })
-
-    it("refuses a spend of passive points the account does not have", async () => {
-      const accountId = await newAccount()
-
-      await expectApiError(
-        testApp.db.transaction((tx) =>
-          ledger.applyCurrency(tx, accountId, { passivePoints: -1 }, "skill_node", {})
-        ),
-        "NOT_ENOUGH_POINTS"
-      )
-
-      expect((await stateOf(accountId)).passivePoints).toBe(0)
     })
 
     // Feature 010 T003: a gold underflow used to be an uncoded "bug" throw; upgrades now spend
@@ -535,7 +513,6 @@ describe("ledger test helpers", () => {
     const itemIds = await grantForTest(testApp.db, accountId, {
       gold: 20,
       diamonds: 3,
-      passivePoints: 1,
       items: [
         { baseId: "dex_sword", rarity: "rare", level: 2 },
         { baseId: "dex_vest", rarity: "common" },

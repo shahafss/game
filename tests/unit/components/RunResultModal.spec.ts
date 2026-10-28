@@ -56,6 +56,7 @@ const makeDto = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   outcome: "death",
   survivedWaves: 3,
   heroXp: 0,
+  xpFactor: 1,
   killGold: 0,
   passivePointsEarned: 0,
   levelBefore: 1,
@@ -144,12 +145,11 @@ describe("RunResultModal server numbers", () => {
     expect(wrapper.text()).toContain("Waves Survived7")
   })
 
-  it("shows the loot gold plus the kill gold as the run's gold, with the skill points", async () => {
+  it("shows the loot gold plus the kill gold as the run's gold", async () => {
     const wrapper = await mountModal()
 
     publishSaved({
       killGold: 40,
-      passivePointsEarned: 2,
       loot: { items: [], gold: 60, diamonds: 3, materials: {} },
     })
     await nextTick()
@@ -157,7 +157,6 @@ describe("RunResultModal server numbers", () => {
     const text = wrapper.get('[data-testid="run-result-modal"]').text()
     expect(text).toContain("100Gold")
     expect(text).toContain("3Diamonds")
-    expect(text).toContain("+2")
   })
 
   it("shows 'This run couldn't be fully verified.' only for a capped result", async () => {
@@ -224,6 +223,59 @@ describe("RunResultModal level-up", () => {
     expect(wrapper.get('[data-testid="run-result-new-level"]').text()).toBe(levels.expected)
   })
 
+  // feature 014 T014: the XP line shows the replay factor only when it is below 1.
+  it("shows '+640 XP (56%)' when the XP factor is below 1", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ heroXp: 640, xpFactor: 0.5625 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-xp"]').text()).toBe("+640 XP (56%)")
+  })
+
+  it("shows '+640 XP' with no percentage at factor 1", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ heroXp: 640, xpFactor: 1 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-xp"]').text()).toBe("+640 XP")
+  })
+
+  // feature 014: the passive points are the hero's level-ups, shown with the level line.
+  it("shows 'Level 6 → 8 · +2 passive points' when two levels were gained", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ levelBefore: 6, levelAfter: 8, passivePointsEarned: 2 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-level-line"]').text()).toBe(
+      "Level 6 → 8 · +2 passive points"
+    )
+  })
+
+  it("says '+1 passive point' for one level", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ levelBefore: 1, levelAfter: 2, passivePointsEarned: 1 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-level-line"]').text()).toBe(
+      "Level 1 → 2 · +1 passive point"
+    )
+  })
+
+  it("shows no points line and no old skill-points chip when no level was gained", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ levelBefore: 3, levelAfter: 3, passivePointsEarned: 0 })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="run-result-level-line"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("passive point")
+    expect(wrapper.text()).not.toContain("Skill Pts")
+  })
+
   it.each([
     { levelBefore: 2, levelAfter: 2 },
     { levelBefore: 50, levelAfter: 50 },
@@ -280,6 +332,25 @@ describe("RunResultModal lists the run's loot", () => {
     const grid = wrapper.get('[data-testid="run-result-items"]').element
     expect(grid.children).toHaveLength(3)
     expect(text).toContain("Epic")
+  })
+
+  it("shows the drop options on a chest item tile only", async () => {
+    const plain = makeItems(1)[0]
+    const withDrop = createItem({
+      id: toItemId(nanoid(10)),
+      baseId: Object.keys(ITEM_CATALOG)[1],
+      rarity: "epic",
+      dropOptions: [{ kind: "hpPct", value: 7 }],
+    })
+    const wrapper = await mountModal()
+
+    publishSaved({ loot: { items: [plain, withDrop], gold: 0, diamonds: 0, materials: {} } })
+    await nextTick()
+
+    const groups = wrapper.findAll('[data-testid="item-drop-options"]')
+    expect(groups).toHaveLength(1)
+    expect(groups[0].text()).toContain("◆")
+    expect(groups[0].text()).toContain("Max HP")
   })
 
   it("shows no item grid when the run collected no items", async () => {

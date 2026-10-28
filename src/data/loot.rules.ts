@@ -6,12 +6,14 @@
 // The order of the draws is part of each rule, so the game and the server agree on which draw
 // decides what. It is the order the rules had inside LootSystem and GearDropSystem.
 import { ITEM_CATALOG } from "@/data/items.catalog"
+import { DROP_OPTION_CHANCE, ENHANCEABLE_SLOTS } from "@/data/itemOptions.config"
+import { rollItemOptions } from "@/data/itemOptions.rules"
 import { chestGearChance, gearRarityOdds, rollRarityFromOdds } from "@/data/gearRarity.rules"
 import { chestMaterialChance, rollScrollRank } from "@/data/materialDrops.rules"
 import type { Rng } from "@/data/rng"
 import { waveCountForStage } from "@/data/stages.config"
 import { effectiveWaveDefinition } from "@/data/waves.config"
-import type { Rarity } from "@/types/item"
+import type { ItemOption, Rarity } from "@/types/item"
 import type { MaterialCounts, MaterialDropScales, ScrollRank } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
@@ -19,6 +21,8 @@ import type { Difficulty } from "@/types/stages"
 export interface ItemRoll {
   baseId: string
   rarity: Rarity
+  /** Permanent options of a boss chest's item (feature 014); never on a kill drop. */
+  dropOptions?: ItemOption[]
 }
 
 export interface ChestRoll {
@@ -114,8 +118,10 @@ export const gearDropChance = (
  * Draw order (feature 013, research R4): the gear chance (a hit when it is below
  * `chestGearChance(wave)`, or whatever it is when `forceGear`), then the base, then the rarity
  * (against the chest odds of the stage), then gold, then diamonds, then the scroll hit, the Enhancement Stone draw and the Purity Stone draw, then (only on
- * a scroll hit) the rank, drawn last. The base and the rarity are always drawn and used only on a
- * hit, so a chest draws 8 numbers, 9 on a scroll hit, whatever it holds.
+ * a scroll hit) the rank, then (feature 014) the drop option chance, drawn on every chest, and only
+ * when the chest holds an item on an enhanceable slot and the chance hits, `rollItemOptions`
+ * (`1 + 2 x count` more numbers). The base and the rarity are always drawn and used only on a
+ * hit, so a chest draws 9 numbers, 10 on a scroll hit, whatever it holds, plus the options.
  * `items` has 0 or 1 entry. The chances come from the run's `scales` (research R10).
  *
  * `forceGear` is the test-only chest switch (FR-022, research R13): the caller passes it only for a
@@ -145,6 +151,15 @@ export const rollChestLoot = (
   const enhancementStones = rng() < chestMaterialChance(scales, "stone", wave, bossCount) ? 1 : 0
   const purityStones = rng() < chestMaterialChance(scales, "purity", wave, bossCount) ? 1 : 0
   const scrollRank = scrollHit ? rollScrollRank(rng, stageNumber) : null
+
+  const dropOptionDraw = rng()
+  if (
+    items.length === 1 &&
+    ENHANCEABLE_SLOTS.includes(ITEM_CATALOG[items[0].baseId].slot) &&
+    dropOptionDraw < DROP_OPTION_CHANCE
+  ) {
+    items[0].dropOptions = rollItemOptions(rng).options
+  }
 
   return { items, gold, diamonds, scrollRank, enhancementStones, purityStones }
 }

@@ -25,6 +25,7 @@ const STAFF_THRUST_X = 10 // forward jab
 const STAFF_SCALE_MUL = 1.3 // brief scale pulse for magical pop
 
 const PUNCH_LUNGE_X = 4 // fist/no-weapon forward bump
+const VERTICAL_LUNGE_PX = 6 // extra hand offset along the vertical part of the aim
 
 /**
  * Deterministic, frame-free animation for the paper-doll. Every layer
@@ -81,13 +82,14 @@ export class PlayerAnimator {
     this.state = isMoving ? "walk" : "idle"
   }
 
-  triggerAttack(weaponType: WeaponType | undefined): void {
+  /** `aimY` (-1 up .. 1 down) shifts the swing vertically so up/down swings read correctly. */
+  triggerAttack(weaponType: WeaponType | undefined, aimY = 0): void {
     this.state = "attack"
     this.attackElapsedMs = 0
-    this.playWeaponAttack(weaponType)
+    this.playWeaponAttack(weaponType, aimY)
   }
 
-  private playWeaponAttack(weaponType: WeaponType | undefined): void {
+  private playWeaponAttack(weaponType: WeaponType | undefined, aimY: number): void {
     if (!this.weaponSprite) return
 
     this.swayTween?.pause()
@@ -114,6 +116,7 @@ export class PlayerAnimator {
       this.attackTween = this.scene.tweens.add({
         targets: this.weaponSprite,
         x: { from: this.handX - 2, to: this.handX + SWORD_LUNGE_X },
+        y: { from: this.handY, to: this.handY + aimY * VERTICAL_LUNGE_PX },
         rotation: { from: SWORD_WINDUP_ROT, to: SWORD_SLASH_ROT },
         duration: halfMs,
         ease: "Quad.Out",
@@ -145,6 +148,7 @@ export class PlayerAnimator {
       this.attackTween = this.scene.tweens.add({
         targets: this.weaponSprite,
         x: { from: this.handX, to: this.handX + PUNCH_LUNGE_X },
+        y: { from: this.handY, to: this.handY + aimY * VERTICAL_LUNGE_PX },
         duration: halfMs,
         ease: "Quad.Out",
         yoyo: true,

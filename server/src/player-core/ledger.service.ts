@@ -22,7 +22,6 @@ export interface LedgerRefs {
 export interface CurrencyChange {
   gold?: number
   diamonds?: number
-  passivePoints?: number
   /** Signed material deltas (feature 012). */
   materials?: MaterialCounts
 }
@@ -32,7 +31,6 @@ export interface LedgerEntryInput extends LedgerRefs {
   reason: LedgerReason
   goldDelta?: number
   diamondsDelta?: number
-  passivePointsDelta?: number
   /** Signed material deltas (feature 012, research R3). */
   materials?: MaterialCounts
 }
@@ -40,7 +38,6 @@ export interface LedgerEntryInput extends LedgerRefs {
 export interface Balances {
   gold: number
   diamonds: number
-  passivePoints: number
 }
 
 // The append-only change record (Constitution VIII, research R4). Every currency and item change
@@ -54,7 +51,7 @@ export class LedgerService {
    * Writes the entries in order. An entry's currency deltas are applied to the account's balances
    * in the same step, so a ledger row can never disagree with the state; a change that would leave
    * a balance below zero is refused (`NOT_ENOUGH_GOLD`, `NOT_ENOUGH_DIAMONDS`, `NOT_ENOUGH_SCROLLS`, `NOT_ENOUGH_STONES`,
-   * `NOT_ENOUGH_PURITY_STONES`, `NOT_ENOUGH_POINTS`) and nothing is written. The first entry that is not `account_created` also sets `progressed_at` (never
+   * `NOT_ENOUGH_PURITY_STONES`) and nothing is written. The first entry that is not `account_created` also sets `progressed_at` (never
    * cleared).
    */
   async record(tx: Database, entries: readonly LedgerEntryInput[]): Promise<void> {
@@ -64,7 +61,8 @@ export class LedgerService {
         accountId: entry.accountId,
         goldDelta: entry.goldDelta ?? 0,
         diamondsDelta: entry.diamondsDelta ?? 0,
-        passivePointsDelta: entry.passivePointsDelta ?? 0,
+        // The column stays for history (feature 014: points are derived, never a balance).
+        passivePointsDelta: 0,
         materialDeltas: nonZeroMaterials(entry.materials),
         itemId: entry.itemId ?? null,
         itemChange: entry.itemChange ?? null,
@@ -91,7 +89,6 @@ export class LedgerService {
         reason,
         goldDelta: delta.gold ?? 0,
         diamondsDelta: delta.diamonds ?? 0,
-        passivePointsDelta: delta.passivePoints ?? 0,
         materials: delta.materials,
         ...refs,
       },
@@ -100,7 +97,6 @@ export class LedgerService {
       .select({
         gold: playerStates.gold,
         diamonds: playerStates.diamonds,
-        passivePoints: playerStates.passivePoints,
       })
       .from(playerStates)
       .where(eq(playerStates.accountId, accountId))
@@ -111,12 +107,10 @@ export class LedgerService {
     const goldDelta = entry.goldDelta ?? 0
     const diamondsDelta = entry.diamondsDelta ?? 0
     const materialDeltas = nonZeroMaterials(entry.materials)
-    const passivePointsDelta = entry.passivePointsDelta ?? 0
     const marksProgress = entry.reason !== "account_created"
     const changesBalances =
       goldDelta !== 0 ||
       diamondsDelta !== 0 ||
-      passivePointsDelta !== 0 ||
       Object.keys(materialDeltas).length > 0
     if (!marksProgress && !changesBalances) return
 
@@ -127,7 +121,6 @@ export class LedgerService {
       .set({
         gold: sql`${playerStates.gold} + ${goldDelta}`,
         diamonds: sql`${playerStates.diamonds} + ${diamondsDelta}`,
-        passivePoints: sql`${playerStates.passivePoints} + ${passivePointsDelta}`,
         progressedAt: marksProgress
           ? sql`coalesce(${playerStates.progressedAt}, ${now.toISOString()}::timestamptz)`
           : playerStates.progressedAt,
@@ -137,8 +130,7 @@ export class LedgerService {
         and(
           eq(playerStates.accountId, entry.accountId),
           gte(sql`${playerStates.gold} + ${goldDelta}`, 0),
-          gte(sql`${playerStates.diamonds} + ${diamondsDelta}`, 0),
-          gte(sql`${playerStates.passivePoints} + ${passivePointsDelta}`, 0)
+          gte(sql`${playerStates.diamonds} + ${diamondsDelta}`, 0)
         )
       )
       .returning({ accountId: playerStates.accountId })
@@ -146,7 +138,7 @@ export class LedgerService {
       await this.explainRefusal(
         tx,
         entry.accountId,
-        { gold: goldDelta, diamonds: diamondsDelta, passivePoints: passivePointsDelta },
+        { gold: goldDelta, diamonds: diamondsDelta },
         materialDeltas
       )
     }
@@ -191,7 +183,7 @@ export class LedgerService {
   private async explainRefusal(
     tx: Database,
     accountId: string,
-    delta: { gold: number; diamonds: number; passivePoints: number },
+    delta: { gold: number; diamonds: number },
     materialDeltas: MaterialCounts
   ): Promise<never> {
     const [state] = await tx
@@ -213,9 +205,6 @@ export class LedgerService {
       const delta = materialDeltas[material] ?? 0
       const count = owned.find((row) => row.material === material)?.count ?? 0
       if (delta < 0 && count + delta < 0) throw materialRefusal(material, -delta)
-    }
-    if (state.passivePoints + delta.passivePoints < 0) {
-      return apiError(409, "NOT_ENOUGH_POINTS", "Not enough passive points.")
     }
     // Every balance was checked above, so the update only missed because the row is gone.
     throw new Error("The account has no player state to change")

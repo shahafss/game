@@ -1,6 +1,7 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { EnemyArchetype } from "@/data/waves.config"
+import { SWORD_KNOCKBACK_DURATION_MS } from "@/data/basicAttack.config"
 import { FREEZE_DURATION_MS, ICY_TINT } from "@/game/entities/HitListener"
 import type { HitListener } from "@/game/entities/HitListener"
 
@@ -123,6 +124,10 @@ export class Enemy implements Poolable {
   // Game milliseconds of freeze left; advanced in update() with the game's delta, like
   // hitFlashTimer, so it holds while the game is paused.
   private freezeRemainingMs = 0
+  // Knockback slide: game milliseconds left and the slide velocity in px per ms.
+  private knockbackRemainingMs = 0
+  private knockbackVelX = 0
+  private knockbackVelY = 0
   private hitListener: HitListener | null = null
   private currentAnimKey: string | null = null
   private deathCleanup: (() => void) | null = null
@@ -200,6 +205,7 @@ export class Enemy implements Poolable {
     this.hitFlashTimer = 0
     // A recycled orc may still be frozen: resume its animation before play() restarts it.
     this.clearFreeze()
+    this.clearKnockback()
     this.attackDamageActive = false
     this.hasDealtDamageThisCycle = false
     this.isInAttackState = false
@@ -233,6 +239,11 @@ export class Enemy implements Poolable {
     const sprite = this.sprite
     if (this.freezeRemainingMs > 0) {
       // Frozen: no movement and no state change; the animation is paused too.
+      ;(sprite.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0)
+      return
+    }
+    if (this.knockbackRemainingMs > 0) {
+      // Being pushed back: no chase and no attack; update() slides the sprite.
       ;(sprite.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0)
       return
     }
@@ -324,6 +335,25 @@ export class Enemy implements Poolable {
     this.hitListener = listener
   }
 
+  /**
+   * Starts (or restarts) a slide of `distancePx` straight along (dirX, dirY), away from the hero,
+   * over SWORD_KNOCKBACK_DURATION_MS of game time. A frozen enemy and a zero distance are ignored.
+   */
+  applyKnockback(dirX: number, dirY: number, distancePx: number): void {
+    if (!this.alive || distancePx <= 0 || this.freezeRemainingMs > 0) return
+    const len = Math.sqrt(dirX * dirX + dirY * dirY)
+    if (len < 1e-6) return
+    this.knockbackRemainingMs = SWORD_KNOCKBACK_DURATION_MS
+    const speedPxPerMs = distancePx / SWORD_KNOCKBACK_DURATION_MS
+    this.knockbackVelX = (dirX / len) * speedPxPerMs
+    this.knockbackVelY = (dirY / len) * speedPxPerMs
+    // The swing is interrupted: the axe stays down until the push ends.
+    this.isInAttackState = false
+    this.attackDamageActive = false
+    this.pendingReAim = false
+    this.hasDealtDamageThisCycle = false
+  }
+
   /** True while the freeze countdown runs. */
   get isFrozen(): boolean {
     return this.freezeRemainingMs > 0
@@ -335,6 +365,7 @@ export class Enemy implements Poolable {
    */
   freeze(): void {
     if (!this.alive || this.hp <= 0) return
+    this.clearKnockback()
     if (this.freezeRemainingMs <= 0) this.sprite.anims.pause()
     this.freezeRemainingMs = Math.max(this.freezeRemainingMs, FREEZE_DURATION_MS)
     // While the red hit flash shows, update() puts the icy tint back when the flash ends.
@@ -343,6 +374,7 @@ export class Enemy implements Poolable {
 
   die(onComplete: () => void): void {
     this.clearFreeze()
+    this.clearKnockback()
     this.alive = false
     this.isDying = true
     this.attackDamageActive = false
@@ -368,6 +400,14 @@ export class Enemy implements Poolable {
 
   update(deltaMs: number): void {
     if (!this.alive && !this.isDying) return
+    if (this.knockbackRemainingMs > 0) {
+      const stepMs = Math.min(deltaMs, this.knockbackRemainingMs)
+      this.knockbackRemainingMs -= stepMs
+      this.sprite.setPosition(
+        this.sprite.x + this.knockbackVelX * stepMs,
+        this.sprite.y + this.knockbackVelY * stepMs
+      )
+    }
     if (this.freezeRemainingMs > 0) {
       this.freezeRemainingMs -= deltaMs
       if (this.freezeRemainingMs <= 0) {
@@ -387,6 +427,7 @@ export class Enemy implements Poolable {
 
   reset(): void {
     this.clearFreeze()
+    this.clearKnockback()
     this.alive = false
     this.isDying = false
     this.archetypeId = "grunt"
@@ -422,6 +463,13 @@ export class Enemy implements Poolable {
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────
+
+  /** Drops any slide in progress. */
+  private clearKnockback(): void {
+    this.knockbackRemainingMs = 0
+    this.knockbackVelX = 0
+    this.knockbackVelY = 0
+  }
 
   /** Ends a freeze without waiting for the countdown: resumes the animation and drops the tint. */
   private clearFreeze(): void {

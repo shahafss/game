@@ -262,13 +262,13 @@ const resetAnswer = (): ApiResult<PlayerActionResponse> => ({
 })
 
 describe("EnhanceAnvil Reset", () => {
-  it("is disabled with 'This item has no options.' for an item without options", () => {
+  it("is disabled with the no-stone-options reason for an item without options", () => {
     seedPlayerState({ materials: { enhancement_stone: 1, purity_stone: 1 }, inventory: [helmet] })
     const wrapper = mountAnvil(helmet)
 
     expect(hook(wrapper, "reset-button").text()).toBe("Reset (Purity Stone)")
     expect(hook(wrapper, "reset-button").attributes("disabled")).toBeDefined()
-    expect(hook(wrapper, "reset-blocked-reason").text()).toBe("This item has no options.")
+    expect(hook(wrapper, "reset-blocked-reason").text()).toBe("This item has no stone options")
   })
 
   it("is disabled with 'You need a Purity Stone.' for an enhanced item and no Purity Stone", () => {
@@ -401,5 +401,71 @@ describe("EnhanceAnvil developer grants", () => {
 
     expect(wrapper.text()).not.toContain("+5 Stones")
     expect(wrapper.text()).not.toContain("+2 Purity")
+  })
+})
+
+// Feature 014 T005 (FR-008, FR-002, contracts/ui.md "Enhance view").
+describe("EnhanceAnvil drop options", () => {
+  const dropHelmet: Item = {
+    ...helmet,
+    dropOptions: [
+      { kind: "atkPct", value: 7 },
+      { kind: "lifesteal", value: 0.8 },
+    ],
+  }
+
+  it("enables Enhance for an item with only drop options and disables Reset with its reason", () => {
+    seedPlayerState({
+      materials: { enhancement_stone: 1, purity_stone: 1 },
+      inventory: [dropHelmet],
+    })
+    const wrapper = mountAnvil(dropHelmet)
+
+    expect(hook(wrapper, "enhance-button").attributes("disabled")).toBeUndefined()
+    expect(hook(wrapper, "reset-button").attributes("disabled")).toBeDefined()
+    expect(hook(wrapper, "reset-blocked-reason").text()).toBe("This item has no stone options")
+  })
+
+  it("lists the drop options and greys out their kinds in Possible options", () => {
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [dropHelmet] })
+    const wrapper = mountAnvil(dropHelmet)
+
+    expect(wrapper.find('[data-testid="item-drop-options"]').exists()).toBe(true)
+    const excluded = hook(wrapper, "enhance-option-list").findAll('[data-excluded="true"]')
+    expect(excluded).toHaveLength(2)
+    expect(excluded[0].text()).toContain("Attack")
+    expect(wrapper.text()).toContain(
+      "Drop options stay; a stone never rolls an option the item already has."
+    )
+  })
+
+  it("greys out nothing and omits the stay line for an item without drop options", () => {
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [helmet] })
+    const wrapper = mountAnvil(helmet)
+
+    expect(wrapper.find('[data-excluded="true"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("Drop options stay")
+  })
+
+  it("shows the drop option chance line", () => {
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [helmet] })
+    const wrapper = mountAnvil(helmet)
+
+    expect(hook(wrapper, "drop-option-chance").text()).toBe(
+      "Boss chest gear has a 3% chance to come with 1–3 drop options."
+    )
+  })
+
+  it("lists only the stone options in the reset confirmation and says drop options are kept", async () => {
+    const both: Item = { ...dropHelmet, options: [{ kind: "freezeChance", value: 3 }] }
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [both] })
+    const wrapper = mountAnvil(both)
+
+    await hook(wrapper, "reset-button").trigger("click")
+
+    const dialog = hook(wrapper, "confirm-dialog")
+    expect(hook(wrapper, "reset-confirm-options").text()).toContain("3% chance to freeze on hit")
+    expect(hook(wrapper, "reset-confirm-options").text()).not.toContain("Attack")
+    expect(dialog.text()).toContain("Drop options are kept.")
   })
 })

@@ -451,6 +451,36 @@ describe("UpgradeAnvil dismantle", () => {
     expect(wrapper.emitted("dismantled")).toBeUndefined()
   })
 
+  // Feature 014 T005 (FR-008, contracts/ui.md "Dismantle confirmation").
+  it("asks first for an item with only drop options and lists them", async () => {
+    const wrapper = mountWithItem({ dropOptions: [{ kind: "atkPct", value: 7 }] })
+
+    await buttonWithText(wrapper, "Dismantle")?.trigger("click")
+
+    const dialog = wrapper.get('[data-testid="confirm-dialog"]')
+    expect(wrapper.get('[data-testid="dismantle-confirm-drop-options"]').text()).toContain(
+      formatItemOption({ kind: "atkPct", value: 7 })
+    )
+    expect(dialog.find('[data-testid="dismantle-confirm-options"]').exists()).toBe(false)
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("lists both groups for an item with drop and stone options", async () => {
+    const wrapper = mountWithItem({
+      dropOptions: [{ kind: "atkPct", value: 7 }],
+      options: [{ kind: "lifesteal", value: 0.8 }],
+    })
+
+    await buttonWithText(wrapper, "Dismantle")?.trigger("click")
+
+    expect(wrapper.get('[data-testid="dismantle-confirm-drop-options"]').text()).toContain(
+      formatItemOption({ kind: "atkPct", value: 7 })
+    )
+    expect(wrapper.get('[data-testid="dismantle-confirm-options"]').text()).toContain(
+      formatItemOption({ kind: "lifesteal", value: 0.8 })
+    )
+  })
+
   it("dismantles once when the dialog is confirmed", async () => {
     sendActionMock.mockResolvedValue(dismantleAnswer())
     const wrapper = mountWithItem(enhanced)

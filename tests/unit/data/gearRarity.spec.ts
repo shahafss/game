@@ -192,15 +192,19 @@ describe("rollRarityFromOdds", () => {
   })
 
   it("never gives a lower rarity for the same draw on a higher stage (US1 scenario 3)", () => {
+    // Same 3 x 1000 x 199 grid as before, but collected into one assertion: ~600k separate
+    // expect calls made this test hit the 5 s timeout under full-suite load.
+    const regressions: string[] = []
     for (const source of SOURCES) {
       for (let draw = 0; draw < 1; draw += 0.001) {
         let previous = rarityIndexForDraw(source, 1, draw)
         for (let stage = 2; stage <= 200; stage++) {
           const current = rarityIndexForDraw(source, stage, draw)
-          expect(current, `${source} draw ${draw} stage ${stage}`).toBeGreaterThanOrEqual(previous)
+          if (current < previous) regressions.push(`${source} draw ${draw} stage ${stage}`)
           previous = current
         }
       }
     }
+    expect(regressions).toEqual([])
   })
 })

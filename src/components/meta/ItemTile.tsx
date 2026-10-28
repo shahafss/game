@@ -164,7 +164,8 @@ export const ItemTile = defineComponent({
       const imgSrc = ITEM_IMAGES[props.item.baseId]
       const glowActive = !props.equippedByOther && !props.locked
       const glowStep = glowActive ? getGlowStep(props.item.level)?.level : undefined
-      const optionCount = props.item.options?.length ?? 0
+      const hasDrop = (props.item.dropOptions?.length ?? 0) > 0
+      const optionCount = (props.item.options?.length ?? 0) + (props.item.dropOptions?.length ?? 0)
 
       return (
         <div
@@ -194,7 +195,7 @@ export const ItemTile = defineComponent({
               data-option-count={optionCount}
               aria-label={`${optionCount} ${optionCount === 1 ? "option" : "options"}`}
             >
-              ◆{optionCount}
+              {hasDrop && <span data-testid="tile-drop-options">◆</span>}✧{optionCount}
             </span>
           )}
 

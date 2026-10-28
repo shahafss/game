@@ -7,7 +7,7 @@ import { clearState, useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
-import { HERO_CONFIGS } from "@/data/heroes.config"
+import { HERO_CONFIGS, xpForLevel, xpToNextLevel } from "@/data/heroes.config"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
 import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
@@ -99,14 +99,14 @@ describe("HeroSelectCarousel at level 1", () => {
 
 describe("HeroSelectCarousel with hero XP", () => {
   it("shows no stat chips for the Archer at level 2", () => {
-    seedPlayerState({ heroXp: { archer: 1000 } })
+    seedPlayerState({ heroXp: { archer: xpForLevel(2) } })
     const wrapper = mountCarousel()
 
     expect(hasNoStatChips(wrapper)).toBe(true)
   })
 
   it("shows the Warrior at level 4 without stat chips", () => {
-    seedPlayerState({ heroXp: { warrior: 3000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(4) } })
     const wrapper = mountCarousel()
 
     expect(textOf(wrapper, "hero-level-warrior")).toBe("Lv.4")
@@ -115,17 +115,17 @@ describe("HeroSelectCarousel with hero XP", () => {
   })
 
   it("shows the Mage at level 3 with the XP ratio and no stat chips", () => {
-    seedPlayerState({ heroXp: { mage: 2400 } })
+    seedPlayerState({ heroXp: { mage: xpForLevel(3) + xpToNextLevel(3) * 0.4 } })
     const wrapper = mountCarousel()
 
     expect(textOf(wrapper, "hero-level-mage")).toBe("Lv.3")
-    expect(ratioOf(wrapper, "hero-xp-fill-mage")).toBe("0.4")
+    expect(Number(ratioOf(wrapper, "hero-xp-fill-mage"))).toBeCloseTo(0.4, 2)
     expect(hasNoStatChips(wrapper)).toBe(true)
     expect(hasNoStatText(wrapper)).toBe(true)
   })
 
   it("shows a full bar and the MAX label at the cap", () => {
-    seedPlayerState({ heroXp: { archer: 60000 } })
+    seedPlayerState({ heroXp: { archer: xpForLevel(50) } })
     const wrapper = mountCarousel()
 
     expect(textOf(wrapper, "hero-level-archer")).toBe("Lv.50")
@@ -139,7 +139,7 @@ describe("HeroSelectCarousel with hero XP", () => {
     const wrapper = mountCarousel()
     expect(textOf(wrapper, "hero-level-warrior")).toBe("Lv.1")
 
-    seedPlayerState({ heroXp: { warrior: 1000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(2) } })
     await nextTick()
 
     expect(textOf(wrapper, "hero-level-warrior")).toBe("Lv.2")

@@ -78,6 +78,15 @@ const chestRoll = (
     forceGear
   )
 
+/** A run seed whose first chest at `wave` holds an item with drop options (feature 014). */
+const seedWithDropOptions = (wave: number, stageId = STAGE_1): string => {
+  for (let candidate = 1; candidate < 500_000; candidate++) {
+    const seed = candidate.toString(16).padStart(32, "0")
+    if (chestRoll(seed, wave, stageId).items[0]?.dropOptions) return seed
+  }
+  throw new Error("no seed found")
+}
+
 /** A run seed whose first chest at `wave` holds an item (or none), found by search (feature 013). */
 const seedWithChestItem = (wave: number, wantItem: boolean, stageId = STAGE_1): string => {
   for (let candidate = 1; candidate < 100_000; candidate++) {
@@ -227,6 +236,7 @@ describe("POST /runs/:runId/claims", () => {
       outcome,
       survivedWaves: options.survivedWaves,
       heroXp: 0,
+      xpFactor: 1,
       killGold: 0,
       passivePointsEarned: 0,
       levelBefore: 1,
@@ -419,6 +429,43 @@ describe("POST /runs/:runId/claims", () => {
           expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
         }
       )
+
+      // Feature 014 T003 (FR-001, FR-005): a chest item with drop options is stored and returned
+      // with exactly the rolled options, and the ledger's created entry lists them. A gear or elite
+      // claim never has them.
+      it("grants a chest item with the drop options of the roll and lists them in the ledger", async () => {
+        await unlockAllStages()
+        const seed = seedWithDropOptions(10, STAGE_20)
+        const run = await startRun({ stageId: STAGE_20 })
+        // The seed search rolls at material factor 1, so the run uses it too (the factor decides
+        // whether a scroll rank is drawn, which moves the draws after it).
+        await testApp.db.update(runs).set({ seed, materialFactor: 1 }).where(eq(runs.id, run.runId))
+        advanceToWave(STAGE_20, "normal", 10)
+        const expected = chestRoll(seed, 10, STAGE_20).items[0].dropOptions
+
+        const body = await granted(run.runId, { kind: "chest", index: 0, wave: 10 })
+
+        expect(expected?.length).toBeGreaterThan(0)
+        expect(body.items[0].dropOptions).toEqual(expected)
+        const [row] = await itemsOf()
+        expect(row.dropOptions).toEqual(expected)
+        const created = (await ledgerOf()).find((entry) => entry.itemChange === "created")
+        expect(created?.details).toMatchObject({ dropOptions: expected })
+      })
+
+      it("never gives a gear or an elite claim drop options", async () => {
+        await unlockAllStages()
+        const run = await startRun({ stageId: STAGE_20 })
+        advanceToWave(STAGE_20, "normal", 5)
+
+        const gear = await granted(run.runId, { kind: "gear", index: 0, wave: 1 })
+        const elite = await granted(run.runId, { kind: "elite", index: 0, wave: 5 })
+
+        for (const item of [...gear.items, ...elite.items]) {
+          expect("dropOptions" in item).toBe(false)
+        }
+        for (const row of await itemsOf()) expect(row.dropOptions).toEqual([])
+      })
 
       // Hard has 5x the kills but the stage's hard factor (about 0.27) as the chance, so its limit is
       // a little above normal's (not 5x as before): an index between the two limits is granted on

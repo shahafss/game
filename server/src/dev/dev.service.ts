@@ -45,30 +45,26 @@ export class DevService {
     const materials = this.validatedMaterials(body.materials)
     const itemOptions = (body.items ?? []).map((spec) => {
       this.assertItemExists(spec.baseId)
-      return this.validatedOptions(spec.baseId, spec.options)
+      const options = this.validatedOptions(spec.baseId, spec.options)
+      const dropOptions = this.validatedOptions(spec.baseId, spec.dropOptions, "dropOptions")
+      const stoneKinds = new Set(options.map((option) => option.kind))
+      if (dropOptions.some((option) => stoneKinds.has(option.kind))) {
+        this.invalid("dropOptions", "can't share a kind with the stone options")
+      }
+      return { options, dropOptions }
     })
 
     return this.db.transaction(async (tx) => {
       const state = await this.playerState.lock(tx, accountId)
 
-      const {
-        gold = 0,
-        diamonds = 0,
-        passivePoints = 0,
-      } = body
-      if (
-        gold !== 0 ||
-        diamonds !== 0 ||
-        passivePoints !== 0 ||
-        Object.keys(materials).length > 0
-      ) {
+      const { gold = 0, diamonds = 0 } = body
+      if (gold !== 0 || diamonds !== 0 || Object.keys(materials).length > 0) {
         await this.ledger.record(tx, [
           {
             accountId,
             reason: "dev",
             goldDelta: gold,
             diamondsDelta: diamonds,
-            passivePointsDelta: passivePoints,
             materials,
           },
         ])
@@ -83,13 +79,14 @@ export class DevService {
           spec.rarity,
           spec.level ?? 0,
           undefined,
-          itemOptions[index]
+          itemOptions[index].options,
+          itemOptions[index].dropOptions
         )
       }
 
       const heroProgression = { ...state.heroProgression }
       for (const [heroId, xp] of Object.entries(heroXp)) {
-        heroProgression[heroId] = { xp: (heroProgression[heroId]?.xp ?? 0) + xp }
+        heroProgression[heroId] = { ...heroProgression[heroId], xp: (heroProgression[heroId]?.xp ?? 0) + xp }
       }
       const unlockedStages: StageId[] = [...state.unlockedStages]
       for (const stageId of unlockStages) {
@@ -130,19 +127,13 @@ export class DevService {
       for (const [material, owned] of Object.entries(materialCounts)) {
         reversedMaterials[material as MaterialId] = -owned
       }
-      if (
-        state.gold !== 0 ||
-        state.diamonds !== 0 ||
-        state.passivePoints !== 0 ||
-        Object.keys(reversedMaterials).length > 0
-      ) {
+      if (state.gold !== 0 || state.diamonds !== 0 || Object.keys(reversedMaterials).length > 0) {
         await this.ledger.record(tx, [
           {
             accountId,
             reason: "dev",
             goldDelta: -state.gold,
             diamondsDelta: -state.diamonds,
-            passivePointsDelta: -state.passivePoints,
             materials: reversedMaterials,
           },
         ])
@@ -170,10 +161,7 @@ export class DevService {
     this.assertItemExists(body.baseId)
     return this.db.transaction(async (tx) => {
       await this.playerState.lock(tx, accountId)
-      const [run] = await tx
-        .select()
-        .from(runs)
-        .where(eq(runs.id, runId))
+      const [run] = await tx.select().from(runs).where(eq(runs.id, runId))
       if (!run || run.accountId !== accountId || !run.dev || run.status !== "active") {
         return apiError(409, "RUN_NOT_ACTIVE", "The run is not an active dev run.")
       }
@@ -197,7 +185,8 @@ export class DevService {
     rarity: Rarity,
     level: number,
     runId?: string,
-    options: readonly ItemOption[] = []
+    options: readonly ItemOption[] = [],
+    dropOptions: readonly ItemOption[] = []
   ): Promise<Item> {
     const item = createItem({ id: toItemId(randomUUID()), baseId, rarity, level })
     const [row] = await tx
@@ -213,6 +202,7 @@ export class DevService {
         baseStats: item.baseStats,
         weaponType: item.weaponType ?? null,
         options: [...options],
+        dropOptions: [...dropOptions],
         equippedHeroId: null,
         createdAt: this.clock(),
         source: "dev",
@@ -228,6 +218,7 @@ export class DevService {
           baseId: item.baseId,
           rarity: item.rarity,
           ...(options.length > 0 ? { options } : {}),
+          ...(dropOptions.length > 0 ? { dropOptions } : {}),
         },
         ...(runId ? { runId } : {}),
       },
@@ -270,22 +261,23 @@ export class DevService {
   /** Known kinds only once each, 0 < value <= cap, and only on a slot a stone can enhance. */
   private validatedOptions(
     baseId: string,
-    raw: readonly ItemOption[] | undefined
+    raw: readonly ItemOption[] | undefined,
+    field: "options" | "dropOptions" = "options"
   ): readonly ItemOption[] {
     const options = raw ?? []
     if (options.length === 0) return []
     const base = getItemBase(baseId)
     if (!base || !ENHANCEABLE_SLOTS.includes(base.slot)) {
-      return this.invalid("options", "can't be set on this item")
+      return this.invalid(field, "can't be set on this item")
     }
     const seen = new Set<string>()
     for (const option of options) {
       const definition = ITEM_OPTIONS.find((candidate) => candidate.kind === option.kind)
-      if (!definition) return this.invalid("options", "contains an unknown option")
-      if (seen.has(option.kind)) return this.invalid("options", "contains a repeated option")
+      if (!definition) return this.invalid(field, "contains an unknown option")
+      if (seen.has(option.kind)) return this.invalid(field, "contains a repeated option")
       seen.add(option.kind)
       if (option.value <= 0 || option.value > definition.cap) {
-        return this.invalid("options", "contains a value outside its range")
+        return this.invalid(field, "contains a value outside its range")
       }
     }
     return options.map(({ kind, value }) => ({ kind, value }))

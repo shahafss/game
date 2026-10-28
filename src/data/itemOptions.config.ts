@@ -97,6 +97,9 @@ export const ITEM_OPTIONS: readonly ItemOptionDefinition[] = [
   },
 ]
 
+/** The chance that a boss chest's gear item on an enhanceable slot comes with drop options (feature 014). */
+export const DROP_OPTION_CHANCE = 0.03
+
 /** Chances of getting 1, 2 or 3 options from one stone. Sums to 1. */
 export const OPTION_COUNT_CHANCES: readonly number[] = [0.65, 0.27, 0.08]
 

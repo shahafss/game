@@ -118,3 +118,50 @@ describe("ItemCard options", () => {
     expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
   })
 })
+
+// Feature 014 T005 (FR-008): drop options first (◆), then stone options (✧).
+describe("ItemCard drop options", () => {
+  const dropOptions = [{ kind: "atkPct" as const, value: 7 }]
+  const options = [{ kind: "freezeChance" as const, value: 3 }]
+
+  it("renders the drop group before the stone group", () => {
+    mountedWrapper = mount(ItemCard, {
+      props: { item: { ...buildItem("plate_helm"), dropOptions, options } },
+    })
+
+    const drop = mountedWrapper.get('[data-testid="item-drop-options"]')
+    const stone = mountedWrapper.get('[data-testid="item-options"]')
+    expect(drop.text()).toContain("Drop options")
+    expect(drop.text()).toContain("◆")
+    expect(drop.text()).toContain("+7% Attack")
+    expect(stone.text()).toContain("✧")
+    expect(stone.text()).not.toContain("Attack")
+    const html = mountedWrapper.html()
+    expect(html.indexOf("item-drop-options")).toBeLessThan(
+      html.indexOf('data-testid="item-options"')
+    )
+  })
+
+  it("renders only the drop group for an item with drop options only", () => {
+    mountedWrapper = mount(ItemCard, {
+      props: { item: { ...buildItem("plate_helm"), dropOptions } },
+    })
+
+    expect(mountedWrapper.find('[data-testid="item-drop-options"]').exists()).toBe(true)
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
+  })
+
+  it("renders only the stone group for an item with stone options only", () => {
+    mountedWrapper = mount(ItemCard, { props: { item: { ...buildItem("plate_helm"), options } } })
+
+    expect(mountedWrapper.find('[data-testid="item-drop-options"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(true)
+  })
+
+  it("renders neither group for an item without options", () => {
+    mountedWrapper = mount(ItemCard, { props: { item: buildItem("plate_helm") } })
+
+    expect(mountedWrapper.find('[data-testid="item-drop-options"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="item-options"]').exists()).toBe(false)
+  })
+})
