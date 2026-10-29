@@ -45,6 +45,7 @@
     "@vue/test-utils": "^2.4.10",
     "@vue/tsconfig": "^0.9.1",
     "cypress": "^15.14.2",
+    "cypress-split": "^1.25.0",
     "eslint": "^10.3.0",
     "eslint-config-prettier": "^10.1.8",
     "happy-dom": "^20.9.0",

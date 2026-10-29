@@ -25,7 +25,8 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 - Gear has 7 slots (weapon, armor, helmet, gloves, boots, amulet, ring) and 21 items (feature 008), 5 rarities that drop by stage (feature 013, see 4.4), and upgrades to +15. The inventory is shared by all heroes.
 - Currencies are gold and diamonds. Passive points are no currency: each hero has its own, one per level gained (feature 014, see 4.1).
 - Accounts (feature 006): guest and email/password accounts, sessions, email verification and account deletion, on a NestJS + Postgres server on Railway.
-- All progress is stored only on the device. The constitution currently requires offline play (Principle II).
+- Server-owned player state (feature 007): the server is the only source of truth for currencies, inventory, gear, upgrades, hero levels and unlocked stages. The game sends actions and shows the state the server returns; the server starts every rewarded run and grants its rewards. Every device gets a guest account, and the device keeps only a display cache, settings, auth state and a run in progress (see 6.1 and 6.2).
+- The game requires a connection; there is no offline play. Without one the game says a connection is needed, and a solo run in progress pauses until it returns. The constitution was amended to match (Principle II, v2.0.0, 2026-10-15).
 
 ## 4. Game design
 
@@ -254,13 +255,14 @@ Paying for gems and spending them on other players' loot is **pay-to-skip**. Dia
   Admin-only server routes or a simple admin page are enough.
 - The constitution's Principle VII applies to all of it.
 
-## 7. Constitution changes needed
+## 7. Constitution changes (done)
 
-Make these with `/speckit-constitution` before the first feature that depends on them:
+All made with `/speckit-constitution` on 2026-10-15 (v2.0.0, then v2.1.0):
 
-- **Principle II (State Ownership & Save Integrity)**: replace "fully playable offline" with "the game requires a connection; the server owns player state". Also redefine what the local save holds: a cache, settings, and possibly a run in progress.
-- Add rules for the server's action API, the economy (no cash-out, odds shown, nothing that decides competition can be bought), and server-run multiplayer.
-- Review Principle I (the bridge) for run logic separated from Phaser (6.3).
+- **Principle II** is now **Server-Owned Player State**: the game requires a connection, the server owns player state and changes it only through validated actions, and the local save holds only a display cache, settings, auth state and a run in progress.
+- **Principle VIII (Fair Economy)** covers the economy: no cash-out, a ledger for every currency and item change, odds shown, nothing that decides competition can be bought.
+- **Principle IX (Server-Run Multiplayer & Portable Run Logic)** covers server-run multiplayer and new gameplay rules written as pure logic without Phaser (6.3).
+- **Principle I (the bridge)** was reviewed in v2.1.0: the server may import values from the shared pure folders `src/types` and `src/data`, so it can apply the game's own rules.
 
 ## 8. Roadmap (proposed, order not final)
 

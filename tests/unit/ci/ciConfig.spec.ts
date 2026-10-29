@@ -40,7 +40,7 @@ interface WorkflowJob {
   defaults?: { run?: { "working-directory"?: string } }
   strategy?: {
     "fail-fast"?: boolean
-    matrix?: { check?: MatrixCheck[] }
+    matrix?: { check?: MatrixCheck[]; shard?: number[] }
   }
   steps?: WorkflowStep[]
 }
@@ -91,8 +91,12 @@ function runsCommand(command: string): (step: WorkflowStep) => boolean {
   return (step) => step.run?.trim() === command
 }
 
+// Arguments passed through to the script (`npm test -- --shard=1/3`) are not part of its name.
 function scriptNameOf(command: string): string {
-  return command.replace(/^npm run /, "").replace(/^npm /, "")
+  return command
+    .replace(/ -- .*$/, "")
+    .replace(/^npm run /, "")
+    .replace(/^npm /, "")
 }
 
 describe("CI workflow (US1)", () => {
@@ -149,7 +153,9 @@ describe("CI workflow (US1)", () => {
     expect(serverChecks.strategy?.matrix?.check).toEqual([
       { name: "server-lint", command: "npm run lint" },
       { name: "server-build", command: "npm run build" },
-      { name: "server-test", command: "npm test" },
+      { name: "server-test (1/3)", command: "npm test -- --shard=1/3" },
+      { name: "server-test (2/3)", command: "npm test -- --shard=2/3" },
+      { name: "server-test (3/3)", command: "npm test -- --shard=3/3" },
       { name: "server-typecheck", command: "npm run typecheck" },
       { name: "server-test-pg", command: "npm run test:pg" },
     ])
@@ -162,7 +168,6 @@ describe("CI workflow (US1)", () => {
 
     expect(e2e["runs-on"]).toBe("ubuntu-latest")
     expect(e2e["timeout-minutes"]).toBe(15)
-    expect(e2e.name ?? "e2e").toBe("e2e")
 
     const setupNodeIndex = indexOfStep(steps, usesAction("actions/setup-node@v7"))
     const cacheIndex = indexOfStep(steps, usesAction("actions/cache@v6"))
@@ -185,10 +190,30 @@ describe("CI workflow (US1)", () => {
     expect(uploadIndex).toBeGreaterThan(suiteIndex)
     const uploadStep = steps[uploadIndex]
     expect(uploadStep.if).toBe("failure()")
-    expect(uploadStep.with?.name).toBe("cypress-screenshots")
+    // One artifact per shard: artifact names must be unique within a run.
+    expect(uploadStep.with?.name).toBe("cypress-screenshots-${{ matrix.shard }}")
     expect(uploadStep.with?.path).toBe("cypress/screenshots")
     expect(uploadStep.with?.["retention-days"]).toBe(7)
     expect(uploadStep.with?.["if-no-files-found"]).toBe("ignore")
+  })
+
+  it("(d1) splits the e2e suite across parallel shards with cypress-split", () => {
+    const { workflow } = loadWorkflow()
+    const e2e = getJob(workflow, "e2e")
+    const steps = getSteps(e2e)
+
+    expect(e2e.name).toBe("e2e (${{ matrix.shard }}/${{ strategy.job-total }})")
+    expect(e2e.strategy?.["fail-fast"]).toBe(false)
+    expect(e2e.strategy?.matrix?.shard).toEqual([1, 2, 3, 4])
+
+    const suiteStep = steps[indexOfStep(steps, runsCommand("npm run test:e2e:ci"))]
+    expect(String(suiteStep.env?.SPLIT)).toBe("${{ strategy.job-total }}")
+    expect(String(suiteStep.env?.SPLIT_INDEX)).toBe("${{ strategy.job-index }}")
+
+    // Without the plugin the SPLIT variables do nothing and every shard runs the whole suite.
+    const cypressConfig = readRepoFile("cypress.config.ts")
+    expect(cypressConfig).toContain('import cypressSplit from "cypress-split"')
+    expect(cypressConfig).toContain("cypressSplit(on, config)")
   })
 
   it("(d2) runs the e2e suite against a real server on Postgres 17 (feature 007, R14)", () => {
