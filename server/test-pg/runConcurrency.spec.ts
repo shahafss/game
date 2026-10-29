@@ -15,6 +15,8 @@ import { toStageId } from "@/types/ids"
 
 const DEVICE_KEY = "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5c"
 const STAGE_1 = toStageId("stage_1")
+// Long enough for 10 kill gold on stage 1 (the PGlite runEnd spec grants 100 at this time).
+const STAGE_TIME_MS = 300_000
 
 describe("run requests on a real Postgres", () => {
   let container: StartedPostgreSqlContainer
@@ -158,22 +160,23 @@ describe("run requests on a real Postgres", () => {
     const session = await newSession()
     const start = await post(session, "/runs", startBody())
     const { runId } = start.body as StartRunResponse
+    // Kill gold is capped by the stage time, and the stage time by the wall time since the start
+    // (feature 015). This app runs on the real clock, so the run is moved five minutes back.
+    await pgApp.db
+      .update(runs)
+      .set({ startedAt: new Date(Date.now() - STAGE_TIME_MS) })
+      .where(eq(runs.id, runId))
+    const endBody = () => ({
+      requestId: randomUUID(),
+      outcome: "death",
+      stageTimeMs: STAGE_TIME_MS,
+      bossesKilled: 0,
+      killGold: 10,
+    })
 
     const responses = await Promise.all([
-      post(session, `/runs/${runId}/end`, {
-        requestId: randomUUID(),
-        outcome: "death",
-        stageTimeMs: 0,
-          bossesKilled: 0,
-        killGold: 10,
-      }),
-      post(session, `/runs/${runId}/end`, {
-        requestId: randomUUID(),
-        outcome: "death",
-        stageTimeMs: 0,
-          bossesKilled: 0,
-        killGold: 10,
-      }),
+      post(session, `/runs/${runId}/end`, endBody()),
+      post(session, `/runs/${runId}/end`, endBody()),
     ])
 
     expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
