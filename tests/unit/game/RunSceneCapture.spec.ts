@@ -1,6 +1,9 @@
 import { describe, it, expect, vi } from "vitest"
 import { RunScene } from "@/game/scenes/RunScene"
 import { goldForKill } from "@/data/loot.rules"
+import { heroXpForRun } from "@/data/heroes.config"
+import { RunLootLedger } from "@/game/systems/RunLootLedger"
+import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 
 // RunScene needs a real Phaser game to run, so these tests call its private methods on a bare
 // instance. Both methods call `input$.setCapture` before anything else, so the later code,
@@ -44,27 +47,58 @@ describe("RunScene keyboard capture", () => {
 })
 
 // Feature 011 T013 (research R4): kill gold carries the loadout's more-gold bonus.
+// Feature 015 T019 (FR-049, waves replaced by stage time): gold, drops and the kill counter follow
+// the stage clock; a boss start vanishes the enemies without a kill.
+const STAGE_TIME_MS = 450_000
+const BOSS_X = 40
+const BOSS_Y = -20
+
 type KillProbe = {
   goldBonus: number
   runGold: number
-  spawner: { currentWave: number }
+  kills: number
+  stageDir: {
+    stageTimeMs: number
+    notifyBossKilled: ReturnType<typeof vi.fn>
+    phase: string
+  }
+  arena: { close: ReturnType<typeof vi.fn>; open: ReturnType<typeof vi.fn>; centreX: number; centreY: number }
+  player: { getWorldPosition: () => { x: number; y: number } }
+  enemies: { vanishAll: ReturnType<typeof vi.fn> }
   deathEmitter: { explode: ReturnType<typeof vi.fn> }
   xpSystem: { spawnGem: ReturnType<typeof vi.fn> }
   gearDrops: { tryDropFromEnemy: ReturnType<typeof vi.fn> }
-  bossDir: { onBossKilled: ReturnType<typeof vi.fn> }
+  bossDir: {
+    onBossKilled: ReturnType<typeof vi.fn>
+    setStageTime: ReturnType<typeof vi.fn>
+    spawnBoss: ReturnType<typeof vi.fn>
+    dropMiniChest: ReturnType<typeof vi.fn>
+  }
   onEnemyKilled: (enemy: unknown) => void
   onBossKilled: (boss: unknown) => void
+  bossPoint: { x: number; y: number }
+  handleBossStart: (bossIndex: 1 | 2 | 3) => void
 }
 
 const createKillProbe = (goldBonus: number): KillProbe => {
   const scene = Object.create(RunScene.prototype) as KillProbe
   scene.goldBonus = goldBonus
   scene.runGold = 0
-  scene.spawner = { currentWave: 10 }
+  scene.kills = 0
+  scene.stageDir = { stageTimeMs: STAGE_TIME_MS, notifyBossKilled: vi.fn(), phase: "playing" }
+  scene.arena = { close: vi.fn(), open: vi.fn(), centreX: 0, centreY: 0 }
+  scene.player = { getWorldPosition: () => ({ x: 10, y: 20 }) }
+  scene.enemies = { vanishAll: vi.fn() }
   scene.deathEmitter = { explode: vi.fn() }
   scene.xpSystem = { spawnGem: vi.fn() }
   scene.gearDrops = { tryDropFromEnemy: vi.fn() }
-  scene.bossDir = { onBossKilled: vi.fn() }
+  scene.bossDir = {
+    onBossKilled: vi.fn(),
+    setStageTime: vi.fn(),
+    spawnBoss: vi.fn(),
+    dropMiniChest: vi.fn(),
+  }
+  scene.bossPoint = { x: 0, y: 0 }
   return scene
 }
 
@@ -79,20 +113,20 @@ describe("RunScene kill gold", () => {
   }
   const boss = { sprite: { x: 0, y: 0 }, xpValue: 1, goldValue: ENEMY_GOLD }
 
-  it("adds the bonus to an enemy kill", () => {
+  it("adds the bonus to an enemy kill, scaled by the stage time", () => {
     const scene = createKillProbe(0.4)
 
     scene.onEnemyKilled(enemy)
 
-    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 10, 0.4))
+    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS, 0.4))
   })
 
-  it("hands the gear drop system the enemy's archetype, position and the current wave", () => {
+  it("hands the gear drop system the enemy's archetype, position and the stage time", () => {
     const scene = createKillProbe(0)
 
     scene.onEnemyKilled({ ...enemy, sprite: { x: 12, y: 34 }, archetypeId: "brute" })
 
-    expect(scene.gearDrops.tryDropFromEnemy).toHaveBeenCalledWith(12, 34, "brute", 10)
+    expect(scene.gearDrops.tryDropFromEnemy).toHaveBeenCalledWith(12, 34, "brute", STAGE_TIME_MS)
   })
 
   it("adds the bonus to a boss kill", () => {
@@ -100,7 +134,7 @@ describe("RunScene kill gold", () => {
 
     scene.onBossKilled(boss)
 
-    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 10, 0.4))
+    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS, 0.4))
   })
 
   it("gives today's gold without a bonus", () => {
@@ -108,7 +142,584 @@ describe("RunScene kill gold", () => {
 
     scene.onEnemyKilled(enemy)
 
-    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 10))
+    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS))
+  })
+})
+
+describe("RunScene kill counter (feature 015)", () => {
+  const enemy = { sprite: { x: 0, y: 0 }, xpValue: 1, goldValue: 1, isElite: false, die: vi.fn() }
+  const boss = { sprite: { x: 0, y: 0 }, xpValue: 1, goldValue: 1 }
+
+  it("counts an enemy kill, a mini-boss kill and a boss kill", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled(enemy)
+    scene.onEnemyKilled({ ...enemy, archetypeId: "elite", isElite: true })
+    scene.onBossKilled(boss)
+
+    expect(scene.kills).toBe(3)
+  })
+
+  it("drops a small chest at the position of a killed mini-boss, and counts one kill", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled({
+      ...enemy,
+      sprite: { x: 70, y: -15 },
+      archetypeId: "elite",
+      isElite: true,
+    })
+
+    expect(scene.kills).toBe(1)
+    expect(scene.bossDir.setStageTime).toHaveBeenCalledWith(STAGE_TIME_MS)
+    expect(scene.bossDir.dropMiniChest).toHaveBeenCalledTimes(1)
+    expect(scene.bossDir.dropMiniChest).toHaveBeenCalledWith(70, -15)
+  })
+
+  it("drops no chest for a regular kill", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled({ ...enemy, archetypeId: "grunt" })
+
+    expect(scene.bossDir.dropMiniChest).not.toHaveBeenCalled()
+  })
+
+  it("never counts the enemies a boss start vanishes", () => {
+    const scene = createKillProbe(0)
+
+    scene.handleBossStart(1)
+
+    expect(scene.enemies.vanishAll).toHaveBeenCalledTimes(1)
+    expect(scene.kills).toBe(0)
+    expect(scene.runGold).toBe(0)
+    expect(scene.xpSystem.spawnGem).not.toHaveBeenCalled()
+    expect(scene.gearDrops.tryDropFromEnemy).not.toHaveBeenCalled()
+  })
+})
+
+describe("RunScene run counters (feature 015 T027)", () => {
+  type CounterProbe = {
+    kills: number
+    runGold: number
+    counterEmitElapsedMs: number
+    lastEmittedKills: number
+    lastEmittedGold: number
+    tickRunCounters: (deltaMs: number) => void
+    broadcastRunCounters: () => void
+  }
+  const createCounterProbe = (): CounterProbe => {
+    const scene = Object.create(RunScene.prototype) as CounterProbe
+    scene.kills = 0
+    scene.runGold = 0
+    scene.counterEmitElapsedMs = 0
+    scene.lastEmittedKills = 0
+    scene.lastEmittedGold = 0
+    return scene
+  }
+
+  it("emits at most every 100 ms and only when a value changed", () => {
+    const countersSpy = spyOnBridge("run:run-counters")
+    const scene = createCounterProbe()
+
+    scene.tickRunCounters(16)
+    expect(countersSpy).not.toHaveBeenCalled()
+
+    scene.kills = 3
+    scene.runGold = 12
+    scene.tickRunCounters(50)
+    expect(countersSpy).not.toHaveBeenCalled()
+
+    scene.tickRunCounters(50)
+    expect(countersSpy).toHaveBeenCalledTimes(1)
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 3, killGold: 12 })
+
+    scene.tickRunCounters(200)
+    scene.tickRunCounters(200)
+    expect(countersSpy).toHaveBeenCalledTimes(1)
+
+    scene.kills = 4
+    scene.tickRunCounters(100)
+    expect(countersSpy).toHaveBeenCalledTimes(2)
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 4, killGold: 12 })
+  })
+
+  it("broadcasts the current values at once, restored ones on a resume and zeros on a fresh run", () => {
+    const countersSpy = spyOnBridge("run:run-counters")
+    const fresh = createCounterProbe()
+    fresh.broadcastRunCounters()
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 0, killGold: 0 })
+
+    const resumed = createCounterProbe()
+    resumed.kills = 41
+    resumed.runGold = 230
+    resumed.broadcastRunCounters()
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 41, killGold: 230 })
+
+    // Nothing changed since the broadcast, so the next tick emits nothing.
+    countersSpy.mockClear()
+    resumed.tickRunCounters(500)
+    expect(countersSpy).not.toHaveBeenCalled()
+  })
+
+  it("never counts the enemies a boss start vanishes (the counters stay put)", () => {
+    const scene = createKillProbe(0)
+    scene.handleBossStart(1)
+    expect(scene.kills).toBe(0)
+    expect(scene.runGold).toBe(0)
+  })
+})
+
+// Feature 015 T027 review W2 (FR-032, US5 AS4): the final boss's kill and gold reach the HUD even
+// though the frame loop leaves the normal path once the victory collection starts.
+describe("RunScene counters at victory", () => {
+  type VictoryProbe = {
+    kills: number
+    runGold: number
+    runEnded: boolean
+    counterEmitElapsedMs: number
+    lastEmittedKills: number
+    lastEmittedGold: number
+    input$: { readVector: () => { x: number; y: number } }
+    vectorScratch: { x: number; y: number }
+    player: { move: ReturnType<typeof vi.fn> }
+    gearDrops: { update: ReturnType<typeof vi.fn> }
+    bossDir: { update: ReturnType<typeof vi.fn> }
+    victoryCollector: { update: ReturnType<typeof vi.fn>; begin: ReturnType<typeof vi.fn>; isCollecting: boolean }
+    stageDir: { stop: ReturnType<typeof vi.fn> }
+    arena: { open: ReturnType<typeof vi.fn> }
+    specialSkills: { disable: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }
+    projectiles: { releaseAll: ReturnType<typeof vi.fn> }
+    handleVictory: () => void
+    updateVictoryCollect: (delta: number) => void
+  }
+  const createVictoryProbe = (): VictoryProbe => {
+    const scene = Object.create(RunScene.prototype) as VictoryProbe
+    scene.kills = 120
+    scene.runGold = 900
+    scene.runEnded = false
+    scene.counterEmitElapsedMs = 0
+    scene.lastEmittedKills = 119
+    scene.lastEmittedGold = 880
+    scene.input$ = { readVector: () => ({ x: 0, y: 0 }) }
+    scene.vectorScratch = { x: 0, y: 0 }
+    scene.player = { move: vi.fn() }
+    scene.gearDrops = { update: vi.fn() }
+    scene.bossDir = { update: vi.fn() }
+    scene.victoryCollector = { update: vi.fn(), begin: vi.fn(), isCollecting: false }
+    scene.stageDir = { stop: vi.fn() }
+    scene.arena = { open: vi.fn() }
+    scene.specialSkills = { disable: vi.fn(), destroy: vi.fn() }
+    scene.projectiles = { releaseAll: vi.fn() }
+    return scene
+  }
+
+  it("broadcasts the kills and gold when the victory collection starts", () => {
+    const countersSpy = spyOnBridge("run:run-counters")
+    const scene = createVictoryProbe()
+
+    scene.handleVictory()
+
+    expect(scene.victoryCollector.begin).toHaveBeenCalledTimes(1)
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 120, killGold: 900 })
+  })
+
+  it("keeps the throttled counters ticking during the collection", () => {
+    const countersSpy = spyOnBridge("run:run-counters")
+    const scene = createVictoryProbe()
+
+    scene.updateVictoryCollect(60)
+    expect(countersSpy).not.toHaveBeenCalled()
+    scene.updateVictoryCollect(60)
+
+    expect(countersSpy).toHaveBeenCalledTimes(1)
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 120, killGold: 900 })
+  })
+})
+
+// Feature 015 T032 (research R14; FR-047a): the dev speed multiplies the simulation delta only.
+describe("RunScene debug speed", () => {
+  type SpeedProbe = {
+    isActive: boolean
+    waitingForStart: boolean
+    runEnded: boolean
+    runElapsedMs: number
+    debugSpeed: number
+    lastHpEmit: number
+    lastCombatEmit: number
+    healEmitPending: boolean
+    healEmitCooldownMs: number
+    playerHurtCooldownMs: number
+    counterEmitElapsedMs: number
+    lastEmittedKills: number
+    lastEmittedGold: number
+    kills: number
+    runGold: number
+    touchWindow: { windowMs: number }
+    heartbeatTimer: { destroy: ReturnType<typeof vi.fn> } | null
+    saveHeartbeatSnapshot: () => void
+    input$: { readVector: () => { x: number; y: number } }
+    vectorScratch: { x: number; y: number }
+    victoryCollector: { isCollecting: boolean }
+    specialSkills: { timeScale: number; update: ReturnType<typeof vi.fn> }
+    player: {
+      hp: number
+      move: ReturnType<typeof vi.fn>
+      getWorldPosition: () => { x: number; y: number }
+    }
+    arena: { constrain: ReturnType<typeof vi.fn> }
+    bossDir: { allBosses: never[]; update: ReturnType<typeof vi.fn> }
+    enemies: { update: ReturnType<typeof vi.fn> }
+    projectiles: { update: ReturnType<typeof vi.fn> }
+    basicAttack: { update: ReturnType<typeof vi.fn> }
+    combat: { update: ReturnType<typeof vi.fn> }
+    xpSystem: { update: ReturnType<typeof vi.fn> }
+    gearDrops: { update: ReturnType<typeof vi.fn> }
+    stageDir: { update: ReturnType<typeof vi.fn> }
+    physics: { world: { timeScale: number } }
+    time: { timeScale: number; addEvent: ReturnType<typeof vi.fn> }
+    tweens: { timeScale: number }
+    applyDebugSpeed: (speed: number) => void
+    update: (time: number, delta: number) => void
+  }
+  const createSpeedProbe = (): SpeedProbe => {
+    const scene = Object.create(RunScene.prototype) as SpeedProbe
+    scene.isActive = true
+    scene.waitingForStart = false
+    scene.runEnded = false
+    scene.runElapsedMs = 0
+    scene.debugSpeed = 1
+    scene.lastHpEmit = 0
+    scene.lastCombatEmit = 0
+    scene.healEmitPending = false
+    scene.healEmitCooldownMs = 0
+    scene.playerHurtCooldownMs = 0
+    scene.counterEmitElapsedMs = 0
+    scene.lastEmittedKills = 0
+    scene.lastEmittedGold = 0
+    scene.kills = 0
+    scene.runGold = 0
+    scene.touchWindow = { windowMs: 0 }
+    scene.heartbeatTimer = { destroy: vi.fn() }
+    scene.input$ = { readVector: () => ({ x: 0, y: 0 }) }
+    scene.vectorScratch = { x: 0, y: 0 }
+    scene.victoryCollector = { isCollecting: false }
+    scene.specialSkills = { timeScale: 1, update: vi.fn() }
+    scene.player = { hp: 10, move: vi.fn(), getWorldPosition: () => ({ x: 0, y: 0 }) }
+    scene.arena = { constrain: vi.fn() }
+    scene.bossDir = { allBosses: [], update: vi.fn() }
+    scene.enemies = { update: vi.fn() }
+    scene.projectiles = { update: vi.fn() }
+    scene.basicAttack = { update: vi.fn() }
+    scene.combat = { update: vi.fn() }
+    scene.xpSystem = { update: vi.fn() }
+    scene.gearDrops = { update: vi.fn() }
+    scene.stageDir = { update: vi.fn() }
+    scene.physics = { world: { timeScale: 1 } }
+    scene.time = { timeScale: 1, addEvent: vi.fn(() => ({ destroy: vi.fn() })) }
+    scene.tweens = { timeScale: 1 }
+    return scene
+  }
+
+  it("at x4 one 16 ms frame steps the simulation 64 ms, the run clock 16 ms, physics at 0.25", () => {
+    const scene = createSpeedProbe()
+    scene.applyDebugSpeed(4)
+
+    scene.update(0, 16)
+
+    expect(scene.stageDir.update).toHaveBeenCalledWith(64)
+    expect(scene.enemies.update.mock.calls[0][0]).toBe(64)
+    expect(scene.combat.update).toHaveBeenCalledWith(64)
+    expect(scene.xpSystem.update).toHaveBeenCalledWith(64)
+    expect(scene.specialSkills.update).toHaveBeenCalledWith(64)
+    expect(scene.runElapsedMs).toBe(16)
+    expect(scene.physics.world.timeScale).toBe(0.25)
+    expect(scene.time.timeScale).toBe(4)
+    expect(scene.tweens.timeScale).toBe(4)
+  })
+
+  it("keeps the heartbeat on real time and goes back to x1", () => {
+    const scene = createSpeedProbe()
+    const firstTimer = scene.heartbeatTimer
+    scene.applyDebugSpeed(2)
+    expect(firstTimer?.destroy).toHaveBeenCalledTimes(1)
+    expect(scene.time.addEvent.mock.calls[0][0].delay).toBe(6_000)
+
+    scene.applyDebugSpeed(1)
+    scene.update(0, 16)
+
+    expect(scene.time.addEvent.mock.calls[1][0].delay).toBe(3_000)
+    expect(scene.stageDir.update).toHaveBeenCalledWith(16)
+    expect(scene.physics.world.timeScale).toBe(1)
+  })
+})
+
+describe("RunScene debug crowd (feature 015 T026)", () => {
+  type CrowdProbe = {
+    waitingForStart: boolean
+    runEnded: boolean
+    stageDir: { spawnDebugGrunts: ReturnType<typeof vi.fn> }
+    spawnDebugCrowd: (count: number) => void
+  }
+  const createCrowdProbe = (): CrowdProbe => {
+    const scene = Object.create(RunScene.prototype) as CrowdProbe
+    scene.waitingForStart = false
+    scene.runEnded = false
+    scene.stageDir = { spawnDebugGrunts: vi.fn() }
+    return scene
+  }
+
+  it("asks the stage director for count grunts while the run is live", () => {
+    const scene = createCrowdProbe()
+
+    scene.spawnDebugCrowd(300)
+
+    expect(scene.stageDir.spawnDebugGrunts).toHaveBeenCalledWith(300)
+  })
+
+  it("does nothing before the run starts or after it ended", () => {
+    const waiting = createCrowdProbe()
+    waiting.waitingForStart = true
+    waiting.spawnDebugCrowd(10)
+    const ended = createCrowdProbe()
+    ended.runEnded = true
+    ended.spawnDebugCrowd(10)
+
+    expect(waiting.stageDir.spawnDebugGrunts).not.toHaveBeenCalled()
+    expect(ended.stageDir.spawnDebugGrunts).not.toHaveBeenCalled()
+  })
+
+  it("ignores a count that is not a positive whole number", () => {
+    const scene = createCrowdProbe()
+    scene.spawnDebugCrowd(0)
+    scene.spawnDebugCrowd(-5)
+    scene.spawnDebugCrowd(Number.NaN)
+    expect(scene.stageDir.spawnDebugGrunts).not.toHaveBeenCalled()
+  })
+})
+
+describe("RunScene boss phase wiring (feature 015)", () => {
+  it("on a boss start: closes the arena on the hero and spawns the boss inside it", () => {
+    const scene = createKillProbe(0)
+    scene.arena.centreX = 10
+    scene.arena.centreY = 20
+
+    scene.handleBossStart(2)
+
+    expect(scene.enemies.vanishAll).toHaveBeenCalledTimes(1)
+    expect(scene.arena.close).toHaveBeenCalledWith(10, 20)
+    expect(scene.bossDir.setStageTime).toHaveBeenCalledWith(STAGE_TIME_MS)
+    expect(scene.bossDir.spawnBoss).toHaveBeenCalledTimes(1)
+    const [bossIndex, bossX, bossY] = scene.bossDir.spawnBoss.mock.calls[0]
+    expect(bossIndex).toBe(2)
+    // The boss stands on the far side of the centre, 0.7 radius from the hero.
+    expect(Math.hypot(bossX - 10, bossY - 20)).toBeCloseTo(280)
+  })
+
+  it("on a boss kill: stamps the chest time, opens the arena and tells the clock", () => {
+    const scene = createKillProbe(0)
+    const boss = { sprite: { x: BOSS_X, y: BOSS_Y }, xpValue: 5, goldValue: 3 }
+
+    scene.onBossKilled(boss)
+
+    expect(scene.bossDir.setStageTime).toHaveBeenCalledWith(STAGE_TIME_MS)
+    expect(scene.bossDir.onBossKilled).toHaveBeenCalledWith(boss, BOSS_X, BOSS_Y)
+    expect(scene.arena.open).toHaveBeenCalledTimes(1)
+    expect(scene.stageDir.notifyBossKilled).toHaveBeenCalledTimes(1)
+    expect(scene.arena.open.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.stageDir.notifyBossKilled.mock.invocationCallOrder[0]
+    )
+  })
+})
+
+// Feature 015 T030 (research R12; FR-040, FR-041; US6 AS1-AS3): a resume restores a boss fight
+// with the boss at its exact saved hp inside the saved arena, and never respawns a boss that died.
+describe("RunScene resume into a boss fight (feature 015 T030)", () => {
+  type ResumeProbe = {
+    player: { getWorldPosition: () => { x: number; y: number } }
+    arena: {
+      restore: ReturnType<typeof vi.fn>
+      open: ReturnType<typeof vi.fn>
+      centreX: number
+      centreY: number
+    }
+    enemies: { acquire: ReturnType<typeof vi.fn> }
+    bossDir: {
+      restoreBoss: ReturnType<typeof vi.fn>
+      spawnBoss: ReturnType<typeof vi.fn>
+      setStageTime: ReturnType<typeof vi.fn>
+    }
+    stageDir: { notifyBossKilled: ReturnType<typeof vi.fn> }
+    bossPoint: { x: number; y: number }
+    restoreEnemies: (snapshot: unknown) => void
+    resumeIntoVictory: (snapshot: unknown) => void
+  }
+  const createResumeProbe = (restored = true): ResumeProbe => {
+    const scene = Object.create(RunScene.prototype) as ResumeProbe
+    scene.player = { getWorldPosition: () => ({ x: 100, y: -60 }) }
+    scene.arena = { restore: vi.fn(), open: vi.fn(), centreX: 120, centreY: -80 }
+    scene.enemies = { acquire: vi.fn(() => null) }
+    scene.bossDir = {
+      restoreBoss: vi.fn(() => restored),
+      spawnBoss: vi.fn(),
+      setStageTime: vi.fn(),
+    }
+    scene.stageDir = { notifyBossKilled: vi.fn() }
+    scene.bossPoint = { x: 0, y: 0 }
+    return scene
+  }
+  const bossFightSnapshot = (bossesKilled: number, bossIndex: 1 | 2 | 3 = 2) => ({
+    stageTimeMs: 600_000,
+    bossIndex,
+    bossesKilled,
+    phase: { kind: "bossFight", bossIndex, arenaX: 120, arenaY: -80 },
+    heroPosition: { x: 100, y: -60 },
+    enemies: [
+      { archetypeId: "grunt", isElite: false, x: 1, y: 1, hp: 3 },
+      { archetypeId: "boss", isElite: false, x: 150, y: -90, hp: 4_000 },
+    ],
+  })
+
+  it("restores the arena at the saved centre and the boss at exactly the saved hp, and no regular enemy", () => {
+    const scene = createResumeProbe()
+
+    scene.restoreEnemies(bossFightSnapshot(1))
+
+    expect(scene.arena.restore).toHaveBeenCalledWith(120, -80)
+    expect(scene.bossDir.restoreBoss).toHaveBeenCalledWith(2, 150, -90, 4_000)
+    expect(scene.bossDir.spawnBoss).not.toHaveBeenCalled()
+    expect(scene.enemies.acquire).not.toHaveBeenCalled()
+  })
+
+  it("spawns the boss fresh when the saved boss entry is missing or unusable", () => {
+    const missing = createResumeProbe()
+    const noBoss = { ...bossFightSnapshot(1), enemies: [] }
+    missing.restoreEnemies(noBoss)
+    expect(missing.bossDir.spawnBoss).toHaveBeenCalledTimes(1)
+    expect(missing.bossDir.spawnBoss.mock.calls[0][0]).toBe(2)
+
+    const unusable = createResumeProbe(false)
+    unusable.restoreEnemies(bossFightSnapshot(1))
+    expect(unusable.bossDir.spawnBoss).toHaveBeenCalledTimes(1)
+  })
+
+  it("restores no boss when the fight's boss already died (boss 3 killed, victory pending)", () => {
+    const scene = createResumeProbe()
+
+    scene.restoreEnemies(bossFightSnapshot(3, 3))
+
+    expect(scene.bossDir.restoreBoss).not.toHaveBeenCalled()
+    expect(scene.bossDir.spawnBoss).not.toHaveBeenCalled()
+    expect(scene.arena.restore).not.toHaveBeenCalled()
+  })
+
+  it("goes straight to victory when the fight's boss already died", () => {
+    const scene = createResumeProbe()
+
+    scene.resumeIntoVictory(bossFightSnapshot(3, 3))
+
+    expect(scene.arena.open).toHaveBeenCalledTimes(1)
+    expect(scene.stageDir.notifyBossKilled).toHaveBeenCalledTimes(1)
+  })
+
+  it("treats a jumped final fight with no saved boss as victory, and spawns no boss", () => {
+    const scene = createResumeProbe()
+    const jumped = {
+      ...bossFightSnapshot(0, 3),
+      enemies: [{ archetypeId: "grunt", isElite: false, x: 1, y: 1, hp: 3 }],
+    }
+
+    scene.restoreEnemies(jumped)
+    scene.resumeIntoVictory(jumped)
+
+    expect(scene.bossDir.spawnBoss).not.toHaveBeenCalled()
+    expect(scene.arena.open).toHaveBeenCalledTimes(1)
+    expect(scene.stageDir.notifyBossKilled).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not treat a missing boss as dead before the final fight", () => {
+    const scene = createResumeProbe()
+    const earlier = { ...bossFightSnapshot(0, 2), enemies: [] }
+
+    scene.resumeIntoVictory(earlier)
+
+    expect(scene.stageDir.notifyBossKilled).not.toHaveBeenCalled()
+  })
+
+  it("does not go to victory while the boss is alive, nor in a playing snapshot", () => {
+    const scene = createResumeProbe()
+
+    scene.resumeIntoVictory(bossFightSnapshot(2, 3))
+    scene.resumeIntoVictory({ ...bossFightSnapshot(3, 3), phase: { kind: "playing" } })
+
+    expect(scene.stageDir.notifyBossKilled).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 015 T019 (FR-034): the run ends with stage time, boss kills and kills; hero XP follows
+// the stage time.
+type EndProbe = {
+  input$: { setCapture: ReturnType<typeof vi.fn> }
+  runEnded: boolean
+  isActive: boolean
+  heartbeatTimer: null
+  runGold: number
+  kills: number
+  ledger: RunLootLedger
+  currentStageId: string
+  stageDir: { stageTimeMs: number; bossesKilled: number; stop: ReturnType<typeof vi.fn> }
+  physics: { world: { pause: ReturnType<typeof vi.fn> } }
+  specialSkills: { disable: ReturnType<typeof vi.fn> }
+  scene: { pause: ReturnType<typeof vi.fn> }
+  endRun: (victory: boolean) => void
+}
+
+describe("RunScene run end (feature 015)", () => {
+  const buildEndProbe = (): EndProbe => {
+    const scene = Object.create(RunScene.prototype) as EndProbe
+    scene.input$ = { setCapture: vi.fn() }
+    scene.runEnded = false
+    scene.isActive = true
+    scene.heartbeatTimer = null
+    scene.runGold = 12
+    scene.kills = 77
+    scene.ledger = new RunLootLedger()
+    scene.currentStageId = "stage_1"
+    scene.stageDir = { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn() }
+    scene.physics = { world: { pause: vi.fn() } }
+    scene.specialSkills = { disable: vi.fn() }
+    scene.scene = { pause: vi.fn() }
+    return scene
+  }
+
+  it("emits run:ended with the stage time, boss kills, kills and the hero XP of the stage time", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildEndProbe()
+
+    scene.endRun(false)
+
+    expect(endedSpy).toHaveBeenCalledTimes(1)
+    const payload = endedSpy.mock.calls[0][0]
+    expect(payload).toMatchObject({
+      stageTimeMs: 300_000,
+      bossesKilled: 1,
+      kills: 77,
+      victory: false,
+      killGold: 12,
+    })
+    expect(payload.rewards.xp).toBe(heroXpForRun(300_000, false))
+    expect(payload).not.toHaveProperty("survivedWaves")
+  })
+
+  it("doubles the hero XP on a victory", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildEndProbe()
+    scene.stageDir.stageTimeMs = 900_000
+    scene.stageDir.bossesKilled = 3
+
+    scene.endRun(true)
+
+    expect(endedSpy.mock.calls[0][0].rewards.xp).toBe(heroXpForRun(900_000, true))
+    expect(endedSpy.mock.calls[0][0].bossesKilled).toBe(3)
   })
 })
 
@@ -117,8 +728,8 @@ describe("RunScene kill gold", () => {
 // `if (enemy.isFrozen) return` in the player-to-enemy overlap of `wireOverlaps`.
 type OverlapProbe = {
   physics: { add: { overlap: ReturnType<typeof vi.fn> } }
-  player: { container: object; getWorldPosition: () => { x: number; y: number }; takeDamage: ReturnType<typeof vi.fn> }
-  enemies: { group: object }
+  player: { container: { x: number; y: number }; takeDamage: ReturnType<typeof vi.fn> }
+  enemies: { group: object; setAttackerListener: ReturnType<typeof vi.fn> }
   projectiles: { group: object }
   bossDir: { bossGroup: object }
   victoryCollector: { isCollecting: boolean }
@@ -136,11 +747,10 @@ describe("RunScene enemy overlap", () => {
     const scene = Object.create(RunScene.prototype) as OverlapProbe
     scene.physics = { add: { overlap: vi.fn() } }
     scene.player = {
-      container: { name: "player container" },
-      getWorldPosition: () => ({ x: 0, y: 0 }),
+      container: { x: 0, y: 0 },
       takeDamage: vi.fn(),
     }
-    scene.enemies = { group: { name: "enemy group" } }
+    scene.enemies = { group: { name: "enemy group" }, setAttackerListener: vi.fn() }
     scene.projectiles = { group: { name: "projectile group" } }
     scene.bossDir = { bossGroup: { name: "boss group" } }
     scene.victoryCollector = { isCollecting: false }
@@ -152,7 +762,12 @@ describe("RunScene enemy overlap", () => {
       ([first, second]) => first === scene.player.container && second === scene.enemies.group
     )
     if (!call) throw new Error("the player-to-enemy overlap was not registered")
-    return { scene, overlap: call[2] as (playerObject: object, enemySprite: object) => void }
+    // The scene hands the pool one attacker listener; it must reach the same damage handler.
+    expect(scene.enemies.setAttackerListener).toHaveBeenCalledTimes(1)
+    const attackerListener = scene.enemies.setAttackerListener.mock.calls[0][0] as (
+      enemy: object
+    ) => void
+    return { scene, attackerListener, overlap: call[2] as (playerObject: object, enemySprite: object) => void }
   }
 
   const buildAttackingEnemy = (isFrozen: boolean) => {
@@ -182,6 +797,16 @@ describe("RunScene enemy overlap", () => {
     expect(scene.playerHurtCooldownMs).toBe(0)
     expect(scene.touchWindow.windowMs).toBe(400)
     expect(scene.emitHpNow).toHaveBeenCalled()
+  })
+
+  it("hurts the hero from the attacker listener, without any body overlap", () => {
+    const { scene, attackerListener } = wire()
+    const { enemy } = buildAttackingEnemy(false)
+
+    attackerListener(enemy)
+
+    expect(scene.player.takeDamage).toHaveBeenCalledTimes(2)
+    expect(enemy.hasDealtDamageThisCycle).toBe(true)
   })
 
   it("applies both the touch hit and the swing hit in the same frame", () => {

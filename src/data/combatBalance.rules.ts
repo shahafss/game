@@ -9,8 +9,8 @@ import { listItemBasesBySlot, WEAPON_TYPE_HERO } from "@/data/items.catalog"
 import { BASIC_ATTACK_CONFIG } from "@/data/basicAttack.config"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { computeHeroLevelBonus, getHeroConfig } from "@/data/heroes.config"
-import { scaleEnemyStats } from "@/data/waves.config"
-import type { EnemyArchetype } from "@/data/waves.config"
+import { scaleEnemyStats } from "@/data/enemies.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
 
 export const BALANCE_HEROES = ["warrior", "archer", "mage"] as const
 export type BalanceHeroId = (typeof BALANCE_HEROES)[number]
@@ -82,28 +82,30 @@ export const heroHitDamage = (
   return Math.round(stats.atk * BASIC_ATTACK_CONFIG[weaponType].damageMultiplier)
 }
 
-/** Hits (no crits) the hero needs for one enemy of the archetype on the stage and wave. */
+/** Hits (no crits) the hero needs for one enemy of the archetype on the stage at stage time `stageTimeMs`. */
 export const hitsToKill = (
   heroId: BalanceHeroId,
   stageNumber: number,
-  wave: number,
+  stageTimeMs: number,
   archetype: EnemyArchetype,
   balanceCase: HeroPower = BASE_CASE
 ): number =>
   Math.max(
     1,
-    Math.ceil(scaleEnemyStats(archetype, wave, stageNumber).hp / heroHitDamage(heroId, balanceCase))
+    Math.ceil(
+      scaleEnemyStats(archetype, stageTimeMs, stageNumber).hp / heroHitDamage(heroId, balanceCase)
+    )
   )
 
 /** Mean of the three classes' hits: the FR-013 target applies to this (spec clarification). */
 export const meanHitsToKill = (
   stageNumber: number,
-  wave: number,
+  stageTimeMs: number,
   archetype: EnemyArchetype,
   balanceCase: HeroPower = BASE_CASE
 ): number => {
   const total = BALANCE_HEROES.reduce(
-    (sum, heroId) => sum + hitsToKill(heroId, stageNumber, wave, archetype, balanceCase),
+    (sum, heroId) => sum + hitsToKill(heroId, stageNumber, stageTimeMs, archetype, balanceCase),
     0
   )
   return total / BALANCE_HEROES.length
@@ -111,13 +113,13 @@ export const meanHitsToKill = (
 
 export const balanceRows = (
   stageNumbers: readonly number[],
-  wave: number,
+  stageTimeMs: number,
   balanceCase: BalanceCase = BASE_CASE
 ): BalanceRow[] => {
   const rows: BalanceRow[] = []
   for (const stageNumber of stageNumbers) {
     for (const archetype of BALANCE_ARCHETYPES) {
-      const hp = scaleEnemyStats(archetype, wave, stageNumber).hp
+      const hp = scaleEnemyStats(archetype, stageTimeMs, stageNumber).hp
       for (const hero of BALANCE_HEROES) {
         const hit = heroHitDamage(hero, balanceCase)
         rows.push({
@@ -126,7 +128,7 @@ export const balanceRows = (
           archetype,
           hp,
           hit,
-          hits: hitsToKill(hero, stageNumber, wave, archetype, balanceCase),
+          hits: hitsToKill(hero, stageNumber, stageTimeMs, archetype, balanceCase),
         })
       }
     }
@@ -134,26 +136,26 @@ export const balanceRows = (
   return rows
 }
 
-/** The mid-game case on one stage and wave (FR-014): computed and reported, never asserted. */
-export const midGameRows = (stageNumber: number, wave: number): BalanceRow[] =>
-  balanceRows([stageNumber], wave, MID_GAME_CASE)
+/** The mid-game case on one stage and stage time (FR-014): computed and reported, never asserted. */
+export const midGameRows = (stageNumber: number, stageTimeMs: number): BalanceRow[] =>
+  balanceRows([stageNumber], stageTimeMs, MID_GAME_CASE)
 
 /** The table as text: one line per stage and archetype, hits as Warrior / Archer / Mage and mean. */
 export const balanceReport = (
   stageNumbers: readonly number[],
-  wave: number,
+  stageTimeMs: number,
   balanceCase: BalanceCase = BASE_CASE
 ): string => {
   const lines = [
-    `Hits to kill, wave ${wave}, ${balanceCase.label} (hit W/A/M: ${BALANCE_HEROES.map((hero) => heroHitDamage(hero, balanceCase)).join("/")})`,
+    `Hits to kill, stage time ${stageTimeMs} ms, ${balanceCase.label} (hit W/A/M: ${BALANCE_HEROES.map((hero) => heroHitDamage(hero, balanceCase)).join("/")})`,
     "stage archetype  HP    hits W/A/M    mean",
   ]
   for (const stageNumber of stageNumbers) {
     for (const archetype of BALANCE_ARCHETYPES) {
       const hits = BALANCE_HEROES.map((hero) =>
-        hitsToKill(hero, stageNumber, wave, archetype, balanceCase)
+        hitsToKill(hero, stageNumber, stageTimeMs, archetype, balanceCase)
       )
-      const hp = scaleEnemyStats(archetype, wave, stageNumber).hp
+      const hp = scaleEnemyStats(archetype, stageTimeMs, stageNumber).hp
       const mean = (hits.reduce((sum, count) => sum + count, 0) / hits.length).toFixed(1)
       lines.push(
         `${String(stageNumber).padEnd(6)}${archetype.padEnd(10)}${String(hp).padEnd(6)}${hits.join("/").padEnd(14)}${mean}`

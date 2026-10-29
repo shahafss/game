@@ -43,9 +43,16 @@ export class XpSystem {
     this.director = director
   }
 
+  /**
+   * Drops a gem that flies to the hero. A full pool never loses XP: the gem's value is granted
+   * straight away instead (FR-029).
+   */
   spawnGem(x: number, y: number, value: number): void {
     const gem = this.gems.acquire()
-    if (!gem) return
+    if (!gem) {
+      this.director.addXp(value)
+      return
+    }
     gem.spawn(x, y, value)
   }
 

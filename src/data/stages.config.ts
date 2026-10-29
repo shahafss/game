@@ -7,9 +7,10 @@ import { toStageId } from "@/types/ids"
 
 export const STAGE_COUNT = 50
 const THEME_COUNT = 5
-const STAGES_PER_WAVE_BLOCK = 10
-const BASE_WAVE_COUNT = 10
-const WAVES_PER_BLOCK = 5
+/** Stage time of every stage: 15 minutes (feature 015, FR-002). */
+export const STAGE_LENGTH_MS = 900_000
+/** Bosses per stage, at a third, two thirds and the end of the stage time (FR-010). */
+export const BOSS_COUNT = 3
 
 interface StageTheme {
   name: string
@@ -47,9 +48,36 @@ const STAGE_THEMES: readonly StageTheme[] = [
 
 const ROMAN_NUMERALS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"] as const
 
-/** 10 waves on stages 1-10, then 15, 20, 25 and 30 per block of ten stages. */
-export const waveCountForStage = (stageNumber: number): number =>
-  BASE_WAVE_COUNT + WAVES_PER_BLOCK * Math.floor((stageNumber - 1) / STAGES_PER_WAVE_BLOCK)
+/** Stage time in ms of the stage; the same on every stage today. */
+export const stageLengthMs = (_stageNumber: number): number => STAGE_LENGTH_MS
+
+type BossTimes = readonly [number, number, number]
+
+const bossTimesCache = new Map<number, BossTimes>()
+
+/**
+ * Boss times in ms of stage time: L/3, 2L/3 and L (the boss at the end ends the stage). The same
+ * frozen tuple is returned for a stage every time, so per-frame callers allocate nothing
+ * (Principle V).
+ */
+export const bossTimesMs = (stageNumber: number): BossTimes => {
+  const cached = bossTimesCache.get(stageNumber)
+  if (cached !== undefined) return cached
+  const length = stageLengthMs(stageNumber)
+  const times: BossTimes = Object.freeze([length / BOSS_COUNT, (2 * length) / BOSS_COUNT, length])
+  bossTimesCache.set(stageNumber, times)
+  return times
+}
+
+/** The number of boss times that are at or before stage time `stageTimeMs`. */
+export const bossesReachedBy = (stageNumber: number, stageTimeMs: number): number => {
+  const bossTimes = bossTimesMs(stageNumber)
+  let reached = 0
+  for (let index = 0; index < bossTimes.length; index++) {
+    if (bossTimes[index] <= stageTimeMs) reached++
+  }
+  return reached
+}
 
 const buildStage = (stageNumber: number): StageConfig => {
   const theme = STAGE_THEMES[(stageNumber - 1) % THEME_COUNT]
@@ -59,7 +87,7 @@ const buildStage = (stageNumber: number): StageConfig => {
     stageNumber,
     name: tier === 0 ? theme.name : `${theme.name} ${ROMAN_NUMERALS[tier]}`,
     description: theme.description,
-    waveCount: waveCountForStage(stageNumber),
+    stageLengthMs: stageLengthMs(stageNumber),
     background: theme.background,
   }
 }

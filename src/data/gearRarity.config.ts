@@ -31,8 +31,8 @@ export const LEGENDARY_SHARE = {
   chest: [0.005, 0.02],
 } as const
 
-/** A boss chest's chance to hold an item on wave 10 (the first boss wave). */
+/** A boss chest's chance to hold an item for boss 1 (boss k is the k-th boss of the stage). */
 export const CHEST_GEAR_CHANCE_FIRST = 0.25
 
-/** Added to the chest gear chance for each boss wave after the first (waves 20, 30, ...). */
+/** Added to the chest gear chance for each boss after the first (boss 2, 3, ...). */
 export const CHEST_GEAR_CHANCE_STEP = 0.25

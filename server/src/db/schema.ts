@@ -158,7 +158,8 @@ export const playerStates = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     gold: integer("gold").notNull(),
     diamonds: integer("diamonds").notNull(),
-    highestWave: integer("highest_wave").notNull(),
+    /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
+    bestStageTimeMs: integer("best_stage_time_ms").notNull(),
     selectedHeroId: text("selected_hero_id").notNull(),
     selectedStageId: text("selected_stage_id").$type<StageId>().notNull(),
     selectedDifficulty: text("selected_difficulty").$type<Difficulty>().notNull(),
@@ -179,7 +180,7 @@ export const playerStates = pgTable(
   (table) => [
     check("player_states_gold_check", sql`${table.gold} >= 0`),
     check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
-    check("player_states_highest_wave_check", sql`${table.highestWave} >= 0`),
+    check("player_states_best_stage_time_check", sql`${table.bestStageTimeMs} >= 0`),
     check(
       "player_states_selected_difficulty_check",
       sql`${table.selectedDifficulty} IN ('normal','hard')`
@@ -327,8 +328,8 @@ export const runClaims = pgTable(
     kind: text("kind").$type<RunClaim["kind"]>().notNull(),
     /** The drop index within its kind; each kind counts on its own (research R3). */
     claimKey: integer("claim_key").notNull(),
-    /** The wave the drop came from (for a chest, the wave the boss died in). */
-    wave: integer("wave").notNull(),
+    /** The run's stage time in ms when the drop was created (for a chest, when its boss died). */
+    stageTimeMs: integer("stage_time_ms").notNull(),
     accountId: uuid("account_id")
       .notNull()
       .references(() => accounts.id, { onDelete: "cascade" }),
@@ -339,8 +340,9 @@ export const runClaims = pgTable(
     primaryKey({ name: "run_claims_pkey", columns: [table.runId, table.kind, table.claimKey] }),
     check(
       "run_claims_kind_check",
-      sql`${table.kind} IN ('gear','elite','chest','stone','purity','scroll')`
+      sql`${table.kind} IN ('gear','chest','miniChest','stone','purity','scroll')`
     ),
+    check("run_claims_stage_time_check", sql`${table.stageTimeMs} >= 0`),
   ]
 )
 

@@ -1,28 +1,48 @@
-// Feature 013 T009: the frontier model shared by the gear scarcity check (T009) and the pacing
-// check (T015). Expected values, not random runs (see the "Simulation model" in tasks.md):
-//   - wave length per stage min(30, 22 + 0.2 x (s - 1)) seconds (FR-014),
-//   - 50% of the frontier runs are won, a lost run's death wave is uniform over 1..waveCount, the
-//     death wave's kills count half and its boss chests not at all,
+// Feature 015 T012 (research R9): the time-based frontier model shared by the gear scarcity check,
+// the hero XP check and the pacing check (feature 013 T009/T015 built it on waves). Expected
+// values, not random runs:
+//   - 50% of the frontier runs are won; a lost run's death time is uniform over 0..L in 1-s steps
+//     (the 900 steps k = 1..900, so the death at a boss time is a death in that boss fight),
+//   - a won run is L of stage time plus 3 boss fights; a lost run counts the bosses passed before
+//     death, and the fight it died in counts half (wall time and no chest),
+//   - wall time = stage time + BOSS_FIGHT_MODEL_SECONDS per fight,
+//   - kills = `maxRegularKillsBy` (every scheduled enemy dies, MODEL_KILL_SHARE) at the death
+//     time, with half credit for the last 60 s,
+//   - chests: the boss chests of the bosses killed and the small chests of the mini-bosses whose
+//     start is before the death time - 30 s (a won run: all of them),
 //   - 1 hour of play a day, normal difficulty unless stated,
-//   - quantities exactly as `stageWaveTable` returns them (already rounded); an archetype's share
-//     of a wave is its composition weight / the sum of weights (unrounded),
-//   - a boss chest holds `chestGearChance(wave)` items on average, one chest per boss,
-//   - a hard wave takes the same time as a normal one on that stage.
+//   - a boss chest holds `chestGearChance(bossIndex)` items on average, one chest per boss.
 import { chestGearChance, gearRarityOdds } from "@/data/gearRarity.rules"
 import { gearDropChance } from "@/data/loot.rules"
-import { waveSeconds } from "@/data/pacing.config"
+import { heroXpForRun } from "@/data/heroes.config"
+import { BOSS_FIGHT_MODEL_SECONDS, MODEL_KILL_SHARE } from "@/data/pacing.config"
+import { maxRegularKillsBy } from "@/data/runLimits"
+import { compositionAt, scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
+import { BOSS_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
+import { stageTimeline } from "@/data/timeline.rules"
+import type { EnemyArchetype } from "@/data/enemies.config"
 import {
   chestMaterialChance,
   materialDropChance,
   materialDropScales,
-  stageWaveTable,
+  miniChestMaterialChance,
 } from "@/data/materialDrops.rules"
+import type { DropMaterialKind } from "@/types/material"
 import { RARITIES } from "@/types/item"
 import type { Rarity } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
 export const WIN_RATE = 0.5
 export const HOURS_PER_DAY = 1
+
+const MS_PER_SECOND = 1_000
+const SECONDS_PER_MINUTE = 60
+const SECONDS_PER_HOUR = 3_600
+/** The last 60 s before a death earn half credit for kills. */
+const HALF_CREDIT_WINDOW_MS = 60_000
+/** A mini-boss must have started this long before the death to have been killed. */
+const MINI_BOSS_KILL_DELAY_MS = 30_000
+const KINDS: readonly DropMaterialKind[] = ["scroll", "stone", "purity"]
 
 export type TierCounts = Record<Rarity, number>
 
@@ -38,135 +58,304 @@ export const totalOf = (counts: TierCounts): number =>
   RARITIES.reduce((sum, rarity) => sum + counts[rarity], 0)
 
 export interface RunExpectation {
-  /** Expected gear items by tier (kills and boss chests). */
+  /** Expected gear items by tier (kills, small chests and boss chests). */
   items: TierCounts
   minutes: number
 }
 
-/**
- * Expected gear of the first `fullWaves` waves of a run of the stage, plus half of the kills of
- * wave `deathWave` when it is not null (the death wave; its chests never count).
- */
-const gearOfWaves = (
-  stageNumber: number,
-  difficulty: Difficulty,
-  fullWaves: number,
-  deathWave: number | null
-): TierCounts => {
+/** How a frontier run ended, and the probability of that. */
+export interface RunEnd {
+  won: boolean
+  /** Stage time at the end of the run, ms. */
+  stageTimeMs: number
+  bossesKilled: number
+  /** True when the run died in a boss fight (the fight counts half of its wall time). */
+  diedInFight: boolean
+  /** Probability of this end among the frontier runs. */
+  weight: number
+}
+
+/** The wall seconds of a run: the stage time plus its boss fights. */
+const wallSeconds = (end: RunEnd): number =>
+  end.stageTimeMs / MS_PER_SECOND +
+  BOSS_FIGHT_MODEL_SECONDS * (end.bossesKilled + (end.diedInFight ? 0.5 : 0))
+
+const endMemo = new Map<number, readonly RunEnd[]>()
+
+/** The ends of the frontier runs of the stage: one won end and the lost ends at k = 1..L/1 s. */
+export const runEnds = (stageNumber: number): readonly RunEnd[] => {
+  const cached = endMemo.get(stageNumber)
+  if (cached) return cached
+  const length = stageLengthMs(stageNumber)
+  const bossTimes = bossTimesMs(stageNumber)
+  const ends: RunEnd[] = [
+    {
+      won: true,
+      stageTimeMs: length,
+      bossesKilled: BOSS_COUNT,
+      diedInFight: false,
+      weight: WIN_RATE,
+    },
+  ]
+  const steps = length / MS_PER_SECOND
+  for (let step = 1; step <= steps; step++) {
+    const deathMs = step * MS_PER_SECOND
+    const fightIndex = bossTimes.indexOf(deathMs)
+    ends.push({
+      won: false,
+      stageTimeMs: deathMs,
+      bossesKilled:
+        fightIndex >= 0 ? fightIndex : bossTimes.filter((bossTime) => bossTime < deathMs).length,
+      diedInFight: fightIndex >= 0,
+      weight: (1 - WIN_RATE) / steps,
+    })
+  }
+  endMemo.set(stageNumber, ends)
+  return ends
+}
+
+/** Kills of the run with half credit for the last minute before a death. */
+const killCredit = (stageNumber: number, difficulty: Difficulty, end: RunEnd): number => {
+  const kills = maxRegularKillsBy(stageNumber, difficulty, end.stageTimeMs)
+  if (end.won) return kills * MODEL_KILL_SHARE
+  const before = maxRegularKillsBy(
+    stageNumber,
+    difficulty,
+    Math.max(0, end.stageTimeMs - HALF_CREDIT_WINDOW_MS)
+  )
+  return (before + 0.5 * (kills - before)) * MODEL_KILL_SHARE
+}
+
+/** The start times of the mini-bosses whose small chests the run opened. */
+const miniChestStarts = (stageNumber: number, difficulty: Difficulty, end: RunEnd): number[] =>
+  stageTimeline(stageNumber, difficulty)
+    .filter(
+      (event) =>
+        event.kind === "miniBoss" &&
+        (end.won || event.startMs < end.stageTimeMs - MINI_BOSS_KILL_DELAY_MS)
+    )
+    .map((event) => event.startMs)
+
+/** Expected gear of one run end, by tier. */
+const gearOfEnd = (stageNumber: number, difficulty: Difficulty, end: RunEnd): TierCounts => {
   const items = emptyTierCounts()
+  const regularOdds = gearRarityOdds("regular", stageNumber)
+  const eliteOdds = gearRarityOdds("elite", stageNumber)
   const chestOdds = gearRarityOdds("chest", stageNumber)
-  for (const definition of stageWaveTable(`stage_${stageNumber}`, difficulty)) {
-    const isDeathWave = deathWave !== null && definition.wave === deathWave
-    if (definition.wave > fullWaves && !isDeathWave) continue
-    const killShare = isDeathWave ? 0.5 : 1
-    const totalWeight = definition.composition.reduce((sum, entry) => sum + entry.weight, 0)
-    for (const entry of definition.composition) {
-      const isElite = entry.archetype === "elite"
-      const odds = gearRarityOdds(isElite ? "elite" : "regular", stageNumber)
-      const itemsOfEntry =
-        definition.quantity *
-        (entry.weight / totalWeight) *
-        killShare *
-        gearDropChance(isElite, difficulty, stageNumber)
-      for (const rarity of RARITIES) items[rarity] += itemsOfEntry * odds[rarity]
-    }
-    if (!isDeathWave) {
-      const chestItems = definition.bossCount * chestGearChance(definition.wave)
-      for (const rarity of RARITIES) items[rarity] += chestItems * chestOdds[rarity]
-    }
+  const killItems =
+    killCredit(stageNumber, difficulty, end) * gearDropChance(false, difficulty, stageNumber)
+  const miniItems =
+    miniChestStarts(stageNumber, difficulty, end).length *
+    gearDropChance(true, difficulty, stageNumber)
+  let chestItems = 0
+  for (let bossIndex = 1; bossIndex <= end.bossesKilled; bossIndex++) {
+    chestItems += chestGearChance(bossIndex)
+  }
+  for (const rarity of RARITIES) {
+    items[rarity] =
+      killItems * regularOdds[rarity] +
+      miniItems * eliteOdds[rarity] +
+      chestItems * chestOdds[rarity]
   }
   return items
 }
 
-/** A run won to the end: every kill and every boss chest. */
-export const wonRun = (stageNumber: number, difficulty: Difficulty = "normal"): RunExpectation => {
-  const waveCount = stageWaveTable(`stage_${stageNumber}`, difficulty).length
-  return {
-    items: gearOfWaves(stageNumber, difficulty, waveCount, null),
-    minutes: (waveCount * waveSeconds(stageNumber)) / 60,
+const toExpectation = (
+  stageNumber: number,
+  difficulty: Difficulty,
+  ends: readonly RunEnd[]
+): RunExpectation => {
+  const items = emptyTierCounts()
+  let seconds = 0
+  for (const end of ends) {
+    const gear = gearOfEnd(stageNumber, difficulty, end)
+    for (const rarity of RARITIES) items[rarity] += end.weight * gear[rarity]
+    seconds += end.weight * wallSeconds(end)
   }
+  return { items, minutes: seconds / SECONDS_PER_MINUTE }
 }
 
-/** A run lost in `deathWave`: the waves before it in full, the death wave's kills counted half. */
+/** A run won to the end (weight 1): every kill, every small chest and every boss chest. */
+export const wonRun = (stageNumber: number, difficulty: Difficulty = "normal"): RunExpectation =>
+  toExpectation(stageNumber, difficulty, [{ ...runEnds(stageNumber)[0], weight: 1 }])
+
+/** A run lost at stage time `deathTimeMs` (a whole second, 1..L), weight 1. */
 export const lostRun = (
   stageNumber: number,
-  deathWave: number,
+  deathTimeMs: number,
   difficulty: Difficulty = "normal"
-): RunExpectation => ({
-  items: gearOfWaves(stageNumber, difficulty, deathWave - 1, deathWave),
-  minutes: ((deathWave - 0.5) * waveSeconds(stageNumber)) / 60,
-})
+): RunExpectation => {
+  const end = runEnds(stageNumber).find(
+    (candidate) => !candidate.won && candidate.stageTimeMs === deathTimeMs
+  )
+  if (!end) throw new Error(`No lost end at ${deathTimeMs} ms`)
+  return toExpectation(stageNumber, difficulty, [{ ...end, weight: 1 }])
+}
 
-/** The expected run on the frontier: a win with WIN_RATE, else a lost run with a uniform death wave. */
+/** The expected run on the frontier: a win with WIN_RATE, else a lost run with a uniform death time. */
 export const averageRun = (
   stageNumber: number,
   difficulty: Difficulty = "normal"
-): RunExpectation => {
-  const waveCount = stageWaveTable(`stage_${stageNumber}`, difficulty).length
-  const won = wonRun(stageNumber, difficulty)
-  const items = emptyTierCounts()
-  let minutes = WIN_RATE * won.minutes
-  for (const rarity of RARITIES) items[rarity] = WIN_RATE * won.items[rarity]
-  for (let deathWave = 1; deathWave <= waveCount; deathWave++) {
-    const lost = lostRun(stageNumber, deathWave, difficulty)
-    const weight = (1 - WIN_RATE) / waveCount
-    minutes += weight * lost.minutes
-    for (const rarity of RARITIES) items[rarity] += weight * lost.items[rarity]
-  }
-  return { items, minutes }
-}
+): RunExpectation => toExpectation(stageNumber, difficulty, runEnds(stageNumber))
 
 /** Expected gear items per hour of frontier play, by tier. */
 export const gearPerHour = (stageNumber: number): TierCounts => {
   const run = averageRun(stageNumber)
   const perHour = emptyTierCounts()
-  for (const rarity of RARITIES) perHour[rarity] = (run.items[rarity] * 60) / run.minutes
+  for (const rarity of RARITIES)
+    perHour[rarity] = (run.items[rarity] * SECONDS_PER_MINUTE) / run.minutes
   return perHour
 }
 
+// ─── Materials ───────────────────────────────────────────────────────────────────────────────
+
+const cumulativeCache = new Map<string, Float64Array>()
+
 /**
- * Expected scrolls (all ranks) of the first `fullWaves` waves of a normal run at full rate, plus
- * half of the kills of `deathWave` (its chests never count). T015: the pacing check.
+ * `cumulative[j]` = the expected drops of a kind from the kills of the first j seconds of a
+ * normal run at full rate: the stream (at the middle of each second) and the events that start
+ * in the second.
  */
-const scrollsOfWaves = (
-  stageNumber: number,
-  fullWaves: number,
-  deathWave: number | null
-): number => {
-  const table = stageWaveTable(`stage_${stageNumber}`, "normal")
-  const scales = materialDropScales(stageNumber, table, "normal", 1)
-  let scrolls = 0
-  for (const definition of table) {
-    const isDeathWave = deathWave !== null && definition.wave === deathWave
-    if (definition.wave > fullWaves && !isDeathWave) continue
-    const killShare = isDeathWave ? 0.5 : 1
-    const totalWeight = definition.composition.reduce((sum, entry) => sum + entry.weight, 0)
-    for (const entry of definition.composition) {
-      scrolls +=
-        definition.quantity *
+const cumulativeKillDrops = (kind: DropMaterialKind, stageNumber: number): Float64Array => {
+  const key = `${kind}:${stageNumber}`
+  const cached = cumulativeCache.get(key)
+  if (cached) return cached
+  const scales = materialDropScales(stageNumber, "normal", 1)
+  const seconds = stageLengthMs(stageNumber) / MS_PER_SECOND
+  const cumulative = new Float64Array(seconds + 1)
+  const timeline = stageTimeline(stageNumber, "normal").filter((event) => event.kind !== "miniBoss")
+  const dropsOf = (
+    composition: readonly { archetype: EnemyArchetype; weight: number }[],
+    t: number
+  ): number => {
+    const totalWeight = composition.reduce((sum, entry) => sum + entry.weight, 0)
+    let perEnemy = 0
+    for (const entry of composition) {
+      perEnemy +=
         (entry.weight / totalWeight) *
-        killShare *
-        materialDropChance(scales, "scroll", entry.archetype, definition.wave)
+        materialDropChance(scales, kind, entry.archetype, t, stageNumber)
     }
-    if (!isDeathWave) {
-      scrolls +=
-        definition.bossCount *
-        chestMaterialChance(scales, "scroll", definition.wave, definition.bossCount)
-    }
+    return perEnemy
   }
-  return scrolls
+  for (let second = 0; second < seconds; second++) {
+    const from = second * MS_PER_SECOND
+    const to = from + MS_PER_SECOND
+    const spawned =
+      scheduledSpawnsBy(stageNumber, "normal", to) - scheduledSpawnsBy(stageNumber, "normal", from)
+    let drops =
+      spawned *
+      dropsOf(compositionAt(stageNumber, from + MS_PER_SECOND / 2), from + MS_PER_SECOND / 2)
+    for (const event of timeline) {
+      if (event.startMs < from || event.startMs >= to) continue
+      const mix =
+        event.archetype === "mix"
+          ? compositionAt(stageNumber, event.startMs)
+          : [{ archetype: event.archetype as EnemyArchetype, weight: 1 }]
+      drops += event.count * dropsOf(mix, event.startMs)
+    }
+    cumulative[second + 1] = cumulative[second] + drops
+  }
+  cumulativeCache.set(key, cumulative)
+  return cumulative
 }
 
+/** Expected drops of a kind of one normal run end at full rate (kills, small chests, boss chests). */
+const materialsOfEnd = (kind: DropMaterialKind, stageNumber: number, end: RunEnd): number => {
+  const scales = materialDropScales(stageNumber, "normal", 1)
+  const cumulative = cumulativeKillDrops(kind, stageNumber)
+  const endSecond = end.stageTimeMs / MS_PER_SECOND
+  let total: number
+  if (end.won) {
+    total = cumulative[endSecond] * MODEL_KILL_SHARE
+  } else {
+    const windowStart = Math.max(0, endSecond - HALF_CREDIT_WINDOW_MS / MS_PER_SECOND)
+    total =
+      (cumulative[windowStart] + 0.5 * (cumulative[endSecond] - cumulative[windowStart])) *
+      MODEL_KILL_SHARE
+  }
+  for (const startMs of miniChestStarts(stageNumber, "normal", end)) {
+    total += miniChestMaterialChance(scales, kind, startMs, stageNumber)
+  }
+  const bossTimes = bossTimesMs(stageNumber)
+  for (let bossIndex = 1; bossIndex <= end.bossesKilled; bossIndex++) {
+    total += chestMaterialChance(scales, kind, bossTimes[bossIndex - 1], stageNumber)
+  }
+  return total
+}
+
+/** Drops of a kind of a normal run won to the end. */
+export const wonMaterials = (kind: DropMaterialKind, stageNumber: number): number =>
+  materialsOfEnd(kind, stageNumber, runEnds(stageNumber)[0])
+
 /** Scrolls (all ranks) of a normal run won to the end. */
-export const wonScrolls = (stageNumber: number): number =>
-  scrollsOfWaves(stageNumber, stageWaveTable(`stage_${stageNumber}`, "normal").length, null)
+export const wonScrolls = (stageNumber: number): number => wonMaterials("scroll", stageNumber)
+
+/** Expected drops of a material kind per hour of frontier play on a normal stage at full rate. */
+export const materialsPerHour = (kind: DropMaterialKind, stageNumber: number): number => {
+  let total = 0
+  let seconds = 0
+  for (const end of runEnds(stageNumber)) {
+    total += end.weight * materialsOfEnd(kind, stageNumber, end)
+    seconds += end.weight * wallSeconds(end)
+  }
+  return (total * SECONDS_PER_HOUR) / seconds
+}
 
 /** Expected scrolls (all ranks) per hour of frontier play on a normal stage at full rate. */
-export const scrollsPerHour = (stageNumber: number): number => {
-  const waveCount = stageWaveTable(`stage_${stageNumber}`, "normal").length
-  let scrolls = WIN_RATE * wonScrolls(stageNumber)
-  for (let deathWave = 1; deathWave <= waveCount; deathWave++) {
-    scrolls += ((1 - WIN_RATE) / waveCount) * scrollsOfWaves(stageNumber, deathWave - 1, deathWave)
+export const scrollsPerHour = (stageNumber: number): number =>
+  materialsPerHour("scroll", stageNumber)
+
+export const MATERIAL_KINDS = KINDS
+
+/** Hero XP per hour of frontier play: XP of the stage time played, a win doubled, per wall hour. */
+export const heroXpPerHour = (stageNumber: number): number => {
+  let xp = 0
+  let seconds = 0
+  for (const end of runEnds(stageNumber)) {
+    xp += end.weight * heroXpForRun(end.stageTimeMs, end.won)
+    seconds += end.weight * wallSeconds(end)
   }
-  return (scrolls * 60) / averageRun(stageNumber).minutes
+  return (xp * SECONDS_PER_HOUR) / seconds
+}
+
+// ─── Boss chest gold and diamonds ────────────────────────────────────────────────────────────
+
+/** Mean of max(1, floor(0.5 x tier + 3 u)) for u uniform in [0, 1): a boss chest's diamonds. */
+const meanChestDiamonds = (chestTier: number): number => {
+  const steps = 3000
+  let sum = 0
+  for (let step = 0; step < steps; step++) {
+    sum += Math.max(1, Math.floor(chestTier * 0.5 + (3 * (step + 0.5)) / steps))
+  }
+  return sum / steps
+}
+
+/** Mean chest gold: round(3 x (20 + 8 x tier + 20 u)) with u uniform has mean 3 x (30 + 8 x tier). */
+const meanChestGold = (chestTier: number): number => 3 * (30 + 8 * chestTier)
+
+/** Boss k's chest scales like the old chest of wave 10k (BOSS_CHEST_TIER_STEP). */
+const CHEST_TIER_STEP = 10
+
+/**
+ * Boss-chest gold and diamonds per hour of frontier play (information only, plan review W5):
+ * the chest of every boss killed, on the frontier model's run ends.
+ */
+export const chestRewardsPerHour = (
+  stageNumber: number,
+  _difficulty: Difficulty = "normal"
+): { gold: number; diamonds: number } => {
+  let gold = 0
+  let diamonds = 0
+  let seconds = 0
+  for (const end of runEnds(stageNumber)) {
+    for (let bossIndex = 1; bossIndex <= end.bossesKilled; bossIndex++) {
+      gold += end.weight * meanChestGold(CHEST_TIER_STEP * bossIndex)
+      diamonds += end.weight * meanChestDiamonds(CHEST_TIER_STEP * bossIndex)
+    }
+    seconds += end.weight * wallSeconds(end)
+  }
+  return {
+    gold: (gold * SECONDS_PER_HOUR) / seconds,
+    diamonds: (diamonds * SECONDS_PER_HOUR) / seconds,
+  }
 }

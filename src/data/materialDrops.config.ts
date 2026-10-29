@@ -1,42 +1,45 @@
-import type { EnemyArchetype } from "@/data/waves.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
 import type { DropMaterialKind, ScrollRank } from "@/types/material"
 
 // Stage-based material drop model (feature 012, research R7, R8, R17; user's Phase B answer A:
-// boss-chest scrolls are part of the budget; feature 013 research R6: the budget is per wave).
-// Pure constants; the rules are in materialDrops.rules.
+// boss-chest scrolls are part of the budget; feature 015 research R9: the budget is per stage
+// minute). Pure constants; the rules are in materialDrops.rules.
 
 /**
- * Expected drops of one wave played on stage 1, kills and boss chests together (feature 013,
- * research R6, FR-013). A run's budget is this times the stage curve times the stage's wave count.
- * Scroll: fitted to the first Low scroll in about 45 minutes. Stone: scroll x 0.11 / 0.18 (012's
- * ratio). Purity: the stone budget divided by 5 (a Purity Stone is five times rarer, 011).
+ * Expected drops of one stage minute played on stage 1, kills, mini chests and boss chests
+ * together (feature 015, research R9, FR-044). A run's budget is this times the stage curve times
+ * the stage's minutes. Refit in feature 015 T013 (research R9): the start values were feature
+ * 013's per-round values x 60 / 22 (0.0355 / 0.02172 / 0.004344); with the curve below they put
+ * scrolls, stones and purity per hour of the time-based frontier model within 5% of the baseline
+ * of T002 on stages 1, 5, 10, 20, 30, 40 and 50 (first Low scroll in about 47 minutes). Stone:
+ * scroll x 0.11 / 0.18 (012's ratio). Purity: the stone budget divided by 5 (a Purity Stone is
+ * five times rarer, 011).
  */
-export const MATERIAL_BUDGET_PER_WAVE_STAGE_1: Record<DropMaterialKind, number> = {
-  scroll: 0.01303,
-  stone: 0.007963,
-  purity: 0.001593,
+export const MATERIAL_BUDGET_PER_MINUTE_STAGE_1: Record<DropMaterialKind, number> = {
+  scroll: 0.03226,
+  stone: 0.01971,
+  purity: 0.003943,
 }
 
 /** A Purity Stone is this many times rarer than an Enhancement Stone (feature 011, FR-007). */
 export const PURITY_CHANCE_DIVISOR = 5
 
 /**
- * Gain of the budget curve: the per-wave budget rises from 1 towards 1 + gain (research R6; fitted
+ * Gain of the budget curve: the per-minute budget rises from 1 towards 1 + gain (research R6; fitted
  * with the levelling below to the pacing anchors and to SC-004).
  */
-export const MATERIAL_CURVE_GAIN = 18.84
+export const MATERIAL_CURVE_GAIN = 15
 
 /**
- * Levelling length of the budget curve, on (stage - 1). Longer than the rank odds' 20 because the
- * model's wave length grows 0.2 s per stage, so the budget per wave must keep growing for
- * materials per hour not to drop (research R6).
+ * Levelling length of the budget curve, on (stage - 1). Longer than the rank odds' 20 so the
+ * budget keeps growing and materials per hour do not drop (research R6). Fitted in T013.
  */
-export const MATERIAL_CURVE_LEVELLING = 51.75
+export const MATERIAL_CURVE_LEVELLING = 38.75
 
-/** Hard gives 1.5 times the budget per run; hard waves take about twice as long (R7, FR-005a). */
+/** Hard gives 1.5 times the budget per run (R7, FR-005a). */
 export const HARD_MATERIAL_MULTIPLIER = 1.5
 
-/** Share of a wave's budget by archetype; the boss weight is its chest's share (answer A). */
+/** Share of the budget by archetype; the boss weight is its chest's share (answer A). */
 export const MATERIAL_ARCHETYPE_WEIGHT: Record<EnemyArchetype, number> = {
   grunt: 1,
   runner: 1,
@@ -46,8 +49,11 @@ export const MATERIAL_ARCHETYPE_WEIGHT: Record<EnemyArchetype, number> = {
   boss: 2000,
 }
 
-/** Growth of a kill's weight per wave (011's value). */
-export const MATERIAL_WAVE_GROWTH = 1.02
+/**
+ * A kill's weight rises by this factor over the whole stage (research R9): 011's 1.02 per round,
+ * applied over nine rounds. The weight at stage time t is `MATERIAL_TIME_RISE ^ f`.
+ */
+export const MATERIAL_TIME_RISE = 1.02 ** 9
 
 /** Scroll rank odds on stage 1 (R8, FR-005b). Sums to 1. */
 export const SCROLL_RANK_ODDS_STAGE_1: Record<ScrollRank, number> = {

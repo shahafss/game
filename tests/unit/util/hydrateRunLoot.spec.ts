@@ -30,25 +30,25 @@ describe("hydrateRunLoot", () => {
     const targets = makeTargets()
     const saved: LootSnapshot[] = [
       { type: "xp", x: 1, y: 2, value: 7 },
-      { type: "gear", x: 3, y: 4, item, dropKind: "elite", dropIndex: 7, wave: 12 },
-      { type: "chest", x: 5, y: 6, chestIndex: 2, wave: 10 },
+      { type: "gear", x: 3, y: 4, item, dropKind: "gear", dropIndex: 7, stageTimeMs: 12_000 },
+      { type: "chest", x: 5, y: 6, chestIndex: 2, stageTimeMs: 10_000, chestKind: "boss" },
     ]
 
     hydrateRunLoot(saved, targets)
 
     expect(targets.xpSystem.spawnGem).toHaveBeenCalledWith(1, 2, 7)
     expect(targets.gearDrops.spawnDropFromSave).toHaveBeenCalledWith(3, 4, item, {
-      dropKind: "elite",
+      dropKind: "gear",
       dropIndex: 7,
-      wave: 12,
+      stageTimeMs: 12_000,
     })
-    expect(targets.bossDir.spawnChest).toHaveBeenCalledWith(5, 6, { chestIndex: 2, wave: 10 })
+    expect(targets.bossDir.spawnChest).toHaveBeenCalledWith(5, 6, { chestIndex: 2, stageTimeMs: 10_000, chestKind: "boss" })
   })
 
   it("passes a chest spill's identity through, so it can be pulled without a claim", () => {
     const targets = makeTargets()
     const saved: LootSnapshot[] = [
-      { type: "gear", x: 1, y: 1, item, dropKind: "chestSpill", dropIndex: 3, wave: 10 },
+      { type: "gear", x: 1, y: 1, item, dropKind: "chestSpill", dropIndex: 3, stageTimeMs: 10_000 },
     ]
 
     hydrateRunLoot(saved, targets)
@@ -56,16 +56,16 @@ describe("hydrateRunLoot", () => {
     expect(targets.gearDrops.spawnDropFromSave).toHaveBeenCalledWith(1, 1, item, {
       dropKind: "chestSpill",
       dropIndex: 3,
-      wave: 10,
+      stageTimeMs: 10_000,
     })
   })
 
-  // Feature 011 T017: a saved stone drop has no item; it keeps its kind, index and wave.
+  // Feature 011 T017: a saved stone drop has no item; it keeps its kind, index and stageTimeMs.
   it("re-spawns a saved stone and a saved Purity drop with their identity and no item", () => {
     const targets = makeTargets()
     const saved: LootSnapshot[] = [
-      { type: "stone", material: "enhancementStone", x: 1, y: 2, dropIndex: 2, wave: 4 },
-      { type: "stone", material: "purityStone", x: 5, y: 6, dropIndex: 0, wave: 7 },
+      { type: "stone", material: "enhancementStone", x: 1, y: 2, dropIndex: 2, stageTimeMs: 4 },
+      { type: "stone", material: "purityStone", x: 5, y: 6, dropIndex: 0, stageTimeMs: 7 },
     ]
 
     hydrateRunLoot(saved, targets)
@@ -74,12 +74,12 @@ describe("hydrateRunLoot", () => {
     expect(targets.gearDrops.spawnStoneDropFromSave).toHaveBeenNthCalledWith(1, 1, 2, {
       dropKind: "stone",
       dropIndex: 2,
-      wave: 4,
+      stageTimeMs: 4,
     })
     expect(targets.gearDrops.spawnStoneDropFromSave).toHaveBeenNthCalledWith(2, 5, 6, {
       dropKind: "purity",
       dropIndex: 0,
-      wave: 7,
+      stageTimeMs: 7,
     })
     expect(targets.gearDrops.spawnDropFromSave).not.toHaveBeenCalled()
   })
@@ -88,7 +88,7 @@ describe("hydrateRunLoot", () => {
   // the index) is the same after a resume.
   it("re-spawns a saved scroll drop with its identity and no item", () => {
     const targets = makeTargets()
-    const saved: LootSnapshot[] = [{ type: "scroll", x: 1, y: 2, dropIndex: 3, wave: 8 }]
+    const saved: LootSnapshot[] = [{ type: "scroll", x: 1, y: 2, dropIndex: 3, stageTimeMs: 8 }]
 
     hydrateRunLoot(saved, targets)
 
@@ -96,7 +96,7 @@ describe("hydrateRunLoot", () => {
     expect(targets.gearDrops.spawnScrollDropFromSave).toHaveBeenCalledWith(1, 2, {
       dropKind: "scroll",
       dropIndex: 3,
-      wave: 8,
+      stageTimeMs: 8,
     })
     expect(targets.gearDrops.spawnDropFromSave).not.toHaveBeenCalled()
     expect(targets.gearDrops.spawnStoneDropFromSave).not.toHaveBeenCalled()
@@ -104,7 +104,7 @@ describe("hydrateRunLoot", () => {
 
   it("skips a gear entry without an item", () => {
     const targets = makeTargets()
-    const saved = [{ type: "gear", x: 3, y: 4, dropKind: "gear", dropIndex: 0, wave: 1 }] as unknown as LootSnapshot[]
+    const saved = [{ type: "gear", x: 3, y: 4, dropKind: "gear", dropIndex: 0, stageTimeMs: 1 }] as unknown as LootSnapshot[]
 
     hydrateRunLoot(saved, targets)
 

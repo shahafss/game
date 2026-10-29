@@ -23,7 +23,13 @@ const makeSnapshot = (): MidRunSnapshot => ({
   currentLevel: 2,
   collectedGold: 100,
   activeUpgrades: [],
-  currentWave: 3,
+  stageTimeMs: 432_000,
+  phase: { kind: "playing" },
+  bossIndex: 1,
+  bossesKilled: 1,
+  kills: 120,
+  firedEventCount: 0,
+  spawnedRegular: 300,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -129,8 +135,8 @@ describe("ResumeRunModal items and skills", () => {
     expect(rows.map((row) => row.attributes("data-item-id"))).toEqual([first.id, second.id])
   })
 
-  // T034 (lock): the dialog shows the wave, the kill gold so far and the ledger's items together.
-  it("shows the wave, the gold collected so far and the ledger's items", () => {
+  // T034 (lock): the dialog shows the stage time, the kill gold so far and the ledger's items together.
+  it("shows the stage time, the gold collected so far and the ledger's items", () => {
     const first = buildItem(0)
     setActiveRun({
       ...makeSnapshot(),
@@ -139,7 +145,8 @@ describe("ResumeRunModal items and skills", () => {
     mountedWrapper = mount(ResumeRunModal)
 
     const text = mountedWrapper.text()
-    expect(text).toContain("Wave3")
+    expect(text).toContain("Time07:12")
+    expect(text).not.toContain("Wave")
     expect(text).toContain("Gold100")
     expect(
       mountedWrapper.findAll('[data-testid="run-item"]').map((row) => row.attributes("data-item-id"))
@@ -162,5 +169,17 @@ describe("ResumeRunModal items and skills", () => {
 
     expect(mountedWrapper.text()).toContain("Skills Acquired")
     expect(mountedWrapper.text()).toContain(SKILL_CATALOG[0].title)
+  })
+})
+
+describe("ResumeRunModal stats (feature 015 T027)", () => {
+  it("shows the stage time and the kills of the snapshot", async () => {
+    setActiveRun(makeSnapshot())
+    mountedWrapper = mount(ResumeRunModal)
+
+    const text = mountedWrapper.get('[data-testid="resume-run-modal"]').text()
+    expect(text).toContain("Time07:12")
+    expect(text).toContain("Kills120")
+    expect(text).not.toMatch(/wave/i)
   })
 })

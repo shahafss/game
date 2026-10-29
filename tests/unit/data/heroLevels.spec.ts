@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest"
 import {
   HERO_CONFIGS,
   MAX_HERO_LEVEL,
-  HERO_XP_PER_WAVE,
+  HERO_XP_PER_STAGE_MINUTE,
   HERO_XP_TABLE,
   computeHeroLevelBonus,
   getHeroConfig,
@@ -14,8 +14,8 @@ import {
   xpForLevel,
   xpToNextLevel,
 } from "@/data/heroes.config"
-import { waveSeconds } from "@/data/pacing.config"
-import { waveCountForStage } from "@/data/stages.config"
+import { PACING_BASELINE } from "./fixtures/pacingBaseline"
+import { heroXpPerHour } from "./helpers/frontierModel"
 import type { StatBlock } from "@/types/character"
 
 describe("level constants and growth table (FR-002)", () => {
@@ -194,19 +194,33 @@ describe("heroLevelBonusFromXp", () => {
   })
 })
 
-describe("heroXpForRun (feature 014: XP per wave by wave length, win doubles)", () => {
-  it("locks the XP per wave", () => {
-    expect(HERO_XP_PER_WAVE).toBe(50)
+// Feature 015 T012 (research R8; FR-043): "feature 015: waves replaced by stage time". The per-wave
+// cases (50 XP per wave scaled by the wave length, `heroXpForRun(stage, waves, victory)`) are
+// rewritten on stage time: XP per stage minute, a win doubles, and the stage no longer matters.
+describe("heroXpForRun (feature 015: XP per stage minute, win doubles)", () => {
+  it("pins the XP per stage minute (fitted in T012 by bisection, 1 decimal)", () => {
+    expect(HERO_XP_PER_STAGE_MINUTE).toBe(154.6)
   })
 
-  it("keeps the stage-1 values", () => {
-    expect(heroXpForRun(1, 10, true)).toBe(1000)
-    expect(heroXpForRun(1, 10, false)).toBe(500)
-    expect(heroXpForRun(1, 0, false)).toBe(0)
+  it("is the XP per minute times the minutes, rounded", () => {
+    expect(heroXpForRun(0, false)).toBe(0)
+    expect(heroXpForRun(60_000, false)).toBe(Math.round(HERO_XP_PER_STAGE_MINUTE))
+    expect(heroXpForRun(900_000, false)).toBe(Math.round(HERO_XP_PER_STAGE_MINUTE * 15))
   })
 
-  it("scales the XP per wave by the wave length", () => {
-    expect(heroXpForRun(41, 30, true)).toBe(Math.round(((50 * 30) / 22) * 30) * 2)
+  it("gives half the XP for half the stage time", () => {
+    const half = heroXpForRun(450_000, false)
+    const whole = heroXpForRun(900_000, false)
+    expect(Math.abs(whole - 2 * half)).toBeLessThanOrEqual(1)
+  })
+
+  it("doubles it for a victory", () => {
+    expect(heroXpForRun(900_000, true)).toBe(2 * heroXpForRun(900_000, false))
+    expect(heroXpForRun(123_456, true)).toBe(2 * heroXpForRun(123_456, false))
+  })
+
+  it("does not depend on the stage (it takes none, US2 AS6)", () => {
+    expect(heroXpForRun.length).toBe(2)
   })
 })
 
@@ -230,27 +244,21 @@ describe("heroXpFactor (SC-005)", () => {
   })
 })
 
-describe("hero XP pacing (SC-004)", () => {
-  // 50% wins; a lost run earns and lasts exactly half the stage's waves, a won run earns the
-  // doubled XP of all waves and lasts all of them.
-  const xpPerHour = (stage: number): number => {
-    const waves = waveCountForStage(stage)
-    const seconds = waveSeconds(stage)
-    const xp = 0.5 * heroXpForRun(stage, waves / 2, false) + 0.5 * heroXpForRun(stage, waves, true)
-    const runSeconds = 0.5 * (waves / 2) * seconds + 0.5 * waves * seconds
-    return (xp / runSeconds) * 3600
-  }
-
-  it.each([1, 5, 20, 41, 50])("earns 13,636 XP per hour on stage %s (1%%)", (stage) => {
-    expect(Math.abs(xpPerHour(stage) / 13636 - 1)).toBeLessThan(0.01)
+// Feature 015 T012 (research R8, R9; SC-007): "feature 015: waves replaced by stage time". The old
+// model (a lost run earns and lasts half the waves) is the time-based frontier model now; the
+// target is the T002 baseline (13,640 XP an hour on every stage).
+describe("hero XP pacing (SC-004, SC-007)", () => {
+  it.each([1, 10, 20, 30, 40, 50])("earns the baseline XP per hour on stage %s (10%%)", (stage) => {
+    const baseline = PACING_BASELINE[stage].heroXpPerHour
+    expect(Math.abs(heroXpPerHour(stage) / baseline - 1)).toBeLessThan(0.1)
   })
 
   it.each([
-    [10, 0.667],
+    [10, 40 / 60],
     [25, 12],
     [50, 60],
-  ])("reaches level %s in about %s hours (15%%)", (level, hours) => {
-    const reached = HERO_XP_TABLE[level] / xpPerHour(20)
-    expect(Math.abs(reached / hours - 1)).toBeLessThan(0.15)
+  ])("reaches level %s in about %s hours (10%%)", (level, hours) => {
+    const reached = HERO_XP_TABLE[level] / heroXpPerHour(20)
+    expect(Math.abs(reached / hours - 1)).toBeLessThan(0.1)
   })
 })

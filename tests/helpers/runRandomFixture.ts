@@ -14,11 +14,11 @@ export const buildRunRandomFields = (
   seed: string = TEST_RUN_SEED
 ): Pick<
   MidRunSnapshot,
-  "rngState" | "nextGearDropIndex" | "nextEliteDropIndex" | "nextChestIndex"
+  "rngState" | "nextGearDropIndex" | "nextMiniChestIndex" | "nextChestIndex"
 > => ({
   rngState: createRunRandom(seed).snapshot(),
   nextGearDropIndex: 0,
-  nextEliteDropIndex: 0,
+  nextMiniChestIndex: 0,
   nextChestIndex: 0,
 })
 

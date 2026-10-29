@@ -35,7 +35,8 @@ interface GameStateContainer {
   heroProgression: Record<string, HeroProgressionEntry>
   /** heroId → nodeId → rank (feature 014) */
   skillTree: Record<string, Record<string, number>>
-  highestWave: number
+  /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
+  bestStageTimeMs: number
   unlockedStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
@@ -57,7 +58,7 @@ interface GameStateSnapshot {
   selectedHeroId: string
   heroProgression: Record<string, HeroProgressionEntry>
   skillTree: Record<string, Record<string, number>>
-  highestWave: number
+  bestStageTimeMs: number
   stats: CharacterStats
   unlockedStages: StageId[]
   selectedStage: StageId
@@ -85,7 +86,7 @@ const createBlankState = (): GameStateContainer => ({
   selectedHeroId: DEFAULT_HERO_ID,
   heroProgression: {},
   skillTree: {},
-  highestWave: 0,
+  bestStageTimeMs: 0,
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
@@ -144,7 +145,7 @@ const toSnapshot = (): GameStateSnapshot => {
     selectedHeroId: state.selectedHeroId,
     heroProgression: { ...state.heroProgression },
     skillTree: { ...state.skillTree },
-    highestWave: state.highestWave,
+    bestStageTimeMs: state.bestStageTimeMs,
     stats: computeCharacterStats({
       heroId: state.selectedHeroId,
       inventory,
@@ -318,7 +319,7 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
     // Idempotent: a repeat of the same state touches nothing (Reactivity Hygiene).
     if (state.materials[material] !== count) state.materials[material] = count
   }
-  state.highestWave = dto.highestWave
+  state.bestStageTimeMs = dto.bestStageTimeMs
   state.hasProgress = dto.hasProgress
 
   serverSelections = {

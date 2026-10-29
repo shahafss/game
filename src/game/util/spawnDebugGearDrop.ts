@@ -15,21 +15,21 @@ export const spawnDebugGearDrop = (
   >,
   x: number,
   y: number,
-  wave: number,
+  stageTimeMs: number,
   item: Item | undefined,
   kind: "gear" | StoneDropKind | "scroll" = "gear"
 ): void => {
   if (kind === "scroll") {
-    gearDrops.spawnNextScrollDropAt(x, y, wave)
+    gearDrops.spawnNextScrollDropAt(x, y, stageTimeMs)
     return
   }
   if (kind !== "gear") {
-    gearDrops.spawnNextStoneDropAt(x, y, kind, wave)
+    gearDrops.spawnNextStoneDropAt(x, y, kind, stageTimeMs)
     return
   }
   if (item === undefined) {
-    gearDrops.spawnNextRegularDropAt(x, y, wave)
+    gearDrops.spawnNextRegularDropAt(x, y, stageTimeMs)
     return
   }
-  gearDrops.spawnDebugItemAt(x, y, item, wave)
+  gearDrops.spawnDebugItemAt(x, y, item, stageTimeMs)
 }

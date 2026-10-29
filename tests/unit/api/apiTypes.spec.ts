@@ -44,7 +44,7 @@ const playerState: PlayerStateDto = {
   gold: 10,
   materials: {},
   diamonds: 2,
-  highestWave: 3,
+  bestStageTimeMs: 312_000,
   selectedHeroId: "warrior",
   selectedStageId: STAGE_1,
   selectedDifficulty: "normal",
@@ -175,10 +175,10 @@ describe("run types", () => {
     expectTypeOf<StartRunResponse>().toHaveProperty("state").toEqualTypeOf<PlayerStateDto>()
   })
 
-  it("RunClaim has a kind, an index and a wave; RunClaimResponse says if it was a repeat", () => {
-    const claim: RunClaim = { kind: "chest", index: 0, wave: 5 }
+  it("RunClaim has a kind, an index and a stage time; RunClaimResponse says if it was a repeat", () => {
+    const claim: RunClaim = { kind: "chest", index: 0, stageTimeMs: 300_000 }
     expectTypeOf(claim.kind).toEqualTypeOf<
-      "gear" | "elite" | "chest" | "stone" | "purity" | "scroll"
+      "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
     >()
     expectTypeOf<RunClaimResponse>().toEqualTypeOf<{
       items: Item[]
@@ -193,14 +193,16 @@ describe("run types", () => {
     const request: EndRunRequest = {
       requestId: "r-2",
       outcome: "victory",
-      survivedWaves: 10,
+      stageTimeMs: 900_000,
+      bossesKilled: 3,
       killGold: 500,
     }
     expectTypeOf(request.outcome).toEqualTypeOf<"victory" | "death" | "surrender">()
 
     const result: RunResultDto = {
       outcome: "death",
-      survivedWaves: 4,
+      stageTimeMs: 240_000,
+      bossesKilled: 0,
       heroXp: 40,
       xpFactor: 1,
       killGold: 90,

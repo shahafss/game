@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest"
 import { markStageCompleted } from "@/data/stages.rules"
 import {
+  BOSS_COUNT,
   STAGES,
   STAGE_COUNT,
+  STAGE_LENGTH_MS,
+  bossTimesMs,
+  bossesReachedBy,
   getStageById,
+  stageLengthMs,
   stageNumberOf,
-  waveCountForStage,
 } from "@/data/stages.config"
 import { toStageId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
@@ -54,20 +58,10 @@ describe("generated stages", () => {
     expect("unlockCondition" in STAGES[0]).toBe(false)
   })
 
-  it.each<[number, number]>([
-    [1, 10],
-    [10, 10],
-    [11, 15],
-    [20, 15],
-    [21, 20],
-    [30, 20],
-    [31, 25],
-    [40, 25],
-    [41, 30],
-    [50, 30],
-  ])("stage %i has %i waves", (number, waves) => {
-    expect(STAGES[number - 1].waveCount).toBe(waves)
-    expect(waveCountForStage(number)).toBe(waves)
+  // feature 015: waves replaced by stage time. The per-stage wave-count cases (10 to 30 waves) are
+  // gone with `waveCountForStage`; every stage now has the same length (see "stage length" below).
+  it("has no wave count on any stage (FR-002, FR-039)", () => {
+    for (const stage of STAGES) expect(Object.keys(stage)).not.toContain("waveCount")
   })
 
   it("reads the stage number from the id", () => {
@@ -110,5 +104,37 @@ describe("markStageCompleted", () => {
     const unlocked = Object.freeze([STAGE_1]) as readonly StageId[]
     expect(() => markStageCompleted(unlocked, STAGE_1)).not.toThrow()
     expect(unlocked).toEqual([STAGE_1])
+  })
+})
+
+// Feature 015 T003 (research R1; FR-002, FR-003, FR-010): every stage lasts 15 minutes of stage time
+// with a boss at 5, 10 and 15 minutes.
+describe("stage length and boss minutes", () => {
+  it("lasts 900,000 ms on every stage, with 3 bosses", () => {
+    expect(STAGE_LENGTH_MS).toBe(900_000)
+    expect(BOSS_COUNT).toBe(3)
+    for (const stage of [1, 20, 50]) expect(stageLengthMs(stage)).toBe(900_000)
+    for (const stage of STAGES) expect(stage.stageLengthMs).toBe(900_000)
+  })
+
+  it("puts the bosses at 5, 10 and 15 minutes", () => {
+    expect(bossTimesMs(1)).toEqual([300_000, 600_000, 900_000])
+    expect(bossTimesMs(50)).toEqual([300_000, 600_000, 900_000])
+  })
+
+  it("returns the same frozen tuple for a stage every time (no per-frame allocation)", () => {
+    const first = bossTimesMs(7)
+
+    expect(bossTimesMs(7)).toBe(first)
+    expect(Object.isFrozen(first)).toBe(true)
+  })
+
+  it("counts the bosses whose time has been reached", () => {
+    expect(bossesReachedBy(1, 0)).toBe(0)
+    expect(bossesReachedBy(1, 299_999)).toBe(0)
+    expect(bossesReachedBy(1, 300_000)).toBe(1)
+    expect(bossesReachedBy(1, 599_999)).toBe(1)
+    expect(bossesReachedBy(1, 600_000)).toBe(2)
+    expect(bossesReachedBy(1, 900_000)).toBe(3)
   })
 })

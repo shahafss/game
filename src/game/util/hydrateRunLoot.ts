@@ -16,7 +16,7 @@ export interface RunLootTargets {
  * Restores XP gems, uncollected gear, stone and scroll drops and unopened chests from a saved loot array.
  * XP gems are re-spawned through XpSystem so they immediately home toward the player as
  * normal. Gear drops use the full saved Item so stats and id are identical. Drops and chests keep
- * their saved identity (kind, index, wave), so a restored pickup or opening claims the same loot.
+ * their saved identity (kind, index, stage time), so a restored pickup or opening claims the same loot.
  * Chests are re-spawned closed, without the boss-death pop-in tween.
  */
 export const hydrateRunLoot = (
@@ -30,24 +30,28 @@ export const hydrateRunLoot = (
       gearDrops.spawnDropFromSave(loot.x, loot.y, loot.item, {
         dropKind: loot.dropKind,
         dropIndex: loot.dropIndex,
-        wave: loot.wave,
+        stageTimeMs: loot.stageTimeMs,
       })
     } else if (loot.type === "stone") {
       // A stone drop has no item; the material tells which of the two kinds it was.
       gearDrops.spawnStoneDropFromSave(loot.x, loot.y, {
         dropKind: loot.material === "purityStone" ? "purity" : "stone",
         dropIndex: loot.dropIndex,
-        wave: loot.wave,
+        stageTimeMs: loot.stageTimeMs,
       })
     } else if (loot.type === "scroll") {
       // A scroll drop has no item and no rank: the rank comes from the index when it is picked up.
       gearDrops.spawnScrollDropFromSave(loot.x, loot.y, {
         dropKind: "scroll",
         dropIndex: loot.dropIndex,
-        wave: loot.wave,
+        stageTimeMs: loot.stageTimeMs,
       })
     } else if (loot.type === "chest") {
-      bossDir.spawnChest(loot.x, loot.y, { chestIndex: loot.chestIndex, wave: loot.wave })
+      bossDir.spawnChest(loot.x, loot.y, {
+        chestIndex: loot.chestIndex,
+        stageTimeMs: loot.stageTimeMs,
+        chestKind: loot.chestKind,
+      })
     }
   }
 }

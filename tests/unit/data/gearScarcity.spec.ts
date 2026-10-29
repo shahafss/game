@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest"
 import { newestTier } from "@/data/gearRarity.rules"
-import { stageWaveTable } from "@/data/materialDrops.rules"
 import { RARITIES } from "@/types/item"
 import type { Rarity } from "@/types/item"
-import { gearPerHour, totalOf, wonRun } from "./helpers/frontierModel"
+import { PACING_BASELINE } from "./fixtures/pacingBaseline"
+import { chestRewardsPerHour, gearPerHour, totalOf, wonRun } from "./helpers/frontierModel"
 
 // Feature 013 T009 (research R3, R5; FR-010, FR-011, SC-002, SC-006): the gear progression on the
 // frontier model (helpers/frontierModel.ts). The scarcity numbers are reported, not asserted.
+// Feature 015 T013 (research R9 "Gear"; FR-046; reason: "feature 015: waves replaced by stage
+// time"): the model is time-based; hard gives exactly 1.5x normal's items; the "never more than 5
+// bosses in a wave" case is gone with the waves (hard has one boss per boss minute, FR-015).
 const STAGES = Array.from({ length: 50 }, (_, index) => index + 1)
 const ENTRY_STAGE: Record<Rarity, number> = {
   common: 1,
@@ -75,25 +78,37 @@ describe("gear progression on the frontier (SC-002)", () => {
 })
 
 describe("hard gear supply against normal (SC-006)", () => {
-  it("gives a full hard run 1.5 times a full normal run's gear items, +-10%, on every stage", () => {
+  it("gives a full hard run 1.5 times a full normal run's gear items, on every stage", () => {
     for (const stage of STAGES) {
       const normal = totalOf(wonRun(stage, "normal").items)
       const hard = totalOf(wonRun(stage, "hard").items)
-      const ratio = hard / normal
-      expect(ratio, `stage ${stage}`).toBeGreaterThanOrEqual(1.5 * 0.9)
-      expect(ratio, `stage ${stage}`).toBeLessThanOrEqual(1.5 * 1.1)
+      expect(hard / normal, `stage ${stage}`).toBeCloseTo(1.5, 9)
     }
   })
 
-  it("never has more than 5 bosses in a wave, on either difficulty", () => {
-    for (const stage of STAGES) {
+  it("keeps the gear tiers of the baseline within the same order of magnitude (information)", () => {
+    for (const stage of [1, 10, 20, 30, 40, 50]) {
+      const modelled = totalOf(gearPerHour(stage))
+      const baseline = totalOf(PACING_BASELINE[stage].gearPerHour)
+      console.info(
+        `gear per hour, stage ${stage}: time model ${modelled.toFixed(1)}, baseline ${baseline.toFixed(1)}`
+      )
+      expect(modelled).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe("boss-chest gold and diamonds per hour (information, plan review W5)", () => {
+  it("prints the time model next to the baseline", () => {
+    for (const stage of [1, 10, 20, 30, 40, 50]) {
       for (const difficulty of ["normal", "hard"] as const) {
-        for (const definition of stageWaveTable(`stage_${stage}`, difficulty)) {
-          expect(
-            definition.bossCount,
-            `stage ${stage} ${difficulty} wave ${definition.wave}`
-          ).toBeLessThanOrEqual(5)
-        }
+        const model = chestRewardsPerHour(stage, difficulty)
+        const baseline = PACING_BASELINE[stage].chestPerHour[difficulty]
+        console.info(
+          `boss chests per hour, stage ${stage} ${difficulty}: gold ${model.gold.toFixed(0)} / ${baseline.gold}, ` +
+            `diamonds ${model.diamonds.toFixed(1)} / ${baseline.diamonds}`
+        )
+        expect(model.gold).toBeGreaterThan(0)
       }
     }
   })

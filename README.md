@@ -15,10 +15,10 @@ Every pull request into `dev` or `master` runs the quality checks on GitHub Acti
 | `unit-tests`        | Vitest, including the CI contract test                                                               | `npm test`                          |
 | `typecheck-tests`   | TypeScript check of `tests/`                                                                         | `npm run typecheck:tests`           |
 | `typecheck-cypress` | TypeScript check of `cypress/`                                                                       | `npm run typecheck:cypress`         |
-| `e2e`               | Cypress end-to-end suite, headless (needs `npx cypress install` once)                                | `npm run test:e2e:ci`               |
+| `e2e`               | Cypress end-to-end suite, headless (needs `npx cypress install` once); 4 shards `e2e (1/4)` … `(4/4)` in CI | `npm run test:e2e:ci`               |
 | `server-lint`       | ESLint on `server/src`, `server/test` and `server/test-pg` (job `server-checks`)                     | `npm --prefix server run lint`      |
 | `server-build`      | Nest build with SWC in `server/` (job `server-checks`)                                               | `npm --prefix server run build`     |
-| `server-test`       | Vitest in `server/` (job `server-checks`)                                                            | `npm --prefix server test`          |
+| `server-test`       | Vitest in `server/` (job `server-checks`), split into 3 shards `server-test (1/3)` … `(3/3)` in CI   | `npm --prefix server test`          |
 | `server-typecheck`  | `tsc --noEmit` in `server/` (job `server-checks`)                                                    | `npm --prefix server run typecheck` |
 | `server-test-pg`    | Row-lock tests against a real Postgres started by Testcontainers (job `server-checks`; needs Docker) | `npm --prefix server run test:pg`   |
 | `ci-ok`             | Fails unless every check above succeeded                                                             | none                                |
@@ -33,7 +33,7 @@ The check names are a contract. Changing one means updating `.github/workflows/c
 
 - Open the failed check on the pull request and read its log. The failing command is shown in the failed step.
 - Re-run: on the workflow run page, use "Re-run failed jobs" (or "Re-run all jobs").
-- When `e2e` fails, download the screenshots: open the workflow run summary and look under "Artifacts" for `cypress-screenshots`. It is kept for 7 days.
+- When `e2e` fails, download the screenshots: open the workflow run summary and look under "Artifacts" for `cypress-screenshots-<shard>` (one per failed `e2e` shard). It is kept for 7 days.
 
 ### Why merging is not enforced
 
@@ -119,7 +119,7 @@ The Cypress suite runs against a real server (the client needs `VITE_API_BASE_UR
 1. Build and start the server with `NODE_ENV=development DEV_TOOLS=1 RATE_LIMIT_PROFILE=test` and a Postgres `DATABASE_URL` (for example `npm --prefix server run build`, then `node dist/main.js` from `server/`).
 2. `npm run test:e2e:ci` starts the Vite dev server and runs Cypress headless. The tests only create new accounts; they never reuse one.
 
-CI does the same in the `e2e` job with a Postgres service container.
+CI does the same in the `e2e` job with a Postgres service container. The job runs as 4 parallel shards (`e2e (1/4)` … `e2e (4/4)`), each with its own server and database; [cypress-split](https://github.com/bahmutov/cypress-split) gives each shard its share of the spec files through `SPLIT` / `SPLIT_INDEX`. Locally, without those variables, every spec runs. To run one shard locally: `SPLIT=4 SPLIT_INDEX=0 npm run test:e2e:ci`.
 
 ### Deploy (once, by hand)
 

@@ -70,7 +70,13 @@ const makeSnapshot = (): MidRunSnapshot => ({
   currentLevel: 1,
   collectedGold: 0,
   activeUpgrades: [],
-  currentWave: 1,
+  stageTimeMs: 432_000,
+  phase: { kind: "playing" },
+  bossIndex: 1,
+  bossesKilled: 1,
+  kills: 120,
+  firedEventCount: 0,
+  spawnedRegular: 300,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -108,7 +114,7 @@ describe("applyServerState", () => {
       gold: 120,
       diamonds: 7,
       materials: { scroll_low: 4 },
-      highestWave: 9,
+      bestStageTimeMs: 432_000,
       selectedHeroId: "mage",
       selectedStageId: toStageId("stage_2"),
       selectedDifficulty: "hard",
@@ -129,7 +135,7 @@ describe("applyServerState", () => {
     expect(state.diamonds).toBe(7)
     expect(state.materials.scroll_low).toBe(4)
     expect(state).not.toHaveProperty("passivePoints")
-    expect(state.highestWave).toBe(9)
+    expect(state.bestStageTimeMs).toBe(432_000)
     expect(state.selectedHeroId).toBe("mage")
     expect(state.selectedStage).toBe("stage_2")
     expect(state.selectedDifficulty).toBe("hard")
@@ -730,7 +736,7 @@ describe("run-side writers", () => {
 
     for (const removed of [
       "addCurrency",
-      "recordHighestWave",
+      "recordBestStageTime",
       "grantLoot",
       "grantPassivePoints",
       "addHeroXp",

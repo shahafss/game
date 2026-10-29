@@ -141,3 +141,32 @@ describe("StageCard hero XP rows", () => {
     expect(mountCard(2).get(FACTOR_TESTID).text()).toBe("Material drops 75%")
   })
 })
+
+// Feature 015 T020 (FR-004): the card shows the stage length and the best stage time, not waves.
+describe("StageCard stage time", () => {
+  const mountWithBest = (bestStageTimeMs: number, unlocked = true): VueWrapper => {
+    mountedWrapper = mount(StageCard, {
+      props: { stage: STAGES[0], unlocked, bestStageTimeMs },
+    })
+    return mountedWrapper
+  }
+
+  it("shows the stage length as 15:00 and no wave count", () => {
+    const text = mountCard(1).text()
+
+    expect(text).toContain("15:00")
+    expect(text).not.toMatch(/wave/i)
+  })
+
+  it("shows 'Best: 07:12' from the best stage time", () => {
+    expect(mountWithBest(432_000).text()).toContain("Best: 07:12")
+  })
+
+  it("hides the best time at 0", () => {
+    expect(mountWithBest(0).text()).not.toContain("Best:")
+  })
+
+  it("hides the best time on a locked stage", () => {
+    expect(mountWithBest(432_000, false).text()).not.toContain("Best:")
+  })
+})

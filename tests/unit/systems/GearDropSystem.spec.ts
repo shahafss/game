@@ -22,13 +22,11 @@ import {
   materialDropChance,
   materialDropScales,
   rollScrollRank,
-  stageWaveTable,
 } from "@/data/materialDrops.rules"
-import { toStageId } from "@/types/ids"
 import type { MaterialDropScales } from "@/types/material"
 import { TEST_RUN_SEED, makeTestRng } from "../../helpers/runRandomFixture"
 
-const SPILL_IDENTITY = { dropKind: "chestSpill", dropIndex: 4, wave: 10 } as const
+const SPILL_IDENTITY = { dropKind: "chestSpill", dropIndex: 4, stageTimeMs: 10 } as const
 const WORLD_MIN = -2000
 const WORLD_MAX = 2000
 const FRAME_MS = 16
@@ -58,18 +56,15 @@ interface SystemOptions {
   scales?: MaterialDropScales
   initialDropIndices?: {
     nextGearDropIndex: number
-    nextEliteDropIndex: number
     nextStoneDropIndex?: number
     nextPurityDropIndex?: number
     nextScrollDropIndex?: number
   }
 }
 
-const STAGE_1 = toStageId("stage_1")
-
 /** The scales of a normal stage-1 run at the given factor, built the way the wiring builds them. */
 const scalesAt = (factor: number): MaterialDropScales =>
-  materialDropScales(1, stageWaveTable(STAGE_1, "normal"), "normal", factor)
+  materialDropScales(1, "normal", factor)
 
 const createSystem = (systemOptions: SystemOptions = {}) => {
   const scene = createSceneStub({ holdTweens: true })
@@ -99,9 +94,9 @@ const readDrops = (system: GearDropSystem): Array<{ item: Item; x: number; y: nu
 }
 
 const readDropIdentities = (system: GearDropSystem) => {
-  const found: Array<{ dropKind: string; dropIndex: number; wave: number }> = []
-  system.forEachAliveDrop((_item, _x, _y, dropKind, dropIndex, wave) =>
-    found.push({ dropKind, dropIndex, wave })
+  const found: Array<{ dropKind: string; dropIndex: number; stageTimeMs: number }> = []
+  system.forEachAliveDrop((_item, _x, _y, dropKind, dropIndex, stageTimeMs) =>
+    found.push({ dropKind, dropIndex, stageTimeMs })
   )
   return found
 }
@@ -140,7 +135,7 @@ describe("GearDropSystem pickup magnet", () => {
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "gear", index: 0, wave: 1 }],
+      claims: [{ kind: "gear", index: 0, stageTimeMs: 1 }],
       items: [item],
       gold: 0,
       diamonds: 0,
@@ -356,7 +351,7 @@ describe("GearDropSystem collectAllNow", () => {
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "gear", index: 0, wave: 1 }],
+      claims: [{ kind: "gear", index: 0, stageTimeMs: 1 }],
       items: [grounded, spilling],
       gold: 0,
       diamonds: 0,
@@ -398,7 +393,7 @@ describe("GearDropSystem countAlive", () => {
 // uses Math.random, pinned to the middle so positions are exact.
 describe("GearDropSystem drop rules", () => {
   const SCATTER_NONE = 0.5
-  const DROP_WAVE = 6
+  const DROP_TIME_MS = 60_000
 
   const scriptedChance = (draws: number[]): Rng => {
     let index = 0
@@ -408,34 +403,26 @@ describe("GearDropSystem drop rules", () => {
     }
   }
 
-  const killWithChance = (
-    chanceDraw: number,
-    isElite: boolean,
-    systemOptions: SystemOptions = {}
-  ) => {
+  const killWithChance = (chanceDraw: number, systemOptions: SystemOptions = {}) => {
     const { system, onLootCollected } = createSystem({
       dropChance: scriptedChance([chanceDraw]),
       ...systemOptions,
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-    system.tryDropFromEnemy(10, 20, isElite ? "elite" : "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
     return { system, drops: readDrops(system), onLootCollected }
   }
 
-  // Feature 013: the rule takes the source and the stage (rarity bands); on stage 1 every rarity is
-  // common for regular kills and elites alike.
-  const expectedRoll = (label: string, isElite: boolean, stageNumber = 1) =>
-    rollGearDrop(
-      createRng(deriveSeed(TEST_RUN_SEED, label)).next,
-      isElite ? "elite" : "regular",
-      stageNumber
-    )
+  // Feature 013: the rule takes the stage (rarity bands); on stage 1 every rarity is common.
+  // Feature 015: the "elite" source is removed; a mini-boss kill rolls no per-kill gear.
+  const expectedRoll = (label: string, stageNumber = 1) =>
+    rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, label)).next, stageNumber)
 
   it("drops a regular item below the 1% chance draw, rolled from the seed and index 0", () => {
-    const { drops } = killWithChance(0.0099, false)
+    const { drops } = killWithChance(0.0099)
 
     expect(drops).toHaveLength(1)
-    const roll = expectedRoll("gear:0", false)
+    const roll = expectedRoll("gear:0")
     expect(drops[0].item.rarity).toBe("common")
     expect(drops[0].item.baseId).toBe(roll.baseId)
     expect(drops[0].x).toBe(10)
@@ -443,59 +430,32 @@ describe("GearDropSystem drop rules", () => {
   })
 
   it("drops nothing from a regular enemy at a chance draw of exactly 1%", () => {
-    const { drops, system } = killWithChance(0.01, false)
+    const { drops, system } = killWithChance(0.01)
 
     expect(drops).toHaveLength(0)
     expect(system.getDropIndices()).toEqual({
       nextGearDropIndex: 0,
-      nextEliteDropIndex: 0,
       nextStoneDropIndex: 0,
       nextPurityDropIndex: 0,
       nextScrollDropIndex: 0,
     })
   })
 
-  it("drops an elite item below the 5% chance draw, rolled from the elite seed and index 0", () => {
-    const { drops } = killWithChance(0.0499, true)
-
-    expect(drops).toHaveLength(1)
-    const roll = expectedRoll("elite:0", true)
-    expect(drops[0].item.rarity).toBe(roll.rarity)
-    expect(drops[0].item.baseId).toBe(roll.baseId)
-  })
-
-  it("drops nothing from an elite at a chance draw of exactly 5%", () => {
-    const { drops } = killWithChance(0.05, true)
-
-    expect(drops).toHaveLength(0)
-  })
-
-  it("uses the 5% elite chance, not the 1% regular chance, for an elite", () => {
-    expect(killWithChance(0.03, true).drops).toHaveLength(1)
-    expect(killWithChance(0.03, false).drops).toHaveLength(0)
-  })
-
   // Feature 013 T008 (FR-011, FR-008): hard has its own per-kill chance, the rarity follows the stage.
-  it("uses 1% x the hard factor for a regular and 5% x the factor for an elite on hard", () => {
-    const factor = hardGearChanceFactor(1)
-    const regular = 0.01 * factor
-    const elite = 0.05 * factor
-    expect(killWithChance(regular - 1e-9, false, { difficulty: "hard" }).drops).toHaveLength(1)
-    expect(killWithChance(regular, false, { difficulty: "hard" }).drops).toHaveLength(0)
-    expect(killWithChance(elite - 1e-9, true, { difficulty: "hard" }).drops).toHaveLength(1)
-    expect(killWithChance(elite, true, { difficulty: "hard" }).drops).toHaveLength(0)
+  it("uses 1% x the hard factor for a regular kill on hard", () => {
+    const regular = 0.01 * hardGearChanceFactor(1)
+    expect(killWithChance(regular - 1e-9, { difficulty: "hard" }).drops).toHaveLength(1)
+    expect(killWithChance(regular, { difficulty: "hard" }).drops).toHaveLength(0)
   })
 
   it("rolls the rarity of the drop with the stage's odds (rollGearDrop with the stage number)", () => {
     for (const stageNumber of [3, 20, 45]) {
-      for (const isElite of [false, true]) {
-        const { drops } = killWithChance(0, isElite, { stageNumber })
-        const roll = expectedRoll(isElite ? "elite:0" : "gear:0", isElite, stageNumber)
-        expect(drops[0].item.rarity, `stage ${stageNumber} elite ${isElite}`).toBe(roll.rarity)
-        expect(drops[0].item.baseId).toBe(roll.baseId)
-      }
+      const { drops } = killWithChance(0, { stageNumber })
+      const roll = expectedRoll("gear:0", stageNumber)
+      expect(drops[0].item.rarity, `stage ${stageNumber}`).toBe(roll.rarity)
+      expect(drops[0].item.baseId).toBe(roll.baseId)
     }
-    expect(killWithChance(0, false, { stageNumber: 3 }).drops[0].item.rarity).toBe("common")
+    expect(killWithChance(0, { stageNumber: 3 }).drops[0].item.rarity).toBe("common")
   })
 
   it("draws exactly once from the drop-chance stream per non-boss kill", () => {
@@ -505,32 +465,60 @@ describe("GearDropSystem drop rules", () => {
       return 0.5
     }
     const { system } = createSystem({ dropChance: counting })
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "brute", DROP_TIME_MS)
     expect(draws).toBe(2)
   })
 
-  it("keeps the same gear threshold and rarity whatever the material factor (FR-012)", () => {
-    const atFull = killWithChance(0.0099, false, { materialFactor: 1, stageNumber: 20 })
-    const atTenth = killWithChance(0.0099, false, { materialFactor: 0.1, stageNumber: 20 })
-    expect(atTenth.drops).toHaveLength(1)
-    expect(atTenth.drops[0].item.rarity).toBe(atFull.drops[0].item.rarity)
-    expect(killWithChance(0.01, false, { materialFactor: 0.1, stageNumber: 20 }).drops).toHaveLength(0)
+  // Feature 015 T018 (FR-022): the mini-boss ("elite") drops its small chest instead of a per-kill
+  // gear or material roll, so none of the three drop streams moves and nothing spawns.
+  it("rolls no per-kill drop for an elite (mini-boss) kill: no stream is advanced", () => {
+    let draws = 0
+    const counting: Rng = () => {
+      draws++
+      return 0
+    }
+    const { system } = createSystem({
+      dropChance: counting,
+      stoneDrops: counting,
+      scrollDrops: counting,
+    })
+
+    system.tryDropFromEnemy(0, 0, "elite", DROP_TIME_MS)
+
+    expect(draws).toBe(0)
+    expect(system.countAlive()).toBe(0)
+    expect(system.getDropIndices()).toEqual({
+      nextGearDropIndex: 0,
+      nextStoneDropIndex: 0,
+      nextPurityDropIndex: 0,
+      nextScrollDropIndex: 0,
+    })
   })
 
-  it("counts regular and elite drops apart, and only successful drops", () => {
-    const { system } = createSystem({ dropChance: scriptedChance([0, 0.9, 0, 0, 0]) })
+  it('no longer has an "elite" drop kind or counter', () => {
+    const { system } = createSystem()
+    expect(system.getDropIndices()).not.toHaveProperty("nextEliteDropIndex")
+  })
+
+  it("keeps the same gear threshold and rarity whatever the material factor (FR-012)", () => {
+    const atFull = killWithChance(0.0099, { materialFactor: 1, stageNumber: 20 })
+    const atTenth = killWithChance(0.0099, { materialFactor: 0.1, stageNumber: 20 })
+    expect(atTenth.drops).toHaveLength(1)
+    expect(atTenth.drops[0].item.rarity).toBe(atFull.drops[0].item.rarity)
+    expect(killWithChance(0.01, { materialFactor: 0.1, stageNumber: 20 }).drops).toHaveLength(0)
+  })
+
+  it("counts only successful drops", () => {
+    const { system } = createSystem({ dropChance: scriptedChance([0, 0.9, 0]) })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE) // drops: gear 0
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE) // no drop
-    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE) // drops: elite 0
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE) // drops: gear 1
-    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE) // drops: elite 1
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS) // drops: gear 0
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS) // no drop
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS) // drops: gear 1
 
     expect(system.getDropIndices()).toEqual({
       nextGearDropIndex: 2,
-      nextEliteDropIndex: 2,
       nextStoneDropIndex: 0,
       nextPurityDropIndex: 0,
       nextScrollDropIndex: 0,
@@ -538,11 +526,11 @@ describe("GearDropSystem drop rules", () => {
   })
 
   it("rolls the k-th regular drop from the seed and k, also after a resume", () => {
-    const { drops } = killWithChance(0, false, {
-      initialDropIndices: { nextGearDropIndex: 7, nextEliteDropIndex: 3 },
+    const { drops } = killWithChance(0, {
+      initialDropIndices: { nextGearDropIndex: 7 },
     })
 
-    expect(drops[0].item.baseId).toBe(expectedRoll("gear:7", false).baseId)
+    expect(drops[0].item.baseId).toBe(expectedRoll("gear:7").baseId)
   })
 
   // Feature 008 T013 (FR-006): the item of a drop comes from the run seed and the drop index, never
@@ -553,15 +541,15 @@ describe("GearDropSystem drop rules", () => {
     const SEARCH_LIMIT = 500
     let dropIndex = -1
     for (let index = 0; index < SEARCH_LIMIT && dropIndex < 0; index++) {
-      const slot = getItemBase(expectedRoll("gear:" + index, false).baseId)?.slot
+      const slot = getItemBase(expectedRoll("gear:" + index).baseId)?.slot
       if (slot !== undefined && newSlots.includes(slot)) dropIndex = index
     }
     expect(dropIndex, "a new-slot roll among the first " + SEARCH_LIMIT + " indices").toBeGreaterThanOrEqual(0)
-    const roll = expectedRoll("gear:" + dropIndex, false)
+    const roll = expectedRoll("gear:" + dropIndex)
     const base = getItemBase(roll.baseId)
 
-    const { drops } = killWithChance(0, false, {
-      initialDropIndices: { nextGearDropIndex: dropIndex, nextEliteDropIndex: 0 },
+    const { drops } = killWithChance(0, {
+      initialDropIndices: { nextGearDropIndex: dropIndex },
     })
 
     expect(drops).toHaveLength(1)
@@ -570,73 +558,44 @@ describe("GearDropSystem drop rules", () => {
     expect(drops[0].item.baseId).toBe(roll.baseId)
     expect(drops[0].item.baseStats).toEqual(base?.baseStats)
   })
-
-  it("rolls the k-th elite drop from the elite seed and k, also after a resume", () => {
-    const { drops, system } = killWithChance(0, true, {
-      initialDropIndices: { nextGearDropIndex: 7, nextEliteDropIndex: 3 },
-    })
-
-    const roll = expectedRoll("elite:3", true)
-    expect(drops[0].item.baseId).toBe(roll.baseId)
-    expect(drops[0].item.rarity).toBe(roll.rarity)
-    expect(system.getDropIndices()).toEqual({
-      nextGearDropIndex: 7,
-      nextEliteDropIndex: 4,
-      nextStoneDropIndex: 0,
-      nextPurityDropIndex: 0,
-      nextScrollDropIndex: 0,
-    })
-  })
 })
 
-// Feature 007 T037: a drop carries its identity (kind, index, wave) from the moment it drops, so
+// Feature 007 T037: a drop carries its identity (kind, index, stageTimeMs) from the moment it drops, so
 // the claim sent on pickup names the right drop (research R3, R6).
 describe("GearDropSystem drop identity and claims", () => {
-  const DROP_WAVE = 6
+  const DROP_TIME_MS = 60_000
   const ALWAYS_DROP = (): number => 0
 
-  const dropAndCollect = (isElite: boolean) => {
+  const dropAndCollect = () => {
     const { system, onLootCollected, player } = createSystem({ dropChance: ALWAYS_DROP })
     vi.spyOn(Math, "random").mockReturnValue(0.5) // visual-only scatter
     player.container.x = 10
     player.container.y = 20
-    system.tryDropFromEnemy(10, 20, isElite ? "elite" : "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
     return { system, onLootCollected }
   }
 
-  it("stores kind, index and wave on a regular and an elite drop, counted apart", () => {
+  it("stores kind, index and stage time on each drop", () => {
     const { system } = createSystem({ dropChance: ALWAYS_DROP })
     vi.spyOn(Math, "random").mockReturnValue(0.5)
 
-    system.tryDropFromEnemy(500, 500, "grunt", 3)
-    system.tryDropFromEnemy(500, 500, "elite", 4)
-    system.tryDropFromEnemy(500, 500, "grunt", 5)
+    system.tryDropFromEnemy(500, 500, "grunt", 3_000)
+    system.tryDropFromEnemy(500, 500, "grunt", 5_000)
 
     expect(readDropIdentities(system)).toEqual([
-      { dropKind: "gear", dropIndex: 0, wave: 3 },
-      { dropKind: "elite", dropIndex: 0, wave: 4 },
-      { dropKind: "gear", dropIndex: 1, wave: 5 },
+      { dropKind: "gear", dropIndex: 0, stageTimeMs: 3_000 },
+      { dropKind: "gear", dropIndex: 1, stageTimeMs: 5_000 },
     ])
   })
 
-  it("claims a collected regular drop with its kind, index and drop wave", () => {
-    const { system, onLootCollected } = dropAndCollect(false)
+  it("claims a collected regular drop with its kind, index and drop stage time", () => {
+    const { system, onLootCollected } = dropAndCollect()
 
     system.update(FRAME_MS)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected.mock.calls[0][0].claims).toEqual([
-      { kind: "gear", index: 0, wave: DROP_WAVE },
-    ])
-  })
-
-  it("claims a collected elite drop as kind elite", () => {
-    const { system, onLootCollected } = dropAndCollect(true)
-
-    system.update(FRAME_MS)
-
-    expect(onLootCollected.mock.calls[0][0].claims).toEqual([
-      { kind: "elite", index: 0, wave: DROP_WAVE },
+      { kind: "gear", index: 0, stageTimeMs: DROP_TIME_MS },
     ])
   })
 
@@ -645,16 +604,16 @@ describe("GearDropSystem drop identity and claims", () => {
     const { system, onLootCollected } = createSystem()
     const item = buildItem()
     system.spawnDropFromSave(LOOT_COLLECT_RADIUS - 1, 0, item, {
-      dropKind: "elite",
+      dropKind: "gear",
       dropIndex: 9,
-      wave: 12,
+      stageTimeMs: 12,
     })
-    expect(readDropIdentities(system)).toEqual([{ dropKind: "elite", dropIndex: 9, wave: 12 }])
+    expect(readDropIdentities(system)).toEqual([{ dropKind: "gear", dropIndex: 9, stageTimeMs: 12 }])
 
     system.update(FRAME_MS)
 
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "elite", index: 9, wave: 12 }],
+      claims: [{ kind: "gear", index: 9, stageTimeMs: 12 }],
       items: [item],
       gold: 0,
       diamonds: 0,
@@ -698,14 +657,14 @@ describe("GearDropSystem drop identity and claims", () => {
 
     system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
 
-    expect(readDropIdentities(system)).toEqual([{ dropKind: "chestSpill", dropIndex: 4, wave: 10 }])
+    expect(readDropIdentities(system)).toEqual([{ dropKind: "chestSpill", dropIndex: 4, stageTimeMs: 10 }])
   })
 
-  it("collectAllNow claims every remaining gear and elite drop but not a spill", () => {
+  it("collectAllNow claims every remaining gear drop but not a spill", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { system, onLootCollected } = createSystem({ dropChance: ALWAYS_DROP })
     system.tryDropFromEnemy(500, 500, "grunt", 2)
-    system.tryDropFromEnemy(500, 500, "elite", 3)
+    system.tryDropFromEnemy(500, 500, "grunt", 3)
     system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
 
     system.collectAllNow()
@@ -713,8 +672,8 @@ describe("GearDropSystem drop identity and claims", () => {
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     const report = onLootCollected.mock.calls[0][0]
     expect(report.claims).toEqual([
-      { kind: "gear", index: 0, wave: 2 },
-      { kind: "elite", index: 0, wave: 3 },
+      { kind: "gear", index: 0, stageTimeMs: 2 },
+      { kind: "gear", index: 1, stageTimeMs: 3 },
     ])
     expect(report.items).toHaveLength(3)
   })
@@ -728,8 +687,8 @@ describe("GearDropSystem debug drops (T053)", () => {
     system.spawnNextRegularDropAt(500, 500, 7)
 
     expect(readDropIdentities(system)).toEqual([
-      { dropKind: "debug", dropIndex: 0, wave: 7 },
-      { dropKind: "gear", dropIndex: 0, wave: 7 },
+      { dropKind: "debug", dropIndex: 0, stageTimeMs: 7 },
+      { dropKind: "gear", dropIndex: 0, stageTimeMs: 7 },
     ])
     expect(system.getDropIndices().nextGearDropIndex).toBe(1)
   })
@@ -762,13 +721,13 @@ describe("GearDropSystem debug drops (T053)", () => {
     system.collectAllNow()
 
     const report = onLootCollected.mock.calls[0][0]
-    expect(report.claims).toEqual([{ kind: "gear", index: 0, wave: 3 }])
+    expect(report.claims).toEqual([{ kind: "gear", index: 0, stageTimeMs: 3 }])
     expect(report.debugItems).toEqual([{ baseId: debugItem.baseId, rarity: debugItem.rarity }])
   })
 
   it("rolls a drop without an item from the seed as the next regular drop", () => {
     const { system } = createSystem()
-    const expected = rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, "gear:0")).next, "regular", 1)
+    const expected = rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, "gear:0")).next, 1)
 
     system.spawnNextRegularDropAt(500, 500, 2)
 
@@ -783,7 +742,7 @@ describe("GearDropSystem debug drops (T053)", () => {
 // model); the seeded expectations changed with the reason "feature 012: stage-based model".
 describe("GearDropSystem stone drops (feature 011)", () => {
   const SCATTER_NONE = 0.5
-  const DROP_WAVE = 6
+  const DROP_TIME_MS = 60_000
   const HIT = 0
   const MISS = 0.99
 
@@ -810,10 +769,10 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       y: number
       dropKind: string
       dropIndex: number
-      wave: number
+      stageTimeMs: number
     }> = []
-    system.forEachAliveStoneDrop((material, x, y, dropKind, dropIndex, wave) =>
-      found.push({ material, x, y, dropKind, dropIndex, wave })
+    system.forEachAliveStoneDrop((material, x, y, dropKind, dropIndex, stageTimeMs) =>
+      found.push({ material, x, y, dropKind, dropIndex, stageTimeMs })
     )
     return found
   }
@@ -828,10 +787,10 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-    system.tryDropFromEnemy(0, 0, "brute", DROP_WAVE)
-    system.tryDropFromEnemy(0, 0, "runner", DROP_WAVE)
-    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "brute", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "runner", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
 
     expect(stoneDrops.draws).toHaveLength(8)
     expect(dropChance.draws).toHaveLength(4)
@@ -845,9 +804,9 @@ describe("GearDropSystem stone drops (feature 011)", () => {
         scrollDrops: scripted([MISS, MISS, MISS]),
       })
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-      system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-      system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-      system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+      system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+      system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+      system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
       return {
         gear: readDrops(system).map((drop) => drop.item.baseId),
         identities: readDropIdentities(system),
@@ -859,8 +818,8 @@ describe("GearDropSystem stone drops (feature 011)", () => {
 
     expect(allHit).toEqual(allMiss)
     expect(allMiss.identities).toEqual([
-      { dropKind: "gear", dropIndex: 0, wave: DROP_WAVE },
-      { dropKind: "elite", dropIndex: 0, wave: DROP_WAVE },
+      { dropKind: "gear", dropIndex: 0, stageTimeMs: DROP_TIME_MS },
+      { dropKind: "gear", dropIndex: 1, stageTimeMs: DROP_TIME_MS },
     ])
   })
 
@@ -871,7 +830,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
 
     expect(readDrops(system)).toHaveLength(0)
     expect(readStoneDrops(system)).toEqual([
@@ -881,7 +840,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
         y: 20,
         dropKind: "stone",
         dropIndex: 0,
-        wave: DROP_WAVE,
+        stageTimeMs: DROP_TIME_MS,
       },
     ])
     expect(system.countAlive()).toBe(1)
@@ -894,26 +853,26 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
     expect(readStoneDrops(system).map((drop) => [drop.dropKind, drop.dropIndex])).toEqual([
       ["purity", 0],
     ])
 
     system.tryDropFromEnemy(10, 20, "grunt", 7)
-    expect(readStoneDrops(system).map((drop) => [drop.dropKind, drop.dropIndex, drop.wave])).toEqual([
-      ["purity", 0, DROP_WAVE],
+    expect(readStoneDrops(system).map((drop) => [drop.dropKind, drop.dropIndex, drop.stageTimeMs])).toEqual([
+      ["purity", 0, DROP_TIME_MS],
       ["stone", 0, 7],
       ["purity", 1, 7],
     ])
     expect(system.getDropIndices()).toMatchObject({ nextStoneDropIndex: 1, nextPurityDropIndex: 2 })
   })
 
-  it("compares the stone draw with the chance of the enemy's archetype and wave on the run's scales", () => {
+  it("compares the stone draw with the chance of the enemy's archetype and stageTimeMs on the run's scales", () => {
     // Feature 012: the chance is materialDropChance(scales, "stone", ...) (stage-based model).
     const scales = scalesAt(1)
-    const grunt = materialDropChance(scales, "stone", "grunt", DROP_WAVE)
-    const elite = materialDropChance(scales, "stone", "elite", DROP_WAVE)
-    const between = (grunt + elite) / 2
+    const grunt = materialDropChance(scales, "stone", "grunt", DROP_TIME_MS, 1)
+    const brute = materialDropChance(scales, "stone", "brute", DROP_TIME_MS, 1)
+    const between = (grunt + brute) / 2
     const { system } = createSystem({
       dropChance: scripted([0.9, 0.9]),
       stoneDrops: scripted([between, MISS, between, MISS]),
@@ -921,10 +880,10 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
     expect(readStoneDrops(system)).toHaveLength(0)
 
-    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "brute", DROP_TIME_MS)
     expect(readStoneDrops(system)).toHaveLength(1)
   })
 
@@ -936,13 +895,13 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
     player.container.x = 10
     player.container.y = 20
-    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
 
     system.update(FRAME_MS)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "stone", index: 0, wave: DROP_WAVE }],
+      claims: [{ kind: "stone", index: 0, stageTimeMs: DROP_TIME_MS }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -958,12 +917,12 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
     player.container.x = 10
     player.container.y = 20
-    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
 
     system.update(FRAME_MS)
 
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "purity", index: 0, wave: DROP_WAVE }],
+      claims: [{ kind: "purity", index: 0, stageTimeMs: DROP_TIME_MS }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -978,7 +937,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       stoneDrops: scripted([HIT, MISS]),
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-    system.tryDropFromEnemy(300, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(300, 0, "grunt", DROP_TIME_MS)
 
     runFrames(system, 20)
     expect(readStoneDrops(system)[0].x).toBe(300)
@@ -991,14 +950,13 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       stoneDrops: scripted([HIT, HIT]),
       initialDropIndices: {
         nextGearDropIndex: 0,
-        nextEliteDropIndex: 0,
         nextStoneDropIndex: 3,
         nextPurityDropIndex: 1,
       },
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
 
     expect(readStoneDrops(system).map((drop) => [drop.dropKind, drop.dropIndex])).toEqual([
       ["stone", 3],
@@ -1006,7 +964,6 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     ])
     expect(system.getDropIndices()).toEqual({
       nextGearDropIndex: 0,
-      nextEliteDropIndex: 0,
       nextStoneDropIndex: 4,
       nextPurityDropIndex: 2,
       nextScrollDropIndex: 0,
@@ -1020,10 +977,10 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     system.spawnStoneDropFromSave(LOOT_COLLECT_RADIUS - 1, 0, {
       dropKind: "purity",
       dropIndex: 5,
-      wave: 9,
+      stageTimeMs: 9,
     })
     expect(readStoneDrops(system)).toEqual([
-      expect.objectContaining({ material: "purityStone", dropKind: "purity", dropIndex: 5, wave: 9 }),
+      expect.objectContaining({ material: "purityStone", dropKind: "purity", dropIndex: 5, stageTimeMs: 9 }),
     ])
     // A restore does not move the counters: they come from the snapshot.
     expect(system.getDropIndices().nextPurityDropIndex).toBe(0)
@@ -1031,7 +988,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     system.update(FRAME_MS)
 
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "purity", index: 5, wave: 9 }],
+      claims: [{ kind: "purity", index: 5, stageTimeMs: 9 }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -1053,9 +1010,9 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     const report = onLootCollected.mock.calls[0][0]
     expect(report.claims).toEqual([
-      { kind: "gear", index: 0, wave: 2 },
-      { kind: "stone", index: 0, wave: 3 },
-      { kind: "purity", index: 0, wave: 3 },
+      { kind: "gear", index: 0, stageTimeMs: 2 },
+      { kind: "stone", index: 0, stageTimeMs: 3 },
+      { kind: "purity", index: 0, stageTimeMs: 3 },
     ])
     expect(report.items).toHaveLength(1)
     expect(report.materials).toEqual({ enhancement_stone: 1, purity_stone: 1 })
@@ -1073,7 +1030,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     system.collectAllNow()
 
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "stone", index: 0, wave: 2 }],
+      claims: [{ kind: "stone", index: 0, stageTimeMs: 2 }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -1093,7 +1050,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     runFrames(system, MAX_FRAMES)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
-    expect(onLootCollected.mock.calls[0][0].claims).toEqual([{ kind: "stone", index: 0, wave: 2 }])
+    expect(onLootCollected.mock.calls[0][0].claims).toEqual([{ kind: "stone", index: 0, stageTimeMs: 2 }])
   })
 })
 
@@ -1131,7 +1088,7 @@ describe("GearDropSystem spawnNextStoneDropAt (DEV)", () => {
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected.mock.calls[0][0]).toMatchObject({
-      claims: [{ kind: "stone", index: 0, wave: 4 }],
+      claims: [{ kind: "stone", index: 0, stageTimeMs: 4 }],
       materials: { enhancement_stone: 1 },
     })
   })
@@ -1143,7 +1100,7 @@ describe("GearDropSystem spawnNextStoneDropAt (DEV)", () => {
 // derived on pickup from the run seed and the drop's index (the server derives it the same way).
 describe("GearDropSystem scroll drops (feature 012)", () => {
   const SCATTER_NONE = 0.5
-  const DROP_WAVE = 6
+  const DROP_TIME_MS = 60_000
   const HIT = 0
   const MISS = 0.99
 
@@ -1161,9 +1118,9 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
   }
 
   const readScrollDrops = (system: GearDropSystem) => {
-    const found: Array<{ x: number; y: number; dropIndex: number; wave: number }> = []
-    system.forEachAliveScrollDrop((x, y, dropIndex, wave) =>
-      found.push({ x, y, dropIndex, wave })
+    const found: Array<{ x: number; y: number; dropIndex: number; stageTimeMs: number }> = []
+    system.forEachAliveScrollDrop((x, y, dropIndex, stageTimeMs) =>
+      found.push({ x, y, dropIndex, stageTimeMs })
     )
     return found
   }
@@ -1179,9 +1136,9 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     const { system } = createSystem({ dropChance, stoneDrops, scrollDrops })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
-    system.tryDropFromEnemy(0, 0, "brute", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "brute", DROP_TIME_MS)
 
     expect(scrollDrops.draws).toHaveLength(3)
     expect(order.slice(0, 4)).toEqual(["gear", "stone", "stone", "scroll"])
@@ -1196,19 +1153,19 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
 
     expect(readDrops(system)).toHaveLength(0)
-    expect(readScrollDrops(system)).toEqual([{ x: 10, y: 20, dropIndex: 0, wave: DROP_WAVE }])
+    expect(readScrollDrops(system)).toEqual([{ x: 10, y: 20, dropIndex: 0, stageTimeMs: DROP_TIME_MS }])
     expect(system.countAlive()).toBe(1)
     expect(system.getDropIndices().nextScrollDropIndex).toBe(1)
   })
 
-  it("compares the draw with the chance of the enemy's archetype and wave on the run's scales", () => {
+  it("compares the draw with the chance of the enemy's archetype and stageTimeMs on the run's scales", () => {
     const scales = scalesAt(1)
-    const grunt = materialDropChance(scales, "scroll", "grunt", DROP_WAVE)
-    const elite = materialDropChance(scales, "scroll", "elite", DROP_WAVE)
-    const between = (grunt + elite) / 2
+    const grunt = materialDropChance(scales, "scroll", "grunt", DROP_TIME_MS, 1)
+    const brute = materialDropChance(scales, "scroll", "brute", DROP_TIME_MS, 1)
+    const between = (grunt + brute) / 2
     const { system } = createSystem({
       dropChance: scripted([0.9, 0.9]),
       stoneDrops: scripted([MISS, MISS, MISS, MISS]),
@@ -1217,14 +1174,14 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
     expect(readScrollDrops(system)).toHaveLength(0)
 
-    system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "brute", DROP_TIME_MS)
     expect(readScrollDrops(system)).toHaveLength(1)
   })
 
-  it("counts scroll drops apart from gear, elite and stone drops", () => {
+  it("counts scroll drops apart from gear and stone drops", () => {
     const { system } = createSystem({
       dropChance: scripted([0, 0.9]),
       stoneDrops: scripted([HIT, MISS, MISS, MISS]),
@@ -1232,12 +1189,11 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-    system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
 
     expect(system.getDropIndices()).toEqual({
       nextGearDropIndex: 1,
-      nextEliteDropIndex: 0,
       nextStoneDropIndex: 1,
       nextPurityDropIndex: 0,
       nextScrollDropIndex: 2,
@@ -1252,9 +1208,9 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
         scrollDrops: scripted(scrollValues),
       })
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-      system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-      system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
-      system.tryDropFromEnemy(0, 0, "elite", DROP_WAVE)
+      system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+      system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
+      system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
       const stones: Array<[string, number]> = []
       system.forEachAliveStoneDrop((_material, _x, _y, dropKind, dropIndex) =>
         stones.push([dropKind, dropIndex])
@@ -1274,13 +1230,13 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
     player.container.x = 10
     player.container.y = 20
-    system.tryDropFromEnemy(10, 20, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
 
     system.update(FRAME_MS)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "scroll", index: 0, wave: DROP_WAVE }],
+      claims: [{ kind: "scroll", index: 0, stageTimeMs: DROP_TIME_MS }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -1299,12 +1255,11 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
         stageNumber: 5,
         initialDropIndices: {
           nextGearDropIndex: 0,
-          nextEliteDropIndex: 0,
           nextScrollDropIndex: dropIndex,
         },
       })
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-      system.tryDropFromEnemy(LOOT_COLLECT_RADIUS - 1, 0, "grunt", DROP_WAVE)
+      system.tryDropFromEnemy(LOOT_COLLECT_RADIUS - 1, 0, "grunt", DROP_TIME_MS)
 
       system.update(FRAME_MS)
 
@@ -1312,7 +1267,7 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
       seenRanks.add(rank)
       expect(onLootCollected.mock.calls[0][0].materials).toEqual({ [`scroll_${rank}`]: 1 })
       expect(onLootCollected.mock.calls[0][0].claims).toEqual([
-        { kind: "scroll", index: dropIndex, wave: DROP_WAVE },
+        { kind: "scroll", index: dropIndex, stageTimeMs: DROP_TIME_MS },
       ])
     }
     // The check is not trivial: more than one rank shows up among the indices.
@@ -1326,7 +1281,7 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
       scrollDrops: scripted([HIT]),
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-    system.tryDropFromEnemy(300, 0, "grunt", DROP_WAVE)
+    system.tryDropFromEnemy(300, 0, "grunt", DROP_TIME_MS)
 
     runFrames(system, 20)
 
@@ -1339,16 +1294,16 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
       dropChance: scripted([0.9]),
       stoneDrops: scripted([MISS, MISS]),
       scrollDrops: scripted([HIT]),
-      initialDropIndices: { nextGearDropIndex: 0, nextEliteDropIndex: 0, nextScrollDropIndex: 7 },
+      initialDropIndices: { nextGearDropIndex: 0, nextScrollDropIndex: 7 },
     })
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-    resumed.system.tryDropFromEnemy(0, 0, "grunt", DROP_WAVE)
+    resumed.system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
 
     expect(readScrollDrops(resumed.system).map((drop) => drop.dropIndex)).toEqual([7])
     expect(resumed.system.getDropIndices().nextScrollDropIndex).toBe(8)
 
     const old = createSystem({
-      initialDropIndices: { nextGearDropIndex: 3, nextEliteDropIndex: 1 },
+      initialDropIndices: { nextGearDropIndex: 3 },
     })
     expect(old.system.getDropIndices().nextScrollDropIndex).toBe(0)
   })
@@ -1360,10 +1315,10 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     system.spawnScrollDropFromSave(LOOT_COLLECT_RADIUS - 1, 0, {
       dropKind: "scroll",
       dropIndex: 5,
-      wave: 9,
+      stageTimeMs: 9,
     })
     expect(readScrollDrops(system)).toEqual([
-      { x: LOOT_COLLECT_RADIUS - 1, y: 0, dropIndex: 5, wave: 9 },
+      { x: LOOT_COLLECT_RADIUS - 1, y: 0, dropIndex: 5, stageTimeMs: 9 },
     ])
     // A restore does not move the counters: they come from the snapshot.
     expect(system.getDropIndices().nextScrollDropIndex).toBe(0)
@@ -1371,7 +1326,7 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     system.update(FRAME_MS)
 
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "scroll", index: 5, wave: 9 }],
+      claims: [{ kind: "scroll", index: 5, stageTimeMs: 9 }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -1395,10 +1350,10 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     const report = onLootCollected.mock.calls[0][0]
     expect(report.claims).toEqual([
-      { kind: "gear", index: 0, wave: 2 },
-      { kind: "stone", index: 0, wave: 3 },
-      { kind: "scroll", index: 0, wave: 3 },
-      { kind: "scroll", index: 1, wave: 4 },
+      { kind: "gear", index: 0, stageTimeMs: 2 },
+      { kind: "stone", index: 0, stageTimeMs: 3 },
+      { kind: "scroll", index: 0, stageTimeMs: 3 },
+      { kind: "scroll", index: 1, stageTimeMs: 4 },
     ])
     expect(report.items).toHaveLength(1)
     const expected: Record<string, number> = { enhancement_stone: 1 }
@@ -1422,7 +1377,7 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     system.collectAllNow()
 
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "scroll", index: 0, wave: 2 }],
+      claims: [{ kind: "scroll", index: 0, stageTimeMs: 2 }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -1443,15 +1398,15 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     runFrames(system, MAX_FRAMES)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
-    expect(onLootCollected.mock.calls[0][0].claims).toEqual([{ kind: "scroll", index: 0, wave: 2 }])
+    expect(onLootCollected.mock.calls[0][0].claims).toEqual([{ kind: "scroll", index: 0, stageTimeMs: 2 }])
   })
 
   it("with factor 0.1 the same seed gives no more scroll drops than with factor 1", () => {
-    const KILLS = 6000
+    const KILLS = 60_000
     const countDrops = (materialFactor: number): number => {
       const { system } = createSystem({ materialFactor })
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-      for (let kill = 0; kill < KILLS; kill++) system.tryDropFromEnemy(0, 0, "elite", 15)
+      for (let kill = 0; kill < KILLS; kill++) system.tryDropFromEnemy(0, 0, "caster", 450_000)
       return system.getDropIndices().nextScrollDropIndex
     }
 
@@ -1474,7 +1429,7 @@ describe("GearDropSystem spawnNextScrollDropAt (DEV)", () => {
     system.spawnNextScrollDropAt(41, -30, 4)
 
     const found: Array<[number, number, number, number]> = []
-    system.forEachAliveScrollDrop((x, y, dropIndex, wave) => found.push([dropIndex, x, y, wave]))
+    system.forEachAliveScrollDrop((x, y, dropIndex, stageTimeMs) => found.push([dropIndex, x, y, stageTimeMs]))
     expect(found).toEqual([
       [0, 40, -30, 4],
       [1, 41, -30, 4],
@@ -1494,7 +1449,7 @@ describe("GearDropSystem spawnNextScrollDropAt (DEV)", () => {
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected.mock.calls[0][0]).toMatchObject({
-      claims: [{ kind: "scroll", index: 0, wave: 4 }],
+      claims: [{ kind: "scroll", index: 0, stageTimeMs: 4 }],
     })
   })
 })

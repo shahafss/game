@@ -26,13 +26,19 @@ const makeSnapshot = (rngState: MidRunSnapshot["rngState"]): MidRunSnapshot => (
   currentLevel: 1,
   collectedGold: 0,
   activeUpgrades: [],
-  currentWave: 2,
+  stageTimeMs: 0,
+  phase: { kind: "playing" },
+  bossIndex: 0,
+  bossesKilled: 0,
+  kills: 0,
+  firedEventCount: 0,
+  spawnedRegular: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
   rngState,
   nextGearDropIndex: 0,
-  nextEliteDropIndex: 0,
+  nextMiniChestIndex: 0,
   nextChestIndex: 0,
 })
 
@@ -75,7 +81,7 @@ describe("buildRunRandom", () => {
 
 interface SeedProbe {
   currentSeed: string | null
-  init: (data: { stageId: StageId; difficulty: "normal"; waveCount: number; seed: string }) => void
+  init: (data: { stageId: StageId; difficulty: "normal"; stageLengthMs: number; seed: string }) => void
 }
 
 describe("RunScene seed", () => {
@@ -86,7 +92,7 @@ describe("RunScene seed", () => {
     scene.init({
       stageId: toStageId("stage_1"),
       difficulty: "normal",
-      waveCount: 5,
+      stageLengthMs: 900_000,
       seed: SEED,
     })
 

@@ -2,6 +2,7 @@ import { defineComponent, onBeforeUnmount, onMounted, ref } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
+import type { BridgeEventMap } from "@/types/events"
 import { colors, fontSize, radius, spacing, zIndex } from "@/styles/tokens"
 
 /** Dev probe poll interval — slow enough to be cheap, fast enough to spot a leak. */
@@ -28,6 +29,9 @@ const getHeapMb = (): number | null => {
  *   FPS  — Phaser reported frame rate (from run:combat-stats bridge event)
  *   ENM  — Active enemy count
  *   PRJ  — Active projectile count
+ *   SEP / ENL / PHY / FRM — rolling ms per frame of the crowd separation, the enemy loop,
+ *          the physics step and the whole frame (run:dev-timings, DEV only)
+ *   HLD  — Enemies holding their place (blocked, FR-027a; always 0 while HOLD_ENABLED is false)
  *   SUB  — Reactive subscriber count (leak detector)
  *   DOM  — Live DOM node count (Vue UI layer health)
  *   HEAP — JS heap in MB (Chrome only; omitted on Safari/Firefox)
@@ -51,19 +55,31 @@ export const PerformanceOverlay = defineComponent({
     const subCount = ref(game.getSubscriberCount())
     const domNodeCount = ref(0)
     const heapMb = ref<number | null>(null)
+    const timings = ref<BridgeEventMap["run:dev-timings"] | null>(null)
 
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === "`") visible.value = !visible.value
     }
 
     let pollTimer: ReturnType<typeof setInterval> | null = null
+    const unsubs: Array<() => void> = []
 
     onMounted(() => {
-      bridge.on("run:combat-stats", (e) => {
-        fps.value = e.fps
-        enemyCount.value = e.enemyCount
-        projectileCount.value = e.projectileCount
-      })
+      unsubs.push(
+        bridge.on("run:combat-stats", (e) => {
+          fps.value = e.fps
+          enemyCount.value = e.enemyCount
+          projectileCount.value = e.projectileCount
+        })
+      )
+      // Sent by the scene at most 4 times a second and only in DEV; copy the numbers out.
+      if (enabled.value) {
+        unsubs.push(
+          bridge.on("run:dev-timings", (e) => {
+            timings.value = { ...e }
+          })
+        )
+      }
       if (enabled.value) {
         window.addEventListener("keydown", onKey)
         pollTimer = setInterval(() => {
@@ -77,6 +93,8 @@ export const PerformanceOverlay = defineComponent({
     })
 
     onBeforeUnmount(() => {
+      for (const unsub of unsubs) unsub()
+      unsubs.length = 0
       if (enabled.value) window.removeEventListener("keydown", onKey)
       if (pollTimer !== null) {
         clearInterval(pollTimer)
@@ -124,6 +142,30 @@ export const PerformanceOverlay = defineComponent({
                 <span class={labelStyle}>DOM</span>
                 <span class={valueStyle}>{domNodeCount.value}</span>
               </span>
+              {timings.value !== null && (
+                <>
+                  <span class={rowStyle}>
+                    <span class={labelStyle}>SEP</span>
+                    <span class={valueStyle}>{timings.value.separationMs.toFixed(2)}</span>
+                  </span>
+                  <span class={rowStyle}>
+                    <span class={labelStyle}>ENL</span>
+                    <span class={valueStyle}>{timings.value.enemyLoopMs.toFixed(2)}</span>
+                  </span>
+                  <span class={rowStyle}>
+                    <span class={labelStyle}>PHY</span>
+                    <span class={valueStyle}>{timings.value.physicsMs.toFixed(2)}</span>
+                  </span>
+                  <span class={rowStyle}>
+                    <span class={labelStyle}>FRM</span>
+                    <span class={valueStyle}>{timings.value.frameMs.toFixed(1)}</span>
+                  </span>
+                  <span class={rowStyle}>
+                    <span class={labelStyle}>HLD</span>
+                    <span class={valueStyle}>{timings.value.holdingEnemies}</span>
+                  </span>
+                </>
+              )}
               {heapMb.value !== null && (
                 <span class={rowStyle}>
                   <span class={labelStyle}>HEAP</span>

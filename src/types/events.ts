@@ -2,7 +2,7 @@ import type { SkillCard } from "@/types/skills"
 import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
-import type { Difficulty } from "@/types/stages"
+import type { ClockDisplay, DebugSpeed, Difficulty } from "@/types/stages"
 import type { CharacterStats, RunEffects } from "@/types/character"
 import type { MaterialCounts } from "@/types/material"
 import type { MidRunSnapshot } from "@/types/save"
@@ -49,9 +49,28 @@ export interface HeroLoadout {
 export interface BridgeEventMap {
   "run:hp-changed": { hp: number; max: number }
   "run:xp-changed": { xp: number; needed: number; level: number }
-  "run:wave-changed": { wave: number; isBossWave: boolean }
-  "run:wave-break": { wave: number }
+  /** Whole-second stage time or display phase changed (feature 015, at most 1 Hz + phase edges). */
+  "run:stage-clock": {
+    /** Floored to whole seconds. */
+    stageTimeMs: number
+    display: ClockDisplay
+    /** The coming boss during playing and bossWarning (1..3), the current one in bossFight. */
+    bossIndex: number
+  }
+  /** Kills and kill gold of the run; at most every 100 ms, and only when a value changed. */
+  "run:run-counters": { kills: number; killGold: number }
   "run:combat-stats": { fps: number; enemyCount: number; projectileCount: number }
+  /**
+   * DEV only (feature 015 T041): rolling frame timings in ms and enemy counts for the DEV STATS
+   * panel, at most every 250 ms. Never emitted in a production build.
+   */
+  "run:dev-timings": {
+    separationMs: number
+    enemyLoopMs: number
+    physicsMs: number
+    frameMs: number
+    holdingEnemies: number
+  }
   "run:enemy-killed": { x: number; y: number; xp: number }
   "run:levelup-offer": { cards: SkillCard[] }
   "run:levelup-applied": { cardKey: string }
@@ -60,10 +79,12 @@ export interface BridgeEventMap {
   /**
    * Emitted once when the run becomes active.
    * `isResume: true` means the player is continuing a saved run — HUD consumers
-   * should skip their default-value resets so the pre-populated state (wave,
+   * should skip their default-value resets so the pre-populated state (stage time,
    * level, weapons) is preserved without a visual jump.
+   * `stageNumber` is the stage of the run being played (a resumed run may differ from the lobby's
+   * selected stage), so the dev controls can compute the right jump targets.
    */
-  "run:started": { isResume?: boolean }
+  "run:started": { isResume?: boolean; stageNumber?: number }
   /**
    * Emitted after run:started when resuming a saved run.
    * Carries the flat list of acquired skill cardKeys (duplicated for multi-level
@@ -72,7 +93,10 @@ export interface BridgeEventMap {
    */
   "run:skills-restored": { cardKeys: ReadonlyArray<string> }
   "run:ended": {
-    survivedWaves: number
+    stageTimeMs: number
+    bossesKilled: number
+    /** Display only. */
+    kills: number
     rewards: RunRewards
     victory: boolean
     stageId: StageId | null
@@ -183,6 +207,18 @@ export interface BridgeEventMap {
    * instance; a resumed run starts vulnerable again.
    */
   "cmd:debug-invulnerable": Record<string, never>
+  /**
+   * Dev builds only: jumps the stage clock to `stageTimeMs` (feature 015, research R14). A real
+   * boss kill count is not changed by a jump.
+   */
+  "cmd:debug-jump-to-time": { stageTimeMs: number }
+  /**
+   * Dev builds only: runs the simulation at `speed` times normal (feature 015, FR-047a). Starts
+   * at 1 on every run and is not saved.
+   */
+  "cmd:debug-set-speed": { speed: DebugSpeed }
+  /** Dev builds only: spawns `count` regular enemies around the hero (stress test, FR-028). */
+  "cmd:debug-spawn-crowd": { count: number }
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
    * Makes SpecialSkillSystem.emitCooldownNow() emit one run:special-cooldown with the

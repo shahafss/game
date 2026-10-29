@@ -357,6 +357,55 @@ describe("StageCarousel viewed stage", () => {
 })
 
 // Feature 007 T024: choosing a stage or a difficulty is a server action.
+describe("StageCarousel dots (T040)", () => {
+  const dotLabels = (wrapper: VueWrapper): string[] =>
+    wrapper.findAll('[data-component="stage-dot"]').map((dot) => dot.attributes("aria-label") ?? "")
+
+  const dotWidths = (wrapper: VueWrapper): string[] =>
+    wrapper.findAll('[data-component="stage-dot"]').map((dot) => dot.classes().join(" "))
+
+  it("shows 3 dots at stage 1: stages 1, 2 and 3, the first active", async () => {
+    const wrapper = await mountCarousel(vi.fn())
+    expect(dotLabels(wrapper)).toEqual(["Go to stage 1", "Go to stage 2", "Go to stage 3"])
+    const classes = dotWidths(wrapper)
+    expect(classes[0]).not.toBe(classes[1])
+    expect(classes[1]).toBe(classes[2])
+  })
+
+  it("shows the previous, current and next stage at a middle stage", async () => {
+    const wrapper = await mountCarousel(vi.fn())
+    await scrollToCardIndex(wrapper, 9)
+    expect(dotLabels(wrapper)).toEqual(["Go to stage 9", "Go to stage 10", "Go to stage 11"])
+    const classes = dotWidths(wrapper)
+    expect(classes[1]).not.toBe(classes[0])
+    expect(classes[0]).toBe(classes[2])
+  })
+
+  it("keeps 3 dots at the last stage, the last one active", async () => {
+    const wrapper = await mountCarousel(vi.fn())
+    const last = STAGES.length - 1
+    await scrollToCardIndex(wrapper, last)
+    expect(dotLabels(wrapper)).toEqual([
+      `Go to stage ${last - 1}`,
+      `Go to stage ${last}`,
+      `Go to stage ${last + 1}`,
+    ])
+    const classes = dotWidths(wrapper)
+    expect(classes[2]).not.toBe(classes[1])
+    expect(classes[0]).toBe(classes[1])
+  })
+
+  it("scrolls to the stage of a tapped dot", async () => {
+    const scrollTo = mockScrollTo()
+    const wrapper = await mountCarousel(vi.fn())
+    await scrollToCardIndex(wrapper, 9)
+    scrollTo.mockClear()
+    await wrapper.get('[aria-label="Go to stage 11"]').trigger("click")
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    expect(scrollTo.mock.calls[0][0].left).toBe(10 * CARD_WIDTH)
+  })
+})
+
 describe("StageCarousel selection", () => {
   const hardButton = (wrapper: VueWrapper) =>
     wrapper.findAll("button").find((button) => button.text().includes("Hard"))

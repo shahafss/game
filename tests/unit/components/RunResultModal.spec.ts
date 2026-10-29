@@ -54,7 +54,8 @@ const makeItems = (count: number, rarity: Item["rarity"] = "common"): Item[] =>
 
 const makeDto = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   outcome: "death",
-  survivedWaves: 3,
+  stageTimeMs: 180_000,
+  bossesKilled: 0,
   heroXp: 0,
   xpFactor: 1,
   killGold: 0,
@@ -67,11 +68,16 @@ const makeDto = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   ...overrides,
 })
 
-const publishSaved = (overrides: Partial<RunResultDto> = {}, victory = false): RunSyncResult => {
+const publishSaved = (
+  overrides: Partial<RunResultDto> = {},
+  victory = false,
+  kills = 0
+): RunSyncResult => {
   const next: RunSyncResult = {
     seq: ++seq,
     phase: "saved",
     victory,
+    kills,
     result: makeDto(overrides),
   }
   published.lastRunResult.value = next
@@ -79,7 +85,7 @@ const publishSaved = (overrides: Partial<RunResultDto> = {}, victory = false): R
 }
 
 const publishPhase = (phase: "saving" | "unavailable", victory = false): void => {
-  published.lastRunResult.value = { seq: ++seq, phase, victory, result: null }
+  published.lastRunResult.value = { seq: ++seq, phase, victory, kills: 0, result: null }
 }
 
 const mountModal = async (attachTo?: HTMLElement): Promise<VueWrapper> => {
@@ -109,8 +115,10 @@ describe("RunResultModal saving state", () => {
       seq,
       phase: "saved",
       victory: true,
+      kills: 0,
       result: makeDto({
-        survivedWaves: 9,
+        stageTimeMs: 900_000,
+        bossesKilled: 3,
         loot: { items: [], gold: 12, diamonds: 1, materials: {} },
       }),
     }
@@ -136,13 +144,24 @@ describe("RunResultModal saving state", () => {
 })
 
 describe("RunResultModal server numbers", () => {
-  it("shows the waves the server counted", async () => {
+  it("shows the stage time the server accepted as Time Survived", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ survivedWaves: 7 })
+    publishSaved({ stageTimeMs: 450_000 })
     await nextTick()
 
-    expect(wrapper.text()).toContain("Waves Survived7")
+    expect(wrapper.text()).toContain("Time Survived07:30")
+    expect(wrapper.text()).not.toMatch(/wave/i)
+  })
+
+  it("shows the Kills value of the run:ended kills", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({}, false, 1234)
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="result-kills"]').text()).toBe("1234")
+    expect(wrapper.text()).toContain("Kills1234")
   })
 
   it("shows the loot gold plus the kill gold as the run's gold", async () => {
@@ -467,6 +486,7 @@ describe("RunResultModal shows the upgrade scrolls by rank", () => {
       seq: ++seq,
       phase: "saved",
       victory: false,
+      kills: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
     }
     await nextTick()
@@ -532,6 +552,7 @@ describe("RunResultModal shows the stones", () => {
       seq: ++seq,
       phase: "saved",
       victory: false,
+      kills: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
     }
     await nextTick()

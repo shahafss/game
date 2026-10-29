@@ -83,7 +83,7 @@ const makeSystem = (
         return { stop: vi.fn(), remove: vi.fn() }
       }),
     },
-    // Arrow Storm schedules its waves here; run them immediately.
+    // Arrow Storm schedules its volleys here; run them immediately.
     time: {
       ...sceneBase.time,
       delayedCall: vi.fn((_delayMs: number, callback: () => void) => callback()),

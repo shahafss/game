@@ -8,8 +8,29 @@ export interface StageConfig {
   stageNumber: number
   name: string
   description: string
-  waveCount: number
+  /** Stage time in ms; 900,000 on every stage (feature 015, FR-002). */
+  stageLengthMs: number
   background: string
+}
+
+/** The stage clock's phase (feature 015): time runs only while playing. */
+export type StagePhase = "playing" | "bossFight"
+
+/** Dev-only simulation speed multiplier (feature 015, FR-047a). */
+export type DebugSpeed = 1 | 2 | 4
+
+/** What the HUD timer shows (feature 015, FR-031). */
+export type ClockDisplay = "playing" | "bossWarning" | "bossFight"
+
+/** The stage clock (feature 015, data-model.md "Stage clock"). */
+export interface StageClockState {
+  /** 0..stage length. */
+  stageTimeMs: number
+  phase: StagePhase
+  /** 0 before the first boss; 1..3 = the current (bossFight) or last passed boss. */
+  bossIndex: number
+  /** 0..3, real kills only; a dev jump does not raise it. */
+  bossesKilled: number
 }
 
 /** One chip of the stage jump bar: a block of ten stages (feature 013, FR-018). */

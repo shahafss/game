@@ -1,4 +1,4 @@
-import { materialDropScales, stageWaveTable } from "@/data/materialDrops.rules"
+import { materialDropScales } from "@/data/materialDrops.rules"
 import type { RunRandom } from "@/data/runRandom"
 import { stageNumberOf } from "@/data/stages.config"
 import { toStageId } from "@/types/ids"
@@ -31,7 +31,6 @@ export interface RunRandomWiring {
   dropIndices:
     | {
         nextGearDropIndex: number
-        nextEliteDropIndex: number
         nextStoneDropIndex: number
         nextPurityDropIndex: number
         nextScrollDropIndex: number
@@ -43,6 +42,8 @@ export interface RunRandomWiring {
   materialDropScales: MaterialDropScales
   /** Chest counter for the BossDirector; undefined on a fresh run. */
   chestIndex: number | undefined
+  /** Mini-boss chest counter for the BossDirector (feature 015); undefined on a fresh run. */
+  miniChestIndex: number | undefined
   /** False when the scene must stay idle: the cold boot, or a run that arrived without a seed. */
   canStart: boolean
   /** True when a run was requested but no seed arrived; the scene reports it and stays idle. */
@@ -60,12 +61,7 @@ export const buildRunRandomWiring = (input: RunRandomWiringInput): RunRandomWiri
   const difficulty = input.difficulty ?? "normal"
   // The idle wiring never plays, so it always uses factor 1.
   const materialFactor = idle ? 1 : (input.materialFactor ?? 1)
-  const scales = materialDropScales(
-    stageNumberOf(stageId),
-    stageWaveTable(stageId, difficulty),
-    difficulty,
-    materialFactor
-  )
+  const scales = materialDropScales(stageNumberOf(stageId), difficulty, materialFactor)
   if (input.seed === null) {
     return {
       runRandom: buildRunRandom(IDLE_SEED, null),
@@ -74,6 +70,7 @@ export const buildRunRandomWiring = (input: RunRandomWiringInput): RunRandomWiri
       materialFactor,
       materialDropScales: scales,
       chestIndex: undefined,
+      miniChestIndex: undefined,
       canStart: false,
       missingSeed: input.autoStart,
     }
@@ -85,7 +82,6 @@ export const buildRunRandomWiring = (input: RunRandomWiringInput): RunRandomWiri
     dropIndices: resume
       ? {
           nextGearDropIndex: resume.nextGearDropIndex,
-          nextEliteDropIndex: resume.nextEliteDropIndex,
           // A snapshot saved before feature 011 has no stone counters: they start at 0.
           nextStoneDropIndex: resume.nextStoneDropIndex ?? 0,
           nextPurityDropIndex: resume.nextPurityDropIndex ?? 0,
@@ -96,6 +92,7 @@ export const buildRunRandomWiring = (input: RunRandomWiringInput): RunRandomWiri
     materialFactor,
     materialDropScales: scales,
     chestIndex: resume?.nextChestIndex,
+    miniChestIndex: resume?.nextMiniChestIndex,
     canStart: input.autoStart,
     missingSeed: false,
   }

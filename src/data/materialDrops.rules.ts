@@ -1,33 +1,39 @@
 import {
   HARD_MATERIAL_MULTIPLIER,
   MATERIAL_ARCHETYPE_WEIGHT,
-  MATERIAL_BUDGET_PER_WAVE_STAGE_1,
+  MATERIAL_BUDGET_PER_MINUTE_STAGE_1,
   MATERIAL_CURVE_GAIN,
   MATERIAL_CURVE_LEVELLING,
   MATERIAL_FACTOR_FLOOR,
   MATERIAL_FACTOR_FULL_STAGES,
   MATERIAL_FACTOR_STEP,
-  MATERIAL_WAVE_GROWTH,
+  MATERIAL_TIME_RISE,
   SCROLL_RANK_LEVELLING,
   SCROLL_RANK_ODDS_LIMIT,
   SCROLL_RANK_ODDS_STAGE_1,
 } from "@/data/materialDrops.config"
+import { stageFraction } from "@/data/enemies.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
 import type { Rng } from "@/data/rng"
-import { getStageById, stageNumberOf, waveCountForStage } from "@/data/stages.config"
-import { effectiveWaveDefinition } from "@/data/waves.config"
-import type { EnemyArchetype, WaveDefinition } from "@/data/waves.config"
+import { compositionAt, spawnRateAt } from "@/data/spawnSchedule.rules"
+import type { CompositionEntry } from "@/data/spawnSchedule.rules"
+import { bossTimesMs, getStageById, stageLengthMs, stageNumberOf } from "@/data/stages.config"
+import { stageTimeline } from "@/data/timeline.rules"
 import type { DropMaterialKind, MaterialDropScales, ScrollRank } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
 // Stage-based material drop rules (feature 012, research R7, R8, R17). Pure; the client and the
-// server both import this file, so a seed gives the same drops on both sides.
+// server both import this file, so a seed gives the same drops on both sides. Feature 015
+// (research R9): the budget is per stage minute and every chance is read at stage time.
 
 const DROP_KINDS: readonly DropMaterialKind[] = ["scroll", "stone", "purity"]
 const SCROLL_RANKS: readonly ScrollRank[] = ["low", "medium", "high", "highest"]
+const MS_PER_MINUTE = 60_000
+const MS_PER_SECOND = 1_000
 
 /**
- * 1 on stage 1, rising and levelling off towards 1 + gain (research R6): about 2.40 on stage 5,
- * 6.79 on stage 20 and 12.53 on stage 50.
+ * 1 on stage 1, rising and levelling off towards 1 + gain (research R6): about 2.47 on stage 5,
+ * 6.81 on stage 20 and 11.76 on stage 50 (fitted in T013).
  */
 export const materialBudgetCurve = (stageNumber: number): number =>
   1 +
@@ -35,60 +41,100 @@ export const materialBudgetCurve = (stageNumber: number): number =>
 
 /**
  * Expected drops of a kind in one full run of the stage, without the below-frontier factor: the
- * per-wave budget times the curve times the stage's wave count (feature 013, FR-013).
+ * per-minute budget times the curve times the stage's minutes (feature 015, FR-044).
  */
 export const materialBudget = (
   kind: DropMaterialKind,
   stageNumber: number,
   difficulty: Difficulty
 ): number =>
-  MATERIAL_BUDGET_PER_WAVE_STAGE_1[kind] *
+  MATERIAL_BUDGET_PER_MINUTE_STAGE_1[kind] *
   materialBudgetCurve(stageNumber) *
-  waveCountForStage(stageNumber) *
+  (stageLengthMs(stageNumber) / MS_PER_MINUTE) *
   (difficulty === "hard" ? HARD_MATERIAL_MULTIPLIER : 1)
 
-/** The stage's own waves as they are played, waves 1..waveCount (feature 013). */
-export const stageWaveTable = (stageId: string, difficulty: Difficulty): WaveDefinition[] => {
-  const stage = getStageById(stageId)
-  if (!stage) throw new Error(`Unknown stage ${stageId}`)
-  return Array.from({ length: stage.waveCount }, (_, index) =>
-    effectiveWaveDefinition(stage.stageNumber, index + 1, difficulty)
-  )
+/** Weight of one kill (or chest) of the archetype at stage time `stageTimeMs`. */
+const killWeight = (archetype: EnemyArchetype, stageTimeMs: number, stageNumber: number): number =>
+  MATERIAL_ARCHETYPE_WEIGHT[archetype] *
+  Math.pow(MATERIAL_TIME_RISE, stageFraction(stageNumber, stageTimeMs))
+
+/** The mean kill weight of one enemy drawn from `composition`. */
+const meanKillWeight = (
+  composition: readonly CompositionEntry[],
+  stageTimeMs: number,
+  stageNumber: number
+): number => {
+  let totalWeight = 0
+  let weighted = 0
+  for (const entry of composition) {
+    totalWeight += entry.weight
+    weighted += entry.weight * killWeight(entry.archetype, stageTimeMs, stageNumber)
+  }
+  return weighted / totalWeight
 }
 
-const killWeight = (archetype: EnemyArchetype, wave: number): number =>
-  MATERIAL_ARCHETYPE_WEIGHT[archetype] * Math.pow(MATERIAL_WAVE_GROWTH, wave - 1)
+/** The kill weight the timeline puts on an event of `count` enemies that start at `startMs`. */
+const eventWeight = (
+  archetype: "grunt" | "runner" | "brute" | "caster" | "elite" | "mix",
+  count: number,
+  startMs: number,
+  stageNumber: number
+): number =>
+  archetype === "mix"
+    ? count * meanKillWeight(compositionAt(stageNumber, startMs), startMs, stageNumber)
+    : count * killWeight(archetype, startMs, stageNumber)
+
+const expectedWeightCache = new Map<number, number>()
 
 /**
- * Σ quantity × share × weight over the table, plus one boss weight per boss wave (feature 013,
- * research R6): the chests of a boss wave together weigh one boss weight, shared by its bosses.
+ * The expected total kill weight of a full run (feature 015, research R9): the regular stream
+ * (a Simpson sum over 1-s cells of `spawnRateAt` x the mix's weights; a cell never straddles a
+ * change of the mix, which falls on a whole second), the timeline's events, one elite weight for
+ * each mini-boss's small chest and one boss weight for each of the 3 boss chests. Computed once
+ * per (stage, difficulty).
  */
-const expectedWeight = (waves: readonly WaveDefinition[]): number => {
+const expectedWeight = (stageNumber: number, difficulty: Difficulty): number => {
+  const key = stageNumber * 2 + (difficulty === "hard" ? 1 : 0)
+  const cached = expectedWeightCache.get(key)
+  if (cached !== undefined) return cached
+
+  const length = stageLengthMs(stageNumber)
+  const density = (timeMs: number, composition: readonly CompositionEntry[]): number =>
+    spawnRateAt(stageNumber, difficulty, timeMs) * meanKillWeight(composition, timeMs, stageNumber)
   let total = 0
-  for (const definition of waves) {
-    if (definition.bossCount > 0) total += killWeight("boss", definition.wave)
-    const compositionWeight = definition.composition.reduce((sum, entry) => sum + entry.weight, 0)
-    for (const entry of definition.composition) {
-      total +=
-        definition.quantity *
-        (entry.weight / compositionWeight) *
-        killWeight(entry.archetype, definition.wave)
-    }
+  for (let from = 0; from < length; from += MS_PER_SECOND) {
+    const to = Math.min(from + MS_PER_SECOND, length)
+    const middle = (from + to) / 2
+    const composition = compositionAt(stageNumber, middle)
+    const cellSeconds = (to - from) / MS_PER_SECOND
+    total +=
+      ((density(from, composition) + 4 * density(middle, composition) + density(to, composition)) /
+        6) *
+      cellSeconds
   }
+  for (const event of stageTimeline(stageNumber, difficulty)) {
+    total +=
+      event.kind === "miniBoss"
+        ? killWeight("elite", event.startMs, stageNumber)
+        : eventWeight(event.archetype, event.count, event.startMs, stageNumber)
+  }
+  for (const bossTime of bossTimesMs(stageNumber))
+    total += killWeight("boss", bossTime, stageNumber)
+
+  expectedWeightCache.set(key, total)
   return total
 }
 
 /**
- * Chance scales of one run: budget × factor ÷ expected weight of the table, so the expected drops
- * of a full run equal the budget whatever the wave table (SC-002). Build once per run.
+ * Chance scales of one run: budget x factor / expected weight of the run, so the expected drops
+ * of a full run equal the budget whatever the schedule (SC-002). Build once per run.
  */
 export const materialDropScales = (
   stageNumber: number,
-  waves: readonly WaveDefinition[],
   difficulty: Difficulty,
   factor: number
 ): MaterialDropScales => {
-  const weight = expectedWeight(waves)
+  const weight = expectedWeight(stageNumber, difficulty)
   const scales = { scroll: 0, stone: 0, purity: 0 }
   for (const kind of DROP_KINDS) {
     scales[kind] = (materialBudget(kind, stageNumber, difficulty) * factor) / weight
@@ -96,24 +142,33 @@ export const materialDropScales = (
   return scales
 }
 
-/** Chance of a drop per non-boss kill (feature 013: a boss chest uses `chestMaterialChance`). */
+/** Chance of a drop per regular kill at stage time `stageTimeMs` (chests have their own rules). */
 export const materialDropChance = (
   scales: MaterialDropScales,
   kind: DropMaterialKind,
   archetype: EnemyArchetype,
-  wave: number
-): number => Math.min(1, scales[kind] * killWeight(archetype, wave))
+  stageTimeMs: number,
+  stageNumber: number
+): number => Math.min(1, scales[kind] * killWeight(archetype, stageTimeMs, stageNumber))
 
 /**
- * Chance of a material in one boss chest (feature 013, research R6): the wave's boss weight shared
- * by its bosses. A chest on a wave without a boss (a dev chest) uses divisor 1.
+ * Chance of a material in one boss chest, read at the time of its boss (feature 015, research R6):
+ * one boss per boss minute, so the weight is not shared.
  */
 export const chestMaterialChance = (
   scales: MaterialDropScales,
   kind: DropMaterialKind,
-  wave: number,
-  bossCount: number
-): number => Math.min(1, (scales[kind] * killWeight("boss", wave)) / Math.max(1, bossCount))
+  stageTimeMs: number,
+  stageNumber: number
+): number => Math.min(1, scales[kind] * killWeight("boss", stageTimeMs, stageNumber))
+
+/** Chance of a material (of one kind) in the small chest of a mini-boss that starts at `stageTimeMs`. */
+export const miniChestMaterialChance = (
+  scales: MaterialDropScales,
+  kind: DropMaterialKind,
+  stageTimeMs: number,
+  stageNumber: number
+): number => Math.min(1, scales[kind] * killWeight("elite", stageTimeMs, stageNumber))
 
 /** Rank odds of the stage: from the stage-1 odds towards the limit odds; sums to 1 (R8). */
 export const scrollRankOdds = (stageNumber: number): Record<ScrollRank, number> => {

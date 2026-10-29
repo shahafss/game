@@ -4,7 +4,7 @@ import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { createSceneStub } from "../../helpers/phaserStub"
 import { buildRunRandomWiring, IDLE_SEED } from "@/game/util/buildRunRandomWiring"
 import { buildRunRandom } from "@/game/util/buildRunRandom"
-import { materialDropScales, stageWaveTable } from "@/data/materialDrops.rules"
+import { materialDropScales } from "@/data/materialDrops.rules"
 import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
 
@@ -24,13 +24,19 @@ const makeSnapshot = (overrides: Partial<MidRunSnapshot> = {}): MidRunSnapshot =
   currentLevel: 1,
   collectedGold: 0,
   activeUpgrades: [],
-  currentWave: 2,
+  stageTimeMs: 0,
+  phase: { kind: "playing" },
+  bossIndex: 0,
+  bossesKilled: 0,
+  kills: 0,
+  firedEventCount: 0,
+  spawnedRegular: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
   rngState: buildRunRandom(SEED, null).snapshot(),
   nextGearDropIndex: 0,
-  nextEliteDropIndex: 0,
+  nextMiniChestIndex: 0,
   nextChestIndex: 0,
   ...overrides,
 })
@@ -44,18 +50,19 @@ describe("buildRunRandomWiring", () => {
     expect(wiring.runSeed).toBe(SEED)
     expect(wiring.dropIndices).toBeUndefined()
     expect(wiring.chestIndex).toBeUndefined()
+    expect(wiring.miniChestIndex).toBeUndefined()
     expect(drawFrom(wiring.runRandom.streams.combat, DRAW_COUNT)).toEqual(
       drawFrom(buildRunRandom(SEED, null).streams.combat, DRAW_COUNT)
     )
   })
 
-  it("hands a resumed run its drop counters, chest counter and restored streams", () => {
+  it("hands a resumed run its drop counters, chest counters and restored streams", () => {
     const advanced = buildRunRandom(SEED, null)
     drawFrom(advanced.streams.spawn, 9)
     const snapshot = makeSnapshot({
       rngState: advanced.snapshot(),
       nextGearDropIndex: 7,
-      nextEliteDropIndex: 3,
+      nextMiniChestIndex: 3,
       nextChestIndex: 4,
     })
 
@@ -66,12 +73,12 @@ describe("buildRunRandomWiring", () => {
     // Feature 011: the stone counters join the drop indices (missing in this snapshot = 0).
     expect(wiring.dropIndices).toEqual({
       nextGearDropIndex: 7,
-      nextEliteDropIndex: 3,
       nextStoneDropIndex: 0,
       nextPurityDropIndex: 0,
       nextScrollDropIndex: 0,
     })
     expect(wiring.chestIndex).toBe(4)
+    expect(wiring.miniChestIndex).toBe(3)
     expect(drawFrom(wiring.runRandom.streams.spawn, DRAW_COUNT)).toEqual(
       drawFrom(advanced.streams.spawn, DRAW_COUNT)
     )
@@ -130,13 +137,13 @@ describe("buildRunRandomWiring material drop scales", () => {
 
     expect(wiring.materialFactor).toBe(0.75)
     expect(wiring.materialDropScales).toEqual(
-      materialDropScales(3, stageWaveTable("stage_3", "hard"), "hard", 0.75)
+      materialDropScales(3, "hard", 0.75)
     )
   })
 
-  // feature 013 (guarding; already true by construction): stage 21's scales come from its 20-wave
-  // table, with its two bosses on wave 20.
-  it("builds the scales of stage 21 from its own 20-wave table", () => {
+  // Feature 015 T018 (replaces the stage 21 "20-wave table" case, FR-049): the scales depend on
+  // the stage, the difficulty and the factor only; a later stage has its own, and hard differs.
+  it("builds the scales of stage 21 from the stage and difficulty alone (no wave table)", () => {
     const wiring = buildRunRandomWiring({
       seed: SEED,
       resumeSnapshot: null,
@@ -144,11 +151,9 @@ describe("buildRunRandomWiring material drop scales", () => {
       stageId: toStageId("stage_21"),
       difficulty: "normal",
     })
-    const table = stageWaveTable("stage_21", "normal")
 
-    expect(table).toHaveLength(20)
-    expect(table[19].bossCount).toBe(2)
-    expect(wiring.materialDropScales).toEqual(materialDropScales(21, table, "normal", 1))
+    expect(wiring.materialDropScales).toEqual(materialDropScales(21, "normal", 1))
+    expect(wiring.materialDropScales).not.toEqual(materialDropScales(1, "normal", 1))
   })
 
   it("defaults the factor to 1 when the run arrived without one", () => {
@@ -162,7 +167,7 @@ describe("buildRunRandomWiring material drop scales", () => {
 
     expect(wiring.materialFactor).toBe(1)
     expect(wiring.materialDropScales).toEqual(
-      materialDropScales(1, stageWaveTable("stage_1", "normal"), "normal", 1)
+      materialDropScales(1, "normal", 1)
     )
   })
 
@@ -171,7 +176,7 @@ describe("buildRunRandomWiring material drop scales", () => {
 
     expect(wiring.materialFactor).toBe(1)
     expect(wiring.materialDropScales).toEqual(
-      materialDropScales(1, stageWaveTable("stage_1", "normal"), "normal", 1)
+      materialDropScales(1, "normal", 1)
     )
   })
 })
@@ -188,7 +193,6 @@ describe("buildRunRandomWiring stone counters", () => {
 
     expect(wiring.dropIndices).toEqual({
       nextGearDropIndex: 0,
-      nextEliteDropIndex: 0,
       nextStoneDropIndex: 3,
       nextPurityDropIndex: 1,
       nextScrollDropIndex: 0,

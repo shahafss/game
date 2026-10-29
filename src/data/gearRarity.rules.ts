@@ -20,7 +20,6 @@ export type GearSource = "regular" | "elite" | "chest"
 type BandTier = Exclude<Rarity, "legendary">
 
 const BAND_TIERS: readonly BandTier[] = ["common", "uncommon", "rare", "epic"]
-const FIRST_BOSS_WAVE = 10
 
 /** The highest tier (common to epic) whose entry stage is at or below the stage. */
 export const newestTier = (stageNumber: number): BandTier => {
@@ -99,13 +98,9 @@ export const gearRarityOdds = (
   return odds
 }
 
-/** A boss chest's chance to hold an item: 25% on wave 10, +25 points per later boss wave, max 1. */
-export const chestGearChance = (wave: number): number =>
-  Math.min(
-    1,
-    CHEST_GEAR_CHANCE_FIRST +
-      CHEST_GEAR_CHANCE_STEP * Math.max(0, Math.floor(wave / FIRST_BOSS_WAVE) - 1)
-  )
+/** A boss chest's chance to hold an item: 25% for boss 1, +25 points per later boss, max 1. */
+export const chestGearChance = (bossIndex: number): number =>
+  Math.min(1, CHEST_GEAR_CHANCE_FIRST + CHEST_GEAR_CHANCE_STEP * Math.max(0, bossIndex - 1))
 
 /** Roll a rarity from the odds with exactly one draw; legendary is checked first. */
 export const rollRarityFromOdds = (rng: Rng, odds: Readonly<Record<Rarity, number>>): Rarity => {

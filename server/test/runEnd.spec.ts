@@ -10,13 +10,9 @@ import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
-import {
-  DEFAULT_HERO_ID,
-  heroLevelFromXp,
-  heroXpForRun,
-  xpForLevel,
-} from "@/data/heroes.config"
-import { maxKillGold, minMsForVictory, minMsToReachWave } from "@/data/runLimits"
+import { DEFAULT_HERO_ID, heroLevelFromXp, heroXpForRun, xpForLevel } from "@/data/heroes.config"
+import { MAX_STAGE_TIME_MS, maxKillGold, maxStageTimeFor } from "@/data/runLimits"
+import { STAGE_LENGTH_MS } from "@/data/stages.config"
 import type {
   ApiErrorBody,
   EndRunResponse,
@@ -32,7 +28,10 @@ import type { Difficulty } from "@/types/stages"
 
 // Feature 007 T032 (contracts/player-api.md "POST /runs/:runId/end", research R5, R6): the end
 // report grants today's `applyRunOutcome` / `applySurrender` rewards, within what the stage,
-// difficulty and server time allow.
+// difficulty and server time allow. Feature 015 T015 (contracts/api.md, research R7): rewritten on
+// stage time and bosses, because waves no longer exist. The old wave-based cases are replaced by
+// the stage-time cases below (the wave caps by the time and boss caps, the victory speed rule by
+// the victory rules, the claims-above-wave flag by claims-above-stage-time).
 
 const START = new Date("2026-10-15T10:00:00.000Z")
 const HOUR_MS = 3_600_000
@@ -63,6 +62,7 @@ describe("POST /runs/:runId/end", () => {
       overrides: [{ token: DEV_TOOLS_FLAG, value: devTools }],
     })
     usedAccounts.length = 0
+    runStartedAtMs = START.getTime()
     session = await newSession()
   }
 
@@ -97,6 +97,10 @@ describe("POST /runs/:runId/end", () => {
       .set({ unlockedStages: stages })
       .where(eq(playerStates.accountId, session.accountId))
 
+  // When the latest run started, on the test clock: the stage time a run can have is bound to the
+  // wall time since then.
+  let runStartedAtMs = START.getTime()
+
   const startRun = async (
     options: { stageId?: StageId; difficulty?: Difficulty; dev?: boolean; who?: TestSession } = {}
   ): Promise<StartRunResponse> => {
@@ -111,12 +115,14 @@ describe("POST /runs/:runId/end", () => {
       DEVICE_KEY
     )
     expect(response.status, JSON.stringify(response.body)).toBe(201)
+    runStartedAtMs = time.clock().getTime()
     return response.body as StartRunResponse
   }
 
   interface EndReport {
     outcome: RunEndOutcome
-    survivedWaves: number
+    stageTimeMs: number
+    bossesKilled: number
     killGold: number
   }
 
@@ -129,7 +135,8 @@ describe("POST /runs/:runId/end", () => {
       testApp.http.post(`/runs/${runId}/end`).send({
         requestId: report.requestId ?? randomUUID(),
         outcome: report.outcome ?? "death",
-        survivedWaves: report.survivedWaves ?? 1,
+        stageTimeMs: report.stageTimeMs ?? 0,
+        bossesKilled: report.bossesKilled ?? 0,
         killGold: report.killGold ?? 0,
       }),
       options.who ?? session,
@@ -175,32 +182,37 @@ describe("POST /runs/:runId/end", () => {
   const errorOf = (response: { body: unknown }): ApiErrorBody => response.body as ApiErrorBody
 
   /**
-   * Server time since the start, in ms. Rounded up: a Date holds whole ms, and since feature 013
-   * the earliest victory time of a stage can have a fraction (0.8 of a spawn time), which a
-   * truncated Date would put just under the limit.
+   * Server time since the latest run started, in ms. Rounded up: a Date holds whole ms. A run that plays at
+   * the clock's pace has a stage time equal to this wall time, which the limits always allow.
    */
-  const setElapsed = (elapsedMs: number): void =>
-    time.set(new Date(START.getTime() + Math.ceil(elapsedMs)))
+  const onTime = (elapsedMs: number): void =>
+    time.set(new Date(runStartedAtMs + Math.ceil(elapsedMs)))
 
-  const onWave = (stageId: StageId, difficulty: Difficulty, wave: number): void =>
-    setElapsed(minMsToReachWave(stageId, difficulty, wave))
+  /** The report of an honest victory: the whole stage and all three bosses. */
+  const honestVictory = (): Partial<EndReport> => ({
+    outcome: "victory",
+    stageTimeMs: STAGE_LENGTH_MS,
+    bossesKilled: 3,
+  })
 
   describe("death", () => {
-    it("grants today's applyRunOutcome rewards: highest wave, kill gold, hero XP and the level-ups", async () => {
+    it("grants the XP of the stage time played, the kill gold and the best stage time", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 6)
+      onTime(300_000)
       const before = await stateOf()
 
       const { result, state } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 6,
+        stageTimeMs: 300_000,
+        bossesKilled: 0,
         killGold: 100,
       })
 
-      const xp = heroXpForRun(1, 6, false)
+      const xp = heroXpForRun(300_000, false)
       expect(result).toEqual({
         outcome: "death",
-        survivedWaves: 6,
+        stageTimeMs: 300_000,
+        bossesKilled: 0,
         heroXp: xp,
         xpFactor: 1,
         killGold: 100,
@@ -213,7 +225,7 @@ describe("POST /runs/:runId/end", () => {
         capped: false,
       })
       expect(state).toMatchObject({
-        highestWave: 6,
+        bestStageTimeMs: 300_000,
         gold: 100,
         heroProgression: {
           [DEFAULT_HERO_ID]: {
@@ -234,21 +246,27 @@ describe("POST /runs/:runId/end", () => {
 
     it("stores the result and ends the run at the server's time", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 3)
+      onTime(180_000)
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 3 })
+      const { result } = await ended(run.runId, { outcome: "death", stageTimeMs: 180_000 })
 
       const row = await runRow(run.runId)
       expect(row).toMatchObject({ status: "ended", endReason: "death", result })
       expect(row.endedAt).toEqual(time.clock())
     })
 
-    it("writes one run_end ledger row with the currency deltas, the run and the request", async () => {
+    it("writes one run_end ledger row with the currency deltas, the run, the request and the stage time", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 5)
+      onTime(300_000)
       const requestId = randomUUID()
 
-      await ended(run.runId, { outcome: "death", survivedWaves: 5, killGold: 40, requestId })
+      await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+        killGold: 40,
+        requestId,
+      })
 
       const rows = (await ledgerOf()).filter((entry) => entry.reason === "run_end")
       expect(rows).toHaveLength(1)
@@ -259,11 +277,12 @@ describe("POST /runs/:runId/end", () => {
         passivePointsDelta: 0,
         runId: run.runId,
         requestId,
+        details: { outcome: "death", stageTimeMs: 300_000, bossesKilled: 1, capped: false },
       })
     })
 
-    // feature 014 (FR-011): the wave thresholds and the hard bonus are gone; the number is the
-    // levels the XP gained, and the points themselves are derived from level and ranks.
+    // feature 014 (FR-011): the number is the levels the XP gained, and the points themselves are
+    // derived from level and ranks.
     it.each<[string, Difficulty, number]>([
       ["fresh hero, normal", "normal", 0],
       ["fresh hero, hard", "hard", 0],
@@ -275,11 +294,15 @@ describe("POST /runs/:runId/end", () => {
         .set({ heroProgression: xpBefore > 0 ? { [DEFAULT_HERO_ID]: { xp: xpBefore } } : {} })
         .where(eq(playerStates.accountId, session.accountId))
       const run = await startRun({ difficulty })
-      onWave(STAGE_1, difficulty, 5)
+      onTime(300_000)
 
-      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 5 })
+      const { result, state } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+      })
 
-      const xpAfter = xpBefore + heroXpForRun(1, 5, false)
+      const xpAfter = xpBefore + heroXpForRun(300_000, false)
       expect(result.levelBefore).toBe(heroLevelFromXp(xpBefore))
       expect(result.levelAfter).toBe(heroLevelFromXp(xpAfter))
       expect(result.passivePointsEarned).toBe(result.levelAfter - result.levelBefore)
@@ -288,17 +311,26 @@ describe("POST /runs/:runId/end", () => {
       for (const row of rows) expect(row.passivePointsDelta).toBe(0)
     })
 
-    it("never lowers the highest wave", async () => {
+    it("sets the best stage time to the larger of the old and the new, never lowering it", async () => {
       await testApp.db
         .update(playerStates)
-        .set({ highestWave: 15 })
+        .set({ bestStageTimeMs: 600_000 })
         .where(eq(playerStates.accountId, session.accountId))
       const run = await startRun()
-      onWave(STAGE_1, "normal", 5)
+      onTime(300_000)
 
-      const { state } = await ended(run.runId, { outcome: "death", survivedWaves: 5 })
+      const { state } = await ended(run.runId, { outcome: "death", stageTimeMs: 300_000 })
 
-      expect(state.highestWave).toBe(15)
+      expect(state.bestStageTimeMs).toBe(600_000)
+
+      const longer = await startRun()
+      onTime(660_000)
+      const { state: raised } = await ended(longer.runId, {
+        outcome: "death",
+        stageTimeMs: 660_000,
+        bossesKilled: 1,
+      })
+      expect(raised.bestStageTimeMs).toBe(660_000)
     })
 
     it("reports the hero level before and after when the XP crosses a level", async () => {
@@ -307,14 +339,14 @@ describe("POST /runs/:runId/end", () => {
         .set({ heroProgression: { [DEFAULT_HERO_ID]: { xp: xpForLevel(2) - 10 } } })
         .where(eq(playerStates.accountId, session.accountId))
       const run = await startRun()
-      onWave(STAGE_1, "normal", 2)
+      onTime(60_000)
 
-      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 2 })
+      const { result, state } = await ended(run.runId, { outcome: "death", stageTimeMs: 60_000 })
 
       expect(result.levelBefore).toBe(1)
       expect(result.levelAfter).toBe(2)
       expect(state.heroProgression[DEFAULT_HERO_ID].xp).toBe(
-        xpForLevel(2) - 10 + heroXpForRun(1, 2, false)
+        xpForLevel(2) - 10 + heroXpForRun(60_000, false)
       )
     })
 
@@ -325,13 +357,20 @@ describe("POST /runs/:runId/end", () => {
         .set({ heroProgression: { [DEFAULT_HERO_ID]: { xp: xpForLevel(2) - 10 } } })
         .where(eq(playerStates.accountId, session.accountId))
       const run = await startRun()
-      onWave(STAGE_1, "normal", 4)
+      onTime(600_000)
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 600_000,
+        bossesKilled: 1,
+      })
 
       expect(result.levelBefore).toBe(1)
-      expect(result.levelAfter).toBe(3)
-      expect(result.passivePointsEarned).toBe(2)
+      expect(result.levelAfter).toBe(
+        heroLevelFromXp(xpForLevel(2) - 10 + heroXpForRun(600_000, false))
+      )
+      expect(result.passivePointsEarned).toBe(result.levelAfter - 1)
+      expect(result.passivePointsEarned).toBeGreaterThanOrEqual(2)
     })
 
     it("gives the XP to the hero the run started with, not the one selected since", async () => {
@@ -344,43 +383,37 @@ describe("POST /runs/:runId/end", () => {
         session,
         DEVICE_KEY
       )
-      onWave(STAGE_1, "normal", 4)
+      onTime(240_000)
 
-      const { state } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+      const { state } = await ended(run.runId, { outcome: "death", stageTimeMs: 240_000 })
 
       expect(state.selectedHeroId).toBe("mage")
-      expect(state.heroProgression[DEFAULT_HERO_ID]?.xp).toBe(heroXpForRun(1, 4, false))
+      expect(state.heroProgression[DEFAULT_HERO_ID]?.xp).toBe(heroXpForRun(240_000, false))
       expect(state.heroProgression.mage).toBeUndefined()
     })
 
-    // feature 013: unlock only by clearing (FR-003); the old "highest wave unlocks a stage" case is gone.
-    it("unlocks nothing for a death, even at a high wave", async () => {
+    // feature 013: unlock only by clearing (FR-003).
+    it("unlocks nothing for a death, even late in a high stage", async () => {
       await setUnlocked([STAGE_1, STAGE_41])
       const run = await startRun({ stageId: STAGE_41 })
-      onWave(STAGE_41, "normal", 30)
+      onTime(840_000)
 
-      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 30 })
+      const { result, state } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 840_000,
+        bossesKilled: 2,
+      })
 
       expect(result.newlyUnlockedStageIds).toEqual([])
       expect(state.unlockedStages).toEqual([STAGE_1, STAGE_41])
     })
 
-    it("unlocks nothing for a death at wave 10 of stage 1", async () => {
-      const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
-
-      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
-
-      expect(result.newlyUnlockedStageIds).toEqual([])
-      expect(state.unlockedStages).toEqual([STAGE_1])
-    })
-
     it("keeps the selected stage when nothing was unlocked", async () => {
       await setUnlocked([STAGE_1, STAGE_2])
       const run = await startRun({ stageId: STAGE_2 })
-      onWave(STAGE_2, "normal", 3)
+      onTime(120_000)
 
-      const { state } = await ended(run.runId, { outcome: "death", survivedWaves: 3 })
+      const { state } = await ended(run.runId, { outcome: "death", stageTimeMs: 120_000 })
 
       expect(state.selectedStageId).toBe(STAGE_2)
     })
@@ -390,14 +423,32 @@ describe("POST /runs/:runId/end", () => {
 
       const { result, state } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 0,
+        stageTimeMs: 0,
         killGold: 0,
       })
 
-      expect(result).toMatchObject({ heroXp: 0, killGold: 0, passivePointsEarned: 0, capped: false })
-      expect(state).toMatchObject({ gold: 0, highestWave: 0 })
+      expect(result).toMatchObject({
+        heroXp: 0,
+        killGold: 0,
+        passivePointsEarned: 0,
+        capped: false,
+      })
+      expect(state).toMatchObject({ gold: 0, bestStageTimeMs: 0 })
       expect(state.hasProgress).toBe(false)
       expect(state.activeRunRef).toBeNull()
+    })
+
+    // The run_end row marks progress; it is written from one second of stage time (was: a wave).
+    it("writes the run_end row from one second of stage time, and none below it without gold", async () => {
+      const short = await startRun()
+      onTime(900)
+      await ended(short.runId, { outcome: "death", stageTimeMs: 900 })
+      expect((await ledgerOf()).filter((entry) => entry.reason === "run_end")).toHaveLength(0)
+
+      const long = await startRun()
+      onTime(1_000)
+      await ended(long.runId, { outcome: "death", stageTimeMs: 1_000 })
+      expect((await ledgerOf()).filter((entry) => entry.reason === "run_end")).toHaveLength(1)
     })
   })
 
@@ -425,11 +476,11 @@ describe("POST /runs/:runId/end", () => {
       ])
       const stage8 = toStageId("stage_8")
       const run = await startRun({ stageId: stage8 })
-      onWave(stage8, "normal", 4)
+      onTime(240_000)
 
-      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+      const { result, state } = await ended(run.runId, { outcome: "death", stageTimeMs: 240_000 })
 
-      const expectedXp = Math.round(heroXpForRun(8, 4, false) * 0.5625)
+      const expectedXp = Math.round(heroXpForRun(240_000, false) * 0.5625)
       expect(result.xpFactor).toBeCloseTo(0.5625, 12)
       expect(result.heroXp).toBe(expectedXp)
       expect(state.heroProgression.warrior.xp).toBe(expectedXp)
@@ -438,12 +489,12 @@ describe("POST /runs/:runId/end", () => {
 
     it("reports the factor 1 and the full XP for a hero that cleared nothing", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 4)
+      onTime(240_000)
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+      const { result } = await ended(run.runId, { outcome: "death", stageTimeMs: 240_000 })
 
       expect(result.xpFactor).toBe(1)
-      expect(result.heroXp).toBe(heroXpForRun(1, 4, false))
+      expect(result.heroXp).toBe(heroXpForRun(240_000, false))
     })
 
     it("sets the highest cleared stage on a victory and keeps the higher one after a lower victory", async () => {
@@ -452,13 +503,13 @@ describe("POST /runs/:runId/end", () => {
         archer: { xp: 40, highestClearedStage: 9 },
       })
       const first = await startRun({ stageId: STAGE_5 })
-      setElapsed(minMsForVictory(STAGE_5, "normal"))
-      await ended(first.runId, { outcome: "victory", survivedWaves: 10 })
+      onTime(STAGE_LENGTH_MS)
+      await ended(first.runId, honestVictory())
       expect(await clearedOf("warrior")).toBe(5)
 
       const second = await startRun({ stageId: STAGE_2 })
-      setElapsed(minMsForVictory(STAGE_2, "normal"))
-      await ended(second.runId, { outcome: "victory", survivedWaves: 10 })
+      onTime(STAGE_LENGTH_MS)
+      await ended(second.runId, honestVictory())
 
       expect(await clearedOf("warrior")).toBe(5)
       // The other heroes' entries are untouched.
@@ -470,69 +521,74 @@ describe("POST /runs/:runId/end", () => {
     it("never changes it on a death or a surrender, and a death after a victory keeps it", async () => {
       await setHeroes({ warrior: { xp: 0, highestClearedStage: 2 } })
       const won = await startRun({ stageId: STAGE_5 })
-      setElapsed(minMsForVictory(STAGE_5, "normal"))
-      await ended(won.runId, { outcome: "victory", survivedWaves: 10 })
+      onTime(STAGE_LENGTH_MS)
+      await ended(won.runId, honestVictory())
       expect(await clearedOf("warrior")).toBe(5)
 
       const died = await startRun({ stageId: STAGE_5 })
-      onWave(STAGE_5, "normal", 6)
-      await ended(died.runId, { outcome: "death", survivedWaves: 6 })
+      onTime(360_000)
+      await ended(died.runId, { outcome: "death", stageTimeMs: 360_000, bossesKilled: 1 })
       expect(await clearedOf("warrior")).toBe(5)
 
       const surrendered = await startRun({ stageId: STAGE_5 })
-      onWave(STAGE_5, "normal", 3)
-      await ended(surrendered.runId, { outcome: "surrender", survivedWaves: 3 })
+      onTime(180_000)
+      await ended(surrendered.runId, { outcome: "surrender", stageTimeMs: 180_000 })
       expect(await clearedOf("warrior")).toBe(5)
     })
 
     it("does not record a clear for a victory cut to a death", async () => {
       await setHeroes({ warrior: { xp: 0 } })
       const run = await startRun({ stageId: STAGE_5 })
-      setElapsed(minMsForVictory(STAGE_5, "normal") - 1000)
+      onTime(STAGE_LENGTH_MS - 60_000)
 
-      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
+      const { result } = await ended(run.runId, {
+        outcome: "victory",
+        stageTimeMs: STAGE_LENGTH_MS - 60_000,
+        bossesKilled: 2,
+      })
 
       expect(result.outcome).toBe("death")
       expect(await clearedOf("warrior")).toBe(0)
     })
   })
 
+  // US2 AS1: an honest 15:00 / 3-boss victory after at least 15 minutes of wall time.
   describe("victory", () => {
-    it("grants the victory XP bonus and unlocks the next stage", async () => {
+    it("grants the doubled XP and unlocks the next stage", async () => {
       const run = await startRun()
-      setElapsed(minMsForVictory(STAGE_1, "normal"))
+      onTime(STAGE_LENGTH_MS)
 
-      const { result, state } = await ended(run.runId, {
-        outcome: "victory",
-        survivedWaves: 10,
-        killGold: 25,
-      })
+      const { result, state } = await ended(run.runId, { ...honestVictory(), killGold: 25 })
 
       expect(result).toMatchObject({
         outcome: "victory",
-        survivedWaves: 10,
-        heroXp: heroXpForRun(1, 10, true),
+        stageTimeMs: STAGE_LENGTH_MS,
+        bossesKilled: 3,
+        heroXp: heroXpForRun(STAGE_LENGTH_MS, true),
         killGold: 25,
-        passivePointsEarned: heroLevelFromXp(heroXpForRun(1, 10, true)) - 1,
+        passivePointsEarned: heroLevelFromXp(heroXpForRun(STAGE_LENGTH_MS, true)) - 1,
         newlyUnlockedStageIds: [STAGE_2],
         capped: false,
       })
+      // Doubled: a victory gives twice the XP of a death at the same stage time.
+      expect(heroXpForRun(STAGE_LENGTH_MS, true)).toBe(2 * heroXpForRun(STAGE_LENGTH_MS, false))
       expect(state).toMatchObject({
-        highestWave: 10,
+        bestStageTimeMs: STAGE_LENGTH_MS,
         gold: 25,
         unlockedStages: [STAGE_1, STAGE_2],
         selectedStageId: STAGE_2,
       })
       expect(await runRow(run.runId)).toMatchObject({ status: "ended", endReason: "victory" })
+      expect(await flagsOf()).toHaveLength(0)
     })
 
-    // feature 013: a victory unlocks only the next stage (FR-003); stage 3 has 10 waves.
+    // feature 013: a victory unlocks only the next stage (FR-003).
     it("unlocks exactly the next stage and selects it", async () => {
       await setUnlocked([STAGE_1, STAGE_3, STAGE_5])
       const run = await startRun({ stageId: STAGE_3 })
-      setElapsed(minMsForVictory(STAGE_3, "normal"))
+      onTime(STAGE_LENGTH_MS)
 
-      const { result, state } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
+      const { result, state } = await ended(run.runId, honestVictory())
 
       expect(result.newlyUnlockedStageIds).toEqual([STAGE_4])
       expect(state.selectedStageId).toBe(STAGE_4)
@@ -541,9 +597,9 @@ describe("POST /runs/:runId/end", () => {
     it("unlocks nothing after a victory on stage 50", async () => {
       await setUnlocked([STAGE_1, STAGE_50])
       const run = await startRun({ stageId: STAGE_50 })
-      setElapsed(minMsForVictory(STAGE_50, "normal"))
+      onTime(STAGE_LENGTH_MS)
 
-      const { result, state } = await ended(run.runId, { outcome: "victory", survivedWaves: 30 })
+      const { result, state } = await ended(run.runId, honestVictory())
 
       expect(result).toMatchObject({ outcome: "victory", newlyUnlockedStageIds: [] })
       expect(state.unlockedStages).toEqual([STAGE_1, STAGE_50])
@@ -551,46 +607,58 @@ describe("POST /runs/:runId/end", () => {
   })
 
   describe("surrender", () => {
-    it("grants only the kill gold and the XP of the waves, as applySurrender does", async () => {
+    it("grants only the kill gold and the XP of the stage time, and leaves the best time", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 4)
+      onTime(240_000)
 
       const { result, state } = await ended(run.runId, {
         outcome: "surrender",
-        survivedWaves: 4,
+        stageTimeMs: 240_000,
         killGold: 30,
       })
 
       expect(result).toMatchObject({
         outcome: "surrender",
-        survivedWaves: 4,
-        heroXp: heroXpForRun(1, 4, false),
+        stageTimeMs: 240_000,
+        heroXp: heroXpForRun(240_000, false),
         killGold: 30,
-        passivePointsEarned: heroLevelFromXp(heroXpForRun(1, 4, false)) - 1, // feature 014: one per level
+        passivePointsEarned: heroLevelFromXp(heroXpForRun(240_000, false)) - 1, // feature 014: one per level
         newlyUnlockedStageIds: [],
         capped: false,
       })
       expect(state).toMatchObject({
         gold: 30,
-        highestWave: 0,
+        bestStageTimeMs: 0,
         unlockedStages: [STAGE_1],
         activeRunRef: null,
         hasProgress: true,
       })
-      expect(state.heroProgression[DEFAULT_HERO_ID].xp).toBe(heroXpForRun(1, 4, false))
+      expect(state.heroProgression[DEFAULT_HERO_ID].xp).toBe(heroXpForRun(240_000, false))
       const rows = (await ledgerOf()).filter((entry) => entry.reason !== "account_created")
       expect(rows).toHaveLength(1)
-      expect(rows[0]).toMatchObject({ reason: "run_surrender", goldDelta: 30, passivePointsDelta: 0 })
+      expect(rows[0]).toMatchObject({
+        reason: "run_surrender",
+        goldDelta: 30,
+        passivePointsDelta: 0,
+      })
       expect(await runRow(run.runId)).toMatchObject({ status: "ended", endReason: "surrender" })
     })
 
-    it("does not record the highest wave or unlock stages, even from a high wave", async () => {
+    it("does not change the best stage time or unlock stages, even late in the stage", async () => {
+      await testApp.db
+        .update(playerStates)
+        .set({ bestStageTimeMs: 100_000 })
+        .where(eq(playerStates.accountId, session.accountId))
       const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
+      onTime(840_000)
 
-      const { state } = await ended(run.runId, { outcome: "surrender", survivedWaves: 10 })
+      const { state } = await ended(run.runId, {
+        outcome: "surrender",
+        stageTimeMs: 840_000,
+        bossesKilled: 2,
+      })
 
-      expect(state.highestWave).toBe(0)
+      expect(state.bestStageTimeMs).toBe(100_000)
       expect(state.unlockedStages).toEqual([STAGE_1])
     })
   })
@@ -598,14 +666,15 @@ describe("POST /runs/:runId/end", () => {
   describe("loot", () => {
     it("totals everything the run's claims granted in the result", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
-      const gear = await claim(run.runId, { kind: "gear", index: 0, wave: 3 })
-      const chest = await claim(run.runId, { kind: "chest", index: 0, wave: 10 })
+      onTime(600_000)
+      const gear = await claim(run.runId, { kind: "gear", index: 0, stageTimeMs: 120_000 })
+      const chest = await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
       const before = await stateOf()
 
       const { result, state } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 10,
+        stageTimeMs: 600_000,
+        bossesKilled: 1,
         killGold: 60,
       })
 
@@ -620,16 +689,32 @@ describe("POST /runs/:runId/end", () => {
       expect(state.inventory).toHaveLength(before.inventory.length)
     })
 
+    it("totals a mini-boss chest with the others in the result", async () => {
+      const run = await startRun()
+      onTime(300_000)
+      const mini = await claim(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 60_000 })
+
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+      })
+
+      expect(result.loot.gold).toBe(mini.gold)
+      expect(result.loot.diamonds).toBe(mini.diamonds)
+      expect(result.loot.items.map((item) => item.id)).toEqual(mini.items.map((item) => item.id))
+    })
+
     // Feature 012 T005 (research R14): the result sums `granted.materials` over the run's claims.
     it("totals the materials of the run's claims in the result", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
-      await claim(run.runId, { kind: "chest", index: 0, wave: 10 })
-      // Two chest claims with scrolls are written directly: the stage-1 waves can't reach wave 20.
+      onTime(300_000)
+      await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      // Two chest claims with scrolls are written directly: stage 1 has only one chest at 5:00.
       const claimRowBase = {
         runId: run.runId,
         kind: "chest" as const,
-        wave: 10,
+        stageTimeMs: 300_000,
         accountId: session.accountId,
         createdAt: time.clock(),
       }
@@ -651,7 +736,11 @@ describe("POST /runs/:runId/end", () => {
         },
       ])
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+      })
 
       expect(result.loot.materials.scroll_medium).toBe(3)
       expect(result.loot.materials.scroll_high).toBe(1)
@@ -660,33 +749,37 @@ describe("POST /runs/:runId/end", () => {
     // Feature 012 T015: scroll claims are summed into the result by rank.
     it("totals the scroll claims of the run by rank in the result", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
+      onTime(300_000)
       const ranks: string[] = []
       for (const index of [0, 1, 2]) {
-        const body = await claim(run.runId, { kind: "scroll", index, wave: 5 })
+        const body = await claim(run.runId, { kind: "scroll", index, stageTimeMs: 200_000 })
         const [material] = Object.keys(body.materials)
         ranks.push(material)
       }
       const expected: Record<string, number> = {}
       for (const material of ranks) expected[material] = (expected[material] ?? 0) + 1
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+      })
 
       expect(result.loot.materials).toEqual(expected)
     })
 
     it("totals the stones of the run's claims and ignores rows written before 012", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
-      await claim(run.runId, { kind: "stone", index: 0, wave: 3 })
-      await claim(run.runId, { kind: "stone", index: 1, wave: 4 })
-      await claim(run.runId, { kind: "purity", index: 0, wave: 4 })
+      onTime(300_000)
+      await claim(run.runId, { kind: "stone", index: 0, stageTimeMs: 120_000 })
+      await claim(run.runId, { kind: "stone", index: 1, stageTimeMs: 150_000 })
+      await claim(run.runId, { kind: "purity", index: 0, stageTimeMs: 150_000 })
       // A row written before feature 012 carries only the old counters, which add nothing.
       await testApp.db.insert(runClaims).values({
         runId: run.runId,
         kind: "chest",
         claimKey: 9,
-        wave: 10,
+        stageTimeMs: 300_000,
         accountId: session.accountId,
         createdAt: time.clock(),
         granted: {
@@ -699,34 +792,42 @@ describe("POST /runs/:runId/end", () => {
         } as never,
       })
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+      })
 
       expect(result.loot.materials).toEqual({ enhancement_stone: 2, purity_stone: 1 })
     })
 
-    it("flags claims made at a wave above the reported survivedWaves, and takes nothing back", async () => {
+    it("flags claims made at a stage time above the accepted one, and takes nothing back", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
-      const chest = await claim(run.runId, { kind: "chest", index: 0, wave: 10 })
+      onTime(300_000)
+      const chest = await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 4 })
+      const { result } = await ended(run.runId, { outcome: "death", stageTimeMs: 240_000 })
 
       expect(result.capped).toBe(false)
       expect(result.loot.items).toHaveLength(chest.items.length)
       const flags = await flagsOf()
       expect(flags).toHaveLength(1)
       expect(flags[0]).toMatchObject({ reason: "end_rule", runId: run.runId })
-      expect(flags[0].details).toMatchObject({ survivedWaves: 4 })
-      expect(await testApp.db.select().from(items).where(eq(items.accountId, session.accountId)))
-        .toHaveLength(chest.items.length)
+      expect(flags[0].details).toMatchObject({
+        rule: "claims_above_stage_time",
+        stageTimeMs: 240_000,
+      })
+      expect(
+        await testApp.db.select().from(items).where(eq(items.accountId, session.accountId))
+      ).toHaveLength(chest.items.length)
     })
 
-    it("writes no flag when every claim is at or below the reported wave", async () => {
+    it("writes no flag when every claim is at or below the reported stage time", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 10)
-      await claim(run.runId, { kind: "gear", index: 0, wave: 4 })
+      onTime(300_000)
+      await claim(run.runId, { kind: "gear", index: 0, stageTimeMs: 120_000 })
 
-      await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+      await ended(run.runId, { outcome: "death", stageTimeMs: 300_000, bossesKilled: 1 })
 
       expect(await flagsOf()).toHaveLength(0)
     })
@@ -749,13 +850,20 @@ describe("POST /runs/:runId/end", () => {
         .where(eq(runs.id, runId))
     }
 
+    const flagRules = async (): Promise<string[]> =>
+      (await flagsOf()).map((flag) => (flag.details as { rule: string }).rule).sort()
+
     it("accepts kill gold up to floor(limit x 1.4) with goldBonus 0.4, with no flag", async () => {
       const run = await startRun()
       await setGoldBonus(run.runId, 0.4)
-      onWave(STAGE_1, "normal", 3)
-      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3) * 1.4)
+      onTime(180_000)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 180_000) * 1.4)
 
-      const accepted = await ended(run.runId, { outcome: "death", survivedWaves: 3, killGold: limit })
+      const accepted = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 180_000,
+        killGold: limit,
+      })
       expect(accepted.result).toMatchObject({ killGold: limit, capped: false })
       expect(await flagsOf()).toHaveLength(0)
     })
@@ -763,12 +871,12 @@ describe("POST /runs/:runId/end", () => {
     it("caps and flags kill gold above floor(limit x 1.4) with goldBonus 0.4", async () => {
       const run = await startRun()
       await setGoldBonus(run.runId, 0.4)
-      onWave(STAGE_1, "normal", 3)
-      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3) * 1.4)
+      onTime(180_000)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 180_000) * 1.4)
 
       const capped = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 3,
+        stageTimeMs: 180_000,
         killGold: limit + 1,
       })
       expect(capped.result).toMatchObject({ killGold: limit, capped: true })
@@ -778,26 +886,27 @@ describe("POST /runs/:runId/end", () => {
     it("uses the old limit for a run whose stored loadout has no effects", async () => {
       const run = await startRun()
       await setGoldBonus(run.runId, null)
-      onWave(STAGE_1, "normal", 3)
-      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3))
+      onTime(180_000)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 180_000))
 
       const { result } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 3,
+        stageTimeMs: 180_000,
         killGold: limit + 1,
       })
 
       expect(result).toMatchObject({ killGold: limit, capped: true })
     })
 
+    // US2 AS4: gold over the limit is cut and flagged.
     it("cuts a killGold above maxKillGold to the limit and flags it", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 3)
-      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3))
+      onTime(180_000)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 180_000))
 
       const { result, state } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 3,
+        stageTimeMs: 180_000,
         killGold: limit + 1_000,
       })
 
@@ -808,17 +917,20 @@ describe("POST /runs/:runId/end", () => {
       const flags = await flagsOf()
       expect(flags).toHaveLength(1)
       expect(flags[0]).toMatchObject({ reason: "end_over_limit", runId: run.runId })
-      expect(flags[0].details).toMatchObject({ reported: { killGold: limit + 1_000 } })
+      expect(flags[0].details).toMatchObject({
+        rule: "kill_gold_over_limit",
+        reported: { killGold: limit + 1_000 },
+      })
     })
 
     it("accepts a killGold exactly at the limit without a flag", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 3)
-      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 3))
+      onTime(180_000)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 180_000))
 
       const { result } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 3,
+        stageTimeMs: 180_000,
         killGold: limit,
       })
 
@@ -826,174 +938,231 @@ describe("POST /runs/:runId/end", () => {
       expect(await flagsOf()).toHaveLength(0)
     })
 
-    it("treats a victory with fewer waves than the stage has as a death, capped", async () => {
+    // US2 AS2: two bosses is a death, flagged.
+    it("treats a victory with fewer than three bosses as a death, capped and flagged", async () => {
       const run = await startRun()
-      setElapsed(minMsForVictory(STAGE_1, "normal"))
+      onTime(STAGE_LENGTH_MS)
 
-      const { result, state } = await ended(run.runId, { outcome: "victory", survivedWaves: 9 })
+      const { result, state } = await ended(run.runId, {
+        outcome: "victory",
+        stageTimeMs: STAGE_LENGTH_MS,
+        bossesKilled: 2,
+      })
 
       expect(result).toMatchObject({
         outcome: "death",
-        survivedWaves: 9,
-        heroXp: heroXpForRun(1, 9, false),
+        stageTimeMs: STAGE_LENGTH_MS,
+        bossesKilled: 2,
+        heroXp: heroXpForRun(STAGE_LENGTH_MS, false),
         newlyUnlockedStageIds: [],
         capped: true,
       })
       expect(state.unlockedStages).toEqual([STAGE_1])
+      expect(state.bestStageTimeMs).toBe(STAGE_LENGTH_MS)
       expect(await runRow(run.runId)).toMatchObject({ status: "ended", endReason: "death" })
-      expect(await flagsOf()).toHaveLength(1)
+      expect(await flagRules()).toEqual(["victory_without_bosses"])
+      expect((await flagsOf())[0].reason).toBe("end_rule")
     })
 
-    it("treats a victory faster than the last wave's enemies can spawn as a death, capped", async () => {
-      await setUnlocked([STAGE_1, STAGE_2])
-      const run = await startRun({ stageId: STAGE_2 })
-      setElapsed(minMsForVictory(STAGE_2, "normal") - 1)
-
-      // feature 013: 10 waves on stages 1-10 (stage 2 had 15)
-      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
-
-      // The last wave was reachable, but not yet fully spawned: the waves stay, the victory goes.
-      expect(result).toMatchObject({
-        outcome: "death",
-        survivedWaves: 10,
-        heroXp: heroXpForRun(2, 10, false),
-        newlyUnlockedStageIds: [],
-        capped: true,
-      })
-      const flags = await flagsOf()
-      expect(flags).toHaveLength(1)
-      expect(flags[0].reason).toBe("duration")
-    })
-
-    it("cuts a victory at the last wave of a stage whose boss wave isn't reachable yet", async () => {
-      // feature 013: a boss wave has company and a spawn time, so being on it is no longer the
-      // victory time (that is later); the time to reach wave 10 is the one to miss here.
+    it("treats a victory before the end of the stage as a death, capped and flagged", async () => {
       const run = await startRun()
-      setElapsed(minMsToReachWave(STAGE_1, "normal", 10) - 1)
+      onTime(STAGE_LENGTH_MS - 1_000)
 
-      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
-
-      expect(result).toMatchObject({
-        outcome: "death",
-        survivedWaves: 9,
-        heroXp: heroXpForRun(1, 9, false),
-        capped: true,
+      const { result } = await ended(run.runId, {
+        outcome: "victory",
+        stageTimeMs: STAGE_LENGTH_MS - 1_000,
+        bossesKilled: 2,
       })
-      expect(await flagsOf()).toHaveLength(1)
+
+      expect(result).toMatchObject({ outcome: "death", capped: true, newlyUnlockedStageIds: [] })
+      expect(await flagRules()).toEqual(["victory_before_stage_end"])
     })
 
-    it("grants a victory at exactly the earliest possible time", async () => {
+    it("grants a victory at exactly the end of the stage with three bosses, with no flag", async () => {
       const run = await startRun()
-      setElapsed(minMsForVictory(STAGE_1, "normal"))
+      onTime(STAGE_LENGTH_MS)
 
-      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
+      const { result } = await ended(run.runId, honestVictory())
 
       expect(result).toMatchObject({ outcome: "victory", capped: false })
       expect(await flagsOf()).toHaveLength(0)
     })
 
-    it("cuts survivedWaves to the most waves the elapsed time allows", async () => {
+    // US2 AS3: an inflated time is cut to what the wall time allows, and flagged.
+    it("cuts an inflated stage time to wall time x 1.02 + 3 s and flags it", async () => {
       const run = await startRun()
-      setElapsed(minMsToReachWave(STAGE_1, "normal", 4) + 1)
+      onTime(300_000)
 
       const { result, state } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 9,
-        killGold: 0,
+        stageTimeMs: 800_000,
+        bossesKilled: 0,
       })
 
+      const allowed = Math.floor(maxStageTimeFor(300_000))
+      expect(allowed).toBe(309_000)
       expect(result).toMatchObject({
         outcome: "death",
-        survivedWaves: 4,
-        heroXp: heroXpForRun(1, 4, false),
-        passivePointsEarned: heroLevelFromXp(heroXpForRun(1, 4, false)) - 1,
+        stageTimeMs: allowed,
+        heroXp: heroXpForRun(allowed, false),
         capped: true,
       })
-      expect(state.highestWave).toBe(4)
+      expect(state.bestStageTimeMs).toBe(allowed)
       const flags = await flagsOf()
       expect(flags).toHaveLength(1)
       expect(flags[0]).toMatchObject({ reason: "duration", runId: run.runId })
+      expect(flags[0].details).toMatchObject({ rule: "stage_time_not_reachable" })
     })
 
-    it("cuts survivedWaves to the stage's wave count", async () => {
+    it("accepts a stage time exactly at the allowed limit", async () => {
       const run = await startRun()
-      time.advanceMs(2 * HOUR_MS)
-
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 11 })
-
-      expect(result).toMatchObject({ outcome: "death", survivedWaves: 10, capped: true })
-      const flags = await flagsOf()
-      expect(flags).toHaveLength(1)
-      expect(flags[0].reason).toBe("end_rule")
-    })
-
-    it("cuts a surrender at an unreachable wave but keeps it a surrender", async () => {
-      const run = await startRun()
-      setElapsed(minMsToReachWave(STAGE_1, "normal", 2) + 1)
-
-      const { result, state } = await ended(run.runId, {
-        outcome: "surrender",
-        survivedWaves: 8,
-        killGold: 0,
-      })
-
-      expect(result).toMatchObject({
-        outcome: "surrender",
-        survivedWaves: 2,
-        heroXp: heroXpForRun(1, 2, false),
-        passivePointsEarned: 0,
-        capped: true,
-      })
-      expect(state.highestWave).toBe(0)
-    })
-
-    it("computes the kill gold cap on the cut-back waves", async () => {
-      const run = await startRun()
-      setElapsed(minMsToReachWave(STAGE_1, "normal", 2) + 1)
-      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 2))
+      onTime(300_000)
 
       const { result } = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 9,
+        stageTimeMs: 309_000,
+        bossesKilled: 1,
+      })
+
+      expect(result).toMatchObject({ stageTimeMs: 309_000, capped: false })
+      expect(await flagsOf()).toHaveLength(0)
+    })
+
+    it("cuts a stage time above the stage length to it, flagged as beyond the stage", async () => {
+      const run = await startRun()
+      time.advanceMs(2 * HOUR_MS)
+
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: STAGE_LENGTH_MS + 5_000,
+        bossesKilled: 2,
+      })
+
+      expect(result).toMatchObject({ outcome: "death", stageTimeMs: STAGE_LENGTH_MS, capped: true })
+      const flags = await flagsOf()
+      expect(flags).toHaveLength(1)
+      expect(flags[0].reason).toBe("end_rule")
+      expect(flags[0].details).toMatchObject({ rule: "stage_time_beyond_stage" })
+    })
+
+    it("cuts bossesKilled to the bosses the stage time has reached and flags it", async () => {
+      const run = await startRun()
+      onTime(200_000)
+
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 200_000,
+        bossesKilled: 1,
+      })
+
+      expect(result).toMatchObject({ stageTimeMs: 200_000, bossesKilled: 0, capped: true })
+      expect(await flagRules()).toEqual(["bosses_over_reached"])
+    })
+
+    it("cuts both the time and the bosses of an inflated victory, and makes it a death without a third flag", async () => {
+      const run = await startRun()
+      onTime(400_000)
+
+      const { result, state } = await ended(run.runId, honestVictory())
+
+      expect(result).toMatchObject({
+        outcome: "death",
+        stageTimeMs: 411_000,
+        bossesKilled: 1,
+        newlyUnlockedStageIds: [],
+        capped: true,
+      })
+      expect(state.unlockedStages).toEqual([STAGE_1])
+      expect(await flagRules()).toEqual(["bosses_over_reached", "stage_time_not_reachable"])
+    })
+
+    it("keeps a surrender a surrender when its stage time is cut", async () => {
+      const run = await startRun()
+      onTime(120_000)
+
+      const { result, state } = await ended(run.runId, {
+        outcome: "surrender",
+        stageTimeMs: 600_000,
+        killGold: 0,
+      })
+
+      const allowed = Math.floor(maxStageTimeFor(120_000))
+      expect(result).toMatchObject({
+        outcome: "surrender",
+        stageTimeMs: allowed,
+        heroXp: heroXpForRun(allowed, false),
+        passivePointsEarned: heroLevelFromXp(heroXpForRun(allowed, false)) - 1,
+        capped: true,
+      })
+      expect(state.bestStageTimeMs).toBe(0)
+    })
+
+    it("computes the kill gold cap on the cut-back stage time", async () => {
+      const run = await startRun()
+      onTime(120_000)
+      const allowed = Math.floor(maxStageTimeFor(120_000))
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", allowed))
+
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 500_000,
         killGold: limit + 500,
       })
 
-      expect(result).toMatchObject({ survivedWaves: 2, killGold: limit, capped: true })
+      expect(result).toMatchObject({ stageTimeMs: allowed, killGold: limit, capped: true })
       expect((await flagsOf()).map((flag) => flag.reason).sort()).toEqual([
         "duration",
         "end_over_limit",
       ])
     })
 
-    it("uses hard-mode timing for a hard run", async () => {
+    it("uses the hard gold limit for a hard run", async () => {
       const run = await startRun({ difficulty: "hard" })
-      setElapsed(minMsForVictory(STAGE_1, "hard"))
+      onTime(180_000)
+      const limit = Math.floor(maxKillGold(STAGE_1, "hard", 180_000))
+      expect(limit).toBeGreaterThan(Math.floor(maxKillGold(STAGE_1, "normal", 180_000)))
 
-      const { result } = await ended(run.runId, { outcome: "victory", survivedWaves: 10 })
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 180_000,
+        killGold: limit,
+      })
+
+      expect(result).toMatchObject({ killGold: limit, capped: false })
+    })
+
+    it("grants a hard victory like a normal one", async () => {
+      const run = await startRun({ difficulty: "hard" })
+      onTime(STAGE_LENGTH_MS)
+
+      const { result } = await ended(run.runId, honestVictory())
 
       expect(result).toMatchObject({ outcome: "victory", capped: false })
     })
   })
 
+  // US2 AS5 (gate decision 1): a dev run skips the plausibility limits.
   describe("dev runs", () => {
     beforeEach(async () => {
       await testApp.close()
       await open(true)
     })
 
-    it("grant a victory at wave 1 with no limits applied", async () => {
+    it("grant a victory at stage time 1:00 with no bosses and no limits applied", async () => {
       const run = await startRun({ dev: true })
 
       const { result, state } = await ended(run.runId, {
         outcome: "victory",
-        survivedWaves: 1,
+        stageTimeMs: 60_000,
+        bossesKilled: 0,
         killGold: 5_000_000,
       })
 
       expect(result).toMatchObject({
         outcome: "victory",
-        survivedWaves: 1,
-        heroXp: heroXpForRun(1, 1, true),
+        stageTimeMs: 60_000,
+        bossesKilled: 0,
+        heroXp: heroXpForRun(60_000, true),
         killGold: 5_000_000,
         newlyUnlockedStageIds: [STAGE_2],
         capped: false,
@@ -1002,49 +1171,56 @@ describe("POST /runs/:runId/end", () => {
       expect(await flagsOf()).toHaveLength(0)
     })
 
-    // Dev runs skip the duration, victory-wave and gold limits, but a report is still cut to the
-    // stage's wave count. It counts as cut back (capped), by the same rule as for other runs, and
-    // a dev run never writes a review flag.
-    it("cut a report above the stage's wave count to it, capped, without a flag", async () => {
+    // Dev runs skip the duration, bosses and gold limits, but a report is still cut to the stage
+    // length. It counts as cut back (capped), and a dev run never writes a review flag.
+    it("cut a stage time above the stage length to it, capped, without a flag", async () => {
       const run = await startRun({ dev: true })
 
-      const { result, state } = await ended(run.runId, { outcome: "death", survivedWaves: 40 })
+      const { result, state } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 5_000_000,
+      })
 
       expect(result).toMatchObject({
         outcome: "death",
-        survivedWaves: 10,
-        heroXp: heroXpForRun(1, 10, false),
+        stageTimeMs: STAGE_LENGTH_MS,
+        heroXp: heroXpForRun(STAGE_LENGTH_MS, false),
         capped: true,
       })
-      expect(state.highestWave).toBe(10)
+      expect(state.bestStageTimeMs).toBe(STAGE_LENGTH_MS)
       expect(await flagsOf()).toHaveLength(0)
     })
 
-    it("keep a victory a victory when its report above the wave count is cut", async () => {
+    it("keep a victory a victory when its report above the stage length is cut", async () => {
       const run = await startRun({ dev: true })
 
       const { result } = await ended(run.runId, {
         outcome: "victory",
-        survivedWaves: 40,
+        stageTimeMs: 5_000_000,
+        bossesKilled: 3,
         killGold: 1_000,
       })
 
       expect(result).toMatchObject({
         outcome: "victory",
-        survivedWaves: 10,
-        heroXp: heroXpForRun(1, 10, true),
+        stageTimeMs: STAGE_LENGTH_MS,
+        heroXp: heroXpForRun(STAGE_LENGTH_MS, true),
         killGold: 1_000,
         capped: true,
       })
       expect(await flagsOf()).toHaveLength(0)
     })
 
-    it("do not cut a report at or below the wave count", async () => {
+    it("do not cut a report at or below the stage length, nor one that outruns the wall time", async () => {
       const run = await startRun({ dev: true })
 
-      const { result } = await ended(run.runId, { outcome: "death", survivedWaves: 10 })
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: STAGE_LENGTH_MS,
+        bossesKilled: 3,
+      })
 
-      expect(result).toMatchObject({ survivedWaves: 10, capped: false })
+      expect(result).toMatchObject({ stageTimeMs: STAGE_LENGTH_MS, bossesKilled: 3, capped: false })
     })
 
     it("still check the device key and the status", async () => {
@@ -1102,7 +1278,7 @@ describe("POST /runs/:runId/end", () => {
       const run = await startRun()
       time.advanceMs(DAY_MS + 1)
 
-      const response = await endRun(run.runId, { survivedWaves: 3 })
+      const response = await endRun(run.runId, { stageTimeMs: 180_000 })
 
       expect(errorOf(response).code).toBe("RUN_NOT_ACTIVE")
       expect((await stateOf()).gold).toBe(0)
@@ -1140,11 +1316,11 @@ describe("POST /runs/:runId/end", () => {
       it("is the outcome for a run that already ended, unless the requestId matches", async () => {
         const run = await startRun()
         const requestId = randomUUID()
-        setElapsed(minMsForVictory(STAGE_1, "normal"))
-        const first = await ended(run.runId, { outcome: "victory", survivedWaves: 10, requestId })
+        onTime(STAGE_LENGTH_MS)
+        const first = await ended(run.runId, { ...honestVictory(), requestId })
 
         const other = await endRun(run.runId, { outcome: "death" })
-        const repeat = await ended(run.runId, { outcome: "victory", survivedWaves: 10, requestId })
+        const repeat = await ended(run.runId, { ...honestVictory(), requestId })
 
         expect(other.status).toBe(409)
         expect(errorOf(other).code).toBe("RUN_NOT_ACTIVE")
@@ -1182,11 +1358,12 @@ describe("POST /runs/:runId/end", () => {
   describe("repeats", () => {
     it("answers the same requestId with the stored result and the current state, granting nothing twice", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 5)
+      onTime(300_000)
       const requestId = randomUUID()
       const first = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 5,
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
         killGold: 50,
         requestId,
       })
@@ -1194,7 +1371,8 @@ describe("POST /runs/:runId/end", () => {
 
       const repeat = await ended(run.runId, {
         outcome: "death",
-        survivedWaves: 5,
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
         killGold: 50,
         requestId,
       })
@@ -1206,11 +1384,16 @@ describe("POST /runs/:runId/end", () => {
 
     it("returns the stored result for the request id even when the report differs", async () => {
       const run = await startRun()
-      onWave(STAGE_1, "normal", 5)
+      onTime(300_000)
       const requestId = randomUUID()
-      const first = await ended(run.runId, { outcome: "death", survivedWaves: 5, requestId })
+      const first = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+        requestId,
+      })
 
-      const repeat = await ended(run.runId, { outcome: "death", survivedWaves: 1, requestId })
+      const repeat = await ended(run.runId, { outcome: "death", stageTimeMs: 60_000, requestId })
 
       expect(repeat.result).toEqual(first.result)
     })
@@ -1244,8 +1427,13 @@ describe("POST /runs/:runId/end", () => {
   describe("validation and limits", () => {
     it.each([
       ["an unknown outcome", { outcome: "draw" }],
-      ["negative waves", { survivedWaves: -1 }],
-      ["fractional waves", { survivedWaves: 1.5 }],
+      ["a negative stage time", { stageTimeMs: -1 }],
+      ["a fractional stage time", { stageTimeMs: 1.5 }],
+      ["a stage time above a day", { stageTimeMs: MAX_STAGE_TIME_MS + 1 }],
+      ["negative bosses", { bossesKilled: -1 }],
+      ["more than three bosses", { bossesKilled: 4 }],
+      ["fractional bosses", { bossesKilled: 1.5 }],
+      ["the removed survivedWaves field", { survivedWaves: 3 }],
       ["negative gold", { killGold: -5 }],
       ["a bad requestId", { requestId: "nope" }],
       ["an unknown field", { heroXp: 99_999 }],
@@ -1256,7 +1444,8 @@ describe("POST /runs/:runId/end", () => {
         testApp.http.post(`/runs/${run.runId}/end`).send({
           requestId: randomUUID(),
           outcome: "death",
-          survivedWaves: 1,
+          stageTimeMs: 0,
+          bossesKilled: 0,
           killGold: 0,
           ...override,
         }),
@@ -1269,18 +1458,22 @@ describe("POST /runs/:runId/end", () => {
       expect((await runRow(run.runId)).status).toBe("active")
     })
 
-    it("allows 60 end reports per hour per account and then answers 429 with Retry-After", async () => {
-      const run = await startRun()
-      await ended(run.runId)
-      for (let attempt = 1; attempt < 60; attempt++) {
-        expect((await endRun(run.runId)).status).toBe(409)
-      }
+    it(
+      "allows 60 end reports per hour per account and then answers 429 with Retry-After",
+      async () => {
+        const run = await startRun()
+        await ended(run.runId)
+        for (let attempt = 1; attempt < 60; attempt++) {
+          expect((await endRun(run.runId)).status).toBe(409)
+        }
 
-      const limited = await endRun(run.runId)
+        const limited = await endRun(run.runId)
 
-      expect(limited.status).toBe(429)
-      expect(errorOf(limited).code).toBe("RATE_LIMITED")
-      expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0)
-    }, RATE_LIMIT_TEST_TIMEOUT_MS)
+        expect(limited.status).toBe(429)
+        expect(errorOf(limited).code).toBe("RATE_LIMITED")
+        expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0)
+      },
+      RATE_LIMIT_TEST_TIMEOUT_MS
+    )
   })
 })
