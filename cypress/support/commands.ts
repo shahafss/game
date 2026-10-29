@@ -126,8 +126,8 @@ Cypress.Commands.add("startRun", ({ heroId = "warrior" } = {}) => {
 /**
  * Open the pause menu via the bridge, click Restart and wait for the restarted run.
  * Yields the restarted run's first heartbeat snapshot (saved by beginRun before run:started)
- * and asserts it belongs to a fresh run. The wave alone cannot tell a stale heartbeat of the
- * old run from a fresh one, because the old run is also at wave 1. `beginRun()` resets
+ * and asserts it belongs to a fresh run. The stage time alone cannot tell a stale heartbeat of
+ * the old run from a fresh one, because it can still be low in the old run. `beginRun()` resets
  * `runElapsedMs` to 0 and saves before any `update()`, so it is the only save with
  * `elapsedTime === 0`. Any heartbeat saved after the first frame, timer or level-up has
  * `elapsedTime > 0` (for example a timer heartbeat of the old run at about 3000 ms), so
@@ -168,7 +168,9 @@ Cypress.Commands.add("restartRun", () => {
     // beginRun() must save and emit a heartbeat before run:started (FR-005).
     expect(firstSnapshot.snapshot, "run:heartbeat emitted before run:started").to.not.equal(null)
     const restartedSnapshot = firstSnapshot.snapshot as MidRunSnapshot
-    expect(restartedSnapshot.currentWave, "restarted run starts at wave 1").to.equal(1)
+    expect(restartedSnapshot.stageTimeMs, "restarted run starts near stage time 0").to.be.lessThan(
+      10_000
+    )
     expect(restartedSnapshot.elapsedTime, "restarted run starts at elapsed time 0").to.equal(0)
     return cy.wrap(restartedSnapshot)
   })

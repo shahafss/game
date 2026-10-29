@@ -28,8 +28,8 @@ const HERO_POSITION_TOLERANCE_PX = 5
 const FAR_CHEST_OFFSET_PX = 250
 
 const CLAIM_WAIT_MS = 15000
-// Feature 013: a chest holds at most one item (FR-008). The developer chest is on a wave without a
-// boss in a dev run, where the test-only switch fills it (FR-022), so it holds exactly one.
+// Feature 013: a chest holds at most one item (FR-008). The developer chest is a boss chest spawned at a
+// stage time before 05:00 in a dev run, where the test-only switch fills it (FR-022), so it holds exactly one.
 const MIN_CHEST_ITEMS = 1
 const MAX_CHEST_ITEMS = 1
 

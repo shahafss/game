@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { Player } from "@/game/entities/Player"
+import { Player, PLAYER_BODY_RADIUS, configureHeroBody } from "@/game/entities/Player"
 
 // Feature 014 T020: the hero remembers the exact direction of its last movement.
 // A full Player needs a rendering scene, so move() runs against the fields it touches.
@@ -38,5 +38,24 @@ describe("Player aim direction", () => {
     const aim = aimOf(subject)
     expect(aim.x).toBeCloseTo(-0.6, 6)
     expect(aim.y).toBeCloseTo(0.8, 6)
+  })
+})
+
+describe("Player body offset follows the facing (T038)", () => {
+  it("sets the circle body facing right, then moves the offset when turning left and right", () => {
+    const body = {
+      offset: { x: 0 },
+      setCircle: vi.fn(),
+      setAllowGravity: vi.fn(),
+      setImmovable: vi.fn(),
+    }
+    configureHeroBody(body as unknown as Parameters<typeof configureHeroBody>[0])
+    expect(body.setCircle).toHaveBeenCalledWith(PLAYER_BODY_RADIUS, 0, 0)
+
+    const subject = { ...createSubject(), container: { x: 0, y: 0, scaleX: 1, alpha: 1, body } }
+    move(subject, -1, 0)
+    expect(body.offset.x).toBe(2 * PLAYER_BODY_RADIUS)
+    move(subject, 1, 0)
+    expect(body.offset.x).toBe(0)
   })
 })

@@ -112,11 +112,12 @@ describe("run requests on a real Postgres", () => {
       const { runId } = start.body as StartRunResponse
 
       const [claimResponse, endResponse] = await Promise.all([
-        post(session, `/runs/${runId}/claims`, { kind: "gear", index: 0, wave: 1 }),
+        post(session, `/runs/${runId}/claims`, { kind: "gear", index: 0, stageTimeMs: 0 }),
         post(session, `/runs/${runId}/end`, {
           requestId: randomUUID(),
           outcome: "death",
-          survivedWaves: 1,
+          stageTimeMs: 0,
+          bossesKilled: 0,
           killGold: 0,
         }),
       ])
@@ -162,13 +163,15 @@ describe("run requests on a real Postgres", () => {
       post(session, `/runs/${runId}/end`, {
         requestId: randomUUID(),
         outcome: "death",
-        survivedWaves: 1,
+        stageTimeMs: 0,
+          bossesKilled: 0,
         killGold: 10,
       }),
       post(session, `/runs/${runId}/end`, {
         requestId: randomUUID(),
         outcome: "death",
-        survivedWaves: 1,
+        stageTimeMs: 0,
+          bossesKilled: 0,
         killGold: 10,
       }),
     ])
@@ -189,12 +192,12 @@ describe("run requests on a real Postgres", () => {
       const session = await newSession()
       const start = await post(session, "/runs", startBody())
       const { runId } = start.body as StartRunResponse
-      const first = await post(session, `/runs/${runId}/claims`, { kind: "gear", index: 0, wave: 1 })
+      const first = await post(session, `/runs/${runId}/claims`, { kind: "gear", index: 0, stageTimeMs: 0 })
       expect(first.status, JSON.stringify(first.body)).toBe(200)
       const lockedItemId = (first.body as RunClaimResponse).items[0].id
 
       const [claimResponse, dismantleResponse, ...reads] = await Promise.all([
-        post(session, `/runs/${runId}/claims`, { kind: "gear", index: 1, wave: 1 }),
+        post(session, `/runs/${runId}/claims`, { kind: "gear", index: 1, stageTimeMs: 0 }),
         post(session, "/player/actions", {
           requestId: randomUUID(),
           action: { type: "dismantleItem", itemId: lockedItemId },
@@ -228,14 +231,15 @@ describe("run requests on a real Postgres", () => {
       const session = await newSession()
       const start = await post(session, "/runs", startBody())
       const { runId } = start.body as StartRunResponse
-      const claimed = await post(session, `/runs/${runId}/claims`, { kind: "gear", index: 0, wave: 1 })
+      const claimed = await post(session, `/runs/${runId}/claims`, { kind: "gear", index: 0, stageTimeMs: 0 })
       const itemId = (claimed.body as RunClaimResponse).items[0].id
 
       const [endResponse, dismantleResponse] = await Promise.all([
         post(session, `/runs/${runId}/end`, {
           requestId: randomUUID(),
           outcome: "death",
-          survivedWaves: 1,
+          stageTimeMs: 0,
+          bossesKilled: 0,
           killGold: 0,
         }),
         post(session, "/player/actions", {

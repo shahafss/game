@@ -29,7 +29,7 @@ export interface VictoryCollectorOptions {
 }
 
 /**
- * VictoryCollector — owns the phase between "last wave cleared" and `endRun(true)`.
+ * VictoryCollector — owns the phase between "final boss killed" and `endRun(true)`.
  *
  * `begin()` clears XP gems (no XP is granted), opens every chest and pulls every gear drop to the
  * hero. Each `update(deltaMs)` checks whether nothing is left; if so it calls `onDone`. Time is

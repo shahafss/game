@@ -3,7 +3,6 @@ import {
   MATERIAL_FACTOR_FULL_STAGES,
   MATERIAL_FACTOR_STEP,
 } from "@/data/materialDrops.config"
-import { BASE_WAVE_LENGTH_SECONDS, waveSeconds } from "@/data/pacing.config"
 import type { StatBlock } from "@/types/character"
 
 export interface SpecialSkillConfig {
@@ -29,8 +28,13 @@ export const DEFAULT_HERO_ID = "warrior"
 
 /** Highest reachable hero level; XP keeps accumulating past it. */
 export const MAX_HERO_LEVEL = 50
-/** Hero XP awarded for every wave survived on a stage-1-length wave (feature 014 R5). */
-export const HERO_XP_PER_WAVE = 50
+/**
+ * Hero XP awarded for every minute of stage time played, on every stage (feature 015, research
+ * R8). Fitted by bisection so the time-based frontier model gives feature 014's XP per hour
+ * (about 13,640) and its level anchors; see heroLevels.spec.ts.
+ */
+export const HERO_XP_PER_STAGE_MINUTE = 154.6
+const MS_PER_MINUTE = 60_000
 
 /** Cheapest level: the floor stops the first levels from costing a few XP (R5). */
 export const XP_LEVEL_FLOOR = 100
@@ -160,17 +164,11 @@ export const heroLevelBonusFromXp = (heroId: string, xp: number): StatBlock =>
   computeHeroLevelBonus(heroId, heroLevelFromXp(xp))
 
 /**
- * Hero XP awarded for a run (feature 014 R5): per-wave XP scaled by the stage's wave length, so XP
- * per hour is the same on every stage; a win doubles it. The surrender path passes victory = false.
+ * Hero XP awarded for a run (feature 015, research R8): XP per stage minute played, so XP per
+ * hour is the same on every stage; a win doubles it. The surrender path passes victory = false.
  */
-export const heroXpForRun = (
-  stageNumber: number,
-  wavesSurvived: number,
-  victory: boolean
-): number =>
-  Math.round(
-    HERO_XP_PER_WAVE * (waveSeconds(stageNumber) / BASE_WAVE_LENGTH_SECONDS) * wavesSurvived
-  ) * (victory ? 2 : 1)
+export const heroXpForRun = (stageTimeMs: number, victory: boolean): number =>
+  Math.round((HERO_XP_PER_STAGE_MINUTE * stageTimeMs) / MS_PER_MINUTE) * (victory ? 2 : 1)
 
 /**
  * Share of the run's hero XP the hero keeps (feature 014 R6): full on the best-cleared stage, the 2 below it

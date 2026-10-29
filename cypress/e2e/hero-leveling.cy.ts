@@ -12,15 +12,21 @@
 
 import type { BridgeEventMap } from "../../src/types/events"
 import type { ItemId } from "../../src/types/ids"
-import { XP_FOR_LEVEL_2, XP_FOR_LEVEL_4, XP_FOR_LEVEL_8 } from "../support/heroXp"
+import {
+  HERO_XP_FOR_ONE_MINUTE,
+  ONE_MINUTE_MS,
+  XP_FOR_LEVEL_2,
+  XP_FOR_LEVEL_4,
+  XP_FOR_LEVEL_8,
+} from "../support/heroXp"
 import { getBridge } from "../support/bridge"
 import { buildSeedRunSnapshot } from "../support/storage"
 import { seedResumableRun, waitForPlayerState } from "../support/server"
 
 const RUN_START_TIMEOUT_MS = 15000
 const LEVEL_FOUR_WARRIOR_MAX_HP = 184
-/** Surrendering at wave 1 grants 50 XP, enough to cross from one XP below level 2. */
-const MIN_SURRENDER_XP = 50
+/** Surrendering at 01:00 of stage time grants this much XP, enough to cross from one XP below level 2. */
+const MIN_SURRENDER_XP = HERO_XP_FOR_ONE_MINUTE
 
 type HpChangedPayload = BridgeEventMap["run:hp-changed"]
 type RunEndedPayload = BridgeEventMap["run:ended"]
@@ -150,6 +156,10 @@ describe("Hero leveling", () => {
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
+    // E2E runs are dev runs: jump the stage clock to 01:00 so the surrender earns the known XP.
+    cy.window().then((win) => {
+      getBridge(win).emit("cmd:debug-jump-to-time", { stageTimeMs: ONE_MINUTE_MS })
+    })
 
     cy.get('[data-testid="hud-pause"]').click()
 

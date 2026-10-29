@@ -2,7 +2,7 @@ import type { Item } from "@/types/item"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
-import type { EnemyArchetype } from "@/data/waves.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
 import type { RunStreamStates } from "@/data/runRandom"
 import type { MaterialCounts } from "@/types/material"
 import type { DevClaimDebugItemRequest, EndRunRequest, RunClaim } from "@/types/api"
@@ -24,7 +24,7 @@ export interface XpLootSnapshot {
 }
 
 /**
- * What kind of drop a ground item is. `gear`, `elite`, `stone`, `purity` and `scroll` drops are
+ * What kind of drop a ground item is. `gear`, `stone`, `purity` and `scroll` drops are
  * claimed on pickup (a `stone`, `purity` or `scroll` drop carries no item: it is an Enhancement
  * Stone, a Purity Stone (feature 011) or an upgrade scroll whose rank is derived on pickup from
  * the run seed and the drop's index (feature 012)); a
@@ -32,14 +32,7 @@ export interface XpLootSnapshot {
  * `debug` drop (DEV only, an explicit item) sends no run claim and has no index in the run's
  * sequence: picking it up reports it in `debugItems` instead.
  */
-export type GearDropKind =
-  | "gear"
-  | "elite"
-  | "stone"
-  | "purity"
-  | "scroll"
-  | "chestSpill"
-  | "debug"
+export type GearDropKind = "gear" | "stone" | "purity" | "scroll" | "chestSpill" | "debug"
 
 /** The drop kinds that carry a stone instead of an item. */
 export type StoneDropKind = "stone" | "purity"
@@ -47,19 +40,29 @@ export type StoneDropKind = "stone" | "purity"
 /** Which stone a `stone` or `purity` drop holds (saved in the snapshot). */
 export type StoneMaterial = "enhancementStone" | "purityStone"
 
-/** Names a drop for the server (feature 007, R3): its kind, its index within the kind, its wave. */
+/**
+ * Names a drop for the server (feature 007, R3; feature 015): its kind, its index within the kind
+ * and the stage time it was created at.
+ */
 export interface GearDropIdentity {
   dropKind: GearDropKind
   /** Index of the drop within its kind; for a chest spill, the index of the chest it came from. */
   dropIndex: number
-  /** The wave the drop was created in (not the wave it is picked up in). */
-  wave: number
+  /** The stage time (ms) the drop was created at (not the time it is picked up at). */
+  stageTimeMs: number
 }
 
-/** Names a boss chest for the server: its index and the wave the boss died in. */
+/** Which kind of chest: a boss chest or the small chest of a mini-boss (feature 015). */
+export type ChestKind = "boss" | "mini"
+
+/**
+ * Names a chest for the server: its index within its kind and the stage time its boss or
+ * mini-boss died at.
+ */
 export interface ChestIdentity {
   chestIndex: number
-  wave: number
+  stageTimeMs: number
+  chestKind: ChestKind
 }
 
 export interface GearLootSnapshot extends GearDropIdentity {
@@ -82,7 +85,7 @@ export interface StoneLootSnapshot {
   material: StoneMaterial
   /** Index within its kind: stones and Purity Stones are counted apart. */
   dropIndex: number
-  wave: number
+  stageTimeMs: number
   x: number
   y: number
 }
@@ -92,7 +95,7 @@ export interface ScrollLootSnapshot {
   type: "scroll"
   /** Index within the run's scroll drops. */
   dropIndex: number
-  wave: number
+  stageTimeMs: number
   x: number
   y: number
 }
@@ -129,6 +132,11 @@ export interface LootReport extends Omit<RunLootSnapshot, "enhancementStones" | 
 
 export type LootCollectedCallback = (loot: LootReport) => void
 
+/** The stage clock's phase in a snapshot (feature 015): the arena centre is kept for a resume. */
+export type SnapshotPhase =
+  | { kind: "playing" }
+  | { kind: "bossFight"; bossIndex: 1 | 2 | 3; arenaX: number; arenaY: number }
+
 export interface MidRunSnapshot {
   stageId: StageId
   difficulty: Difficulty
@@ -139,12 +147,19 @@ export interface MidRunSnapshot {
   currentLevel: number
   collectedGold: number
   activeUpgrades: ReadonlyArray<string>
-  currentWave: number
-  /**
-   * How many enemies of the current wave had spawned (feature 013). A resume spawns the rest.
-   * Missing in an older snapshot: the resume waits for the restored enemies, as before.
-   */
-  spawnedThisWave?: number
+  /** Stage time in ms, 0..stage length (feature 015). */
+  stageTimeMs: number
+  phase: SnapshotPhase
+  /** The clock's boss index, 0..3: a resume after a dev jump keeps the passed bosses passed. */
+  bossIndex: number
+  /** Real boss kills, 0..3. */
+  bossesKilled: number
+  /** Kills of the run (display only). */
+  kills: number
+  /** Timeline events `[0, firedEventCount)` already fired. */
+  firedEventCount: number
+  /** Regular stream spawns consumed (spawned or skipped). */
+  spawnedRegular: number
   enemies: ReadonlyArray<EnemySnapshot>
   loot: ReadonlyArray<LootSnapshot>
   /** cardKey array for the offer that was on-screen when the snapshot was taken; null otherwise. */
@@ -157,8 +172,8 @@ export interface MidRunSnapshot {
   rngState: RunStreamStates
   /** Index of the next regular gear drop: the k-th drop is derived from the run seed and k. */
   nextGearDropIndex: number
-  /** Index of the next elite drop. Counted apart from regular drops. */
-  nextEliteDropIndex: number
+  /** Index of the next mini-boss chest (feature 015). Counted apart from boss chests. */
+  nextMiniChestIndex: number
   /** Index of the next boss chest. */
   nextChestIndex: number
   /** Index of the next Enhancement Stone drop (feature 011). Missing in an older save: 0. */

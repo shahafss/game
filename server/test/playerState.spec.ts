@@ -59,7 +59,7 @@ describe("PlayerStateService", () => {
       expect(row).toMatchObject({
         gold: 0,
         diamonds: 0,
-        highestWave: 0,
+        bestStageTimeMs: 0,
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
@@ -128,7 +128,7 @@ describe("PlayerStateService", () => {
         gold: 0,
         diamonds: 0,
         materials: {},
-        highestWave: 0,
+        bestStageTimeMs: 0,
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",

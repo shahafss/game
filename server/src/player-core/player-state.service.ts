@@ -77,7 +77,7 @@ export class PlayerStateService {
     return {
       gold: 0,
       diamonds: 0,
-      highestWave: 0,
+      bestStageTimeMs: 0,
       selectedHeroId: DEFAULT_HERO_ID,
       selectedStageId: DEFAULT_STAGE_ID,
       selectedDifficulty: DEFAULT_DIFFICULTY,
@@ -198,7 +198,7 @@ export class PlayerStateService {
       gold: state.gold,
       diamonds: state.diamonds,
       materials: await this.materialCounts(executor, accountId),
-      highestWave: state.highestWave,
+      bestStageTimeMs: state.bestStageTimeMs,
       selectedHeroId: state.selectedHeroId,
       selectedStageId: state.selectedStageId,
       selectedDifficulty: state.selectedDifficulty,

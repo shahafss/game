@@ -39,7 +39,15 @@ export const buildSeedRunSnapshot = (overrides: Partial<MidRunSnapshot> = {}): M
   currentLevel: 2,
   collectedGold: 100,
   activeUpgrades: ["sharper_strikes"],
-  currentWave: 2,
+  // 0 keeps the seed consistent with spawnedRegular: 0. A later stage time with no spawns recorded
+  // makes the resumed run catch up with hundreds of due enemies on top of the hero at once.
+  stageTimeMs: 0,
+  phase: { kind: "playing" },
+  bossIndex: 0,
+  bossesKilled: 0,
+  kills: 0,
+  firedEventCount: 0,
+  spawnedRegular: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -51,7 +59,7 @@ export const buildSeedRunSnapshot = (overrides: Partial<MidRunSnapshot> = {}): M
     dropChance: [51, 52, 53, 54],
   },
   nextGearDropIndex: 0,
-  nextEliteDropIndex: 0,
+  nextMiniChestIndex: 0,
   nextChestIndex: 0,
   ...overrides,
 })

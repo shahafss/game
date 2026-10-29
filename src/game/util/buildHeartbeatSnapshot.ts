@@ -1,4 +1,5 @@
 import type {
+  ChestKind,
   MidRunSnapshot,
   EnemySnapshot,
   GearDropKind,
@@ -7,9 +8,10 @@ import type {
   StoneMaterial,
   RunLootSnapshot,
 } from "@/types/save"
-import type { EnemyArchetype } from "@/data/waves.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
+import { SNAPSHOT_MAX_GEMS, SNAPSHOT_MAX_REGULAR_ENEMIES } from "@/data/crowd.config"
 import type { StageId } from "@/types/ids"
-import type { Difficulty } from "@/types/stages"
+import type { Difficulty, StagePhase } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { Item } from "@/types/item"
 
@@ -37,10 +39,24 @@ export interface HeartbeatSnapshotContext {
     getPendingChoiceKeys(): string[] | null
   }
 
-  spawner: {
-    currentWave: number
-    spawnedInWave: number
+  /** The stage clock and the regular stream position (feature 015). */
+  stageDir: {
+    stageTimeMs: number
+    phase: StagePhase
+    bossIndex: number
+    bossesKilled: number
+    spawnedRegular: number
   }
+
+  /** Where the arena is; saved with a boss fight so a resume can close it again. */
+  arena: {
+    centreX: number
+    centreY: number
+  }
+
+  /** Kills of the run (display only) and the timeline events fired so far. */
+  kills: number
+  firedEventCount: number
 
   enemies: {
     all: ReadonlyArray<{
@@ -59,7 +75,6 @@ export interface HeartbeatSnapshotContext {
   gearDrops: {
     getDropIndices(): {
       nextGearDropIndex: number
-      nextEliteDropIndex: number
       nextStoneDropIndex: number
       nextPurityDropIndex: number
       nextScrollDropIndex: number
@@ -71,7 +86,7 @@ export interface HeartbeatSnapshotContext {
         y: number,
         dropKind: GearDropKind,
         dropIndex: number,
-        wave: number
+        stageTimeMs: number
       ) => void
     ): void
     forEachAliveStoneDrop(
@@ -81,18 +96,25 @@ export interface HeartbeatSnapshotContext {
         y: number,
         dropKind: StoneDropKind,
         dropIndex: number,
-        wave: number
+        stageTimeMs: number
       ) => void
     ): void
     forEachAliveScrollDrop(
-      cb: (x: number, y: number, dropIndex: number, wave: number) => void
+      cb: (x: number, y: number, dropIndex: number, stageTimeMs: number) => void
     ): void
   }
 
   bossDir: {
     getNextChestIndex(): number
+    getNextMiniChestIndex(): number
     forEachAliveChest(
-      cb: (x: number, y: number, chestIndex: number, wave: number) => void
+      cb: (
+        x: number,
+        y: number,
+        chestIndex: number,
+        stageTimeMs: number,
+        chestKind: ChestKind
+      ) => void
     ): void
     forEachAliveBoss(cb: (x: number, y: number, hp: number) => void): void
   }
@@ -107,18 +129,113 @@ export interface HeartbeatSnapshotContext {
 }
 
 /**
+ * Reusable buffers of the nearest-enemy selection (feature 015 T030, research R12), so a heartbeat
+ * allocates no index or distance array. `distances` is indexed like `enemies.all`; `order` lists
+ * the candidate indices. Both grow only when the pool is larger than the capacity given.
+ */
+export interface SnapshotScratch {
+  distances: Float64Array
+  order: Int32Array
+}
+
+export const createSnapshotScratch = (capacity: number): SnapshotScratch => ({
+  distances: new Float64Array(capacity),
+  order: new Int32Array(capacity),
+})
+
+/** What a snapshot keeps. Tests pass small values; the game uses the crowd.config constants. */
+export interface SnapshotLimits {
+  maxRegularEnemies: number
+  maxGems: number
+  scratch?: SnapshotScratch
+}
+
+const sharedScratch = createSnapshotScratch(0)
+
+const DEFAULT_LIMITS: SnapshotLimits = {
+  maxRegularEnemies: SNAPSHOT_MAX_REGULAR_ENEMIES,
+  maxGems: SNAPSHOT_MAX_GEMS,
+}
+
+/**
+ * Quickselect: reorders `order[0, count)` so the first `keep` entries have the smallest
+ * `distances[...]`. In place, no allocation.
+ */
+const selectNearest = (
+  order: Int32Array,
+  distances: Float64Array,
+  count: number,
+  keep: number
+): void => {
+  const target = keep - 1
+  let low = 0
+  let high = count - 1
+  while (low < high) {
+    const pivot = distances[order[(low + high) >> 1]]
+    let left = low
+    let right = high
+    while (left <= right) {
+      while (distances[order[left]] < pivot) left++
+      while (distances[order[right]] > pivot) right--
+      if (left <= right) {
+        const swapped = order[left]
+        order[left] = order[right]
+        order[right] = swapped
+        left++
+        right--
+      }
+    }
+    if (target <= right) high = right
+    else if (target >= left) low = left
+    else return
+  }
+}
+
+/**
  * Pure function that builds a MidRunSnapshot from a snapshot context.
  * Extracted from RunScene.saveHeartbeatSnapshot so it can be unit-tested
  * in isolation without booting a real Phaser scene.
  * Bosses live in BossDirector's own pool, so they are appended to `enemies` (archetype "boss")
  * after the regular enemies.
+ *
+ * Size caps (FR-040): at most `maxRegularEnemies` regular enemies are saved, nearest to the hero
+ * first (selection runs only when more are alive); every mini-boss and boss is always saved. At
+ * most `maxGems` gems are saved; the XP of the rest is summed into the last saved gem.
  */
-export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSnapshot => {
+export const buildHeartbeatSnapshot = (
+  ctx: HeartbeatSnapshotContext,
+  limits: SnapshotLimits = DEFAULT_LIMITS
+): MidRunSnapshot => {
   const enemies: EnemySnapshot[] = []
   const allEnemies = ctx.enemies.all
+  const heroPosition = ctx.player.getWorldPosition()
+
+  let aliveRegularCount = 0
   for (let i = 0; i < allEnemies.length; i++) {
     const enemy = allEnemies[i]
-    if (!enemy.alive) continue
+    if (enemy.alive && !enemy.isElite) aliveRegularCount++
+  }
+  const mustSelect = aliveRegularCount > limits.maxRegularEnemies
+
+  const scratch = limits.scratch ?? sharedScratch
+  let candidateCount = 0
+  if (mustSelect) {
+    if (scratch.order.length < allEnemies.length) {
+      scratch.order = new Int32Array(allEnemies.length)
+      scratch.distances = new Float64Array(allEnemies.length)
+    }
+    for (let i = 0; i < allEnemies.length; i++) {
+      const enemy = allEnemies[i]
+      if (!enemy.alive || enemy.isElite) continue
+      const offsetX = enemy.sprite.x - heroPosition.x
+      const offsetY = enemy.sprite.y - heroPosition.y
+      scratch.distances[i] = offsetX * offsetX + offsetY * offsetY
+      scratch.order[candidateCount++] = i
+    }
+    selectNearest(scratch.order, scratch.distances, candidateCount, limits.maxRegularEnemies)
+  }
+
+  const pushEnemy = (enemy: (typeof allEnemies)[number]): void => {
     enemies.push({
       archetypeId: enemy.archetypeId as EnemyArchetype,
       isElite: enemy.isElite,
@@ -127,43 +244,74 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
       hp: enemy.hp,
     })
   }
+  for (let i = 0; i < allEnemies.length; i++) {
+    const enemy = allEnemies[i]
+    if (!enemy.alive) continue
+    // Mini-bosses always; regular enemies here only when no selection is needed.
+    if (enemy.isElite || !mustSelect) pushEnemy(enemy)
+  }
+  if (mustSelect) {
+    for (let i = 0; i < limits.maxRegularEnemies; i++) pushEnemy(allEnemies[scratch.order[i]])
+  }
 
   ctx.bossDir.forEachAliveBoss((x, y, hp) => {
     enemies.push({ archetypeId: "boss", isElite: false, x, y, hp })
   })
 
   const loot: LootSnapshot[] = []
+  let savedGemCount = 0
+  const lastSavedGem: { entry: { value: number } | null } = { entry: null }
   ctx.xpSystem.forEachAliveGem((x, y, value) => {
-    loot.push({ type: "xp", value, x, y })
+    if (savedGemCount >= limits.maxGems) {
+      // Over the cap: the XP is not lost, it joins the last saved gem (R12).
+      if (lastSavedGem.entry) lastSavedGem.entry.value += value
+      return
+    }
+    const gem = { type: "xp" as const, value, x, y }
+    loot.push(gem)
+    lastSavedGem.entry = gem
+    savedGemCount++
   })
-  ctx.gearDrops.forEachAliveDrop((item, x, y, dropKind, dropIndex, wave) => {
-    loot.push({ type: "gear", item, x, y, dropKind, dropIndex, wave })
+  ctx.gearDrops.forEachAliveDrop((item, x, y, dropKind, dropIndex, stageTimeMs) => {
+    loot.push({ type: "gear", item, x, y, dropKind, dropIndex, stageTimeMs })
   })
-  ctx.gearDrops.forEachAliveStoneDrop((material, x, y, _dropKind, dropIndex, wave) => {
-    loot.push({ type: "stone", material, x, y, dropIndex, wave })
+  ctx.gearDrops.forEachAliveStoneDrop((material, x, y, _dropKind, dropIndex, stageTimeMs) => {
+    loot.push({ type: "stone", material, x, y, dropIndex, stageTimeMs })
   })
-  ctx.gearDrops.forEachAliveScrollDrop((x, y, dropIndex, wave) => {
-    loot.push({ type: "scroll", dropIndex, wave, x, y })
+  ctx.gearDrops.forEachAliveScrollDrop((x, y, dropIndex, stageTimeMs) => {
+    loot.push({ type: "scroll", dropIndex, stageTimeMs, x, y })
   })
-  ctx.bossDir.forEachAliveChest((x, y, chestIndex, wave) => {
-    loot.push({ type: "chest", x, y, chestIndex, wave })
+  ctx.bossDir.forEachAliveChest((x, y, chestIndex, stageTimeMs, chestKind) => {
+    loot.push({ type: "chest", x, y, chestIndex, stageTimeMs, chestKind })
   })
 
-  const playerPos = ctx.player.getWorldPosition()
   const dropIndices = ctx.gearDrops.getDropIndices()
 
   return {
     stageId: ctx.stageId,
     difficulty: ctx.difficulty,
     elapsedTime: ctx.elapsedTime,
-    heroPosition: { x: playerPos.x, y: playerPos.y },
+    heroPosition: { x: heroPosition.x, y: heroPosition.y },
     currentHp: ctx.player.hp,
     currentXp: ctx.levelUpDir.getCurrentXp(),
     currentLevel: ctx.levelUpDir.getCurrentLevel(),
     collectedGold: ctx.runGold,
     activeUpgrades: ctx.levelUpDir.getActiveUpgradesSnapshot(),
-    currentWave: ctx.spawner.currentWave,
-    spawnedThisWave: ctx.spawner.spawnedInWave,
+    stageTimeMs: ctx.stageDir.stageTimeMs,
+    phase:
+      ctx.stageDir.phase === "bossFight"
+        ? {
+            kind: "bossFight",
+            bossIndex: ctx.stageDir.bossIndex as 1 | 2 | 3,
+            arenaX: ctx.arena.centreX,
+            arenaY: ctx.arena.centreY,
+          }
+        : { kind: "playing" },
+    bossIndex: ctx.stageDir.bossIndex,
+    bossesKilled: ctx.stageDir.bossesKilled,
+    kills: ctx.kills,
+    firedEventCount: ctx.firedEventCount,
+    spawnedRegular: ctx.stageDir.spawnedRegular,
     enemies,
     loot,
     pendingLevelUpChoices: ctx.levelUpDir.getPendingChoiceKeys(),
@@ -171,7 +319,7 @@ export const buildHeartbeatSnapshot = (ctx: HeartbeatSnapshotContext): MidRunSna
     collectedLoot: ctx.ledger.toSnapshot(),
     rngState: ctx.runRandom.snapshot(),
     nextGearDropIndex: dropIndices.nextGearDropIndex,
-    nextEliteDropIndex: dropIndices.nextEliteDropIndex,
+    nextMiniChestIndex: ctx.bossDir.getNextMiniChestIndex(),
     nextChestIndex: ctx.bossDir.getNextChestIndex(),
     nextStoneDropIndex: dropIndices.nextStoneDropIndex,
     nextPurityDropIndex: dropIndices.nextPurityDropIndex,

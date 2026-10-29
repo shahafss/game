@@ -1,4 +1,4 @@
-import { defineComponent, ref, onMounted } from "vue"
+import { defineComponent, ref, onMounted, onBeforeUnmount } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import {
@@ -12,6 +12,12 @@ import {
   rarityPalette,
 } from "@/styles/tokens"
 import type { SkillCard } from "@/types/skills"
+
+/**
+ * Entrance delay of the level-up cards (FR-030): the XP bar flashes for this long first, and a
+ * stray tap during the flash cannot pick a card.
+ */
+export const LEVEL_UP_FLASH_MS = 250
 
 /**
  * LevelUpModal — appears as a full-screen overlay when `run:levelup-offer`
@@ -30,12 +36,27 @@ export const LevelUpModal = defineComponent({
     const cards = ref<SkillCard[]>([])
     const hoveredKey = ref<string | null>(null)
 
+    let entranceTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearEntranceTimer = (): void => {
+      if (entranceTimer === null) return
+      clearTimeout(entranceTimer)
+      entranceTimer = null
+    }
+
     onMounted(() => {
       bridge.on("run:levelup-offer", (event) => {
+        // The cards show up after the flash; a newer offer restarts the wait.
+        clearEntranceTimer()
         cards.value = event.cards
-        visible.value = true
+        entranceTimer = setTimeout(() => {
+          entranceTimer = null
+          visible.value = true
+        }, LEVEL_UP_FLASH_MS)
       })
     })
+
+    onBeforeUnmount(clearEntranceTimer)
 
     const handlePick = (cardKey: string): void => {
       visible.value = false

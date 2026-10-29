@@ -85,11 +85,14 @@ export const HomeView = defineComponent({
 
           <AccountButton />
 
-          <div class={heroSelectCarouselContainerStyle}>
-            <HeroSelectCarousel />
-          </div>
-          <div class={stageCarouselContainerStyle}>
-            <StageCarousel onViewedStageChange={handleViewedStageChange} />
+          {/* The content scrolls when it is taller than the room; Start Battle stays pinned below. */}
+          <div class={contentStyle} data-testid="home-content">
+            <div class={heroSelectCarouselContainerStyle}>
+              <HeroSelectCarousel />
+            </div>
+            <div class={stageCarouselContainerStyle}>
+              <StageCarousel onViewedStageChange={handleViewedStageChange} />
+            </div>
           </div>
           <div class={startWrapStyle}>
             {startError.value !== null && (
@@ -138,12 +141,30 @@ const containerStyle = css({
   position: "relative",
 })
 
+const contentStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  // flex-start plus auto margins on the children: centred when there is room, and the top stays
+  // reachable when the content overflows (space-around would push it above the scroll start).
+  justifyContent: "flex-start",
+  gap: spacing.sm,
+  flex: "1 1 auto",
+  minHeight: 0,
+  width: "100%",
+  overflowY: "auto",
+  overscrollBehavior: "contain",
+})
+
 const stageCarouselContainerStyle = css({
+  marginTop: "auto",
+  marginBottom: "auto",
   width: "100%",
   maxWidth: "26rem",
 })
 
 const heroSelectCarouselContainerStyle = css({
+  marginTop: "auto",
   width: "100%",
 })
 
@@ -161,6 +182,8 @@ const startWrapStyle = css({
   alignItems: "center",
   gap: spacing.sm,
   width: "100%",
+  flexShrink: 0,
+  paddingTop: spacing.sm,
   paddingBottom: spacing.sm,
 })
 
@@ -183,6 +206,8 @@ const startBtnStyle = (enabled: boolean) =>
     boxShadow: enabled ? shadow.glow("rgba(212,165,72,0.5)") : "none",
     transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
     minWidth: "12.5rem",
+    minHeight: "2.75rem",
+    flexShrink: 0,
     "&:hover:not(:disabled)": {
       transform: "translateY(-0.125rem)",
       boxShadow: shadow.glow("rgba(212,165,72,0.7)"),

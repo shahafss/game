@@ -163,7 +163,7 @@ class PhaserBridge {
       difficulty: event.difficulty,
       seed: event.seed,
       materialFactor: event.materialFactor,
-      waveCount: stage?.waveCount,
+      stageLengthMs: stage?.stageLengthMs,
       resumeSnapshot: event.resumeSnapshot,
       equippedWeapon: event.equippedWeapon,
     }
@@ -171,7 +171,7 @@ class PhaserBridge {
     console.log("PHASER: Bridge startRun", {
       stageId: data.stageId,
       difficulty: data.difficulty,
-      waveCount: data.waveCount,
+      stageLengthMs: data.stageLengthMs,
       stageFound: !!stage,
       isResume: !!data.resumeSnapshot,
     })

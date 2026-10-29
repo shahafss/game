@@ -459,7 +459,7 @@ describe("dev tools", () => {
         expect(equip.status, JSON.stringify(equip.body)).toBe(200)
         const afterEquip = (equip.body as PlayerActionResponse).state
         const dev = await startRun(true)
-        const claim = await post(`/runs/${dev.runId}/claims`, { kind: "gear", index: 0, wave: 1 })
+        const claim = await post(`/runs/${dev.runId}/claims`, { kind: "gear", index: 0, stageTimeMs: 0 })
         expect(claim.status, JSON.stringify(claim.body)).toBe(200)
         const ledgerBefore = await ledgerRows()
         const itemIds = (await testApp.db.select().from(items)).map((row) => row.id)

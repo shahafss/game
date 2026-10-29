@@ -26,7 +26,13 @@ const snapshot: MidRunSnapshot = {
   currentLevel: 1,
   collectedGold: 0,
   activeUpgrades: [],
-  currentWave: 1,
+  stageTimeMs: 0,
+  phase: { kind: "playing" },
+  bossIndex: 0,
+  bossesKilled: 0,
+  kills: 0,
+  firedEventCount: 0,
+  spawnedRegular: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -45,7 +51,7 @@ describe("createLootCollectedHandler", () => {
     const deps = makeDeps(true)
     const item = makeItem("a")
 
-    createLootCollectedHandler(deps)({ claims: [{ kind: "gear", index: 2, wave: 5 }], items: [item], gold: 5, diamonds: 1 })
+    createLootCollectedHandler(deps)({ claims: [{ kind: "gear", index: 2, stageTimeMs: 5_000 }], items: [item], gold: 5, diamonds: 1 })
 
     expect(deps.ledger.recordItem).toHaveBeenCalledWith(item)
     expect(deps.ledger.recordCurrency).toHaveBeenCalledWith(5, 1)
@@ -54,7 +60,7 @@ describe("createLootCollectedHandler", () => {
     expect(deps.ledger.recordCurrency.mock.invocationCallOrder[0]).toBeLessThan(buildOrder)
     expect(deps.emit).toHaveBeenCalledTimes(1)
     expect(deps.emit).toHaveBeenCalledWith({
-      claims: [{ kind: "gear", index: 2, wave: 5 }],
+      claims: [{ kind: "gear", index: 2, stageTimeMs: 5_000 }],
       items: [item],
       gold: 5,
       diamonds: 1,
@@ -85,8 +91,8 @@ describe("createLootCollectedHandler", () => {
   it("emits the claim list as a copy, and an empty list when the report has no claims", () => {
     const deps = makeDeps(true)
     const claims = [
-      { kind: "chest", index: 0, wave: 10 },
-      { kind: "elite", index: 1, wave: 11 },
+      { kind: "chest", index: 0, stageTimeMs: 10_000 },
+      { kind: "miniChest", index: 1, stageTimeMs: 11_000 },
     ] as const
 
     createLootCollectedHandler(deps)({ claims: [...claims], items: [], gold: 90, diamonds: 3 })
@@ -124,7 +130,7 @@ describe("createLootCollectedHandler materials", () => {
     const deps = makeDeps(true)
 
     createLootCollectedHandler(deps)({
-      claims: [{ kind: "stone", index: 0, wave: 3 }],
+      claims: [{ kind: "stone", index: 0, stageTimeMs: 3_000 }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -136,7 +142,7 @@ describe("createLootCollectedHandler materials", () => {
       deps.buildSnapshot.mock.invocationCallOrder[0]
     )
     expect(deps.emit).toHaveBeenCalledWith({
-      claims: [{ kind: "stone", index: 0, wave: 3 }],
+      claims: [{ kind: "stone", index: 0, stageTimeMs: 3_000 }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -149,7 +155,7 @@ describe("createLootCollectedHandler materials", () => {
     const deps = makeDeps(true)
 
     createLootCollectedHandler(deps)({
-      claims: [{ kind: "scroll", index: 2, wave: 5 }],
+      claims: [{ kind: "scroll", index: 2, stageTimeMs: 5_000 }],
       items: [],
       gold: 0,
       diamonds: 0,
@@ -186,7 +192,7 @@ describe("createLootCollectedHandler materials", () => {
     const deps = makeDeps(false)
 
     createLootCollectedHandler(deps)({
-      claims: [{ kind: "stone", index: 0, wave: 3 }],
+      claims: [{ kind: "stone", index: 0, stageTimeMs: 3_000 }],
       items: [],
       gold: 0,
       diamonds: 0,

@@ -207,7 +207,7 @@ describe("POST /auth/account/delete", () => {
         runId: run.id,
         kind: "gear",
         claimKey: 0,
-        wave: 1,
+        stageTimeMs: 0,
         accountId,
         granted: { itemIds: [], gold: 0, diamonds: 0 },
         createdAt: time.clock(),

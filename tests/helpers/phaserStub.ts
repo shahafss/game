@@ -109,6 +109,7 @@ const createGraphicsStub = () => ({
   setDepth: vi.fn().mockReturnThis(),
   setAlpha: vi.fn().mockReturnThis(),
   setPosition: vi.fn().mockReturnThis(),
+  setVisible: vi.fn().mockReturnThis(),
   destroy: vi.fn(),
 })
 

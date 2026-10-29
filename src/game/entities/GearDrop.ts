@@ -108,7 +108,7 @@ export class GearDrop implements Poolable {
   /** What the server must be told when this drop is picked up (a chest spill: nothing). */
   dropKind: GearDropKind = "gear"
   dropIndex = 0
-  wave = 1
+  stageTimeMs = 0
   /** Homing speed in px/s while pulled. */
   pullSpeed = LOOT_MAGNET_SPEED
   /** Where a spilling drop will land; read by the snapshot iterator while it flies. */
@@ -142,7 +142,7 @@ export class GearDrop implements Poolable {
     this.item = item
     this.dropKind = identity.dropKind
     this.dropIndex = identity.dropIndex
-    this.wave = identity.wave
+    this.stageTimeMs = identity.stageTimeMs
     this.pullSpeed = LOOT_MAGNET_SPEED
     this.landingX = x
     this.landingY = y

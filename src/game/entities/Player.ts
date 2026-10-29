@@ -1,4 +1,6 @@
 import * as Phaser from "phaser"
+import { HERO_BODY_RADIUS } from "@/data/crowd.config"
+import { heroBodyOffsetX } from "@/data/crowdSeparation.rules"
 import type { CharacterStats, StatBlock } from "@/types/character"
 import type { Item, WeaponType } from "@/types/item"
 import {
@@ -31,7 +33,21 @@ const HERO_AURA_Y = -4
 
 // Tight torso-only hitbox — the player should not take damage from enemies
 // grazing their visual "edge".  13 px ≈ the warrior's chest/belt region.
-const BODY_RADIUS = 13
+/** The hero's body radius in px (the arena keeps the hero's centre this far inside its wall). */
+export const PLAYER_BODY_RADIUS = HERO_BODY_RADIUS
+const BODY_RADIUS = PLAYER_BODY_RADIUS
+
+/**
+ * Sets up the hero's circle body. The offset follows the facing (see heroBodyOffsetX); it starts
+ * facing right and `Player.move` updates it where the container flips.
+ */
+export const configureHeroBody = (
+  body: Pick<Phaser.Physics.Arcade.Body, "setCircle" | "setAllowGravity" | "setImmovable">
+): void => {
+  body.setCircle(BODY_RADIUS, heroBodyOffsetX(BODY_RADIUS, 1), 0)
+  body.setAllowGravity(false)
+  body.setImmovable(true)
+}
 
 /**
  * Maps the WeaponType discriminator to the Phaser texture key loaded in
@@ -158,10 +174,7 @@ export class Player {
     this.container.setDepth(10)
     this.container.setSize(BODY_RADIUS * 2, BODY_RADIUS * 2)
     scene.physics.add.existing(this.container)
-    const body = this.container.body as Phaser.Physics.Arcade.Body
-    body.setCircle(BODY_RADIUS, -BODY_RADIUS, -BODY_RADIUS)
-    body.setAllowGravity(false)
-    body.setImmovable(true)
+    configureHeroBody(this.container.body as Phaser.Physics.Arcade.Body)
 
     // Equipped-weapon paper-doll sprite. Appended LAST so it renders above
     // the body/armor/head primitives but below any HUD (HUD lives outside
@@ -219,6 +232,8 @@ export class Player {
     if (vector.x !== 0) {
       this.facingX = vector.x >= 0 ? 1 : -1
       this.container.scaleX = this.facingX
+      const body = this.container.body as Phaser.Physics.Arcade.Body | null
+      if (body) body.offset.x = heroBodyOffsetX(BODY_RADIUS, this.facingX)
     }
 
     if (moving) {

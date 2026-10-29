@@ -159,14 +159,18 @@ describe("the ladder (ties allowed)", () => {
   })
 })
 
+// Feature 015 T010: "feature 015: waves replaced by stage time". The chest chance reads the boss
+// index (1, 2, 3) where it read the wave (10, 20, 30); the values are the same.
 describe("chestGearChance", () => {
-  it("is 25% on wave 10, 50% on 20, 75% on 30, 25% on non-boss waves, never above 1", () => {
-    expect(chestGearChance(10)).toBe(0.25)
-    expect(chestGearChance(20)).toBe(0.5)
-    expect(chestGearChance(30)).toBe(0.75)
+  it("is 25% for boss 1, 50% for boss 2, 75% for boss 3, and never above 1", () => {
     expect(chestGearChance(1)).toBe(0.25)
-    expect(chestGearChance(15)).toBe(0.25)
-    for (let wave = 1; wave <= 500; wave++) expect(chestGearChance(wave)).toBeLessThanOrEqual(1)
+    expect(chestGearChance(2)).toBe(0.5)
+    expect(chestGearChance(3)).toBe(0.75)
+    expect(chestGearChance(0)).toBe(0.25)
+    expect(chestGearChance(4)).toBe(1)
+    for (let bossIndex = 0; bossIndex <= 500; bossIndex++) {
+      expect(chestGearChance(bossIndex)).toBeLessThanOrEqual(1)
+    }
   })
 })
 

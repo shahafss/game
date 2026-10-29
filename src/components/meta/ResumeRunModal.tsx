@@ -4,14 +4,8 @@ import { useGameState } from "@/composables/useGameState"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { resumeRun, surrenderRun } from "@/composables/useRunSync"
 import { getSkillDefinition } from "@/data/skills.catalog"
+import { formatStageTime } from "@/data/stageClock.rules"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
-
-const formatElapsed = (ms: number): string => {
-  const totalSeconds = Math.floor(ms / 1000)
-  const minutes = Math.floor(totalSeconds / 60)
-  const seconds = totalSeconds % 60
-  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-}
 
 export const ResumeRunModal = defineComponent({
   name: "ResumeRunModal",
@@ -34,7 +28,7 @@ export const ResumeRunModal = defineComponent({
       }
     }
 
-    // The server grants the collected gold and the wave XP; this dialog grants nothing.
+    // The server grants the collected gold and the stage-time XP; this dialog grants nothing.
     const handleSurrender = async (): Promise<void> => {
       if (busy.value) return
       busy.value = true
@@ -69,8 +63,8 @@ export const ResumeRunModal = defineComponent({
 
             <div class={statsGridStyle}>
               <div class={statItemStyle}>
-                <span class={statLabelStyle}>Wave</span>
-                <span class={statValueStyle}>{activeRun.currentWave}</span>
+                <span class={statLabelStyle}>Time</span>
+                <span class={statValueStyle}>{formatStageTime(activeRun.stageTimeMs)}</span>
               </div>
               <div class={statItemStyle}>
                 <span class={statLabelStyle}>Level</span>
@@ -83,8 +77,8 @@ export const ResumeRunModal = defineComponent({
                 </span>
               </div>
               <div class={statItemStyle}>
-                <span class={statLabelStyle}>Time</span>
-                <span class={statValueStyle}>{formatElapsed(activeRun.elapsedTime)}</span>
+                <span class={statLabelStyle}>Kills</span>
+                <span class={statValueStyle}>{activeRun.kills}</span>
               </div>
             </div>
 

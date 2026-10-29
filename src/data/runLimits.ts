@@ -1,84 +1,79 @@
-// Run plausibility limits (feature 007, research R5; feature 013, research R7). Pure: they read
-// only the wave rules, the stage list and the archetype gold values, so the server checks claims
-// and end reports against the same numbers the game plays with. Nothing here depends on what a
-// player does in a run.
+// Run plausibility limits (feature 007, research R5; feature 015, research R7). Pure: they read
+// only the spawn schedule, the timeline, the stage list and the archetype gold values, so the
+// server checks claims and end reports against the same numbers the game plays with. Nothing here
+// depends on what a player does in a run.
 //
-// "Wave" always means the wave the player is on (SpawnDirector.currentWave). Every limit reads the
-// run's own stage: its wave count, its enemy counts and its bosses.
+// `t` is the stage time in ms of the run (the game clock, which stops during boss fights). Every
+// limit reads the run's own stage: its schedule, its events and its bosses.
 import { gearDropChance } from "@/data/loot.rules"
-import { materialDropChance, materialDropScales, stageWaveTable } from "@/data/materialDrops.rules"
-import { getStageById, stageNumberOf } from "@/data/stages.config"
-import {
-  BREAK_DURATION_MS,
-  ENEMY_ARCHETYPE_STATS,
-  MAX_BATCH,
-  effectiveWaveDefinition,
-} from "@/data/waves.config"
+import { materialDropChance, materialDropScales } from "@/data/materialDrops.rules"
+import { ENEMY_ARCHETYPE_STATS, goldTimeScale } from "@/data/enemies.config"
+import { compositionAt, scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
+import { bossesReachedBy, stageNumberOf } from "@/data/stages.config"
+import { eventEnemiesBy, miniBossesBy } from "@/data/timeline.rules"
 import type { StageId } from "@/types/ids"
 import type { DropMaterialKind } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
-/** Frame timing and tick granularity let a fast player beat the spawn clock by up to 20%. */
-const TIMING_TOLERANCE = 0.8
+/**
+ * The largest stage time a report or claim may carry, in ms (one day). Only a sanity bound for
+ * validation; the plausibility limits below are the real check.
+ */
+export const MAX_STAGE_TIME_MS = 86_400_000
+
+/**
+ * Stage time may exceed the server's wall time since the run started by at most 2% + 3 s. The
+ * game's stage time only runs while the game runs, so honest runs are always below the wall time.
+ */
+export const STAGE_TIME_TOLERANCE = { ratio: 1.02, flatMs: 3_000 } as const
 /** Per-kill gold is rounded, so the cap carries 25% of room. */
 const GOLD_TOLERANCE = 1.25
-const GOLD_GROWTH_PER_WAVE = 1.08
 /** Drop counts may exceed their mean by this many standard deviations... */
 const DROP_STANDARD_DEVIATIONS = 4
 /** ...plus this flat allowance for short runs. */
 const DROP_FLAT_ALLOWANCE = 3
 
-/** How long the wave takes to finish spawning: one batch per interval. */
-export const spawnTimeMs = (stageNumber: number, wave: number, difficulty: Difficulty): number => {
-  const definition = effectiveWaveDefinition(stageNumber, wave, difficulty)
-  return Math.ceil(definition.quantity / MAX_BATCH) * definition.spawnIntervalMs
-}
+/** The most stage time a run can have after `elapsedMs` of wall time since it started. */
+export const maxStageTimeFor = (elapsedMs: number): number =>
+  elapsedMs * STAGE_TIME_TOLERANCE.ratio + STAGE_TIME_TOLERANCE.flatMs
 
-/** The earliest, in ms since the run started, that a player can be on `targetWave`. */
-export const minMsToReachWave = (
-  stageId: StageId,
+/** The most regular enemies a run can have killed by stage time `t`: every scheduled one. */
+export const maxRegularKillsBy = (
+  stageNumber: number,
   difficulty: Difficulty,
-  targetWave: number
-): number => {
-  const stageNumber = stageNumberOf(stageId)
-  let totalMs = 0
-  for (let wave = 1; wave < targetWave; wave++) {
-    totalMs += spawnTimeMs(stageNumber, wave, difficulty) + BREAK_DURATION_MS
-  }
-  return TIMING_TOLERANCE * totalMs
-}
-
-/** The earliest a run can be won: on the last wave, and its enemies all spawned. */
-export const minMsForVictory = (stageId: StageId, difficulty: Difficulty): number => {
-  const stage = getStageById(stageId)
-  if (!stage) throw new Error(`Unknown stage ${stageId}`)
-  return (
-    minMsToReachWave(stageId, difficulty, stage.waveCount) +
-    TIMING_TOLERANCE * spawnTimeMs(stage.stageNumber, stage.waveCount, difficulty)
-  )
-}
+  stageTimeMs: number
+): number =>
+  scheduledSpawnsBy(stageNumber, difficulty, stageTimeMs) +
+  eventEnemiesBy(stageNumber, difficulty, stageTimeMs)
 
 /**
- * The most kill gold a run can have earned by `upToWave` (every enemy as valuable as it can be).
- * Bosses are no longer in the composition, so each boss's gold is added on its own.
+ * The most kill gold a run can have earned by stage time `t` (every enemy as valuable as it can
+ * be, killed as late as `t`): regular kills at the best gold value of the mix, mini-bosses at the
+ * elite value, and every boss reached at the end-of-stage gold scale, times the tolerance. It is
+ * an upper bound because the mix and the gold scale only grow with time.
  */
 export const maxKillGold = (
   stageId: StageId,
   difficulty: Difficulty,
-  upToWave: number
+  stageTimeMs: number
 ): number => {
   const stageNumber = stageNumberOf(stageId)
-  let totalGold = 0
-  for (let wave = 1; wave <= upToWave; wave++) {
-    const definition = effectiveWaveDefinition(stageNumber, wave, difficulty)
-    const bestGoldValue = Math.max(
-      ...definition.composition.map((entry) => ENEMY_ARCHETYPE_STATS[entry.archetype].goldValue)
-    )
-    const waveGrowth = Math.pow(GOLD_GROWTH_PER_WAVE, wave - 1)
-    totalGold += definition.quantity * bestGoldValue * waveGrowth
-    totalGold += definition.bossCount * ENEMY_ARCHETYPE_STATS.boss.goldValue * waveGrowth
+  const goldScale = goldTimeScale(stageNumber, stageTimeMs)
+  let bestGoldValue = 0
+  for (const entry of compositionAt(stageNumber, stageTimeMs)) {
+    bestGoldValue = Math.max(bestGoldValue, ENEMY_ARCHETYPE_STATS[entry.archetype].goldValue)
   }
-  return totalGold * GOLD_TOLERANCE
+  const regularGold =
+    maxRegularKillsBy(stageNumber, difficulty, stageTimeMs) * bestGoldValue * goldScale
+  const miniBossGold =
+    miniBossesBy(stageNumber, difficulty, stageTimeMs) *
+    ENEMY_ARCHETYPE_STATS.elite.goldValue *
+    goldScale
+  const bossGold =
+    bossesReachedBy(stageNumber, stageTimeMs) *
+    ENEMY_ARCHETYPE_STATS.boss.goldValue *
+    goldTimeScale(stageNumber, Number.POSITIVE_INFINITY)
+  return (regularGold + miniBossGold + bossGold) * GOLD_TOLERANCE
 }
 
 /** The most drops `kills` rolls of chance `chance` give, almost surely (mean + 4 deviations + 3). */
@@ -87,112 +82,76 @@ const dropLimit = (kills: number, chance: number): number =>
   DROP_STANDARD_DEVIATIONS * Math.sqrt(kills * chance * (1 - chance)) +
   DROP_FLAT_ALLOWANCE
 
-/** Most regular gear drops by `upToWave`: every non-boss kill counts, a boss wave's company too. */
+/** Most regular gear drops by stage time `t`: every scheduled kill counts. */
 export const maxGearDrops = (
   stageId: StageId,
   difficulty: Difficulty,
-  upToWave: number
+  stageTimeMs: number
 ): number => {
   const stageNumber = stageNumberOf(stageId)
-  let kills = 0
-  for (let wave = 1; wave <= upToWave; wave++) {
-    kills += effectiveWaveDefinition(stageNumber, wave, difficulty).quantity
-  }
-  return dropLimit(kills, gearDropChance(false, difficulty, stageNumber))
-}
-
-/** Most elite drops by `upToWave`: only elite waves count, every enemy of one as an elite. */
-export const maxEliteDrops = (
-  stageId: StageId,
-  difficulty: Difficulty,
-  upToWave: number
-): number => {
-  const stageNumber = stageNumberOf(stageId)
-  let kills = 0
-  for (let wave = 1; wave <= upToWave; wave++) {
-    const definition = effectiveWaveDefinition(stageNumber, wave, difficulty)
-    if (definition.isEliteWave) kills += definition.quantity
-  }
-  return dropLimit(kills, gearDropChance(true, difficulty, stageNumber))
+  return dropLimit(
+    maxRegularKillsBy(stageNumber, difficulty, stageTimeMs),
+    gearDropChance(false, difficulty, stageNumber)
+  )
 }
 
 /**
- * Most drops of one material kind by `upToWave` (feature 011, research R6; feature 012, R9): the
- * gear limit's formula (mean + 4 deviations + 3), with every non-boss enemy of a wave counted at
- * the wave's highest chance of the run's scales (an elite wave counts every enemy as an elite).
- * The scales come from the stage, the difficulty and the run's stored material `factor`. A boss
- * wave's regular enemies count like any other wave's (feature 013); its chests are covered by the
+ * Most drops of one material kind from kills by stage time `t` (feature 011, research R6; feature
+ * 015, R7): the gear limit's formula (mean + 4 deviations + 3), with every scheduled kill counted
+ * at the best chance of the mix at `t` (the chance only grows with time). The scales come from
+ * the stage, the difficulty and the run's stored material `factor`. Chests are covered by the
  * flat allowance.
  */
 const maxMaterialDrops = (
   kind: DropMaterialKind,
   stageId: StageId,
   difficulty: Difficulty,
-  upToWave: number,
+  stageTimeMs: number,
   factor: number
 ): number => {
   const stageNumber = stageNumberOf(stageId)
-  const scales = materialDropScales(
-    stageNumber,
-    stageWaveTable(stageId, difficulty),
-    difficulty,
-    factor
-  )
-  let mean = 0
-  let variance = 0
-  for (let wave = 1; wave <= upToWave; wave++) {
-    const definition = effectiveWaveDefinition(stageNumber, wave, difficulty)
-    const bestChance = Math.max(
-      ...definition.composition.map((entry) =>
-        materialDropChance(scales, kind, entry.archetype, wave)
-      )
+  const scales = materialDropScales(stageNumber, difficulty, factor)
+  let bestChance = 0
+  for (const entry of compositionAt(stageNumber, stageTimeMs)) {
+    bestChance = Math.max(
+      bestChance,
+      materialDropChance(scales, kind, entry.archetype, stageTimeMs, stageNumber)
     )
-    mean += definition.quantity * bestChance
-    variance += definition.quantity * bestChance * (1 - bestChance)
   }
-  return mean + DROP_STANDARD_DEVIATIONS * Math.sqrt(variance) + DROP_FLAT_ALLOWANCE
+  return dropLimit(maxRegularKillsBy(stageNumber, difficulty, stageTimeMs), bestChance)
 }
 
-/** Most scrolls (any rank) from enemies by `upToWave`. */
+/** Most scrolls (any rank) from enemies by stage time `t`. */
 export const maxScrollDrops = (
   stageId: StageId,
   difficulty: Difficulty,
-  upToWave: number,
+  stageTimeMs: number,
   factor: number
-): number => maxMaterialDrops("scroll", stageId, difficulty, upToWave, factor)
+): number => maxMaterialDrops("scroll", stageId, difficulty, stageTimeMs, factor)
 
-/** Most Enhancement Stones from enemies by `upToWave`. */
+/** Most Enhancement Stones from enemies by stage time `t`. */
 export const maxStoneDrops = (
   stageId: StageId,
   difficulty: Difficulty,
-  upToWave: number,
+  stageTimeMs: number,
   factor: number
-): number => maxMaterialDrops("stone", stageId, difficulty, upToWave, factor)
+): number => maxMaterialDrops("stone", stageId, difficulty, stageTimeMs, factor)
 
-/** Most Purity Stones from enemies by `upToWave`. */
+/** Most Purity Stones from enemies by stage time `t`. */
 export const maxPurityDrops = (
   stageId: StageId,
   difficulty: Difficulty,
-  upToWave: number,
+  stageTimeMs: number,
   factor: number
-): number => maxMaterialDrops("purity", stageId, difficulty, upToWave, factor)
+): number => maxMaterialDrops("purity", stageId, difficulty, stageTimeMs, factor)
 
-/** Whether enemies of this wave can be elites, so an elite claim at this wave can be real. */
-export const isEliteClaimWave = (stageId: StageId, wave: number): boolean =>
-  effectiveWaveDefinition(stageNumberOf(stageId), wave, "normal").composition.some(
-    (entry) => entry.archetype === "elite"
-  )
+/** Most small chests by stage time `t`: one for every mini-boss that has started. */
+export const maxMiniChests = (
+  stageId: StageId,
+  difficulty: Difficulty,
+  stageTimeMs: number
+): number => miniBossesBy(stageNumberOf(stageId), difficulty, stageTimeMs)
 
-/** How many bosses, and so boss chests, the wave has. */
-export const bossesInWave = (stageId: StageId, wave: number, difficulty: Difficulty): number =>
-  effectiveWaveDefinition(stageNumberOf(stageId), wave, difficulty).bossCount
-
-/** The most bosses that can have died by the end of `wave`: the sum over waves 1..wave. */
-export const bossesUpToWave = (stageId: StageId, wave: number, difficulty: Difficulty): number => {
-  const stageNumber = stageNumberOf(stageId)
-  let bosses = 0
-  for (let current = 1; current <= wave; current++) {
-    bosses += effectiveWaveDefinition(stageNumber, current, difficulty).bossCount
-  }
-  return bosses
-}
+/** Most boss chests by stage time `t`: one for every boss time that has been reached. */
+export const maxBossChests = (stageId: StageId, stageTimeMs: number): number =>
+  bossesReachedBy(stageNumberOf(stageId), stageTimeMs)

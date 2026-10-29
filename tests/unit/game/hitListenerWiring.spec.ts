@@ -164,11 +164,11 @@ describe("BossDirector.setHitListener", () => {
 
   it("reaches a boss created before the call and one created after it", () => {
     const director = buildDirector()
-    director.spawnBoss(0, 0)
+    director.spawnBoss(1, 0, 0)
     const listener = vi.fn<HitListener>()
 
     director.setHitListener(listener)
-    director.spawnBoss(10, 10)
+    director.spawnBoss(1, 10, 10)
     const bosses = director.allBosses.filter((boss) => boss.alive)
     expect(bosses).toHaveLength(2)
     bosses[0].applyDamage(7)

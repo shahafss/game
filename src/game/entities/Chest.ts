@@ -1,10 +1,12 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
-import type { ChestIdentity } from "@/types/save"
+import type { ChestIdentity, ChestKind } from "@/types/save"
 
 export const CHEST_TEXTURE = "chest_golden"
 const CHEST_W = 32
 const CHEST_H = 28
+/** A mini-boss's small chest is drawn at this scale of a boss chest (feature 015 T023). */
+export const MINI_CHEST_SCALE = 0.6
 
 /**
  * Procedural golden chest texture — baked once, shared by all pool instances.
@@ -73,9 +75,18 @@ export class Chest implements Poolable {
   readonly sprite: Phaser.GameObjects.Sprite
   alive = false
   isOpen = false
-  /** Which boss chest of the run this is, and the wave its boss died in (research R3). */
+  /**
+   * Which chest of its kind this is, the stage time its boss died at, and the kind (research R3;
+   * feature 015: a boss chest or the small chest of a mini-boss).
+   */
   chestIndex = 0
-  wave = 1
+  stageTimeMs = 0
+  chestKind: ChestKind = "boss"
+
+  /** Resting scale of this chest: 1 for a boss chest, `MINI_CHEST_SCALE` for a small one. */
+  get baseScale(): number {
+    return this.chestKind === "mini" ? MINI_CHEST_SCALE : 1
+  }
 
   constructor(scene: Phaser.Scene) {
     ensureChestTexture(scene)
@@ -90,14 +101,15 @@ export class Chest implements Poolable {
   spawn(x: number, y: number, identity: ChestIdentity): void {
     this.alive = true
     this.chestIndex = identity.chestIndex
-    this.wave = identity.wave
+    this.stageTimeMs = identity.stageTimeMs
+    this.chestKind = identity.chestKind
     this.isOpen = false
     const sprite = this.sprite
     sprite.setPosition(x, y)
     sprite.setActive(true)
     sprite.setVisible(true)
     sprite.setAlpha(1)
-    sprite.setScale(1)
+    sprite.setScale(this.baseScale)
     sprite.clearTint()
   }
 
@@ -111,8 +123,8 @@ export class Chest implements Poolable {
 
     this.sprite.scene.tweens.add({
       targets: this.sprite,
-      scaleX: 1.6,
-      scaleY: 1.6,
+      scaleX: this.baseScale * 1.6,
+      scaleY: this.baseScale * 1.6,
       alpha: 0,
       duration: 380,
       ease: "Cubic.Out",
@@ -123,6 +135,7 @@ export class Chest implements Poolable {
   reset(): void {
     this.alive = false
     this.isOpen = false
+    this.chestKind = "boss"
     const sprite = this.sprite
     sprite.setActive(false)
     sprite.setVisible(false)

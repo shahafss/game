@@ -188,15 +188,15 @@ describe("player-state schema invariants (feature 007)", () => {
     overrides: {
       gold?: number
       diamonds?: number
-      highestWave?: number
+      bestStageTimeMs?: number
     } = {}
   ) {
     return testDb.db.execute(
-      sql`INSERT INTO player_states (account_id, gold, diamonds, highest_wave,
+      sql`INSERT INTO player_states (account_id, gold, diamonds, best_stage_time_ms,
             selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
             hero_progression, skill_tree, updated_at)
           VALUES (${accountId}, ${overrides.gold ?? 0}, ${overrides.diamonds ?? 0},
-            ${overrides.highestWave ?? 0},
+            ${overrides.bestStageTimeMs ?? 0},
             'warrior', 'stage_1', 'normal', '["stage_1"]'::jsonb, '{}'::jsonb, '{}'::jsonb, ${NOW})`
     )
   }
@@ -240,11 +240,11 @@ describe("player-state schema invariants (feature 007)", () => {
   function insertClaim(
     runId: string,
     accountId: string,
-    overrides: { kind?: string; claimKey?: number } = {}
+    overrides: { kind?: string; claimKey?: number; stageTimeMs?: number } = {}
   ) {
     return testDb.db.execute(
-      sql`INSERT INTO run_claims (run_id, kind, claim_key, wave, account_id, granted, created_at)
-          VALUES (${runId}, ${overrides.kind ?? "gear"}, ${overrides.claimKey ?? 0}, 1,
+      sql`INSERT INTO run_claims (run_id, kind, claim_key, stage_time_ms, account_id, granted, created_at)
+          VALUES (${runId}, ${overrides.kind ?? "gear"}, ${overrides.claimKey ?? 0}, ${overrides.stageTimeMs ?? 0},
             ${accountId}, '{"itemIds":[],"gold":0,"diamonds":0}'::jsonb, ${NOW})`
     )
   }
@@ -277,7 +277,7 @@ describe("player-state schema invariants (feature 007)", () => {
     it.each([
       ["gold", { gold: -1 }],
       ["diamonds", { diamonds: -1 }],
-      ["highest_wave", { highestWave: -1 }],
+      ["best_stage_time_ms", { bestStageTimeMs: -1 }],
     ])("rejects a negative %s", async (_column, overrides) => {
       const accountId = await insertGuest()
       await expectViolation(insertState(accountId, overrides), CHECK_VIOLATION)
@@ -320,7 +320,7 @@ describe("player-state schema invariants (feature 007)", () => {
       const accountId = await insertGuest()
       await expectViolation(
         testDb.db.execute(
-          sql`INSERT INTO player_states (account_id, gold, diamonds, highest_wave,
+          sql`INSERT INTO player_states (account_id, gold, diamonds, best_stage_time_ms,
                 selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
                 hero_progression, skill_tree, updated_at)
               VALUES (${accountId}, 0, 0, 0, 'warrior', 'stage_1', 'nightmare',
@@ -337,7 +337,7 @@ describe("player-state schema invariants (feature 007)", () => {
       expect((result.rows[0] as { progressed_at: Date | null }).progressed_at).toBeNull()
       await expectViolation(
         testDb.db.execute(
-          sql`INSERT INTO player_states (account_id, gold, diamonds, highest_wave,
+          sql`INSERT INTO player_states (account_id, gold, diamonds, best_stage_time_ms,
                 selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
                 hero_progression, skill_tree)
               VALUES (${await insertGuest()}, 0, 0, 0, 'warrior', 'stage_1', 'normal',
@@ -479,10 +479,11 @@ describe("player-state schema invariants (feature 007)", () => {
   })
 
   describe("run_claims", () => {
-    it("rejects an unknown kind and a missing wave", async () => {
+    it("rejects an unknown kind, the removed elite kind and a missing stage time", async () => {
       const accountId = await insertGuest()
       const runId = await insertRun(accountId)
       await expectViolation(insertClaim(runId, accountId, { kind: "bonus" }), CHECK_VIOLATION)
+      await expectViolation(insertClaim(runId, accountId, { kind: "elite" }), CHECK_VIOLATION)
       await expectViolation(
         testDb.db.execute(
           sql`INSERT INTO run_claims (run_id, kind, claim_key, account_id, granted, created_at)
@@ -490,6 +491,19 @@ describe("player-state schema invariants (feature 007)", () => {
         ),
         NOT_NULL_VIOLATION
       )
+    })
+
+    it("rejects a negative stage time", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await expectViolation(insertClaim(runId, accountId, { stageTimeMs: -1 }), CHECK_VIOLATION)
+    })
+
+    it("accepts the miniChest claim kind (feature 015)", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId, { kind: "miniChest", claimKey: 0 })
+      expect(await count("run_claims")).toBe(1)
     })
 
     // Feature 011 T005: stones that drop from enemies have their own claim kinds.
@@ -516,7 +530,7 @@ describe("player-state schema invariants (feature 007)", () => {
         insertClaim(runId, accountId, { kind: "gear", claimKey: 0 }),
         UNIQUE_VIOLATION
       )
-      await insertClaim(runId, accountId, { kind: "elite", claimKey: 0 })
+      await insertClaim(runId, accountId, { kind: "miniChest", claimKey: 0 })
       await insertClaim(runId, accountId, { kind: "chest", claimKey: 0 })
       await insertClaim(runId, accountId, { kind: "gear", claimKey: 1 })
       expect(await count("run_claims")).toBe(4)
@@ -650,11 +664,13 @@ describe("player-state schema invariants (feature 007)", () => {
     })
   })
 
-  describe("migration replay (features 012 and 014)", () => {
+  describe("migration replay (features 012, 014 and 015)", () => {
     const drizzleDirectory = join(__dirname, "..", "drizzle")
     // Database dumps taken right before 0004 and right before 0006, with no player data yet.
     let before0004: Blob
     let before0006: Blob
+    // The same, right before 0008.
+    let before0008: Blob
 
     // Applies the migration files whose tag starts with the prefix, the way a deployed database
     // gets them.
@@ -686,10 +702,70 @@ describe("player-state schema invariants (feature 007)", () => {
         before0004 = await client.dumpDataDir("none")
         for (const prefix of ["0004", "0005"]) await applyMigration(client, prefix)
         before0006 = await client.dumpDataDir("none")
+        for (const prefix of ["0006", "0007"]) await applyMigration(client, prefix)
+        before0008 = await client.dumpDataDir("none")
       } finally {
         await client.close()
       }
     }, 30_000)
+
+    // Feature 015 T015 (contracts/api.md "Migration"): the data wipe and the renames of 0008.
+    it("0008 deletes every run and claim, resets the best stage time and renames its check", async () => {
+      const client = await loadDump(before0008)
+      try {
+        const account = await client.query<{ id: string }>(
+          `INSERT INTO accounts (kind, created_at) VALUES ('guest', '${NOW}') RETURNING id`
+        )
+        const accountId = account.rows[0].id
+        await client.exec(
+          `INSERT INTO player_states (account_id, gold, diamonds, highest_wave, selected_hero_id,
+             selected_stage_id, selected_difficulty, unlocked_stages, hero_progression, skill_tree,
+             updated_at)
+           VALUES ('${accountId}', 0, 0, 12, 'warrior', 'stage_1', 'normal', '["stage_1"]'::jsonb,
+             '{}'::jsonb, '{}'::jsonb, '${NOW}')`
+        )
+        const run = await client.query<{ id: string }>(
+          `INSERT INTO runs (account_id, status, hero_id, loadout, stage_id, difficulty, seed,
+             device_key, dev, started_at, last_activity_at)
+           VALUES ('${accountId}', 'active', 'warrior', '{}'::jsonb, 'stage_1', 'normal',
+             '00112233445566778899aabbccddeeff', '${randomUUID()}', false, '${NOW}', '${NOW}') RETURNING id`
+        )
+        await client.exec(
+          `INSERT INTO run_claims (run_id, kind, claim_key, wave, account_id, granted, created_at)
+           VALUES ('${run.rows[0].id}', 'elite', 0, 3, '${accountId}',
+             '{"itemIds":[],"gold":0,"diamonds":0}'::jsonb, '${NOW}')`
+        )
+
+        await applyMigration(client, "0008")
+
+        expect((await client.query(`SELECT 1 FROM runs`)).rows).toHaveLength(0)
+        expect((await client.query(`SELECT 1 FROM run_claims`)).rows).toHaveLength(0)
+        const states = await client.query<{ best_stage_time_ms: number }>(
+          `SELECT best_stage_time_ms FROM player_states`
+        )
+        expect(states.rows).toEqual([{ best_stage_time_ms: 0 }])
+        const columns = await client.query<{ table_name: string; column_name: string }>(
+          `SELECT table_name, column_name FROM information_schema.columns
+           WHERE (table_name = 'player_states' AND column_name = 'highest_wave')
+              OR (table_name = 'run_claims' AND column_name = 'wave')`
+        )
+        expect(columns.rows).toHaveLength(0)
+        const checks = await client.query<{ conname: string }>(
+          `SELECT conname FROM pg_constraint
+           WHERE conname IN ('player_states_best_stage_time_check',
+             'player_states_highest_wave_check', 'run_claims_stage_time_check',
+             'run_claims_kind_check')
+           ORDER BY conname`
+        )
+        expect(checks.rows.map((row) => row.conname)).toEqual([
+          "player_states_best_stage_time_check",
+          "run_claims_kind_check",
+          "run_claims_stage_time_check",
+        ])
+      } finally {
+        await client.close()
+      }
+    })
 
     it("writes off old balances with one materials_reset entry and starts materials empty", async () => {
       const client = await loadDump(before0004)

@@ -167,7 +167,8 @@ export interface PlayerStateDto {
    * 0. The client derives inventory stacks from it (research R2).
    */
   materials: MaterialCounts
-  highestWave: number
+  /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
+  bestStageTimeMs: number
   selectedHeroId: string
   selectedStageId: StageId
   selectedDifficulty: Difficulty
@@ -252,10 +253,11 @@ export interface StartRunResponse {
 
 /** One piece of collected loot the game asks the server to grant. */
 export interface RunClaim {
-  kind: "gear" | "elite" | "chest" | "stone" | "purity" | "scroll"
+  kind: "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
   /** The drop's index within its kind (each kind counts on its own). */
   index: number
-  wave: number
+  /** The run's stage time in ms when the drop was created (feature 015). */
+  stageTimeMs: number
 }
 
 export interface RunClaimResponse {
@@ -276,13 +278,19 @@ export type RunEndReason = RunEndOutcome | "abandoned" | "expired"
 export interface EndRunRequest {
   requestId: string
   outcome: RunEndOutcome
-  survivedWaves: number
+  /** Stage time reached, in ms (feature 015). */
+  stageTimeMs: number
+  /** Bosses killed, 0..3. */
+  bossesKilled: number
   killGold: number
 }
 
 export interface RunResultDto {
   outcome: RunEndOutcome
-  survivedWaves: number
+  /** The stage time the server accepted, in ms (feature 015). */
+  stageTimeMs: number
+  /** The bosses killed the server accepted. */
+  bossesKilled: number
   /** After the replay factor (`xpFactor`). */
   heroXp: number
   /** Share of the run's hero XP the hero kept (feature 014): 1 down to 0.1. */
@@ -300,7 +308,7 @@ export interface RunResultDto {
     /** Summed over the run's claims written since feature 012. */
     materials: MaterialCounts
   }
-  /** The reported wave, outcome or gold was cut back to what the server allows. */
+  /** The reported time, bosses, outcome or gold was cut back to what the server allows. */
   capped: boolean
 }
 

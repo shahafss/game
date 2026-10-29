@@ -930,7 +930,7 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(after).toMatchObject({
         gold: before.gold,
         diamonds: before.diamonds,
-        highestWave: before.highestWave,
+        bestStageTimeMs: before.bestStageTimeMs,
       })
       expect(after.inventory).toEqual(before.inventory)
       expect(await ledgerOf()).toHaveLength(ledgerBefore.length)

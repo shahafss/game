@@ -5,6 +5,7 @@ import type { Difficulty } from "@/types/stages"
 import { useGameState } from "@/composables/useGameState"
 import { HERO_CONFIGS, heroXpFactor } from "@/data/heroes.config"
 import { highestUnlockedStageNumber, materialFactor } from "@/data/materialDrops.rules"
+import { formatStageTime } from "@/data/stageClock.rules"
 import { STAGES, stageNumberOf } from "@/data/stages.config"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
@@ -23,7 +24,7 @@ export const StageCard = defineComponent({
       type: String as PropType<Difficulty>,
       default: undefined,
     },
-    highestWave: {
+    bestStageTimeMs: {
       type: Number,
       default: 0,
     },
@@ -71,7 +72,7 @@ export const StageCard = defineComponent({
     }
 
     return () => {
-      const { stage, unlocked, selectedDifficulty, highestWave } = props
+      const { stage, unlocked, selectedDifficulty, bestStageTimeMs } = props
       return (
         <div class={cardStyle(unlocked)} data-testid={`stage-card-${stage.id}`}>
           <div class={topRowStyle}>
@@ -89,10 +90,10 @@ export const StageCard = defineComponent({
               <span class={descStyle}>{stage.description}</span>
 
               <div class={metaRowStyle}>
-                <span class={wavePillStyle(unlocked)}>{stage.waveCount} Waves</span>
+                <span class={timePillStyle(unlocked)}>{formatStageTime(stage.stageLengthMs)}</span>
                 {!unlocked && <span class={lockHintStyle}>{unlockHint()}</span>}
-                {unlocked && highestWave > 0 && (
-                  <span class={wavePillStyle(true)}>Best: Wave {highestWave}</span>
+                {unlocked && bestStageTimeMs > 0 && (
+                  <span class={timePillStyle(true)}>Best: {formatStageTime(bestStageTimeMs)}</span>
                 )}
               </div>
               {materialDropsLabel.value !== "" && (
@@ -213,7 +214,7 @@ const metaRowStyle = css({
   marginTop: spacing.xxs,
 })
 
-const wavePillStyle = (unlocked: boolean) =>
+const timePillStyle = (unlocked: boolean) =>
   css({
     padding: `${spacing.xxs} ${spacing.sm}`,
     background: unlocked ? `rgba(212,165,72,0.15)` : `rgba(100,90,70,0.2)`,

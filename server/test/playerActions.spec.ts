@@ -146,7 +146,7 @@ describe("GET /player/state and POST /player/actions", () => {
         diamonds: 0,
         // Feature 012 T005: scrolls and stones travel as one materials map.
         materials: {},
-        highestWave: 0,
+        bestStageTimeMs: 0,
         selectedHeroId: "warrior",
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
@@ -1763,7 +1763,7 @@ describe("GET /player/state and POST /player/actions", () => {
       expect(started.status, JSON.stringify(started.body)).toBe(201)
       const runId = (started.body as { runId: string }).runId
       const claimed = await authorized(
-        testApp.http.post(`/runs/${runId}/claims`).send({ kind: "gear", index: 0, wave: 1 }),
+        testApp.http.post(`/runs/${runId}/claims`).send({ kind: "gear", index: 0, stageTimeMs: 0 }),
         who,
         DEVICE_KEY
       )
@@ -1883,7 +1883,8 @@ describe("GET /player/state and POST /player/actions", () => {
         testApp.http.post(`/runs/${first.runId}/end`).send({
           requestId: randomUUID(),
           outcome: "death",
-          survivedWaves: 1,
+          stageTimeMs: 0,
+          bossesKilled: 0,
           killGold: 0,
         }),
         session,
@@ -1963,7 +1964,7 @@ describe("GET /player/state and POST /player/actions", () => {
 
     const claimItem = async (runId: string): Promise<string> => {
       const claimed = await authorized(
-        testApp.http.post(`/runs/${runId}/claims`).send({ kind: "gear", index: 0, wave: 1 }),
+        testApp.http.post(`/runs/${runId}/claims`).send({ kind: "gear", index: 0, stageTimeMs: 0 }),
         session,
         DEVICE_KEY
       )
@@ -2143,7 +2144,8 @@ describe("GET /player/state and POST /player/actions", () => {
         testApp.http.post(`/runs/${runId}/end`).send({
           requestId: randomUUID(),
           outcome: "death",
-          survivedWaves: 1,
+          stageTimeMs: 0,
+          bossesKilled: 0,
           killGold: 0,
         }),
         session,

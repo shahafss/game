@@ -2543,7 +2543,7 @@ describe("useAuth game state on account change", () => {
       gold,
       materials: {},
       diamonds: 0,
-      highestWave: 0,
+      bestStageTimeMs: 0,
       selectedHeroId: "warrior",
       selectedStageId: toStageId("stage_1"),
       selectedDifficulty: "normal",

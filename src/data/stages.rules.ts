@@ -4,7 +4,7 @@ import { STAGES } from "@/data/stages.config"
 import type { StageId } from "@/types/ids"
 
 /**
- * Called when the player beats the final wave of a stage. Returns the StageId of the next stage,
+ * Called when the player beats the final boss of a stage. Returns the StageId of the next stage,
  * or null if the completed stage was the last one (or unknown, or the next stage is already
  * unlocked).
  */

@@ -11,16 +11,18 @@ export interface Poolable {
   reset(): void
 }
 
-/** Pool sizes above this active-count threshold trip a one-shot dev warning. */
-const POOL_WARN_THRESHOLD = 500
+/** A pool with more than this share of its capacity alive trips a one-shot dev warning. */
+const POOL_WARN_SHARE = 0.9
 
 export class ObjectPool<T extends Poolable> {
   private readonly items: T[] = []
   private readonly label: string
+  private readonly warnThreshold: number
   private warnedOversize = false
 
   constructor(factory: (index: number) => T, capacity: number, label = "ObjectPool") {
     this.label = label
+    this.warnThreshold = Math.floor(capacity * POOL_WARN_SHARE)
     this.items.length = capacity
     for (let i = 0; i < capacity; i++) {
       const instance = factory(i)
@@ -36,17 +38,13 @@ export class ObjectPool<T extends Poolable> {
       const item = this.items[i]
       if (!item.alive) {
         item.alive = true
-        // Dev-only warning: a pool that climbs past POOL_WARN_THRESHOLD
-        // active units almost always indicates a release/leak bug or a
-        // tuning error that will tank mobile performance.
-        if (
-          !this.warnedOversize &&
-          import.meta.env.DEV &&
-          this.countAlive() > POOL_WARN_THRESHOLD
-        ) {
+        // Dev-only warning: a pool that climbs past 90% of its own capacity
+        // almost always indicates a release/leak bug or a tuning error
+        // that will tank mobile performance.
+        if (!this.warnedOversize && import.meta.env.DEV && this.countAlive() > this.warnThreshold) {
           this.warnedOversize = true
           console.warn(
-            `[perf] ${this.label} active count exceeded ${POOL_WARN_THRESHOLD}; investigate release/leak.`
+            `[perf] ${this.label} active count exceeded ${this.warnThreshold} of ${this.items.length}; investigate release/leak.`
           )
         }
         return item

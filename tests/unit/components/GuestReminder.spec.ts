@@ -33,6 +33,7 @@ let seq = 0
 const publishResult = (victory: boolean): void => {
   ;(runSyncMock.lastRunResult as Ref<RunSyncResult | null>).value = {
     seq: ++seq,
+    kills: 0,
     phase: "saving",
     victory,
     result: null,

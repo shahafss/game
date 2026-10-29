@@ -10,6 +10,13 @@ import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
 
+/** How many dots the carousel shows: the previous, the current and the next stage (T040). */
+const DOT_WINDOW_SIZE = 3
+
+/** First stage index of the dot window: centred on the current stage, shifted in at the ends. */
+const dotWindowStart = (currentIndex: number, stageCount: number): number =>
+  Math.max(0, Math.min(currentIndex - 1, stageCount - DOT_WINDOW_SIZE))
+
 export const StageCarousel = defineComponent({
   name: "StageCarousel",
   props: {
@@ -187,6 +194,8 @@ export const StageCarousel = defineComponent({
       const { allStages, selectedDifficulty } = stageManager
       const canPrev = currentIndex.value > 0
       const canNext = currentIndex.value < allStages.length - 1
+      const dotStart = dotWindowStart(currentIndex.value, allStages.length)
+      const dotStages = allStages.slice(dotStart, dotStart + DOT_WINDOW_SIZE)
 
       return (
         <div
@@ -221,7 +230,7 @@ export const StageCarousel = defineComponent({
                     stage={stage}
                     unlocked={stageManager.isStageUnlocked(stage.id)}
                     selectedDifficulty={selectedDifficulty.value}
-                    highestWave={game.state.highestWave}
+                    bestStageTimeMs={game.state.bestStageTimeMs}
                     onDifficulty={handleDifficulty}
                   />
                 </div>
@@ -253,16 +262,23 @@ export const StageCarousel = defineComponent({
 
           {/* Dot indicators — clickable */}
           <div class={dotsRowStyle}>
-            {allStages.map((s, i) => (
-              <div
-                key={s.id}
-                class={dotStyle(i === currentIndex.value, stageManager.isStageUnlocked(s.id))}
-                role="button"
-                tabindex={0}
-                aria-label={`Go to stage ${i + 1}`}
-                onClick={() => scrollToCard(i)}
-              />
-            ))}
+            {dotStages.map((s, offset) => {
+              const stageIndex = dotStart + offset
+              return (
+                <div
+                  key={s.id}
+                  class={dotStyle(
+                    stageIndex === currentIndex.value,
+                    stageManager.isStageUnlocked(s.id)
+                  )}
+                  role="button"
+                  tabindex={0}
+                  aria-label={`Go to stage ${stageIndex + 1}`}
+                  data-component="stage-dot"
+                  onClick={() => scrollToCard(stageIndex)}
+                />
+              )
+            })}
           </div>
         </div>
       )
@@ -291,7 +307,7 @@ const scrollTrackStyle = css({
   scrollSnapType: "x mandatory",
   scrollBehavior: "smooth",
   scrollbarWidth: "none",
-  touchAction: "pan-x",
+  touchAction: "pan-x pan-y",
   "&::-webkit-scrollbar": {
     display: "none",
   },

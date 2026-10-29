@@ -1,30 +1,39 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
-import type { EnemyArchetype } from "@/data/waves.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
 import { SWORD_KNOCKBACK_DURATION_MS } from "@/data/basicAttack.config"
 import { FREEZE_DURATION_MS, ICY_TINT } from "@/game/entities/HitListener"
 import type { HitListener } from "@/game/entities/HitListener"
+import { RUSH_CHARGE_MS } from "@/data/eventShapes.rules"
+import { CROWD_RADIUS_PX, ELITE_CROWD_RADIUS_MULTIPLIER } from "@/data/crowd.config"
+import {
+  composeEnemyVelocity,
+  heroKeepOutDistance,
+  keepOutsideHero,
+} from "@/data/crowdSeparation.rules"
 
 const ENEMY_SIZE = 40
-const ENEMY_RADIUS = ENEMY_SIZE / 2
+const ENEMY_RADIUS = CROWD_RADIUS_PX
+/** An elite (mini-boss) is drawn 1.5x bigger (set by the stage director). */
+const ELITE_RADIUS_MULTIPLIER = ELITE_CROWD_RADIUS_MULTIPLIER
 const ORC_FRAME_SIZE = 480
 const ORC_SCALE = ENEMY_SIZE / ORC_FRAME_SIZE
 
 // Physics circle expressed in pre-scale (480 px frame) coordinates.
 // World radius = PHYSICS_RADIUS * ORC_SCALE ≈ 18 px.
 const PHYSICS_RADIUS = (ENEMY_RADIUS - 2) * (ORC_FRAME_SIZE / ENEMY_SIZE)
-const PHYSICS_OFFSET = 2
+// Centres the circle in the frame (source px): (480 - 2 x 216) / 2 = 24. Phaser places the body at
+// x + scale x (offset - frameHalf), so the body centre sits on the sprite position at any scale.
+const PHYSICS_OFFSET = (ORC_FRAME_SIZE - 2 * PHYSICS_RADIUS) / 2
 
 // ─── Movement / combat thresholds ────────────────────────────────────────────
 
-/**
- * World-pixel distance at which the orc stops walking and starts swinging.
- * Must be less than AXE_REACH_PX + AXE_HIT_RADIUS (= 42 px) so the axe
- * hit zone can still reach the player's torso (BODY_RADIUS 13 px) when the
- * orc is stationary at this distance.
- */
-const STOP_DISTANCE = 38
-const STOP_DISTANCE_SQ = STOP_DISTANCE * STOP_DISTANCE
+// STOP_DISTANCE (38 px) and ATTACK_EXIT_MARGIN_PX live in crowd.config.ts; composeEnemyVelocity
+// decides walk or attack from them. STOP_DISTANCE must stay below AXE_REACH_PX + AXE_HIT_RADIUS
+// (= 42 px) so the axe zone can still reach the hero's torso (BODY_RADIUS 13 px).
+
+// Shared by every enemy: the frame loop runs one enemy at a time, so one scratch object is enough.
+const velocityScratch = { vx: 0, vy: 0, inAttack: false }
 
 // ─── Attack hit zone ─────────────────────────────────────────────────────────
 
@@ -72,12 +81,12 @@ export interface EnemySpawnOptions {
  *
  * `trackTarget()` is called every frame by EnemyPool.  It drives two states:
  *
- *   WALK  (dist > STOP_DISTANCE):
- *     – Full velocity toward the player.
+ *   WALK  (dist > STOP_DISTANCE, or beyond STOP_DISTANCE + ATTACK_EXIT_MARGIN_PX once attacking):
+ *     – Full velocity toward the player plus the crowd separation push.
  *     – Directional walk animation.
  *
  *   ATTACK  (dist <= STOP_DISTANCE):
- *     – Velocity zeroed — the orc stands its ground.
+ *     – No chase — the orc stands its ground and only the separation push moves it.
  *     – Directional attack animation (loops indefinitely via repeat: -1).
  *     – Attack direction is LOCKED for the entire animation cycle so the axe
  *       zone stays stable during a swing.  The orc re-aims at the BEGINNING
@@ -103,6 +112,14 @@ export class Enemy implements Poolable {
   xpValue = 0
   goldValue = 0
   isElite = false
+
+  /**
+   * Rush charge (feature 015 T022): while `chargeRemainingMs` is above 0 the enemy moves on this
+   * fixed heading instead of chasing. Set by `startCharge`, counted down in `update`.
+   */
+  chargeHeadingX = 0
+  chargeHeadingY = 0
+  chargeRemainingMs = 0
 
   /** A regular enemy can be frozen by the hero's freeze option (a boss never is). */
   readonly freezable = true as const
@@ -141,10 +158,32 @@ export class Enemy implements Poolable {
   // is standing exactly on top of the player (distSq ≈ 0).
   private lastDir: OrcDir = "front"
 
-  // True when the orc is in the ATTACK state (dist <= STOP_DISTANCE).
+  // True when the orc is in the ATTACK state (see composeEnemyVelocity).
   // Tracked separately from currentAnimKey so re-aim logic can inspect it
   // without string parsing.
   private isInAttackState = false
+
+  /**
+   * True while the enemy holds its place (feature 015 T043, FR-027a): it is blocked by an enemy
+   * ahead and does not chase. Set by `trackTarget`; never true for an attacker, a charging rush
+   * enemy, a boss, or a frozen or knocked-back enemy. The pool feeds it back into the next
+   * separation pass, which keeps a holder holding a little longer (no flicker). Always false
+   * while `HOLD_ENABLED` is false.
+   */
+  isHolding = false
+
+  /** False for a boss and while a rush charge runs: such an enemy never holds (T043). */
+  get canHold(): boolean {
+    return this.archetypeId !== "boss" && this.chargeRemainingMs <= 0
+  }
+
+  /**
+   * True while the enemy is in the attack state (within STOP_DISTANCE of the hero, with the exit
+   * hysteresis). The scene hurts the hero by this distance, not only by body overlap (T038).
+   */
+  get isAttacking(): boolean {
+    return this.alive && this.isInAttackState
+  }
 
   // Pending re-aim: set by animationrepeat so that the direction update
   // happens at the animation boundary rather than mid-swing.
@@ -192,6 +231,7 @@ export class Enemy implements Poolable {
   }
 
   spawn(opts: EnemySpawnOptions): void {
+    this.isHolding = false
     this.alive = true
     this.isDying = false
     this.archetypeId = opts.archetypeId
@@ -202,6 +242,9 @@ export class Enemy implements Poolable {
     this.xpValue = opts.xpValue
     this.goldValue = opts.goldValue
     this.isElite = false
+    this.chargeRemainingMs = 0
+    this.chargeHeadingX = 0
+    this.chargeHeadingY = 0
     this.hitFlashTimer = 0
     // A recycled orc may still be frozen: resume its animation before play() restarts it.
     this.clearFreeze()
@@ -230,11 +273,26 @@ export class Enemy implements Poolable {
    * Called every frame by EnemyPool.  Drives the WALK / ATTACK state machine.
    *
    * WALK  (dist > STOP_DISTANCE): move + directional walk anim.
-   * ATTACK (dist <= STOP_DISTANCE): stop + directional attack anim, with the
+   * ATTACK (dist <= STOP_DISTANCE): stand + directional attack anim, with the
    *   facing direction locked per-cycle and refreshed at each animation repeat.
+   * The velocity always comes from composeEnemyVelocity (chase + separation in walk, separation
+   * only in attack); an attacker leaves the attack state beyond STOP_DISTANCE +
+   * ATTACK_EXIT_MARGIN_PX, so a pushed attacker does not flicker. `sepX` / `sepY` is the crowd
+   * push in px/s; frozen and knocked-back enemies ignore it. With `dtSeconds` > 0 the hero is an
+   * immovable body: the velocity never takes the enemy inside the hero keep-out ring (T038).
+   * `blocked` (FR-027a) stops the chase of a walker: it holds its place and only the push moves
+   * it. It has no effect on an attacker, a charging enemy or a boss.
    */
-  trackTarget(targetX: number, targetY: number): void {
+  trackTarget(
+    targetX: number,
+    targetY: number,
+    sepX = 0,
+    sepY = 0,
+    dtSeconds = 0,
+    blocked = false
+  ): void {
     if (!this.alive) return
+    this.isHolding = false
 
     const sprite = this.sprite
     if (this.freezeRemainingMs > 0) {
@@ -247,19 +305,48 @@ export class Enemy implements Poolable {
       ;(sprite.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0)
       return
     }
+    const body = sprite.body as Phaser.Physics.Arcade.Body
+    if (this.chargeRemainingMs > 0) {
+      this.chargeOnHeading(body, sepX, sepY, targetX - sprite.x, targetY - sprite.y, dtSeconds)
+      return
+    }
     const dx = targetX - sprite.x
     const dy = targetY - sprite.y
     const distSq = dx * dx + dy * dy
-    const body = sprite.body as Phaser.Physics.Arcade.Body
 
     // Resolve the 4-way cardinal direction.  When the orc is standing exactly
     // on the player (distSq ≈ 0) the vector is meaningless — fall back to the
     // last valid direction so the animation stays coherent.
     const dir = this.resolveDir(dx, dy, distSq)
+    const holds = blocked && this.archetypeId !== "boss"
 
-    if (distSq <= STOP_DISTANCE_SQ) {
+    composeEnemyVelocity(
+      dx,
+      dy,
+      distSq,
+      this.moveSpeed,
+      sepX,
+      sepY,
+      this.isInAttackState,
+      velocityScratch,
+      holds
+    )
+    this.isHolding = holds && !velocityScratch.inAttack
+    if (dtSeconds > 0) {
+      keepOutsideHero(
+        dx,
+        dy,
+        distSq,
+        heroKeepOutDistance(this.bodyRadius),
+        dtSeconds,
+        this.moveSpeed,
+        velocityScratch
+      )
+    }
+    body.setVelocity(velocityScratch.vx, velocityScratch.vy)
+
+    if (velocityScratch.inAttack) {
       // ── ATTACK state ────────────────────────────────────────────────────
-      body.setVelocity(0, 0)
 
       const attackKey = `orc_attack_${dir}`
       const justEntered = !this.isInAttackState
@@ -296,15 +383,30 @@ export class Enemy implements Poolable {
         this.hasDealtDamageThisCycle = false
       }
 
-      const invLen = 1 / Math.sqrt(distSq)
-      body.setVelocity(dx * invLen * this.moveSpeed, dy * invLen * this.moveSpeed)
-
       const walkKey = `orc_walk_${dir}`
       if (walkKey !== this.currentAnimKey) {
         this.currentAnimKey = walkKey
         sprite.play(walkKey, true)
       }
     }
+  }
+
+  /** Body radius for the crowd separation: half the sprite size, 1.5x for a mini-boss. */
+  get crowdRadius(): number {
+    return this.isElite ? ENEMY_RADIUS * ELITE_RADIUS_MULTIPLIER : ENEMY_RADIUS
+  }
+
+  /** Radius of the physics circle in world px (scales with the mini-boss size). */
+  get bodyRadius(): number {
+    const baseRadius = ENEMY_RADIUS - 2
+    return this.isElite ? baseRadius * ELITE_RADIUS_MULTIPLIER : baseRadius
+  }
+
+  /** Starts a rush charge: move on the unit heading (dirX, dirY) for RUSH_CHARGE_MS. */
+  startCharge(dirX: number, dirY: number): void {
+    this.chargeHeadingX = dirX
+    this.chargeHeadingY = dirY
+    this.chargeRemainingMs = RUSH_CHARGE_MS
   }
 
   /**
@@ -373,6 +475,7 @@ export class Enemy implements Poolable {
   }
 
   die(onComplete: () => void): void {
+    this.isHolding = false
     this.clearFreeze()
     this.clearKnockback()
     this.alive = false
@@ -400,6 +503,8 @@ export class Enemy implements Poolable {
 
   update(deltaMs: number): void {
     if (!this.alive && !this.isDying) return
+    if (this.chargeRemainingMs > 0)
+      this.chargeRemainingMs = Math.max(0, this.chargeRemainingMs - deltaMs)
     if (this.knockbackRemainingMs > 0) {
       const stepMs = Math.min(deltaMs, this.knockbackRemainingMs)
       this.knockbackRemainingMs -= stepMs
@@ -426,6 +531,7 @@ export class Enemy implements Poolable {
   }
 
   reset(): void {
+    this.isHolding = false
     this.clearFreeze()
     this.clearKnockback()
     this.alive = false
@@ -435,6 +541,7 @@ export class Enemy implements Poolable {
     this.hasDealtDamageThisCycle = false
     this.isInAttackState = false
     this.pendingReAim = false
+    this.chargeRemainingMs = 0
     this.attackDirX = 0
     this.attackDirY = 1
     this.lastDir = "front"
@@ -463,6 +570,42 @@ export class Enemy implements Poolable {
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────
+
+  /** Rush charge step: full speed on the fixed heading with the matching walk animation. */
+  private chargeOnHeading(
+    body: Phaser.Physics.Arcade.Body,
+    sepX: number,
+    sepY: number,
+    heroDx: number,
+    heroDy: number,
+    dtSeconds: number
+  ): void {
+    if (this.isInAttackState) {
+      this.isInAttackState = false
+      this.attackDamageActive = false
+      this.pendingReAim = false
+      this.hasDealtDamageThisCycle = false
+    }
+    velocityScratch.vx = this.chargeHeadingX * this.moveSpeed + sepX
+    velocityScratch.vy = this.chargeHeadingY * this.moveSpeed + sepY
+    if (dtSeconds > 0) {
+      keepOutsideHero(
+        heroDx,
+        heroDy,
+        heroDx * heroDx + heroDy * heroDy,
+        heroKeepOutDistance(this.bodyRadius),
+        dtSeconds,
+        this.moveSpeed,
+        velocityScratch
+      )
+    }
+    body.setVelocity(velocityScratch.vx, velocityScratch.vy)
+    const walkKey = `orc_walk_${this.resolveDir(this.chargeHeadingX, this.chargeHeadingY, 1)}`
+    if (walkKey !== this.currentAnimKey) {
+      this.currentAnimKey = walkKey
+      this.sprite.play(walkKey, true)
+    }
+  }
 
   /** Drops any slide in progress. */
   private clearKnockback(): void {

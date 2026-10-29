@@ -1,13 +1,12 @@
-const BASE_WAVE_SECONDS = 22
-const WAVE_SECONDS_PER_STAGE = 0.2
-const MAX_WAVE_SECONDS = 30
+// Pacing model constants (feature 015, research R9). Used by the pacing tests only; the game does
+// not read them.
+
+/** Wall seconds one boss fight takes in the pacing model (stage time stops during a fight). */
+export const BOSS_FIGHT_MODEL_SECONDS = 45
 
 /**
- * Seconds one wave takes on the stage (feature 013 FR-014): 22 s on stage 1, 30 s from stage 41.
- * Shared by the pacing tests and the hero XP rule (feature 014).
+ * Share of the scheduled enemies the pacing model assumes die (research R9, plan review round 2).
+ * In play, enemies alive at a boss minute vanish and spawns are skipped while the cap is full, so
+ * real kills can come out below the model; the Phase D play-test compares and adjusts if needed.
  */
-export const waveSeconds = (stageNumber: number): number =>
-  Math.min(MAX_WAVE_SECONDS, BASE_WAVE_SECONDS + WAVE_SECONDS_PER_STAGE * (stageNumber - 1))
-
-/** Wave length on stage 1; the reference of the hero XP wave length factor. */
-export const BASE_WAVE_LENGTH_SECONDS = BASE_WAVE_SECONDS
+export const MODEL_KILL_SHARE = 1

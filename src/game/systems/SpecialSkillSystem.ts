@@ -18,9 +18,9 @@ const CLEAVE_KNOCKBACK = 500
 const CLEAVE_VFX_DURATION = 380
 
 // ── Archer: Arrow Storm ───────────────────────────────────────────────────────
-const STORM_ARROWS_PER_WAVE = 12
-const STORM_WAVES = 3
-const STORM_WAVE_DELAY_MS = 160
+const STORM_ARROWS_PER_VOLLEY = 12
+const STORM_VOLLEYS = 3
+const STORM_VOLLEY_DELAY_MS = 160
 const STORM_DAMAGE_MULT = 0.55
 const STORM_SPEED = 480
 const STORM_RANGE_MS = 1_600
@@ -280,8 +280,8 @@ export class SpecialSkillSystem {
   // ── Archer: Arrow Storm ─────────────────────────────────────────────────────
 
   /**
-   * Three rapid-fire 360° arrow barrages, STORM_WAVE_DELAY_MS apart.
-   * Odd waves are rotated by half a step to avoid perfect overlap between
+   * Three rapid-fire 360° arrow barrages, STORM_VOLLEY_DELAY_MS apart.
+   * Odd volleys are rotated by half a step to avoid perfect overlap between
    * bursts. All arrows are standard pooled projectiles with STORM_PIERCE
    * pierces — RunScene's existing overlap system handles enemy hits.
    */
@@ -290,14 +290,14 @@ export class SpecialSkillSystem {
     const py = this.player.container.y
     const damage = Math.round(this.player.atk * STORM_DAMAGE_MULT)
 
-    for (let wave = 0; wave < STORM_WAVES; wave++) {
-      const angleOffset = wave % 2 === 1 ? Math.PI / STORM_ARROWS_PER_WAVE : 0
+    for (let volley = 0; volley < STORM_VOLLEYS; volley++) {
+      const angleOffset = volley % 2 === 1 ? Math.PI / STORM_ARROWS_PER_VOLLEY : 0
 
-      this.scene.time.delayedCall(wave * STORM_WAVE_DELAY_MS, () => {
+      this.scene.time.delayedCall(volley * STORM_VOLLEY_DELAY_MS, () => {
         // A volley that was still queued when the run was won must not fire (and fly forever).
         if (this.disabled || !this.scene.scene.isActive()) return
-        for (let i = 0; i < STORM_ARROWS_PER_WAVE; i++) {
-          const angle = angleOffset + (i / STORM_ARROWS_PER_WAVE) * Math.PI * 2
+        for (let i = 0; i < STORM_ARROWS_PER_VOLLEY; i++) {
+          const angle = angleOffset + (i / STORM_ARROWS_PER_VOLLEY) * Math.PI * 2
           const proj = this.projectiles.acquire()
           if (!proj) return
           proj.fire({

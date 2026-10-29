@@ -84,6 +84,8 @@ export interface RunSyncResult {
   seq: number
   phase: "saving" | "saved" | "unavailable"
   victory: boolean
+  /** Kills of the run from `run:ended` (display only; the server does not take them). */
+  kills: number
   result: RunResultDto | null
 }
 
@@ -752,7 +754,8 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
   const pendingEnd: EndRunRequest = {
     requestId: randomUuid(),
     outcome: event.victory ? "victory" : "death",
-    survivedWaves: event.survivedWaves,
+    stageTimeMs: event.stageTimeMs,
+    bossesKilled: event.bossesKilled,
     killGold: event.killGold,
   }
   // Before any request: the run can never be offered for resume again (no undo of a death).
@@ -764,6 +767,7 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
     seq: (lastRunResult.value?.seq ?? 0) + 1,
     phase: "saving",
     victory: event.victory,
+    kills: event.kills,
     result: null,
   }
   clearEndWindow()
@@ -1091,7 +1095,7 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
 
 /**
  * The resume dialog's "Surrender": pending claims first, then `endRun({ outcome: "surrender" })`
- * with the snapshot's wave and kill gold. The report is kept as an `ending` record, so a failed
+ * with the snapshot's stage time, boss kills and kill gold. The report is kept as an `ending` record, so a failed
  * attempt is retried like any other end report.
  */
 export const surrenderRun = async (): Promise<SurrenderOutcome> => {
@@ -1112,7 +1116,8 @@ export const surrenderRun = async (): Promise<SurrenderOutcome> => {
     pendingEnd: {
       requestId: randomUuid(),
       outcome: "surrender",
-      survivedWaves: snapshot?.currentWave ?? 0,
+      stageTimeMs: snapshot?.stageTimeMs ?? 0,
+      bossesKilled: snapshot?.bossesKilled ?? 0,
       killGold: snapshot?.collectedGold ?? 0,
     },
   })

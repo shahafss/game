@@ -2,6 +2,15 @@ import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Enemy } from "@/game/entities/Enemy"
 import type { HitListener } from "@/game/entities/HitListener"
+import { ARCHETYPE_MASS, HOLD_ENABLED, SEPARATION_SPACING } from "@/data/crowd.config"
+import { computeSeparation, createCrowdBuffers } from "@/data/crowdSeparation.rules"
+import type { CrowdBuffers } from "@/data/crowdSeparation.rules"
+import type { DevTimings } from "@/game/systems/DevTimings"
+
+/** The part of a camera the pool reads: the visible world rectangle. */
+export interface ViewSource {
+  worldView: { left: number; top: number; right: number; bottom: number }
+}
 
 /**
  * Warms a capacity-bounded pool of Green Orcs and keeps their Sprites in
@@ -13,8 +22,28 @@ export class EnemyPool {
   readonly pool: ObjectPool<Enemy>
   readonly group: Phaser.Physics.Arcade.Group
   private hitListener: HitListener | null = null
+  private readonly camera: ViewSource | null
+  private readonly spacing: number
+  // Allocated once (feature 015 T024); refilled every frame from the alive enemies.
+  private readonly crowd: CrowdBuffers
+  /** Called for every enemy in the attack state after its move (distance-based damage, T038). */
+  private attackerListener: ((enemy: Enemy) => void) | null = null
+  /** DEV only (T041): where the pool records its timings; null outside the DEV panel. */
+  private devTimings: DevTimings | null = null
 
-  constructor(scene: Phaser.Scene, capacity = 500) {
+  /**
+   * `camera` gives the view rectangle of the separation grid; without one (or with `spacing` 0)
+   * enemies get no push.
+   */
+  constructor(
+    scene: Phaser.Scene,
+    capacity = 500,
+    camera: ViewSource | null = null,
+    spacing = SEPARATION_SPACING
+  ) {
+    this.camera = camera
+    this.spacing = spacing
+    this.crowd = createCrowdBuffers(capacity)
     this.group = scene.physics.add.group()
     this.pool = new ObjectPool<Enemy>((_) => {
       const enemy = new Enemy(scene)
@@ -32,6 +61,16 @@ export class EnemyPool {
     this.hitListener = listener
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) all[i].setHitListener(listener)
+  }
+
+  /** Sets the one listener the pool calls for each attacking enemy every frame. */
+  setAttackerListener(listener: ((enemy: Enemy) => void) | null): void {
+    this.attackerListener = listener
+  }
+
+  /** DEV only (T041): the pool records its separation and loop timings here. */
+  setDevTimings(timings: DevTimings | null): void {
+    this.devTimings = timings
   }
 
   acquire(): Enemy | null {
@@ -57,11 +96,72 @@ export class EnemyPool {
    */
   update(deltaMs: number, targetX: number, targetY: number): void {
     const all = this.pool.all
+    const crowd = this.crowd
+    const camera = this.camera
+    const separate = this.spacing > 0 && camera !== null
+    // Folded away in a production build: no clock reads and no counting outside DEV.
+    const timings = import.meta.env.DEV ? this.devTimings : null
+    const loopStartMs = timings !== null ? performance.now() : 0
+    if (separate) {
+      let count = 0
+      for (let i = 0; i < all.length; i++) {
+        const enemy = all[i]
+        if (!enemy.alive) continue
+        crowd.x[count] = enemy.sprite.x
+        crowd.y[count] = enemy.sprite.y
+        crowd.radius[count] = enemy.crowdRadius
+        crowd.mass[count] = ARCHETYPE_MASS[enemy.archetypeId]
+        crowd.speed[count] = enemy.moveSpeed
+        // Last frame's flag: a holder keeps holding a little longer (no flicker).
+        if (HOLD_ENABLED) {
+          crowd.hold[count] = enemy.isHolding ? 1 : 0
+          crowd.holdAllowed[count] = enemy.canHold ? 1 : 0
+        }
+        count++
+      }
+      const view = camera.worldView
+      const separationStartMs = timings !== null ? performance.now() : 0
+      computeSeparation(
+        crowd,
+        count,
+        targetX,
+        targetY,
+        view.left,
+        view.top,
+        view.right,
+        view.bottom,
+        this.spacing
+      )
+      if (timings !== null) timings.separation.push(performance.now() - separationStartMs)
+    }
+    let holding = 0
+    // Same order as the fill above, so the n-th alive enemy reads the n-th push.
+    let pushIndex = 0
     for (let i = 0; i < all.length; i++) {
       const enemy = all[i]
       if (!enemy.alive && !enemy.isDying) continue
-      if (enemy.alive) enemy.trackTarget(targetX, targetY)
+      if (enemy.alive) {
+        if (separate) {
+          enemy.trackTarget(
+            targetX,
+            targetY,
+            crowd.outX[pushIndex],
+            crowd.outY[pushIndex],
+            deltaMs / 1000,
+            crowd.hold[pushIndex] === 1
+          )
+          pushIndex++
+        } else {
+          enemy.trackTarget(targetX, targetY, 0, 0, deltaMs / 1000)
+        }
+        if (this.attackerListener !== null && enemy.isAttacking) this.attackerListener(enemy)
+        if (timings !== null && enemy.isHolding) holding++
+      }
       enemy.update(deltaMs)
+    }
+    if (timings !== null) {
+      timings.enemyLoop.push(performance.now() - loopStartMs)
+      timings.holdingEnemies = holding
     }
   }
 
@@ -74,7 +174,11 @@ export class EnemyPool {
     return this.pool.all.length - this.pool.countAlive()
   }
 
-  releaseAll(): void {
+  /**
+   * Feature 015 (research R6; FR-011): a boss phase vanishes every regular enemy, alive or dying,
+   * with no callbacks: no XP, gold, kill, drop or chest.
+   */
+  vanishAll(): void {
     // ObjectPool.releaseAll() skips items where alive=false, which includes
     // dying enemies. Flush them first so their deathCleanup listeners and
     // visible sprites are properly cleared before scene teardown.
@@ -83,6 +187,10 @@ export class EnemyPool {
       if (all[i].isDying) all[i].reset()
     }
     this.pool.releaseAll()
+  }
+
+  releaseAll(): void {
+    this.vanishAll()
   }
 
   get all(): readonly Enemy[] {
