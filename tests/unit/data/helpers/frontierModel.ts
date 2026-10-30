@@ -14,13 +14,13 @@
 //   - a boss chest holds `chestGearChance(bossIndex)` items on average, one chest per boss.
 import { chestGearChance, gearRarityOdds } from "@/data/gearRarity.rules"
 import { gearDropChance } from "@/data/loot.rules"
-import { heroXpForRun } from "@/data/heroes.config"
+import { MAX_HERO_LEVEL, heroLevelFromXp, heroXpForRun } from "@/data/heroes.config"
 import { BOSS_FIGHT_MODEL_SECONDS, MODEL_KILL_SHARE } from "@/data/pacing.config"
 import { maxRegularKillsBy } from "@/data/runLimits"
-import { compositionAt, scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
+import { compositionAt, scheduledSpawnsBy, slotsPerDraw } from "@/data/spawnSchedule.rules"
 import { BOSS_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
-import type { EnemyArchetype } from "@/data/enemies.config"
+import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
 import {
   chestMaterialChance,
   materialDropChance,
@@ -33,6 +33,12 @@ import type { Rarity } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
 export const WIN_RATE = 0.5
+/**
+ * Feature 016 T019 (spec clarification, Phase B): the win rate of the FR-024 hero level model. A
+ * player is assumed to win a stage on the first try 80% of the time. The frontier model's own
+ * WIN_RATE (material, gear and XP pacing) stays 0.5.
+ */
+export const FIRST_WIN_RATE = 0.8
 export const HOURS_PER_DAY = 1
 
 const MS_PER_SECOND = 1_000
@@ -76,7 +82,7 @@ export interface RunEnd {
 }
 
 /** The wall seconds of a run: the stage time plus its boss fights. */
-const wallSeconds = (end: RunEnd): number =>
+export const wallSecondsOfEnd = (end: RunEnd): number =>
   end.stageTimeMs / MS_PER_SECOND +
   BOSS_FIGHT_MODEL_SECONDS * (end.bossesKilled + (end.diedInFight ? 0.5 : 0))
 
@@ -170,7 +176,7 @@ const toExpectation = (
   for (const end of ends) {
     const gear = gearOfEnd(stageNumber, difficulty, end)
     for (const rarity of RARITIES) items[rarity] += end.weight * gear[rarity]
-    seconds += end.weight * wallSeconds(end)
+    seconds += end.weight * wallSecondsOfEnd(end)
   }
   return { items, minutes: seconds / SECONDS_PER_MINUTE }
 }
@@ -224,15 +230,20 @@ const cumulativeKillDrops = (kind: DropMaterialKind, stageNumber: number): Float
   const seconds = stageLengthMs(stageNumber) / MS_PER_SECOND
   const cumulative = new Float64Array(seconds + 1)
   const timeline = stageTimeline(stageNumber, "normal").filter((event) => event.kind !== "miniBoss")
+  // Feature 016 T014 (research R5): a stream draw fills `slotsPerDraw` scheduled slots, so the
+  // stream weighs each type by weight x slots; an event enemy is one draw (factor 1).
   const dropsOf = (
     composition: readonly { archetype: EnemyArchetype; weight: number }[],
-    t: number
+    t: number,
+    isStream: boolean
   ): number => {
-    const totalWeight = composition.reduce((sum, entry) => sum + entry.weight, 0)
+    const slotWeightOf = (entry: { archetype: EnemyArchetype; weight: number }): number =>
+      isStream ? entry.weight * slotsPerDraw(entry.archetype as RegularArchetype) : entry.weight
+    const totalWeight = composition.reduce((sum, entry) => sum + slotWeightOf(entry), 0)
     let perEnemy = 0
     for (const entry of composition) {
       perEnemy +=
-        (entry.weight / totalWeight) *
+        (slotWeightOf(entry) / totalWeight) *
         materialDropChance(scales, kind, entry.archetype, t, stageNumber)
     }
     return perEnemy
@@ -244,14 +255,14 @@ const cumulativeKillDrops = (kind: DropMaterialKind, stageNumber: number): Float
       scheduledSpawnsBy(stageNumber, "normal", to) - scheduledSpawnsBy(stageNumber, "normal", from)
     let drops =
       spawned *
-      dropsOf(compositionAt(stageNumber, from + MS_PER_SECOND / 2), from + MS_PER_SECOND / 2)
+      dropsOf(compositionAt(stageNumber, from + MS_PER_SECOND / 2), from + MS_PER_SECOND / 2, true)
     for (const event of timeline) {
       if (event.startMs < from || event.startMs >= to) continue
       const mix =
         event.archetype === "mix"
           ? compositionAt(stageNumber, event.startMs)
           : [{ archetype: event.archetype as EnemyArchetype, weight: 1 }]
-      drops += event.count * dropsOf(mix, event.startMs)
+      drops += event.count * dropsOf(mix, event.startMs, false)
     }
     cumulative[second + 1] = cumulative[second] + drops
   }
@@ -296,7 +307,7 @@ export const materialsPerHour = (kind: DropMaterialKind, stageNumber: number): n
   let seconds = 0
   for (const end of runEnds(stageNumber)) {
     total += end.weight * materialsOfEnd(kind, stageNumber, end)
-    seconds += end.weight * wallSeconds(end)
+    seconds += end.weight * wallSecondsOfEnd(end)
   }
   return (total * SECONDS_PER_HOUR) / seconds
 }
@@ -313,9 +324,50 @@ export const heroXpPerHour = (stageNumber: number): number => {
   let seconds = 0
   for (const end of runEnds(stageNumber)) {
     xp += end.weight * heroXpForRun(end.stageTimeMs, end.won)
-    seconds += end.weight * wallSeconds(end)
+    seconds += end.weight * wallSecondsOfEnd(end)
   }
   return (xp * SECONDS_PER_HOUR) / seconds
+}
+
+// ─── Band-geared hero level (feature 016, FR-024) ───────────────────────────────────────────
+
+const hoursMemo = new Map<number, number>()
+
+/**
+ * Expected wall hours a player spends on a stage up to its first win at `FIRST_WIN_RATE`:
+ * (1 / rate - 1) lost runs of mean wall time, then the won run.
+ */
+export const hoursOnStage = (stageNumber: number): number => {
+  const cached = hoursMemo.get(stageNumber)
+  if (cached !== undefined) return cached
+  const ends = runEnds(stageNumber)
+  let lostSeconds = 0
+  let lostCount = 0
+  let wonSeconds = 0
+  for (const end of ends) {
+    if (end.won) {
+      wonSeconds = wallSecondsOfEnd(end)
+    } else {
+      lostSeconds += wallSecondsOfEnd(end)
+      lostCount++
+    }
+  }
+  const meanLostSeconds = lostCount > 0 ? lostSeconds / lostCount : 0
+  const hours = ((1 / FIRST_WIN_RATE - 1) * meanLostSeconds + wonSeconds) / SECONDS_PER_HOUR
+  hoursMemo.set(stageNumber, hours)
+  return hours
+}
+
+/**
+ * The hero level a player has on first reaching a stage: the hero XP of the hours on the earlier
+ * stages (at that stage's XP per hour), as a level, capped at the maximum.
+ */
+export const bandGearedLevel = (stageNumber: number): number => {
+  let xp = 0
+  for (let earlier = 1; earlier < stageNumber; earlier++) {
+    xp += hoursOnStage(earlier) * heroXpPerHour(earlier)
+  }
+  return Math.min(MAX_HERO_LEVEL, heroLevelFromXp(xp))
 }
 
 // ─── Boss chest gold and diamonds ────────────────────────────────────────────────────────────
@@ -352,7 +404,7 @@ export const chestRewardsPerHour = (
       gold += end.weight * meanChestGold(CHEST_TIER_STEP * bossIndex)
       diamonds += end.weight * meanChestDiamonds(CHEST_TIER_STEP * bossIndex)
     }
-    seconds += end.weight * wallSeconds(end)
+    seconds += end.weight * wallSecondsOfEnd(end)
   }
   return {
     gold: (gold * SECONDS_PER_HOUR) / seconds,

@@ -5,7 +5,13 @@ import type { HitListener } from "@/game/entities/HitListener"
 import { ARCHETYPE_MASS, HOLD_ENABLED, SEPARATION_SPACING } from "@/data/crowd.config"
 import { computeSeparation, createCrowdBuffers } from "@/data/crowdSeparation.rules"
 import type { CrowdBuffers } from "@/data/crowdSeparation.rules"
+import { bomberStep, shamanFireStep } from "@/data/enemyBehaviour.rules"
+import type { ShieldArcPool } from "@/game/pools/ShieldArcPool"
 import type { DevTimings } from "@/game/systems/DevTimings"
+
+/** The abilities the pool reports: a shaman's shot and a bomber's blast (feature 016). */
+export type EnemyAbility = "shot" | "blast"
+export type EnemyAbilityListener = (enemy: Enemy, ability: EnemyAbility) => void
 
 /** The part of a camera the pool reads: the visible world rectangle. */
 export interface ViewSource {
@@ -28,18 +34,22 @@ export class EnemyPool {
   private readonly crowd: CrowdBuffers
   /** Called for every enemy in the attack state after its move (distance-based damage, T038). */
   private attackerListener: ((enemy: Enemy) => void) | null = null
+  /** Called when a shaman fires or a bomber's flash ends (feature 016); set once by the scene. */
+  private abilityListener: EnemyAbilityListener | null = null
   /** DEV only (T041): where the pool records its timings; null outside the DEV panel. */
   private devTimings: DevTimings | null = null
 
   /**
    * `camera` gives the view rectangle of the separation grid; without one (or with `spacing` 0)
-   * enemies get no push.
+   * enemies get no push. `shieldArcs` is the fixed pool of shieldbearer arcs (created once with
+   * the scene); without it a shieldbearer has no arc.
    */
   constructor(
     scene: Phaser.Scene,
     capacity = 500,
     camera: ViewSource | null = null,
-    spacing = SEPARATION_SPACING
+    spacing = SEPARATION_SPACING,
+    shieldArcs: ShieldArcPool | null = null
   ) {
     this.camera = camera
     this.spacing = spacing
@@ -48,6 +58,7 @@ export class EnemyPool {
     this.pool = new ObjectPool<Enemy>((_) => {
       const enemy = new Enemy(scene)
       enemy.setHitListener(this.hitListener)
+      enemy.setShieldArcs(shieldArcs)
       this.group.add(enemy.sprite)
       return enemy
     }, capacity)
@@ -66,6 +77,11 @@ export class EnemyPool {
   /** Sets the one listener the pool calls for each attacking enemy every frame. */
   setAttackerListener(listener: ((enemy: Enemy) => void) | null): void {
     this.attackerListener = listener
+  }
+
+  /** Sets the one listener that hears the shaman shots and bomber blasts. */
+  setAbilityListener(listener: EnemyAbilityListener | null): void {
+    this.abilityListener = listener
   }
 
   /** DEV only (T041): the pool records its separation and loop timings here. */
@@ -87,6 +103,15 @@ export class EnemyPool {
       return
     }
     this.pool.release(enemy)
+  }
+
+  /**
+   * Releases one enemy, alive or dying, with no callback: no XP, gold, kill or drop (the bomber
+   * after its blast). An enemy that is already gone is ignored.
+   */
+  vanish(enemy: Enemy): void {
+    if (!enemy.alive && !enemy.isDying) return
+    this.release(enemy)
   }
 
   /**
@@ -155,6 +180,7 @@ export class EnemyPool {
           enemy.trackTarget(targetX, targetY, 0, 0, deltaMs / 1000)
         }
         if (this.attackerListener !== null && enemy.isAttacking) this.attackerListener(enemy)
+        this.stepAbilities(enemy, deltaMs, targetX, targetY)
         if (timings !== null && enemy.isHolding) holding++
       }
       enemy.update(deltaMs)
@@ -162,6 +188,22 @@ export class EnemyPool {
     if (timings !== null) {
       timings.enemyLoop.push(performance.now() - loopStartMs)
       timings.holdingEnemies = holding
+    }
+  }
+
+  /** Advances the shaman fire timer and the bomber flash of one enemy and reports the ability. */
+  private stepAbilities(enemy: Enemy, deltaMs: number, targetX: number, targetY: number): void {
+    const behaviour = enemy.traits.behaviour
+    if (behaviour !== "ranged" && behaviour !== "bomber") return
+    const dx = targetX - enemy.sprite.x
+    const dy = targetY - enemy.sprite.y
+    const distSq = dx * dx + dy * dy
+    if (behaviour === "ranged") {
+      if (shamanFireStep(enemy.shamanFire, distSq, deltaMs, enemy.isFrozen) === "fire") {
+        this.abilityListener?.(enemy, "shot")
+      }
+    } else if (bomberStep(enemy.bomber, distSq, deltaMs, enemy.isFrozen) === "blast") {
+      this.abilityListener?.(enemy, "blast")
     }
   }
 

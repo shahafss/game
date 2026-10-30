@@ -16,7 +16,8 @@ import type { Item } from "@/types/item"
 import type * as Phaser from "phaser"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
-import { hardGearChanceFactor, rollGearDrop } from "@/data/loot.rules"
+import { gearDropChance, hardGearChanceFactor, rollGearDrop } from "@/data/loot.rules"
+import { SPLITTER_COPIES } from "@/data/enemyTypes.config"
 import type { Difficulty } from "@/types/stages"
 import {
   materialDropChance,
@@ -777,6 +778,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     return found
   }
 
+  // feature 016: the caster is replaced by the Shaman (the kills below name "shaman" where they named "caster")
   it("draws exactly twice from stoneDrops per kill, whatever the outcome, and once from dropChance", () => {
     const stoneDrops = scripted([MISS, MISS, HIT, MISS, MISS, HIT, HIT, HIT])
     const dropChance = scripted([0.9, 0.9, 0.9, 0.9])
@@ -790,7 +792,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
     system.tryDropFromEnemy(0, 0, "brute", DROP_TIME_MS)
     system.tryDropFromEnemy(0, 0, "runner", DROP_TIME_MS)
-    system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "shaman", DROP_TIME_MS)
 
     expect(stoneDrops.draws).toHaveLength(8)
     expect(dropChance.draws).toHaveLength(4)
@@ -806,7 +808,7 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
       system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
       system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
-      system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
+      system.tryDropFromEnemy(0, 0, "shaman", DROP_TIME_MS)
       return {
         gear: readDrops(system).map((drop) => drop.item.baseId),
         identities: readDropIdentities(system),
@@ -1137,7 +1139,7 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
 
     system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
-    system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
+    system.tryDropFromEnemy(0, 0, "shaman", DROP_TIME_MS)
     system.tryDropFromEnemy(0, 0, "brute", DROP_TIME_MS)
 
     expect(scrollDrops.draws).toHaveLength(3)
@@ -1210,7 +1212,7 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
       system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
       system.tryDropFromEnemy(0, 0, "grunt", DROP_TIME_MS)
-      system.tryDropFromEnemy(0, 0, "caster", DROP_TIME_MS)
+      system.tryDropFromEnemy(0, 0, "shaman", DROP_TIME_MS)
       const stones: Array<[string, number]> = []
       system.forEachAliveStoneDrop((_material, _x, _y, dropKind, dropIndex) =>
         stones.push([dropKind, dropIndex])
@@ -1406,7 +1408,7 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     const countDrops = (materialFactor: number): number => {
       const { system } = createSystem({ materialFactor })
       vi.spyOn(Math, "random").mockReturnValue(SCATTER_NONE)
-      for (let kill = 0; kill < KILLS; kill++) system.tryDropFromEnemy(0, 0, "caster", 450_000)
+      for (let kill = 0; kill < KILLS; kill++) system.tryDropFromEnemy(0, 0, "shaman", 450_000)
       return system.getDropIndices().nextScrollDropIndex
     }
 
@@ -1451,5 +1453,120 @@ describe("GearDropSystem spawnNextScrollDropAt (DEV)", () => {
     expect(onLootCollected.mock.calls[0][0]).toMatchObject({
       claims: [{ kind: "scroll", index: 0, stageTimeMs: 4 }],
     })
+  })
+})
+
+// Feature 016 T016 (FR-017, research R10): a splitter's family drops through its three copies.
+describe("GearDropSystem splitter family drops", () => {
+  const DROP_TIME_MS = 300_000
+  const FAMILY_COUNT = 30_000
+  const SIGMA_BOUND = 3
+
+  const countingStream = (value: number) => {
+    const state = { draws: 0 }
+    const stream: Rng = () => {
+      state.draws++
+      return value
+    }
+    return { state, stream }
+  }
+
+  it("rolls nothing for the splitter itself: no stream moves, like an elite", () => {
+    const gear = countingStream(0)
+    const stones = countingStream(0)
+    const scrolls = countingStream(0)
+    const { system } = createSystem({
+      dropChance: gear.stream,
+      stoneDrops: stones.stream,
+      scrollDrops: scrolls.stream,
+    })
+
+    system.tryDropFromEnemy(0, 0, "splitter", DROP_TIME_MS)
+
+    expect(gear.state.draws + stones.state.draws + scrolls.state.draws).toBe(0)
+    expect(system.countAlive()).toBe(0)
+  })
+
+  it("draws all four numbers for a copy and compares gear against a third of the chance", () => {
+    const chance = gearDropChance(false, "normal", 1)
+    const justBelowThird = (chance / SPLITTER_COPIES) * 0.99
+    const justAboveThird = (chance / SPLITTER_COPIES) * 1.01
+    const gear = countingStream(justBelowThird)
+    const stones = countingStream(0.99)
+    const scrolls = countingStream(0.99)
+    const { system } = createSystem({
+      dropChance: gear.stream,
+      stoneDrops: stones.stream,
+      scrollDrops: scrolls.stream,
+    })
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+
+    system.tryDropFromEnemy(0, 0, "splitterCopy", DROP_TIME_MS)
+    expect(system.getDropIndices().nextGearDropIndex).toBe(1)
+    expect([gear.state.draws, stones.state.draws, scrolls.state.draws]).toEqual([1, 2, 1])
+
+    const above = createSystem({
+      dropChance: countingStream(justAboveThird).stream,
+      stoneDrops: countingStream(0.99).stream,
+      scrollDrops: countingStream(0.99).stream,
+    })
+    above.system.tryDropFromEnemy(0, 0, "splitterCopy", DROP_TIME_MS)
+    expect(above.system.getDropIndices().nextGearDropIndex).toBe(0)
+  })
+
+  it("compares the material draws against the splitterCopy chance", () => {
+    const scales = scalesAt(1)
+    const stoneChance = materialDropChance(scales, "stone", "splitterCopy", DROP_TIME_MS, 1)
+    const purityChance = materialDropChance(scales, "purity", "splitterCopy", DROP_TIME_MS, 1)
+    const stoneDraws = [stoneChance * 0.99, purityChance * 0.99]
+    let stoneDrawIndex = 0
+    const { system } = createSystem({
+      dropChance: countingStream(0.99).stream,
+      stoneDrops: () => stoneDraws[stoneDrawIndex++],
+      scrollDrops: countingStream(0.99).stream,
+      scales,
+    })
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+
+    system.tryDropFromEnemy(0, 0, "splitterCopy", DROP_TIME_MS)
+
+    // Both the stone and the Purity draw sit below the chance; the scroll draw does not.
+    expect(system.getDropIndices()).toMatchObject({
+      nextStoneDropIndex: 1,
+      nextPurityDropIndex: 1,
+      nextScrollDropIndex: 0,
+    })
+  })
+
+  it("gives a family of three copies the drops of one splitter-weighted kill (within 3 sigma)", () => {
+    const scales = scalesAt(1)
+    const { system } = createSystem({ scales })
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    for (let family = 0; family < FAMILY_COUNT; family++) {
+      for (let copy = 0; copy < SPLITTER_COPIES; copy++) {
+        system.tryDropFromEnemy(0, 0, "splitterCopy", DROP_TIME_MS)
+      }
+      // The counters move on every drop attempt, even when the pool refuses the spawn.
+    }
+    const counts = system.getDropIndices()
+
+    const withinBound = (observed: number, familyChance: number, copyChance: number): void => {
+      const expected = FAMILY_COUNT * familyChance
+      const sigma = Math.sqrt(FAMILY_COUNT * SPLITTER_COPIES * copyChance * (1 - copyChance))
+      expect(Math.abs(observed - expected)).toBeLessThanOrEqual(SIGMA_BOUND * sigma)
+    }
+    const gearChance = gearDropChance(false, "normal", 1)
+    withinBound(counts.nextGearDropIndex, gearChance, gearChance / SPLITTER_COPIES)
+    for (const [kind, observed] of [
+      ["stone", counts.nextStoneDropIndex],
+      ["purity", counts.nextPurityDropIndex],
+      ["scroll", counts.nextScrollDropIndex],
+    ] as const) {
+      withinBound(
+        observed,
+        materialDropChance(scales, kind, "splitter", DROP_TIME_MS, 1),
+        materialDropChance(scales, kind, "splitterCopy", DROP_TIME_MS, 1)
+      )
+    }
   })
 })

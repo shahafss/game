@@ -27,12 +27,15 @@ import {
 } from "@/data/materialDrops.rules"
 import { createRng } from "@/data/rng"
 import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
+import { REGULAR_ARCHETYPES } from "@/data/enemies.config"
 import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
 import {
   compositionAt,
   pickArchetype,
   scheduledSpawnsBy,
+  slotsPerDraw,
   spawnRateAt,
+  swarmerGroupSize,
 } from "@/data/spawnSchedule.rules"
 import type { CompositionEntry } from "@/data/spawnSchedule.rules"
 import { miniBossesBy, stageTimeline } from "@/data/timeline.rules"
@@ -59,18 +62,24 @@ const expectedDropsOfRun = (
   scales: MaterialDropScales,
   kind: DropMaterialKind,
   stageNumber: number,
-  difficulty: Difficulty
+  difficulty: Difficulty,
+  slotsOf: (archetype: RegularArchetype) => number = slotsPerDraw
 ): number => {
   const length = stageLengthMs(stageNumber)
   const step = 100
   let expected = 0
   for (let t = step / 2; t < length; t += step) {
+    // feature 016 (research R5): a stream draw fills `slotsOf` scheduled slots, so the share of a
+    // type among the scheduled enemies is weight x slots; events have a factor of 1 (below).
     let perEnemy = 0
     const composition = compositionAt(stageNumber, t)
-    const totalWeight = composition.reduce((sum, entry) => sum + entry.weight, 0)
+    const totalSlotWeight = composition.reduce(
+      (sum, entry) => sum + entry.weight * slotsOf(entry.archetype),
+      0
+    )
     for (const entry of composition) {
       perEnemy +=
-        (entry.weight / totalWeight) *
+        ((entry.weight * slotsOf(entry.archetype)) / totalSlotWeight) *
         materialDropChance(scales, kind, entry.archetype, t, stageNumber)
     }
     expected += spawnRateAt(stageNumber, difficulty, t) * (step / 1000) * perEnemy
@@ -113,7 +122,13 @@ describe("constants (data-model.md)", () => {
       grunt: 1,
       runner: 1,
       brute: 3,
-      caster: 3,
+      // feature 016: the caster is replaced by the Shaman (same weight 3); new types per research R1
+      swarmer: 0.25,
+      shaman: 3,
+      bomber: 3,
+      shieldbearer: 3,
+      splitter: 3,
+      splitterCopy: 1,
       elite: 20,
       boss: 2000,
     })
@@ -188,6 +203,40 @@ describe("materialBudget", () => {
 })
 
 describe("materialDropScales and materialDropChance", () => {
+  // feature 016 T014 (FR-014): the SC-002 identity holds with featured types in the mix.
+  it("the expected drops of a full run equal the budget on stages 1, 3, 9, 16, 30 and 50", () => {
+    for (const stage of [1, 3, 9, 16, 30, 50]) {
+      for (const difficulty of DIFFICULTIES) {
+        const scales = materialDropScales(stage, difficulty, 1)
+        for (const kind of KINDS) {
+          const expected = expectedDropsOfRun(scales, kind, stage, difficulty)
+          const budget = materialBudget(kind, stage, difficulty)
+          expect(Math.abs(expected / budget - 1), `${kind} s${stage} ${difficulty}`).toBeLessThan(
+            1e-6
+          )
+        }
+      }
+    }
+  })
+
+  // Hand-built: stage 3 holds a swarmer (weight 1.5) from 06:00, so from then on a swarmer draw is
+  // 10 of the slots. Weighing it as one slot would break the budget, so the control must miss it.
+  it("weighs each swarmer draw as 10 slots (one slot per draw misses the budget)", () => {
+    const scales = materialDropScales(3, "normal", 1)
+    const budget = materialBudget("scroll", 3, "normal")
+    const withSlots = expectedDropsOfRun(scales, "scroll", 3, "normal")
+    const oneSlot = expectedDropsOfRun(scales, "scroll", 3, "normal", () => 1)
+    expect(Math.abs(withSlots / budget - 1)).toBeLessThan(1e-6)
+    expect(Math.abs(oneSlot / budget - 1)).toBeGreaterThan(0.005)
+    // 1.5 x 10 = 15 swarmer slot weight against 90 for the others at 06:00.
+    const mix = compositionAt(3, 400_000)
+    const slotWeight = mix.reduce(
+      (sum, entry) => sum + entry.weight * slotsPerDraw(entry.archetype),
+      0
+    )
+    expect(slotWeight).toBeCloseTo(105, 12)
+  })
+
   it("the expected drops of a full run equal the budget times the factor (stages 1, 5, 20, 50; both difficulties)", () => {
     for (const stage of [1, 5, 20, 50]) {
       for (const difficulty of DIFFICULTIES) {
@@ -435,7 +484,9 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
       const timeline = stageTimeline(stage, "normal")
 
       // The chance of each regular type in each second, looked up in the run loop.
-      const REGULAR: EnemyArchetype[] = ["grunt", "runner", "brute", "caster"]
+      // feature 016: every regular type (featured types join the mix); the old fixed list threw
+      // for a drawn swarmer, bomber, shieldbearer or splitter
+      const REGULAR: readonly EnemyArchetype[] = REGULAR_ARCHETYPES
       const seconds = Math.ceil(length / 1000)
       const streamChance = KINDS.map((kind) =>
         REGULAR.map((archetype) =>
@@ -481,14 +532,18 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
       }
 
       for (let run = 0; run < runs; run++) {
+        // feature 016: the stream consumes slots like the director: a draw takes one slot, a
+        // swarmer draw a whole group, and the stream waits when it is ahead of the schedule.
+        let slotsUsed = 0
         for (let second = 0; second * 1000 < length; second++) {
           const t = second * 1000 + 500
-          const spawned =
-            scheduledSpawnsBy(stage, "normal", (second + 1) * 1000) -
-            scheduledSpawnsBy(stage, "normal", second * 1000)
+          const dueSlots = scheduledSpawnsBy(stage, "normal", (second + 1) * 1000)
           const composition = compositionAt(stage, t)
-          for (let enemy = 0; enemy < spawned; enemy++) {
-            killInStream(pickArchetype(composition, rng), second)
+          while (slotsUsed < dueSlots) {
+            const archetype = pickArchetype(composition, rng)
+            const kills = archetype === "swarmer" ? swarmerGroupSize(rng) : 1
+            for (let kill = 0; kill < kills; kill++) killInStream(archetype, second)
+            slotsUsed += kills
           }
         }
         for (const event of timeline) {

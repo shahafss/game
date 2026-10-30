@@ -24,7 +24,10 @@ import {
 } from "@/data/loot.rules"
 import { chestGearChance, gearRarityOdds } from "@/data/gearRarity.rules"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
-import { goldTimeScale } from "@/data/enemies.config"
+import { ENEMY_ARCHETYPE_STATS, goldTimeScale } from "@/data/enemies.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
+import { splitShare } from "@/data/enemyBehaviour.rules"
+import { SPLITTER_COPIES } from "@/data/enemyTypes.config"
 import { scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
 import { eventEnemiesBy, miniBossesBy } from "@/data/timeline.rules"
 import type { Difficulty } from "@/types/stages"
@@ -487,6 +490,46 @@ describe("goldForKill", () => {
   })
 })
 
+// Feature 016 T017 (FR-016; US3 AS1, AS2): the rewards of the new types.
+describe("goldForKill for the new enemy types (feature 016 T017)", () => {
+  const END_MS = 900_000
+
+  // [type, gold at 00:00, gold at 15:00 (scale 1.999)]
+  it.each<[EnemyArchetype, number, number]>([
+    ["swarmer", 0, 0],
+    ["shaman", 4, 8],
+    ["bomber", 4, 8],
+    ["shieldbearer", 6, 12],
+    ["splitter", 6, 12],
+  ])("%s gives %i gold at 00:00 and %i at 15:00", (archetype, atStart, atEnd) => {
+    const goldValue = ENEMY_ARCHETYPE_STATS[archetype].goldValue
+    expect(goldForKill(goldValue, 1, 0)).toBe(atStart)
+    expect(goldForKill(goldValue, 1, END_MS)).toBe(atEnd)
+  })
+
+  it.each([0, 450_000, END_MS])(
+    "the three copies' gold sums to one splitter's gold before rounding at %i ms",
+    (stageTimeMs) => {
+      const splitterGold = ENEMY_ARCHETYPE_STATS.splitter.goldValue
+      let copiesScaledGold = 0
+      for (let copy = 0; copy < SPLITTER_COPIES; copy++) {
+        copiesScaledGold += splitShare(splitterGold, SPLITTER_COPIES, copy) * goldTimeScale(1, stageTimeMs)
+      }
+      expect(copiesScaledGold).toBeCloseTo(splitterGold * goldTimeScale(1, stageTimeMs), 9)
+    }
+  )
+
+  it("the three copies' XP sums to the splitter's 5", () => {
+    const splitterXp = ENEMY_ARCHETYPE_STATS.splitter.xpValue
+    let copiesXp = 0
+    for (let copy = 0; copy < SPLITTER_COPIES; copy++) {
+      copiesXp += splitShare(splitterXp, SPLITTER_COPIES, copy)
+    }
+    expect(splitterXp).toBe(5)
+    expect(copiesXp).toBe(5)
+  })
+})
+
 describe("rollGearDrop (feature 013: rarity bands, FR-008; feature 015: regular kills only)", () => {
   // Draw order: base then rarity. The "elite" source is removed (feature 015, FR-022): a
   // mini-boss's small chest rolls its own base and rarity (see rollMiniChestLoot).
@@ -612,6 +655,12 @@ describe("hardGearChanceFactor and gearDropChance (feature 013 T008)", () => {
 // time-schedule scales; they were regenerated from the code. T013 (the refit of the budget curve)
 // moved the stage 50 material columns of four of them once more (seed 01234567 bosses 1-3 and
 // seed ffffffff boss 3, all on stage 50); regenerated again, items, gold and diamonds unchanged.
+// Feature 016 T002 (reason: "feature 016: the caster is replaced by the Shaman"): the 06:00 mix band
+// lost the caster, which shifts the expected kill weight of the run and so the chest chance scale.
+// One golden changed: seed 01234567 chest 0 boss 3 stage 50 now rolls 1 enhancement stone (was 0).
+// Feature 016 T014 (reason: "feature 016: featured types join the mix and a swarmer draw counts as
+// 10 slots in the material budget"): the expected kill weight moved again, so the same golden is
+// back to 0 enhancement stones (the feature 015 value); nothing else in the table changed.
 describe("boss chest golden values (feature 013 T008)", () => {
   const goldenChests: {
     seed: string

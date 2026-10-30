@@ -1,6 +1,15 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
-import type { EnemyArchetype } from "@/data/enemies.config"
+import type { EnemyArchetype, EnemyTraits } from "@/data/enemies.config"
+import { ENEMY_TRAITS } from "@/data/enemies.config"
+import { turnToward } from "@/data/enemyBehaviour.rules"
+import type { BomberStepState, ShamanFireState } from "@/data/enemyBehaviour.rules"
+import {
+  BOMBER_FLASH_TINT,
+  BOMBER_FLASH_TOGGLE_MS,
+  SHIELD_TURN_RAD_PER_S,
+} from "@/data/enemyTypes.config"
+import type { ShieldArcPool } from "@/game/pools/ShieldArcPool"
 import { SWORD_KNOCKBACK_DURATION_MS } from "@/data/basicAttack.config"
 import { FREEZE_DURATION_MS, ICY_TINT } from "@/game/entities/HitListener"
 import type { HitListener } from "@/game/entities/HitListener"
@@ -11,6 +20,7 @@ import {
   heroKeepOutDistance,
   keepOutsideHero,
 } from "@/data/crowdSeparation.rules"
+import { composeRangedVelocity } from "@/data/enemyBehaviour.rules"
 
 const ENEMY_SIZE = 40
 const ENEMY_RADIUS = CROWD_RADIUS_PX
@@ -18,6 +28,7 @@ const ENEMY_RADIUS = CROWD_RADIUS_PX
 const ELITE_RADIUS_MULTIPLIER = ELITE_CROWD_RADIUS_MULTIPLIER
 const ORC_FRAME_SIZE = 480
 const ORC_SCALE = ENEMY_SIZE / ORC_FRAME_SIZE
+const HIT_FLASH_TINT = 0xff4030
 
 // Physics circle expressed in pre-scale (480 px frame) coordinates.
 // World radius = PHYSICS_RADIUS * ORC_SCALE ≈ 18 px.
@@ -113,6 +124,39 @@ export class Enemy implements Poolable {
   goldValue = 0
   isElite = false
 
+  /** Behaviour, melee flag and look of the current type (feature 016); set by `spawn`. */
+  traits: EnemyTraits = ENEMY_TRAITS.grunt
+
+  /**
+   * The tint shown when no flash, freeze or bomber flash covers it: the type's look tint, or the
+   * elite orange (set by the stage director and the scene). null means the plain sprite.
+   */
+  baseTint: number | null = null
+
+  /** Stage time of the first hit on this enemy, or -1 before any hit (feature 016). */
+  firstHitStageMs = -1
+
+  /**
+   * The stage time of the current frame, set by the scene (DEV only, feature 016 T027) so a first
+   * hit can be stamped without a lookup. Shared by every enemy: the scene is the only writer.
+   */
+  private static currentStageMs = 0
+
+  static setStageTimeMs(stageTimeMs: number): void {
+    Enemy.currentStageMs = stageTimeMs
+  }
+
+  /** Shaman fire timer, advanced by the pool. */
+  readonly shamanFire: ShamanFireState = { timerMs: 0 }
+
+  /** Bomber approach/priming state, advanced by the pool. */
+  readonly bomber: BomberStepState = { state: "approach", remainingMs: 0 }
+
+  /** Direction the shieldbearer's shield faces, in radians (0 = +x). */
+  shieldFacingRad = 0
+  /** True until the first tracked frame after a spawn or restore, which snaps the facing to the hero. */
+  private shieldFacingPending = true
+
   /**
    * Rush charge (feature 015 T022): while `chargeRemainingMs` is above 0 the enemy moves on this
    * fixed heading instead of chasing. Set by `startCharge`, counted down in `update`.
@@ -146,6 +190,14 @@ export class Enemy implements Poolable {
   private knockbackVelX = 0
   private knockbackVelY = 0
   private hitListener: HitListener | null = null
+  // Scale of the type's look; the crowd and body radius follow it.
+  private lookScale = 1
+  private shieldArcs: ShieldArcPool | null = null
+  private shieldArc: Phaser.GameObjects.Image | null = null
+  // Bomber flash: whether the flash tint shows now, and the time since its last toggle.
+  private bomberFlashing = false
+  private bomberFlashOn = false
+  private bomberFlashClockMs = 0
   private currentAnimKey: string | null = null
   private deathCleanup: (() => void) | null = null
 
@@ -182,7 +234,7 @@ export class Enemy implements Poolable {
    * hysteresis). The scene hurts the hero by this distance, not only by body overlap (T038).
    */
   get isAttacking(): boolean {
-    return this.alive && this.isInAttackState
+    return this.alive && this.isInAttackState && this.traits.melee
   }
 
   // Pending re-aim: set by animationrepeat so that the direction update
@@ -230,11 +282,21 @@ export class Enemy implements Poolable {
     })
   }
 
+  /** Sets the pool the shieldbearer arcs come from (null: no arcs). Set once by the enemy pool. */
+  setShieldArcs(pool: ShieldArcPool | null): void {
+    this.shieldArcs = pool
+  }
+
   spawn(opts: EnemySpawnOptions): void {
     this.isHolding = false
     this.alive = true
     this.isDying = false
     this.archetypeId = opts.archetypeId
+    this.traits = ENEMY_TRAITS[opts.archetypeId]
+    this.lookScale = this.traits.look.scale
+    this.baseTint = this.traits.look.tint
+    this.firstHitStageMs = -1
+    this.resetTypeState()
     this.hp = opts.hp
     this.maxHp = opts.hp
     this.damage = opts.damage
@@ -260,10 +322,11 @@ export class Enemy implements Poolable {
     sprite.setPosition(opts.x, opts.y)
     sprite.setActive(true)
     sprite.setVisible(true)
-    sprite.setScale(ORC_SCALE)
-    sprite.clearTint()
+    sprite.setScale(ORC_SCALE * this.lookScale)
+    this.restoreTint()
     sprite.setAlpha(1)
     sprite.play(ORC_TEXTURES.walkFront)
+    if (this.traits.behaviour === "shield") this.takeShieldArc()
 
     const body = sprite.body as Phaser.Physics.Arcade.Body
     body.enable = true
@@ -300,6 +363,22 @@ export class Enemy implements Poolable {
       ;(sprite.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0)
       return
     }
+    const dx = targetX - sprite.x
+    const dy = targetY - sprite.y
+    // The shield turns toward the hero even while knocked back (never while frozen).
+    if (this.traits.behaviour === "shield" && dtSeconds > 0) {
+      if (this.shieldFacingPending) {
+        // First tracked frame after a spawn or restore: face the hero at once, no visible back.
+        this.shieldFacingPending = false
+        this.shieldFacingRad = Math.atan2(dy, dx)
+      }
+      this.shieldFacingRad = turnToward(
+        this.shieldFacingRad,
+        Math.atan2(dy, dx),
+        SHIELD_TURN_RAD_PER_S,
+        dtSeconds
+      )
+    }
     if (this.knockbackRemainingMs > 0) {
       // Being pushed back: no chase and no attack; update() slides the sprite.
       ;(sprite.body as Phaser.Physics.Arcade.Body).setVelocity(0, 0)
@@ -307,11 +386,9 @@ export class Enemy implements Poolable {
     }
     const body = sprite.body as Phaser.Physics.Arcade.Body
     if (this.chargeRemainingMs > 0) {
-      this.chargeOnHeading(body, sepX, sepY, targetX - sprite.x, targetY - sprite.y, dtSeconds)
+      this.chargeOnHeading(body, sepX, sepY, dx, dy, dtSeconds)
       return
     }
-    const dx = targetX - sprite.x
-    const dy = targetY - sprite.y
     const distSq = dx * dx + dy * dy
 
     // Resolve the 4-way cardinal direction.  When the orc is standing exactly
@@ -320,17 +397,29 @@ export class Enemy implements Poolable {
     const dir = this.resolveDir(dx, dy, distSq)
     const holds = blocked && this.archetypeId !== "boss"
 
-    composeEnemyVelocity(
-      dx,
-      dy,
-      distSq,
-      this.moveSpeed,
-      sepX,
-      sepY,
-      this.isInAttackState,
-      velocityScratch,
-      holds
-    )
+    if (this.traits.behaviour === "ranged") {
+      composeRangedVelocity(dx, dy, distSq, this.moveSpeed, sepX, sepY, velocityScratch)
+      velocityScratch.inAttack = false
+    } else if (this.traits.behaviour === "bomber" && this.bomber.state === "priming") {
+      // A priming bomber stands still; only the crowd push moves it.
+      velocityScratch.vx = sepX
+      velocityScratch.vy = sepY
+      velocityScratch.inAttack = false
+    } else {
+      composeEnemyVelocity(
+        dx,
+        dy,
+        distSq,
+        this.moveSpeed,
+        sepX,
+        sepY,
+        this.isInAttackState,
+        velocityScratch,
+        holds
+      )
+      // A non-melee type (the bomber on approach) never swings.
+      if (!this.traits.melee) velocityScratch.inAttack = false
+    }
     this.isHolding = holds && !velocityScratch.inAttack
     if (dtSeconds > 0) {
       keepOutsideHero(
@@ -393,12 +482,13 @@ export class Enemy implements Poolable {
 
   /** Body radius for the crowd separation: half the sprite size, 1.5x for a mini-boss. */
   get crowdRadius(): number {
-    return this.isElite ? ENEMY_RADIUS * ELITE_RADIUS_MULTIPLIER : ENEMY_RADIUS
+    const radius = ENEMY_RADIUS * this.lookScale
+    return this.isElite ? radius * ELITE_RADIUS_MULTIPLIER : radius
   }
 
   /** Radius of the physics circle in world px (scales with the mini-boss size). */
   get bodyRadius(): number {
-    const baseRadius = ENEMY_RADIUS - 2
+    const baseRadius = (ENEMY_RADIUS - 2) * this.lookScale
     return this.isElite ? baseRadius * ELITE_RADIUS_MULTIPLIER : baseRadius
   }
 
@@ -425,8 +515,9 @@ export class Enemy implements Poolable {
   applyDamage(amount: number): boolean {
     if (!this.alive) return false
     const damageDealt = Math.min(amount, this.hp)
+    if (this.firstHitStageMs < 0) this.firstHitStageMs = Enemy.currentStageMs
     this.hp -= amount
-    this.sprite.setTint(0xff4030)
+    this.sprite.setTint(HIT_FLASH_TINT)
     this.hitFlashTimer = 80
     this.hitListener?.(this, damageDealt)
     return this.hp <= 0
@@ -482,6 +573,7 @@ export class Enemy implements Poolable {
     this.isDying = true
     this.attackDamageActive = false
     this.isInAttackState = false
+    this.giveShieldArc()
 
     const body = this.sprite.body as Phaser.Physics.Arcade.Body | undefined
     if (body) {
@@ -518,14 +610,19 @@ export class Enemy implements Poolable {
       if (this.freezeRemainingMs <= 0) {
         this.freezeRemainingMs = 0
         this.sprite.anims.resume()
-        if (this.hitFlashTimer <= 0) this.sprite.clearTint()
+        if (this.hitFlashTimer <= 0) this.restoreTint()
       }
     }
     if (this.hitFlashTimer > 0) {
       this.hitFlashTimer -= deltaMs
-      if (this.hitFlashTimer <= 0) {
-        if (this.freezeRemainingMs > 0) this.sprite.setTint(ICY_TINT)
-        else this.sprite.clearTint()
+      if (this.hitFlashTimer <= 0) this.restoreTint()
+    }
+    if (this.alive) {
+      this.updateBomberFlash(deltaMs)
+      const arc = this.shieldArc
+      if (arc !== null) {
+        arc.setPosition(this.sprite.x, this.sprite.y)
+        arc.setRotation(this.shieldFacingRad)
       }
     }
   }
@@ -567,6 +664,12 @@ export class Enemy implements Poolable {
     this.hp = 0
     this.maxHp = 0
     this.hitFlashTimer = 0
+    this.giveShieldArc()
+    this.resetTypeState()
+    this.traits = ENEMY_TRAITS.grunt
+    this.lookScale = 1
+    this.baseTint = null
+    this.firstHitStageMs = -1
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────
@@ -607,6 +710,63 @@ export class Enemy implements Poolable {
     }
   }
 
+  /** Clears the per-type state: the shaman timer, the bomber and its flash, the shield facing. */
+  private resetTypeState(): void {
+    this.shamanFire.timerMs = 0
+    this.bomber.state = "approach"
+    this.bomber.remainingMs = 0
+    this.bomberFlashing = false
+    this.bomberFlashOn = false
+    this.bomberFlashClockMs = 0
+    this.shieldFacingRad = 0
+    this.shieldFacingPending = true
+  }
+
+  /** Puts the tint that applies now: icy while frozen, the bomber flash, else the base tint. */
+  private restoreTint(): void {
+    if (this.freezeRemainingMs > 0) {
+      this.sprite.setTint(ICY_TINT)
+    } else if (this.bomberFlashOn) {
+      this.sprite.setTint(BOMBER_FLASH_TINT)
+    } else if (this.baseTint === null) {
+      this.sprite.clearTint()
+    } else {
+      this.sprite.setTint(this.baseTint)
+    }
+  }
+
+  /** While priming (and not frozen) the bomber toggles its flash tint every 100 ms. */
+  private updateBomberFlash(deltaMs: number): void {
+    if (this.traits.behaviour !== "bomber" || this.bomber.state !== "priming") return
+    if (this.freezeRemainingMs > 0) return
+    let changed = false
+    if (!this.bomberFlashing) {
+      this.bomberFlashing = true
+      this.bomberFlashOn = true
+      this.bomberFlashClockMs = 0
+      changed = true
+    } else {
+      this.bomberFlashClockMs += deltaMs
+      if (this.bomberFlashClockMs >= BOMBER_FLASH_TOGGLE_MS) {
+        this.bomberFlashClockMs -= BOMBER_FLASH_TOGGLE_MS
+        this.bomberFlashOn = !this.bomberFlashOn
+        changed = true
+      }
+    }
+    if (changed && this.hitFlashTimer <= 0) this.restoreTint()
+  }
+
+  private takeShieldArc(): void {
+    this.shieldArc = this.shieldArcs?.take() ?? null
+    this.shieldArc?.setScale(this.lookScale)
+  }
+
+  private giveShieldArc(): void {
+    if (this.shieldArc === null) return
+    this.shieldArcs?.give(this.shieldArc)
+    this.shieldArc = null
+  }
+
   /** Drops any slide in progress. */
   private clearKnockback(): void {
     this.knockbackRemainingMs = 0
@@ -619,7 +779,7 @@ export class Enemy implements Poolable {
     if (this.freezeRemainingMs <= 0) return
     this.freezeRemainingMs = 0
     this.sprite.anims?.resume()
-    this.sprite.clearTint()
+    this.restoreTint()
   }
 
   /**

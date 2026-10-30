@@ -6,6 +6,9 @@ import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { createSceneStub } from "tests/helpers/phaserStub"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 import { compositionAt, MAX_BATCH, scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
+import { splitShare, swarmerOffsets } from "@/data/enemyBehaviour.rules"
+import { featuredEntries } from "@/data/featuredTypes.rules"
+import { SPLITTER_COPIES, SPLITTER_COPY_HP_SHARE, SWARMER_GROUP_MAX } from "@/data/enemyTypes.config"
 import { scaleEnemyStats } from "@/data/enemies.config"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
@@ -165,7 +168,8 @@ describe("StageDirector - the regular stream", () => {
     runFor(director, 250_000 - 50_000)
     const all = pool.acquire.mock.results.map((r) => r.value.spawn.mock.calls[0][0].archetypeId)
     const allowed = new Set(
-      [0, 60_000, 180_000].flatMap((t) => compositionAt(20, t).map((e) => e.archetype))
+      // feature 016: featured types join from their entry minute (02:00 on stage 20)
+      [0, 60_000, 120_000, 180_000].flatMap((t) => compositionAt(20, t).map((e) => e.archetype))
     )
     for (const archetype of all) expect(allowed.has(archetype)).toBe(true)
     expect(new Set(all).size).toBeGreaterThan(1)
@@ -439,7 +443,9 @@ describe("StageDirector - jumpTo (dev)", () => {
     expect(director.stageTimeMs).toBe(290_000)
     expect(director.phase).toBe("playing")
     expect(director.spawnedRegular).toBe(scheduledSpawnsBy(1, "normal", 290_000))
-    expect(director.firedEventCount).toBe(timeline.filter((event) => event.startMs < 290_000).length)
+    expect(director.firedEventCount).toBe(
+      timeline.filter((event) => event.startMs < 290_000).length
+    )
     expect(pool.acquire).not.toHaveBeenCalled()
 
     // The first update after the jump spawns only what the next frame makes due.
@@ -470,7 +476,11 @@ describe("StageDirector - jumpTo (dev)", () => {
     const clockSpy = spyOnBridge("run:stage-clock")
     const { director } = makeDirector()
     director.jumpTo(65_000)
-    expect(clockSpy).toHaveBeenLastCalledWith({ stageTimeMs: 65_000, display: "playing", bossIndex: 1 })
+    expect(clockSpy).toHaveBeenLastCalledWith({
+      stageTimeMs: 65_000,
+      display: "playing",
+      bossIndex: 1,
+    })
   })
 
   it("reports victory with the real kill count after the last boss, even on a jumped run", () => {
@@ -616,11 +626,14 @@ describe("StageDirector - timeline events", () => {
 })
 
 // Feature 015 T026 (research R14): the dev crowd command spawns grunts at the edge points.
+// Feature 016 T026 rewrite: `spawnDebugGrunts(count)` became `spawnDebugType("grunt", count)` (R13),
+// so these two cases call the new name. Reason: the method was generalized; the behaviour they pin
+// (min(count, free slots) grunts outside the view, the count returned) is unchanged.
 describe("StageDirector - debug crowd", () => {
   it("spawns min(count, free slots) grunts outside the view and returns how many", () => {
     const { director, pool } = makeDirector({ capacity: 6, countAcquired: true })
 
-    const spawnedCount = director.spawnDebugGrunts(10)
+    const spawnedCount = director.spawnDebugType("grunt", 10)
 
     expect(spawnedCount).toBe(6)
     const spawns = pool.acquire.mock.results
@@ -635,6 +648,459 @@ describe("StageDirector - debug crowd", () => {
 
   it("spawns exactly count when there is room", () => {
     const { director } = makeDirector({ countAcquired: true })
-    expect(director.spawnDebugGrunts(25)).toBe(25)
+    expect(director.spawnDebugType("grunt", 25)).toBe(25)
+  })
+})
+
+// ─── Feature 016 T015 (research R4, R5; FR-004, FR-013, FR-014) ───────────────────────────────────
+
+const MINUTE_MS = 60_000
+const spawnsOf = (pool: ReturnType<typeof makeDirector>["pool"]) =>
+  pool.acquire.mock.results
+    .filter((result) => result.value !== null)
+    .map((result) => result.value.spawn.mock.calls[0][0])
+
+/** A random source that returns `scripted[n]` on call n and 0.5 after that. */
+const scriptedRandom = (scripted: readonly number[]) => {
+  let calls = 0
+  return () => {
+    const value = calls < scripted.length ? scripted[calls] : 0.5
+    calls += 1
+    return value
+  }
+}
+
+/** Stage 3 at 06:00 (after boss 1) with nothing due, so the next update draws one stream spawn. */
+const atStage3Entry = (random: () => number, extra: Partial<MakeOpts> = {}) => {
+  const stageTimeMs = 6 * MINUTE_MS
+  return makeDirector({
+    stageNumber: 3,
+    random,
+    initialState: {
+      stageTimeMs,
+      bossIndex: 1,
+      bossesKilled: 1,
+      spawnedRegular: scheduledSpawnsBy(3, "normal", stageTimeMs + 1_000) - 1,
+    },
+    ...extra,
+  })
+}
+
+describe("StageDirector - swarmer groups", () => {
+  // Draw order of one stream spawn: edge (2 draws), type (1), group size (1).
+  const SWARMER_TYPE_DRAW = 0.999
+  const SIZE_12_DRAW = 0.99
+
+  it("spawns one group at one edge point, drawing the size right after the type", () => {
+    const { director, pool } = atStage3Entry(
+      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW])
+    )
+    const dueBefore = scheduledSpawnsBy(3, "normal", 6 * MINUTE_MS + 1_000)
+
+    director.update(1_000)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(12)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    // The group exceeds MAX_BATCH and still spawns whole.
+    expect(spawns.length).toBeGreaterThan(MAX_BATCH)
+    const offsetX = new Float32Array(SWARMER_GROUP_MAX)
+    const offsetY = new Float32Array(SWARMER_GROUP_MAX)
+    swarmerOffsets(12, offsetX, offsetY)
+    spawns.forEach((spawn, member) => {
+      expect(spawn.x - spawns[0].x).toBeCloseTo(offsetX[member] - offsetX[0], 3)
+      expect(spawn.y - spawns[0].y).toBeCloseTo(offsetY[member] - offsetY[0], 3)
+    })
+    // The group took 12 slots: one past the schedule's 1 pending slot.
+    expect(director.spawnedRegular).toBe(dueBefore - 1 + 12)
+  })
+
+  it("then waits until the schedule has caught up with the slots the group used", () => {
+    const { director, pool } = atStage3Entry(
+      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW])
+    )
+    director.update(1_000)
+    const acquiredAfterGroup = pool.acquire.mock.calls.length
+
+    // 11 slots ahead of the schedule at about 1.2 x the stage multiplier a second: still waiting.
+    runFor(director, 4_000)
+    expect(pool.acquire.mock.calls.length).toBe(acquiredAfterGroup)
+    expect(director.spawnedRegular).toBeGreaterThan(
+      scheduledSpawnsBy(3, "normal", director.stageTimeMs)
+    )
+
+    runFor(director, 30_000)
+    expect(pool.acquire.mock.calls.length).toBeGreaterThan(acquiredAfterGroup)
+  })
+
+  it("spawns only the members that fit and keeps every slot consumed", () => {
+    const { director, pool } = atStage3Entry(
+      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW]),
+      { capacity: 4, countAcquired: true }
+    )
+    const dueBefore = scheduledSpawnsBy(3, "normal", 6 * MINUTE_MS + 1_000)
+
+    director.update(1_000)
+
+    expect(spawnsOf(pool)).toHaveLength(4)
+    expect(director.spawnedRegular).toBe(dueBefore - 1 + 12)
+  })
+
+  it("a swarmer drawn in an event is one swarmer (events place their own positions)", () => {
+    const timeline = stageTimeline(3, "normal")
+    const event = timeline.find(
+      (candidate) =>
+        (candidate.kind === "ring" || candidate.kind === "swarm") &&
+        candidate.archetype === "mix" &&
+        candidate.startMs >= 6 * MINUTE_MS
+    )
+    expect(event).toBeDefined()
+    if (!event) return
+    const bossesPassed = bossTimesMs(3).filter((bossTime) => bossTime <= event.startMs).length
+    // A draw of 0.99999 picks the last entry of the mix, which is the swarmer on stage 3.
+    const { director, pool } = makeDirector({
+      stageNumber: 3,
+      random: () => 0.99999,
+      initialState: {
+        stageTimeMs: event.startMs - 100,
+        bossIndex: bossesPassed,
+        bossesKilled: bossesPassed,
+        spawnedRegular: scheduledSpawnsBy(3, "normal", event.startMs + 200),
+        firedEventCount: timeline.indexOf(event),
+        forcedEntryCount: 1,
+      },
+    })
+
+    director.update(200)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(event.count)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+  })
+})
+
+describe("StageDirector - featured types in events", () => {
+  it("ring and swarm events draw featured types after the entry minute", () => {
+    const events = stageTimeline(9, "normal").filter(
+      (event) => (event.kind === "ring" || event.kind === "swarm") && event.archetype === "mix"
+    )
+    const late = events.filter((event) => event.startMs >= 6 * MINUTE_MS)
+    expect(late.length).toBeGreaterThan(0)
+    const featured = new Set(["swarmer", "shaman", "bomber"])
+    const seen = new Set<string>()
+    for (const event of late) {
+      const eventIndex = stageTimeline(9, "normal").indexOf(event)
+      const { director, pool } = makeDirector({
+        stageNumber: 9,
+        initialState: {
+          stageTimeMs: event.startMs - 100,
+          bossIndex: 1,
+          bossesKilled: 1,
+          spawnedRegular: scheduledSpawnsBy(9, "normal", event.startMs + 200),
+          firedEventCount: eventIndex,
+          forcedEntryCount: 3,
+        },
+      })
+      director.update(200)
+      const allowed = new Set(compositionAt(9, event.startMs).map((entry) => entry.archetype))
+      for (const spawn of spawnsOf(pool)) {
+        expect(allowed.has(spawn.archetypeId)).toBe(true)
+        if (featured.has(spawn.archetypeId)) seen.add(spawn.archetypeId)
+      }
+    }
+    expect(seen.size).toBeGreaterThan(0)
+  })
+
+  it("gives the same types and positions for the same seed", () => {
+    const run = () => {
+      const { director, pool } = makeDirector({
+        stageNumber: 9,
+        withEvents: true,
+        initialState: {
+          stageTimeMs: 118_000,
+          spawnedRegular: scheduledSpawnsBy(9, "normal", 118_000),
+        },
+      })
+      runFor(director, 100_000)
+      return spawnsOf(pool)
+    }
+    const first = run()
+    expect(first.some((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    expect(run()).toEqual(first)
+  })
+})
+
+describe("StageDirector - guaranteed first spawn of a featured type (FR-013, SC-001)", () => {
+  /** Runs 16 ms frames from `fromMs` until the first spawn at or after `entryMs`; returns it. */
+  const firstSpawnFrom = (
+    stageNumber: number,
+    entryMs: number,
+    forcedEntryCount: number,
+    boss: { bossIndex: number } = { bossIndex: 0 }
+  ) => {
+    const { director, pool, draws } = makeDirector({
+      stageNumber,
+      initialState: {
+        stageTimeMs: entryMs - 500,
+        bossIndex: boss.bossIndex,
+        bossesKilled: boss.bossIndex,
+        spawnedRegular: scheduledSpawnsBy(stageNumber, "normal", entryMs - 500),
+        forcedEntryCount,
+      },
+    })
+    for (let frame = 0; frame < 200; frame++) {
+      const acquiredBefore = pool.acquire.mock.calls.length
+      const drawsBefore = draws.count
+      director.update(FRAME_MS)
+      if (pool.acquire.mock.calls.length > acquiredBefore && director.stageTimeMs >= entryMs) {
+        return {
+          director,
+          archetype: pool.acquire.mock.results[acquiredBefore].value.spawn.mock.calls[0][0]
+            .archetypeId as string,
+          spawned: pool.acquire.mock.calls.length - acquiredBefore,
+          drawsOfThatFrame: draws.count - drawsBefore,
+        }
+      }
+    }
+    throw new Error("no spawn after the entry minute")
+  }
+
+  it("spawns a swarmer group first on stage 3 at 06:00", () => {
+    const first = firstSpawnFrom(3, 6 * MINUTE_MS, 0, { bossIndex: 1 })
+    expect(first.archetype).toBe("swarmer")
+    expect(first.spawned).toBeGreaterThanOrEqual(8)
+    expect(first.director.forcedEntryCount).toBe(1)
+  })
+
+  it("spawns swarmer, shaman and bomber first at 02:00, 03:00 and 06:00 on stage 9", () => {
+    expect(firstSpawnFrom(9, 2 * MINUTE_MS, 0).archetype).toBe("swarmer")
+    expect(firstSpawnFrom(9, 3 * MINUTE_MS, 1).archetype).toBe("shaman")
+    expect(firstSpawnFrom(9, 6 * MINUTE_MS, 2, { bossIndex: 1 }).archetype).toBe("bomber")
+  })
+
+  it("still consumes one pickArchetype number: edge point (2) + type (1) for a forced shaman", () => {
+    const first = firstSpawnFrom(9, 3 * MINUTE_MS, 1)
+    expect(first.spawned).toBe(1)
+    expect(first.drawsOfThatFrame).toBe(3)
+  })
+
+  it("leaves the entry pending while the pool is full", () => {
+    const aliveRef = { current: 5_000 }
+    const entryMs = 2 * MINUTE_MS
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      aliveRef,
+      initialState: {
+        stageTimeMs: entryMs - 500,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", entryMs - 500),
+      },
+    })
+    runFor(director, 4_000)
+    expect(director.forcedEntryCount).toBe(0)
+    expect(spawnsOf(pool)).toHaveLength(0)
+
+    aliveRef.current = 0
+    runFor(director, 3_000)
+    expect(spawnsOf(pool)[0].archetypeId).toBe("swarmer")
+    expect(director.forcedEntryCount).toBe(1)
+  })
+
+  it("forces the type of an entry minute inside a boss quiet window after the fight", () => {
+    // Stage 4: the swarmer started on stage 3, so its entry is 06:00 - 1 min = 05:00 = boss 1.
+    expect(featuredEntries(4)[0]).toEqual({ archetype: "swarmer", entryMs: 5 * MINUTE_MS })
+    const onBossStart = vi.fn()
+    const { director, pool } = makeDirector({
+      stageNumber: 4,
+      onBossStart,
+      initialState: {
+        stageTimeMs: 5 * MINUTE_MS - 2_000,
+        spawnedRegular: scheduledSpawnsBy(4, "normal", 5 * MINUTE_MS - 2_000),
+      },
+    })
+    runFor(director, 3_000)
+    expect(onBossStart).toHaveBeenCalledTimes(1)
+    const spawnedBeforeBoss = spawnsOf(pool).length
+    expect(director.forcedEntryCount).toBe(0)
+
+    director.notifyBossKilled()
+    runFor(director, 3_000)
+
+    const after = spawnsOf(pool).slice(spawnedBeforeBoss)
+    expect(after.length).toBeGreaterThanOrEqual(8)
+    expect(after[0].archetypeId).toBe("swarmer")
+    expect(director.forcedEntryCount).toBe(1)
+  })
+
+  it("round-trips forcedEntryCount through the initial state and jumpTo", () => {
+    const { director } = makeDirector({
+      stageNumber: 9,
+      initialState: { stageTimeMs: 200_000, forcedEntryCount: 2 },
+    })
+    expect(director.forcedEntryCount).toBe(2)
+
+    director.jumpTo(2 * MINUTE_MS)
+    expect(director.forcedEntryCount).toBe(0)
+    director.jumpTo(2 * MINUTE_MS + 1)
+    expect(director.forcedEntryCount).toBe(1)
+    director.jumpTo(150_000)
+    expect(director.forcedEntryCount).toBe(1)
+    director.jumpTo(400_000)
+    expect(director.forcedEntryCount).toBe(3)
+  })
+})
+
+// ─── Feature 016 T026 (research R13; FR-027, FR-028): the dev spawn and the feature override ──────
+
+describe("StageDirector - spawnDebugType", () => {
+  it("spawns count of the type at edge points with the current stage-time stats", () => {
+    const { director, pool } = makeDirector({
+      stageNumber: 12,
+      countAcquired: true,
+      initialState: { stageTimeMs: 4 * MINUTE_MS },
+    })
+
+    expect(director.spawnDebugType("shaman", 10)).toBe(10)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(10)
+    const stats = scaleEnemyStats("shaman", 4 * MINUTE_MS, 12)
+    for (const spawn of spawns) {
+      expect(spawn).toMatchObject({ archetypeId: "shaman", ...stats })
+      expect(Math.abs(spawn.x) >= 400 || Math.abs(spawn.y) >= 300).toBe(true)
+    }
+  })
+
+  it("stops at the cap and leaves the schedule untouched", () => {
+    const { director, pool } = makeDirector({
+      stageNumber: 3,
+      capacity: 4,
+      countAcquired: true,
+      initialState: { stageTimeMs: 30_000, spawnedRegular: 7 },
+    })
+
+    expect(director.spawnDebugType("bomber", 50)).toBe(4)
+
+    expect(spawnsOf(pool)).toHaveLength(4)
+    expect(director.spawnedRegular).toBe(7)
+  })
+
+  it("spawns a swarmer request as single swarmers (the count is the count)", () => {
+    const { director, pool } = makeDirector({ stageNumber: 3, countAcquired: true })
+    expect(director.spawnDebugType("swarmer", 10)).toBe(10)
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(10)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+  })
+
+  it("gives a splitterCopy 30% of the splitter's current HP and the share of index 0", () => {
+    const { director, pool } = makeDirector({
+      stageNumber: 20,
+      countAcquired: true,
+      initialState: { stageTimeMs: 7 * MINUTE_MS },
+    })
+
+    director.spawnDebugType("splitterCopy", 1)
+
+    const splitter = scaleEnemyStats("splitter", 7 * MINUTE_MS, 20)
+    const copy = spawnsOf(pool)[0]
+    expect(copy.archetypeId).toBe("splitterCopy")
+    expect(copy.hp).toBe(Math.round(SPLITTER_COPY_HP_SHARE * splitter.hp))
+    expect(copy.xpValue).toBe(splitShare(splitter.xpValue, SPLITTER_COPIES, 0))
+    expect(copy.goldValue).toBe(splitShare(splitter.goldValue, SPLITTER_COPIES, 0))
+  })
+})
+
+describe("StageDirector - feature override", () => {
+  /** Runs a stage 9 stretch from 118 s (the swarmer enters at 02:00) with every event firing. */
+  const runStage9 = (override: Parameters<StageDirector["setOverride"]>[0]) => {
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      withEvents: true,
+      initialState: {
+        stageTimeMs: 118_000,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", 118_000),
+      },
+    })
+    director.setOverride(override)
+    runFor(director, 150_000)
+    return { director, spawns: spawnsOf(pool) }
+  }
+
+  it("makes every stream draw and event slot that type, with the same count and positions", () => {
+    const plain = runStage9(null)
+    const forced = runStage9("grunt")
+
+    // The plain run has swarmer groups, so the override must keep their slots (FR-028).
+    expect(plain.spawns.some((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    expect(forced.spawns.length).toBe(plain.spawns.length)
+    expect(forced.director.spawnedRegular).toBe(plain.director.spawnedRegular)
+    expect(forced.spawns.map((spawn) => [spawn.x, spawn.y])).toEqual(
+      plain.spawns.map((spawn) => [spawn.x, spawn.y])
+    )
+    for (let index = 0; index < forced.spawns.length; index++) {
+      const expected = plain.spawns[index].archetypeId === "elite" ? "elite" : "grunt"
+      expect(forced.spawns[index].archetypeId).toBe(expected)
+    }
+  })
+
+  it("keeps mini-bosses elites", () => {
+    const forced = runStage9("shaman")
+    const plain = runStage9(null)
+    const elitesOf = (spawns: ReturnType<typeof spawnsOf>) =>
+      spawns.filter((spawn) => spawn.archetypeId === "elite").length
+    expect(elitesOf(plain.spawns)).toBeGreaterThan(0)
+    expect(elitesOf(forced.spawns)).toBe(elitesOf(plain.spawns))
+  })
+
+  it("restores the mix on setOverride(null)", () => {
+    const plain = runStage9(null)
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      withEvents: true,
+      initialState: {
+        stageTimeMs: 118_000,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", 118_000),
+      },
+    })
+    director.setOverride("grunt")
+    director.setOverride(null)
+    runFor(director, 150_000)
+    expect(spawnsOf(pool)).toEqual(plain.spawns)
+  })
+
+  it("spawns swarmer groups for a swarmer override: they draw a size and consume slots", () => {
+    // Stage 1 draws grunts only; the override turns the first stream draw into a whole group.
+    const { director, pool } = makeDirector({ stageNumber: 1 })
+    director.setOverride("swarmer")
+    const dueBefore = scheduledSpawnsBy(1, "normal", 1_000)
+
+    director.update(1_000)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns.length).toBeGreaterThanOrEqual(8)
+    expect(spawns.length).toBeLessThanOrEqual(SWARMER_GROUP_MAX)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    // Only the group spawned (it is larger than what was due): it consumed one slot per member.
+    expect(dueBefore).toBeLessThan(spawns.length)
+    expect(director.spawnedRegular).toBe(spawns.length)
+  })
+
+  it("lets a pending guaranteed entry advance on its draw while the override decides the type", () => {
+    // Stage 9: the shaman entry (03:00) is pending (forcedEntryCount 1); the override is a grunt.
+    const entryMs = 3 * MINUTE_MS
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      initialState: {
+        stageTimeMs: entryMs - 500,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", entryMs - 500),
+        forcedEntryCount: 1,
+      },
+    })
+    director.setOverride("grunt")
+
+    runFor(director, 3_000)
+
+    expect(director.forcedEntryCount).toBe(2)
+    expect(spawnsOf(pool)[0].archetypeId).toBe("grunt")
   })
 })

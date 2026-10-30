@@ -89,3 +89,45 @@ describe("EnemyPool.vanishAll", () => {
     expect(pool.acquire()).not.toBeNull()
   })
 })
+
+// Feature 016 T007: vanish(enemy) releases one enemy with no callback (the bomber after its blast).
+describe("EnemyPool.vanish", () => {
+  it("releases one alive enemy and leaves the others", () => {
+    const pool = makePool(4)
+    const first = pool.acquire()
+    const second = pool.acquire()
+    first?.spawn({ ...ENEMY_STATS })
+    second?.spawn({ ...ENEMY_STATS })
+    if (!first) throw new Error("pool empty")
+
+    pool.vanish(first)
+
+    expect(first.alive).toBe(false)
+    expect(second?.alive).toBe(true)
+    expect(pool.countAlive()).toBe(1)
+  })
+
+  it("resets a dying enemy without running its death callback", () => {
+    const pool = makePool()
+    const dyingEnemy = pool.acquire()
+    if (!dyingEnemy) throw new Error("pool empty")
+    dyingEnemy.spawn({ ...ENEMY_STATS })
+    const onDeathComplete = vi.fn()
+    dyingEnemy.die(onDeathComplete)
+
+    pool.vanish(dyingEnemy)
+
+    expect(dyingEnemy.isDying).toBe(false)
+    expect(onDeathComplete).not.toHaveBeenCalled()
+  })
+
+  it("is a no-op for an enemy that is already gone", () => {
+    const pool = makePool()
+    const enemy = pool.acquire()
+    if (!enemy) throw new Error("pool empty")
+    enemy.spawn({ ...ENEMY_STATS })
+    pool.vanish(enemy)
+    expect(() => pool.vanish(enemy)).not.toThrow()
+    expect(pool.freeSlots()).toBe(6)
+  })
+})

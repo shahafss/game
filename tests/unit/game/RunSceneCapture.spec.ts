@@ -1,8 +1,10 @@
-import { describe, it, expect, vi } from "vitest"
+import { afterEach, describe, it, expect, vi } from "vitest"
 import { RunScene } from "@/game/scenes/RunScene"
 import { goldForKill } from "@/data/loot.rules"
+import { ELITE_TINT } from "@/data/enemies.config"
 import { heroXpForRun } from "@/data/heroes.config"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
+import { DevCombatStats } from "@/game/systems/DevCombatStats"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 
 // RunScene needs a real Phaser game to run, so these tests call its private methods on a bare
@@ -62,9 +64,16 @@ type KillProbe = {
     notifyBossKilled: ReturnType<typeof vi.fn>
     phase: string
   }
-  arena: { close: ReturnType<typeof vi.fn>; open: ReturnType<typeof vi.fn>; centreX: number; centreY: number }
+  arena: {
+    close: ReturnType<typeof vi.fn>
+    open: ReturnType<typeof vi.fn>
+    centreX: number
+    centreY: number
+  }
   player: { getWorldPosition: () => { x: number; y: number } }
   enemies: { vanishAll: ReturnType<typeof vi.fn> }
+  bolts: { clearAll: ReturnType<typeof vi.fn> }
+  abilities: { clear: ReturnType<typeof vi.fn>; queueSplit: ReturnType<typeof vi.fn> }
   deathEmitter: { explode: ReturnType<typeof vi.fn> }
   xpSystem: { spawnGem: ReturnType<typeof vi.fn> }
   gearDrops: { tryDropFromEnemy: ReturnType<typeof vi.fn> }
@@ -89,6 +98,8 @@ const createKillProbe = (goldBonus: number): KillProbe => {
   scene.arena = { close: vi.fn(), open: vi.fn(), centreX: 0, centreY: 0 }
   scene.player = { getWorldPosition: () => ({ x: 10, y: 20 }) }
   scene.enemies = { vanishAll: vi.fn() }
+  scene.bolts = { clearAll: vi.fn() }
+  scene.abilities = { clear: vi.fn(), queueSplit: vi.fn() }
   scene.deathEmitter = { explode: vi.fn() }
   scene.xpSystem = { spawnGem: vi.fn() }
   scene.gearDrops = { tryDropFromEnemy: vi.fn() }
@@ -197,6 +208,67 @@ describe("RunScene kill counter (feature 015)", () => {
   })
 })
 
+// Feature 016 T010 (research R9; FR-008, FR-017, FR-019): the splitter and its copies, and what a
+// boss start clears.
+describe("RunScene splitter kills (feature 016)", () => {
+  const splitter = {
+    sprite: { x: 50, y: 60 },
+    archetypeId: "splitter",
+    xpValue: 5,
+    goldValue: 6,
+    maxHp: 400,
+    isElite: false,
+    die: vi.fn(),
+  }
+
+  it("counts a kill but gives no gold, no XP gem and no drop roll, and queues the split", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled(splitter)
+
+    expect(scene.kills).toBe(1)
+    expect(scene.runGold).toBe(0)
+    expect(scene.xpSystem.spawnGem).not.toHaveBeenCalled()
+    expect(scene.gearDrops.tryDropFromEnemy).not.toHaveBeenCalled()
+    expect(scene.abilities.queueSplit).toHaveBeenCalledWith(50, 60, 400, 5, 6)
+    expect(splitter.die).toHaveBeenCalled()
+  })
+
+  it("reports no XP in run:enemy-killed for a splitter, and the XP for a copy", () => {
+    const killedSpy = spyOnBridge("run:enemy-killed")
+    createKillProbe(0).onEnemyKilled(splitter)
+    expect(killedSpy).toHaveBeenLastCalledWith({ x: 50, y: 60, xp: 0 })
+    createKillProbe(0).onEnemyKilled({ ...splitter, archetypeId: "splitterCopy", xpValue: 3 })
+    expect(killedSpy).toHaveBeenLastCalledWith({ x: 50, y: 60, xp: 3 })
+  })
+
+  it("adds a copy's own gold and XP share, and never splits again", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled({ ...splitter, archetypeId: "splitterCopy", xpValue: 3, goldValue: 2 })
+
+    expect(scene.kills).toBe(1)
+    expect(scene.runGold).toBe(goldForKill(2, 1, STAGE_TIME_MS, 0))
+    expect(scene.xpSystem.spawnGem).toHaveBeenCalledWith(50, 60, 3)
+    expect(scene.abilities.queueSplit).not.toHaveBeenCalled()
+  })
+
+  it("a regular kill queues no split", () => {
+    const scene = createKillProbe(0)
+    scene.onEnemyKilled({ ...splitter, archetypeId: "grunt" })
+    expect(scene.abilities.queueSplit).not.toHaveBeenCalled()
+  })
+
+  it("a boss start clears the bolts and the split queue", () => {
+    const scene = createKillProbe(0)
+
+    scene.handleBossStart(1)
+
+    expect(scene.bolts.clearAll).toHaveBeenCalledTimes(1)
+    expect(scene.abilities.clear).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("RunScene run counters (feature 015 T027)", () => {
   type CounterProbe = {
     kills: number
@@ -283,8 +355,13 @@ describe("RunScene counters at victory", () => {
     vectorScratch: { x: number; y: number }
     player: { move: ReturnType<typeof vi.fn> }
     gearDrops: { update: ReturnType<typeof vi.fn> }
+    bolts: { clearAll: ReturnType<typeof vi.fn> }
     bossDir: { update: ReturnType<typeof vi.fn> }
-    victoryCollector: { update: ReturnType<typeof vi.fn>; begin: ReturnType<typeof vi.fn>; isCollecting: boolean }
+    victoryCollector: {
+      update: ReturnType<typeof vi.fn>
+      begin: ReturnType<typeof vi.fn>
+      isCollecting: boolean
+    }
     stageDir: { stop: ReturnType<typeof vi.fn> }
     arena: { open: ReturnType<typeof vi.fn> }
     specialSkills: { disable: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }
@@ -307,6 +384,8 @@ describe("RunScene counters at victory", () => {
     scene.bossDir = { update: vi.fn() }
     scene.victoryCollector = { update: vi.fn(), begin: vi.fn(), isCollecting: false }
     scene.stageDir = { stop: vi.fn() }
+    // Feature 016: the victory clears the bolts in flight.
+    scene.bolts = { clearAll: vi.fn() }
     scene.arena = { open: vi.fn() }
     scene.specialSkills = { disable: vi.fn(), destroy: vi.fn() }
     scene.projectiles = { releaseAll: vi.fn() }
@@ -339,6 +418,8 @@ describe("RunScene counters at victory", () => {
 // Feature 015 T032 (research R14; FR-047a): the dev speed multiplies the simulation delta only.
 describe("RunScene debug speed", () => {
   type SpeedProbe = {
+    bolts: { update: ReturnType<typeof vi.fn> }
+    abilities: { update: ReturnType<typeof vi.fn> }
     isActive: boolean
     waitingForStart: boolean
     runEnded: boolean
@@ -408,6 +489,9 @@ describe("RunScene debug speed", () => {
     scene.arena = { constrain: vi.fn() }
     scene.bossDir = { allBosses: [], update: vi.fn() }
     scene.enemies = { update: vi.fn() }
+    // Feature 016: the scene ticks the bolts and the ability system after the enemies.
+    scene.bolts = { update: vi.fn() }
+    scene.abilities = { update: vi.fn() }
     scene.projectiles = { update: vi.fn() }
     scene.basicAttack = { update: vi.fn() }
     scene.combat = { update: vi.fn() }
@@ -451,20 +535,91 @@ describe("RunScene debug speed", () => {
     expect(scene.stageDir.update).toHaveBeenCalledWith(16)
     expect(scene.physics.world.timeScale).toBe(1)
   })
+  // Feature 016 T027 and T030 (research R13; FR-029, FR-030): run:dev-combat goes out once a second
+  // under DEV, and never in a production build.
+  describe("run:dev-combat", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    const runOneSecond = (scene: SpeedProbe): void => {
+      for (let frame = 0; frame < 63; frame++) scene.update(0, 16)
+    }
+    const createCombatProbe = (): SpeedProbe => {
+      const scene = createSpeedProbe()
+      const withStats = scene as SpeedProbe & {
+        devCombat: DevCombatStats | null
+        devCombatElapsedMs: number
+        stageDir: { update: ReturnType<typeof vi.fn>; stageTimeMs: number }
+        bolts: { update: ReturnType<typeof vi.fn>; aliveCount: number }
+      }
+      withStats.devCombat = new DevCombatStats()
+      withStats.devCombatElapsedMs = 0
+      withStats.stageDir.stageTimeMs = 5_000
+      withStats.bolts.aliveCount = 42
+      // After a second the frame also sends run:combat-stats, which reads these.
+      const withCounts = scene as unknown as {
+        game: { loop: { actualFps: number } }
+        enemies: { update: ReturnType<typeof vi.fn>; countAlive: () => number }
+        projectiles: { update: ReturnType<typeof vi.fn>; countAlive: () => number }
+      }
+      withCounts.game = { loop: { actualFps: 60 } }
+      withCounts.enemies.countAlive = () => 0
+      withCounts.projectiles.countAlive = () => 0
+      return scene
+    }
+
+    it("is emitted once a second with the bolts alive while the run is active (DEV)", () => {
+      vi.stubEnv("DEV", true)
+      const scene = createCombatProbe()
+      const combatSpy = spyOnBridge("run:dev-combat")
+
+      runOneSecond(scene)
+
+      expect(combatSpy).toHaveBeenCalledTimes(1)
+      expect(combatSpy.mock.calls[0][0]).toMatchObject({ boltsAlive: 42, killsPerMinute: 0 })
+      runOneSecond(scene)
+      expect(combatSpy).toHaveBeenCalledTimes(2)
+    })
+
+    it("is not emitted in a production build, even over a simulated second", () => {
+      vi.stubEnv("DEV", false)
+      const scene = createCombatProbe()
+      const combatSpy = spyOnBridge("run:dev-combat")
+
+      runOneSecond(scene)
+
+      expect(combatSpy).not.toHaveBeenCalled()
+    })
+
+    it("is not emitted when no stats were created (a production scene never creates them)", () => {
+      vi.stubEnv("DEV", true)
+      const scene = createCombatProbe() as unknown as { devCombat: DevCombatStats | null }
+      scene.devCombat = null
+      const combatSpy = spyOnBridge("run:dev-combat")
+
+      runOneSecond(scene as unknown as SpeedProbe)
+
+      expect(combatSpy).not.toHaveBeenCalled()
+    })
+  })
 })
 
+// Feature 016 T026 rewrite: `stageDir.spawnDebugType(count)` is now `spawnDebugType("grunt", count)`.
+// Reason: the director method was generalized (research R13); the scene guards these three cases
+// pin (live run only, positive whole count) are unchanged.
 describe("RunScene debug crowd (feature 015 T026)", () => {
   type CrowdProbe = {
     waitingForStart: boolean
     runEnded: boolean
-    stageDir: { spawnDebugGrunts: ReturnType<typeof vi.fn> }
+    stageDir: { spawnDebugType: ReturnType<typeof vi.fn> }
     spawnDebugCrowd: (count: number) => void
   }
   const createCrowdProbe = (): CrowdProbe => {
     const scene = Object.create(RunScene.prototype) as CrowdProbe
     scene.waitingForStart = false
     scene.runEnded = false
-    scene.stageDir = { spawnDebugGrunts: vi.fn() }
+    scene.stageDir = { spawnDebugType: vi.fn() }
     return scene
   }
 
@@ -473,7 +628,7 @@ describe("RunScene debug crowd (feature 015 T026)", () => {
 
     scene.spawnDebugCrowd(300)
 
-    expect(scene.stageDir.spawnDebugGrunts).toHaveBeenCalledWith(300)
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledWith("grunt", 300)
   })
 
   it("does nothing before the run starts or after it ended", () => {
@@ -484,8 +639,8 @@ describe("RunScene debug crowd (feature 015 T026)", () => {
     ended.runEnded = true
     ended.spawnDebugCrowd(10)
 
-    expect(waiting.stageDir.spawnDebugGrunts).not.toHaveBeenCalled()
-    expect(ended.stageDir.spawnDebugGrunts).not.toHaveBeenCalled()
+    expect(waiting.stageDir.spawnDebugType).not.toHaveBeenCalled()
+    expect(ended.stageDir.spawnDebugType).not.toHaveBeenCalled()
   })
 
   it("ignores a count that is not a positive whole number", () => {
@@ -493,7 +648,7 @@ describe("RunScene debug crowd (feature 015 T026)", () => {
     scene.spawnDebugCrowd(0)
     scene.spawnDebugCrowd(-5)
     scene.spawnDebugCrowd(Number.NaN)
-    expect(scene.stageDir.spawnDebugGrunts).not.toHaveBeenCalled()
+    expect(scene.stageDir.spawnDebugType).not.toHaveBeenCalled()
   })
 })
 
@@ -767,12 +922,83 @@ describe("RunScene enemy overlap", () => {
     const attackerListener = scene.enemies.setAttackerListener.mock.calls[0][0] as (
       enemy: object
     ) => void
-    return { scene, attackerListener, overlap: call[2] as (playerObject: object, enemySprite: object) => void }
+    return {
+      scene,
+      attackerListener,
+      overlap: call[2] as (playerObject: object, enemySprite: object) => void,
+    }
   }
+
+  // Feature 016 (reviewer warning 2): the Projectile -> Enemy overlap asks the shield first.
+  describe("projectile overlap with a shieldbearer", () => {
+    type ProjectileOverlapProbe = Omit<OverlapProbe, "projectiles"> & {
+      projectiles: { group: object; release: ReturnType<typeof vi.fn> }
+      abilities: { playBlockSpark: ReturnType<typeof vi.fn> }
+      damageNumbers: { spawn: ReturnType<typeof vi.fn> }
+      onEnemyKilled: ReturnType<typeof vi.fn>
+    }
+    const wireProjectileOverlap = () => {
+      const scene = Object.create(RunScene.prototype) as unknown as ProjectileOverlapProbe
+      scene.physics = { add: { overlap: vi.fn() } }
+      scene.player = { container: { x: 0, y: 0 }, takeDamage: vi.fn() }
+      scene.enemies = { group: { name: "enemy group" }, setAttackerListener: vi.fn() }
+      scene.projectiles = { group: { name: "projectile group" }, release: vi.fn() }
+      scene.bossDir = { bossGroup: { name: "boss group" } }
+      scene.abilities = { playBlockSpark: vi.fn() }
+      scene.damageNumbers = { spawn: vi.fn() }
+      scene.onEnemyKilled = vi.fn()
+      scene.wireOverlaps()
+      const call = scene.physics.add.overlap.mock.calls.find(
+        ([first, second]) => first === scene.projectiles.group && second === scene.enemies.group
+      )
+      if (!call) throw new Error("the projectile-to-enemy overlap was not registered")
+      return { scene, overlap: call[2] as (projectile: object, enemy: object) => void }
+    }
+    const build = (velocityX: number) => {
+      const enemy = {
+        alive: true,
+        traits: { behaviour: "shield" },
+        shieldFacingRad: 0,
+        sprite: { x: 0, y: 0 },
+        applyDamage: vi.fn(() => true),
+      }
+      const projectile = {
+        alive: true,
+        damage: 5,
+        crit: false,
+        piercesRemaining: -1,
+        hitSprites: new Set<object>(),
+        sprite: { x: 10, y: 0, body: { velocity: { x: velocityX, y: 0 } } },
+      }
+      const enemySprite = { getData: () => enemy }
+      const projectileSprite = { getData: () => projectile }
+      return { enemy, projectile, enemySprite, projectileSprite }
+    }
+
+    it("a front-arc hit deals no damage, spawns no number and kills nothing", () => {
+      const { scene, overlap } = wireProjectileOverlap()
+      const { enemy, projectile, enemySprite, projectileSprite } = build(-300)
+      overlap(projectileSprite, enemySprite)
+      expect(enemy.applyDamage).not.toHaveBeenCalled()
+      expect(scene.damageNumbers.spawn).not.toHaveBeenCalled()
+      expect(scene.onEnemyKilled).not.toHaveBeenCalled()
+      expect(scene.projectiles.release).toHaveBeenCalledWith(projectile)
+    })
+
+    it("a hit from behind damages and kills as usual", () => {
+      const { scene, overlap } = wireProjectileOverlap()
+      const { enemy, enemySprite, projectileSprite } = build(300)
+      overlap(projectileSprite, enemySprite)
+      expect(enemy.applyDamage).toHaveBeenCalledWith(5)
+      expect(scene.onEnemyKilled).toHaveBeenCalledWith(enemy)
+    })
+  })
 
   const buildAttackingEnemy = (isFrozen: boolean) => {
     const enemy = {
       alive: true,
+      // Feature 016: only melee types hurt by touch or swing.
+      traits: { melee: true },
       isFrozen,
       attackDamageActive: true,
       hasDealtDamageThisCycle: false,
@@ -857,5 +1083,176 @@ describe("RunScene enemy overlap", () => {
     overlap(scene.player.container, sprite)
 
     expect(scene.player.takeDamage).toHaveBeenCalledWith(ENEMY_DAMAGE)
+  })
+})
+
+// Feature 016 T010 (research R12; FR-031): a saved enemy comes back as its type with its saved HP
+// (clamped to the table), a copy with its saved share; bombers and shamans restart fresh.
+describe("RunScene.hydrateEnemies (feature 016)", () => {
+  type SpawnedEnemy = {
+    spawn: ReturnType<typeof vi.fn>
+    hp: number
+    maxHp: number
+    xpValue: number
+    goldValue: number
+    isElite: boolean
+    baseTint: number | null
+    sprite: {
+      setTint: ReturnType<typeof vi.fn>
+      setScale: ReturnType<typeof vi.fn>
+      scaleX: number
+    }
+  }
+  type HydrateProbe = {
+    currentStageId: string
+    enemies: { acquire: () => SpawnedEnemy }
+    hydrateEnemies: (saved: ReadonlyArray<unknown>, stageTimeMs: number) => void
+  }
+  const setup = () => {
+    const spawned: SpawnedEnemy[] = []
+    const scene = Object.create(RunScene.prototype) as HydrateProbe
+    scene.currentStageId = "stage_1"
+    scene.enemies = {
+      acquire: () => {
+        const enemy: SpawnedEnemy = {
+          spawn: vi.fn((options: { hp: number }) => {
+            enemy.hp = options.hp
+            enemy.maxHp = options.hp
+          }),
+          hp: 0,
+          maxHp: 0,
+          xpValue: 0,
+          goldValue: 0,
+          isElite: false,
+          baseTint: null,
+          sprite: { setTint: vi.fn(), setScale: vi.fn(), scaleX: 1 },
+        }
+        spawned.push(enemy)
+        return enemy
+      },
+    }
+    return { scene, spawned }
+  }
+
+  it("restores each enemy as its saved type", () => {
+    const { scene, spawned } = setup()
+    scene.hydrateEnemies(
+      [
+        { archetypeId: "shaman", isElite: false, x: 1, y: 2, hp: 1 },
+        { archetypeId: "bomber", isElite: false, x: 3, y: 4, hp: 1 },
+      ],
+      0
+    )
+    expect(spawned[0].spawn.mock.calls[0][0]).toMatchObject({ archetypeId: "shaman", x: 1, y: 2 })
+    expect(spawned[1].spawn.mock.calls[0][0]).toMatchObject({ archetypeId: "bomber", x: 3, y: 4 })
+  })
+
+  it("clamps the saved HP to the type's table HP and keeps lower values", () => {
+    const { scene, spawned } = setup()
+    scene.hydrateEnemies(
+      [
+        { archetypeId: "splitterCopy", isElite: false, x: 0, y: 0, hp: 1_000_000 },
+        { archetypeId: "grunt", isElite: false, x: 0, y: 0, hp: 5 },
+      ],
+      0
+    )
+    expect(spawned[0].hp).toBe(spawned[0].maxHp)
+    expect(spawned[1].hp).toBe(5)
+  })
+
+  it("gives a copy its saved XP and gold share, and no other type", () => {
+    const { scene, spawned } = setup()
+    scene.hydrateEnemies(
+      [
+        {
+          archetypeId: "splitterCopy",
+          isElite: false,
+          x: 0,
+          y: 0,
+          hp: 1,
+          xpValue: 3,
+          goldValue: 2,
+        },
+        { archetypeId: "grunt", isElite: false, x: 0, y: 0, hp: 1, xpValue: 99, goldValue: 99 },
+      ],
+      0
+    )
+    expect(spawned[0].xpValue).toBe(3)
+    expect(spawned[0].goldValue).toBe(2)
+    expect(spawned[1].xpValue).toBe(0)
+    expect(spawned[1].goldValue).toBe(0)
+  })
+
+  it("restores an elite with its tint as base tint", () => {
+    const { scene, spawned } = setup()
+    scene.hydrateEnemies([{ archetypeId: "elite", isElite: true, x: 0, y: 0, hp: 1 }], 0)
+    expect(spawned[0].isElite).toBe(true)
+    expect(spawned[0].baseTint).toBe(ELITE_TINT)
+  })
+})
+
+// Feature 016 T027 (research R13; FR-029): kills and hero damage feed the DEV combat numbers.
+describe("RunScene DEV combat recording", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  const killedEnemy = (archetypeId: string, firstHitStageMs: number, isElite = false) => ({
+    sprite: { x: 0, y: 0 },
+    xpValue: 1,
+    goldValue: 1,
+    isElite,
+    archetypeId,
+    firstHitStageMs,
+    maxHp: 10,
+    die: vi.fn(),
+  })
+
+  it("records a kill with its time to kill (DEV)", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createKillProbe(0) as KillProbe & { devCombat: DevCombatStats | null }
+    scene.devCombat = new DevCombatStats()
+
+    scene.onEnemyKilled(killedEnemy("shaman", STAGE_TIME_MS - 2_000))
+    scene.onEnemyKilled(killedEnemy("elite", STAGE_TIME_MS - 9_000, true))
+
+    const payload = scene.devCombat.snapshot(STAGE_TIME_MS, 0)
+    expect(payload.ttkMsByType).toEqual({ shaman: 2_000, elite: 9_000 })
+    expect(payload.killsPerMinute).toBe(2)
+  })
+
+  it("records the raw amount of every hit on the hero (DEV)", () => {
+    vi.stubEnv("DEV", true)
+    const takeDamage = vi.fn()
+    const scene = {
+      player: { takeDamage },
+      stageDir: { stageTimeMs: STAGE_TIME_MS },
+      devCombat: new DevCombatStats(),
+    }
+    const hurtHero = (
+      RunScene.prototype as unknown as { hurtHero: (this: typeof scene, amount: number) => void }
+    ).hurtHero
+
+    hurtHero.call(scene, 7)
+    hurtHero.call(scene, 5)
+
+    expect(takeDamage).toHaveBeenCalledWith(7)
+    expect(takeDamage).toHaveBeenCalledWith(5)
+    expect(scene.devCombat.snapshot(STAGE_TIME_MS, 0).damageTakenPerMinute).toBe(12)
+  })
+
+  it("records nothing outside DEV, and still hurts the hero", () => {
+    vi.stubEnv("DEV", false)
+    const takeDamage = vi.fn()
+    const devCombat = new DevCombatStats()
+    const scene = { player: { takeDamage }, stageDir: { stageTimeMs: STAGE_TIME_MS }, devCombat }
+    const hurtHero = (
+      RunScene.prototype as unknown as { hurtHero: (this: typeof scene, amount: number) => void }
+    ).hurtHero
+
+    hurtHero.call(scene, 7)
+
+    expect(takeDamage).toHaveBeenCalledWith(7)
+    expect(devCombat.snapshot(STAGE_TIME_MS, 0).damageTakenPerMinute).toBe(0)
   })
 })

@@ -15,7 +15,12 @@ type WiringProbe = {
   pauseReasons: { wireCommands: () => () => void }
   victoryCollector: { isCollecting: boolean }
   applyDebugSpeed: ReturnType<typeof vi.fn>
-  stageDir: { spawnDebugGrunts: ReturnType<typeof vi.fn>; jumpTo: ReturnType<typeof vi.fn>; phase: string }
+  stageDir: {
+    spawnDebugType: ReturnType<typeof vi.fn>
+    setOverride: ReturnType<typeof vi.fn>
+    jumpTo: ReturnType<typeof vi.fn>
+    phase: string
+  }
   wireCommands: () => void
   shutdown: () => void
 }
@@ -31,7 +36,12 @@ const createProbe = (): WiringProbe => {
   scene.pauseReasons = { wireCommands: () => () => undefined }
   scene.victoryCollector = { isCollecting: false }
   scene.applyDebugSpeed = vi.fn()
-  scene.stageDir = { spawnDebugGrunts: vi.fn(), jumpTo: vi.fn(), phase: "playing" }
+  scene.stageDir = {
+    spawnDebugType: vi.fn(),
+    setOverride: vi.fn(),
+    jumpTo: vi.fn(),
+    phase: "playing",
+  }
   return scene
 }
 
@@ -39,6 +49,9 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+// Feature 016 T026 rewrite: the crowd command now reaches `stageDir.spawnDebugType("grunt", count)`
+// (the old `spawnDebugGrunts` was generalized, research R13). Reason: only the director method name
+// changed; the DEV-only registration and the cleanup these cases pin are unchanged.
 describe("RunScene cmd:debug-spawn-crowd wiring", () => {
   it("is handled under DEV and unsubscribed on shutdown", () => {
     vi.stubEnv("DEV", true)
@@ -46,8 +59,8 @@ describe("RunScene cmd:debug-spawn-crowd wiring", () => {
     scene.wireCommands()
 
     phaserBridge.emit("cmd:debug-spawn-crowd", { count: 25 })
-    expect(scene.stageDir.spawnDebugGrunts).toHaveBeenCalledTimes(1)
-    expect(scene.stageDir.spawnDebugGrunts).toHaveBeenCalledWith(25)
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledTimes(1)
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledWith("grunt", 25)
 
     try {
       scene.shutdown()
@@ -55,7 +68,7 @@ describe("RunScene cmd:debug-spawn-crowd wiring", () => {
       // the rest of the teardown needs a booted scene; the listeners are removed first
     }
     phaserBridge.emit("cmd:debug-spawn-crowd", { count: 25 })
-    expect(scene.stageDir.spawnDebugGrunts).toHaveBeenCalledTimes(1)
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledTimes(1)
   })
 
   it("is not registered outside DEV", () => {
@@ -65,7 +78,7 @@ describe("RunScene cmd:debug-spawn-crowd wiring", () => {
 
     phaserBridge.emit("cmd:debug-spawn-crowd", { count: 25 })
 
-    expect(scene.stageDir.spawnDebugGrunts).not.toHaveBeenCalled()
+    expect(scene.stageDir.spawnDebugType).not.toHaveBeenCalled()
     scene.unsubs.forEach((unsubscribe) => unsubscribe())
   })
 })
@@ -153,5 +166,117 @@ describe("RunScene cmd:debug-set-speed wiring", () => {
     phaserBridge.emit("cmd:debug-set-speed", { speed: 3 as never })
     expect(on.applyDebugSpeed).not.toHaveBeenCalled()
     on.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 016 T026 (research R13; FR-027, FR-028): the type spawn and the feature override.
+describe("RunScene cmd:debug-spawn-type wiring", () => {
+  it("spawns the type under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "shaman", count: 10 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledWith("shaman", 10)
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "splitterCopy", count: 1 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenLastCalledWith("splitterCopy", 1)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "shaman", count: 10 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledTimes(2)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "shaman", count: 10 })
+
+    expect(scene.stageDir.spawnDebugType).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("ignores an unknown type, a count that is not offered, and a run that is not live", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "elite" as never, count: 10 })
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 7 as never })
+    scene.waitingForStart = true
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 10 })
+    scene.waitingForStart = false
+    scene.runEnded = true
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 10 })
+    scene.runEnded = false
+    scene.scene = { isPaused: () => true }
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 10 })
+
+    expect(scene.stageDir.spawnDebugType).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+describe("RunScene cmd:debug-feature-override wiring", () => {
+  it("sets and clears the override under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+    expect(scene.stageDir.setOverride).toHaveBeenLastCalledWith("bomber")
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: null })
+    expect(scene.stageDir.setOverride).toHaveBeenLastCalledWith(null)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+    expect(scene.stageDir.setOverride).toHaveBeenCalledTimes(2)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+
+    expect(scene.stageDir.setOverride).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("ignores the command before the run starts and after it ends", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    scene.waitingForStart = true
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+    scene.waitingForStart = false
+    scene.runEnded = true
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+
+    expect(scene.stageDir.setOverride).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("ignores a type the stream cannot draw", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "splitterCopy" as never })
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "elite" as never })
+
+    expect(scene.stageDir.setOverride).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
   })
 })

@@ -3,11 +3,12 @@ import { Preferences } from "@capacitor/preferences"
 import type { AccountDto } from "@/types/api"
 import type { AuthRecordV1, DeviceRecordV1, TokenSetV1, TokenStore } from "@/types/auth"
 import { isUuid, randomUuid } from "@/api/uuid"
+import { ENEMY_ARCHETYPES } from "@/data/enemies.config"
 import { assertValidRngState } from "@/data/rng"
 import { BOSS_COUNT, STAGE_LENGTH_MS, getStageById } from "@/data/stages.config"
 import { OPTIONAL_RUN_STREAM_NAMES, REQUIRED_RUN_STREAM_NAMES } from "@/data/runRandom"
 import type { EndRunRequest, RunClaim, RunEndOutcome } from "@/types/api"
-import type { ActiveRunRecordV1, MidRunSnapshot, SnapshotPhase } from "@/types/save"
+import type { ActiveRunRecordV1, EnemySnapshot, MidRunSnapshot, SnapshotPhase } from "@/types/save"
 
 const AUTH_KEY = "gem-survivor.auth.v1"
 const TOKENS_KEY = "gem-survivor.tokens.v1"
@@ -219,6 +220,22 @@ const isStageTimeOf = (stageTimeMs: unknown, stageId: unknown): stageTimeMs is n
 const isBossCount = (value: unknown): value is number =>
   isNonNegativeInteger(value) && value <= BOSS_COUNT
 
+/**
+ * An enemy of a known type with finite position and HP; the optional XP and gold shares (splitter
+ * copies, feature 016) are finite numbers when present. An unknown type, such as the type
+ * removed in feature 016, fails, so the record is discarded (FR-031: no migration).
+ */
+const isEnemySnapshot = (value: unknown): value is EnemySnapshot =>
+  isRecord(value) &&
+  typeof value.archetypeId === "string" &&
+  (ENEMY_ARCHETYPES as readonly string[]).includes(value.archetypeId) &&
+  typeof value.isElite === "boolean" &&
+  isFiniteNumber(value.x) &&
+  isFiniteNumber(value.y) &&
+  isFiniteNumber(value.hp) &&
+  (value.xpValue === undefined || isFiniteNumber(value.xpValue)) &&
+  (value.goldValue === undefined || isFiniteNumber(value.goldValue))
+
 /** `playing`, or `bossFight` with a boss index 1..3 and a finite arena centre (feature 015). */
 const isSnapshotPhase = (value: unknown): value is SnapshotPhase => {
   if (!isRecord(value)) return false
@@ -297,7 +314,10 @@ const isMidRunSnapshot = (value: unknown): value is MidRunSnapshot => {
     isNonNegativeInteger(value.firedEventCount) &&
     isNonNegativeInteger(value.spawnedRegular) &&
     Array.isArray(value.activeUpgrades) &&
+    // Feature 016: forcedEntryCount is required; every enemy has a known type.
+    isNonNegativeInteger(value.forcedEntryCount) &&
     Array.isArray(value.enemies) &&
+    value.enemies.every(isEnemySnapshot) &&
     Array.isArray(value.loot) &&
     (value.pendingLevelUpChoices === null || Array.isArray(value.pendingLevelUpChoices)) &&
     hasValidRngStreams(value.rngState) &&

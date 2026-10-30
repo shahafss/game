@@ -87,7 +87,11 @@ const makePool = (capacity: number, spacing?: number) => {
   return new EnemyPool(scene as unknown as Phaser.Scene, capacity, CAMERA, spacing)
 }
 
-const spawnAt = (pool: EnemyPoolType, x: number, archetypeId: "grunt" | "brute" = "grunt") => {
+const spawnAt = (
+  pool: EnemyPoolType,
+  x: number,
+  archetypeId: "grunt" | "brute" | "shaman" | "bomber" = "grunt"
+) => {
   const enemy = pool.acquire()
   if (!enemy) throw new Error("pool full")
   enemy.spawn({ archetypeId, x, y: 10, hp: 5, damage: 1, moveSpeed: 60, xpValue: 1, goldValue: 1 })
@@ -219,5 +223,100 @@ describe("EnemyPool DEV timings (T041)", () => {
     expect(timings.enemyLoop.count).toBe(0)
     now.mockRestore()
     vi.unstubAllEnvs()
+  })
+})
+
+// Feature 016 T007 (research R6, R7): the pool advances the shaman fire timer and the bomber flash
+// in its loop and reports the abilities through one listener.
+describe("EnemyPool ability listener (feature 016)", () => {
+  it("calls the listener with shot every 2,500 ms for a shaman in range", () => {
+    const pool = makePool(2, 0)
+    const shaman = spawnAt(pool, 250, "shaman")
+    const listener = vi.fn()
+    pool.setAbilityListener(listener)
+
+    pool.update(2_499, 0, 0)
+    expect(listener).not.toHaveBeenCalled()
+    pool.update(1, 0, 0)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledWith(shaman, "shot")
+    pool.update(2_499, 0, 0)
+    expect(listener).toHaveBeenCalledTimes(1)
+    pool.update(1, 0, 0)
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it("does not fire from out of range, and fires as soon as it is in range", () => {
+    const pool = makePool(2, 0)
+    const shaman = spawnAt(pool, 600, "shaman")
+    const listener = vi.fn()
+    pool.setAbilityListener(listener)
+    pool.update(5_000, 0, 0)
+    expect(listener).not.toHaveBeenCalled()
+    shaman.sprite.x = 250
+    pool.update(16, 0, 0)
+    expect(listener).toHaveBeenCalledWith(shaman, "shot")
+  })
+
+  it("does not fire while the shaman is frozen, and fires right after the thaw", () => {
+    const pool = makePool(2, 0)
+    const shaman = spawnAt(pool, 250, "shaman")
+    const listener = vi.fn()
+    pool.setAbilityListener(listener)
+    // 100 ms short of a shot: without the freeze, the next 1,400 ms would fire it.
+    shaman.shamanFire.timerMs = 2_400
+    shaman.freeze()
+    pool.update(700, 0, 0)
+    pool.update(700, 0, 0)
+    expect(shaman.isFrozen).toBe(true)
+    expect(listener).not.toHaveBeenCalled()
+    // The freeze ends during this frame (1.5 s); the timer then needs its last 100 ms.
+    pool.update(100, 0, 0)
+    expect(shaman.isFrozen).toBe(false)
+    expect(listener).not.toHaveBeenCalled()
+    pool.update(100, 0, 0)
+    expect(listener).toHaveBeenCalledWith(shaman, "shot")
+  })
+
+  it("calls the listener with blast 800 ms after the bomber primes, not while frozen", () => {
+    const pool = makePool(2, 0)
+    const bomber = spawnAt(pool, 50, "bomber")
+    const listener = vi.fn()
+    pool.setAbilityListener(listener)
+
+    pool.update(16, 0, 0) // starts priming
+    expect(bomber.bomber.state).toBe("priming")
+    pool.update(400, 0, 0)
+    bomber.freeze()
+    pool.update(1_000, 0, 0)
+    expect(listener).not.toHaveBeenCalled()
+    bomber.sprite.anims.resume()
+    // Thaw: a freeze lasts 1.5 s of game time.
+    pool.update(600, 0, 0)
+    expect(bomber.isFrozen).toBe(false)
+    pool.update(399, 0, 0)
+    expect(listener).not.toHaveBeenCalled()
+    pool.update(1, 0, 0)
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(listener).toHaveBeenCalledWith(bomber, "blast")
+  })
+
+  it("lets the listener vanish the bomber inside the loop", () => {
+    const pool = makePool(2, 0)
+    const bomber = spawnAt(pool, 50, "bomber")
+    pool.setAbilityListener((enemy) => pool.vanish(enemy))
+    pool.update(16, 0, 0)
+    expect(() => pool.update(800, 0, 0)).not.toThrow()
+    expect(bomber.alive).toBe(false)
+    expect(pool.countAlive()).toBe(0)
+  })
+
+  it("does nothing for ordinary types", () => {
+    const pool = makePool(2, 0)
+    spawnAt(pool, 250)
+    const listener = vi.fn()
+    pool.setAbilityListener(listener)
+    pool.update(10_000, 0, 0)
+    expect(listener).not.toHaveBeenCalled()
   })
 })

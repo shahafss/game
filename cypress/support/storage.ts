@@ -48,6 +48,7 @@ export const buildSeedRunSnapshot = (overrides: Partial<MidRunSnapshot> = {}): M
   kills: 0,
   firedEventCount: 0,
   spawnedRegular: 0,
+  forcedEntryCount: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,

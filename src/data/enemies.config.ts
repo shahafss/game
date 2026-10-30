@@ -1,13 +1,50 @@
 import type { Difficulty } from "@/types/stages"
+import { RARITY_ENTRY_STAGE } from "@/data/gearRarity.config"
+import { newestTier } from "@/data/gearRarity.rules"
+import type { BandTier } from "@/data/gearRarity.rules"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 
 // Feature 015 T008 (research R2): enemy types and their strength. Renamed from the old
 // per-stage spawn config; enemy strength now rises with stage time.
 
-export type EnemyArchetype = "grunt" | "runner" | "brute" | "caster" | "elite" | "boss"
+// Feature 016 T002 (research R1; FR-001, FR-002): the old ranged type is replaced by the Shaman and four
+// more special types are added.
+
+/** The types that start on later stages (FR-011), in start-stage order. */
+export type SpecialArchetype = "swarmer" | "shaman" | "bomber" | "shieldbearer" | "splitter"
 
 /** The types of the regular stream: bosses and mini-bosses are placed by the timeline, never drawn. */
-export type RegularArchetype = "grunt" | "runner" | "brute" | "caster"
+export type RegularArchetype = "grunt" | "runner" | "brute" | SpecialArchetype
+
+/**
+ * Every enemy type. The splitter copy is a regular enemy (pooled, saved in the snapshot) that the
+ * stream never draws, so it is here and not in `RegularArchetype`.
+ */
+export type EnemyArchetype = RegularArchetype | "splitterCopy" | "elite" | "boss"
+
+/** Special types in start-stage order. */
+export const SPECIAL_ARCHETYPES: readonly SpecialArchetype[] = [
+  "swarmer",
+  "shaman",
+  "bomber",
+  "shieldbearer",
+  "splitter",
+]
+
+export const REGULAR_ARCHETYPES: readonly RegularArchetype[] = [
+  "grunt",
+  "runner",
+  "brute",
+  ...SPECIAL_ARCHETYPES,
+]
+
+/** Every type; the snapshot validator reads it. */
+export const ENEMY_ARCHETYPES: readonly EnemyArchetype[] = [
+  ...REGULAR_ARCHETYPES,
+  "splitterCopy",
+  "elite",
+  "boss",
+]
 
 // Feature 013 (research R2). Per-stage scaling; all named so the Phase D retune changes only these.
 /** Regular quantity grows 4% of stage 1's per stage... */
@@ -15,10 +52,27 @@ export const STAGE_COUNT_GROWTH = 0.04
 /** ...up to x2.5 (reached at stage 39). */
 export const STAGE_COUNT_CAP = 2.5
 /**
- * Enemy HP grows 1.0372 per stage (feature 014, FR-013): stage 20 has twice the HP of stage 1
- * (2^(1/19)), so a 3-hit enemy on stage 1 takes 6 hits on stage 20.
+ * Feature 016 T022 (research R2; FR-024, FR-026): enemy HP follows the gear. The band-geared hero
+ * (a full set of the band's newest rarity at +0) jumps in power at each rarity band entry, so HP
+ * grows per band and steps up at each band entry. Fitted by a search over the time-to-kill model
+ * (`combatBalance.rules.ts`) so that hero kills the stage's grunt at 00:00 in 2.5 s +- 20% on every
+ * stage. Feature 014's single 1.0372 per stage is gone.
  */
-export const STAGE_HP_GROWTH = 1.0372
+export const BAND_HP_GROWTH: Readonly<Record<BandTier, number>> = {
+  common: 1.0835,
+  uncommon: 1.011,
+  rare: 1.008,
+  epic: 1.0049,
+}
+
+/** The HP factor on a band's entry stage, against the common band's stage 1; HP never falls at an entry. */
+export const BAND_HP_STEP: Readonly<Record<BandTier, number>> = {
+  common: 1,
+  uncommon: 1.851,
+  rare: 2.565,
+  epic: 4.034,
+}
+
 /** Enemy damage grows 6% per stage (unchanged since feature 013). */
 export const STAGE_DAMAGE_GROWTH = 1.06
 /** Enemy speed grows 0.5% of stage 1's per stage... */
@@ -26,20 +80,64 @@ export const STAGE_SPEED_GROWTH = 0.005
 /** ...up to x1.2 (reached at stage 41). */
 export const STAGE_SPEED_CAP = 1.2
 
-/** First stage on which each regular type appears (FR-007). Feature 014 adds rows. */
+/** First stage on which each regular type appears (FR-011). */
 export const ENEMY_START_STAGE: Readonly<Record<RegularArchetype, number>> = {
   grunt: 1,
   runner: 1,
   brute: 1,
-  caster: 1,
+  swarmer: 3,
+  shaman: 6,
+  bomber: 9,
+  shieldbearer: 13,
+  splitter: 16,
+}
+
+/** How an enemy moves and acts; `Enemy` switches on it (research R1). */
+export type EnemyBehaviour = "chase" | "ranged" | "bomber" | "shield" | "splitter"
+
+export interface EnemyLook {
+  /** Sprite tint, or null for the plain sprite. */
+  tint: number | null
+  /** Sprite, crowd radius and physics body scale. */
+  scale: number
+}
+
+export interface EnemyTraits {
+  behaviour: EnemyBehaviour
+  /** Whether touch and swing damage apply (false for the shaman and the bomber, FR-006). */
+  melee: boolean
+  look: EnemyLook
+}
+
+const SPLITTER_TINT = 0x20b2aa
+/** The mini-boss tint: the one source of the value (the stage director and the scene import it). */
+export const ELITE_TINT = 0xff8030
+
+// Looks are placeholders on the orc sprite (research R14); final art is the visual polish milestone.
+export const ENEMY_TRAITS: Readonly<Record<EnemyArchetype, EnemyTraits>> = {
+  grunt: { behaviour: "chase", melee: true, look: { tint: null, scale: 1 } },
+  runner: { behaviour: "chase", melee: true, look: { tint: null, scale: 1 } },
+  brute: { behaviour: "chase", melee: true, look: { tint: null, scale: 1 } },
+  swarmer: { behaviour: "chase", melee: true, look: { tint: 0xb5e61d, scale: 0.6 } },
+  shaman: { behaviour: "ranged", melee: false, look: { tint: 0x9b59ff, scale: 1 } },
+  bomber: { behaviour: "bomber", melee: false, look: { tint: 0xff5a1f, scale: 0.9 } },
+  shieldbearer: { behaviour: "shield", melee: true, look: { tint: 0x4682b4, scale: 1.2 } },
+  splitter: { behaviour: "splitter", melee: true, look: { tint: SPLITTER_TINT, scale: 1.3 } },
+  splitterCopy: { behaviour: "chase", melee: true, look: { tint: SPLITTER_TINT, scale: 0.7 } },
+  // The elite is scaled x1.5 once by the stage director / scene (and the isElite radius factor),
+  // so its look scale stays 1 here (feature 016 T007, plan review round 2).
+  elite: { behaviour: "chase", melee: true, look: { tint: ELITE_TINT, scale: 1 } },
+  boss: { behaviour: "chase", melee: true, look: { tint: null, scale: 1 } },
 }
 
 export const stageCountMultiplier = (stageNumber: number): number =>
   Math.min(STAGE_COUNT_CAP, 1 + STAGE_COUNT_GROWTH * (stageNumber - 1))
 
-/** HP multiplier of the stage, unrounded. */
-export const stageHpScale = (stageNumber: number): number =>
-  Math.pow(STAGE_HP_GROWTH, stageNumber - 1)
+/** HP multiplier of the stage, unrounded: BAND_HP_STEP x BAND_HP_GROWTH^(stages into the newest tier's band). */
+export const stageHpScale = (stageNumber: number): number => {
+  const tier = newestTier(stageNumber)
+  return BAND_HP_STEP[tier] * Math.pow(BAND_HP_GROWTH[tier], stageNumber - RARITY_ENTRY_STAGE[tier])
+}
 
 /** Damage multiplier of the stage, unrounded. */
 export const stageDamageScale = (stageNumber: number): number =>
@@ -57,10 +155,24 @@ export interface EnemyArchetypeStats {
 }
 
 /**
- * Every archetype's HP is its old value times this (feature 014, FR-013): a stage-1 grunt takes
- * 3 hits instead of 1. Elites and bosses keep their proportion. Rounded per archetype below.
+ * Every archetype's HP is its old (feature 013) value times this. Feature 016 T022 refit it (was
+ * 88 / 12, feature 014 FR-013) with the band rule above, so a stage-1 grunt takes 2.5 s for the
+ * band-geared hero. The boss keeps its proportion; the elite follows the boss (`ELITE_BOSS_HP_SHARE`,
+ * 50%). Rounded per archetype below.
  */
-export const ENEMY_HP_MULTIPLIER = 88 / 12
+export const ENEMY_HP_MULTIPLIER = 24.08
+
+/**
+ * The boss's HP on top of the shared rule (feature 016 T022, research R2): without it boss 1 would
+ * take about 6 minutes, far past the pacing model's 45-s fight (`BOSS_FIGHT_MODEL_SECONDS`).
+ */
+export const BOSS_HP_FACTOR = 0.0945
+
+/**
+ * A mini-boss has this share of the HP the boss would have at the same stage and stage time, on
+ * every difficulty (feature 016 T034, user decision 2026-10-30). It replaces the x10 grunt rule.
+ */
+export const ELITE_BOSS_HP_SHARE = 0.5
 
 const withBaseHp = (oldHp: number): number => Math.round(oldHp * ENEMY_HP_MULTIPLIER)
 
@@ -68,13 +180,32 @@ export const ENEMY_ARCHETYPE_STATS: Record<EnemyArchetype, EnemyArchetypeStats> 
   grunt: { hp: withBaseHp(12), damage: 6, moveSpeed: 70, xpValue: 1, goldValue: 1 },
   runner: { hp: withBaseHp(8), damage: 4, moveSpeed: 130, xpValue: 1, goldValue: 1 },
   brute: { hp: withBaseHp(40), damage: 14, moveSpeed: 55, xpValue: 3, goldValue: 4 },
-  caster: { hp: withBaseHp(20), damage: 10, moveSpeed: 65, xpValue: 3, goldValue: 4 },
+  swarmer: { hp: withBaseHp(3), damage: 3, moveSpeed: 160, xpValue: 1, goldValue: 0 },
+  shaman: { hp: withBaseHp(20), damage: 10, moveSpeed: 65, xpValue: 3, goldValue: 4 },
+  bomber: { hp: withBaseHp(16), damage: 30, moveSpeed: 110, xpValue: 3, goldValue: 4 },
+  shieldbearer: { hp: withBaseHp(50), damage: 12, moveSpeed: 50, xpValue: 5, goldValue: 6 },
+  splitter: { hp: withBaseHp(40), damage: 10, moveSpeed: 60, xpValue: 5, goldValue: 6 },
+  // HP is 30% of the splitter's (FR-008); XP and gold are splitShare(5, 3, 0) and (6, 3, 0). Only
+  // DEV spawns read the XP and gold: real copies take their share of the parent.
+  splitterCopy: {
+    hp: Math.round(0.3 * withBaseHp(40)),
+    damage: 5,
+    moveSpeed: 100,
+    xpValue: 1,
+    goldValue: 2,
+  },
+  // The elite's table HP is not used: `scaleEnemyStats` takes its HP from the boss (ELITE_BOSS_HP_SHARE).
   elite: { hp: withBaseHp(120), damage: 22, moveSpeed: 75, xpValue: 5, goldValue: 20 },
   boss: { hp: withBaseHp(1200), damage: 35, moveSpeed: 60, xpValue: 25, goldValue: 200 },
 }
 
-/** HP and damage rise by this factor over the whole stage, on every stage (FR-007). */
-export const TIME_HP_DAMAGE_RISE = 1.15 ** 9
+/**
+ * HP and damage rise by this factor over the whole stage, on every stage (FR-007). Feature 016
+ * T023 raised it from 1.15 ** 9 (3.518) to 6.9 (about 1.24 ** 9), the smallest 0.01-step
+ * value for which the reference card build never makes 06:00, 09:00 or 12:00 easier than 03:00
+ * on any stage (FR-025, FR-026). Stage time 0 is unaffected (the rise is raised to the stage fraction), so FR-024 does not move.
+ */
+export const TIME_HP_DAMAGE_RISE = 6.9
 /** Speed rises by this factor over the whole stage. */
 export const TIME_SPEED_RISE = 1.05 ** 9
 /** Kill gold rises by this factor over the whole stage (FR-009). */
@@ -94,7 +225,7 @@ export const goldTimeScale = (stageNumber: number, stageTimeMs: number): number 
 
 /**
  * Stat_New = Stat_Base x rise^f x stage scale, where f is the share of the stage that has passed
- * (0..1), HP uses 1.0372^(stage-1) and damage 1.06^(stage-1) (feature 014, FR-013). Speed is
+ * (0..1), HP uses the band rule (`stageHpScale`) and damage 1.06^(stage-1) (feature 014, FR-013). Speed is
  * softer: 1.05^9 over the stage x min(1.2, 1 + 0.005 (stage-1)), so enemies do not become
  * impossible to kite (feature 013, research R2). At stage time 0 this is the start strength.
  */
@@ -105,11 +236,19 @@ export const scaleEnemyStats = (
 ): EnemyArchetypeStats => {
   const base = ENEMY_ARCHETYPE_STATS[archetype]
   const fraction = stageFraction(stageNumber, stageTimeMs)
-  const hpScale = Math.pow(TIME_HP_DAMAGE_RISE, fraction) * stageHpScale(stageNumber)
+  const timeAndStageHp = Math.pow(TIME_HP_DAMAGE_RISE, fraction) * stageHpScale(stageNumber)
   const damageScale = Math.pow(TIME_HP_DAMAGE_RISE, fraction) * stageDamageScale(stageNumber)
   const speedScale = Math.pow(TIME_SPEED_RISE, fraction) * stageSpeedMultiplier(stageNumber)
+  // The boss HP is rounded once, here; the elite takes its share of that same value (T034).
+  const bossHp = Math.round(ENEMY_ARCHETYPE_STATS.boss.hp * timeAndStageHp * BOSS_HP_FACTOR)
+  const hp =
+    archetype === "boss"
+      ? bossHp
+      : archetype === "elite"
+        ? Math.round(ELITE_BOSS_HP_SHARE * bossHp)
+        : Math.round(base.hp * timeAndStageHp)
   return {
-    hp: Math.round(base.hp * hpScale),
+    hp,
     damage: Math.round(base.damage * damageScale),
     moveSpeed: Math.round(base.moveSpeed * speedScale),
     xpValue: base.xpValue,

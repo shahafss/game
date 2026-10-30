@@ -14,7 +14,9 @@ import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): HeartbeatSnapshotContext => ({
+const makeContext = (
+  overrides: Partial<HeartbeatSnapshotContext> = {}
+): HeartbeatSnapshotContext => ({
   stageId: toStageId("stage_1"),
   difficulty: "normal",
   elapsedTime: 30000,
@@ -29,7 +31,11 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
   levelUpDir: {
     getCurrentXp: vi.fn(() => 45),
     getCurrentLevel: vi.fn(() => 3),
-    getActiveUpgradesSnapshot: vi.fn(() => ["base_arrow_dmg", "base_arrow_count", "base_arrow_dmg"]),
+    getActiveUpgradesSnapshot: vi.fn(() => [
+      "base_arrow_dmg",
+      "base_arrow_count",
+      "base_arrow_dmg",
+    ]),
     getPendingChoiceKeys: vi.fn(() => null),
   },
 
@@ -40,6 +46,7 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
     bossIndex: 0,
     bossesKilled: 0,
     spawnedRegular: 412,
+    forcedEntryCount: 2,
   },
 
   arena: { centreX: 0, centreY: 0 },
@@ -48,9 +55,15 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
 
   enemies: {
     all: [
-      { alive: true,  archetypeId: "orc_warrior", isElite: false, sprite: { x: 200, y: 150 }, hp: 8 },
+      {
+        alive: true,
+        archetypeId: "orc_warrior",
+        isElite: false,
+        sprite: { x: 200, y: 150 },
+        hp: 8,
+      },
       { alive: false, archetypeId: "orc_warrior", isElite: false, sprite: { x: 0, y: 0 }, hp: 0 }, // dead — should be excluded
-      { alive: true,  archetypeId: "orc_shaman",  isElite: true,  sprite: { x: 350, y: 250 }, hp: 20 },
+      { alive: true, archetypeId: "orc_shaman", isElite: true, sprite: { x: 350, y: 250 }, hp: 20 },
     ],
   },
 
@@ -70,19 +83,38 @@ const makeContext = (overrides: Partial<HeartbeatSnapshotContext> = {}): Heartbe
     })),
     forEachAliveStoneDrop: vi.fn(),
     forEachAliveScrollDrop: vi.fn(),
-    forEachAliveDrop: vi.fn((cb: (item: Item, x: number, y: number, dropKind: GearDropKind, dropIndex: number, stageTimeMs: number) => void) => {
-      const fakeItem: Item = {
-        id: "item-drop-1" as ItemId,
-        baseId: "iron_sword",
-        slot: "weapon",
-        rarity: "common",
-        level: 1,
-        baseStats: { atk: 5, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
-        investedDiamonds: 0,
-        weaponType: "sword",
+    forEachAliveDrop: vi.fn(
+      (
+        cb: (
+          item: Item,
+          x: number,
+          y: number,
+          dropKind: GearDropKind,
+          dropIndex: number,
+          stageTimeMs: number
+        ) => void
+      ) => {
+        const fakeItem: Item = {
+          id: "item-drop-1" as ItemId,
+          baseId: "iron_sword",
+          slot: "weapon",
+          rarity: "common",
+          level: 1,
+          baseStats: {
+            atk: 5,
+            def: 0,
+            moveSpeed: 0,
+            hp: 0,
+            attackSpeed: 0,
+            critChance: 0,
+            critDmg: 0,
+          },
+          investedDiamonds: 0,
+          weaponType: "sword",
+        }
+        cb(fakeItem, 300, 180, "gear", 4, 3_000)
       }
-      cb(fakeItem, 300, 180, "gear", 4, 3_000)
-    }),
+    ),
   },
 
   bossDir: {
@@ -126,6 +158,8 @@ describe("buildHeartbeatSnapshot", () => {
     expect(snap.kills).toBe(96)
     expect(snap.firedEventCount).toBe(3)
     expect(snap.spawnedRegular).toBe(412)
+    // feature 016 T015: the director's forced-entry counter is saved
+    expect(snap.forcedEntryCount).toBe(2)
   })
 
   it("holds no wave fields", () => {
@@ -144,6 +178,7 @@ describe("buildHeartbeatSnapshot", () => {
           bossIndex: 1,
           bossesKilled: 0,
           spawnedRegular: 700,
+          forcedEntryCount: 0,
         },
         arena: { centreX: 120, centreY: -80 },
       })
@@ -156,8 +191,20 @@ describe("buildHeartbeatSnapshot", () => {
     const snap = buildHeartbeatSnapshot(makeContext())
     // Only the 2 alive enemies, not the dead one
     expect(snap.enemies).toHaveLength(2)
-    expect(snap.enemies[0]).toMatchObject({ archetypeId: "orc_warrior", isElite: false, x: 200, y: 150, hp: 8 })
-    expect(snap.enemies[1]).toMatchObject({ archetypeId: "orc_shaman", isElite: true, x: 350, y: 250, hp: 20 })
+    expect(snap.enemies[0]).toMatchObject({
+      archetypeId: "orc_warrior",
+      isElite: false,
+      x: 200,
+      y: 150,
+      hp: 8,
+    })
+    expect(snap.enemies[1]).toMatchObject({
+      archetypeId: "orc_shaman",
+      isElite: true,
+      x: 350,
+      y: 250,
+      hp: 20,
+    })
   })
 
   it("includes both xp gem and gear drop loot in order", () => {
@@ -220,7 +267,13 @@ describe("buildHeartbeatSnapshot", () => {
       })
     )
     expect(snap.enemies).toHaveLength(3)
-    expect(snap.enemies[2]).toEqual({ archetypeId: "boss", isElite: false, x: 640, y: -120, hp: 450 })
+    expect(snap.enemies[2]).toEqual({
+      archetypeId: "boss",
+      isElite: false,
+      x: 640,
+      y: -120,
+      hp: 450,
+    })
   })
 
   it("copies the ledger snapshot into collectedLoot", () => {
@@ -243,7 +296,12 @@ describe("buildHeartbeatSnapshot", () => {
 
   it("preserves equippedWeapon from context", () => {
     const snap = buildHeartbeatSnapshot(makeContext())
-    expect(snap.equippedWeapon).toEqual({ weaponType: "bow", damage: 12, cooldown: 800, range: 300 })
+    expect(snap.equippedWeapon).toEqual({
+      weaponType: "bow",
+      damage: 12,
+      cooldown: 800,
+      range: 300,
+    })
   })
 
   it("sets equippedWeapon to undefined when currentWeaponInfo is null", () => {
@@ -254,7 +312,9 @@ describe("buildHeartbeatSnapshot", () => {
   it("preserves pendingLevelUpChoices when modal is open", () => {
     const ctx = makeContext()
     ;(ctx.levelUpDir.getPendingChoiceKeys as ReturnType<typeof vi.fn>).mockReturnValue([
-      "card_a", "card_b", "card_c",
+      "card_a",
+      "card_b",
+      "card_c",
     ])
     const snap = buildHeartbeatSnapshot(ctx)
     expect(snap.pendingLevelUpChoices).toEqual(["card_a", "card_b", "card_c"])
@@ -277,27 +337,29 @@ describe("buildHeartbeatSnapshot", () => {
   })
 
   it("handles an empty enemy pool and empty loot systems gracefully", () => {
-    const snap = buildHeartbeatSnapshot(makeContext({
-      enemies: { all: [] },
-      xpSystem: { forEachAliveGem: vi.fn() },
-      gearDrops: {
-        getDropIndices: vi.fn(() => ({
-          nextGearDropIndex: 0,
-          nextStoneDropIndex: 0,
-          nextPurityDropIndex: 0,
-          nextScrollDropIndex: 0,
-        })),
-        forEachAliveDrop: vi.fn(),
-        forEachAliveStoneDrop: vi.fn(),
-        forEachAliveScrollDrop: vi.fn(),
-      },
-      bossDir: {
-        getNextChestIndex: vi.fn(() => 0),
-        getNextMiniChestIndex: vi.fn(() => 0),
-        forEachAliveChest: vi.fn(),
-        forEachAliveBoss: vi.fn(),
-      },
-    }))
+    const snap = buildHeartbeatSnapshot(
+      makeContext({
+        enemies: { all: [] },
+        xpSystem: { forEachAliveGem: vi.fn() },
+        gearDrops: {
+          getDropIndices: vi.fn(() => ({
+            nextGearDropIndex: 0,
+            nextStoneDropIndex: 0,
+            nextPurityDropIndex: 0,
+            nextScrollDropIndex: 0,
+          })),
+          forEachAliveDrop: vi.fn(),
+          forEachAliveStoneDrop: vi.fn(),
+          forEachAliveScrollDrop: vi.fn(),
+        },
+        bossDir: {
+          getNextChestIndex: vi.fn(() => 0),
+          getNextMiniChestIndex: vi.fn(() => 0),
+          forEachAliveChest: vi.fn(),
+          forEachAliveBoss: vi.fn(),
+        },
+      })
+    )
     expect(snap.enemies).toHaveLength(0)
     expect(snap.loot).toHaveLength(0)
   })
@@ -355,7 +417,14 @@ describe("buildHeartbeatSnapshot stones", () => {
 
     const stones = snap.loot.filter((entry) => entry.type === "stone")
     expect(stones).toEqual([
-      { type: "stone", material: "enhancementStone", x: 10, y: 20, dropIndex: 1, stageTimeMs: 5_000 },
+      {
+        type: "stone",
+        material: "enhancementStone",
+        x: 10,
+        y: 20,
+        dropIndex: 1,
+        stageTimeMs: 5_000,
+      },
       { type: "stone", material: "purityStone", x: -3, y: 4, dropIndex: 0, stageTimeMs: 6_000 },
     ])
   })
@@ -438,7 +507,9 @@ describe("buildHeartbeatSnapshot enemy and gem caps", () => {
       { maxRegularEnemies: 5, maxGems: 500 }
     )
     expect(snap.enemies).toHaveLength(5)
-    expect(snap.enemies.map((enemy) => enemy.hp).sort((a, b) => a - b)).toEqual([10, 20, 30, 40, 50])
+    expect(snap.enemies.map((enemy) => enemy.hp).sort((a, b) => a - b)).toEqual([
+      10, 20, 30, 40, 50,
+    ])
   })
 
   it("always keeps every mini-boss and boss, outside the regular maximum", () => {
@@ -451,7 +522,9 @@ describe("buildHeartbeatSnapshot enemy and gem caps", () => {
           getNextChestIndex: vi.fn(() => 0),
           getNextMiniChestIndex: vi.fn(() => 0),
           forEachAliveChest: vi.fn(),
-          forEachAliveBoss: vi.fn((cb: (x: number, y: number, hp: number) => void) => cb(9_000, 9_000, 123)),
+          forEachAliveBoss: vi.fn((cb: (x: number, y: number, hp: number) => void) =>
+            cb(9_000, 9_000, 123)
+          ),
         },
       }),
       { maxRegularEnemies: 3, maxGems: 500 }
@@ -508,5 +581,60 @@ describe("buildHeartbeatSnapshot enemy and gem caps", () => {
   it("keeps the real limits from crowd.config by default", () => {
     expect(SNAPSHOT_MAX_REGULAR_ENEMIES).toBe(2_000)
     expect(SNAPSHOT_MAX_GEMS).toBe(500)
+  })
+})
+
+// Feature 016 T010 (research R12; FR-031): every enemy keeps its type; only a splitter copy also
+// writes its XP and gold share.
+describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
+  const typed = (archetypeId: string, xpValue: number, goldValue: number) => ({
+    alive: true,
+    archetypeId,
+    isElite: false,
+    sprite: { x: 10, y: 20 },
+    hp: 7,
+    xpValue,
+    goldValue,
+  })
+
+  it("writes the archetype of each special type", () => {
+    const snap = buildHeartbeatSnapshot(
+      makeContext({
+        enemies: {
+          all: ["swarmer", "shaman", "bomber", "shieldbearer", "splitter"].map((id) =>
+            typed(id, 5, 6)
+          ),
+        },
+      })
+    )
+    expect(snap.enemies.map((enemy) => enemy.archetypeId)).toEqual([
+      "swarmer",
+      "shaman",
+      "bomber",
+      "shieldbearer",
+      "splitter",
+    ])
+  })
+
+  it("writes xpValue and goldValue for a splitter copy only", () => {
+    const snap = buildHeartbeatSnapshot(
+      makeContext({
+        enemies: {
+          all: [typed("splitterCopy", 3, 2), typed("splitter", 5, 6), typed("grunt", 1, 1)],
+        },
+      })
+    )
+    expect(snap.enemies[0]).toEqual({
+      archetypeId: "splitterCopy",
+      isElite: false,
+      x: 10,
+      y: 20,
+      hp: 7,
+      xpValue: 3,
+      goldValue: 2,
+    })
+    expect(snap.enemies[1]).not.toHaveProperty("xpValue")
+    expect(snap.enemies[1]).not.toHaveProperty("goldValue")
+    expect(snap.enemies[2]).not.toHaveProperty("xpValue")
   })
 })

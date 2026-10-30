@@ -44,7 +44,12 @@ export const MATERIAL_ARCHETYPE_WEIGHT: Record<EnemyArchetype, number> = {
   grunt: 1,
   runner: 1,
   brute: 3,
-  caster: 3,
+  swarmer: 0.25,
+  shaman: 3,
+  bomber: 3,
+  shieldbearer: 3,
+  splitter: 3,
+  splitterCopy: 1,
   elite: 20,
   boss: 2000,
 }

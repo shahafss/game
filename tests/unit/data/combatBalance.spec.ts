@@ -2,70 +2,299 @@ import { describe, it, expect } from "vitest"
 import {
   BALANCE_ARCHETYPES,
   BALANCE_HEROES,
-  MID_GAME_CASE,
+  BASE_POWER,
+  DAMAGE_PASSIVE_ORDER,
   balanceReport,
-  balanceRows,
-  heroHitDamage,
+  REFERENCE_CARD_BUILDS,
+  bandGearedPower,
+  cardBuildPower,
+  buildGear,
+  heroCombatStats,
   hitsToKill,
-  meanHitsToKill,
-  midGameRows,
+  meanTimeToKill,
+  timeToKillSeconds,
 } from "@/data/combatBalance.rules"
+import type { HeroPower } from "@/data/combatBalance.rules"
+import { scaleEnemyStats } from "@/data/enemies.config"
+import { bossTimesMs } from "@/data/stages.config"
+import { newestTier } from "@/data/gearRarity.rules"
+import { getItemClassHero } from "@/data/items.catalog"
+import { RARITY_CONFIG } from "@/data/rarity.config"
+import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { bandGearedLevel } from "./helpers/frontierModel"
 
-// Feature 015 T008: waves replaced by stage time. The `wave` parameter is now `stageTimeMs`; the
-// balance case uses 0 (the old wave 1), so the 3 / 6 mean-hit targets stay unchanged.
+// feature 016: hits to kill replaced by time to kill; the 3 / 6 hit targets (feature 014 FR-013,
+// FR-014) are superseded by FR-024 (the band-geared hero leads, the base hero is only reported).
+// The old "hitsToKill 3 / 6 on stages 1 / 20", "never needs fewer than one hit" and "mid-game case"
+// tests are replaced by the tests below; the 014 hit damage test is replaced by heroCombatStats.
 const START = 0
 
-describe("heroHitDamage (level 1, common +0 class weapon, no passives, no crit)", () => {
-  it("is 33 / 22 / 54 for Warrior / Archer / Mage", () => {
-    expect(heroHitDamage("warrior")).toBe(33)
-    expect(heroHitDamage("archer")).toBe(22)
-    expect(heroHitDamage("mage")).toBe(54)
+describe("heroCombatStats (base hero: level 1, common +0 class weapon, no passives, no cards)", () => {
+  it("Warrior: atk 22 (hit 33), speed 1.25, crit 5% x1.5, sword cooldown 700 ms", () => {
+    const stats = heroCombatStats("warrior", BASE_POWER)
+    expect(stats.nonCritHit).toBe(33)
+    expect(stats.expectedHit).toBeCloseTo(33 * (1 + 0.05 * 0.5), 9)
+    expect(stats.attacksPerSecond).toBeCloseTo((1.25 * 1000) / 700, 9)
   })
 
-  it("rises with hero level and passive ranks", () => {
-    expect(heroHitDamage("warrior", { level: 25 })).toBeGreaterThanOrEqual(33)
-    expect(heroHitDamage("mage", { level: 25 })).toBeGreaterThan(54)
-    expect(heroHitDamage("warrior", { skillTree: { strength: 5 } })).toBe(Math.round(32 * 1.5))
+  it("Archer: atk 22 (hit 22), speed 1.75, crit 5% x1.5, bow cooldown 1000 ms", () => {
+    const stats = heroCombatStats("archer", BASE_POWER)
+    expect(stats.nonCritHit).toBe(22)
+    expect(stats.expectedHit).toBeCloseTo(22 * (1 + 0.05 * 0.5), 9)
+    expect(stats.attacksPerSecond).toBeCloseTo(1.75, 9)
+  })
+
+  it("Mage: atk 32 (hit 54), speed 1.25, crit 15% x2.0, staff cooldown 1100 ms", () => {
+    const stats = heroCombatStats("mage", BASE_POWER)
+    expect(stats.nonCritHit).toBe(54)
+    expect(stats.expectedHit).toBeCloseTo(54 * (1 + 0.15 * 1.0), 9)
+    expect(stats.attacksPerSecond).toBeCloseTo((1.25 * 1000) / 1100, 9)
+  })
+
+  it("hero level adds the class growth (Warrior: HP and defense only; Mage: attack) and passives add attack", () => {
+    expect(heroCombatStats("warrior", { ...BASE_POWER, level: 25 }).nonCritHit).toBe(33)
+    expect(heroCombatStats("mage", { ...BASE_POWER, level: 25 }).nonCritHit).toBeGreaterThan(54)
+    expect(
+      heroCombatStats("warrior", { ...BASE_POWER, skillTree: { strength: 5 } }).nonCritHit
+    ).toBe(Math.round(32 * 1.5))
+  })
+
+  it("expectedHit uses min(1, critChance)", () => {
+    // Critical Eye is +5% crit chance a pick; 25 picks overshoot 100% on any class.
+    const power: HeroPower = { ...BASE_POWER, cards: { critical_eye: 25 } }
+    const stats = heroCombatStats("mage", power)
+    expect(stats.expectedHit).toBeCloseTo(stats.nonCritHit * 2.0, 9)
+  })
+
+  it("applies card bonuses first, then card multipliers (as Player.addRunBonus / addRunMultiplier)", () => {
+    const power: HeroPower = { ...BASE_POWER, cards: { sharper_strikes: 2, rapid_fire: 1 } }
+    const stats = heroCombatStats("archer", power)
+    // atk 22 + 2 x 3 = 28; attack speed (1 + 0.5 + 0.25) x 1.25 = 2.1875
+    expect(stats.nonCritHit).toBe(28)
+    expect(stats.attacksPerSecond).toBeCloseTo((1.75 * 1.25 * 1000) / 1000, 9)
   })
 })
 
-describe("hitsToKill (FR-013: 3 hits on stage 1, 6 on stage 20, mean of the three classes)", () => {
-  it("stage 1, stage time 0, grunt: 3 / 4 / 2 with a mean of 3 +- 0.5", () => {
-    expect(hitsToKill("warrior", 1, START, "grunt")).toBe(3)
-    expect(hitsToKill("archer", 1, START, "grunt")).toBe(4)
-    expect(hitsToKill("mage", 1, START, "grunt")).toBe(2)
-    expect(Math.abs(meanHitsToKill(1, START, "grunt") - 3)).toBeLessThanOrEqual(0.5)
+describe("timeToKillSeconds and hitsToKill", () => {
+  it("timeToKillSeconds = hp / (expectedHit x attacksPerSecond)", () => {
+    for (const hero of BALANCE_HEROES) {
+      const stats = heroCombatStats(hero, BASE_POWER)
+      const hp = scaleEnemyStats("brute", 120_000, 7).hp
+      expect(timeToKillSeconds(hero, BASE_POWER, "brute", 7, 120_000)).toBeCloseTo(
+        hp / (stats.expectedHit * stats.attacksPerSecond),
+        9
+      )
+    }
   })
 
-  it("stage 20, stage time 0, grunt: 6 / 8 / 4 with a mean of 6 +- 0.5", () => {
-    expect(hitsToKill("warrior", 20, START, "grunt")).toBe(6)
-    expect(hitsToKill("archer", 20, START, "grunt")).toBe(8)
-    expect(hitsToKill("mage", 20, START, "grunt")).toBe(4)
-    expect(Math.abs(meanHitsToKill(20, START, "grunt") - 6)).toBeLessThanOrEqual(0.5)
+  it("meanTimeToKill is the mean of the three classes", () => {
+    const mean =
+      BALANCE_HEROES.reduce(
+        (sum, hero) => sum + timeToKillSeconds(hero, BASE_POWER, "grunt", 1, START),
+        0
+      ) / BALANCE_HEROES.length
+    expect(meanTimeToKill(BASE_POWER, "grunt", 1, START)).toBeCloseTo(mean, 9)
   })
 
-  it("never needs fewer than one hit", () => {
+  it("hitsToKill = ceil(hp / nonCritHit), never below 1", () => {
     for (const hero of BALANCE_HEROES) {
       for (const archetype of BALANCE_ARCHETYPES) {
-        expect(hitsToKill(hero, 1, START, archetype)).toBeGreaterThanOrEqual(1)
+        const hp = scaleEnemyStats(archetype, START, 1).hp
+        const { nonCritHit } = heroCombatStats(hero, BASE_POWER)
+        expect(hitsToKill(hero, BASE_POWER, archetype, 1, START)).toBe(
+          Math.max(1, Math.ceil(hp / nonCritHit))
+        )
       }
     }
   })
 })
 
-describe("balance table (reported for the play-test)", () => {
-  it("has a row for every archetype, hero and stage 1 / 20", () => {
-    const rows = balanceRows([1, 20], START)
-    expect(rows).toHaveLength(BALANCE_ARCHETYPES.length * BALANCE_HEROES.length * 2)
-    // The table goes to the test log so the play-test notes can quote it.
-    console.log(balanceReport([1, 20], START))
+describe("bandGearedPower (FR-024, spec clarification: a full set of the newest rarity at +0)", () => {
+  it.each([1, 8, 16, 30])("stage %i: 7 items of the newest tier at +0, one per slot", (stage) => {
+    const power = bandGearedPower(stage, 10)
+    expect(power.gear).toEqual({ rarity: newestTier(stage), level: 0 })
+    for (const hero of BALANCE_HEROES) {
+      const items = buildGear(hero, power.gear)
+      expect(items.map((item) => item.slot).sort()).toEqual(
+        ["amulet", "armor", "boots", "gloves", "helmet", "ring", "weapon"].sort()
+      )
+      for (const item of items) {
+        expect(item.rarity).toBe(newestTier(stage))
+        expect(item.level).toBe(0)
+        // Weapon and the four armor-like slots are the hero's own class; amulet and ring have none.
+        if (item.slot !== "amulet" && item.slot !== "ring") {
+          expect(getItemClassHero(item.baseId)).toBe(hero)
+        }
+      }
+    }
   })
 
-  it("computes the mid-game case (level 25, Might trunk + Fury) without asserting a target (FR-014)", () => {
-    expect(MID_GAME_CASE.level).toBe(25)
-    const rows = midGameRows(1, START)
-    expect(rows).toHaveLength(BALANCE_ARCHETYPES.length * BALANCE_HEROES.length)
-    for (const row of rows) expect(row.hits).toBeGreaterThanOrEqual(1)
-    console.log(balanceReport([1, 20], START, MID_GAME_CASE))
+  it("a rarer set hits harder than a common one", () => {
+    const common = heroCombatStats("warrior", bandGearedPower(1, 1))
+    const epic = heroCombatStats("warrior", bandGearedPower(30, 1))
+    expect(epic.expectedHit).toBeGreaterThan(common.expectedHit)
+    expect(RARITY_CONFIG.epic.statMultiplier).toBeGreaterThan(RARITY_CONFIG.common.statMultiplier)
+  })
+
+  it("spends level - 1 points along DAMAGE_PASSIVE_ORDER", () => {
+    expect(DAMAGE_PASSIVE_ORDER.warrior).toEqual([
+      ["vitality", 4],
+      ["strength", 5],
+      ["precision", 5],
+      ["ferocity", 5],
+      ["fury", 10],
+      ["frenzy", 10],
+      ["rampage", 10],
+    ])
+    expect(DAMAGE_PASSIVE_ORDER.archer).toEqual(DAMAGE_PASSIVE_ORDER.mage)
+    expect(DAMAGE_PASSIVE_ORDER.archer.map(([nodeId]) => nodeId)).toEqual([
+      "vitality",
+      "strength",
+      "precision",
+      "ferocity",
+      "deadeye",
+      "lethality",
+      "flurry",
+    ])
+    expect(bandGearedPower(1, 1).skillTree).toEqual({})
+    // Level 14 = 13 points: vitality 4, strength 5, precision 4.
+    expect(bandGearedPower(8, 14).skillTree).toEqual({ vitality: 4, strength: 5, precision: 4 })
+    // Level 50 = all 49 points: the trunk and the whole fork of each class.
+    const maxed = bandGearedPower(50, 50).skillTree
+    expect(maxed.fury).toBe(10)
+    expect(maxed.rampage).toBe(10)
+    expect(maxed.flurry).toBe(10)
+  })
+
+  it("a class counts only its own fork's ranks", () => {
+    const power = bandGearedPower(30, 23)
+    const warriorOnly: HeroPower = {
+      ...power,
+      skillTree: { vitality: 4, strength: 5, precision: 5, ferocity: 5, fury: 3 },
+    }
+    expect(heroCombatStats("warrior", power)).toEqual(heroCombatStats("warrior", warriorOnly))
+    const mageOnly: HeroPower = {
+      ...power,
+      skillTree: { vitality: 4, strength: 5, precision: 5, ferocity: 5, deadeye: 3 },
+    }
+    expect(heroCombatStats("mage", power)).toEqual(heroCombatStats("mage", mageOnly))
+  })
+
+  it("the band-geared hero is stronger than the base hero on stage 1", () => {
+    expect(meanTimeToKill(bandGearedPower(1, bandGearedLevel(1)), "grunt", 1, START)).toBeLessThan(
+      meanTimeToKill(BASE_POWER, "grunt", 1, START)
+    )
+  })
+})
+
+describe("balanceReport (reported for the play-test: FR-023, US4 AS5)", () => {
+  it("lists the base hero, band-geared and card-build rows for every type, the elite and the boss", () => {
+    const report = balanceReport([1, 20], bandGearedLevel)
+    for (const stage of [1, 20]) expect(report).toContain(`Stage ${stage}`)
+    for (const archetype of BALANCE_ARCHETYPES) expect(report).toContain(archetype)
+    expect(report).toContain("base")
+    expect(report).toContain("geared")
+    for (const minute of ["03:00", "06:00", "09:00", "12:00"]) expect(report).toContain(minute)
+    expect(report).toContain("swarmer hits")
+  })
+})
+
+describe("REFERENCE_CARD_BUILDS (T021, FR-025)", () => {
+  it("names only real stat cards and never more picks than the card's maxLevel", () => {
+    for (const minute of [3, 6, 9, 12] as const) {
+      for (const [cardKey, picks] of Object.entries(REFERENCE_CARD_BUILDS[minute])) {
+        const card = SKILL_CATALOG.find((candidate) => candidate.cardKey === cardKey)
+        expect(card, cardKey).toBeDefined()
+        expect(card?.effect.kind === "stat-bonus" || card?.effect.kind === "stat-multiplier").toBe(
+          true
+        )
+        expect(picks).toBeGreaterThanOrEqual(1)
+        expect(picks).toBeLessThanOrEqual(card?.maxLevel ?? 0)
+      }
+    }
+  })
+
+  it("holds the table of research R3", () => {
+    expect(REFERENCE_CARD_BUILDS[3]).toEqual({ sharper_strikes: 1, critical_eye: 1 })
+    expect(REFERENCE_CARD_BUILDS[6]).toEqual({
+      sharper_strikes: 2,
+      critical_eye: 1,
+      deadly_strikes: 1,
+      rapid_fire: 1,
+    })
+    expect(REFERENCE_CARD_BUILDS[9]).toEqual({
+      sharper_strikes: 3,
+      critical_eye: 2,
+      deadly_strikes: 2,
+      rapid_fire: 1,
+    })
+    expect(REFERENCE_CARD_BUILDS[12]).toEqual({
+      sharper_strikes: 3,
+      critical_eye: 3,
+      deadly_strikes: 3,
+      rapid_fire: 1,
+      prismatic_surge: 1,
+    })
+  })
+
+  it("cardBuildPower is the band-geared hero plus the minute's cards", () => {
+    const geared = bandGearedPower(10, 15)
+    expect(cardBuildPower(10, 15, 6)).toEqual({ ...geared, cards: REFERENCE_CARD_BUILDS[6] })
+  })
+})
+
+// T022 (FR-024, FR-026; research R2): enemy HP is fitted so the band-geared hero kills the stage's
+// grunt at 00:00 in 2.5 s +- 20% (mean of the three classes) on every stage, and boss 1 in
+// 45 s +- 50%.
+describe("FR-024: band-geared time to kill (T022)", () => {
+  const stages = Array.from({ length: 50 }, (_, index) => index + 1)
+
+  it.each(stages)("stage %i: the stage's grunt at 00:00 takes 2.0 to 3.0 s", (stage) => {
+    const power = bandGearedPower(stage, bandGearedLevel(stage))
+    const seconds = meanTimeToKill(power, "grunt", stage, START)
+    expect(seconds).toBeGreaterThanOrEqual(2.0)
+    expect(seconds).toBeLessThanOrEqual(3.0)
+  })
+
+  it.each([1, 10, 20, 30, 40, 50])(
+    "stage %i: boss 1 takes 22.5 to 67.5 s (45 s +- 50%)",
+    (stage) => {
+      const power = bandGearedPower(stage, bandGearedLevel(stage))
+      const seconds = meanTimeToKill(power, "boss", stage, bossTimesMs(stage)[0])
+      expect(seconds).toBeGreaterThanOrEqual(22.5)
+      expect(seconds).toBeLessThanOrEqual(67.5)
+    }
+  )
+})
+
+// T023 (FR-025; US4 AS3): the late minutes do not get easier as the card build grows.
+describe("FR-025: the reference card build does not make the late minutes easier (T023)", () => {
+  const stages = Array.from({ length: 50 }, (_, index) => index + 1)
+
+  it.each(stages)(
+    "stage %i: the grunt at 06:00, 09:00 and 12:00 takes at least as long as at 03:00",
+    (stage) => {
+      const level = bandGearedLevel(stage)
+      const at = (minute: 3 | 6 | 9 | 12): number =>
+        meanTimeToKill(cardBuildPower(stage, level, minute), "grunt", stage, minute * 60_000)
+      for (const minute of [6, 9, 12] as const) {
+        expect(at(minute), `minute ${minute}`).toBeGreaterThanOrEqual(at(3))
+      }
+    }
+  )
+})
+
+// T024 (FR-023, FR-026, SC-004): the play-test report for the task report and the quickstart.
+describe("play-test report (T024)", () => {
+  it("prints the balance report for stages 1, 10, 20, 30, 40 and 50", () => {
+    const report = balanceReport([1, 10, 20, 30, 40, 50], bandGearedLevel)
+    // FR-023: the base hero's time to kill a stage-1 grunt at 00:00 (mean of the three classes).
+    const baseGruntSeconds = meanTimeToKill(BASE_POWER, "grunt", 1, START)
+    expect(baseGruntSeconds).toBeGreaterThan(0)
+    expect(report).toContain(
+      `FR-023 base hero, stage-1 grunt at 00:00: ${baseGruntSeconds.toFixed(2)} s`
+    )
+    // The printout goes to the test log so the task report can quote it.
+    console.log(report)
   })
 })

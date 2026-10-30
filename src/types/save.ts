@@ -14,6 +14,10 @@ export interface EnemySnapshot {
   x: number
   y: number
   hp: number
+  /** Splitter copy only (feature 016): its share of the parent's XP. */
+  xpValue?: number
+  /** Splitter copy only (feature 016): its share of the parent's gold. */
+  goldValue?: number
 }
 
 export interface XpLootSnapshot {
@@ -160,6 +164,8 @@ export interface MidRunSnapshot {
   firedEventCount: number
   /** Regular stream spawns consumed (spawned or skipped). */
   spawnedRegular: number
+  /** Guaranteed featured-type entries forced so far (feature 016, research R4). */
+  forcedEntryCount: number
   enemies: ReadonlyArray<EnemySnapshot>
   loot: ReadonlyArray<LootSnapshot>
   /** cardKey array for the offer that was on-screen when the snapshot was taken; null otherwise. */

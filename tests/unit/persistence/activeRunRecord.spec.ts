@@ -5,8 +5,9 @@ import {
   loadActiveRunRecord,
   saveActiveRunRecord,
 } from "@/composables/usePersistence"
+import { ENEMY_ARCHETYPES } from "@/data/enemies.config"
 import { toStageId } from "@/types/ids"
-import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
+import type { ActiveRunRecordV1, EnemySnapshot, MidRunSnapshot } from "@/types/save"
 import { buildRunRandomFields, TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 
 // Feature 007 T039 (data-model.md "Client local records", research R6): the one local run record.
@@ -34,6 +35,7 @@ const makeSnapshot = (): MidRunSnapshot => ({
   kills: 41,
   firedEventCount: 2,
   spawnedRegular: 90,
+  forcedEntryCount: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -83,6 +85,79 @@ describe("ActiveRunRecordV1 material factor", () => {
     await storeRaw({ ...makeRecord(), materialFactor: "0.5" })
 
     expect((await loadActiveRunRecord())?.materialFactor).toBe(1)
+  })
+})
+
+// Feature 016 T004 (research R12; FR-031): the snapshot knows the new enemy types. A snapshot with
+// an unknown type (the removed caster) is discarded, not migrated.
+describe("ActiveRunRecordV1 enemy snapshots (feature 016)", () => {
+  const enemy = (overrides: Partial<EnemySnapshot> = {}): EnemySnapshot => ({
+    archetypeId: "grunt",
+    isElite: false,
+    x: 10,
+    y: 20,
+    hp: 50,
+    ...overrides,
+  })
+  const recordWithEnemies = (enemies: unknown[]): ActiveRunRecordV1 =>
+    makeRecord({ snapshot: { ...makeSnapshot(), enemies: enemies as EnemySnapshot[] } })
+
+  it("discards a record whose enemies hold an unknown type such as the caster", async () => {
+    await storeRaw(recordWithEnemies([enemy(), { ...enemy(), archetypeId: "caster" }]))
+
+    expect(await loadActiveRunRecord()).toBeNull()
+    expect(await getRaw()).toBeNull()
+  })
+
+  it("discards a record whose enemy has no type or a type that is not a string", async () => {
+    await storeRaw(recordWithEnemies([{ isElite: false, x: 1, y: 2, hp: 3 }]))
+    expect(await loadActiveRunRecord()).toBeNull()
+
+    await storeRaw(recordWithEnemies([{ ...enemy(), archetypeId: 7 }]))
+    expect(await loadActiveRunRecord()).toBeNull()
+  })
+
+  it.each(ENEMY_ARCHETYPES)("accepts an enemy of type %s", async (archetypeId) => {
+    const record = recordWithEnemies([enemy({ archetypeId })])
+    await saveActiveRunRecord(record)
+
+    expect(await loadActiveRunRecord()).toEqual(record)
+  })
+
+  it("round-trips a splitterCopy with its XP and gold share", async () => {
+    const record = recordWithEnemies([
+      enemy({ archetypeId: "splitterCopy", xpValue: 3, goldValue: 2 }),
+    ])
+    await saveActiveRunRecord(record)
+
+    const loaded = await loadActiveRunRecord()
+    expect(loaded).toEqual(record)
+    expect(loaded?.snapshot?.enemies[0]).toMatchObject({ xpValue: 3, goldValue: 2 })
+  })
+
+  it("discards a record whose enemy has an XP or gold value that is not a finite number", async () => {
+    await storeRaw(recordWithEnemies([enemy({ archetypeId: "splitterCopy", xpValue: NaN })]))
+    expect(await loadActiveRunRecord()).toBeNull()
+
+    await storeRaw(recordWithEnemies([{ ...enemy(), goldValue: "2" }]))
+    expect(await loadActiveRunRecord()).toBeNull()
+  })
+
+  it("requires forcedEntryCount as a non-negative integer", async () => {
+    const { forcedEntryCount: _removed, ...withoutCount } = makeSnapshot()
+    await storeRaw(makeRecord({ snapshot: withoutCount as MidRunSnapshot }))
+    expect(await loadActiveRunRecord()).toBeNull()
+
+    for (const invalid of [-1, 1.5, "2", null]) {
+      await storeRaw(
+        makeRecord({ snapshot: { ...makeSnapshot(), forcedEntryCount: invalid as number } })
+      )
+      expect(await loadActiveRunRecord(), String(invalid)).toBeNull()
+    }
+
+    const valid = makeRecord({ snapshot: { ...makeSnapshot(), forcedEntryCount: 4 } })
+    await saveActiveRunRecord(valid)
+    expect((await loadActiveRunRecord())?.snapshot?.forcedEntryCount).toBe(4)
   })
 })
 
