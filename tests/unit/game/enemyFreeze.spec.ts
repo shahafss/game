@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import { Enemy } from "@/game/entities/Enemy"
 import { FREEZE_DURATION_MS, ICY_TINT } from "@/game/entities/HitListener"
 import type { HitListener } from "@/game/entities/HitListener"
+import { ENEMY_TRAITS } from "@/data/enemies.config"
+import type { EnemyArchetype } from "@/data/enemies.config"
 import type * as Phaser from "phaser"
 
 // Feature 011 T012 (research R4): a frozen enemy stands still, never swings, hurts nobody, shows
@@ -14,7 +16,7 @@ const FRAME_MS = 16
 const FAR = 400
 const NEAR = 20
 
-const makeEnemy = () => {
+const makeEnemy = (archetypeId: EnemyArchetype = "grunt") => {
   const body = {
     enable: false,
     setVelocity: vi.fn(),
@@ -48,7 +50,7 @@ const makeEnemy = () => {
   const scene = { physics: { add: { sprite: vi.fn(() => sprite) } } }
   const enemy = new Enemy(scene as unknown as Phaser.Scene)
   enemy.spawn({
-    archetypeId: "grunt",
+    archetypeId,
     x: 0,
     y: 0,
     hp: 100,
@@ -205,5 +207,28 @@ describe("Enemy hit listener", () => {
     enemy.applyDamage(5)
 
     expect(listener).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 016 T007 (plan review W2): an enemy no longer clears its tint at the end of a hit flash
+// or a freeze; it restores its base tint (`clearTint` only for a type without one). The tests
+// above keep asserting `clearTint` for the plain grunt, whose base tint is null.
+describe("Enemy freeze with a base tint (feature 016)", () => {
+  it("shows the type's tint after a thaw instead of clearing it", () => {
+    const { enemy, sprite } = makeEnemy("shaman")
+    enemy.freeze()
+    expect(lastTint(sprite)).toBe(ICY_TINT)
+    sprite.clearTint.mockClear()
+    enemy.update(FREEZE_DURATION_MS)
+    expect(sprite.clearTint).not.toHaveBeenCalled()
+    expect(lastTint(sprite)).toBe(ENEMY_TRAITS.shaman.look.tint)
+  })
+
+  it("shows the type's tint after a hit flash when not frozen", () => {
+    const { enemy, sprite } = makeEnemy("splitter")
+    enemy.applyDamage(1)
+    enemy.update(HIT_FLASH_MS)
+    expect(lastTint(sprite)).toBe(ENEMY_TRAITS.splitter.look.tint)
+    expect(sprite.clearTint).not.toHaveBeenCalled()
   })
 })

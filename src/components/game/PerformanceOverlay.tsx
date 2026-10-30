@@ -2,6 +2,7 @@ import { defineComponent, onBeforeUnmount, onMounted, ref } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
+import { DevCombatPanel } from "@/components/game/DevCombatPanel"
 import type { BridgeEventMap } from "@/types/events"
 import { colors, fontSize, radius, spacing, zIndex } from "@/styles/tokens"
 
@@ -31,6 +32,7 @@ const getHeapMb = (): number | null => {
  *   PRJ  — Active projectile count
  *   SEP / ENL / PHY / FRM — rolling ms per frame of the crowd separation, the enemy loop,
  *          the physics step and the whole frame (run:dev-timings, DEV only)
+ *   TTK / kills/min / dmg taken/min / bolts — combat numbers (run:dev-combat, DevCombatPanel, DEV only)
  *   HLD  — Enemies holding their place (blocked, FR-027a; always 0 while HOLD_ENABLED is false)
  *   SUB  — Reactive subscriber count (leak detector)
  *   DOM  — Live DOM node count (Vue UI layer health)
@@ -166,6 +168,7 @@ export const PerformanceOverlay = defineComponent({
                   </span>
                 </>
               )}
+              {import.meta.env.DEV && <DevCombatPanel />}
               {heapMb.value !== null && (
                 <span class={rowStyle}>
                   <span class={labelStyle}>HEAP</span>

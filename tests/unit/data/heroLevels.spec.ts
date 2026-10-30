@@ -15,7 +15,15 @@ import {
   xpToNextLevel,
 } from "@/data/heroes.config"
 import { PACING_BASELINE } from "./fixtures/pacingBaseline"
-import { heroXpPerHour } from "./helpers/frontierModel"
+import {
+  FIRST_WIN_RATE,
+  WIN_RATE,
+  bandGearedLevel,
+  hoursOnStage,
+  heroXpPerHour,
+  runEnds,
+  wallSecondsOfEnd,
+} from "./helpers/frontierModel"
 import type { StatBlock } from "@/types/character"
 
 describe("level constants and growth table (FR-002)", () => {
@@ -260,5 +268,58 @@ describe("hero XP pacing (SC-004, SC-007)", () => {
   ])("reaches level %s in about %s hours (10%%)", (level, hours) => {
     const reached = HERO_XP_TABLE[level] / heroXpPerHour(20)
     expect(Math.abs(reached / hours - 1)).toBeLessThan(0.1)
+  })
+})
+
+// Feature 016 T019 (research R3; spec clarification Phase B; FR-024): the hero level the balance
+// check gives a hero that first reaches a stage, at an 80% first-win rate.
+describe("bandGearedLevel (feature 016, FR-024)", () => {
+  it("uses an 80% first-win rate while the frontier model keeps 50%", () => {
+    expect(FIRST_WIN_RATE).toBe(0.8)
+    expect(WIN_RATE).toBe(0.5)
+  })
+
+  it("is level 1 on stage 1 and never falls with the stage", () => {
+    expect(bandGearedLevel(1)).toBe(1)
+    for (let stageNumber = 2; stageNumber <= 50; stageNumber++) {
+      expect(bandGearedLevel(stageNumber)).toBeGreaterThanOrEqual(bandGearedLevel(stageNumber - 1))
+    }
+  })
+
+  it("is capped at 50", () => {
+    for (let stageNumber = 1; stageNumber <= 50; stageNumber++) {
+      expect(bandGearedLevel(stageNumber)).toBeLessThanOrEqual(50)
+    }
+  })
+
+  it.each([1, 8, 15, 30, 50])(
+    "hours on stage %i are (1/0.8 - 1) x mean lost wall time + won wall time",
+    (stageNumber) => {
+      const ends = runEnds(stageNumber)
+      const lostEnds = ends.filter((end) => !end.won)
+      const meanLostSeconds =
+        lostEnds.reduce((sum, end) => sum + wallSecondsOfEnd(end), 0) / lostEnds.length
+      const wonEnd = ends.find((end) => end.won)
+      if (!wonEnd) throw new Error("No won end")
+      const wonSeconds = wallSecondsOfEnd(wonEnd)
+      const expectedHours = ((1 / FIRST_WIN_RATE - 1) * meanLostSeconds + wonSeconds) / 3600
+      expect(hoursOnStage(stageNumber)).toBeCloseTo(expectedHours, 9)
+    }
+  )
+
+  it("sums the XP of the earlier stages into the level", () => {
+    let xp = 0
+    for (let stageNumber = 1; stageNumber < 8; stageNumber++) {
+      xp += hoursOnStage(stageNumber) * heroXpPerHour(stageNumber)
+    }
+    expect(bandGearedLevel(8)).toBe(heroLevelFromXp(xp))
+  })
+
+  it("reports the levels of stages 1, 8, 15, 30 and 50", () => {
+    const levels = [1, 8, 15, 30, 50].map(
+      (stageNumber) => `${stageNumber}:${bandGearedLevel(stageNumber)}`
+    )
+    console.log(`Band-geared hero levels (80% first-win rate): ${levels.join("  ")}`)
+    expect(levels).toHaveLength(5)
   })
 })

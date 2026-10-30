@@ -46,6 +46,8 @@ export interface HeartbeatSnapshotContext {
     bossIndex: number
     bossesKilled: number
     spawnedRegular: number
+    /** Featured entries already forced into the stream (feature 016, research R4). */
+    forcedEntryCount: number
   }
 
   /** Where the arena is; saved with a boss fight so a resume can close it again. */
@@ -65,6 +67,9 @@ export interface HeartbeatSnapshotContext {
       isElite: boolean
       sprite: { x: number; y: number }
       hp: number
+      /** Written for a splitter copy only (feature 016). */
+      xpValue?: number
+      goldValue?: number
     }>
   }
 
@@ -236,13 +241,20 @@ export const buildHeartbeatSnapshot = (
   }
 
   const pushEnemy = (enemy: (typeof allEnemies)[number]): void => {
-    enemies.push({
-      archetypeId: enemy.archetypeId as EnemyArchetype,
+    const archetypeId = enemy.archetypeId as EnemyArchetype
+    const entry: EnemySnapshot = {
+      archetypeId,
       isElite: enemy.isElite,
       x: enemy.sprite.x,
       y: enemy.sprite.y,
       hp: enemy.hp,
-    })
+    }
+    // A copy carries its share of the parent's rewards (feature 016); no other type does.
+    if (archetypeId === "splitterCopy") {
+      entry.xpValue = enemy.xpValue
+      entry.goldValue = enemy.goldValue
+    }
+    enemies.push(entry)
   }
   for (let i = 0; i < allEnemies.length; i++) {
     const enemy = allEnemies[i]
@@ -312,6 +324,7 @@ export const buildHeartbeatSnapshot = (
     kills: ctx.kills,
     firedEventCount: ctx.firedEventCount,
     spawnedRegular: ctx.stageDir.spawnedRegular,
+    forcedEntryCount: ctx.stageDir.forcedEntryCount,
     enemies,
     loot,
     pendingLevelUpChoices: ctx.levelUpDir.getPendingChoiceKeys(),

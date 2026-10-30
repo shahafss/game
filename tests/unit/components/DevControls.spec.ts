@@ -135,6 +135,27 @@ describe("DevControls", () => {
     expect(panel.get('[data-testid="dev-spawn-crowd"]').attributes("disabled")).toBeUndefined()
   })
 
+  it("disables Force and Clear while paused and sends nothing", async () => {
+    const panel = await mountPanel()
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+    const overrideSpy = spyOnBridge("cmd:debug-feature-override")
+
+    const force = panel.get('[data-testid="dev-force-type"]')
+    const clear = panel.get('[data-testid="dev-clear-force"]')
+    expect(force.attributes("disabled")).toBeDefined()
+    expect(clear.attributes("disabled")).toBeDefined()
+    await force.trigger("click")
+    await clear.trigger("click")
+    expect(overrideSpy).not.toHaveBeenCalled()
+    expect(force.text()).toBe("Force type")
+
+    phaserBridge.emit("run:resumed", {})
+    await nextTick()
+    expect(panel.get('[data-testid="dev-force-type"]').attributes("disabled")).toBeUndefined()
+    expect(panel.get('[data-testid="dev-clear-force"]').attributes("disabled")).toBeUndefined()
+  })
+
   it("resets the shown speed and invulnerable flag on run:started", async () => {
     const panel = await mountPanel()
     await panel.get('[data-testid="dev-speed"]').trigger("click")
@@ -145,6 +166,110 @@ describe("DevControls", () => {
 
     expect(panel.get('[data-testid="dev-speed"]').text()).toContain("×1")
     expect(panel.get('[data-testid="dev-invulnerable"]').text()).not.toContain("ON")
+  })
+
+  // ─── Feature 016 T028 (research R13; contracts/bridge-ui.md; FR-027, FR-028) ───────────────────
+
+  const TYPE_ORDER = [
+    "grunt",
+    "runner",
+    "brute",
+    "swarmer",
+    "shaman",
+    "bomber",
+    "shieldbearer",
+    "splitter",
+    "splitterCopy",
+  ] as const
+
+  /** Presses the type button until it shows `typeName`. */
+  const selectType = async (panel: VueWrapper, typeName: string): Promise<void> => {
+    const cycle = panel.get('[data-testid="dev-type-cycle"]')
+    for (let press = 0; press < TYPE_ORDER.length && !cycle.text().includes(typeName); press++) {
+      await cycle.trigger("click")
+    }
+    expect(cycle.text()).toContain(typeName)
+  }
+
+  it("starts on grunt and cycles the types in the contract order, then wraps", async () => {
+    const panel = await mountPanel()
+    const cycle = panel.get('[data-testid="dev-type-cycle"]')
+    const shown: string[] = [cycle.text()]
+
+    for (let press = 0; press < TYPE_ORDER.length; press++) {
+      await cycle.trigger("click")
+      shown.push(cycle.text())
+    }
+
+    expect(shown).toEqual([...TYPE_ORDER, "grunt"].map((typeName) => `Type: ${typeName}`))
+  })
+
+  it("sends x1, x10 and x50 with the selected type", async () => {
+    const panel = await mountPanel()
+    await selectType(panel, "shaman")
+    const spawnSpy = spyOnBridge("cmd:debug-spawn-type")
+
+    await panel.get('[data-testid="dev-spawn-1"]').trigger("click")
+    await panel.get('[data-testid="dev-spawn-10"]').trigger("click")
+    await panel.get('[data-testid="dev-spawn-50"]').trigger("click")
+
+    expect(spawnSpy.mock.calls.map(([payload]) => payload)).toEqual([
+      { archetype: "shaman", count: 1 },
+      { archetype: "shaman", count: 10 },
+      { archetype: "shaman", count: 50 },
+    ])
+  })
+
+  it("can spawn a splitter copy", async () => {
+    const panel = await mountPanel()
+    await selectType(panel, "splitterCopy")
+    const spawnSpy = spyOnBridge("cmd:debug-spawn-type")
+
+    await panel.get('[data-testid="dev-spawn-10"]').trigger("click")
+
+    expect(spawnSpy).toHaveBeenCalledWith({ archetype: "splitterCopy", count: 10 })
+  })
+
+  it("forces the selected type, shows it, and clears it", async () => {
+    const panel = await mountPanel()
+    await selectType(panel, "bomber")
+    const overrideSpy = spyOnBridge("cmd:debug-feature-override")
+    const force = panel.get('[data-testid="dev-force-type"]')
+    expect(force.text()).not.toContain("Forced")
+
+    await force.trigger("click")
+    expect(overrideSpy).toHaveBeenLastCalledWith({ archetype: "bomber" })
+    expect(force.text()).toContain("Forced: bomber")
+
+    await panel.get('[data-testid="dev-clear-force"]').trigger("click")
+    expect(overrideSpy).toHaveBeenLastCalledWith({ archetype: null })
+    expect(force.text()).not.toContain("Forced")
+  })
+
+  it("disables Force type for a splitter copy and sends nothing", async () => {
+    const panel = await mountPanel()
+    await selectType(panel, "splitterCopy")
+    const overrideSpy = spyOnBridge("cmd:debug-feature-override")
+    const force = panel.get('[data-testid="dev-force-type"]')
+
+    expect(force.attributes("disabled")).toBeDefined()
+    await force.trigger("click")
+
+    expect(overrideSpy).not.toHaveBeenCalled()
+  })
+
+  it("forgets the forced type on run:started, without sending a command", async () => {
+    const panel = await mountPanel()
+    await selectType(panel, "swarmer")
+    await panel.get('[data-testid="dev-force-type"]').trigger("click")
+    expect(panel.get('[data-testid="dev-force-type"]').text()).toContain("Forced: swarmer")
+    const overrideSpy = spyOnBridge("cmd:debug-feature-override")
+
+    phaserBridge.emit("run:started", {})
+    await nextTick()
+
+    expect(panel.get('[data-testid="dev-force-type"]').text()).not.toContain("Forced")
+    expect(overrideSpy).not.toHaveBeenCalled()
   })
 
   it("removes every bridge listener on unmount", () => {

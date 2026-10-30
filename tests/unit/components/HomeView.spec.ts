@@ -240,6 +240,7 @@ const savedRun: MidRunSnapshot = {
   kills: 120,
   firedEventCount: 0,
   spawnedRegular: 300,
+  forcedEntryCount: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,

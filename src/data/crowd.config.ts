@@ -92,7 +92,12 @@ export const ATTACK_EXIT_MARGIN_PX = 8
 export const ARCHETYPE_MASS: Readonly<Record<EnemyArchetype, number>> = {
   grunt: 1,
   runner: 1,
-  caster: 1,
+  swarmer: 1,
+  shaman: 1,
+  bomber: 1,
+  shieldbearer: 3,
+  splitter: 2,
+  splitterCopy: 1,
   brute: 3,
   elite: 4,
   boss: 10,

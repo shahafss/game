@@ -17,11 +17,17 @@ describe("gemTier", () => {
   })
 
   it("maps the default archetype XP values to their colours", () => {
+    // feature 016: the caster is replaced by the Shaman; the new types follow their XP values
     const expected: Record<EnemyArchetype, string> = {
       grunt: "green",
       runner: "green",
       brute: "blue",
-      caster: "blue",
+      swarmer: "green",
+      shaman: "blue",
+      bomber: "blue",
+      shieldbearer: "gold",
+      splitter: "gold",
+      splitterCopy: "green",
       elite: "gold",
       boss: "gold",
     }

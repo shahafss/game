@@ -3,6 +3,8 @@ import type { PropType } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { ENEMY_CAP } from "@/data/crowd.config"
+import { REGULAR_ARCHETYPES } from "@/data/enemies.config"
+import type { RegularArchetype } from "@/data/enemies.config"
 import { DEBUG_SPEEDS, minuteJumpTarget, nextBossJumpTarget } from "@/data/stageClock.rules"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
 import type { ClockDisplay, DebugSpeed } from "@/types/stages"
@@ -12,6 +14,12 @@ import type { ClockDisplay, DebugSpeed } from "@/types/stages"
 // holds no run state beyond the shown speed and the invulnerable flag, and sends only commands.
 
 const MIN_TOUCH_TARGET = "2.75rem"
+
+// Feature 016 T028 (research R13; FR-027, FR-028): the dev spawn and the feature override.
+type DebugSpawnType = RegularArchetype | "splitterCopy"
+/** The order of the type button: the drawable types, then the splitter copy (never forced). */
+const DEBUG_SPAWN_TYPE_CYCLE: readonly DebugSpawnType[] = [...REGULAR_ARCHETYPES, "splitterCopy"]
+const DEBUG_SPAWN_COUNTS = [1, 10, 50] as const
 
 /**
  * Collapsed to one small `DEV` button so it does not cover play. The jump targets come from the
@@ -31,11 +39,15 @@ export const DevControls = defineComponent({
     const paused = ref(false)
     const speed = ref<DebugSpeed>(1)
     const invulnerable = ref(false)
+    // Local selection only; nothing is saved. The forced type resets with every new run.
+    const selectedType = ref<DebugSpawnType>(DEBUG_SPAWN_TYPE_CYCLE[0])
+    const forcedType = ref<RegularArchetype | null>(null)
 
     bridge.on("run:started", () => {
       speed.value = 1
       invulnerable.value = false
       paused.value = false
+      forcedType.value = null
     })
     bridge.on("run:stage-clock", (event) => {
       if (stageTimeMs.value !== event.stageTimeMs) stageTimeMs.value = event.stageTimeMs
@@ -69,6 +81,30 @@ export const DevControls = defineComponent({
     const spawnCrowd = (): void => {
       if (paused.value) return
       bridge.emit("cmd:debug-spawn-crowd", { count: ENEMY_CAP })
+    }
+
+    const cycleType = (): void => {
+      const index = DEBUG_SPAWN_TYPE_CYCLE.indexOf(selectedType.value)
+      selectedType.value = DEBUG_SPAWN_TYPE_CYCLE[(index + 1) % DEBUG_SPAWN_TYPE_CYCLE.length]
+    }
+
+    const spawnSelected = (count: 1 | 10 | 50): void => {
+      bridge.emit("cmd:debug-spawn-type", { archetype: selectedType.value, count })
+    }
+
+    // A splitter copy is never drawn by the stream, so it cannot be forced.
+    const forceSelected = (): void => {
+      if (paused.value) return
+      const archetype = selectedType.value
+      if (archetype === "splitterCopy") return
+      forcedType.value = archetype
+      bridge.emit("cmd:debug-feature-override", { archetype })
+    }
+
+    const clearForce = (): void => {
+      if (paused.value) return
+      forcedType.value = null
+      bridge.emit("cmd:debug-feature-override", { archetype: null })
     }
 
     const makeInvulnerable = (): void => {
@@ -124,6 +160,43 @@ export const DevControls = defineComponent({
               onClick={spawnCrowd}
             >
               Spawn crowd
+            </button>
+            <button
+              type="button"
+              class={buttonStyle}
+              data-testid="dev-type-cycle"
+              onClick={cycleType}
+            >
+              {`Type: ${selectedType.value}`}
+            </button>
+            {DEBUG_SPAWN_COUNTS.map((count) => (
+              <button
+                key={count}
+                type="button"
+                class={buttonStyle}
+                data-testid={`dev-spawn-${count}`}
+                onClick={() => spawnSelected(count)}
+              >
+                {`×${count}`}
+              </button>
+            ))}
+            <button
+              type="button"
+              class={buttonStyle}
+              data-testid="dev-force-type"
+              disabled={paused.value || selectedType.value === "splitterCopy"}
+              onClick={forceSelected}
+            >
+              {forcedType.value === null ? "Force type" : `Forced: ${forcedType.value}`}
+            </button>
+            <button
+              type="button"
+              class={buttonStyle}
+              data-testid="dev-clear-force"
+              disabled={paused.value}
+              onClick={clearForce}
+            >
+              Clear force
             </button>
             <button
               type="button"

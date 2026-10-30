@@ -107,7 +107,20 @@ describe("crowd.config", () => {
     expect(ATTACK_EXIT_MARGIN_PX).toBe(8)
     expect(SNAPSHOT_MAX_REGULAR_ENEMIES).toBe(2_000)
     expect(SNAPSHOT_MAX_GEMS).toBe(500)
-    expect(ARCHETYPE_MASS).toEqual({ grunt: 1, runner: 1, caster: 1, brute: 3, elite: 4, boss: 10 })
+    // feature 016: the caster is replaced by the Shaman (mass 1); the new types are added (R1)
+    expect(ARCHETYPE_MASS).toEqual({
+      grunt: 1,
+      runner: 1,
+      brute: 3,
+      swarmer: 1,
+      shaman: 1,
+      bomber: 1,
+      shieldbearer: 3,
+      splitter: 2,
+      splitterCopy: 1,
+      elite: 4,
+      boss: 10,
+    })
   })
 })
 

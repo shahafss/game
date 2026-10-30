@@ -7,6 +7,7 @@ import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
 import { gearDropChance, rollGearDrop } from "@/data/loot.rules"
 import { materialDropChance, rollScrollRank } from "@/data/materialDrops.rules"
+import { gearChanceShare } from "@/data/enemyBehaviour.rules"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import type { Item } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
@@ -225,11 +226,13 @@ export class GearDropSystem {
    * Stone), then one from `scrollDrops`. All four are always drawn, so each stream's position
    * depends only on the number of regular kills. Bosses never come here (their chest rolls the
    * materials, BossDirector), and neither does a mini-boss (`elite`): its small chest does
-   * (feature 015, FR-022), so none of the streams moves for it.
+   * (feature 015, FR-022), so none of the streams moves for it. A splitter rolls nothing either:
+   * its three copies carry the family's drops, each with 1/3 of the gear chance and the copy
+   * weight of the materials (feature 016, FR-017, research R10).
    */
   tryDropFromEnemy(x: number, y: number, archetype: EnemyArchetype, stageTimeMs: number): void {
-    if (archetype === "elite") return
-    if (this.dropChance() < this.regularDropChance) {
+    if (archetype === "elite" || archetype === "splitter") return
+    if (this.dropChance() < this.regularDropChance * gearChanceShare(archetype)) {
       // The contents depend only on the seed and the index.
       const dropIndex = this.nextGearDropIndex++
       this.spawnDrop(x, y, this.rollDropItem(dropIndex), { dropKind: "gear", dropIndex, stageTimeMs })

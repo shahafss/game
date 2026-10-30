@@ -6,13 +6,19 @@ import type { StageId } from "@/types/ids"
 import type { DebugSpeed, Difficulty } from "@/types/stages"
 import { DEBUG_SPEEDS } from "@/data/stageClock.rules"
 import { EnemyPool } from "@/game/pools/EnemyPool"
+import { ShieldArcPool } from "@/game/pools/ShieldArcPool"
+import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
+import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
+import { shieldBlocks } from "@/data/enemyBehaviour.rules"
+import type { EnemyAbility } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { CombatSystem } from "@/game/systems/CombatSystem"
-import { ELITE_SCALE_MULTIPLIER, ELITE_TINT, StageDirector } from "@/game/systems/StageDirector"
+import { ELITE_SCALE_MULTIPLIER, StageDirector } from "@/game/systems/StageDirector"
 import {
   ENEMY_POOL_CAPACITY,
   GEM_POOL_CAPACITY,
   PROJECTILE_POOL_CAPACITY,
+  SEPARATION_SPACING,
 } from "@/data/crowd.config"
 import { ArenaSystem } from "@/game/systems/ArenaSystem"
 import { XpSystem } from "@/game/systems/XpSystem"
@@ -25,6 +31,7 @@ import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { DevTimings } from "@/game/systems/DevTimings"
+import { DevCombatStats } from "@/game/systems/DevCombatStats"
 import type { BridgeEventMap } from "@/types/events"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { goldForKill } from "@/data/loot.rules"
@@ -41,12 +48,12 @@ import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandl
 import { VictoryCollector } from "@/game/systems/VictoryCollector"
 import { hydrateRunLoot } from "@/game/util/hydrateRunLoot"
 import { resolveResumePosition } from "@/game/util/resolveResumePosition"
-import { scaleEnemyStats } from "@/data/enemies.config"
+import { ELITE_TINT, REGULAR_ARCHETYPES, scaleEnemyStats } from "@/data/enemies.config"
+import type { RegularArchetype } from "@/data/enemies.config"
 import { DEFAULT_HERO_ID, heroXpForRun } from "@/data/heroes.config"
 import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
 import type { RunEffects } from "@/types/character"
-import type { Enemy } from "@/game/entities/Enemy"
-import { ORC_TEXTURES } from "@/game/entities/Enemy"
+import { Enemy, ORC_TEXTURES } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { Projectile } from "@/game/entities/Projectile"
 
@@ -95,6 +102,15 @@ const TILE_TEXTURE_KEY = "tile_stone"
 const PARTICLE_TEXTURE_KEY = "fx_particle"
 const GLOW_TEXTURE_KEY = "glow_mask"
 const GLOW_TEXTURE_SIZE = 64
+
+/** Dev-only (feature 016): the types and counts the DEV panel can spawn (cmd:debug-spawn-type). */
+const DEBUG_SPAWN_TYPES: readonly (RegularArchetype | "splitterCopy")[] = [
+  ...REGULAR_ARCHETYPES,
+  "splitterCopy",
+]
+const DEBUG_SPAWN_COUNTS: readonly number[] = [1, 10, 50]
+/** Dev-only (feature 016): run:dev-combat goes out at most this often, in real time. */
+const DEV_COMBAT_EMIT_INTERVAL_MS = 1_000
 
 const HP_EMIT_INTERVAL_MS = 100
 const HEAL_EMIT_INTERVAL_MS = 100
@@ -150,6 +166,11 @@ export class RunScene extends Phaser.Scene {
   private worldBorder!: Phaser.GameObjects.Graphics
 
   private enemies!: EnemyPool
+  // Feature 016: the shieldbearer arc images (their display objects die with the scene).
+  private shieldArcs!: ShieldArcPool
+  // Feature 016: shaman bolts, and bomber blasts / splitter copies.
+  private bolts!: EnemyBoltSystem
+  private abilities!: EnemyAbilitySystem
   private projectiles!: ProjectilePool
   private combat!: CombatSystem
   private stageDir!: StageDirector
@@ -173,6 +194,9 @@ export class RunScene extends Phaser.Scene {
   /** Dev-only (T041): the DEV STATS frame timings; stays null in a production build. */
   private devTimings: DevTimings | null = null
   private devTimingsPayload: BridgeEventMap["run:dev-timings"] | null = null
+  /** Dev-only (feature 016 T027): the DEV STATS combat numbers; stays null in a production build. */
+  private devCombat: DevCombatStats | null = null
+  private devCombatElapsedMs = 0
   private lastHpEmit = 0
   private lastCombatEmit = 0
   private playerHurtCooldownMs = 0
@@ -340,9 +364,24 @@ export class RunScene extends Phaser.Scene {
 
     this.input$ = new InputAdapter(this)
 
-    this.enemies = new EnemyPool(this, ENEMY_POOL_CAPACITY, this.cameras.main)
+    this.shieldArcs = new ShieldArcPool(this)
+    this.enemies = new EnemyPool(
+      this,
+      ENEMY_POOL_CAPACITY,
+      this.cameras.main,
+      SEPARATION_SPACING,
+      this.shieldArcs
+    )
     this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY)
     this.damageNumbers = new DamageNumberSystem(this)
+    this.bolts = new EnemyBoltSystem(this, (damage) => this.damageHeroRaw(damage))
+    this.abilities = new EnemyAbilitySystem(
+      this,
+      this.enemies,
+      this.player.container,
+      (damage) => this.damageHeroRaw(damage)
+    )
+    this.enemies.setAbilityListener((enemy, ability) => this.onEnemyAbility(enemy, ability))
 
     this.buildDeathEmitter()
 
@@ -476,6 +515,7 @@ export class RunScene extends Phaser.Scene {
             bossesKilled: resumeSnapshot.bossesKilled,
             spawnedRegular: resumeSnapshot.spawnedRegular,
             firedEventCount: resumeSnapshot.firedEventCount,
+            forcedEntryCount: resumeSnapshot.forcedEntryCount,
           }
         : undefined,
     })
@@ -502,7 +542,13 @@ export class RunScene extends Phaser.Scene {
 
     this.wireOverlaps()
     this.wireCommands()
-    if (import.meta.env.DEV) this.wireDevTimings()
+    if (import.meta.env.DEV) {
+      this.wireDevTimings()
+      this.devCombat = new DevCombatStats()
+      this.devCombatElapsedMs = 0
+      // The enemy class keeps the last stage time of the previous run; reset it for the first frame.
+      Enemy.setStageTimeMs(0)
+    }
     this.wireEscKey()
     this.wireSpaceKey()
 
@@ -738,6 +784,11 @@ export class RunScene extends Phaser.Scene {
 
       const stats = scaleEnemyStats(snap.archetypeId, stageTimeMs, this.stageNumber)
       enemy.spawn({ archetypeId: snap.archetypeId, x: snap.x, y: snap.y, ...stats })
+      // A splitter copy comes back with its saved share of the parent's rewards (feature 016).
+      if (snap.archetypeId === "splitterCopy") {
+        enemy.xpValue = snap.xpValue ?? stats.xpValue
+        enemy.goldValue = snap.goldValue ?? stats.goldValue
+      }
 
       // Override HP with the actual saved value — the enemy may have been
       // damaged before the snapshot was taken.
@@ -746,6 +797,7 @@ export class RunScene extends Phaser.Scene {
       // Re-apply elite visuals (tint + scale) if the snapshot flagged this enemy.
       if (snap.isElite) {
         enemy.isElite = true
+        enemy.baseTint = ELITE_TINT
         enemy.sprite.setTint(ELITE_TINT)
         enemy.sprite.setScale(enemy.sprite.scaleX * ELITE_SCALE_MULTIPLIER)
       }
@@ -871,6 +923,23 @@ export class RunScene extends Phaser.Scene {
       })
       this.unsubs.push(unsubDebugSpawnCrowd)
 
+      // Feature 016 (research R13): spawn by type, and force the stream to one type.
+      const unsubDebugSpawnType = phaserBridge.on("cmd:debug-spawn-type", (event) => {
+        if (this.waitingForStart || this.runEnded || this.scene.isPaused()) return
+        if (this.victoryCollector.isCollecting) return
+        if (!DEBUG_SPAWN_TYPES.includes(event.archetype)) return
+        if (!DEBUG_SPAWN_COUNTS.includes(event.count)) return
+        this.stageDir.spawnDebugType(event.archetype, event.count)
+      })
+      this.unsubs.push(unsubDebugSpawnType)
+
+      const unsubDebugFeatureOverride = phaserBridge.on("cmd:debug-feature-override", (event) => {
+        if (this.waitingForStart || this.runEnded || this.scene.isPaused()) return
+        if (event.archetype !== null && !REGULAR_ARCHETYPES.includes(event.archetype)) return
+        this.stageDir.setOverride(event.archetype)
+      })
+      this.unsubs.push(unsubDebugFeatureOverride)
+
       // Moves the stage clock (research R14). Not in a boss fight: the arena and the boss are up.
       const unsubDebugJumpToTime = phaserBridge.on("cmd:debug-jump-to-time", (event) => {
         if (this.waitingForStart || this.runEnded || this.scene.isPaused()) return
@@ -934,7 +1003,7 @@ export class RunScene extends Phaser.Scene {
   private spawnDebugCrowd(count: number): void {
     if (this.waitingForStart || this.runEnded) return
     if (!Number.isInteger(count) || count <= 0) return
-    this.stageDir.spawnDebugGrunts(count)
+    this.stageDir.spawnDebugType("grunt", count)
   }
 
   /** ESC key emits cmd:pause (desktop convenience). */
@@ -1003,6 +1072,10 @@ export class RunScene extends Phaser.Scene {
 
     const playerPos = this.player.getWorldPosition()
     this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
+    // The bolts and the ability system take the same (capped) frame delta as the other systems;
+    // a bolt's hit is checked at the end of each step.
+    this.bolts.update(effectiveDelta, playerPos.x, playerPos.y)
+    this.abilities.update(effectiveDelta, this.stageDir.stageTimeMs, this.stageNumber)
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update(simDelta)
     this.basicAttack?.update(effectiveDelta)
@@ -1036,7 +1109,10 @@ export class RunScene extends Phaser.Scene {
       this.lastCombatEmit = 0
       this.emitCombatStats()
     }
-    if (import.meta.env.DEV) this.emitDevTimings(delta)
+    if (import.meta.env.DEV) {
+      this.emitDevTimings(delta)
+      this.tickDevCombat(delta)
+    }
 
     if (this.player.hp <= 0) {
       this.endRun(false)
@@ -1078,6 +1154,8 @@ export class RunScene extends Phaser.Scene {
         if (!projectile.alive || !enemy.alive) return
         // Prevent the same enemy from being hit twice by a piercing projectile
         if (projectile.hitSprites.has(arcadeEnemy)) return
+        // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill.
+        if (this.blockWithShield(projectile, enemy)) return
 
         projectile.hitSprites.add(arcadeEnemy)
         const lethal = enemy.applyDamage(projectile.damage)
@@ -1164,15 +1242,64 @@ export class RunScene extends Phaser.Scene {
         )
         if (touchDamage <= 0) return
 
-        this.player.takeDamage(touchDamage)
+        this.hurtHero(touchDamage)
         this.emitHpNow()
       }
+    )
+  }
+
+  /**
+   * True when a shieldbearer's front arc stops the projectile (feature 016, FR-007): the
+   * projectile is released even when it pierces, with a spark. Reads the body velocity, so it
+   * allocates nothing.
+   */
+  private blockWithShield(projectile: Projectile, enemy: Enemy): boolean {
+    if (enemy.traits.behaviour !== "shield") return false
+    const body = projectile.sprite.body as Phaser.Physics.Arcade.Body
+    if (!shieldBlocks(enemy.shieldFacingRad, body.velocity.x, body.velocity.y)) return false
+    this.abilities.playBlockSpark(projectile.sprite.x, projectile.sprite.y)
+    this.projectiles.release(projectile)
+    return true
+  }
+
+  /**
+   * Raw damage from a bolt or a blast (plan review W4): like touch and swing damage it skips the
+   * defense and, unlike them, the touch window and the hurt cooldown (each bolt hits once).
+   */
+  private damageHeroRaw(damage: number): void {
+    if (this.debugInvulnerable) return
+    if (this.victoryCollector.isCollecting) return
+    this.hurtHero(damage)
+    this.emitHpNow()
+  }
+
+  /** Every hit on the hero goes through here, so the DEV combat numbers see the raw amount. */
+  private hurtHero(amount: number): void {
+    this.player.takeDamage(amount)
+    if (import.meta.env.DEV) this.devCombat?.recordDamage(amount, this.stageDir.stageTimeMs)
+  }
+
+  /** A shaman fired or a bomber's flash ended (the enemy pool's ability listener). */
+  private onEnemyAbility(enemy: Enemy, ability: EnemyAbility): void {
+    if (ability === "blast") {
+      this.abilities.onBlast(enemy)
+      return
+    }
+    // A full bolt pool skips the shot; the shaman's timer was reset either way.
+    this.bolts.fire(
+      enemy.sprite.x,
+      enemy.sprite.y,
+      this.player.container.x,
+      this.player.container.y,
+      enemy.damage
     )
   }
 
   /** Touch and axe damage of one enemy on the hero; see wireOverlaps. */
   private onEnemyContact(enemy: Enemy): void {
     if (!enemy.alive) return
+    // The shaman and the bomber do no touch or swing damage (FR-006).
+    if (!enemy.traits.melee) return
     if (this.victoryCollector.isCollecting) return
     if (this.debugInvulnerable) return
 
@@ -1184,7 +1311,7 @@ export class RunScene extends Phaser.Scene {
       this.victoryCollector.isCollecting
     )
     if (touchDamage > 0) {
-      this.player.takeDamage(touchDamage)
+      this.hurtHero(touchDamage)
       this.emitHpNow()
     }
 
@@ -1196,7 +1323,7 @@ export class RunScene extends Phaser.Scene {
     if (enemy.hasDealtDamageThisCycle) return
 
     enemy.hasDealtDamageThisCycle = true
-    this.player.takeDamage(enemy.damage)
+    this.hurtHero(enemy.damage)
     this.playerHurtCooldownMs = PLAYER_HURT_COOLDOWN_MS
     this.emitHpNow()
   }
@@ -1228,17 +1355,27 @@ export class RunScene extends Phaser.Scene {
     this.deathEmitter.explode(6, x, y)
     const stageTimeMs = this.stageDir.stageTimeMs
     this.kills += 1
-    this.runGold += goldForKill(enemy.goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
-    this.xpSystem.spawnGem(x, y, xp)
-    // Gear drop chance: 1% per regular kill; plus the two stone draws (feature 011) and the scroll
-    // draw (012). A mini-boss kill rolls nothing here (feature 015).
-    this.gearDrops.tryDropFromEnemy(x, y, enemy.archetypeId, stageTimeMs)
+    if (import.meta.env.DEV) {
+      this.devCombat?.recordKill(enemy.archetypeId, stageTimeMs, enemy.firstHitStageMs)
+    }
+    if (enemy.archetypeId === "splitter") {
+      // A splitter pays nothing itself: its XP and gold go to its copies (FR-008, FR-017), and it
+      // rolls no drop. The copies appear on the next ability update.
+      this.abilities.queueSplit(x, y, enemy.maxHp, enemy.xpValue, enemy.goldValue)
+    } else {
+      this.runGold += goldForKill(enemy.goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+      this.xpSystem.spawnGem(x, y, xp)
+      // Gear drop chance: 1% per regular kill; plus the two stone draws (feature 011) and the
+      // scroll draw (012). A mini-boss kill rolls nothing here (feature 015).
+      this.gearDrops.tryDropFromEnemy(x, y, enemy.archetypeId, stageTimeMs)
+    }
     // A mini-boss's loot is its small chest (FR-022).
     if (enemy.isElite) {
       this.bossDir.setStageTime(stageTimeMs)
       this.bossDir.dropMiniChest(x, y)
     }
-    phaserBridge.emit("run:enemy-killed", { x, y, xp })
+    // A splitter spawns no gem: it reports no XP either.
+    phaserBridge.emit("run:enemy-killed", { x, y, xp: enemy.archetypeId === "splitter" ? 0 : xp })
     // Physics body is disabled immediately inside die(); pool release is deferred
     // until the death animation completes so the sprite finishes playing.
     enemy.die(() => {
@@ -1275,6 +1412,9 @@ export class RunScene extends Phaser.Scene {
    */
   private handleBossStart(bossIndex: 1 | 2 | 3): void {
     this.enemies.vanishAll()
+    // The field clears: bolts in flight and pending splits do not carry into the arena fight.
+    this.bolts.clearAll()
+    this.abilities.clear()
     const heroPosition = this.player.getWorldPosition()
     this.arena.close(heroPosition.x, heroPosition.y)
     bossSpawnPoint(
@@ -1297,6 +1437,7 @@ export class RunScene extends Phaser.Scene {
     if (this.runEnded || this.victoryCollector.isCollecting) return
     this.stageDir.stop()
     this.arena.open()
+    this.bolts.clearAll()
     this.specialSkills.disable()
     // Arrow Storm's delayed volleys would otherwise freeze on screen.
     this.projectiles.releaseAll()
@@ -1565,6 +1706,21 @@ export class RunScene extends Phaser.Scene {
     phaserBridge.emit("run:dev-timings", payload)
   }
 
+  /**
+   * Dev-only (feature 016 T027, FR-029): hands the stage time to the enemies (for their first-hit
+   * stamp) and sends `run:dev-combat` at most once a second of real time.
+   */
+  private tickDevCombat(delta: number): void {
+    const stats = this.devCombat
+    if (!stats) return
+    const stageTimeMs = this.stageDir.stageTimeMs
+    Enemy.setStageTimeMs(stageTimeMs)
+    this.devCombatElapsedMs += delta
+    if (this.devCombatElapsedMs < DEV_COMBAT_EMIT_INTERVAL_MS) return
+    this.devCombatElapsedMs = 0
+    phaserBridge.emit("run:dev-combat", stats.snapshot(stageTimeMs, this.bolts.aliveCount))
+  }
+
   // ─── State helpers ────────────────────────────────────────────────────────
 
   /**
@@ -1696,6 +1852,8 @@ export class RunScene extends Phaser.Scene {
     // Release every object pool — returns all active entities to the inactive
     // state so sprites are hidden and physics bodies are disabled.
     this.enemies?.releaseAll()
+    this.bolts?.clearAll()
+    this.abilities?.clear()
     this.projectiles?.releaseAll()
     this.xpSystem?.releaseAll()
     this.bossDir?.releaseAll()

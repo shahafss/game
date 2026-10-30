@@ -1,7 +1,15 @@
 import type { Rng } from "@/data/rng"
 import { stageLengthMs } from "@/data/stages.config"
-import { ENEMY_START_STAGE, stageCountMultiplier } from "@/data/enemies.config"
+import { stageCountMultiplier } from "@/data/enemies.config"
 import type { RegularArchetype } from "@/data/enemies.config"
+import {
+  FEATURED_SLOTS,
+  FEATURED_WEIGHT,
+  MEAN_SWARMER_GROUP,
+  SWARMER_GROUP_MAX,
+  SWARMER_GROUP_MIN,
+} from "@/data/enemyTypes.config"
+import { featuredTypes } from "@/data/featuredTypes.rules"
 import type { Difficulty } from "@/types/stages"
 
 // Feature 015 T004 (research R3; FR-005, FR-006, FR-008, FR-017): the regular enemy stream as a
@@ -83,7 +91,6 @@ const COMPOSITION_BANDS: readonly CompositionBand[] = [
       { archetype: "grunt", weight: 40 },
       { archetype: "runner", weight: 30 },
       { archetype: "brute", weight: 20 },
-      { archetype: "caster", weight: 10 },
     ],
   },
 ]
@@ -99,34 +106,58 @@ const bandIndexAt = (stageTimeMs: number): number => {
   return index
 }
 
-// Built once per (stage, band), so the hot path returns a shared frozen array. Keyed by number to
-// avoid a string allocation on every call.
+/**
+ * Upper bound of the segments of one stage: the band starts and the entry minutes, merged. It sizes
+ * the cache key, so a stage with more segments would collide with the next stage's keys.
+ */
+export const SEGMENTS = COMPOSITION_BANDS.length + FEATURED_SLOTS
+
+// Sorted start times of the segments of a stage, built once per stage.
+const segmentStartsCache = new Map<number, readonly number[]>()
+
+const segmentStartsOf = (stageNumber: number): readonly number[] => {
+  const cached = segmentStartsCache.get(stageNumber)
+  if (cached) return cached
+  const starts = new Set<number>(COMPOSITION_BANDS.map((band) => band.fromMs))
+  for (const entry of featuredTypes(stageNumber)) starts.add(entry.entryMs)
+  const sorted = Object.freeze([...starts].sort((first, second) => first - second))
+  segmentStartsCache.set(stageNumber, sorted)
+  return sorted
+}
+
+// Built once per (stage, segment), so the hot path returns a shared frozen array. Keyed by number
+// to avoid a string allocation on every call.
 const compositionCache = new Map<number, readonly CompositionEntry[]>()
 
 /**
- * The mix at stage time `stageTimeMs`, without the types that have not started on the stage. Never
- * holds an elite or a boss (FR-008). Returns a shared frozen array: callers must not change it.
- * `startStage` is the table of first stages by type; tests pass their own to check a type that
- * starts later (feature 016 adds real ones). A result for the default table is cached; one for
- * another table is built on each call.
+ * The mix at stage time `stageTimeMs` (research R4): the base band (grunt, runner, brute) plus every
+ * featured type whose entry minute has come, with `FEATURED_WEIGHT`. Never holds an elite or a boss
+ * (FR-008). Returns a shared frozen array: callers must not change it. No allocation on a hit.
  */
 export const compositionAt = (
   stageNumber: number,
-  stageTimeMs: number,
-  startStage: Readonly<Record<RegularArchetype, number>> = ENEMY_START_STAGE
+  stageTimeMs: number
 ): readonly CompositionEntry[] => {
-  const bandIndex = bandIndexAt(stageTimeMs)
-  const isDefaultTable = startStage === ENEMY_START_STAGE
-  const key = stageNumber * COMPOSITION_BANDS.length + bandIndex
-  const cached = isDefaultTable ? compositionCache.get(key) : undefined
+  const segmentStarts = segmentStartsOf(stageNumber)
+  let segment = 0
+  while (segment + 1 < segmentStarts.length && stageTimeMs >= segmentStarts[segment + 1]) {
+    segment += 1
+  }
+  const key = stageNumber * SEGMENTS + segment
+  const cached = compositionCache.get(key)
   if (cached) return cached
-  const entries = Object.freeze(
-    COMPOSITION_BANDS[bandIndex].entries.filter(
-      (entry) => startStage[entry.archetype] <= stageNumber
-    )
+  const segmentStart = segmentStarts[segment]
+  const entries: CompositionEntry[] = COMPOSITION_BANDS[bandIndexAt(segmentStart)].entries.map(
+    (entry) => ({ ...entry })
   )
-  if (isDefaultTable) compositionCache.set(key, entries)
-  return entries
+  for (const featured of featuredTypes(stageNumber)) {
+    if (featured.entryMs <= segmentStart) {
+      entries.push({ archetype: featured.archetype, weight: FEATURED_WEIGHT[featured.archetype] })
+    }
+  }
+  const frozen = Object.freeze(entries)
+  compositionCache.set(key, frozen)
+  return frozen
 }
 
 /** Picks a type by weight with exactly one draw from `rng`. */
@@ -144,3 +175,11 @@ export const pickArchetype = (
   }
   return composition[composition.length - 1].archetype
 }
+
+/** A swarmer group: 8 + floor(rng() * 5) enemies, exactly one draw (research R5). */
+export const swarmerGroupSize = (rng: Rng): number =>
+  SWARMER_GROUP_MIN + Math.floor(rng() * (SWARMER_GROUP_MAX - SWARMER_GROUP_MIN + 1))
+
+/** Scheduled slots one stream draw fills: the mean group for a swarmer, else 1 (material budget only). */
+export const slotsPerDraw = (archetype: RegularArchetype): number =>
+  archetype === "swarmer" ? MEAN_SWARMER_GROUP : 1

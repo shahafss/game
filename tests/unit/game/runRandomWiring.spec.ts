@@ -31,6 +31,7 @@ const makeSnapshot = (overrides: Partial<MidRunSnapshot> = {}): MidRunSnapshot =
   kills: 0,
   firedEventCount: 0,
   spawnedRegular: 0,
+  forcedEntryCount: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,

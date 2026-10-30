@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest"
 import {
+  ENEMY_ARCHETYPES,
   ENEMY_ARCHETYPE_STATS,
+  BAND_HP_GROWTH,
+  BAND_HP_STEP,
+  BOSS_HP_FACTOR,
+  ELITE_BOSS_HP_SHARE,
   ENEMY_HP_MULTIPLIER,
   ENEMY_START_STAGE,
+  ELITE_TINT,
+  ENEMY_TRAITS,
+  REGULAR_ARCHETYPES,
+  SPECIAL_ARCHETYPES,
   HARD_BOSS_DAMAGE_MULTIPLIER,
   HARD_BOSS_HP_MULTIPLIER,
   STAGE_COUNT_CAP,
   STAGE_COUNT_GROWTH,
   STAGE_DAMAGE_GROWTH,
-  STAGE_HP_GROWTH,
   STAGE_SPEED_CAP,
   STAGE_SPEED_GROWTH,
   TIME_GOLD_RISE,
@@ -24,6 +32,8 @@ import {
   stageSpeedMultiplier,
 } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
+import { RARITY_ENTRY_STAGE } from "@/data/gearRarity.config"
+import { newestTier } from "@/data/gearRarity.rules"
 import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 
 // Feature 015 T008 (research R2; FR-007, FR-009, FR-015, FR-016): feature 015: waves replaced by
@@ -33,42 +43,56 @@ import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 // the per-stage scaling cases are kept and the per-wave scaleEnemyStats cases are rewritten on
 // stage time.
 
-const ARCHETYPES: readonly EnemyArchetype[] = [
+// Feature 016: the types that existed before it (the caster became the Shaman, see the reason
+// line in WAVE_1_STATS). The new types are pinned in their own describe blocks below.
+type PinnedArchetype = "grunt" | "runner" | "brute" | "shaman" | "elite" | "boss"
+const ARCHETYPES: readonly PinnedArchetype[] = [
   "grunt",
   "runner",
   "brute",
-  "caster",
+  "shaman",
   "elite",
   "boss",
 ]
 const LENGTH = stageLengthMs(1)
 
 // Pinned from today's scaleEnemyStats(archetype, 1, stage) before the wave curve was removed.
+// Rewritten (old HP pins: grunt 88 / 176 / 527 ... boss 8,800 / 17,615 / 52,692, the feature 014
+// rule). Reason: feature 016 T022: HP rule refit for time to kill (FR-024, research R2). Damage and
+// speed are unchanged; HP is the band rule times ENEMY_HP_MULTIPLIER, the boss with BOSS_HP_FACTOR.
 const WAVE_1_STATS: Readonly<
-  Record<EnemyArchetype, Readonly<Record<number, [number, number, number]>>>
+  Record<PinnedArchetype, Readonly<Record<number, [number, number, number]>>>
 > = {
-  grunt: { 1: [88, 6, 70], 20: [176, 18, 77], 50: [527, 104, 84] },
-  runner: { 1: [59, 4, 130], 20: [118, 12, 142], 50: [353, 70, 156] },
-  brute: { 1: [293, 14, 55], 20: [586, 42, 60], 50: [1754, 243, 66] },
-  caster: { 1: [147, 10, 65], 20: [294, 30, 71], 50: [880, 174, 78] },
-  elite: { 1: [880, 22, 75], 20: [1761, 67, 82], 50: [5269, 382, 90] },
-  boss: { 1: [8800, 35, 60], 20: [17615, 106, 66], 50: [52692, 608, 72] },
+  grunt: { 1: [289, 6, 70], 20: [771, 18, 77], 50: [1286, 104, 84] },
+  runner: { 1: [193, 4, 130], 20: [515, 12, 142], 50: [859, 70, 156] },
+  brute: { 1: [963, 14, 55], 20: [2570, 42, 60], 50: [4284, 243, 66] },
+  // feature 016: the caster is replaced by the Shaman (same HP, damage and speed, so the same pins)
+  shaman: { 1: [482, 10, 65], 20: [1287, 30, 71], 50: [2144, 174, 78] },
+  // feature 016 T034, user decision 2026-10-30: mini-boss = 50% of boss HP (was 2890 / 7714 / 12856)
+  elite: { 1: [1366, 22, 75], 20: [3645, 67, 82], 50: [6074, 382, 90] },
+  boss: { 1: [2731, 35, 60], 20: [7289, 106, 66], 50: [12147, 608, 72] },
 }
 
 describe("stage scaling constants (kept from research R2 of feature 013/014)", () => {
   it("has the per-stage constants", () => {
     expect(STAGE_COUNT_GROWTH).toBe(0.04)
     expect(STAGE_COUNT_CAP).toBe(2.5)
-    expect(STAGE_HP_GROWTH).toBe(1.0372)
+    // Rewritten (old: STAGE_HP_GROWTH 1.0372). Reason: feature 016 T022: HP rule refit for time
+    // to kill; one growth and one entry step per rarity band (research R2).
+    expect(BAND_HP_GROWTH).toEqual({ common: 1.0835, uncommon: 1.011, rare: 1.008, epic: 1.0049 })
+    expect(BAND_HP_STEP).toEqual({ common: 1, uncommon: 1.851, rare: 2.565, epic: 4.034 })
     expect(STAGE_DAMAGE_GROWTH).toBe(1.06)
-    expect(ENEMY_HP_MULTIPLIER).toBe(88 / 12)
+    // Rewritten (old: 88 / 12). Reason: feature 016 T022: HP rule refit for time to kill.
+    expect(ENEMY_HP_MULTIPLIER).toBe(24.08)
+    expect(BOSS_HP_FACTOR).toBe(0.0945)
     expect(STAGE_SPEED_GROWTH).toBe(0.005)
     expect(STAGE_SPEED_CAP).toBe(1.2)
   })
 
   it("has the time rise constants of research R2", () => {
-    expect(TIME_HP_DAMAGE_RISE).toBeCloseTo(3.518, 3)
-    expect(TIME_HP_DAMAGE_RISE).toBe(1.15 ** 9)
+    // Rewritten (old: 1.15 ** 9 = 3.518). Reason: feature 016 T023: raised so the reference card
+    // build does not make 06:00, 09:00 and 12:00 easier than 03:00 (FR-025, FR-026).
+    expect(TIME_HP_DAMAGE_RISE).toBe(6.9)
     expect(TIME_SPEED_RISE).toBe(1.05 ** 9)
     expect(TIME_GOLD_RISE).toBe(1.08 ** 9)
     expect(HARD_BOSS_HP_MULTIPLIER).toBe(2.0)
@@ -110,23 +134,77 @@ describe("scaleEnemyStats", () => {
     }
   )
 
-  it("has the base HP of feature 014 (x 88 / 12, rounded per archetype)", () => {
+  // Rewritten (old: base HP x 88 / 12, grunt 88 ... boss 8,800). Reason: feature 016 T022: HP
+  // rule refit for time to kill. The table HP is the feature 013 value x 24.08; the boss's
+  // BOSS_HP_FACTOR is applied in scaleEnemyStats, not in the table.
+  it("has the base HP of feature 016 (x 24.08, rounded per archetype)", () => {
     expect(Object.fromEntries(ARCHETYPES.map((a) => [a, ENEMY_ARCHETYPE_STATS[a].hp]))).toEqual({
-      grunt: 88,
-      runner: 59,
-      brute: 293,
-      caster: 147,
-      elite: 880,
-      boss: 8800,
+      grunt: 289,
+      runner: 193,
+      brute: 963,
+      shaman: 482,
+      // table value only: the elite's real HP is ELITE_BOSS_HP_SHARE x the boss HP (scaleEnemyStats)
+      elite: 2890,
+      boss: 28896,
     })
   })
 
-  it("rises HP and damage x1.15^9 and speed x1.05^9 over the stage, the same on stages 1 and 50", () => {
+  it("has the base HP of the new types through withBaseHp (FR-010, research R1)", () => {
+    const hp = (archetype: EnemyArchetype): number => ENEMY_ARCHETYPE_STATS[archetype].hp
+    const withBaseHp = (oldHp: number): number => Math.round(oldHp * ENEMY_HP_MULTIPLIER)
+    expect(hp("swarmer")).toBe(withBaseHp(3))
+    expect(hp("swarmer")).toBe(72)
+    expect(hp("swarmer")).toBe(Math.round(hp("grunt") / 4))
+    expect(hp("shaman")).toBe(withBaseHp(20))
+    expect(hp("bomber")).toBe(withBaseHp(16))
+    expect(hp("shieldbearer")).toBe(withBaseHp(50))
+    expect(hp("splitter")).toBe(withBaseHp(40))
+    expect(hp("splitterCopy")).toBe(Math.round(0.3 * hp("splitter")))
+  })
+
+  it("makes a splitter copy's HP 30% of the splitter's at any stage time and stage", () => {
+    for (const stageNumber of [16, 30, 50]) {
+      for (const stageTimeMs of [0, LENGTH / 2, LENGTH]) {
+        const copyHp = scaleEnemyStats("splitterCopy", stageTimeMs, stageNumber).hp
+        const splitterHp = scaleEnemyStats("splitter", stageTimeMs, stageNumber).hp
+        // The table HP is rounded before the stage scale, so the gap is rounding scaled up.
+        expect(Math.abs(copyHp - 0.3 * splitterHp) / splitterHp).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  it("has the damage, speed, XP and gold of FR-010", () => {
+    const stat = (archetype: EnemyArchetype) => {
+      const { damage, moveSpeed, xpValue, goldValue } = ENEMY_ARCHETYPE_STATS[archetype]
+      return { damage, moveSpeed, xpValue, goldValue }
+    }
+    expect(stat("swarmer")).toEqual({ damage: 3, moveSpeed: 160, xpValue: 1, goldValue: 0 })
+    expect(stat("shaman")).toEqual({ damage: 10, moveSpeed: 65, xpValue: 3, goldValue: 4 })
+    expect(stat("bomber")).toEqual({ damage: 30, moveSpeed: 110, xpValue: 3, goldValue: 4 })
+    expect(stat("shieldbearer")).toEqual({ damage: 12, moveSpeed: 50, xpValue: 5, goldValue: 6 })
+    expect(stat("splitter")).toEqual({ damage: 10, moveSpeed: 60, xpValue: 5, goldValue: 6 })
+    // The copy's table XP and gold are splitShare(., 3, 0): 1 XP and 2 gold. Only DEV spawns use
+    // them; real copies take their share of the parent.
+    expect(stat("splitterCopy")).toEqual({ damage: 5, moveSpeed: 100, xpValue: 1, goldValue: 2 })
+  })
+
+  it("makes the swarmer faster than the runner", () => {
+    expect(ENEMY_ARCHETYPE_STATS.swarmer.moveSpeed).toBeGreaterThan(
+      ENEMY_ARCHETYPE_STATS.runner.moveSpeed
+    )
+  })
+
+  it("rises HP and damage x6.9 and speed x1.05^9 over the stage, the same on stages 1 and 50", () => {
     for (const stageNumber of [1, 50]) {
       const start = scaleEnemyStats("grunt", 0, stageNumber)
       const end = scaleEnemyStats("grunt", LENGTH, stageNumber)
-      expect(Math.abs(end.hp - Math.round(start.hp * 1.15 ** 9))).toBeLessThanOrEqual(1)
-      expect(Math.abs(end.damage - Math.round(start.damage * 1.15 ** 9))).toBeLessThanOrEqual(1)
+      // HP is large now (feature 016 T022), so the two roundings can differ by a few points.
+      expect(Math.abs(end.hp - Math.round(start.hp * TIME_HP_DAMAGE_RISE))).toBeLessThanOrEqual(
+        Math.ceil(start.hp * 0.002)
+      )
+      expect(
+        Math.abs(end.damage - Math.round(start.damage * TIME_HP_DAMAGE_RISE))
+      ).toBeLessThanOrEqual(1)
       expect(Math.abs(end.moveSpeed - Math.round(start.moveSpeed * 1.05 ** 9))).toBeLessThanOrEqual(
         1
       )
@@ -139,19 +217,23 @@ describe("scaleEnemyStats", () => {
 
   it("rises exponentially in the stage fraction (half way is the square root)", () => {
     const half = scaleEnemyStats("brute", LENGTH / 2, 1)
-    expect(half.hp).toBe(Math.round(293 * Math.sqrt(1.15 ** 9)))
+    expect(half.hp).toBe(
+      Math.round(ENEMY_ARCHETYPE_STATS.brute.hp * Math.sqrt(TIME_HP_DAMAGE_RISE))
+    )
   })
 
   it("does not rise past the end of the stage", () => {
     expect(scaleEnemyStats("grunt", LENGTH * 3, 1)).toEqual(scaleEnemyStats("grunt", LENGTH, 1))
   })
 
-  it("raises HP by 1.0372 per stage (stage 20 = 2x stage 1) and damage by 1.06", () => {
+  // Rewritten (old: "raises HP by 1.0372 per stage (stage 20 = 2x stage 1) and damage by 1.06").
+  // Reason: feature 016 T022: HP rule refit for time to kill (research R2, FR-024). HP follows
+  // the band rule and no longer doubles by stage 20; damage keeps its 1.06 per stage.
+  it("raises damage by 1.06 per stage and never lowers a type's HP from one stage to the next", () => {
     expect(stageHpScale(1)).toBe(1)
     expect(stageDamageScale(1)).toBe(1)
-    expect(stageHpScale(20) / stageHpScale(1)).toBeCloseTo(2.0, 2)
     for (let stageNumber = 1; stageNumber < STAGE_COUNT; stageNumber++) {
-      expect(stageHpScale(stageNumber + 1) / stageHpScale(stageNumber)).toBeCloseTo(1.0372, 10)
+      expect(stageHpScale(stageNumber + 1)).toBeGreaterThanOrEqual(stageHpScale(stageNumber))
       expect(stageDamageScale(stageNumber + 1) / stageDamageScale(stageNumber)).toBeCloseTo(
         1.06,
         10
@@ -164,6 +246,33 @@ describe("scaleEnemyStats", () => {
         expect(next.damage).toBeGreaterThanOrEqual(current.damage)
       }
     }
+  })
+
+  it("follows BAND_HP_STEP x BAND_HP_GROWTH^(stage - entry) of the newest tier (research R2)", () => {
+    for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
+      const tier = newestTier(stageNumber)
+      expect(stageHpScale(stageNumber)).toBeCloseTo(
+        BAND_HP_STEP[tier] * Math.pow(BAND_HP_GROWTH[tier], stageNumber - RARITY_ENTRY_STAGE[tier]),
+        10
+      )
+    }
+    expect(BAND_HP_STEP.common).toBe(1)
+    // HP never falls at a band entry.
+    for (const tier of ["uncommon", "rare", "epic"] as const) {
+      const entry = RARITY_ENTRY_STAGE[tier]
+      expect(stageHpScale(entry)).toBeGreaterThanOrEqual(stageHpScale(entry - 1))
+    }
+  })
+
+  it("gives the boss BOSS_HP_FACTOR on top of the shared rule, so bossStats follows", () => {
+    const unfactored = Math.round(
+      ENEMY_ARCHETYPE_STATS.boss.hp * stageHpScale(20) * TIME_HP_DAMAGE_RISE ** (1 / 3)
+    )
+    expect(bossStats(1, 20, "normal").hp).toBe(Math.round(unfactored * BOSS_HP_FACTOR))
+    // Rewritten (old: the elite is x10 grunt HP). Reason: user decision 2026-10-30: mini-boss = 50% of boss HP.
+    expect(scaleEnemyStats("elite", 0, 20).hp).toBe(
+      Math.round(0.5 * scaleEnemyStats("boss", 0, 20).hp)
+    )
   })
 
   it("raises speed by 0.5% per stage up to x1.2 at stage 41", () => {
@@ -184,7 +293,8 @@ describe("goldTimeScale", () => {
 })
 
 describe("bossStats", () => {
-  const baseHp = ENEMY_ARCHETYPE_STATS.boss.hp
+  // The boss's HP carries BOSS_HP_FACTOR (feature 016 T022); stage 1 has stageHpScale 1.
+  const baseHp = ENEMY_ARCHETYPE_STATS.boss.hp * BOSS_HP_FACTOR
 
   it("scales a boss with the stage time of its boss minute (FR-015)", () => {
     expect(bossStats(1, 1, "normal").hp).toBe(Math.round(baseHp * TIME_HP_DAMAGE_RISE ** (1 / 3)))
@@ -194,9 +304,11 @@ describe("bossStats", () => {
     expect(bossStats(3, 30, "normal")).toEqual(scaleEnemyStats("boss", bossTimesMs(30)[2], 30))
   })
 
-  it("is about x1.52 the base for boss 1 and x3.52 for boss 3", () => {
-    expect(bossStats(1, 1, "normal").hp / baseHp).toBeCloseTo(1.52, 2)
-    expect(bossStats(3, 1, "normal").hp / baseHp).toBeCloseTo(3.52, 2)
+  // Rewritten (old: about x1.52 for boss 1 and x3.52 for boss 3, from 1.15 ** 9). Reason:
+  // feature 016 T023: TIME_HP_DAMAGE_RISE is 6.9, so x1.90 and x6.9.
+  it("is about x1.90 the base for boss 1 and x6.9 for boss 3", () => {
+    expect(bossStats(1, 1, "normal").hp / baseHp).toBeCloseTo(6.9 ** (1 / 3), 2)
+    expect(bossStats(3, 1, "normal").hp / baseHp).toBeCloseTo(6.9, 2)
   })
 
   it("has double HP and 1.5x damage on hard, speed and rewards unchanged (FR-016)", () => {
@@ -215,7 +327,133 @@ describe("bossStats", () => {
 })
 
 describe("ENEMY_START_STAGE", () => {
-  it("has grunt, runner, brute and caster at stage 1", () => {
-    expect(ENEMY_START_STAGE).toEqual({ grunt: 1, runner: 1, brute: 1, caster: 1 })
+  // feature 016: the table now holds the five special types; the caster is gone (FR-002, FR-011)
+  it("has grunt, runner and brute at stage 1 and the special types at 3, 6, 9, 13 and 16", () => {
+    expect(ENEMY_START_STAGE).toEqual({
+      grunt: 1,
+      runner: 1,
+      brute: 1,
+      swarmer: 3,
+      shaman: 6,
+      bomber: 9,
+      shieldbearer: 13,
+      splitter: 16,
+    })
+    expect(REGULAR_ARCHETYPES.map((archetype) => ENEMY_START_STAGE[archetype])).toEqual([
+      1, 1, 1, 3, 6, 9, 13, 16,
+    ])
+  })
+})
+
+describe("archetype lists (feature 016, research R1)", () => {
+  it("lists the special types in start-stage order", () => {
+    expect(SPECIAL_ARCHETYPES).toEqual(["swarmer", "shaman", "bomber", "shieldbearer", "splitter"])
+  })
+
+  it("lists the regular types as grunt, runner, brute and the special types", () => {
+    expect(REGULAR_ARCHETYPES).toEqual(["grunt", "runner", "brute", ...SPECIAL_ARCHETYPES])
+  })
+
+  it("holds all 11 types and no caster", () => {
+    expect(ENEMY_ARCHETYPES).toHaveLength(11)
+    expect([...ENEMY_ARCHETYPES].sort()).toEqual(
+      [
+        "grunt",
+        "runner",
+        "brute",
+        "swarmer",
+        "shaman",
+        "bomber",
+        "shieldbearer",
+        "splitter",
+        "splitterCopy",
+        "elite",
+        "boss",
+      ].sort()
+    )
+    expect(ENEMY_ARCHETYPES as readonly string[]).not.toContain("caster")
+    expect(Object.keys(ENEMY_ARCHETYPE_STATS).sort()).toEqual([...ENEMY_ARCHETYPES].sort())
+    expect(Object.keys(ENEMY_TRAITS).sort()).toEqual([...ENEMY_ARCHETYPES].sort())
+  })
+})
+
+describe("ENEMY_TRAITS (research R1, R14)", () => {
+  it("is melee for every type except the shaman and the bomber", () => {
+    const notMelee = ENEMY_ARCHETYPES.filter((archetype) => !ENEMY_TRAITS[archetype].melee)
+    expect(notMelee).toEqual(expect.arrayContaining(["shaman", "bomber"]))
+    expect(notMelee).toHaveLength(2)
+  })
+
+  it("has the behaviour of each type", () => {
+    expect(ENEMY_TRAITS.shaman.behaviour).toBe("ranged")
+    expect(ENEMY_TRAITS.bomber.behaviour).toBe("bomber")
+    expect(ENEMY_TRAITS.shieldbearer.behaviour).toBe("shield")
+    expect(ENEMY_TRAITS.splitter.behaviour).toBe("splitter")
+    for (const archetype of [
+      "grunt",
+      "runner",
+      "brute",
+      "swarmer",
+      "splitterCopy",
+      "elite",
+      "boss",
+    ] as const) {
+      expect(ENEMY_TRAITS[archetype].behaviour, archetype).toBe("chase")
+    }
+  })
+
+  it("has the looks of research R14", () => {
+    const look = (archetype: EnemyArchetype) => ENEMY_TRAITS[archetype].look
+    expect(look("swarmer").scale).toBe(0.6)
+    expect(look("shaman").scale).toBe(1.0)
+    expect(look("bomber").scale).toBe(0.9)
+    expect(look("shieldbearer").scale).toBe(1.2)
+    expect(look("splitter").scale).toBe(1.3)
+    expect(look("splitterCopy").scale).toBe(0.7)
+    // Rewritten (old: elite look scale 1.5). Reason: feature 016 T007 / plan review round 2: the
+    // x1.5 is applied once by the stage director, the scene and the isElite radius factor, so
+    // the table scale is 1 and the elite is not scaled twice.
+    expect(look("elite")).toEqual({ tint: ELITE_TINT, scale: 1 })
+    for (const archetype of ["grunt", "runner", "brute", "boss"] as const) {
+      expect(look(archetype), archetype).toEqual({ tint: null, scale: 1 })
+    }
+    // Every new type has its own tint; the copy shares the splitter's.
+    const tints = SPECIAL_ARCHETYPES.map((archetype) => look(archetype).tint)
+    expect(tints.every((tint) => tint !== null)).toBe(true)
+    expect(new Set(tints).size).toBe(SPECIAL_ARCHETYPES.length)
+    expect(look("splitterCopy").tint).toBe(look("splitter").tint)
+    expect(look("elite").tint).not.toBeNull()
+  })
+})
+
+// Feature 016 T034 (user decision 2026-10-30: mini-boss = 50% of boss HP). Rewritten (old: the elite
+// is clamped to the boss HP, min(10 x grunt HP, boss HP)). Reason: user decision 2026-10-30:
+// mini-boss = 50% of boss HP. Neither StageDirector.spawnMiniBoss nor RunScene.hydrateEnemies
+// applies a difficulty or HP factor to the elite (its x1.5 is the sprite scale only), so the spawned
+// HP is `scaleEnemyStats("elite", t, s).hp`; the boss path adds HARD_BOSS_HP_MULTIPLIER on hard.
+describe("elite HP is 50% of the boss (T034)", () => {
+  it("ELITE_BOSS_HP_SHARE is 0.5", () => {
+    expect(ELITE_BOSS_HP_SHARE).toBe(0.5)
+  })
+
+  it("equals round(0.5 x boss HP) on every stage and every whole minute 0..15, below the boss on both difficulties", () => {
+    for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
+      for (let minute = 0; minute <= 15; minute++) {
+        const stageTimeMs = minute * 60_000
+        const elite = scaleEnemyStats("elite", stageTimeMs, stageNumber).hp
+        const boss = scaleEnemyStats("boss", stageTimeMs, stageNumber).hp
+        expect(elite, `stage ${stageNumber} minute ${minute}`).toBe(Math.round(0.5 * boss))
+        expect(elite).toBeLessThan(boss)
+        expect(elite).toBeLessThan(Math.round(boss * HARD_BOSS_HP_MULTIPLIER))
+      }
+    }
+  })
+
+  it("holds on stage 1 just after boss 1 (05:01), and bossStats still equals the boss path", () => {
+    const stageTimeMs = 5 * 60_000 + 1_000
+    expect(scaleEnemyStats("elite", stageTimeMs, 1).hp).toBe(
+      Math.round(0.5 * scaleEnemyStats("boss", stageTimeMs, 1).hp)
+    )
+    expect(bossStats(1, 1, "normal").hp).toBe(scaleEnemyStats("boss", bossTimesMs(1)[0], 1).hp)
   })
 })

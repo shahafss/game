@@ -13,9 +13,9 @@ import {
   SCROLL_RANK_ODDS_STAGE_1,
 } from "@/data/materialDrops.config"
 import { stageFraction } from "@/data/enemies.config"
-import type { EnemyArchetype } from "@/data/enemies.config"
+import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
 import type { Rng } from "@/data/rng"
-import { compositionAt, spawnRateAt } from "@/data/spawnSchedule.rules"
+import { compositionAt, slotsPerDraw, spawnRateAt } from "@/data/spawnSchedule.rules"
 import type { CompositionEntry } from "@/data/spawnSchedule.rules"
 import { bossTimesMs, getStageById, stageLengthMs, stageNumberOf } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
@@ -58,30 +58,37 @@ const killWeight = (archetype: EnemyArchetype, stageTimeMs: number, stageNumber:
   MATERIAL_ARCHETYPE_WEIGHT[archetype] *
   Math.pow(MATERIAL_TIME_RISE, stageFraction(stageNumber, stageTimeMs))
 
-/** The mean kill weight of one enemy drawn from `composition`. */
+/**
+ * The mean kill weight of one scheduled enemy drawn from `composition`. A stream draw fills
+ * `slotsPerDraw` scheduled slots (a swarmer group is 10), so the stream weighs each entry by
+ * `weight x slotsPerDraw` to get its share of the slots; an event places one enemy per draw, so its
+ * slot factor is 1 (feature 016, research R5).
+ */
 const meanKillWeight = (
   composition: readonly CompositionEntry[],
   stageTimeMs: number,
-  stageNumber: number
+  stageNumber: number,
+  isStream: boolean
 ): number => {
   let totalWeight = 0
   let weighted = 0
   for (const entry of composition) {
-    totalWeight += entry.weight
-    weighted += entry.weight * killWeight(entry.archetype, stageTimeMs, stageNumber)
+    const slotWeight = isStream ? entry.weight * slotsPerDraw(entry.archetype) : entry.weight
+    totalWeight += slotWeight
+    weighted += slotWeight * killWeight(entry.archetype, stageTimeMs, stageNumber)
   }
   return weighted / totalWeight
 }
 
 /** The kill weight the timeline puts on an event of `count` enemies that start at `startMs`. */
 const eventWeight = (
-  archetype: "grunt" | "runner" | "brute" | "caster" | "elite" | "mix",
+  archetype: RegularArchetype | "elite" | "mix",
   count: number,
   startMs: number,
   stageNumber: number
 ): number =>
   archetype === "mix"
-    ? count * meanKillWeight(compositionAt(stageNumber, startMs), startMs, stageNumber)
+    ? count * meanKillWeight(compositionAt(stageNumber, startMs), startMs, stageNumber, false)
     : count * killWeight(archetype, startMs, stageNumber)
 
 const expectedWeightCache = new Map<number, number>()
@@ -100,7 +107,8 @@ const expectedWeight = (stageNumber: number, difficulty: Difficulty): number => 
 
   const length = stageLengthMs(stageNumber)
   const density = (timeMs: number, composition: readonly CompositionEntry[]): number =>
-    spawnRateAt(stageNumber, difficulty, timeMs) * meanKillWeight(composition, timeMs, stageNumber)
+    spawnRateAt(stageNumber, difficulty, timeMs) *
+    meanKillWeight(composition, timeMs, stageNumber, true)
   let total = 0
   for (let from = 0; from < length; from += MS_PER_SECOND) {
     const to = Math.min(from + MS_PER_SECOND, length)

@@ -17,7 +17,7 @@ import type { Rarity } from "@/types/item"
 
 export type GearSource = "regular" | "elite" | "chest"
 
-type BandTier = Exclude<Rarity, "legendary">
+export type BandTier = Exclude<Rarity, "legendary">
 
 const BAND_TIERS: readonly BandTier[] = ["common", "uncommon", "rare", "epic"]
 

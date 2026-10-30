@@ -21,7 +21,8 @@ import type { Difficulty } from "@/types/stages"
 // Feature 015 T010 ("feature 015: waves replaced by stage time"): the chances are read at stage
 // time `t` instead of the wave, and a boss chest is read at the boss's time.
 
-const ARCHETYPES: EnemyArchetype[] = ["grunt", "runner", "brute", "caster", "elite", "boss"]
+// feature 016: the caster is replaced by the Shaman
+const ARCHETYPES: EnemyArchetype[] = ["grunt", "runner", "brute", "shaman", "elite", "boss"]
 const TIMES = [0, 60_000, 300_000, 600_000, 900_000]
 
 const scalesOf = (stageNumber: number, difficulty: Difficulty = "normal", factor = 1) =>
@@ -80,7 +81,16 @@ describe("stone chances on the stage budget", () => {
 
     expect(materialDropChance(scales, "stone", "runner", t, 1)).toBeCloseTo(grunt, 12)
     expect(materialDropChance(scales, "stone", "brute", t, 1)).toBeCloseTo(grunt * 3, 12)
-    expect(materialDropChance(scales, "stone", "caster", t, 1)).toBeCloseTo(grunt * 3, 12)
+    expect(materialDropChance(scales, "stone", "shaman", t, 1)).toBeCloseTo(grunt * 3, 12)
+    // feature 016: the weights of the new types (research R1)
+    expect(materialDropChance(scales, "stone", "swarmer", t, 1)).toBeCloseTo(grunt * 0.25, 12)
+    for (const archetype of ["bomber", "shieldbearer", "splitter"] as const) {
+      expect(materialDropChance(scales, "stone", archetype, t, 1), archetype).toBeCloseTo(
+        grunt * 3,
+        12
+      )
+    }
+    expect(materialDropChance(scales, "stone", "splitterCopy", t, 1)).toBeCloseTo(grunt, 12)
     expect(materialDropChance(scales, "stone", "elite", t, 1)).toBeCloseTo(grunt * 20, 12)
     // feature 015: one boss per boss minute, so the chest has no divisor (it was shared by a wave's bosses)
     expect(chestMaterialChance(scales, "stone", t, 1)).toBeCloseTo(grunt * 2000, 12)

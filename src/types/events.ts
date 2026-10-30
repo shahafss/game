@@ -7,6 +7,7 @@ import type { CharacterStats, RunEffects } from "@/types/character"
 import type { MaterialCounts } from "@/types/material"
 import type { MidRunSnapshot } from "@/types/save"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
+import type { RegularArchetype } from "@/data/enemies.config"
 
 /**
  * Resolved equipped-weapon snapshot piped through cmd:start-run.
@@ -70,6 +71,19 @@ export interface BridgeEventMap {
     physicsMs: number
     frameMs: number
     holdingEnemies: number
+  }
+  /**
+   * DEV only (feature 016 T025, FR-029): combat numbers for the DEV STATS panel, at most once a
+   * second of real time and only while the run is active. Never emitted in a production build.
+   */
+  "run:dev-combat": {
+    /** Mean ms from an enemy's first hit to its death, by type, over the kills of the last 60 s of stage time. Types with no kill are absent. */
+    ttkMsByType: Partial<Record<RegularArchetype | "splitterCopy" | "elite", number>>
+    /** Kills in the last 60 s of stage time. */
+    killsPerMinute: number
+    /** Raw damage passed to Player.takeDamage in the last 60 s of stage time. */
+    damageTakenPerMinute: number
+    boltsAlive: number
   }
   "run:enemy-killed": { x: number; y: number; xp: number }
   "run:levelup-offer": { cards: SkillCard[] }
@@ -219,6 +233,18 @@ export interface BridgeEventMap {
   "cmd:debug-set-speed": { speed: DebugSpeed }
   /** Dev builds only: spawns `count` regular enemies around the hero (stress test, FR-028). */
   "cmd:debug-spawn-crowd": { count: number }
+  /**
+   * Dev builds only (feature 016 T025, FR-027): spawns `count` enemies of `archetype` at edge spawn
+   * points with the current stage-time stats, as many as fit. Registered by
+   * RunScene.wireCommands() under import.meta.env.DEV.
+   */
+  "cmd:debug-spawn-type": { archetype: RegularArchetype | "splitterCopy"; count: 1 | 10 | 50 }
+  /**
+   * Dev builds only (feature 016 T025, FR-028): forces every stream draw and every rush, ring and
+   * swarm event slot to `archetype`; null clears it. Counts are unchanged. Registered by
+   * RunScene.wireCommands() under import.meta.env.DEV.
+   */
+  "cmd:debug-feature-override": { archetype: RegularArchetype | null }
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
    * Makes SpecialSkillSystem.emitCooldownNow() emit one run:special-cooldown with the

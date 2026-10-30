@@ -1,11 +1,13 @@
 import type * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { scaleEnemyStats } from "@/data/enemies.config"
+import { ELITE_TINT, scaleEnemyStats } from "@/data/enemies.config"
+import type { EnemyArchetypeStats, RegularArchetype } from "@/data/enemies.config"
 import {
   MAX_BATCH,
   compositionAt,
   pickArchetype,
   scheduledSpawnsBy,
+  swarmerGroupSize,
 } from "@/data/spawnSchedule.rules"
 import {
   advanceClock,
@@ -14,6 +16,9 @@ import {
   jumpTo as jumpClockTo,
   onBossKilled as onClockBossKilled,
 } from "@/data/stageClock.rules"
+import { splitterCopyStats, swarmerOffsets } from "@/data/enemyBehaviour.rules"
+import { SWARMER_GROUP_MAX } from "@/data/enemyTypes.config"
+import { featuredEntries, forcedTypeAt } from "@/data/featuredTypes.rules"
 import { ringPositions, rushPositions, swarmPositions } from "@/data/eventShapes.rules"
 import { stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
@@ -32,8 +37,7 @@ const WORLD_PAD = 48
 const MIN_SPAWN_DIST = 220
 const VIEW_MARGIN = 60
 const MS_PER_SECOND = 1_000
-// Elite look of a mini-boss: orange tint and 1.5x scale (spawn() resets the scale first).
-export const ELITE_TINT = 0xff8030
+// Elite look of a mini-boss: orange tint (ELITE_TINT, enemies.config.ts) and 1.5x scale (spawn() resets the scale first).
 export const ELITE_SCALE_MULTIPLIER = 1.5
 
 /** What a resumed run restores (feature 015 T030: the clock in either phase). */
@@ -47,6 +51,8 @@ export interface StageDirectorInitialState {
   spawnedRegular?: number
   /** Timeline events already fired (the cursor). */
   firedEventCount?: number
+  /** Featured entries already forced into the stream (feature 016, research R4); default 0. */
+  forcedEntryCount?: number
 }
 
 export interface StageDirectorOptions {
@@ -80,6 +86,10 @@ export class StageDirector {
   private regularSpawned = 0
   private readonly timeline: readonly TimelineEvent[]
   private eventCursor = 0
+  /** Featured entries (in entry order) whose first spawn the stream has already forced. */
+  private forcedCount = 0
+  /** Dev only (cmd:debug-feature-override): the type every stream draw and event slot spawns; null = the mix. */
+  private overrideArchetype: RegularArchetype | null = null
   private stopped = false
   private victoryFired = false
 
@@ -93,6 +103,9 @@ export class StageDirector {
   private readonly eventHeading = { x: 0, y: 0 }
   private readonly eventX: Float32Array
   private readonly eventY: Float32Array
+  // Offsets of one swarmer group, written by swarmerOffsets (preallocated for the largest group).
+  private readonly groupOffsetX = new Float32Array(SWARMER_GROUP_MAX)
+  private readonly groupOffsetY = new Float32Array(SWARMER_GROUP_MAX)
 
   constructor(scene: Phaser.Scene, enemies: EnemyPool, player: Player, opts: StageDirectorOptions) {
     this.scene = scene
@@ -117,6 +130,7 @@ export class StageDirector {
 
     this.timeline = stageTimeline(this.stageNumber, this.difficulty)
     this.eventCursor = initial?.firedEventCount ?? 0
+    this.forcedCount = initial?.forcedEntryCount ?? 0
     let largestEventCount = 1
     for (const event of this.timeline) largestEventCount = Math.max(largestEventCount, event.count)
     this.eventX = new Float32Array(largestEventCount)
@@ -170,9 +184,18 @@ export class StageDirector {
    */
   jumpTo(stageTimeMs: number): void {
     if (this.stopped) return
-    const target = Math.min(Math.max(Math.floor(stageTimeMs), 0), stageLengthMs(this.stageNumber) - 1)
+    const target = Math.min(
+      Math.max(Math.floor(stageTimeMs), 0),
+      stageLengthMs(this.stageNumber) - 1
+    )
     jumpClockTo(this.clock, target, this.stageNumber)
     this.regularSpawned = scheduledSpawnsBy(this.stageNumber, this.difficulty, target)
+    // Entries before the target count as forced: nothing arrives as a burst (feature 016, R4).
+    const entries = featuredEntries(this.stageNumber)
+    this.forcedCount = 0
+    while (this.forcedCount < entries.length && entries[this.forcedCount].entryMs < target) {
+      this.forcedCount += 1
+    }
     this.eventCursor = 0
     while (
       this.eventCursor < this.timeline.length &&
@@ -223,39 +246,67 @@ export class StageDirector {
     return this.eventCursor
   }
 
+  /** Featured entries already forced into the stream (saved in the snapshot, restored on a resume). */
+  get forcedEntryCount(): number {
+    return this.forcedCount
+  }
+
   /**
-   * Dev only (cmd:debug-spawn-crowd, feature 015 T026): spawns up to `count` grunts at edge spawn
-   * points for the stress test, as many as fit in the pool. Returns how many were spawned. It does
-   * not touch the schedule, so the regular stream continues unchanged.
+   * Dev only (cmd:debug-spawn-type, feature 016 T026; FR-027): spawns up to `count` enemies of
+   * `archetype` at edge spawn points with the stats of the current stage time, as many as fit in
+   * the pool. Returns how many were spawned. It does not touch the schedule, so the regular stream
+   * continues unchanged. `spawnDebugType("grunt", n)` is the crowd stress test (feature 015).
    */
-  spawnDebugGrunts(count: number): number {
-    const stats = scaleEnemyStats("grunt", this.clock.stageTimeMs, this.stageNumber)
+  spawnDebugType(archetype: RegularArchetype | "splitterCopy", count: number): number {
+    const stats = this.debugSpawnStats(archetype)
     let spawnedCount = 0
     while (spawnedCount < count) {
       const enemy = this.enemies.acquire()
       if (!enemy) break
       this.pickEdgeSpawnPoint(this.spawnPoint)
-      enemy.spawn({ archetypeId: "grunt", x: this.spawnPoint.x, y: this.spawnPoint.y, ...stats })
+      enemy.spawn({ archetypeId: archetype, x: this.spawnPoint.x, y: this.spawnPoint.y, ...stats })
       spawnedCount += 1
     }
     return spawnedCount
   }
 
+  /**
+   * Dev only (cmd:debug-feature-override, feature 016 T026; FR-028): from now on every stream draw
+   * and every rush, ring and swarm slot spawns `archetype` instead of the type it drew (the draws
+   * still happen, so the stream stays in step); null restores the mix. Mini-bosses stay elites.
+   * Not saved: a new run starts without it.
+   */
+  setOverride(archetype: RegularArchetype | null): void {
+    this.overrideArchetype = archetype
+  }
+
   // ─── private ────────────────────────────────────────────────────────────────
+
+  /** Stats of a dev spawn: a splitter copy takes 30% of the splitter's maximum HP at the current stage time and the share of index 0. */
+  private debugSpawnStats(archetype: RegularArchetype | "splitterCopy"): EnemyArchetypeStats {
+    if (archetype !== "splitterCopy") {
+      return scaleEnemyStats(archetype, this.clock.stageTimeMs, this.stageNumber)
+    }
+    const splitter = scaleEnemyStats("splitter", this.clock.stageTimeMs, this.stageNumber)
+    const copy = scaleEnemyStats("splitterCopy", this.clock.stageTimeMs, this.stageNumber)
+    return splitterCopyStats(splitter.hp, splitter.xpValue, splitter.goldValue, copy, 0)
+  }
 
   /**
    * Spawns up to MAX_BATCH of the enemies due. When the pool has no room the rest of the due
-   * enemies are skipped (no backlog, no draw for a skipped spawn).
+   * enemies are skipped (no backlog, no draw for a skipped spawn). A swarmer draw fills a whole
+   * group of slots: it may run ahead of the schedule, and the stream then waits (research R5).
    */
   private spawnDue(): void {
     const dueTotal = scheduledSpawnsBy(this.stageNumber, this.difficulty, this.clock.stageTimeMs)
     const batchEnd = Math.min(dueTotal, this.regularSpawned + MAX_BATCH)
     while (this.regularSpawned < batchEnd) {
-      if (!this.spawnOne()) {
-        this.regularSpawned = dueTotal
+      const slotsUsed = this.spawnOne()
+      if (slotsUsed === 0) {
+        this.regularSpawned = Math.max(this.regularSpawned, dueTotal)
         return
       }
-      this.regularSpawned += 1
+      this.regularSpawned += slotsUsed
     }
   }
 
@@ -320,12 +371,17 @@ export class StageDirector {
     for (let index = 0; index < fitting; index++) {
       const enemy = this.enemies.acquire()
       if (!enemy) return
-      const archetype =
+      // The slot always draws its type as usual; the dev override then replaces a regular one.
+      const drawnArchetype =
         event.archetype === "mix"
           ? pickArchetype(compositionAt(this.stageNumber, this.clock.stageTimeMs), this.random)
           : event.archetype === "elite"
             ? "elite"
             : event.archetype
+      const archetype =
+        this.overrideArchetype !== null && drawnArchetype !== "elite"
+          ? this.overrideArchetype
+          : drawnArchetype
       const stats = scaleEnemyStats(archetype, this.clock.stageTimeMs, this.stageNumber)
       enemy.spawn({
         archetypeId: archetype,
@@ -345,24 +401,65 @@ export class StageDirector {
     const stats = scaleEnemyStats("elite", this.clock.stageTimeMs, this.stageNumber)
     enemy.spawn({ archetypeId: "elite", x: this.spawnPoint.x, y: this.spawnPoint.y, ...stats })
     enemy.isElite = true
+    enemy.baseTint = ELITE_TINT
     enemy.sprite.setTint(ELITE_TINT)
     enemy.sprite.setScale(enemy.sprite.scaleX * ELITE_SCALE_MULTIPLIER)
   }
 
-  /** Spawns one regular enemy; false (and nothing drawn) when the pool is full. */
-  private spawnOne(): boolean {
+  /**
+   * Spawns one regular stream draw and returns the scheduled slots it used: 1, a whole swarmer
+   * group (members beyond the free slots are skipped but stay consumed), or 0 (nothing drawn) when
+   * the pool is full. The draw order is edge point, type, then the group size (research R4, R5).
+   */
+  private spawnOne(): number {
     // Check for room first: no spawn point and no archetype draw for a spawn that cannot happen.
-    const enemy = this.enemies.acquire()
-    if (!enemy) return false
+    const firstEnemy = this.enemies.acquire()
+    if (!firstEnemy) return 0
 
     this.pickEdgeSpawnPoint(this.spawnPoint)
-    const archetype = pickArchetype(
-      compositionAt(this.stageNumber, this.clock.stageTimeMs),
-      this.random
-    )
-    const stats = scaleEnemyStats(archetype, this.clock.stageTimeMs, this.stageNumber)
-    enemy.spawn({ archetypeId: archetype, x: this.spawnPoint.x, y: this.spawnPoint.y, ...stats })
-    return true
+    const stageTimeMs = this.clock.stageTimeMs
+    // A forced entry still draws its number, so the stream stays in step (FR-013).
+    const drawnArchetype = pickArchetype(compositionAt(this.stageNumber, stageTimeMs), this.random)
+    const forcedArchetype = forcedTypeAt(this.stageNumber, stageTimeMs, this.forcedCount)
+    if (forcedArchetype !== null) this.forcedCount += 1
+    const streamArchetype = forcedArchetype ?? drawnArchetype
+    const archetype = this.overrideArchetype ?? streamArchetype
+    const stats = scaleEnemyStats(archetype, stageTimeMs, this.stageNumber)
+
+    // A draw that is a swarmer group stays a group of that size under an override (same slots and
+    // positions); a swarmer override turns any draw into a group (positions then differ, DEV only).
+    if (streamArchetype !== "swarmer" && archetype !== "swarmer") {
+      firstEnemy.spawn({
+        archetypeId: archetype,
+        x: this.spawnPoint.x,
+        y: this.spawnPoint.y,
+        ...stats,
+      })
+      return 1
+    }
+
+    const groupSize = swarmerGroupSize(this.random)
+    swarmerOffsets(groupSize, this.groupOffsetX, this.groupOffsetY)
+    const minCoordinate = this.worldMin + WORLD_PAD
+    const maxCoordinate = this.worldMax - WORLD_PAD
+    let enemy: ReturnType<EnemyPool["acquire"]> = firstEnemy
+    for (let member = 0; member < groupSize; member++) {
+      if (member > 0) enemy = this.enemies.acquire()
+      if (!enemy) break
+      enemy.spawn({
+        archetypeId: archetype,
+        x: Math.min(
+          Math.max(this.spawnPoint.x + this.groupOffsetX[member], minCoordinate),
+          maxCoordinate
+        ),
+        y: Math.min(
+          Math.max(this.spawnPoint.y + this.groupOffsetY[member], minCoordinate),
+          maxCoordinate
+        ),
+        ...stats,
+      })
+    }
+    return groupSize
   }
 
   private emitClockIfChanged(): void {
