@@ -1,0 +1,132 @@
+import { describe, it, expect } from "vitest"
+import {
+  EFFECTS,
+  EFFECTS_BUDGET_BYTES,
+  EFFECTS_OUTPUT_DIR,
+  checkEffectInputs,
+  effectFrameName,
+} from "../../../scripts/effect-art/config.ts"
+import { ATLAS_MAX_SIZE, WEBP_OPTIONS } from "../../../scripts/hero-art/config.ts"
+
+// Feature 018 (T003): the pure input check of the effects build and the effect list it reads. No
+// file is read; `exists` is injected. The default test environment is used because
+// tests/setup.ts needs a window (same as tests/unit/heroArt/buildConfig.spec.ts).
+
+const PACK_FOLDER = "craftpix-net-840730-free-animated-explosion-sprite-pack"
+
+function everyPath(packsDir: string): Set<string> {
+  const paths = new Set<string>()
+  for (const effect of EFFECTS) {
+    paths.add(`${packsDir}/${effect.packFolder}`)
+    for (const frame of effect.frames) {
+      paths.add(`${packsDir}/${effect.packFolder}/${effect.frameDir}/${frame}`)
+    }
+  }
+  return paths
+}
+
+describe("EFFECTS", () => {
+  it("has exactly the lightning entry", () => {
+    expect(EFFECTS).toEqual([
+      {
+        key: "lightning",
+        packFolder: PACK_FOLDER,
+        frameDir: "PNG/Explosion_7/3",
+        frames: [
+          "Explosion_2_1.png",
+          "Explosion_2_2.png",
+          "Explosion_2_3.png",
+          "Explosion_2_4.png",
+          "Explosion_2_5.png",
+          "Explosion_2_6.png",
+        ],
+        scale: 0.7,
+      },
+    ])
+  })
+
+  it("has unique keys, at least one frame and a positive scale per effect", () => {
+    const keys = EFFECTS.map((effect) => effect.key)
+    expect(new Set(keys).size).toBe(keys.length)
+    for (const effect of EFFECTS) {
+      expect(effect.frames.length).toBeGreaterThanOrEqual(1)
+      expect(effect.scale).toBeGreaterThan(0)
+    }
+  })
+
+  it("exposes the output folder, the budget and the shared atlas options", () => {
+    expect(EFFECTS_OUTPUT_DIR).toBe("src/assets/effects")
+    expect(EFFECTS_BUDGET_BYTES).toBe(262_144)
+    expect(ATLAS_MAX_SIZE).toBe(2048)
+    expect(WEBP_OPTIONS.quality).toBe(90)
+  })
+})
+
+describe("effectFrameName", () => {
+  it("names frame i of an effect `${key}/${i}`", () => {
+    expect(effectFrameName("lightning", 0)).toBe("lightning/0")
+    expect(effectFrameName("lightning", 5)).toBe("lightning/5")
+  })
+})
+
+describe("checkEffectInputs", () => {
+  it("uses EFFECT_PACKS_DIR when set and lists the frame paths per effect key", () => {
+    const dir = "/custom/packs"
+    const paths = everyPath(dir)
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: dir, HOME: "/home/x" }, (p) => paths.has(p))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.packsDir).toBe(dir)
+    expect(result.framePaths.lightning).toEqual([
+      `${dir}/${PACK_FOLDER}/PNG/Explosion_7/3/Explosion_2_1.png`,
+      `${dir}/${PACK_FOLDER}/PNG/Explosion_7/3/Explosion_2_2.png`,
+      `${dir}/${PACK_FOLDER}/PNG/Explosion_7/3/Explosion_2_3.png`,
+      `${dir}/${PACK_FOLDER}/PNG/Explosion_7/3/Explosion_2_4.png`,
+      `${dir}/${PACK_FOLDER}/PNG/Explosion_7/3/Explosion_2_5.png`,
+      `${dir}/${PACK_FOLDER}/PNG/Explosion_7/3/Explosion_2_6.png`,
+    ])
+  })
+
+  it("defaults to $HOME/Downloads when only HOME is set", () => {
+    const paths = everyPath("/home/x/Downloads")
+    const result = checkEffectInputs({ HOME: "/home/x" }, (p) => paths.has(p))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.packsDir).toBe("/home/x/Downloads")
+  })
+
+  it("treats an empty EFFECT_PACKS_DIR as unset", () => {
+    const paths = everyPath("/home/x/Downloads")
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "", HOME: "/home/x" }, (p) => paths.has(p))
+    expect(result.ok).toBe(true)
+  })
+
+  it("fails when neither variable is set, naming EFFECT_PACKS_DIR and the pack folder", () => {
+    for (const env of [{}, { EFFECT_PACKS_DIR: "", HOME: "" }]) {
+      const result = checkEffectInputs(env, () => true)
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.error).toContain("EFFECT_PACKS_DIR")
+      expect(result.error).toContain(PACK_FOLDER)
+    }
+  })
+
+  it("reports a missing pack folder once, not once per frame", () => {
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, () => false)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    const lines = result.error.split("\n")
+    expect(lines).toEqual([`Missing pack folder: /packs/${PACK_FOLDER}`])
+  })
+
+  it("names a missing frame file", () => {
+    const paths = everyPath("/packs")
+    const missing = `/packs/${PACK_FOLDER}/PNG/Explosion_7/3/Explosion_2_4.png`
+    paths.delete(missing)
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toContain(missing)
+    expect(result.error.split("\n")).toHaveLength(1)
+  })
+})

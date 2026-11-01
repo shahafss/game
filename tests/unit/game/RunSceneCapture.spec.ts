@@ -467,6 +467,7 @@ describe("RunScene debug speed", () => {
     enemies: { update: ReturnType<typeof vi.fn> }
     projectiles: { update: ReturnType<typeof vi.fn> }
     basicAttack: { update: ReturnType<typeof vi.fn> }
+    lightning: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     combat: { update: ReturnType<typeof vi.fn> }
     xpSystem: { update: ReturnType<typeof vi.fn> }
     gearDrops: { update: ReturnType<typeof vi.fn> }
@@ -550,6 +551,44 @@ describe("RunScene debug speed", () => {
     expect(scene.stageDir.update).toHaveBeenCalledWith(16)
     expect(scene.physics.world.timeScale).toBe(1)
   })
+  // Feature 018 T011 (research R3; FR-015): the lightning effects follow the game's clock.
+  it("ticks the lightning effects with the effective delta, before the basic attack", () => {
+    const scene = createSpeedProbe()
+    scene.lightning = { update: vi.fn(), clear: vi.fn() }
+    scene.applyDebugSpeed(4)
+    scene.specialSkills.timeScale = 0.5
+
+    scene.update(0, 16)
+
+    // 16 ms x dev speed 4 x Void Blink time scale 0.5
+    expect(scene.lightning.update).toHaveBeenCalledTimes(1)
+    expect(scene.lightning.update).toHaveBeenCalledWith(32)
+    expect(scene.basicAttack.update).toHaveBeenCalledWith(32)
+    expect(scene.lightning.update.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.basicAttack.update.mock.invocationCallOrder[0]
+    )
+    // T020: the beam follows the staff, so the hero moves first
+    expect(scene.player.move.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.lightning.update.mock.invocationCallOrder[0]
+    )
+  })
+
+  it("does not tick the lightning effects when the scene does not run the frame", () => {
+    const scene = createSpeedProbe()
+    scene.lightning = { update: vi.fn(), clear: vi.fn() }
+
+    scene.waitingForStart = true
+    scene.update(0, 16)
+    scene.waitingForStart = false
+    scene.runEnded = true
+    scene.update(0, 16)
+    scene.runEnded = false
+    scene.isActive = false
+    scene.update(0, 16)
+
+    expect(scene.lightning.update).not.toHaveBeenCalled()
+  })
+
   // Feature 016 T027 and T030 (research R13; FR-029, FR-030): run:dev-combat goes out once a second
   // under DEV, and never in a production build.
   describe("run:dev-combat", () => {
@@ -1367,5 +1406,86 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
     stageScene.time.__tick(BOW_KICK_TIMING.releaseMs)
 
     expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Feature 018 T011 (research R3; contracts/lightning-effects.md "Called by RunScene"): the effects
+// are also ticked in the branches that return before the systems run, and cleared on shutdown.
+describe("RunScene lightning effects: dying, victory collect and shutdown", () => {
+  type EffectsProbe = {
+    lightning: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
+    isActive: boolean
+    waitingForStart: boolean
+    runEnded: boolean
+    runElapsedMs: number
+    dyingRemainingMs: number
+    unsubs: Array<() => void>
+    debugSpeed: number
+    vectorScratch: { x: number; y: number }
+    input$: { readVector: () => { x: number; y: number }; destroy: ReturnType<typeof vi.fn> }
+    victoryCollector: { isCollecting: boolean; update: ReturnType<typeof vi.fn> }
+    player: { move: ReturnType<typeof vi.fn> }
+    gearDrops: { update: ReturnType<typeof vi.fn> }
+    bossDir: { update: ReturnType<typeof vi.fn> }
+    tickRunCounters: ReturnType<typeof vi.fn>
+    update: (time: number, delta: number) => void
+    shutdown: () => void
+  }
+  const createEffectsProbe = (): EffectsProbe => {
+    const scene = Object.create(RunScene.prototype) as EffectsProbe
+    scene.lightning = { update: vi.fn(), clear: vi.fn() }
+    scene.isActive = true
+    scene.waitingForStart = false
+    scene.runEnded = false
+    scene.runElapsedMs = 0
+    scene.dyingRemainingMs = 0
+    scene.unsubs = []
+    scene.debugSpeed = 4
+    scene.vectorScratch = { x: 0, y: 0 }
+    scene.input$ = { readVector: () => ({ x: 0, y: 0 }), destroy: vi.fn() }
+    scene.victoryCollector = { isCollecting: false, update: vi.fn() }
+    scene.player = { move: vi.fn() }
+    scene.gearDrops = { update: vi.fn() }
+    scene.bossDir = { update: vi.fn() }
+    scene.tickRunCounters = vi.fn()
+    return scene
+  }
+
+  it("ticks them with the raw delta while the hero dies", () => {
+    const scene = createEffectsProbe()
+    scene.dyingRemainingMs = 500
+
+    scene.update(0, 16)
+
+    // The dev speed (4) does not stretch the dying phase.
+    expect(scene.lightning?.update).toHaveBeenCalledTimes(1)
+    expect(scene.lightning?.update).toHaveBeenCalledWith(16)
+    expect(scene.player.move.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.lightning?.update.mock.invocationCallOrder[0] ?? 0
+    )
+  })
+
+  it("ticks them with the raw delta while the victory is collected", () => {
+    const scene = createEffectsProbe()
+    scene.victoryCollector.isCollecting = true
+
+    scene.update(0, 16)
+
+    expect(scene.victoryCollector.update).toHaveBeenCalledWith(16)
+    expect(scene.lightning?.update).toHaveBeenCalledTimes(1)
+    expect(scene.lightning?.update).toHaveBeenCalledWith(16)
+    expect(scene.player.move.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.lightning?.update.mock.invocationCallOrder[0] ?? 0
+    )
+  })
+
+  it("clears them on shutdown", () => {
+    const scene = createEffectsProbe()
+    // The teardown of the other systems needs a booted scene: a bare one has none of them.
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+
+    scene.shutdown()
+
+    expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
   })
 })

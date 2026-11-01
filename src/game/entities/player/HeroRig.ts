@@ -8,6 +8,7 @@ import {
   placeSlot,
   placeWeapon,
   setArmPose,
+  weaponImagePointToParts,
 } from "@/heroArt/frames"
 import type { StillPose, WeaponStill } from "@/heroArt/frames"
 import { EMPTY_LOOKS, HERO_BASE_LOOK, frameNameFor, lookForSlot } from "@/heroArt/looks"
@@ -122,6 +123,8 @@ export class HeroRig {
   private lastLooksVersion = -1
 
   private readonly scratch: PartTransform = { x: 0, y: 0, angle: 0, scaleX: 1, scaleY: 1, alpha: 1 }
+  /** The weapon sprite's drawn transform, rewritten by writeWeaponPoint (feature 018). */
+  private readonly weaponTransform = { x: 0, y: 0, angle: 0, scaleX: 1, scaleY: 1 }
   private readonly orderKeys: Float64Array
   private readonly orderItems: Int16Array
 
@@ -307,6 +310,38 @@ export class HeroRig {
       this.lastLooksVersion = this.looksVersion
     }
     this.writeWeapon(clip, frame)
+  }
+
+  /**
+   * Writes the position of the held weapon's image point (u, v) (0-1, y from the top) into `out`,
+   * relative to the Player container, as the weapon is drawn this frame (arm pose, swing and pulse
+   * included) and mirrored with the facing (feature 018, research R4). Returns false, leaving
+   * `out` alone, when no weapon is shown. Allocates nothing.
+   */
+  writeWeaponPoint(u: number, v: number, out: { x: number; y: number }): boolean {
+    const art = this.weaponArt
+    if (art === null || !this.weaponSprite.visible) return false
+    const transform = this.weaponTransform
+    const sprite = this.weaponSprite
+    transform.x = sprite.x
+    transform.y = sprite.y
+    transform.angle = sprite.rotation
+    transform.scaleX = sprite.scaleX
+    transform.scaleY = sprite.scaleY
+    weaponImagePointToParts(transform, art, u, v, out)
+    // The parts container sits at (0, 0) of the Player container; its scaleX is the facing
+    out.x *= this.parts.scaleX
+    return true
+  }
+
+  /**
+   * Writes the beam's start (the held weapon art's `beamStart`) into `out`, relative to the Player
+   * container. Returns false when no weapon is shown or its art has no beam start.
+   */
+  writeBeamStart(out: { x: number; y: number }): boolean {
+    const beamStart = this.weaponArt?.beamStart
+    if (beamStart === undefined) return false
+    return this.writeWeaponPoint(beamStart.x, beamStart.y, out)
   }
 
   /** White fill on every hero sprite (not on the glow copy). */

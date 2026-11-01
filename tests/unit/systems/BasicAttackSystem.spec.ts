@@ -14,7 +14,7 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
-import type { AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
+import type { AttackStrategy, LightningEffects } from "@/game/systems/attacks/AttackStrategy"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 
@@ -23,7 +23,8 @@ import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 const makeSystem = (
   weaponType: WeaponType = "bow",
   playerOverrides = {},
-  enemies = [createEnemyStub(200, 0)]
+  enemies = [createEnemyStub(200, 0)],
+  lightning?: LightningEffects
 ) => {
   const scene = createSceneStub()
   const player = {
@@ -49,6 +50,7 @@ const makeSystem = (
     onEnemyKilled,
     onBossKilled,
     onDamageDealt,
+    lightning,
   })
 
   return { system, scene, player, enemyPool, projectilePool, onEnemyKilled, onBossKilled }
@@ -113,6 +115,31 @@ describe("BasicAttackSystem — strategy selection", () => {
   ])("weaponType %s is reported correctly by getWeaponType()", (input: WeaponType, expected: WeaponType) => {
     const { system } = makeSystem(input)
     expect(system.getWeaponType()).toBe(expected)
+  })
+})
+
+// Feature 018 T009: the staff's lightning visuals reach the strategy through the attack context.
+describe("BasicAttackSystem — lightning effects", () => {
+  const executedContext = (lightning: LightningEffects | undefined) => {
+    const { system } = makeSystem("staff", {}, [createEnemyStub(100, 0)], lightning)
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => {})
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it("hands the same lightning object to the strategy", () => {
+    const lightning: LightningEffects = {
+      playBeam: vi.fn(() => true),
+      playHalo: vi.fn(() => true),
+    }
+
+    expect(executedContext(lightning).lightning).toBe(lightning)
+  })
+
+  it("leaves it absent when none was given", () => {
+    expect(executedContext(undefined).lightning).toBeUndefined()
   })
 })
 

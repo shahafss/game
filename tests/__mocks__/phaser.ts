@@ -131,5 +131,8 @@ export namespace Types {
   }
 }
 
+// Phaser blend modes (only the ones the effects code uses; feature 018).
+export const BlendModes = { NORMAL: 0, ADD: 1 }
+
 // Phaser 4 tint modes (only the ones the hero code uses).
 export const TintModes = { MULTIPLY: 0, FILL: 1 }

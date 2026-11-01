@@ -38,6 +38,7 @@ const createSubject = () => {
       setLooks: vi.fn(),
       setFlash: vi.fn(),
       playDied: vi.fn(() => 500),
+      writeBeamStart: vi.fn((_out: { x: number; y: number }) => false),
     },
     swing: { trigger: vi.fn(), destroy: vi.fn() },
     scene: {
@@ -81,6 +82,38 @@ describe("Player.move on the rig", () => {
     Player.prototype.move.call(asPlayer(subject), { x: 0, y: 0 }, 16, -1000, 1000)
 
     expect(subject.rig.setMovement).toHaveBeenCalledWith(0, 0)
+  })
+})
+
+// Feature 018 T013 (research R4): the rig gives the point relative to the container; the Player
+// adds the container's position.
+describe("Player.writeBeamStart", () => {
+  it("adds the container position to the rig's point and returns true", () => {
+    const { subject } = createSubject()
+    subject.container.x = 300
+    subject.container.y = -40
+    subject.rig.writeBeamStart.mockImplementation((out) => {
+      out.x = 5
+      out.y = -30
+      return true
+    })
+    const out = { x: 0, y: 0 }
+
+    const written = Player.prototype.writeBeamStart.call(asPlayer(subject), out)
+
+    expect(written).toBe(true)
+    expect(out).toEqual({ x: 305, y: -70 })
+  })
+
+  it("returns false and leaves `out` untouched when the rig has no beam start", () => {
+    const { subject } = createSubject()
+    subject.container.x = 300
+    const out = { x: 1, y: 2 }
+
+    const written = Player.prototype.writeBeamStart.call(asPlayer(subject), out)
+
+    expect(written).toBe(false)
+    expect(out).toEqual({ x: 1, y: 2 })
   })
 })
 

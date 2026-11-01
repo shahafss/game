@@ -205,6 +205,18 @@ export class Player {
     }
   }
 
+  /**
+   * Writes the world position the staff's beam starts at (the weapon art's beam start, as drawn
+   * now) into `out`. Returns false, leaving `out` alone, when the held weapon has none (feature
+   * 018). Allocates nothing.
+   */
+  writeBeamStart(out: { x: number; y: number }): boolean {
+    if (!this.rig.writeBeamStart(out)) return false
+    out.x += this.container.x
+    out.y += this.container.y
+    return true
+  }
+
   /** Trigger the one-shot attack clip with weapon-type-specific animation. */
   playAttack(aimY = this.aimY): void {
     this.swing.trigger(this.currentWeaponType, aimY)

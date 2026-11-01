@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { RunScene } from "@/game/scenes/RunScene"
+import { EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS } from "@/game/effects/effectAssets"
 import {
   HERO_ART_URLS,
   PARTS_JSON_KEY,
@@ -10,7 +11,8 @@ import {
 
 // Feature 017 T016 (research R9, R16; FR-008): the scene loads the hero art itself. T037 (research
 // R17): it loads the three weapon PNGs again, because the hero holds them. T049 (feature 017: art
-// source change, R19): it also loads parts.json (the placements of every character).
+// source change, R19): it also loads parts.json (the placements of every character). Feature 018
+// (T006): it also loads the effects atlas (the staff's lightning frames).
 
 interface PreloadProbe {
   preload: () => void
@@ -25,7 +27,12 @@ interface PreloadProbe {
 }
 
 const createProbe = (
-  options: { atlasCached?: boolean; cachedRigs?: string[]; cachedTextures?: string[] } = {}
+  options: {
+    atlasCached?: boolean
+    effectsCached?: boolean
+    cachedRigs?: string[]
+    cachedTextures?: string[]
+  } = {}
 ) => {
   const scene = Object.create(RunScene.prototype) as PreloadProbe
   const cachedRigs = options.cachedRigs ?? []
@@ -33,7 +40,9 @@ const createProbe = (
   scene.textures = {
     exists: vi.fn(
       (key: string) =>
-        (!!options.atlasCached && key === RUN_ATLAS_KEY) || cachedTextures.includes(key)
+        (!!options.atlasCached && key === RUN_ATLAS_KEY) ||
+        (!!options.effectsCached && key === EFFECTS_ATLAS_KEY) ||
+        cachedTextures.includes(key)
     ),
   }
   scene.cache = { json: { exists: vi.fn((key: string) => cachedRigs.includes(key)) } }
@@ -47,7 +56,9 @@ describe("RunScene.preload hero art", () => {
 
     scene.preload()
 
-    expect(scene.load.atlas).toHaveBeenCalledTimes(1)
+    // feature 018: effects atlas (a second atlas is loaded, so the run atlas is counted by key)
+    const runAtlasCalls = scene.load.atlas.mock.calls.filter((call) => call[0] === RUN_ATLAS_KEY)
+    expect(runAtlasCalls).toHaveLength(1)
     expect(scene.load.atlas).toHaveBeenCalledWith(
       RUN_ATLAS_KEY,
       HERO_ART_URLS.runAtlasImage,
@@ -61,8 +72,10 @@ describe("RunScene.preload hero art", () => {
   })
 
   it("loads each file only when it is not cached yet", () => {
+    // feature 018: effects atlas (the cached case caches it too)
     const scene = createProbe({
       atlasCached: true,
+      effectsCached: true,
       cachedRigs: [rigJsonKey("warrior"), rigJsonKey("mage"), PARTS_JSON_KEY],
     })
 
@@ -106,5 +119,31 @@ describe("RunScene.preload hero art", () => {
     expect(imageKeys).toContain(weaponTextureKey("bow"))
     expect(imageKeys).not.toContain(weaponTextureKey("sword"))
     expect(imageKeys).not.toContain(weaponTextureKey("staff"))
+  })
+})
+
+describe("RunScene.preload effects atlas", () => {
+  it("loads the effects atlas once", () => {
+    const scene = createProbe()
+
+    scene.preload()
+
+    const effectsCalls = scene.load.atlas.mock.calls.filter((call) => call[0] === EFFECTS_ATLAS_KEY)
+    expect(effectsCalls).toHaveLength(1)
+    expect(scene.load.atlas).toHaveBeenCalledWith(
+      EFFECTS_ATLAS_KEY,
+      EFFECTS_ATLAS_URLS.image,
+      EFFECTS_ATLAS_URLS.json
+    )
+  })
+
+  it("does not load the effects atlas when its texture is cached", () => {
+    const scene = createProbe({ effectsCached: true })
+
+    scene.preload()
+
+    const keys = scene.load.atlas.mock.calls.map((call) => call[0])
+    expect(keys).not.toContain(EFFECTS_ATLAS_KEY)
+    expect(keys).toContain(RUN_ATLAS_KEY)
   })
 })

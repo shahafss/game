@@ -1,0 +1,24 @@
+// Vite URLs of the shipped effects atlas (feature 018, research R9) and its Phaser keys. The JSON
+// uses `?url`, so Vite serves it as a file in dev; it is under Vite's 4 KB inline limit, so the
+// production build inlines it as a base64 data URI, which Phaser's loader handles. Phaser-only,
+// so it lives under src/game/.
+
+import effectsAtlasImage from "../../assets/effects/effects-atlas.webp"
+import effectsAtlasJson from "../../assets/effects/effects-atlas.json?url"
+import { BEAM_FRAME_COUNT } from "@/data/effectArt.config"
+
+// Phaser texture key of the effects atlas.
+export const EFFECTS_ATLAS_KEY = "effects_atlas"
+
+export const EFFECTS_ATLAS_URLS = {
+  image: effectsAtlasImage,
+  json: effectsAtlasJson,
+} as const satisfies { image: string; json: string }
+
+// The frame names of the lightning effect (`lightning/0` ... `lightning/5`, from the EFFECTS list
+// in scripts/effect-art/config.ts), built once (never in a hot path). The count is
+// BEAM_FRAME_COUNT, the one source.
+export const LIGHTNING_FRAMES: readonly string[] = Array.from(
+  { length: BEAM_FRAME_COUNT },
+  (_unused, index) => `lightning/${index}`
+)

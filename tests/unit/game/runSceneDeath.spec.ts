@@ -68,6 +68,7 @@ type DeathProbe = {
   projectiles: { update: Stub }
   specialSkills: { timeScale: number; update: Stub; disable: Stub; destroy: Stub }
   basicAttack: { update: Stub; disable: Stub } | null
+  lightning: { update: Stub; clear: Stub } | null
   combat: { update: Stub }
   xpSystem: { update: Stub }
   gearDrops: { update: Stub }
@@ -124,6 +125,7 @@ const buildProbe = (hp = 100): DeathProbe => {
     projectiles: { update: vi.fn() },
     specialSkills: { timeScale: 1, update: vi.fn(), disable: vi.fn(), destroy: vi.fn() },
     basicAttack: { update: vi.fn(), disable: vi.fn() },
+    lightning: { update: vi.fn(), clear: vi.fn() },
     combat: { update: vi.fn() },
     xpSystem: { update: vi.fn() },
     gearDrops: { update: vi.fn() },
@@ -425,5 +427,52 @@ describe("RunScene resumes the animations it paused", () => {
     scene.scene.pause.mockClear()
     scene.update(0, 1000)
     expect(scene.scene.pause).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 018 T011 (research R3): a beam still playing when the run ends must not stay frozen
+// behind the result screen. A death keeps the scene running for the Died clip, so the effects keep
+// ticking there and finish by themselves.
+describe("RunScene run end: the lightning effects", () => {
+  it("a quit clears them (the scene is paused right after)", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(false)
+
+    expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a victory clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(true)
+
+    expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a death with a Died clip keeps them for the clip", () => {
+    const scene = buildProbe(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.lightning?.clear).not.toHaveBeenCalled()
+  })
+
+  it("a death without a Died clip (the scene pauses at once) clears them", () => {
+    const scene = buildProbe(0)
+    scene.player.playDied.mockReturnValue(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a run end without the effects (a bare scene) does not throw", () => {
+    const scene = buildProbe(100)
+    scene.lightning = null
+
+    expect(() => scene.endRun(false)).not.toThrow()
   })
 })

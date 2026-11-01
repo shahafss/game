@@ -10,6 +10,31 @@ import type { Rng } from "@/data/rng"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 
 /**
+ * Where a beam starts, read again every frame so the beam follows a moving source (feature 018
+ * T020). `Player` satisfies it.
+ */
+export interface BeamAnchor {
+  /** Writes the current start point into `out`. False when unavailable (`out` is left alone). */
+  writeBeamStart(out: { x: number; y: number }): boolean
+}
+
+/**
+ * The visuals of the staff's lightning (feature 018, contracts/lightning-effects.md). A narrow
+ * seam so the attack can be tested with a stub; the scene passes its LightningEffectSystem. Both
+ * calls return false when the visual was skipped (pool full, beam too short); the caller ignores
+ * that, because damage is already applied.
+ */
+export interface LightningEffects {
+  /**
+   * Shows one beam from (x1, y1) to (x2, y2). With an anchor, the start follows it on every update
+   * while the beam plays; the end stays fixed.
+   */
+  playBeam(x1: number, y1: number, x2: number, y2: number, anchor?: BeamAnchor): boolean
+  /** Shows one impact halo at (x, y). */
+  playHalo(x: number, y: number): boolean
+}
+
+/**
  * Per-frame execution context handed to every {@link AttackStrategy}.
  *
  * The context is owned by {@link BasicAttackSystem}. Strategies must not retain references to it
@@ -45,6 +70,8 @@ export interface AttackContext {
    * must do nothing, even if its timer could not be removed.
    */
   readonly isDisabled?: () => boolean
+  /** The staff's lightning visuals (feature 018). Absent: no visuals, damage unaffected. */
+  readonly lightning?: LightningEffects
 }
 
 /**
