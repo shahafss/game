@@ -41,3 +41,32 @@ export const HALO_DEPTH = 11
 // Fixed pool sizes, created once with the scene (Principle V).
 export const BEAM_POOL_SIZE = 16
 export const HALO_POOL_SIZE = 16
+
+// Arrow and hit splash start values (feature 019, data-model "Tuning values"), tuned by eye at the
+// check with the user.
+
+// On-screen length of the arrow frame's source width, game px. Every arrow, crit or not, is drawn
+// at this size (user decision Q1).
+export const ARROW_LENGTH_PX = 36
+
+// On-screen size of a splash frame's source square, game px (halved from 80 after the user's play test).
+export const SPARK_SIZE_PX = 40
+
+// Playback speed of the splash (8 frames at 30 fps = about 267 ms).
+export const SPARK_FPS = 30
+
+// Frames in the splash (`blood/0` ... `blood/7` in the effects atlas).
+export const SPARK_FRAME_COUNT = 8
+
+// The burst point inside the splash frame (sprite origin, 0-1).
+export const SPARK_ORIGIN_X = 0.5
+export const SPARK_ORIGIN_Y = 0.52
+
+// Direction the splash sprays in the source image, radians (about up-left).
+export const SPARK_SPRAY_ANGLE_RAD = -2.57
+
+// Fixed pool size, created once with the scene (Principle V).
+export const SPARK_POOL_SIZE = 32
+
+// Above the enemies (6) and the arrows (8), below the hero (10).
+export const SPARK_DEPTH = 9

@@ -58,6 +58,9 @@ export const WEAPON_ART: Record<WeaponArtId, WeaponArt> = {
     dy: 0,
     flipX: false,
     opaque: { x0: 0.292, y0: 0.097, x1: 0.704, y1: 0.911 },
+    // Feature 019 (research R5): midway between the string (x about 121 px) and the grip's inner
+    // edge (x about 148 px) at mid-string height (y about 112 px) of dex_bow.png. Chosen by eye.
+    arrowStart: { x: 0.525, y: 0.438 },
   },
   staff: {
     handleX: 0.28,

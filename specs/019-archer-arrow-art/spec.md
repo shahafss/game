@@ -15,6 +15,11 @@
 - Q: The drawn arrow is longer than today's dot; should the hitbox stay as today? → A: no; the hitbox of bow-attack and Arrow Storm arrows is adjusted to the drawn arrow's size.
 - Q: Which art is the hit spark? → A: CraftPix blood splash pack 538115, `PNG/9` (8 frames, `1.png` … `8.png`, 496×496, a red splash spraying to one side).
 
+### Session 2026-11-01 (Phase B gate)
+
+- Q: Today a crit bow shot is drawn at the same size as a normal one (the attack forces scale 1). Should crit arrows be drawn larger? → A: no; all arrows are drawn at the same size.
+- Q: The drawn arrow (≈ 7 px) is thinner than today's 10 px dot. Should the hitbox keep at least the dot's width, or be exactly the drawn width? → A: exactly the drawn width (a few grazing hits the dot makes today may miss).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - The bow shoots real arrows (Priority: P1)
@@ -29,10 +34,10 @@ A player whose hero holds a bow (normally the Archer) starts a run. Every basic 
 
 1. **Given** a hero holding a bow and an enemy within range, **When** the basic attack releases, **Then** an arrow drawn from the chosen arrow art flies toward the target, its head pointing in its direction of flight, in the art's own colours (no tint).
 2. **Given** a multi-shot attack, **When** it releases, **Then** every arrow of the fan is an arrow image, each turned to its own direction.
-3. **Given** a critical hit roll, **When** the arrows release, **Then** they are drawn larger as today's crit shots are, and still untinted.
+3. **Given** a critical hit roll, **When** the arrows release, **Then** they are drawn at the same size as normal arrows (as today's bow shots) and still untinted.
 4. **Given** the same run state, **When** the bow attacks, **Then** targeting, damage, crits, arrow speed, range, pierce, spread, the release moment and the time between attacks are the same as before this feature.
-6. **Given** an arrow flying past an enemy so that the drawn arrow touches the enemy but today's dot would have missed, **When** it passes, **Then** the arrow hits that enemy (the hitbox matches the drawn arrow).
 5. **Given** weapon skill-card shots or any projectile other than the bow attack and Arrow Storm, **When** they fire, **Then** they look as they do today.
+6. **Given** an arrow flying past an enemy so that the drawn arrow touches the enemy but today's dot would have missed, **When** it passes, **Then** the arrow hits that enemy (the hitbox matches the drawn arrow).
 
 ---
 
@@ -112,7 +117,7 @@ With thousands of enemies on screen and many arrows in flight, the new arrows an
 
 - **FR-001**: The bow's basic attack and Arrow Storm MUST draw each projectile with the chosen arrow art (CraftPix pack 341176, `Archer_3/PNG/Vector Parts/Arrow.png`) instead of today's dot.
 - **FR-002**: Each arrow MUST be turned to its direction of flight, head forward, and keep the art's own colours (no tint per weapon, rarity, hero, crit or skill).
-- **FR-003**: The arrow's on-screen length is a tuning value chosen by eye; crit arrows MUST keep today's relative size increase.
+- **FR-003**: The arrow's on-screen length is a tuning value chosen by eye; every arrow, crit or not, MUST be drawn at that same size.
 - **FR-004**: Projectiles other than the bow's basic attack and Arrow Storm MUST look as they do today.
 
 ### Arrow start point
@@ -129,7 +134,7 @@ With thousands of enemies on screen and many arrows in flight, the new arrows an
 ### Gameplay
 
 - **FR-010**: Targeting, damage, crit rolls, arrow speed, range, pierce, spread, the release moment, cooldowns and Arrow Storm's volleys, timing and damage MUST NOT change.
-- **FR-010a**: The hitbox of bow-attack and Arrow Storm arrows MUST match the drawn arrow: an arrow hits an enemy or boss when the drawn arrow (its length along the flight and its width, at its drawn size including the crit size) overlaps that enemy's hitbox, not only when its centre does. A pierced enemy is still hit at most once per arrow. Other projectiles keep today's hitbox.
+- **FR-010a**: The hitbox of bow-attack and Arrow Storm arrows MUST match the drawn arrow: an arrow hits an enemy or boss when the drawn arrow (its length along the flight and its width, exactly as drawn) overlaps that enemy's hitbox, not only when its centre does. A pierced enemy is still hit at most once per arrow. Other projectiles keep today's hitbox.
 
 ### Performance
 
@@ -154,7 +159,7 @@ With thousands of enemies on screen and many arrows in flight, the new arrows an
 ### Measurable Outcomes
 
 - **SC-001**: In a run with a bow-holding hero, 100% of bow-attack and Arrow Storm projectiles are drawn as arrows pointing along their flight; no golden or green dot remains for them.
-- **SC-002**: For the same seed and inputs, targets, damage values, crits and attack times are identical to the build before this feature (existing attack and skill tests pass unchanged in behaviour). Hit counts differ only where the arrow-sized hitbox (FR-010a) reaches an enemy that today's dot would have missed.
+- **SC-002**: For the same seed and inputs, target selection, damage values, crits and attack times are identical to the build before this feature (existing attack and skill tests pass unchanged in behaviour). Which enemies an arrow hits may differ only through the arrow-shaped hitbox (FR-010a: longer reach along the flight, slightly thinner than the dot across it) and the bow's start point (FR-005).
 - **SC-002a**: An arrow whose drawn shape overlaps an enemy's hitbox hits it in 100% of cases at every flight angle (unit-tested at 0°, 45°, 90° and in between).
 - **SC-003**: The bow attack's arrows appear within 3 screen px of the drawn bow's arrow start point at the release, in both facings, standing and walking (placement test and by eye).
 - **SC-004**: 100% of arrow hits show a spark while spark slots are free; after the run scene is set up, 1,000 shots and hits create zero new game objects, tweens or textures.
@@ -165,7 +170,7 @@ With thousands of enemies on screen and many arrows in flight, the new arrows an
 
 - The arrow points right in its source image (head to the right), so a rotation equal to the flight angle points it forward.
 - Arrow Storm's arrows lose today's green tint along with the dot (FR-002: art's own colours); the skill still reads by its ring pattern.
-- The arrow is drawn centred on the projectile position; its hitbox follows the drawn arrow (FR-010a), which is at most a small balance change in the archer's favour; balance is not retuned in this feature.
+- The arrow is drawn centred on the projectile position; its hitbox follows the drawn arrow (FR-010a), which is at most a small balance change (more reach along the flight, a few lost side grazes); balance is not retuned in this feature.
 - The blood splash pack 538115 uses the same CraftPix file licence (its `TXT/license.txt` points to `https://craftpix.net/file-licenses/`).
 - The bow's arrow start point is measured on the current bow image (`dex_bow.png`) near the nocking point/string centre; the exact point is chosen in planning and checked by eye.
 - The pack 341176 licence is the same CraftPix file licence already used for the hero art.

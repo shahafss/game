@@ -217,6 +217,18 @@ export class Player {
     return true
   }
 
+  /**
+   * Writes the world position the bow's arrows start at (the weapon art's arrow start, as drawn
+   * now) into `out`. Returns false, leaving `out` alone, when the held weapon has none (feature
+   * 019). Allocates nothing.
+   */
+  writeArrowStart(out: { x: number; y: number }): boolean {
+    if (!this.rig.writeArrowStart(out)) return false
+    out.x += this.container.x
+    out.y += this.container.y
+    return true
+  }
+
   /** Trigger the one-shot attack clip with weapon-type-specific animation. */
   playAttack(aimY = this.aimY): void {
     this.swing.trigger(this.currentWeaponType, aimY)

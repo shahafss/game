@@ -312,6 +312,76 @@ describe("SpecialSkillSystem cooldown", () => {
   })
 })
 
+// feature 019 T013 (spec US3, FR-002, FR-007): Arrow Storm's rings are the bow's arrows, drawn
+// untinted and pointing outward, from the hero's position at the cast (reason for dropping the
+// green dot's tint: "feature 019: arrow look"). Count, speed, damage, range and pierce are as before.
+describe("Arrow Storm arrows (feature 019)", () => {
+  const VOLLEYS = 3
+  const ARROWS_PER_VOLLEY = 12
+
+  const castStorm = () => {
+    const subject = makeSystem("archer")
+    Object.assign(subject.player.container, { x: 30, y: -5 })
+    subject.useSkill()
+    const projectile = subject.projectilePool.acquire.mock.results[0].value as {
+      fire: SpyFn
+    }
+    const shots = projectile.fire.mock.calls.map(
+      (call) => call[0] as Record<string, number | boolean | string | undefined>
+    )
+    return { ...subject, shots }
+  }
+
+  it("fires 12 arrows per volley, three volleys", () => {
+    const { shots } = castStorm()
+
+    expect(shots).toHaveLength(VOLLEYS * ARROWS_PER_VOLLEY)
+  })
+
+  it("fires every storm projectile with the arrow look and no tint", () => {
+    const { shots } = castStorm()
+
+    for (const shot of shots) {
+      expect(shot.look).toBe("arrow")
+      expect("tint" in shot).toBe(false)
+    }
+  })
+
+  it("starts every arrow at the hero's position at the cast", () => {
+    const { shots } = castStorm()
+
+    for (const shot of shots) {
+      expect(shot.x).toBe(30)
+      expect(shot.y).toBe(-5)
+    }
+  })
+
+  it("points the rings outward as before: angleOffset + i / 12 x 2 pi, odd volleys offset by half a step", () => {
+    const { shots } = castStorm()
+
+    shots.forEach((shot, index) => {
+      const volley = Math.floor(index / ARROWS_PER_VOLLEY)
+      const arrow = index % ARROWS_PER_VOLLEY
+      const angleOffset = volley % 2 === 1 ? Math.PI / ARROWS_PER_VOLLEY : 0
+      const angle = angleOffset + (arrow / ARROWS_PER_VOLLEY) * Math.PI * 2
+      expect(shot.dirX).toBeCloseTo(Math.cos(angle), 9)
+      expect(shot.dirY).toBeCloseTo(Math.sin(angle), 9)
+    })
+  })
+
+  it("keeps the storm's speed, damage, range, pierce and non-crit", () => {
+    const { shots, player } = castStorm()
+
+    for (const shot of shots) {
+      expect(shot.speed).toBe(480)
+      expect(shot.damage).toBe(Math.round(player.atk * 0.55))
+      expect(shot.rangeMs).toBe(1600)
+      expect(shot.piercesRemaining).toBe(2)
+      expect(shot.crit).toBe(false)
+    }
+  })
+})
+
 describe("Void Blink time limit", () => {
   const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
     scene.input.once.mock.calls[0][1] as (pointer: { worldX: number; worldY: number }) => void

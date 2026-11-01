@@ -69,6 +69,7 @@ type DeathProbe = {
   specialSkills: { timeScale: number; update: Stub; disable: Stub; destroy: Stub }
   basicAttack: { update: Stub; disable: Stub } | null
   lightning: { update: Stub; clear: Stub } | null
+  hitSparks: { update: Stub; clear: Stub } | null
   combat: { update: Stub }
   xpSystem: { update: Stub }
   gearDrops: { update: Stub }
@@ -126,6 +127,7 @@ const buildProbe = (hp = 100): DeathProbe => {
     specialSkills: { timeScale: 1, update: vi.fn(), disable: vi.fn(), destroy: vi.fn() },
     basicAttack: { update: vi.fn(), disable: vi.fn() },
     lightning: { update: vi.fn(), clear: vi.fn() },
+    hitSparks: { update: vi.fn(), clear: vi.fn() },
     combat: { update: vi.fn() },
     xpSystem: { update: vi.fn() },
     gearDrops: { update: vi.fn() },
@@ -472,6 +474,56 @@ describe("RunScene run end: the lightning effects", () => {
   it("a run end without the effects (a bare scene) does not throw", () => {
     const scene = buildProbe(100)
     scene.lightning = null
+
+    expect(() => scene.endRun(false)).not.toThrow()
+  })
+})
+
+// Feature 019 T015 (contracts/hit-sparks.md "RunScene wiring"): the hit sparks are cleared at the
+// run end like the lightning effects, and keep running through a death's Died clip.
+describe("RunScene run end: the hit sparks", () => {
+  it("a quit clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(false)
+
+    expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a victory clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(true)
+
+    expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a death with a Died clip keeps them and ticks them with the raw delta", () => {
+    const scene = buildProbe(0)
+    // The death frame itself runs the normal branch; the dying branch starts on the next frame.
+    scene.update(0, FRAME_MS)
+    scene.hitSparks?.update.mockClear()
+    const dyingFrameMs = 20
+
+    scene.update(0, dyingFrameMs)
+
+    expect(scene.hitSparks?.clear).not.toHaveBeenCalled()
+    expect(scene.hitSparks?.update).toHaveBeenCalledTimes(1)
+    expect(scene.hitSparks?.update).toHaveBeenCalledWith(dyingFrameMs)
+  })
+
+  it("a death without a Died clip clears them", () => {
+    const scene = buildProbe(0)
+    scene.player.playDied.mockReturnValue(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a run end without the sparks (a bare scene) does not throw", () => {
+    const scene = buildProbe(100)
+    scene.hitSparks = null
 
     expect(() => scene.endRun(false)).not.toThrow()
   })

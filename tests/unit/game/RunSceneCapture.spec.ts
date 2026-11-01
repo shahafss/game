@@ -468,6 +468,7 @@ describe("RunScene debug speed", () => {
     projectiles: { update: ReturnType<typeof vi.fn> }
     basicAttack: { update: ReturnType<typeof vi.fn> }
     lightning: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
+    hitSparks: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     combat: { update: ReturnType<typeof vi.fn> }
     xpSystem: { update: ReturnType<typeof vi.fn> }
     gearDrops: { update: ReturnType<typeof vi.fn> }
@@ -587,6 +588,36 @@ describe("RunScene debug speed", () => {
     scene.update(0, 16)
 
     expect(scene.lightning.update).not.toHaveBeenCalled()
+  })
+
+  // Feature 019 T015 (contracts/hit-sparks.md "RunScene wiring"): the hit sparks follow the game's clock.
+  it("ticks the hit sparks with the effective delta", () => {
+    const scene = createSpeedProbe()
+    scene.hitSparks = { update: vi.fn(), clear: vi.fn() }
+    scene.applyDebugSpeed(4)
+    scene.specialSkills.timeScale = 0.5
+
+    scene.update(0, 16)
+
+    // 16 ms x dev speed 4 x Void Blink time scale 0.5
+    expect(scene.hitSparks.update).toHaveBeenCalledTimes(1)
+    expect(scene.hitSparks.update).toHaveBeenCalledWith(32)
+  })
+
+  it("does not tick the hit sparks when the scene does not run the frame", () => {
+    const scene = createSpeedProbe()
+    scene.hitSparks = { update: vi.fn(), clear: vi.fn() }
+
+    scene.waitingForStart = true
+    scene.update(0, 16)
+    scene.waitingForStart = false
+    scene.runEnded = true
+    scene.update(0, 16)
+    scene.runEnded = false
+    scene.isActive = false
+    scene.update(0, 16)
+
+    expect(scene.hitSparks.update).not.toHaveBeenCalled()
   })
 
   // Feature 016 T027 and T030 (research R13; FR-029, FR-030): run:dev-combat goes out once a second
@@ -1414,6 +1445,7 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
 describe("RunScene lightning effects: dying, victory collect and shutdown", () => {
   type EffectsProbe = {
     lightning: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
+    hitSparks: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     isActive: boolean
     waitingForStart: boolean
     runEnded: boolean
@@ -1434,6 +1466,7 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
   const createEffectsProbe = (): EffectsProbe => {
     const scene = Object.create(RunScene.prototype) as EffectsProbe
     scene.lightning = { update: vi.fn(), clear: vi.fn() }
+    scene.hitSparks = { update: vi.fn(), clear: vi.fn() }
     scene.isActive = true
     scene.waitingForStart = false
     scene.runEnded = false
@@ -1487,5 +1520,35 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.shutdown()
 
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 019 T015: the hit sparks are ticked and cleared in the same places.
+  it("ticks the hit sparks with the raw delta while the hero dies", () => {
+    const scene = createEffectsProbe()
+    scene.dyingRemainingMs = 500
+
+    scene.update(0, 16)
+
+    expect(scene.hitSparks?.update).toHaveBeenCalledTimes(1)
+    expect(scene.hitSparks?.update).toHaveBeenCalledWith(16)
+  })
+
+  it("ticks the hit sparks with the raw delta while the victory is collected", () => {
+    const scene = createEffectsProbe()
+    scene.victoryCollector.isCollecting = true
+
+    scene.update(0, 16)
+
+    expect(scene.hitSparks?.update).toHaveBeenCalledTimes(1)
+    expect(scene.hitSparks?.update).toHaveBeenCalledWith(16)
+  })
+
+  it("clears the hit sparks on shutdown", () => {
+    const scene = createEffectsProbe()
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+
+    scene.shutdown()
+
+    expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
   })
 })

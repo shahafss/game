@@ -5,11 +5,12 @@ import type { Targetable } from "@/game/systems/CombatSystem"
 import { nearestTarget } from "@/game/util/math"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 
-const PROJECTILE_TINT = 0xfff1a8
 const PROJECTILE_SPEED = 540
 const PROJECTILE_RANGE_MS = 1400
-const PROJECTILE_SCALE = 1
 const SPREAD_DEG = 14
+
+/** A bow start point closer than this to the target point is not used (the aim would be unstable). */
+const MIN_START_TO_TARGET_PX = 1
 
 /** Places for the bow shots waiting for their release (an attack every frame at 120 fps needs 10). */
 const PENDING_SLOTS = 16
@@ -54,6 +55,9 @@ export class ProjectileAttack implements AttackStrategy {
   readonly weaponType: WeaponType = "bow"
 
   private readonly shots: PendingShot[]
+
+  /** Scratch point for the bow's arrow start, written at every release (feature 019: no allocation). */
+  private readonly arrowStart = { x: 0, y: 0 }
 
   constructor() {
     this.shots = Array.from({ length: PENDING_SLOTS }, () => this.createShot())
@@ -142,7 +146,11 @@ export class ProjectileAttack implements AttackStrategy {
     return shot
   }
 
-  /** The arrows leave: from the hero's position now, aimed at the target of the attack. */
+  /**
+   * The arrows leave: from the bow's arrow start point as drawn now (feature 019), aimed at the
+   * target of the attack. Without a start point, or with one on top of the target, they leave 18 px
+   * ahead of the hero's position, aimed from the hero (as before).
+   */
   private release(shot: PendingShot): void {
     // A shot that was cancelled (or whose timer fired twice) has nothing left to fire.
     if (!shot.queued) return
@@ -152,8 +160,23 @@ export class ProjectileAttack implements AttackStrategy {
     // Arrow Storm's guard: a shot still queued when combat ended must not fire (and fly forever).
     if (ctx === null || ctx.isDisabled?.()) return
 
-    const { x: originX, y: originY } = ctx.player.container
-    const baseAngle = Math.atan2(shot.targetY - originY, shot.targetX - originX)
+    const { x: heroX, y: heroY } = ctx.player.container
+    const arrowStart = this.arrowStart
+    let startX = heroX
+    let startY = heroY
+    let atBow = false
+    if (ctx.player.writeArrowStart(arrowStart)) {
+      const toTargetX = shot.targetX - arrowStart.x
+      const toTargetY = shot.targetY - arrowStart.y
+      const distanceSq = toTargetX * toTargetX + toTargetY * toTargetY
+      if (distanceSq >= MIN_START_TO_TARGET_PX * MIN_START_TO_TARGET_PX) {
+        startX = arrowStart.x
+        startY = arrowStart.y
+        atBow = true
+      }
+    }
+
+    const baseAngle = Math.atan2(shot.targetY - startY, shot.targetX - startX)
     const spreadRad = (SPREAD_DEG * Math.PI) / 180
     for (let i = 0; i < shot.count; i++) {
       let angle: number
@@ -171,16 +194,15 @@ export class ProjectileAttack implements AttackStrategy {
       if (!proj) return
 
       proj.fire({
-        x: originX + dirX * 18,
-        y: originY + dirY * 18,
+        x: atBow ? startX : startX + dirX * 18,
+        y: atBow ? startY : startY + dirY * 18,
         dirX,
         dirY,
         speed: PROJECTILE_SPEED,
         damage: shot.damage,
         crit: shot.crit,
         rangeMs: PROJECTILE_RANGE_MS,
-        scale: PROJECTILE_SCALE,
-        tint: PROJECTILE_TINT,
+        look: "arrow",
         piercesRemaining: shot.piercing,
       })
     }

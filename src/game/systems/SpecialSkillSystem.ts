@@ -25,7 +25,6 @@ const STORM_DAMAGE_MULT = 0.55
 const STORM_SPEED = 480
 const STORM_RANGE_MS = 1_600
 const STORM_PIERCE = 2
-const STORM_TINT = 0x4ec84e
 
 // ── Mage: Void Blink ──────────────────────────────────────────────────────────
 const BLINK_TIME_SCALE = 0.2
@@ -309,7 +308,7 @@ export class SpecialSkillSystem {
             damage,
             crit: false,
             rangeMs: STORM_RANGE_MS,
-            tint: STORM_TINT,
+            look: "arrow",
             piercesRemaining: STORM_PIERCE,
           })
         }
