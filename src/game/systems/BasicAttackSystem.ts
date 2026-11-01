@@ -9,7 +9,11 @@ import type { WeaponType } from "@/types/item"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 import { cloneBasicAttackStats } from "@/data/basicAttack.config"
-import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
+import type {
+  AttackContext,
+  AttackStrategy,
+  LightningEffects,
+} from "@/game/systems/attacks/AttackStrategy"
 import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
 import type { Rng } from "@/data/rng"
 import { MeleeCleave } from "@/game/systems/attacks/MeleeCleave"
@@ -28,6 +32,8 @@ export interface BasicAttackContext {
   random: Rng
   /** Forwarded to strategies that resolve damage directly (melee, hitscan). */
   onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
+  /** Forwarded to the staff strategy: the lightning beams and halos (feature 018). */
+  lightning?: LightningEffects
 }
 
 /**
@@ -94,6 +100,7 @@ export class BasicAttackSystem {
       onEnemyKilled: this.ctx.onEnemyKilled,
       onBossKilled: this.ctx.onBossKilled,
       onDamageDealt: this.ctx.onDamageDealt,
+      lightning: this.ctx.lightning,
       isDisabled: this.isDisabledFn,
     }
     this.strategy.execute(attackCtx)

@@ -68,6 +68,9 @@ export const WEAPON_ART: Record<WeaponArtId, WeaponArt> = {
     dy: 0,
     flipX: false,
     opaque: { x0: 0.222, y0: 0.089, x1: 0.774, y1: 0.895 },
+    // Feature 018 (research R4): the centroid of the light-blue crystal in dex_staff.png (its
+    // box is x 0.570-0.641, y 0.262-0.359). A future staff image gets its own entry and point.
+    beamStart: { x: 0.604, y: 0.309 },
   },
 }
 

@@ -1661,6 +1661,159 @@ describe("HeroRig armor glow copy", () => {
   })
 })
 
+// Feature 018 T013 (research R4): the weapon's image points in the Player container's frame, read
+// from the weapon sprite as drawn (arm pose, swing and pulse included) and mirrored with the facing.
+describe("HeroRig weapon points (feature 018)", () => {
+  const staffRig = (swing = { x: 0, y: 0, rotation: 0, scaleMul: 1 }) => {
+    const subject = build({ swing })
+    subject.rig.setLooks(looksWith({ weapon: "staff" }))
+    subject.rig.update(16)
+    return { subject, swing }
+  }
+
+  // The point the weapon sprite shows at image point (u, v), mirrored by the facing
+  const expectedPoint = (subject: Subject, facing: 1 | -1, u: number, v: number) => {
+    const sprite = subject.weapon
+    const point = { x: 0, y: 0 }
+    framesModule.weaponImagePointToParts(
+      {
+        x: sprite.x,
+        y: sprite.y,
+        angle: sprite.rotation,
+        scaleX: sprite.scaleX,
+        scaleY: sprite.scaleY,
+      },
+      WEAPON_ART.staff,
+      u,
+      v,
+      point
+    )
+    return { x: facing * point.x, y: point.y }
+  }
+
+  it("writeBeamStart writes the staff's beam start as drawn, for both facings", () => {
+    const beamStart = WEAPON_ART.staff.beamStart as { x: number; y: number }
+    for (const facing of [1, -1] as const) {
+      const { subject } = staffRig()
+      subject.rig.setMovement(facing, 0)
+      subject.rig.update(16)
+      const out = { x: Number.NaN, y: Number.NaN }
+
+      expect(subject.rig.writeBeamStart(out)).toBe(true)
+
+      const expected = expectedPoint(subject, facing, beamStart.x, beamStart.y)
+      expect(Math.abs(out.x - expected.x)).toBeLessThan(3)
+      expect(Math.abs(out.y - expected.y)).toBeLessThan(3)
+      expect(out.x).toBeCloseTo(expected.x, 6)
+      expect(out.y).toBeCloseTo(expected.y, 6)
+    }
+  })
+
+  it("writeBeamStart writes the staff's beam start as drawn while standing, for both facings", () => {
+    const beamStart = WEAPON_ART.staff.beamStart as { x: number; y: number }
+    for (const facing of [1, -1] as const) {
+      const { subject } = staffRig()
+      // Face first, then stand still: the facing stays and the clip becomes Idle
+      subject.rig.setMovement(facing, 0)
+      subject.rig.update(16)
+      subject.rig.setMovement(0, 0)
+      subject.rig.update(16)
+      const out = { x: Number.NaN, y: Number.NaN }
+
+      expect(subject.rig.writeBeamStart(out)).toBe(true)
+
+      const expected = expectedPoint(subject, facing, beamStart.x, beamStart.y)
+      expect(Math.abs(out.x - expected.x)).toBeLessThan(3)
+      expect(Math.abs(out.y - expected.y)).toBeLessThan(3)
+      expect(out.x).toBeCloseTo(expected.x, 6)
+      expect(out.y).toBeCloseTo(expected.y, 6)
+    }
+  })
+
+  it("mirrors x and keeps y when the facing flips", () => {
+    const { subject } = staffRig()
+    const right = { x: 0, y: 0 }
+    const left = { x: 0, y: 0 }
+    subject.rig.setMovement(1, 0)
+    subject.rig.update(0)
+    subject.rig.writeBeamStart(right)
+
+    subject.rig.setMovement(-1, 0)
+    subject.rig.update(0)
+    subject.rig.writeBeamStart(left)
+
+    expect(left.x).toBeCloseTo(-right.x, 6)
+    expect(left.y).toBeCloseTo(right.y, 6)
+  })
+
+  it("follows the staff pulse (scaleMul) and the clip", () => {
+    const { subject, swing } = staffRig()
+    const beamStart = WEAPON_ART.staff.beamStart as { x: number; y: number }
+    const rest = { x: 0, y: 0 }
+    subject.rig.writeBeamStart(rest)
+
+    swing.scaleMul = 1.5
+    swing.y = -4
+    subject.rig.setMovement(1, 0)
+    subject.rig.update(16)
+    subject.rig.update(130)
+    const pulsed = { x: 0, y: 0 }
+    expect(subject.rig.writeBeamStart(pulsed)).toBe(true)
+
+    const expected = expectedPoint(subject, 1, beamStart.x, beamStart.y)
+    expect(pulsed.x).toBeCloseTo(expected.x, 6)
+    expect(pulsed.y).toBeCloseTo(expected.y, 6)
+    expect(pulsed.x === rest.x && pulsed.y === rest.y).toBe(false)
+  })
+
+  it("writeWeaponPoint maps any image point and writes into the given object", () => {
+    const { subject } = staffRig()
+    subject.rig.setMovement(-1, 0)
+    subject.rig.update(16)
+    const out = { x: Number.NaN, y: Number.NaN }
+
+    expect(subject.rig.writeWeaponPoint(0.4, 0.2, out)).toBe(true)
+
+    const expected = expectedPoint(subject, -1, 0.4, 0.2)
+    expect(out.x).toBeCloseTo(expected.x, 6)
+    expect(out.y).toBeCloseTo(expected.y, 6)
+  })
+
+  it("returns false and leaves `out` alone with no weapon shown", () => {
+    const subject = build()
+    subject.rig.update(16)
+    const out = { x: 1, y: 2 }
+
+    expect(subject.rig.writeWeaponPoint(0.5, 0.5, out)).toBe(false)
+    expect(subject.rig.writeBeamStart(out)).toBe(false)
+    expect(out).toEqual({ x: 1, y: 2 })
+  })
+
+  it.each(["sword", "bow"] as const)(
+    "writeBeamStart is false for a %s (no beam start)",
+    (weapon) => {
+      const subject = build()
+      subject.rig.setLooks(looksWith({ weapon }))
+      subject.rig.update(16)
+      const out = { x: 1, y: 2 }
+
+      expect(subject.rig.writeBeamStart(out)).toBe(false)
+      // The weapon is shown, so another point of it can still be asked for
+      expect(subject.rig.writeWeaponPoint(0.5, 0.5, out)).toBe(true)
+    }
+  )
+
+  it("creates no game objects when asked repeatedly", () => {
+    const { subject } = staffRig()
+    const spritesBefore = subject.sprites.length
+    const out = { x: 0, y: 0 }
+
+    for (let call = 0; call < 100; call++) subject.rig.writeBeamStart(out)
+
+    expect(subject.sprites).toHaveLength(spritesBefore)
+  })
+})
+
 describe("readAtlasScale", () => {
   it("reads meta.scale from the texture's customData", () => {
     expect(readAtlasScale({ customData: { meta: { scale: 0.1756 } } })).toBe(0.1756)

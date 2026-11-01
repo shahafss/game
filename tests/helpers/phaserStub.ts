@@ -55,6 +55,8 @@ export interface SceneStub {
   }
   textures: {
     exists: ReturnType<typeof vi.fn>
+    /** Feature 018: the frame of a texture; only the source size is modelled. */
+    getFrame: ReturnType<typeof vi.fn>
   }
   make: {
     graphics: ReturnType<typeof vi.fn>
@@ -81,6 +83,7 @@ export interface SceneStub {
   add: {
     container: ReturnType<typeof vi.fn>
     graphics: ReturnType<typeof vi.fn>
+    image: ReturnType<typeof vi.fn>
     particles: ReturnType<typeof vi.fn>
     sprite: ReturnType<typeof vi.fn>
     text: ReturnType<typeof vi.fn>
@@ -193,6 +196,8 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
     time: timeStub,
     textures: {
       exists: vi.fn(() => true),
+      // Feature 018: the source size of the lightning frame (the build output is about 77 x 429).
+      getFrame: vi.fn(() => ({ realWidth: 77, realHeight: 429 })),
     },
     make: {
       graphics: vi.fn(() => createGraphicsStub()),
@@ -229,13 +234,23 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
     add: {
       container: vi.fn(() => ({ add: vi.fn(), setVisible: vi.fn(), destroy: vi.fn() })),
       graphics: vi.fn(() => createGraphicsStub()),
+      // Feature 018: like sprite, the optional 4th argument is the initial frame name.
+      image: vi.fn((_x?: number, _y?: number, _key?: string, frame?: string) => {
+        const image = createSpriteStub(0, 0, stub)
+        image.frameName = frame
+        return image
+      }),
       particles: vi.fn(() => ({
         explode: vi.fn(),
         setDepth: vi.fn().mockReturnThis(),
         setVisible: vi.fn().mockReturnThis(),
         destroy: vi.fn(),
       })),
-      sprite: vi.fn(() => createSpriteStub(0, 0, stub)),
+      sprite: vi.fn((_x?: number, _y?: number, _key?: string, frame?: string) => {
+        const sprite = createSpriteStub(0, 0, stub)
+        sprite.frameName = frame
+        return sprite
+      }),
       text: vi.fn(() => ({ setText: vi.fn(), destroy: vi.fn(), setVisible: vi.fn() })),
     },
     cameras: {
@@ -281,6 +296,14 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
   y,
   scaleX: 1,
   scaleY: 1,
+  // Feature 018: the state the effect system sets (rotation, alpha, depth, origin, frame, blend).
+  rotation: 0,
+  alpha: 1,
+  depth: 0,
+  originX: 0.5,
+  originY: 0.5,
+  blendMode: 0,
+  frameName: undefined as string | undefined,
   active: true,
   visible: true,
   scene,
@@ -302,11 +325,34 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
     this.scaleY = sy ?? sx
     return this
   }),
-  setDepth: vi.fn().mockReturnThis(),
+  setDepth: vi.fn(function (this: { depth: number }, value: number) {
+    this.depth = value
+    return this
+  }),
   setTint: vi.fn().mockReturnThis(),
   setTexture: vi.fn().mockReturnThis(),
   clearTint: vi.fn().mockReturnThis(),
-  setAlpha: vi.fn().mockReturnThis(),
+  setAlpha: vi.fn(function (this: { alpha: number }, value: number) {
+    this.alpha = value
+    return this
+  }),
+  setRotation: vi.fn(function (this: { rotation: number }, value: number) {
+    this.rotation = value
+    return this
+  }),
+  setOrigin: vi.fn(function (this: { originX: number; originY: number }, ox: number, oy?: number) {
+    this.originX = ox
+    this.originY = oy ?? ox
+    return this
+  }),
+  setFrame: vi.fn(function (this: { frameName: string | undefined }, name: string) {
+    this.frameName = name
+    return this
+  }),
+  setBlendMode: vi.fn(function (this: { blendMode: number }, mode: number) {
+    this.blendMode = mode
+    return this
+  }),
   setVelocity: vi.fn().mockReturnThis(),
   setDataEnabled: vi.fn().mockReturnThis(),
   setData: vi.fn().mockReturnThis(),
@@ -350,6 +396,8 @@ export interface PlayerStub {
   playAttack: ReturnType<typeof vi.fn>
   getAimDirection: ReturnType<typeof vi.fn>
   takeDamage: ReturnType<typeof vi.fn>
+  // Feature 018: writes the beam start into `out`; false = the hero holds no weapon with one
+  writeBeamStart: ReturnType<typeof vi.fn>
 }
 
 export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStub => {
@@ -372,6 +420,7 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     playAttack: vi.fn(),
     getAimDirection: vi.fn(() => ({ x: 1, y: 0 })),
     takeDamage: vi.fn(),
+    writeBeamStart: vi.fn(() => false),
   }
   return { ...base, ...overrides }
 }

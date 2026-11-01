@@ -299,3 +299,22 @@ export function placeWeapon(
   out.scaleY = scale
   out.alpha = alpha
 }
+
+// Writes the position of the image point (u, v) of the weapon (0-1, y from the top) into `out`, in
+// the frame the weapon's transform is in (feature 018, research R4). `transform` is the weapon's
+// drawn transform (position, angle in radians, scale incl. a negative scaleX for flipX); the
+// sprite origin is the handle point. Allocates nothing.
+export function weaponImagePointToParts(
+  transform: Pick<PartTransform, "x" | "y" | "angle" | "scaleX" | "scaleY">,
+  art: Pick<WeaponArt, "handleX" | "handleY">,
+  u: number,
+  v: number,
+  out: { x: number; y: number }
+): void {
+  const localX = (u - art.handleX) * WEAPON_IMAGE_PX * transform.scaleX
+  const localY = (v - art.handleY) * WEAPON_IMAGE_PX * transform.scaleY
+  const cosine = Math.cos(transform.angle)
+  const sine = Math.sin(transform.angle)
+  out.x = transform.x + localX * cosine - localY * sine
+  out.y = transform.y + localX * sine + localY * cosine
+}

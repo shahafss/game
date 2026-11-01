@@ -1,16 +1,11 @@
-import type * as Phaser from "phaser"
-import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
+import type { AttackContext, AttackStrategy, BeamAnchor } from "@/game/systems/attacks/AttackStrategy"
 import { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { Targetable } from "@/game/systems/CombatSystem"
 import type { WeaponType } from "@/types/item"
 import { nearestTarget } from "@/game/util/math"
 
-const BOLT_TINT = 0xb37bff
-const BOLT_DEPTH = 12
-const BOLT_DURATION_MS = 180
-const BOLT_THICKNESS = 4
-const HALO_RADIUS = 22
+const NO_BOSSES: readonly Targetable[] = []
 
 /**
  * STAFF archetype — instant-hit lightning. No projectiles are spawned;
@@ -20,20 +15,42 @@ const HALO_RADIUS = 22
  * struck enemy to the next-closest alive enemy that has not been hit yet.
  * Chain reach uses a fixed multiple of `stats.range` so a +count synergy
  * can't accidentally span the whole map.
+ *
+ * The bolts are shown by `ctx.lightning` (feature 018): this strategy creates no game objects and
+ * no tweens. Its working collections are members, cleared at the start of each call, so an attack
+ * allocates nothing (Principle V).
  */
 export class HitscanLightning implements AttackStrategy {
   readonly weaponType: WeaponType = "staff"
 
+  private readonly hitSet = new Set<Targetable>()
+  private readonly killedEnemies: Enemy[] = []
+  private readonly killedBosses: Boss[] = []
+  // The hero's position, the origin of targeting and range.
+  private readonly heroPosition = { x: 0, y: 0 }
+  // Where the first beam starts: the staff's crystal as drawn (feature 018).
+  private readonly beamStart = { x: 0, y: 0 }
+
   execute(ctx: AttackContext): void {
-    const { scene, player, enemies, bosses, stats, onEnemyKilled, onBossKilled, onDamageDealt } =
-      ctx
-    const origin = player.getWorldPosition()
+    const {
+      player,
+      enemies,
+      bosses,
+      stats,
+      onEnemyKilled,
+      onBossKilled,
+      onDamageDealt,
+      lightning,
+    } = ctx
+    const origin = this.heroPosition
+    origin.x = player.container.x
+    origin.y = player.container.y
     const rangeSq = stats.range * stats.range
 
     const firstTarget = nearestTarget<Targetable>(
       origin,
       enemies.all,
-      bosses?.allBosses ?? [],
+      bosses?.allBosses ?? NO_BOSSES,
       rangeSq
     )
     if (!firstTarget) return
@@ -44,15 +61,28 @@ export class HitscanLightning implements AttackStrategy {
       Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))
     )
 
-    const killedEnemies: Enemy[] = []
-    const killedBosses: Boss[] = []
-    const hitSet = new Set<Targetable>()
-    let from = origin
+    const killedEnemies = this.killedEnemies
+    const killedBosses = this.killedBosses
+    const hitSet = this.hitSet
+    killedEnemies.length = 0
+    killedBosses.length = 0
+    hitSet.clear()
+    // Where the current bolt starts: the staff's crystal (the hero's position when the held
+    // weapon has no beam start point), then the previous target. Targeting stays at the hero.
+    let fromX = origin.x
+    let fromY = origin.y
+    // Only the first beam follows the staff, and only when its start was found
+    let anchor: BeamAnchor | undefined
+    if (lightning && player.writeBeamStart(this.beamStart)) {
+      fromX = this.beamStart.x
+      fromY = this.beamStart.y
+      anchor = player
+    }
     let target: Targetable | null = firstTarget
     const chainReachSq = stats.range * 0.7 * (stats.range * 0.7)
 
     const totalBolts = Math.max(1, stats.count)
-    for (let i = 0; i < totalBolts; i++) {
+    for (let boltIndex = 0; boltIndex < totalBolts; boltIndex++) {
       if (!target) break
       hitSet.add(target)
 
@@ -62,65 +92,48 @@ export class HitscanLightning implements AttackStrategy {
         const boss = target as Boss
         if (boss.applyDamage(damage)) killedBosses.push(boss)
       }
-      onDamageDealt?.(target.sprite.x, target.sprite.y, damage, crit)
+      const targetX = target.sprite.x
+      const targetY = target.sprite.y
+      onDamageDealt?.(targetX, targetY, damage, crit)
 
-      this.playBoltVfx(scene, from.x, from.y, target.sprite.x, target.sprite.y)
+      lightning?.playBeam(fromX, fromY, targetX, targetY, anchor)
+      anchor = undefined
+      lightning?.playHalo(targetX, targetY)
 
-      from = { x: target.sprite.x, y: target.sprite.y }
+      fromX = targetX
+      fromY = targetY
       // Chain hops to enemies only — bosses are too rare to chain to/through.
-      target = pickNextChainTarget(from, enemies.all, hitSet, chainReachSq)
+      target = pickNextChainTarget(fromX, fromY, enemies.all, hitSet, chainReachSq)
     }
 
     player.playAttack()
 
-    for (const e of killedEnemies) onEnemyKilled(e)
-    for (const b of killedBosses) onBossKilled(b)
-  }
-
-  private playBoltVfx(scene: Phaser.Scene, x1: number, y1: number, x2: number, y2: number): void {
-    const g = scene.add.graphics()
-    g.setDepth(BOLT_DEPTH)
-
-    g.lineStyle(BOLT_THICKNESS + 4, BOLT_TINT, 0.35)
-    g.lineBetween(x1, y1, x2, y2)
-    g.lineStyle(BOLT_THICKNESS, 0xffffff, 1)
-    g.lineBetween(x1, y1, x2, y2)
-
-    g.fillStyle(BOLT_TINT, 0.45)
-    g.fillCircle(x2, y2, HALO_RADIUS)
-    g.fillStyle(0xffffff, 0.7)
-    g.fillCircle(x2, y2, HALO_RADIUS * 0.45)
-
-    scene.tweens.add({
-      targets: g,
-      alpha: 0,
-      duration: BOLT_DURATION_MS,
-      ease: "Power2.Out",
-      onComplete: () => g.destroy(),
-    })
+    for (let index = 0; index < killedEnemies.length; index++) onEnemyKilled(killedEnemies[index])
+    for (let index = 0; index < killedBosses.length; index++) onBossKilled(killedBosses[index])
   }
 }
 
-const isEnemy = (t: Targetable): t is Enemy => t instanceof Enemy
+const isEnemy = (target: Targetable): target is Enemy => target instanceof Enemy
 
 const pickNextChainTarget = (
-  from: { x: number; y: number },
+  fromX: number,
+  fromY: number,
   candidates: readonly Enemy[],
   exclude: ReadonlySet<Targetable>,
   maxRangeSq: number
 ): Enemy | null => {
   let best: Enemy | null = null
   let bestDistSq = maxRangeSq
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i]
-    if (!c.alive) continue
-    if (exclude.has(c)) continue
-    const dx = c.sprite.x - from.x
-    const dy = c.sprite.y - from.y
-    const d = dx * dx + dy * dy
-    if (d < bestDistSq) {
-      bestDistSq = d
-      best = c
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index]
+    if (!candidate.alive) continue
+    if (exclude.has(candidate)) continue
+    const offsetX = candidate.sprite.x - fromX
+    const offsetY = candidate.sprite.y - fromY
+    const distSq = offsetX * offsetX + offsetY * offsetY
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq
+      best = candidate
     }
   }
   return best

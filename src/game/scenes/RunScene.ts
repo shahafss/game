@@ -7,6 +7,7 @@ import type { DebugSpeed, Difficulty } from "@/types/stages"
 import { DEBUG_SPEEDS } from "@/data/stageClock.rules"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ShieldArcPool } from "@/game/pools/ShieldArcPool"
+import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
 import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
 import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
 import { shieldBlocks } from "@/data/enemyBehaviour.rules"
@@ -65,6 +66,9 @@ import {
   rigJsonKey,
   weaponTextureKey,
 } from "@/heroArt/assets"
+
+// ─── Effects art (feature 018): the atlas URLs, resolved by Vite at build time ──
+import { EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS } from "@/game/effects/effectAssets"
 
 import { DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
 
@@ -195,6 +199,8 @@ export class RunScene extends Phaser.Scene {
   private specialSkills!: SpecialSkillSystem
   private victoryCollector!: VictoryCollector
   private basicAttack: BasicAttackSystem | null = null
+  // The staff's lightning beams and halos (feature 018); built in create(), always called as `lightning?.`
+  private lightning: LightningEffectSystem | null = null
   private damageNumbers!: DamageNumberSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
@@ -282,6 +288,11 @@ export class RunScene extends Phaser.Scene {
     }
     if (!this.cache.json.exists(PARTS_JSON_KEY)) {
       this.load.json(PARTS_JSON_KEY, HERO_ART_URLS.parts)
+    }
+
+    // Effects art: the staff's lightning frames (feature 018)
+    if (!this.textures.exists(EFFECTS_ATLAS_KEY)) {
+      this.load.atlas(EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS.image, EFFECTS_ATLAS_URLS.json)
     }
 
     // The held weapons are the game's item PNGs (research R17)
@@ -394,6 +405,7 @@ export class RunScene extends Phaser.Scene {
     this.input$ = new InputAdapter(this)
 
     this.shieldArcs = new ShieldArcPool(this)
+    this.lightning = new LightningEffectSystem(this)
     this.enemies = new EnemyPool(
       this,
       ENEMY_POOL_CAPACITY,
@@ -680,6 +692,7 @@ export class RunScene extends Phaser.Scene {
       onBossKilled: (boss) => this.onBossKilled(boss),
       random: this.runRandom.streams.combat,
       onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
+      lightning: this.lightning ?? undefined,
     })
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
@@ -1116,6 +1129,8 @@ export class RunScene extends Phaser.Scene {
     this.abilities.update(effectiveDelta, this.stageDir.stageTimeMs, this.stageNumber)
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update(simDelta)
+    // Before the attack, so a beam played this frame is first drawn at frame 0 (feature 018)
+    this.lightning?.update(effectiveDelta)
     this.basicAttack?.update(effectiveDelta)
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
@@ -1167,6 +1182,8 @@ export class RunScene extends Phaser.Scene {
    */
   private updateDying(delta: number): void {
     this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX)
+    // Beams in flight at the hero's death finish instead of freezing (feature 018)
+    this.lightning?.update(delta)
     this.dyingRemainingMs -= delta
     if (this.dyingRemainingMs > 0) return
     this.dyingRemainingMs = 0
@@ -1183,6 +1200,7 @@ export class RunScene extends Phaser.Scene {
 
     this.gearDrops.update(delta)
     this.bossDir.update(delta)
+    this.lightning?.update(delta)
     // The final boss's kills and gold still reach the HUD (FR-032).
     this.tickRunCounters(delta)
     this.victoryCollector.update(delta)
@@ -1566,6 +1584,11 @@ export class RunScene extends Phaser.Scene {
       if (this.dyingRemainingMs > 0) return
     }
 
+    // The scene pauses next frame and nothing ticks the effects any more: a beam still playing
+    // (a quit from the pause overlay, a victory) would stay frozen behind the result screen. A
+    // death with a Died clip returned above: the effects keep ticking and finish (feature 018).
+    this.lightning?.clear()
+
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
     // there is no race with the restart path.
@@ -1939,6 +1962,7 @@ export class RunScene extends Phaser.Scene {
     this.xpSystem?.releaseAll()
     this.bossDir?.releaseAll()
     this.gearDrops?.releaseAll()
+    this.lightning?.clear()
 
     // Dispose systems that hold bridge subscriptions of their own.
     this.levelUpDir?.destroy()
