@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from "vitest"
 import { ESLint } from "eslint"
-import { readdirSync, readFileSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 // Tests the import boundary guard in eslint.config.js (Constitution Principle I, feature 004).
@@ -21,6 +21,9 @@ async function guardMessages(filePath: string, importSource: string): Promise<st
 }
 
 const SHARED_FOLDERS = ["src/data", "src/types"]
+// Feature 017: the shared hero art module (Vue and Phaser both use it). It may import npm-free
+// shared files and asset URLs, but no Vue, Phaser, game, component, composable or API code.
+const HERO_ART_FOLDER = "src/heroArt"
 const IMPORT_SOURCE_PATTERN = /(?:from\s+|import\s+|import\(\s*)["']([^"']+)["']/g
 
 function sourceFilesIn(folder: string): string[] {
@@ -118,6 +121,23 @@ const FORBIDDEN_CASES: GuardCase[] = [
   { filePath: "src/api/foo.ts", importSource: "@/App" },
   { filePath: "src/api/foo.ts", importSource: "../App" },
   { filePath: "src/components/icons/items/Foo.tsx", importSource: "../../../api/client" },
+  // Feature 017: src/heroArt is shared by both sides and stays free of both
+  ...[
+    "vue",
+    "@vue/reactivity",
+    "phaser",
+    "@/game/PhaserBridge",
+    "@/game/entities/Player",
+    "@/components/meta/HomeView",
+    "@/composables/useGameState",
+    "@/api",
+    "@/api/client",
+    "../game/PhaserBridge",
+    "../components/meta/HomeView",
+    "../composables/useGameState",
+    "../api/client",
+    "../App",
+  ].map((importSource) => ({ filePath: "src/heroArt/foo.ts", importSource })),
 ]
 
 const ALLOWED_CASES: GuardCase[] = [
@@ -143,6 +163,17 @@ const ALLOWED_CASES: GuardCase[] = [
   { filePath: "src/api/foo.ts", importSource: "axios" },
   { filePath: "src/composables/useFoo.ts", importSource: "@/api/auth" },
   { filePath: "src/components/meta/Foo.tsx", importSource: "@/data/authValidation" },
+  // Feature 017: what src/heroArt may import, and who may import it
+  { filePath: "src/heroArt/foo.ts", importSource: "@/types/heroArt" },
+  { filePath: "src/heroArt/foo.ts", importSource: "@/data/heroArt.config" },
+  { filePath: "src/heroArt/foo.ts", importSource: "./frames" },
+  // Feature 017: art source change (R19.2): the type-only relative import compose.ts needs
+  { filePath: "src/heroArt/foo.ts", importSource: "../types/heroArt.ts" },
+  { filePath: "src/heroArt/foo.ts", importSource: "../assets/heroes/run-atlas.webp?url" },
+  // Feature 017 T034 (research R17): the weapon images are the item art, a relative asset import
+  { filePath: "src/heroArt/foo.ts", importSource: "../assets/items" },
+  { filePath: "src/game/systems/Foo.ts", importSource: "@/heroArt/frames" },
+  { filePath: "src/components/meta/Foo.tsx", importSource: "@/heroArt/looks" },
 ]
 
 describe("import boundary guard (Constitution I)", () => {
@@ -225,6 +256,65 @@ describe("import boundary guard (Constitution I)", () => {
       },
       30_000
     )
+  })
+
+  // The real hero art folder must keep to the same rule. The folder may not exist yet while the
+  // module is being built, so a missing folder counts as no files.
+  it("has no forbidden import in the real files of src/heroArt", () => {
+    const exists = existsSync(join(process.cwd(), HERO_ART_FOLDER))
+    const violations = (exists ? sourceFilesIn(HERO_ART_FOLDER) : []).flatMap((filePath) =>
+      importSourcesOf(filePath)
+        .filter(
+          (importSource) =>
+            !(
+              importSource.startsWith("./") ||
+              importSource.startsWith("../assets/") ||
+              // Feature 017: art source change (R19.2): compose.ts is imported by the build
+              // script under Node, which cannot resolve "@/", so it imports the pure types file
+              // by relative path (type-only)
+              importSource.startsWith("../types/") ||
+              importSource.startsWith("@/types/") ||
+              importSource.startsWith("@/data/")
+            )
+        )
+        .map((importSource) => `${filePath} imports ${importSource}`)
+    )
+    expect(violations).toEqual([])
+  })
+
+  describe("src/heroArt browser globals", () => {
+    const HERO_ART_GLOBALS = ["window", "document", "localStorage", "navigator"]
+    const HERO_ART_GLOBALS_RULE_ID = "no-restricted-globals"
+
+    it.each(HERO_ART_GLOBALS)(
+      "errors: src/heroArt/foo.ts using %s",
+      async (globalName) => {
+        const [result] = await eslint.lintText(`export const value = typeof ${globalName}\n`, {
+          filePath: "src/heroArt/foo.ts",
+        })
+        const messages = result.messages
+          .filter((message) => message.ruleId === HERO_ART_GLOBALS_RULE_ID)
+          .map((message) => message.message)
+        expect(messages.length).toBeGreaterThan(0)
+        expect(messages.some((message) => message.includes("Constitution I"))).toBe(true)
+      },
+      30_000
+    )
+  })
+
+  it("names the principle in the error message for src/heroArt", async () => {
+    for (const importSource of ["vue", "@/game/PhaserBridge"]) {
+      const messages = await guardMessages("src/heroArt/foo.ts", importSource)
+      expect(messages.length).toBeGreaterThan(0)
+      expect(messages.some((message) => message.includes("Constitution I"))).toBe(true)
+    }
+  })
+
+  it("bans the @/ alias in scripts/ (Node cannot resolve it)", async () => {
+    const messages = await guardMessages("scripts/hero-art/foo.ts", "@/types/heroArt")
+    expect(messages.length).toBeGreaterThan(0)
+    const allowed = await guardMessages("scripts/hero-art/foo.ts", "../../src/types/heroArt.ts")
+    expect(allowed).toEqual([])
   })
 
   it("names the principle in the error message", async () => {

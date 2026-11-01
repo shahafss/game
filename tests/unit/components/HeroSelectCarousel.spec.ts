@@ -6,11 +6,17 @@ import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
 import { clearState, useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { usePlayerActions } from "@/composables/usePlayerActions"
+import { createItem } from "@/data/itemFactory"
+import { toItemId } from "@/types/ids"
 import { playerMessageFor } from "@/data/playerMessages"
 import { HERO_CONFIGS, xpForLevel, xpToNextLevel } from "@/data/heroes.config"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 const sendActionMock = vi.hoisted(() => vi.fn())
 const getPlayerStateMock = vi.hoisted(() => vi.fn())
@@ -67,6 +73,44 @@ const hasNoStatText = (wrapper: VueWrapper): boolean =>
 
 const ratioOf = (wrapper: VueWrapper, testId: string): string | undefined =>
   wrapper.findAll(`[data-testid="${testId}"]`)[0]?.attributes("data-ratio")
+
+// Feature 017 T026 (FR-027): each card shows its hero's portrait with that hero's own equipment;
+// the glyph portraits are gone.
+describe("HeroSelectCarousel portraits", () => {
+  const dexSword = createItem({ id: toItemId("c-sword"), baseId: "dex_sword", rarity: "common" })
+  const dexStaff = createItem({ id: toItemId("c-staff"), baseId: "dex_staff", rarity: "epic" })
+
+  const portraitKeys = (wrapper: VueWrapper, heroId: string): string[] =>
+    wrapper
+      .findAll(`[data-testid="hero-portrait-${heroId}"]`)
+      .map((portrait) => portrait.attributes("data-look-key") ?? "")
+
+  it("holds one portrait per card, three copies per hero", () => {
+    const wrapper = mountCarousel()
+    for (const hero of HERO_CONFIGS) {
+      expect(wrapper.findAll(`[data-testid="hero-portrait-${hero.id}"]`)).toHaveLength(3)
+    }
+  })
+
+  it("shows each hero's own equipment in its portrait", () => {
+    seedPlayerState({
+      inventory: [dexSword, dexStaff],
+      heroEquipment: { warrior: { weapon: dexSword.id }, mage: { weapon: dexStaff.id } },
+    })
+    const wrapper = mountCarousel()
+
+    expect(new Set(portraitKeys(wrapper, "warrior"))).toEqual(
+      new Set(["sword|none|none|none|none"])
+    )
+    expect(new Set(portraitKeys(wrapper, "mage"))).toEqual(new Set(["staff|none|none|none|none"]))
+    expect(new Set(portraitKeys(wrapper, "archer"))).toEqual(new Set(["none|none|none|none|none"]))
+  })
+
+  it("has no glyph portraits left", () => {
+    const wrapper = mountCarousel()
+    for (const glyph of ["⚔", "◆", "⟹"]) expect(wrapper.text()).not.toContain(glyph)
+  })
+})
 
 describe("HeroSelectCarousel at level 1", () => {
   it("shows Lv.1 and an empty XP bar for a hero without XP", () => {
@@ -203,7 +247,9 @@ describe("HeroSelectCarousel selection", () => {
     const wrapper = mountCarousel()
 
     await middleCard(wrapper, "mage").trigger("click")
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="action-notice-hero"]').exists()).toBe(true))
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="action-notice-hero"]').exists()).toBe(true)
+    )
 
     expect(wrapper.get('[data-testid="action-notice-hero"]').text()).toBe(
       playerMessageFor("INVALID_ACTION")
@@ -469,7 +515,9 @@ describe("HeroSelectCarousel snap-back after a refused selection", () => {
     const wrapper = mountCarousel()
 
     await middleCard(wrapper, "archer").trigger("click")
-    await vi.waitFor(() => expect(wrapper.find('[data-testid="action-notice-hero"]').exists()).toBe(true))
+    await vi.waitFor(() =>
+      expect(wrapper.find('[data-testid="action-notice-hero"]').exists()).toBe(true)
+    )
     await flushPromises()
 
     expect(centerHeroId(wrapper)).toBe("warrior")

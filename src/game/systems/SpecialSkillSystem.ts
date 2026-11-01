@@ -397,6 +397,13 @@ export class SpecialSkillSystem {
    *  6. Restore time and tear down targeting state.
    */
   private executeVoidBlink(worldX: number, worldY: number): void {
+    // The run ended (the hero died, the scene keeps running for the Died clip): the world is
+    // stopped. Targeting is torn down so the slow-motion scale and the cooldown hold are released.
+    if (this.disabled) {
+      this.tearDownBlink()
+      return
+    }
+
     const targetX = Phaser.Math.Clamp(worldX, -WORLD_CLAMP, WORLD_CLAMP)
     const targetY = Phaser.Math.Clamp(worldY, -WORLD_CLAMP, WORLD_CLAMP)
 

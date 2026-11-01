@@ -13,6 +13,16 @@ export interface TimerStub {
   remove: ReturnType<typeof vi.fn>
   /** Manually fire the callback as if the delay elapsed. */
   fire: () => void
+  /** Like TimerEvent.reset: takes a new delay and callback (feature 017: death review, W1). */
+  reset: ReturnType<typeof vi.fn>
+}
+
+export interface TimerEventConfigStub {
+  delay: number
+  callback: () => void
+  loop?: boolean
+  callbackScope?: unknown
+  args?: unknown[]
 }
 
 export interface TweenConfigStub {
@@ -35,6 +45,8 @@ export interface SceneStub {
   }
   time: {
     addEvent: ReturnType<typeof vi.fn>
+    /** Feature 017 T059: like Phaser's, the callback runs only when a test fires its timer. */
+    delayedCall: ReturnType<typeof vi.fn>
     __timers: TimerStub[]
     /** Advance all registered timer events by `ms` milliseconds. */
     __tick: (ms: number) => void
@@ -118,24 +130,51 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
   const heldTweens: TweenConfigStub[] = []
 
   const timeStub = {
-    addEvent: vi.fn((cfg: {
-      delay: number
-      callback: () => void
-      loop?: boolean
-      callbackScope?: unknown
-    }) => {
+    // Like Clock.addEvent, it takes a config or an existing timer (feature 017: death review, W1:
+    // the bow reuses its timers). A removed timer never fires, as in Phaser.
+    addEvent: vi.fn((cfgOrTimer: TimerEventConfigStub | TimerStub) => {
+      if ("fire" in cfgOrTimer) {
+        if (!timers.includes(cfgOrTimer)) timers.push(cfgOrTimer)
+        return cfgOrTimer
+      }
+      let callback = cfgOrTimer.callback
       const timer: TimerStub = {
-        delay: cfg.delay,
-        loop: !!cfg.loop,
-        remove: vi.fn(),
-        fire: () => cfg.callback(),
+        delay: cfgOrTimer.delay,
+        loop: !!cfgOrTimer.loop,
+        remove: vi.fn(() => {
+          const index = timers.indexOf(timer)
+          if (index >= 0) timers.splice(index, 1)
+        }),
+        fire: () => callback(),
+        reset: vi.fn((config: TimerEventConfigStub) => {
+          timer.delay = config.delay
+          timer.loop = !!config.loop
+          callback = config.callback
+          return timer
+        }),
+      }
+      timers.push(timer)
+      return timer
+    }),
+    delayedCall: vi.fn((delay: number, callback: () => void) => {
+      // Like Phaser's TimerEvent.remove: a removed timer never fires, so a test can cancel one.
+      const timer: TimerStub = {
+        delay,
+        loop: false,
+        remove: vi.fn(() => {
+          const index = timers.indexOf(timer)
+          if (index >= 0) timers.splice(index, 1)
+        }),
+        fire: () => callback(),
+        reset: vi.fn(),
       }
       timers.push(timer)
       return timer
     }),
     __timers: timers,
     __tick: (ms: number) => {
-      timers.forEach((t) => {
+      // A copy: a timer may remove itself or another one while it fires.
+      timers.slice().forEach((t) => {
         if (t.delay <= ms) t.fire()
       })
     },

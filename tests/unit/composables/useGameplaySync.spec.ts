@@ -61,6 +61,8 @@ const makeRunEnded = (overrides: Partial<RunEndedPayload> = {}): RunEndedPayload
   stageId: null,
   killGold: 0,
   rewards: { currency: {}, items: [], xp: 0 },
+  // feature 017: US5 death (T027): the payload carries the delay before the result screen
+  deathAnimMs: 0,
   ...overrides,
 })
 

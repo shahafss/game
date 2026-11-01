@@ -107,6 +107,21 @@ describe("DevControls", () => {
     expect(button.text()).toContain("ON")
   })
 
+  // feature 017: US5 death (T028): a button next to Invulnerable sets the hero's HP to 0
+  it("sends the kill hero command from a button next to Invulnerable", async () => {
+    const panel = await mountPanel()
+    const killSpy = spyOnBridge("cmd:debug-kill-hero")
+    const button = panel.get('[data-testid="dev-kill-hero"]')
+    const invulnerable = panel.get('[data-testid="dev-invulnerable"]')
+    expect(button.text()).toContain("Kill hero")
+    expect(invulnerable.element.nextElementSibling).toBe(button.element)
+
+    await button.trigger("click")
+
+    expect(killSpy).toHaveBeenCalledTimes(1)
+    expect(killSpy).toHaveBeenCalledWith({})
+  })
+
   it("sends the spawn crowd command with ENEMY_CAP", async () => {
     const panel = await mountPanel()
     const crowdSpy = spyOnBridge("cmd:debug-spawn-crowd")

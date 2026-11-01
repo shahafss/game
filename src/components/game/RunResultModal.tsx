@@ -1,4 +1,4 @@
-import { defineComponent, ref, watch } from "vue"
+import { defineComponent, onBeforeUnmount, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
@@ -22,7 +22,8 @@ import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 /**
  * RunResultModal — full-screen post-run summary.
  *
- * Shows itself when `useRunSync` publishes a new `lastRunResult`. While the end report is on its
+ * Shows itself when `useRunSync` publishes a new `lastRunResult`, `revealDelayMs` later (after a
+ * death the hero's fall plays first, feature 017; 0 for a quit or a victory). While the end report is on its
  * way it says "Saving your results…"; once the server answers it displays the server's numbers
  * (`RunResultDto`):
  *   - Time survived badge, level-up and unlocked stages
@@ -40,10 +41,30 @@ export const RunResultModal = defineComponent({
     const { lastRunResult } = useRunSync()
     const visible = ref(false)
 
+    // The reveal timer of the newest result; the saving -> saved change keeps its seq, so it does
+    // not restart it.
+    let revealTimer: ReturnType<typeof setTimeout> | null = null
+    const clearRevealTimer = (): void => {
+      if (revealTimer === null) return
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
+
     watch(lastRunResult, (result, previous) => {
       if (result === null || result.seq === previous?.seq) return
-      visible.value = true
+      clearRevealTimer()
+      if (result.revealDelayMs <= 0) {
+        visible.value = true
+        return
+      }
+      visible.value = false
+      revealTimer = setTimeout(() => {
+        revealTimer = null
+        visible.value = true
+      }, result.revealDelayMs)
     })
+
+    onBeforeUnmount(clearRevealTimer)
 
     const handleContinue = (): void => {
       visible.value = false

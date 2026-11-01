@@ -36,6 +36,8 @@ const publishResult = (victory: boolean): void => {
     kills: 0,
     phase: "saving",
     victory,
+    // feature 017: US5 death (T027): the published result carries the screen's delay
+    revealDelayMs: 0,
     result: null,
   }
 }

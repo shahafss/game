@@ -2,6 +2,7 @@ import type { EquipSlot, Item } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { getGlowStep } from "@/styles/tokens"
 import { heroAuraStepFor } from "@/data/heroAura.rules"
+import { lookForItem } from "@/heroArt/looks"
 
 // Pure and Phaser-free so it can be unit-tested. `Player.updateAppearance` calls it on state
 // changes only, never per frame.
@@ -12,16 +13,12 @@ export interface EquippedSnapshot {
 }
 
 /**
- * The items that drive the hero's visual layers. Amulet, ring and gloves have no layer, so they
- * do not appear here.
+ * The items the weapon swing and the outline need. The gear shown on the rig comes from
+ * `heroLooks` (feature 017), so only the weapon and the armor appear here.
  */
 export interface AppearanceItems {
   weapon: Item | null
   armor: Item | null
-  /** The helmet slot drives the head layer. */
-  head: Item | null
-  /** The boots slot drives the boots layer. */
-  boots: Item | null
 }
 
 const lookupEquipped = (inventory: readonly Item[], id: ItemId | undefined): Item | null => {
@@ -35,21 +32,24 @@ const lookupEquipped = (inventory: readonly Item[], id: ItemId | undefined): Ite
 export const resolveAppearanceItems = (snapshot: EquippedSnapshot): AppearanceItems => ({
   weapon: lookupEquipped(snapshot.inventory, snapshot.equipped.weapon),
   armor: lookupEquipped(snapshot.inventory, snapshot.equipped.armor),
-  head: lookupEquipped(snapshot.inventory, snapshot.equipped.helmet),
-  boots: lookupEquipped(snapshot.inventory, snapshot.equipped.boots),
 })
 
 const glowStepOf = (item: Item | null): number => getGlowStep(item?.level ?? 0)?.level ?? 0
 
 /**
- * Dirty key of the weapon and armor outline (research R12): empty when neither item glows, else
- * both glow steps. It ignores item ids, so `Player` rebuilds the filters only when a step
- * changes.
+ * Dirty key of the weapon and armor outline (research R12, R17): empty when neither item glows,
+ * else both glow steps, with the weapon type while the weapon glows (`w:bow:9|a:0`). It ignores
+ * item ids, so `Player` rebuilds the filters only when a step or the weapon type changes.
  */
 export const heroItemGlowKey = (weapon: Item | null, armor: Item | null): string => {
   const weaponStep = glowStepOf(weapon)
   const armorStep = glowStepOf(armor)
-  return weaponStep === 0 && armorStep === 0 ? "" : `w:${weaponStep}|a:${armorStep}`
+  if (weaponStep === 0 && armorStep === 0) return ""
+  const weaponPart =
+    weapon !== null && weaponStep > 0
+      ? `${lookForItem(weapon.baseId, weapon.rarity) ?? "none"}:${weaponStep}`
+      : `${weaponStep}`
+  return `w:${weaponPart}|a:${armorStep}`
 }
 
 /**

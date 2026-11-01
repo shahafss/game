@@ -50,6 +50,8 @@ export class BasicAttackSystem {
   private readonly stats: BasicAttackStats
   private readonly weaponType: WeaponType
   private cooldownAccMs = 0
+  private disabled = false
+  private readonly isDisabledFn = (): boolean => this.disabled
 
   constructor(weaponInfo: EquippedWeaponInfo, ctx: BasicAttackContext) {
     this.ctx = ctx
@@ -69,6 +71,7 @@ export class BasicAttackSystem {
   }
 
   update(deltaMs: number): void {
+    if (this.disabled) return
     const { player } = this.ctx
     this.cooldownAccMs += deltaMs
     const effective = this.stats.cooldownMs / Math.max(0.1, player.attackSpeed)
@@ -91,8 +94,23 @@ export class BasicAttackSystem {
       onEnemyKilled: this.ctx.onEnemyKilled,
       onBossKilled: this.ctx.onBossKilled,
       onDamageDealt: this.ctx.onDamageDealt,
+      isDisabled: this.isDisabledFn,
     }
     this.strategy.execute(attackCtx)
+  }
+
+  /**
+   * Removes the strategy's deferred releases (the bow's queued arrows). Combat ended: a queued
+   * shot must not fire in a scene that no longer updates projectiles.
+   */
+  cancelPending(): void {
+    this.strategy.cancelPending?.()
+  }
+
+  /** Combat is over (victory, death): cancels what is queued and starts no further attack. */
+  disable(): void {
+    this.disabled = true
+    this.cancelPending()
   }
 
   reset(): void {

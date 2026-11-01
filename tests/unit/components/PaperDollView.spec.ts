@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { PaperDollView } from "@/components/meta/PaperDollView"
+import { HERO_NAME_BANNER_HEIGHT, PaperDollView } from "@/components/meta/PaperDollView"
 import { useGameState } from "@/composables/useGameState"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
@@ -73,6 +73,68 @@ describe("PaperDollView", () => {
     expect(mountedWrapper.text()).toContain("Mage")
     expect(mountedWrapper.text()).not.toContain("Warrior")
     expect(hasEmptyWeaponSlot(mountedWrapper)).toBe(true)
+  })
+})
+
+// Feature 017 T025 (research R12, R16, FR-026): the hero picture is one HeroRigCanvas fed with the
+// shown hero's inventory and equipment. The SVG paper doll and its parts are gone.
+describe("PaperDollView hero canvas", () => {
+  const rigCanvas = (wrapper: VueWrapper) => wrapper.findAll('[data-testid="hero-rig-canvas"]')
+
+  it("holds one hero canvas with the shown hero's id and looks", () => {
+    const dexSword = createItem({
+      id: toItemId("dex-sword-1"),
+      baseId: "dex_sword",
+      rarity: "common",
+    })
+    seedPlayerState({
+      inventory: [dexSword],
+      heroEquipment: { warrior: { weapon: dexSword.id } },
+    })
+    mountedWrapper = mount(PaperDollView)
+
+    const canvases = rigCanvas(mountedWrapper)
+    expect(canvases).toHaveLength(1)
+    expect(canvases[0].attributes("data-hero")).toBe("warrior")
+    expect(canvases[0].attributes("data-look-weapon")).toBe("sword")
+    expect(canvases[0].attributes("data-look-armor")).toBe("none")
+  })
+
+  it("switches the canvas to the browsed hero's id and looks", async () => {
+    seedPlayerState({
+      inventory: [sword],
+      heroEquipment: { warrior: { weapon: sword.id } },
+      activeRunRef: RUN_ON_OTHER_DEVICE,
+    })
+    mountedWrapper = mount(PaperDollView)
+
+    useGameState().browseHero("mage")
+    await flushPromises()
+
+    const canvases = rigCanvas(mountedWrapper)
+    expect(canvases).toHaveLength(1)
+    expect(canvases[0].attributes("data-hero")).toBe("mage")
+    expect(canvases[0].attributes("data-look-weapon")).toBe("none")
+  })
+
+  // Feature 017 T038 (research R17, plan review W4): happy-dom has no layout, so the style values
+  // are asserted. The hero's box ends above the name banner: the composite's bottom inset is the
+  // banner's height, from one shared constant.
+  it("keeps the whole hero above the name banner through one shared height", () => {
+    mountedWrapper = mount(PaperDollView)
+
+    const composite = mountedWrapper.get('[data-testid="hero-composite"]')
+    const banner = mountedWrapper.get('[data-testid="hero-name-banner"]')
+    expect(HERO_NAME_BANNER_HEIGHT).toMatch(/rem$/)
+    expect((composite.element as HTMLElement).style.paddingBottom).toBe(HERO_NAME_BANNER_HEIGHT)
+    expect((banner.element as HTMLElement).style.height).toBe(HERO_NAME_BANNER_HEIGHT)
+  })
+
+  it("has no SVG paper doll parts left", () => {
+    mountedWrapper = mount(PaperDollView)
+
+    expect(mountedWrapper.find("[data-part-type]").exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="hero-item-glow"]').exists()).toBe(false)
   })
 })
 

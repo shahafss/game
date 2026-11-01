@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest"
-import { cache } from "@emotion/css"
 import {
   ANVIL_FLASH_NEUTRAL,
   AURA_STEPS,
@@ -8,7 +7,6 @@ import {
   getAuraStep,
   getGlowStep,
   getGlowStyle,
-  getHeroItemGlowStyle,
 } from "@/styles/tokens"
 
 // Feature 010 T011 (FR-011, research R7, contracts/visuals.md "Glow steps"): one glow step per
@@ -134,38 +132,8 @@ describe("GLOW_STEPS outline values", () => {
   })
 })
 
-describe("getHeroItemGlowStyle", () => {
-  const registeredStyle = (className: string): string =>
-    (cache.registered[className] ?? "").replace(/\s+/g, "")
-
-  it("is the empty class from 0 to 5", () => {
-    for (const level of [0, 1, 2, 3, 4, 5]) expect(getHeroItemGlowStyle(level)).toBe("")
-  })
-
-  it("returns one class per step from 6 to 15, the same on repeated calls", () => {
-    const classes = LEVELS.map((level) => getHeroItemGlowStyle(level))
-    for (const className of classes) expect(className).not.toBe("")
-    expect(new Set(classes).size).toBe(LEVELS.length)
-    for (const level of LEVELS) {
-      expect(getHeroItemGlowStyle(level)).toBe(getHeroItemGlowStyle(level))
-    }
-    expect(getHeroItemGlowStyle(16)).toBe(getHeroItemGlowStyle(15))
-  })
-
-  it("is a drop-shadow in the step colour, sized by the step's outline radius", () => {
-    for (const level of LEVELS) {
-      const step = getGlowStep(level)
-      const style = registeredStyle(getHeroItemGlowStyle(level))
-      expect(style, `+${level}`).toContain("drop-shadow(00")
-      expect(style, `+${level}`).toContain(step?.color ?? "")
-      expect(style, `+${level}`).toContain(`${step?.outlineRem}rem`)
-    }
-  })
-
-  it("is its own class, distinct from the lobby tile glow", () => {
-    expect(getHeroItemGlowStyle(8)).not.toBe(getGlowStyle(8))
-  })
-})
+// Feature 017 T025: getHeroItemGlowStyle (the CSS drop-shadow outline of the SVG paper doll) was
+// removed; the Character screen draws the outline on its canvas (heroCanvasDraw.spec.ts).
 
 describe("getAnvilFlashColor", () => {
   it("is the neutral parchment colour up to +5 and the step colour from +6", () => {

@@ -12,8 +12,11 @@ import type { BasicAttackStats } from "@/data/basicAttack.config"
 /**
  * Per-frame execution context handed to every {@link AttackStrategy}.
  *
- * The context is owned by {@link BasicAttackSystem} and reused across ticks —
- * strategies must not retain references between calls. Mutating `stats` is
+ * The context is owned by {@link BasicAttackSystem}. Strategies must not retain references to it
+ * between calls, with one exception: a deferred release (the bow's arrows leave after the kick's
+ * delay) may keep the context in its timer callback, provided the strategy implements
+ * {@link AttackStrategy.cancelPending} so the owner can remove the timer when combat ends, and the
+ * callback checks {@link AttackContext.isDisabled} before it acts. Mutating `stats` is
  * allowed only via `applySynergy()` on the owning system; per-frame logic
  * should treat the block as read-only.
  */
@@ -37,6 +40,11 @@ export interface AttackContext {
    * hits) handle the spawn there instead.
    */
   readonly onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
+  /**
+   * True once the owning system was disabled (combat ended). A deferred release that finds it set
+   * must do nothing, even if its timer could not be removed.
+   */
+  readonly isDisabled?: () => boolean
 }
 
 /**
@@ -51,4 +59,9 @@ export interface AttackStrategy {
   readonly weaponType: WeaponType
   /** Fired by BasicAttackSystem when the cooldown timer expires. */
   execute(ctx: AttackContext): void
+  /**
+   * Removes any deferred release this strategy queued (a timer on the scene clock). Called when
+   * combat ends: victory, or the hero's death.
+   */
+  cancelPending?(): void
 }

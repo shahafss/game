@@ -4,10 +4,7 @@ import {
   HeroItemGlow,
   ITEM_GLOW_DISTANCE,
   ITEM_GLOW_QUALITY,
-  WEAPON_SPRITE_SCALE,
-  buildArmorGlowContainer,
 } from "@/game/entities/player/HeroItemGlow"
-import type { PlayerLayer } from "@/game/entities/player/PlayerLayers"
 import { getGlowStep } from "@/styles/tokens"
 
 // Feature 010 T019 (FR-011, research R12): the weapon sprite and the armor sub-container get a
@@ -28,9 +25,11 @@ interface MockTween {
 
 interface MockTarget {
   name: string
-  filters: { internal: { addGlow: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> } } | null
+  filters: {
+    internal: { addGlow: ReturnType<typeof vi.fn>; remove: ReturnType<typeof vi.fn> }
+  } | null
   enableFilters: ReturnType<typeof vi.fn>
-  setSize: ReturnType<typeof vi.fn>
+  setVisible: ReturnType<typeof vi.fn>
 }
 
 interface Rig {
@@ -77,8 +76,8 @@ const createRig = (options: { filtersAvailable?: boolean } = {}): Rig => {
         }
         return target
       }),
-      setSize: vi.fn(() => {
-        calls.push(`${name}.setSize`)
+      setVisible: vi.fn((visible: boolean) => {
+        calls.push(`${name}.setVisible(${visible})`)
       }),
     }
     return target
@@ -88,7 +87,6 @@ const createRig = (options: { filtersAvailable?: boolean } = {}): Rig => {
   const armor = createTarget("armor")
 
   const scene = {
-    add: { container: vi.fn(() => armor) },
     tweens: {
       add: vi.fn((config: MockTween["config"]) => {
         const tween: MockTween = {
@@ -110,11 +108,17 @@ const createRig = (options: { filtersAvailable?: boolean } = {}): Rig => {
   return { calls, addedFilters, tweens, weapon, armor, scene }
 }
 
+// Feature 017 T037 (research R17): the weapon's base scale (heightPx / 256) undoes in the Glow
+// scale. It is read through a getter at each rebuild because it changes with the weapon type.
+let weaponBaseScale = 0.5
+const WEAPON_BASE_SCALE = 0.5
+
 const createGlow = (rig: Rig): HeroItemGlow =>
   new HeroItemGlow(
     rig.scene,
     rig.weapon as unknown as Phaser.GameObjects.Sprite,
-    rig.armor as unknown as Phaser.GameObjects.Container
+    rig.armor as unknown as Phaser.GameObjects.Container,
+    () => weaponBaseScale
   )
 
 const addGlowArgsOf = (target: MockTarget, callIndex = 0): unknown[] =>
@@ -124,6 +128,7 @@ describe("HeroItemGlow", () => {
   let rig: Rig
 
   beforeEach(() => {
+    weaponBaseScale = WEAPON_BASE_SCALE
     rig = createRig()
   })
 
@@ -147,11 +152,13 @@ describe("HeroItemGlow", () => {
     expect(rig.armor.filters?.internal.addGlow).toHaveBeenCalledTimes(1)
     const weaponStep = getGlowStep(13)
     const armorStep = getGlowStep(8)
+    expect(addGlowArgsOf(rig.weapon)[4], "weapon knockout").toBe(false)
+    expect(addGlowArgsOf(rig.armor)[4], "armor knockout").toBe(true)
     expect(addGlowArgsOf(rig.weapon)).toEqual([
       weaponStep?.phaserColor,
       weaponStep?.outlineStrengthMin,
       0,
-      1 / WEAPON_SPRITE_SCALE,
+      1 / WEAPON_BASE_SCALE,
       false,
       ITEM_GLOW_QUALITY,
       ITEM_GLOW_DISTANCE,
@@ -161,7 +168,7 @@ describe("HeroItemGlow", () => {
       armorStep?.outlineStrengthMin,
       0,
       1,
-      false,
+      true, // knockout: only the outline of the glow copy is drawn, never the copy itself
       ITEM_GLOW_QUALITY,
       ITEM_GLOW_DISTANCE,
     ])
@@ -170,7 +177,6 @@ describe("HeroItemGlow", () => {
   it("uses quality 6 and distance 10", () => {
     expect(ITEM_GLOW_QUALITY).toBe(6)
     expect(ITEM_GLOW_DISTANCE).toBe(10)
-    expect(WEAPON_SPRITE_SCALE).toBe(0.3)
   })
 
   it("clears the padding override of each filter right after adding it", () => {
@@ -284,46 +290,104 @@ describe("HeroItemGlow", () => {
   })
 })
 
-describe("buildArmorGlowContainer", () => {
-  const armorLayerWithChildren = (): PlayerLayer => {
-    const chest = { width: 20, height: 14, __baseX: 0, __baseY: -2 }
-    const pauldron = { width: 12, height: 6, __baseX: 10, __baseY: -6 }
-    return { children: [chest, pauldron], restX: 0, restY: 0 } as unknown as PlayerLayer
-  }
+describe("weapon glow scale and filter count (feature 017, research R11)", () => {
+  it("is 1 / the constant weapon base scale it was built with, not a fixed constant", () => {
+    for (const baseScale of [0.25, 0.5, 0.8]) {
+      const rig = createRig()
+      new HeroItemGlow(
+        rig.scene,
+        rig.weapon as unknown as Phaser.GameObjects.Sprite,
+        rig.armor as unknown as Phaser.GameObjects.Container,
+        () => baseScale
+      ).apply(9, 0)
 
-  it("holds the armor primitives and is sized, symmetric about its origin, around them", () => {
-    const rig = createRig()
-
-    const container = buildArmorGlowContainer(rig.scene, armorLayerWithChildren())
-
-    expect(container).toBe(rig.armor)
-    const addCall = (rig.scene.add.container as unknown as ReturnType<typeof vi.fn>).mock.calls[0]
-    expect(addCall[0]).toBe(0)
-    expect(addCall[1]).toBe(0)
-    expect(addCall[2]).toHaveLength(2)
-    const [width, height] = rig.armor.setSize.mock.calls[0]
-    // The right pauldron reaches x = 10 + 6 = 16, the chest reaches y = -2 - 7 = -9 and the
-    // pauldron y = -6 + 3 = -3 / -9; the box must hold them plus the stroke and the bob.
-    expect(width).toBeGreaterThanOrEqual(2 * 16)
-    expect(height).toBeGreaterThanOrEqual(2 * 9)
-    expect(width).toBeLessThan(60)
-    expect(height).toBeLessThan(60)
+      expect(addGlowArgsOf(rig.weapon)[3]).toBeCloseTo(1 / baseScale, 10)
+    }
   })
 
-  it("sizes the container before any filter is enabled on it", () => {
+  it("reads the base scale through the getter at each rebuild, never at construction", () => {
     const rig = createRig()
-    const container = buildArmorGlowContainer(rig.scene, armorLayerWithChildren())
+    let current = 0.5
+    const reads = vi.fn(() => current)
     const glow = new HeroItemGlow(
       rig.scene,
       rig.weapon as unknown as Phaser.GameObjects.Sprite,
-      container
+      rig.armor as unknown as Phaser.GameObjects.Container,
+      reads
     )
+    expect(reads).not.toHaveBeenCalled()
+
+    glow.apply(9, 0)
+    expect(addGlowArgsOf(rig.weapon, 0)[3]).toBeCloseTo(2, 10)
+
+    // A sword -> bow swap at the same step: the rebuild uses the new weapon's base scale
+    current = 0.25
+    glow.apply(9, 0)
+    expect(addGlowArgsOf(rig.weapon, 1)[3]).toBeCloseTo(4, 10)
+  })
+
+  it("never reads the live weapon scale (the staff pulse changes it)", () => {
+    const rig = createRig()
+    const weapon = rig.weapon as unknown as { scaleX: number; scaleY: number }
+    Object.defineProperty(weapon, "scaleX", {
+      get: () => {
+        throw new Error("live scaleX read")
+      },
+    })
+    Object.defineProperty(weapon, "scaleY", {
+      get: () => {
+        throw new Error("live scaleY read")
+      },
+    })
+
+    expect(() => createGlow(rig).apply(9, 0)).not.toThrow()
+  })
+
+  it("adds at most 2 Glow filters, one per item, however often the glow is rebuilt", () => {
+    const rig = createRig()
+    const glow = createGlow(rig)
 
     glow.apply(15, 15)
+    expect(rig.addedFilters).toHaveLength(2)
+    glow.apply(6, 9)
+    // Every rebuild removes the old two before adding the new two
+    expect(rig.addedFilters).toHaveLength(4)
+    expect(rig.weapon.filters?.internal.remove).toHaveBeenCalledTimes(1)
+    expect(rig.armor.filters?.internal.remove).toHaveBeenCalledTimes(1)
+  })
+})
 
-    const sized = rig.calls.indexOf("armor.setSize")
-    const enabled = rig.calls.indexOf("armor.enableFilters")
-    expect(sized).toBeGreaterThanOrEqual(0)
-    expect(enabled).toBeGreaterThan(sized)
+describe("armor glow copy visibility (feature 017, research R11)", () => {
+  it("shows the copy only while an armor Glow is active", () => {
+    const rig = createRig()
+    const glow = createGlow(rig)
+
+    glow.apply(0, 5)
+    expect(rig.armor.setVisible).toHaveBeenLastCalledWith(false)
+
+    glow.apply(0, 8)
+    expect(rig.armor.setVisible).toHaveBeenLastCalledWith(true)
+
+    glow.apply(15, 5)
+    expect(rig.armor.setVisible).toHaveBeenLastCalledWith(false)
+  })
+
+  it("hides the copy on destroy", () => {
+    const rig = createRig()
+    const glow = createGlow(rig)
+    glow.apply(0, 9)
+    rig.armor.setVisible.mockClear()
+
+    glow.destroy()
+
+    expect(rig.armor.setVisible).toHaveBeenLastCalledWith(false)
+  })
+
+  it("keeps the copy hidden when the renderer offers no filters", () => {
+    const rig = createRig({ filtersAvailable: false })
+
+    createGlow(rig).apply(0, 12)
+
+    expect(rig.armor.setVisible).toHaveBeenLastCalledWith(false)
   })
 })

@@ -120,6 +120,13 @@ export interface BridgeEventMap {
      * rewards.currency.gold is display-only.
      */
     killGold: number
+    /**
+     * How long after this event the result screen may appear (feature 017, FR-029, research R13 and
+     * R19.11): DEATH_SCREEN_DELAY_MS when the hero died, so the Died animation (500 ms, then the
+     * end pose) is seen; 0 for victory and for quitting, which show the screen at once. The result
+     * itself is fixed and reported now either way.
+     */
+    deathAnimMs: number
   }
   "run:stats-changed": { stats: CharacterStats }
   "run:weapons-changed": {
@@ -221,6 +228,12 @@ export interface BridgeEventMap {
    * instance; a resumed run starts vulnerable again.
    */
   "cmd:debug-invulnerable": Record<string, never>
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV. Sets the
+   * hero's HP to 0 so the death flow runs (feature 017; E2E, dev panel). Ignored before the run
+   * starts or after it ended.
+   */
+  "cmd:debug-kill-hero": Record<string, never>
   /**
    * Dev builds only: jumps the stage clock to `stageTimeMs` (feature 015, research R14). A real
    * boss kill count is not changed by a jump.

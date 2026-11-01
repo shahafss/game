@@ -112,6 +112,10 @@ export const DevControls = defineComponent({
       bridge.emit("cmd:debug-invulnerable", {})
     }
 
+    const killHero = (): void => {
+      bridge.emit("cmd:debug-kill-hero", {})
+    }
+
     return () => (
       <div class={rootStyle}>
         <button
@@ -205,6 +209,14 @@ export const DevControls = defineComponent({
               onClick={makeInvulnerable}
             >
               {invulnerable.value ? "Invulnerable ON" : "Invulnerable"}
+            </button>
+            <button
+              type="button"
+              class={buttonStyle}
+              data-testid="dev-kill-hero"
+              onClick={killHero}
+            >
+              Kill hero
             </button>
           </div>
         )}

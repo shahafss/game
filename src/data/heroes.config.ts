@@ -20,7 +20,6 @@ export interface HeroConfig {
   /** Stat gain per hero level above 1 (10% of baseStats + 2 HP). */
   levelGrowth: StatBlock
   startingWeaponId: string
-  portrait: string
   specialSkill: SpecialSkillConfig
 }
 
@@ -74,7 +73,6 @@ export const HERO_CONFIGS: readonly HeroConfig[] = [
     baseStats: { hp: 60, def: 5 },
     levelGrowth: { hp: 8, def: 0.5 },
     startingWeaponId: "sword",
-    portrait: "portrait_warrior",
     specialSkill: {
       id: "titans_cleave",
       name: "Titan's Cleave",
@@ -89,7 +87,6 @@ export const HERO_CONFIGS: readonly HeroConfig[] = [
     baseStats: { atk: 10, critChance: 0.1, critDmg: 0.5 },
     levelGrowth: { hp: 2, atk: 1, critChance: 0.01, critDmg: 0.05 },
     startingWeaponId: "arcane_orb",
-    portrait: "portrait_mage",
     specialSkill: {
       id: "void_blink",
       name: "Void Blink",
@@ -103,7 +100,6 @@ export const HERO_CONFIGS: readonly HeroConfig[] = [
     baseStats: { moveSpeed: 30, attackSpeed: 0.5 },
     levelGrowth: { hp: 2, moveSpeed: 3, attackSpeed: 0.05 },
     startingWeaponId: "base_arrow",
-    portrait: "portrait_archer",
     specialSkill: {
       id: "arrow_storm",
       name: "Arrow Storm",
