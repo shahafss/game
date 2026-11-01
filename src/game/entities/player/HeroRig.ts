@@ -344,6 +344,16 @@ export class HeroRig {
     return this.writeWeaponPoint(beamStart.x, beamStart.y, out)
   }
 
+  /**
+   * Writes the bow's arrow start (the held weapon art's `arrowStart`) into `out`, relative to the
+   * Player container (feature 019). Returns false when no weapon is shown or its art has none.
+   */
+  writeArrowStart(out: { x: number; y: number }): boolean {
+    const arrowStart = this.weaponArt?.arrowStart
+    if (arrowStart === undefined) return false
+    return this.writeWeaponPoint(arrowStart.x, arrowStart.y, out)
+  }
+
   /** White fill on every hero sprite (not on the glow copy). */
   setFlash(on: boolean): void {
     for (const sprite of this.slotSprites) this.flashSprite(sprite, on)

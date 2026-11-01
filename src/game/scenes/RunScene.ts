@@ -8,9 +8,11 @@ import { DEBUG_SPEEDS } from "@/data/stageClock.rules"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ShieldArcPool } from "@/game/pools/ShieldArcPool"
 import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
+import { HitSparkSystem } from "@/game/systems/HitSparkSystem"
 import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
 import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
 import { shieldBlocks } from "@/data/enemyBehaviour.rules"
+import { arrowTouchesCircle } from "@/data/arrowHitbox.rules"
 import type { EnemyAbility } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { CombatSystem } from "@/game/systems/CombatSystem"
@@ -201,10 +203,14 @@ export class RunScene extends Phaser.Scene {
   private basicAttack: BasicAttackSystem | null = null
   // The staff's lightning beams and halos (feature 018); built in create(), always called as `lightning?.`
   private lightning: LightningEffectSystem | null = null
+  // The blood splash on an arrow hit (feature 019); built in create(), always called as `hitSparks?.`
+  private hitSparks: HitSparkSystem | null = null
   private damageNumbers!: DamageNumberSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
   private readonly vectorScratch = { x: 0, y: 0 }
+  /** Where the last arrow touched its target (feature 019); scratch, so a hit allocates nothing. */
+  private readonly hitContact = { x: 0, y: 0 }
   /** Dev-only (T041): the DEV STATS frame timings; stays null in a production build. */
   private devTimings: DevTimings | null = null
   private devTimingsPayload: BridgeEventMap["run:dev-timings"] | null = null
@@ -406,6 +412,7 @@ export class RunScene extends Phaser.Scene {
 
     this.shieldArcs = new ShieldArcPool(this)
     this.lightning = new LightningEffectSystem(this)
+    this.hitSparks = new HitSparkSystem(this)
     this.enemies = new EnemyPool(
       this,
       ENEMY_POOL_CAPACITY,
@@ -1131,6 +1138,7 @@ export class RunScene extends Phaser.Scene {
     this.specialSkills.update(simDelta)
     // Before the attack, so a beam played this frame is first drawn at frame 0 (feature 018)
     this.lightning?.update(effectiveDelta)
+    this.hitSparks?.update(effectiveDelta)
     this.basicAttack?.update(effectiveDelta)
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
@@ -1184,6 +1192,7 @@ export class RunScene extends Phaser.Scene {
     this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX)
     // Beams in flight at the hero's death finish instead of freezing (feature 018)
     this.lightning?.update(delta)
+    this.hitSparks?.update(delta)
     this.dyingRemainingMs -= delta
     if (this.dyingRemainingMs > 0) return
     this.dyingRemainingMs = 0
@@ -1201,6 +1210,7 @@ export class RunScene extends Phaser.Scene {
     this.gearDrops.update(delta)
     this.bossDir.update(delta)
     this.lightning?.update(delta)
+    this.hitSparks?.update(delta)
     // The final boss's kills and gold still reach the HUD (FR-032).
     this.tickRunCounters(delta)
     this.victoryCollector.update(delta)
@@ -1218,31 +1228,13 @@ export class RunScene extends Phaser.Scene {
       this.projectiles.group,
       this.enemies.group,
       (projSprite, enemySprite) => {
-        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite
         const arcadeEnemy = enemySprite as Phaser.Physics.Arcade.Sprite
-        const projectile = arcadeProj.getData("entity") as Projectile | undefined
+        const projectile = (projSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
+          | Projectile
+          | undefined
         const enemy = arcadeEnemy.getData("entity") as Enemy | undefined
         if (!projectile || !enemy) return
-        if (!projectile.alive || !enemy.alive) return
-        // Prevent the same enemy from being hit twice by a piercing projectile
-        if (projectile.hitSprites.has(arcadeEnemy)) return
-        // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill.
-        if (this.blockWithShield(projectile, enemy)) return
-
-        projectile.hitSprites.add(arcadeEnemy)
-        const lethal = enemy.applyDamage(projectile.damage)
-        this.damageNumbers.spawn(enemy.sprite.x, enemy.sprite.y, projectile.damage, projectile.crit)
-
-        if (projectile.piercesRemaining === 0) {
-          // Standard — release on first contact
-          this.projectiles.release(projectile)
-        } else if (projectile.piercesRemaining > 0) {
-          // Finite pierce budget — consume one charge
-          projectile.piercesRemaining--
-        }
-        // piercesRemaining === -1: infinite pierce; never released by hits
-
-        if (lethal) this.onEnemyKilled(enemy)
+        this.onProjectileHitEnemy(projectile, enemy, arcadeEnemy)
       }
     )
 
@@ -1251,25 +1243,13 @@ export class RunScene extends Phaser.Scene {
       this.projectiles.group,
       this.bossDir.bossGroup,
       (projSprite, bossSprite) => {
-        const arcadeProj = projSprite as Phaser.Physics.Arcade.Sprite
         const arcadeBoss = bossSprite as Phaser.Physics.Arcade.Sprite
-        const projectile = arcadeProj.getData("entity") as Projectile | undefined
+        const projectile = (projSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
+          | Projectile
+          | undefined
         const boss = arcadeBoss.getData("entity") as Boss | undefined
         if (!projectile || !boss) return
-        if (!projectile.alive || !boss.alive) return
-        if (projectile.hitSprites.has(arcadeBoss)) return
-
-        projectile.hitSprites.add(arcadeBoss)
-        const lethal = boss.applyDamage(projectile.damage)
-        this.damageNumbers.spawn(boss.sprite.x, boss.sprite.y, projectile.damage, projectile.crit)
-
-        if (projectile.piercesRemaining === 0) {
-          this.projectiles.release(projectile)
-        } else if (projectile.piercesRemaining > 0) {
-          projectile.piercesRemaining--
-        }
-
-        if (lethal) this.onBossKilled(boss)
+        this.onProjectileHitBoss(projectile, boss, arcadeBoss)
       }
     )
 
@@ -1317,6 +1297,108 @@ export class RunScene extends Phaser.Scene {
         this.hurtHero(touchDamage)
         this.emitHpNow()
       }
+    )
+  }
+
+  /**
+   * A projectile overlaps an enemy body. A dot hits on the overlap alone; an arrow's body is only
+   * the circle that encloses the drawn arrow (broad phase), so it must also touch with its
+   * rectangle (feature 019, narrow phase) before a hit counts.
+   */
+  private onProjectileHitEnemy(
+    projectile: Projectile,
+    enemy: Enemy,
+    enemySprite: Phaser.Physics.Arcade.Sprite
+  ): void {
+    if (!projectile.alive || !enemy.alive) return
+    // Prevent the same enemy from being hit twice by a piercing projectile
+    if (projectile.hitSprites.has(enemySprite)) return
+    const isArrow = projectile.look === "arrow"
+    if (
+      isArrow &&
+      !this.arrowTouchesBody(projectile, enemySprite.body as Phaser.Physics.Arcade.Body)
+    ) {
+      return
+    }
+    // Copied before the hit: a releasing hit may reset the projectile (feature 019, hit sparks).
+    const flightX = projectile.dirX
+    const flightY = projectile.dirY
+    // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill.
+    if (this.blockWithShield(projectile, enemy)) return
+
+    projectile.hitSprites.add(enemySprite)
+    const lethal = enemy.applyDamage(projectile.damage)
+    this.damageNumbers.spawn(enemy.sprite.x, enemy.sprite.y, projectile.damage, projectile.crit)
+
+    if (projectile.piercesRemaining === 0) {
+      // Standard — release on first contact
+      this.projectiles.release(projectile)
+    } else if (projectile.piercesRemaining > 0) {
+      // Finite pierce budget — consume one charge
+      projectile.piercesRemaining--
+    }
+    // piercesRemaining === -1: infinite pierce; never released by hits
+
+    if (lethal) this.onEnemyKilled(enemy)
+    if (isArrow) this.hitSparks?.play(this.hitContact.x, this.hitContact.y, flightX, flightY)
+  }
+
+  /** A projectile overlaps a boss body: like an enemy, without the shield step. */
+  private onProjectileHitBoss(
+    projectile: Projectile,
+    boss: Boss,
+    bossSprite: Phaser.Physics.Arcade.Sprite
+  ): void {
+    if (!projectile.alive || !boss.alive) return
+    if (projectile.hitSprites.has(bossSprite)) return
+    const isArrow = projectile.look === "arrow"
+    if (
+      isArrow &&
+      !this.arrowTouchesBody(projectile, bossSprite.body as Phaser.Physics.Arcade.Body)
+    ) {
+      return
+    }
+    // Copied before the hit: a releasing hit may reset the projectile (feature 019, hit sparks).
+    const flightX = projectile.dirX
+    const flightY = projectile.dirY
+
+    projectile.hitSprites.add(bossSprite)
+    const lethal = boss.applyDamage(projectile.damage)
+    this.damageNumbers.spawn(boss.sprite.x, boss.sprite.y, projectile.damage, projectile.crit)
+
+    if (projectile.piercesRemaining === 0) {
+      this.projectiles.release(projectile)
+    } else if (projectile.piercesRemaining > 0) {
+      projectile.piercesRemaining--
+    }
+
+    if (lethal) this.onBossKilled(boss)
+    if (isArrow) this.hitSparks?.play(this.hitContact.x, this.hitContact.y, flightX, flightY)
+  }
+
+  /**
+   * True when the arrow's rectangle touches the target's circle (writes `hitContact` on a touch).
+   * The arrow's centre is its own body's `center`, never `sprite.x/y`: Arcade moves every body
+   * and runs the overlap callbacks before it copies the movement back to the sprite, so inside a
+   * callback the sprite still holds the position from before this physics step (research R4).
+   * Reads only; allocates nothing.
+   */
+  private arrowTouchesBody(
+    projectile: Projectile,
+    targetBody: Phaser.Physics.Arcade.Body
+  ): boolean {
+    const arrowBody = projectile.sprite.body as Phaser.Physics.Arcade.Body
+    return arrowTouchesCircle(
+      arrowBody.center.x,
+      arrowBody.center.y,
+      projectile.dirX,
+      projectile.dirY,
+      projectile.hitHalfLength,
+      projectile.hitHalfWidth,
+      targetBody.center.x,
+      targetBody.center.y,
+      targetBody.halfWidth,
+      this.hitContact
     )
   }
 
@@ -1586,8 +1668,9 @@ export class RunScene extends Phaser.Scene {
 
     // The scene pauses next frame and nothing ticks the effects any more: a beam still playing
     // (a quit from the pause overlay, a victory) would stay frozen behind the result screen. A
-    // death with a Died clip returned above: the effects keep ticking and finish (feature 018).
+    // death with a Died clip returned above: the effects keep ticking and finish (feature 018, 019).
     this.lightning?.clear()
+    this.hitSparks?.clear()
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
@@ -1963,6 +2046,7 @@ export class RunScene extends Phaser.Scene {
     this.bossDir?.releaseAll()
     this.gearDrops?.releaseAll()
     this.lightning?.clear()
+    this.hitSparks?.clear()
 
     // Dispose systems that hold bridge subscriptions of their own.
     this.levelUpDir?.destroy()

@@ -197,7 +197,13 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
     textures: {
       exists: vi.fn(() => true),
       // Feature 018: the source size of the lightning frame (the build output is about 77 x 429).
-      getFrame: vi.fn(() => ({ realWidth: 77, realHeight: 429 })),
+      // Feature 019: the arrow frame also has a trimmed size (stub values; the build output is
+      // 96 x 38 with a 96 x 24 trim). Frames are told apart by name.
+      getFrame: vi.fn((_key?: string, frame?: string) =>
+        frame === "arrow/0"
+          ? { realWidth: 96, realHeight: 38, cutWidth: 92, cutHeight: 19 }
+          : { realWidth: 77, realHeight: 429 }
+      ),
     },
     make: {
       graphics: vi.fn(() => createGraphicsStub()),
@@ -398,6 +404,8 @@ export interface PlayerStub {
   takeDamage: ReturnType<typeof vi.fn>
   // Feature 018: writes the beam start into `out`; false = the hero holds no weapon with one
   writeBeamStart: ReturnType<typeof vi.fn>
+  // Feature 019: writes the bow's arrow start into `out`; false = the hero holds no weapon with one
+  writeArrowStart: ReturnType<typeof vi.fn>
 }
 
 export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStub => {
@@ -421,6 +429,7 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     getAimDirection: vi.fn(() => ({ x: 1, y: 0 })),
     takeDamage: vi.fn(),
     writeBeamStart: vi.fn(() => false),
+    writeArrowStart: vi.fn(() => false),
   }
   return { ...base, ...overrides }
 }

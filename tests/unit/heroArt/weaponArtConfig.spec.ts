@@ -77,6 +77,27 @@ describe("WEAPON_ART beamStart (feature 018)", () => {
   })
 })
 
+// feature 019 T010 (research R5): the arrow start of a weapon art, one point per weapon image
+describe("WEAPON_ART arrowStart (feature 019)", () => {
+  it("the bow has an arrow start", () => {
+    expect(WEAPON_ART.bow.arrowStart).toBeDefined()
+  })
+
+  it.each(IDS)("%s has no arrow start, or one inside its opaque box", (id) => {
+    const { arrowStart, opaque } = WEAPON_ART[id]
+    if (arrowStart === undefined) return
+    expect(arrowStart.x).toBeGreaterThanOrEqual(opaque.x0)
+    expect(arrowStart.x).toBeLessThanOrEqual(opaque.x1)
+    expect(arrowStart.y).toBeGreaterThanOrEqual(opaque.y0)
+    expect(arrowStart.y).toBeLessThanOrEqual(opaque.y1)
+  })
+
+  it("the sword and the staff have none", () => {
+    expect(WEAPON_ART.sword.arrowStart).toBeUndefined()
+    expect(WEAPON_ART.staff.arrowStart).toBeUndefined()
+  })
+})
+
 // feature 017: T056 re-check, R19.11 (T059): one timing value for the bow's kick and the arrow's
 // release, shape only (the milliseconds are judged by eye).
 describe("BOW_KICK_TIMING (T059)", () => {

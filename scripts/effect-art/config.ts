@@ -4,7 +4,7 @@
 // The atlas page limit and the WebP settings are the hero build's (ATLAS_MAX_SIZE, WEBP_OPTIONS in
 // scripts/hero-art/config.ts).
 
-// One animated effect cut from a CraftPix explosion pack.
+// One effect (an animation or a single image) cut from a CraftPix pack.
 export interface EffectDefinition {
   // Unique; the frame name prefix in the atlas
   key: string
@@ -33,6 +33,20 @@ export const EFFECTS: EffectDefinition[] = [
     ],
     scale: 0.7,
   },
+  {
+    key: "arrow",
+    packFolder: "craftpix-341176-archer-chibi-2d-game-sprites",
+    frameDir: "Archer_3/PNG/Vector Parts",
+    frames: ["Arrow.png"],
+    scale: 0.3,
+  },
+  {
+    key: "blood",
+    packFolder: "craftpix-net-538115-blood-splash-sprite-effects-asset-pack",
+    frameDir: "PNG/9",
+    frames: ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png"],
+    scale: 0.35,
+  },
 ]
 
 export const EFFECTS_OUTPUT_DIR = "src/assets/effects"
@@ -60,7 +74,7 @@ export function checkEffectInputs(
       ok: false,
       error: [
         "EFFECT_PACKS_DIR is not set (and HOME is not set, so $HOME/Downloads cannot be used).",
-        "Point it at the folder that holds the CraftPix explosion pack:",
+        "Point it at the folder that holds the CraftPix packs:",
         ...[...new Set(EFFECTS.map((effect) => effect.packFolder))].map((folder) => `  ${folder}/`),
         "Example: EFFECT_PACKS_DIR=~/Downloads npm run effect-art:build",
       ].join("\n"),

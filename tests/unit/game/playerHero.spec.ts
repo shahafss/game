@@ -39,6 +39,7 @@ const createSubject = () => {
       setFlash: vi.fn(),
       playDied: vi.fn(() => 500),
       writeBeamStart: vi.fn((_out: { x: number; y: number }) => false),
+      writeArrowStart: vi.fn((_out: { x: number; y: number }) => false),
     },
     swing: { trigger: vi.fn(), destroy: vi.fn() },
     scene: {
@@ -111,6 +112,37 @@ describe("Player.writeBeamStart", () => {
     const out = { x: 1, y: 2 }
 
     const written = Player.prototype.writeBeamStart.call(asPlayer(subject), out)
+
+    expect(written).toBe(false)
+    expect(out).toEqual({ x: 1, y: 2 })
+  })
+})
+
+// Feature 019 T011 (research R5): same shape as writeBeamStart, for the bow's arrow start.
+describe("Player.writeArrowStart", () => {
+  it("adds the container position to the rig's point and returns true", () => {
+    const { subject } = createSubject()
+    subject.container.x = 300
+    subject.container.y = -40
+    subject.rig.writeArrowStart.mockImplementation((out) => {
+      out.x = -4
+      out.y = -12
+      return true
+    })
+    const out = { x: 0, y: 0 }
+
+    const written = Player.prototype.writeArrowStart.call(asPlayer(subject), out)
+
+    expect(written).toBe(true)
+    expect(out).toEqual({ x: 296, y: -52 })
+  })
+
+  it("returns false and leaves `out` untouched when the rig has no arrow start", () => {
+    const { subject } = createSubject()
+    subject.container.x = 300
+    const out = { x: 1, y: 2 }
+
+    const written = Player.prototype.writeArrowStart.call(asPlayer(subject), out)
 
     expect(written).toBe(false)
     expect(out).toEqual({ x: 1, y: 2 })

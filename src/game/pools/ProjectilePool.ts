@@ -1,6 +1,8 @@
 import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Projectile } from "@/game/entities/Projectile"
+import type { ArrowFrameSize } from "@/game/entities/Projectile"
+import { ARROW_FRAME, EFFECTS_ATLAS_KEY } from "@/game/effects/effectAssets"
 
 /**
  * Pre-allocated projectile pool plus a Phaser physics group of the raw
@@ -16,9 +18,19 @@ export class ProjectilePool {
 
   constructor(scene: Phaser.Scene, capacity = 1024) {
     this.group = scene.physics.add.group()
+    // The arrow's frame sizes, read once and shared by every projectile (feature 019). The opaque
+    // size is the trimmed frame (`cut*`); Phaser sets cutWidth/cutHeight on every frame, equal to
+    // the real size when untrimmed.
+    const arrowAtlasFrame = scene.textures.getFrame(EFFECTS_ATLAS_KEY, ARROW_FRAME)
+    const arrowFrame: ArrowFrameSize = {
+      sourceWidth: arrowAtlasFrame.realWidth,
+      sourceHeight: arrowAtlasFrame.realHeight,
+      opaqueWidth: arrowAtlasFrame.cutWidth,
+      opaqueHeight: arrowAtlasFrame.cutHeight,
+    }
     this.pool = new ObjectPool<Projectile>(
       (_) => {
-        const projectile = new Projectile(scene)
+        const projectile = new Projectile(scene, arrowFrame)
         this.group.add(projectile.sprite)
         return projectile
       },

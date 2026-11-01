@@ -13,6 +13,8 @@ import { ATLAS_MAX_SIZE, WEBP_OPTIONS } from "../../../scripts/hero-art/config.t
 // tests/setup.ts needs a window (same as tests/unit/heroArt/buildConfig.spec.ts).
 
 const PACK_FOLDER = "craftpix-net-840730-free-animated-explosion-sprite-pack"
+const ARCHER_PACK_FOLDER = "craftpix-341176-archer-chibi-2d-game-sprites"
+const BLOOD_PACK_FOLDER = "craftpix-net-538115-blood-splash-sprite-effects-asset-pack"
 
 function everyPath(packsDir: string): Set<string> {
   const paths = new Set<string>()
@@ -26,7 +28,8 @@ function everyPath(packsDir: string): Set<string> {
 }
 
 describe("EFFECTS", () => {
-  it("has exactly the lightning entry", () => {
+  // feature 019: arrow and blood effects
+  it("has exactly the lightning, arrow and blood entries", () => {
     expect(EFFECTS).toEqual([
       {
         key: "lightning",
@@ -41,6 +44,20 @@ describe("EFFECTS", () => {
           "Explosion_2_6.png",
         ],
         scale: 0.7,
+      },
+      {
+        key: "arrow",
+        packFolder: ARCHER_PACK_FOLDER,
+        frameDir: "Archer_3/PNG/Vector Parts",
+        frames: ["Arrow.png"],
+        scale: 0.3,
+      },
+      {
+        key: "blood",
+        packFolder: BLOOD_PACK_FOLDER,
+        frameDir: "PNG/9",
+        frames: ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png"],
+        scale: 0.35,
       },
     ])
   })
@@ -66,6 +83,8 @@ describe("effectFrameName", () => {
   it("names frame i of an effect `${key}/${i}`", () => {
     expect(effectFrameName("lightning", 0)).toBe("lightning/0")
     expect(effectFrameName("lightning", 5)).toBe("lightning/5")
+    expect(effectFrameName("arrow", 0)).toBe("arrow/0")
+    expect(effectFrameName("blood", 7)).toBe("blood/7")
   })
 })
 
@@ -108,15 +127,57 @@ describe("checkEffectInputs", () => {
       if (result.ok) return
       expect(result.error).toContain("EFFECT_PACKS_DIR")
       expect(result.error).toContain(PACK_FOLDER)
+      expect(result.error).toContain(ARCHER_PACK_FOLDER)
+      expect(result.error).toContain(BLOOD_PACK_FOLDER)
+      expect(result.error).toContain("the CraftPix packs")
     }
   })
 
-  it("reports a missing pack folder once, not once per frame", () => {
+  it("reports a missing pack folder once per pack, not once per frame", () => {
     const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, () => false)
     expect(result.ok).toBe(false)
     if (result.ok) return
     const lines = result.error.split("\n")
-    expect(lines).toEqual([`Missing pack folder: /packs/${PACK_FOLDER}`])
+    expect(lines).toEqual([
+      `Missing pack folder: /packs/${PACK_FOLDER}`,
+      `Missing pack folder: /packs/${ARCHER_PACK_FOLDER}`,
+      `Missing pack folder: /packs/${BLOOD_PACK_FOLDER}`,
+    ])
+  })
+
+  it("reports only the blood pack folder, once, when just that pack is missing", () => {
+    const paths = everyPath("/packs")
+    for (const path of [...paths]) {
+      if (path.includes(BLOOD_PACK_FOLDER)) paths.delete(path)
+    }
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.split("\n")).toEqual([`Missing pack folder: /packs/${BLOOD_PACK_FOLDER}`])
+  })
+
+  it("names a missing Arrow.png by its path, including the space of `Vector Parts`", () => {
+    const paths = everyPath("/packs")
+    const missing = `/packs/${ARCHER_PACK_FOLDER}/Archer_3/PNG/Vector Parts/Arrow.png`
+    expect(paths.has(missing)).toBe(true)
+    paths.delete(missing)
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toBe(`Missing frame file: ${missing}`)
+  })
+
+  it("lists the frame paths of the arrow and blood effects", () => {
+    const paths = everyPath("/packs")
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.framePaths.arrow).toEqual([
+      `/packs/${ARCHER_PACK_FOLDER}/Archer_3/PNG/Vector Parts/Arrow.png`,
+    ])
+    expect(result.framePaths.blood).toHaveLength(8)
+    expect(result.framePaths.blood[0]).toBe(`/packs/${BLOOD_PACK_FOLDER}/PNG/9/1.png`)
+    expect(result.framePaths.blood[7]).toBe(`/packs/${BLOOD_PACK_FOLDER}/PNG/9/8.png`)
   })
 
   it("names a missing frame file", () => {

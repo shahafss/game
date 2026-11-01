@@ -176,6 +176,9 @@ export interface WeaponArt {
   // The beam's start in the PNG, 0-1, y from the top (feature 018): one point per weapon image,
   // used by the staff's lightning. A weapon art without it has no beam start point.
   beamStart?: { x: number; y: number }
+  // The arrow's start in the PNG, 0-1, y from the top (feature 019): one point per weapon image,
+  // used by the bow's attack. A weapon art without it has no arrow start point.
+  arrowStart?: { x: number; y: number }
 }
 
 // The weapon arm's adjustment (research R19.12): the arm turns by `angle` about its own bone

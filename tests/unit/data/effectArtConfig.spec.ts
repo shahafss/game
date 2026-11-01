@@ -38,3 +38,43 @@ describe("effect art tuning values", () => {
     expect(effectArt.HALO_TINT).toBe(0x6fd6ff)
   })
 })
+
+// Feature 019 T004 (data-model "Tuning values"): the arrow and splash start values.
+describe("arrow and hit splash tuning values", () => {
+  it("plays the splash for 250 to 300 ms (spec FR-008)", () => {
+    const durationMs = (effectArt.SPARK_FRAME_COUNT * 1000) / effectArt.SPARK_FPS
+    expect(durationMs).toBeGreaterThanOrEqual(250)
+    expect(durationMs).toBeLessThanOrEqual(300)
+  })
+
+  it("counts the blood frames the effects build produces", () => {
+    const blood = EFFECTS.find((effect) => effect.key === "blood")
+    expect(blood).toBeDefined()
+    expect(effectArt.SPARK_FRAME_COUNT).toBe(blood?.frames.length)
+  })
+
+  it("has a spark pool big enough for a crowd of hits", () => {
+    expect(effectArt.SPARK_POOL_SIZE).toBeGreaterThanOrEqual(16)
+  })
+
+  it("has positive sizes, a start origin inside the frame and the spray angle from the source", () => {
+    expect(effectArt.ARROW_LENGTH_PX).toBeGreaterThan(0)
+    expect(effectArt.SPARK_SIZE_PX).toBeGreaterThan(0)
+    expect(effectArt.SPARK_FPS).toBeGreaterThan(0)
+    expect(effectArt.SPARK_ORIGIN_X).toBeGreaterThanOrEqual(0)
+    expect(effectArt.SPARK_ORIGIN_X).toBeLessThanOrEqual(1)
+    expect(effectArt.SPARK_ORIGIN_Y).toBeGreaterThanOrEqual(0)
+    expect(effectArt.SPARK_ORIGIN_Y).toBeLessThanOrEqual(1)
+    expect(effectArt.SPARK_SPRAY_ANGLE_RAD).toBeGreaterThanOrEqual(-Math.PI)
+    expect(effectArt.SPARK_SPRAY_ANGLE_RAD).toBeLessThanOrEqual(Math.PI)
+  })
+
+  it("draws the hit splash at 40 px (feature 019: play-test tuning)", () => {
+    expect(effectArt.SPARK_SIZE_PX).toBe(40)
+  })
+
+  it("draws the sparks above the arrows (8) and under the hero (10)", () => {
+    expect(effectArt.SPARK_DEPTH).toBeGreaterThan(8)
+    expect(effectArt.SPARK_DEPTH).toBeLessThan(10)
+  })
+})

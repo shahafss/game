@@ -1,6 +1,6 @@
 // Effects art build (feature 018, contracts/effects-build.md). Run by hand, never in CI:
 //   EFFECT_PACKS_DIR=~/Downloads npm run effect-art:build
-// The only file that reads the CraftPix explosion pack or writes src/assets/effects/.
+// The only file that reads the CraftPix packs of the effects or writes src/assets/effects/.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
@@ -27,21 +27,12 @@ function fail(message: string, code = 1): never {
   process.exit(code)
 }
 
-// The effect's frame scale goes into the atlas JSON as informational meta (the game sizes beams
-// from BEAM_WIDTH_PX and the distance). One atlas holds every effect, so all effects must share it.
-function sharedScale(): number {
-  const scales = new Set(EFFECTS.map((effect) => effect.scale))
-  if (scales.size !== 1) fail("All effects must share one build scale to share one atlas meta.")
-  return EFFECTS[0].scale
-}
-
 async function main(): Promise<void> {
   const check = checkEffectInputs(process.env, existsSync)
   if (!check.ok) fail(check.error)
   const outputDir = resolve(dirname(fileURLToPath(import.meta.url)), "../..", EFFECTS_OUTPUT_DIR)
-  const scale = sharedScale()
 
-  // 1. Resize every frame uniformly, then trim it to its opaque box
+  // 1. Resize every frame by its own effect's scale, then trim it to its opaque box
   const entries: AtlasEntry[] = []
   const pixels = new Map<string, RawImage>()
   for (const effect of EFFECTS) {
@@ -100,7 +91,9 @@ async function main(): Promise<void> {
     .composite(composites)
     .webp(WEBP_OPTIONS)
     .toBuffer()
-  const json = JSON.stringify(toPhaserJsonHash(`${ATLAS_NAME}.webp`, page, entries, scale))
+  // The meta scale is informational: Phaser's JSON-hash parser ignores it, and the frames carry
+  // their own per-effect build scales (the game sizes every effect from its tuning values).
+  const json = JSON.stringify(toPhaserJsonHash(`${ATLAS_NAME}.webp`, page, entries, 1))
 
   // 3. Report, then the budget check
   const jsonGzipped = gzipSync(Buffer.from(json)).length

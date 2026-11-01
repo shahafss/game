@@ -32,4 +32,4 @@
 ## Notes
 
 - As in feature 018, the spec names the source art files and the existing effects build because they are agreed product inputs (which art, which pipeline), not implementation choices.
-- Spark source art is left to planning (FR-008) by the user's choice of "small hit spark" without a source.
+- Spark source art: CraftPix blood splash pack 538115, `PNG/9` (FR-008; user's answer at the Phase A gate).

@@ -30,4 +30,28 @@ describe("CombatSystem targeting", () => {
     expect(middle.dirX).toBeCloseTo(0, 1)
     expect(middle.dirY).toBeCloseTo(1, 1)
   })
+
+  it("keeps the golden dot for skill-card shots: no arrow look, the card's tint and scale", () => {
+    // feature 019: only the bow's attack and Arrow Storm draw arrows; skill cards keep the dot.
+    const enemy = createEnemyStub(0, 100)
+    const fire = vi.fn()
+    const projectiles = { acquire: vi.fn(() => ({ fire })), releaseAll: vi.fn() }
+    const player = { ...createPlayerStub(), getWorldPosition: vi.fn(() => ({ x: 0, y: 0 })) }
+    const system = new CombatSystem({
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub([enemy]) as unknown as EnemyPool,
+      projectiles: projectiles as unknown as ProjectilePool,
+      random: makeTestRng("combat"),
+    })
+
+    system.registerWeapon("twin_fang")
+    system.update(2000)
+
+    expect(fire).toHaveBeenCalled()
+    for (const [options] of fire.mock.calls) {
+      expect(options.look).toBeUndefined()
+      expect(options.tint).toBe(0x88ff99)
+      expect(options.scale).toBe(0.85)
+    }
+  })
 })

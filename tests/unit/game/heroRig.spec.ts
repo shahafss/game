@@ -1814,6 +1814,125 @@ describe("HeroRig weapon points (feature 018)", () => {
   })
 })
 
+// Feature 019 T011 (research R5): the bow's arrow start, read like the staff's beam start from the
+// weapon sprite as drawn, mirrored with the facing.
+describe("HeroRig bow arrow start (feature 019)", () => {
+  const bowRig = (swing = { x: 0, y: 0, rotation: 0, scaleMul: 1 }) => {
+    const subject = build({ swing })
+    subject.rig.setLooks(looksWith({ weapon: "bow" }))
+    subject.rig.update(16)
+    return { subject, swing }
+  }
+
+  // The point the bow sprite shows at image point (u, v), mirrored by the facing
+  const expectedBowPoint = (subject: Subject, facing: 1 | -1, u: number, v: number) => {
+    const sprite = subject.weapon
+    const point = { x: 0, y: 0 }
+    framesModule.weaponImagePointToParts(
+      {
+        x: sprite.x,
+        y: sprite.y,
+        angle: sprite.rotation,
+        scaleX: sprite.scaleX,
+        scaleY: sprite.scaleY,
+      },
+      WEAPON_ART.bow,
+      u,
+      v,
+      point
+    )
+    return { x: facing * point.x, y: point.y }
+  }
+
+  it("writeArrowStart writes the bow's arrow start as drawn, walking, for both facings", () => {
+    const arrowStart = WEAPON_ART.bow.arrowStart as { x: number; y: number }
+    for (const facing of [1, -1] as const) {
+      const { subject } = bowRig()
+      subject.rig.setMovement(facing, 0)
+      subject.rig.update(16)
+      const out = { x: Number.NaN, y: Number.NaN }
+
+      expect(subject.rig.writeArrowStart(out)).toBe(true)
+
+      const expected = expectedBowPoint(subject, facing, arrowStart.x, arrowStart.y)
+      expect(Math.abs(out.x - expected.x)).toBeLessThan(3)
+      expect(Math.abs(out.y - expected.y)).toBeLessThan(3)
+      expect(out.x).toBeCloseTo(expected.x, 6)
+      expect(out.y).toBeCloseTo(expected.y, 6)
+    }
+  })
+
+  it("writeArrowStart writes the bow's arrow start as drawn, standing, for both facings", () => {
+    const arrowStart = WEAPON_ART.bow.arrowStart as { x: number; y: number }
+    for (const facing of [1, -1] as const) {
+      const { subject } = bowRig()
+      subject.rig.setMovement(facing, 0)
+      subject.rig.update(16)
+      subject.rig.setMovement(0, 0)
+      subject.rig.update(16)
+      const out = { x: Number.NaN, y: Number.NaN }
+
+      expect(subject.rig.writeArrowStart(out)).toBe(true)
+
+      const expected = expectedBowPoint(subject, facing, arrowStart.x, arrowStart.y)
+      expect(Math.abs(out.x - expected.x)).toBeLessThan(3)
+      expect(Math.abs(out.y - expected.y)).toBeLessThan(3)
+    }
+  })
+
+  it("follows the bow's kick (the weapon sprite as drawn)", () => {
+    const { subject, swing } = bowRig()
+    const arrowStart = WEAPON_ART.bow.arrowStart as { x: number; y: number }
+    const rest = { x: 0, y: 0 }
+    subject.rig.writeArrowStart(rest)
+
+    swing.x = 6
+    swing.rotation = 0.3
+    subject.rig.setMovement(1, 0)
+    subject.rig.update(16)
+    subject.rig.update(130)
+    const kicked = { x: 0, y: 0 }
+    expect(subject.rig.writeArrowStart(kicked)).toBe(true)
+
+    const expected = expectedBowPoint(subject, 1, arrowStart.x, arrowStart.y)
+    expect(kicked.x).toBeCloseTo(expected.x, 6)
+    expect(kicked.y).toBeCloseTo(expected.y, 6)
+    expect(kicked.x === rest.x && kicked.y === rest.y).toBe(false)
+  })
+
+  it("returns false and leaves `out` alone with no weapon shown", () => {
+    const subject = build()
+    subject.rig.update(16)
+    const out = { x: 1, y: 2 }
+
+    expect(subject.rig.writeArrowStart(out)).toBe(false)
+    expect(out).toEqual({ x: 1, y: 2 })
+  })
+
+  it.each(["sword", "staff"] as const)(
+    "writeArrowStart is false for a %s (no arrow start)",
+    (weapon) => {
+      const subject = build()
+      subject.rig.setLooks(looksWith({ weapon }))
+      subject.rig.update(16)
+      const out = { x: 1, y: 2 }
+
+      expect(subject.rig.writeArrowStart(out)).toBe(false)
+      expect(out).toEqual({ x: 1, y: 2 })
+    }
+  )
+
+  it("reuses `out` and creates no game objects when asked repeatedly", () => {
+    const { subject } = bowRig()
+    const spritesBefore = subject.sprites.length
+    const out = { x: 0, y: 0 }
+
+    for (let call = 0; call < 100; call++) subject.rig.writeArrowStart(out)
+
+    expect(subject.sprites).toHaveLength(spritesBefore)
+  })
+})
+
 describe("readAtlasScale", () => {
   it("reads meta.scale from the texture's customData", () => {
     expect(readAtlasScale({ customData: { meta: { scale: 0.1756 } } })).toBe(0.1756)

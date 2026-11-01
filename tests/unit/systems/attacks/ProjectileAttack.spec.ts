@@ -218,9 +218,30 @@ describe("ProjectileAttack release timing (T059)", () => {
       const args = proj.fire.mock.calls[0][0]
       expect(args.speed).toBe(540)
       expect(args.rangeMs).toBe(1400)
-      expect(args.scale).toBe(1)
+      // feature 019: arrow look. The arrow is sized by the projectile itself, so the attack no
+      // longer passes the dot's scale (was `expect(args.scale).toBe(1)`) or tint.
+      expect(args.look).toBe("arrow")
+      expect(args.scale).toBeUndefined()
+      expect(args.tint).toBeUndefined()
       expect(args.piercesRemaining).toBe(2)
       expect(args.damage).toBe(Math.max(1, Math.round(ctx.player.atk)))
+    }
+  })
+
+  it("fires arrows (look arrow, no tint or scale) for normal and crit shots alike", () => {
+    for (const critChance of [0, 1]) {
+      const pool = createProjectilePoolStub()
+      const ctx = makeCtx({ projectilePool: pool })
+      ;(ctx.player as unknown as { critChance: number }).critChance = critChance
+
+      strategy.execute(ctx)
+      release(ctx)
+
+      const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
+      expect(args.crit).toBe(critChance === 1)
+      expect(args.look).toBe("arrow")
+      expect("tint" in args).toBe(false)
+      expect("scale" in args).toBe(false)
     }
   })
 
@@ -557,5 +578,212 @@ describe("ProjectileAttack aims from the release position (T059 review W2)", () 
     const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
     expect(args.dirX).toBeCloseTo(1, 6)
     expect(args.dirY).toBeCloseTo(0, 6)
+  })
+})
+
+// feature 019 T012 (research R5): the bow's arrows start at the drawn bow's arrow start point,
+// read at the release, and are aimed from there at the target point fixed at the attack. Without
+// a start point (or with one on top of the target) the start and angle of before are kept.
+describe("ProjectileAttack arrow start at the bow (feature 019)", () => {
+  const strategy = new ProjectileAttack()
+
+  type ArrowStartWriter = (out: { x: number; y: number }) => boolean
+  const setArrowStart = (ctx: AttackContext, writer: ArrowStartWriter) => {
+    const player = ctx.player as unknown as { writeArrowStart: ReturnType<typeof vi.fn> }
+    player.writeArrowStart = vi.fn(writer)
+    return player.writeArrowStart
+  }
+  const writeAt =
+    (x: number, y: number): ArrowStartWriter =>
+    (out) => {
+      out.x = x
+      out.y = y
+      return true
+    }
+
+  it("starts a single arrow at the bow's point, aimed from there at the target", () => {
+    const pool = createProjectilePoolStub()
+    const ctx = makeCtx({ enemies: [createEnemyStub(100, 0)], projectilePool: pool })
+    setArrowStart(ctx, writeAt(10, -20))
+
+    strategy.execute(ctx)
+    release(ctx)
+
+    const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
+    const length = Math.hypot(100 - 10, 0 - -20)
+    expect(args.x).toBe(10)
+    expect(args.y).toBe(-20)
+    expect(args.dirX).toBeCloseTo((100 - 10) / length, 6)
+    expect(args.dirY).toBeCloseTo((0 - -20) / length, 6)
+    expect(args.look).toBe("arrow")
+  })
+
+  it("starts every arrow of a volley at the point and fans around the base angle by the same spread", () => {
+    const pool = createProjectilePoolStub()
+    const projs = Array.from({ length: 3 }, () => ({ fire: vi.fn() }))
+    let next = 0
+    ;(pool.acquire as ReturnType<typeof vi.fn>).mockImplementation(() => projs[next++])
+    const ctx = makeCtx({
+      enemies: [createEnemyStub(100, 0)],
+      stats: { count: 3 },
+      projectilePool: pool,
+    })
+    setArrowStart(ctx, writeAt(10, -20))
+
+    strategy.execute(ctx)
+    release(ctx)
+
+    const baseAngle = Math.atan2(0 - -20, 100 - 10)
+    const spread = (14 * Math.PI) / 180
+    const expectedAngles = [baseAngle - spread / 2, baseAngle, baseAngle + spread / 2]
+    projs.forEach((proj, index) => {
+      const args = proj.fire.mock.calls[0][0]
+      expect(args.x).toBe(10)
+      expect(args.y).toBe(-20)
+      expect(Math.atan2(args.dirY, args.dirX)).toBeCloseTo(expectedAngles[index], 6)
+    })
+  })
+
+  it("reads the start point at the release, not at the attack, so it follows the hero's move", () => {
+    const pool = createProjectilePoolStub()
+    const ctx = makeCtx({ enemies: [createEnemyStub(100, 0)], projectilePool: pool })
+    const player = ctx.player as unknown as { container: { x: number; y: number } }
+    const writer = setArrowStart(ctx, (out) => {
+      out.x = player.container.x + 10
+      out.y = player.container.y - 20
+      return true
+    })
+
+    strategy.execute(ctx)
+    expect(writer).not.toHaveBeenCalled()
+    Object.assign(player.container, { x: 40, y: 10 })
+    release(ctx)
+
+    expect(writer).toHaveBeenCalledTimes(1)
+    const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
+    expect(args.x).toBe(50)
+    expect(args.y).toBe(-10)
+  })
+
+  it("keeps today's start and angle when the bow has no start point", () => {
+    const pool = createProjectilePoolStub()
+    const ctx = makeCtx({ enemies: [createEnemyStub(100, 0)], projectilePool: pool })
+    const writer = setArrowStart(ctx, () => false)
+
+    strategy.execute(ctx)
+    release(ctx)
+
+    expect(writer).toHaveBeenCalledTimes(1)
+    const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
+    expect(args.dirX).toBeCloseTo(1, 6)
+    expect(args.dirY).toBeCloseTo(0, 6)
+    expect(args.x).toBeCloseTo(18, 6)
+    expect(args.y).toBeCloseTo(0, 6)
+  })
+
+  it("keeps today's start and angle when the point is within 1 px of the target point", () => {
+    const pool = createProjectilePoolStub()
+    const ctx = makeCtx({ enemies: [createEnemyStub(100, 0)], projectilePool: pool })
+    const player = ctx.player as unknown as { container: { x: number; y: number } }
+    Object.assign(player.container, { x: 0, y: 50 })
+    setArrowStart(ctx, writeAt(100.5, 0.4))
+
+    strategy.execute(ctx)
+    release(ctx)
+
+    const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
+    const angle = Math.atan2(0 - 50, 100 - 0)
+    expect(args.dirX).toBeCloseTo(Math.cos(angle), 6)
+    expect(args.dirY).toBeCloseTo(Math.sin(angle), 6)
+    expect(args.x).toBeCloseTo(Math.cos(angle) * 18, 6)
+    expect(args.y).toBeCloseTo(50 + Math.sin(angle) * 18, 6)
+  })
+
+  it("still picks the nearest target from the hero's position, not from the bow's point", () => {
+    const pool = createProjectilePoolStub()
+    const nearToHero = createEnemyStub(100, 0)
+    const nearToBow = createEnemyStub(190, 0)
+    const ctx = makeCtx({ enemies: [nearToBow, nearToHero], projectilePool: pool })
+    setArrowStart(ctx, writeAt(200, 0))
+
+    strategy.execute(ctx)
+    release(ctx)
+
+    // aimed from the bow's point (200, 0) at the hero's nearest target (100, 0)
+    const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
+    expect(args.dirX).toBeCloseTo(-1, 6)
+    expect(args.dirY).toBeCloseTo(0, 6)
+  })
+
+  it("passes the same `out` object to writeArrowStart on every release", () => {
+    const pool = createProjectilePoolStub()
+    const ctx = makeCtx({ projectilePool: pool })
+    const writer = setArrowStart(ctx, writeAt(10, -20))
+
+    for (let attack = 0; attack < 5; attack++) {
+      strategy.execute(ctx)
+      release(ctx)
+    }
+
+    expect(writer).toHaveBeenCalledTimes(5)
+    const firstOut = writer.mock.calls[0][0]
+    for (const call of writer.mock.calls) expect(call[0]).toBe(firstOut)
+  })
+})
+
+// Feature 019 T016 (spec FR-011, SC-004): the release, with the bow's start point set, creates
+// nothing and fires only pooled projectiles.
+describe("ProjectileAttack allocation guard (feature 019)", () => {
+  it("creates no objects in 1,000 attacks and releases, beyond the records made in the constructor", () => {
+    const strategy = new ProjectileAttack()
+    const pool = createProjectilePoolStub()
+    const ctx = makeCtx({ enemies: [createEnemyStub(100, 0)], projectilePool: pool })
+    const scene = ctx.scene as unknown as ReturnType<typeof createSceneStub>
+    const player = ctx.player as unknown as { writeArrowStart: ReturnType<typeof vi.fn> }
+    player.writeArrowStart = vi.fn((out: { x: number; y: number }) => {
+      out.x = 10
+      out.y = -20
+      return true
+    })
+
+    type Members = Record<string, unknown>
+    const members = strategy as unknown as Members
+    const shotsArray = members.shots as object[]
+    const shotRecords = shotsArray.slice()
+    const arrowStartPoint = members.arrowStart
+    expect(shotsArray, "shots").toBeDefined()
+    expect(arrowStartPoint, "arrowStart").toBeDefined()
+    const createdBefore = {
+      sprites: scene.add.sprite.mock.calls.length,
+      images: scene.add.image.mock.calls.length,
+      graphics: scene.make.graphics.mock.calls.length,
+      physicsSprites: scene.physics.add.sprite.mock.calls.length,
+      tweens: scene.tweens.add.mock.calls.length,
+      delayedCalls: scene.time.delayedCall.mock.calls.length,
+    }
+
+    const madeTimers = new Set<unknown>()
+    for (let attack = 0; attack < 1000; attack++) {
+      strategy.execute(ctx)
+      release(ctx)
+      for (const timer of scene.time.__timers) madeTimers.add(timer)
+    }
+
+    expect(scene.add.sprite.mock.calls.length).toBe(createdBefore.sprites)
+    expect(scene.add.image.mock.calls.length).toBe(createdBefore.images)
+    expect(scene.make.graphics.mock.calls.length).toBe(createdBefore.graphics)
+    expect(scene.physics.add.sprite.mock.calls.length).toBe(createdBefore.physicsSprites)
+    expect(scene.tweens.add.mock.calls.length).toBe(createdBefore.tweens)
+    // delayedCall is the overflow path, used when all PENDING_SLOTS are taken; it allocates and is never taken here
+    expect(scene.time.delayedCall.mock.calls.length).toBe(createdBefore.delayedCalls)
+    // One timer in all (a release before every attack uses one place), and every arrow came from the pool
+    expect(madeTimers.size).toBe(1)
+    expect(pool.acquire).toHaveBeenCalledTimes(1000)
+    expect(player.writeArrowStart).toHaveBeenCalledTimes(1000)
+    // The same records and the same scratch point
+    expect(members.shots).toBe(shotsArray)
+    expect(shotsArray).toHaveLength(shotRecords.length)
+    shotRecords.forEach((record, index) => expect(shotsArray[index]).toBe(record))
+    expect(members.arrowStart).toBe(arrowStartPoint)
   })
 })
