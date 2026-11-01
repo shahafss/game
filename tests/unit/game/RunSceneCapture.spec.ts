@@ -6,6 +6,21 @@ import { heroXpForRun } from "@/data/heroes.config"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { DevCombatStats } from "@/game/systems/DevCombatStats"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
+import {
+  createSceneStub,
+  createPlayerStub,
+  createEnemyStub,
+  createEnemyPoolStub,
+  createProjectilePoolStub,
+  createWeaponInfo,
+} from "tests/helpers/phaserStub"
+import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
+import { BOW_KICK_TIMING } from "@/data/heroArt.config"
+import { makeTestRng } from "../../helpers/runRandomFixture"
+import type * as Phaser from "phaser"
+import type { Player } from "@/game/entities/Player"
+import type { EnemyPool } from "@/game/pools/EnemyPool"
+import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 
 // RunScene needs a real Phaser game to run, so these tests call its private methods on a bare
 // instance. Both methods call `input$.setCapture` before anything else, so the later code,
@@ -824,6 +839,7 @@ type EndProbe = {
   stageDir: { stageTimeMs: number; bossesKilled: number; stop: ReturnType<typeof vi.fn> }
   physics: { world: { pause: ReturnType<typeof vi.fn> } }
   specialSkills: { disable: ReturnType<typeof vi.fn> }
+  basicAttack: { disable: ReturnType<typeof vi.fn> }
   scene: { pause: ReturnType<typeof vi.fn> }
   endRun: (victory: boolean) => void
 }
@@ -842,9 +858,20 @@ describe("RunScene run end (feature 015)", () => {
     scene.stageDir = { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn() }
     scene.physics = { world: { pause: vi.fn() } }
     scene.specialSkills = { disable: vi.fn() }
+    scene.basicAttack = { disable: vi.fn() }
     scene.scene = { pause: vi.fn() }
     return scene
   }
+
+  // feature 017: T056 re-check, R19.11 (T059 review C1): a bow shot queued in the last 80 ms must
+  // not fire after the run ended (R19.11 keeps the scene running for the Died clip).
+  it("cancels a queued bow release and stops the basic attack when the run ends", () => {
+    const scene = buildEndProbe()
+
+    scene.endRun(false)
+
+    expect(scene.basicAttack.disable).toHaveBeenCalledTimes(1)
+  })
 
   it("emits run:ended with the stage time, boss kills, kills and the hero XP of the stage time", () => {
     const endedSpy = spyOnBridge("run:ended")
@@ -1254,5 +1281,91 @@ describe("RunScene DEV combat recording", () => {
 
     expect(takeDamage).toHaveBeenCalledWith(7)
     expect(devCombat.snapshot(STAGE_TIME_MS, 0).damageTakenPerMinute).toBe(0)
+  })
+})
+
+// feature 017: T056 re-check, R19.11 (T059 review C1): a bow attack made in the 80 ms before the last
+// boss died queues its release on the scene clock, which keeps running during the victory collect.
+// The arrows would be fired into a scene that does not update projectiles and fly forever (and
+// could add kills after the victory). handleVictory cancels the release before it clears the
+// projectiles. The real BasicAttackSystem and bow strategy run against a scene stub.
+describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
+  type QueuedShotProbe = {
+    kills: number
+    runGold: number
+    runEnded: boolean
+    counterEmitElapsedMs: number
+    lastEmittedKills: number
+    lastEmittedGold: number
+    victoryCollector: { begin: ReturnType<typeof vi.fn>; isCollecting: boolean }
+    stageDir: { stop: ReturnType<typeof vi.fn> }
+    bolts: { clearAll: ReturnType<typeof vi.fn> }
+    arena: { open: ReturnType<typeof vi.fn> }
+    specialSkills: { disable: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }
+    projectiles: { releaseAll: ReturnType<typeof vi.fn> }
+    basicAttack: BasicAttackSystem
+    handleVictory: () => void
+  }
+
+  const buildQueuedShot = () => {
+    const stageScene = createSceneStub()
+    const projectilePool = createProjectilePoolStub()
+    const basicAttack = new BasicAttackSystem(createWeaponInfo("bow"), {
+      scene: stageScene as unknown as Phaser.Scene,
+      player: createPlayerStub() as unknown as Player,
+      enemies: createEnemyPoolStub([createEnemyStub(100, 0)]) as unknown as EnemyPool,
+      projectiles: projectilePool as unknown as ProjectilePool,
+      random: makeTestRng("combat"),
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+    })
+    const scene = Object.create(RunScene.prototype) as QueuedShotProbe
+    scene.kills = 5
+    scene.runGold = 10
+    scene.runEnded = false
+    scene.counterEmitElapsedMs = 0
+    scene.lastEmittedKills = 5
+    scene.lastEmittedGold = 10
+    scene.victoryCollector = { begin: vi.fn(), isCollecting: false }
+    scene.stageDir = { stop: vi.fn() }
+    scene.bolts = { clearAll: vi.fn() }
+    scene.arena = { open: vi.fn() }
+    scene.specialSkills = { disable: vi.fn(), destroy: vi.fn() }
+    scene.projectiles = { releaseAll: vi.fn() }
+    scene.basicAttack = basicAttack
+    return { scene, stageScene, projectilePool, basicAttack }
+  }
+
+  it("fires no arrow when the victory comes inside the release window", () => {
+    const { scene, stageScene, projectilePool, basicAttack } = buildQueuedShot()
+    basicAttack.update(1000) // the bow attack: the release is queued 80 ms ahead
+
+    scene.handleVictory()
+    stageScene.time.__tick(BOW_KICK_TIMING.releaseMs)
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
+  it("cancels the release before it clears the projectiles", () => {
+    const { scene, stageScene, projectilePool, basicAttack } = buildQueuedShot()
+    basicAttack.update(1000)
+    const order: string[] = []
+    scene.projectiles.releaseAll.mockImplementation(() => order.push("releaseAll"))
+    const timer = stageScene.time.__timers[0]
+    timer.remove.mockImplementation(() => order.push("cancel"))
+
+    scene.handleVictory()
+
+    expect(order).toEqual(["cancel", "releaseAll"])
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
+  it("control: without the victory the same shot does fire", () => {
+    const { stageScene, projectilePool, basicAttack } = buildQueuedShot()
+    basicAttack.update(1000)
+
+    stageScene.time.__tick(BOW_KICK_TIMING.releaseMs)
+
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
   })
 })

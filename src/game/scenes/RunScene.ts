@@ -57,10 +57,16 @@ import { Enemy, ORC_TEXTURES } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { Projectile } from "@/game/entities/Projectile"
 
-// ─── Weapon PNG textures (resolved by Vite at build time) ────────────────────
-import wpnSword from "@/assets/items/dex_sword.png"
-import wpnBow from "@/assets/items/dex_bow.png"
-import wpnStaff from "@/assets/items/dex_staff.png"
+// ─── Hero art (feature 017): the shared URLs, resolved by Vite at build time ──
+import {
+  HERO_ART_URLS,
+  PARTS_JSON_KEY,
+  RUN_ATLAS_KEY,
+  rigJsonKey,
+  weaponTextureKey,
+} from "@/heroArt/assets"
+
+import { DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
 
 // ─── Orc sprite-sheet URLs (resolved by Vite at build time) ──────────────────
 import orcWalkFront from "@/assets/enemies/orc/Front - Walking.png"
@@ -96,6 +102,8 @@ const WORLD_HALF = 1500
 const WORLD_MIN = -WORLD_HALF
 const WORLD_MAX = WORLD_HALF
 const WORLD_SIZE = WORLD_HALF * 2
+/** The input of the dying hero: none (the Died clip plays in place). */
+const NO_MOVEMENT = Object.freeze({ x: 0, y: 0 })
 
 const TILE_SIZE = 64
 const TILE_TEXTURE_KEY = "tile_stone"
@@ -218,6 +226,11 @@ export class RunScene extends Phaser.Scene {
   /** Whole-run record of granted loot; seeded from the resume snapshot in create(). */
   private readonly ledger = new RunLootLedger()
   private runEnded = false
+  /**
+   * Feature 017 (research R13, R19.11): the time left of the hero's Died clip after a death; the
+   * scene pauses when it runs out. 0 outside the dying phase (and for a quit or a victory).
+   */
+  private dyingRemainingMs = 0
   private waitingForStart = true
   /**
    * Set to true in create(), false at the top of shutdown().
@@ -258,11 +271,24 @@ export class RunScene extends Phaser.Scene {
    * repeated scene restarts do not re-download assets.
    */
   preload(): void {
-    // Weapon PNG textures — keyed to match WEAPON_TYPE_TEXTURE in Player.ts.
-    // Phaser skips keys already in the texture cache, so restarts are free.
-    if (!this.textures.exists("wpn_sword")) this.load.image("wpn_sword", wpnSword)
-    if (!this.textures.exists("wpn_bow")) this.load.image("wpn_bow", wpnBow)
-    if (!this.textures.exists("wpn_staff")) this.load.image("wpn_staff", wpnStaff)
+    // Hero art: the run atlas, the three rig files, parts.json (every character's placements)
+    // and the weapon images. Each loads only when it is not cached, so scene restarts are free.
+    if (!this.textures.exists(RUN_ATLAS_KEY)) {
+      this.load.atlas(RUN_ATLAS_KEY, HERO_ART_URLS.runAtlasImage, HERO_ART_URLS.runAtlasJson)
+    }
+    for (const heroId of ["warrior", "archer", "mage"] as const) {
+      const key = rigJsonKey(heroId)
+      if (!this.cache.json.exists(key)) this.load.json(key, HERO_ART_URLS.rigs[heroId])
+    }
+    if (!this.cache.json.exists(PARTS_JSON_KEY)) {
+      this.load.json(PARTS_JSON_KEY, HERO_ART_URLS.parts)
+    }
+
+    // The held weapons are the game's item PNGs (research R17)
+    for (const weaponId of ["sword", "bow", "staff"] as const) {
+      const key = weaponTextureKey(weaponId)
+      if (!this.textures.exists(key)) this.load.image(key, HERO_ART_URLS.weapons[weaponId])
+    }
 
     const SHEET = { frameWidth: 480, frameHeight: 480 }
     this.load.spritesheet(ORC_TEXTURES.walkFront, orcWalkFront, SHEET)
@@ -319,6 +345,9 @@ export class RunScene extends Phaser.Scene {
     this.physics.world.resume()
     this.time.paused = false
     this.isActive = true
+    // A death pauses the enemies' sprite animations (global manager): start the new run with them on.
+    this.dyingRemainingMs = 0
+    this.anims.resumeAll()
 
     // Diagnostic guard: the procedural orc texture must never exist in this build.
     // If this throws, old ensureOrcTexture() code is still running somewhere.
@@ -375,11 +404,8 @@ export class RunScene extends Phaser.Scene {
     this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY)
     this.damageNumbers = new DamageNumberSystem(this)
     this.bolts = new EnemyBoltSystem(this, (damage) => this.damageHeroRaw(damage))
-    this.abilities = new EnemyAbilitySystem(
-      this,
-      this.enemies,
-      this.player.container,
-      (damage) => this.damageHeroRaw(damage)
+    this.abilities = new EnemyAbilitySystem(this, this.enemies, this.player.container, (damage) =>
+      this.damageHeroRaw(damage)
     )
     this.enemies.setAbilityListener((enemy, ability) => this.onEnemyAbility(enemy, ability))
 
@@ -961,6 +987,14 @@ export class RunScene extends Phaser.Scene {
       })
       this.unsubs.push(unsubDebugInvulnerable)
 
+      // Feature 017: the next update sees HP 0 and runs the death flow (E2E, dev panel).
+      const unsubDebugKillHero = phaserBridge.on("cmd:debug-kill-hero", () => {
+        if (this.waitingForStart || this.runEnded || this.victoryCollector.isCollecting) return
+        this.player.hp = 0
+        this.emitHpNow()
+      })
+      this.unsubs.push(unsubDebugKillHero)
+
       // Reports the cooldown state on request, also while paused (the update loop is not running).
       const unsubDebugEmitCooldown = phaserBridge.on("cmd:debug-emit-cooldown", () => {
         if (this.waitingForStart) return
@@ -1051,6 +1085,10 @@ export class RunScene extends Phaser.Scene {
    *  10. Check player death → end run.
    */
   update(_time: number, delta: number): void {
+    if (this.dyingRemainingMs > 0) {
+      this.updateDying(delta)
+      return
+    }
     if (!this.isActive || this.waitingForStart || this.runEnded) return
 
     this.runElapsedMs += delta
@@ -1115,8 +1153,24 @@ export class RunScene extends Phaser.Scene {
     }
 
     if (this.player.hp <= 0) {
-      this.endRun(false)
+      this.endRun(false, true)
     }
+  }
+
+  /**
+   * Dying phase (feature 017, research R13): the run is over and the world is stopped, so only the
+   * hero moves on, playing the Died clip in place (a zero vector; the rig ignores movement from
+   * then on and holds the end pose). The raw frame `delta` drives it: the dev speed must not
+   * stretch it. A Blink that was still targeting at death is torn down by `endRun` (it calls
+   * `specialSkills.destroy()`, which restores `timeScale` to 1 and removes the tap handler), and
+   * the dying phase uses the raw delta anyway. The scene pauses once the clip has ended.
+   */
+  private updateDying(delta: number): void {
+    this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX)
+    this.dyingRemainingMs -= delta
+    if (this.dyingRemainingMs > 0) return
+    this.dyingRemainingMs = 0
+    this.scene.pause()
   }
 
   /**
@@ -1439,6 +1493,9 @@ export class RunScene extends Phaser.Scene {
     this.arena.open()
     this.bolts.clearAll()
     this.specialSkills.disable()
+    // A bow shot queued in the last 80 ms would fire after the victory and its arrows would never
+    // expire (the collect frames do not update projectiles): cancel it before the clear below.
+    this.basicAttack?.disable()
     // Arrow Storm's delayed volleys would otherwise freeze on screen.
     this.projectiles.releaseAll()
     // Tears down an active blink so timeScale returns to 1 (safe to call again in shutdown()).
@@ -1449,7 +1506,12 @@ export class RunScene extends Phaser.Scene {
     this.broadcastRunCounters()
   }
 
-  private endRun(victory: boolean): void {
+  /**
+   * Ends the run: the result is fixed and reported at once. `died` is true only when the hero's HP
+   * reached 0: then the Died clip plays before the pause and the result screen waits
+   * DEATH_SCREEN_DELAY_MS. A quit or a victory pauses on the next frame and shows the screen at once.
+   */
+  private endRun(victory: boolean, died = false): void {
     if (this.runEnded) return
     this.runEnded = true
     this.input$.setCapture(false)
@@ -1484,10 +1546,25 @@ export class RunScene extends Phaser.Scene {
       stageId: this.currentStageId,
       killGold: this.runGold,
       rewards: buildRunRewards(this.ledger, this.runGold, heroXp),
+      deathAnimMs: died ? DEATH_SCREEN_DELAY_MS : 0,
     })
 
     // Commands that arrive before the queued pause takes effect must be rejected.
     this.specialSkills.disable()
+    // A queued bow release must not spawn arrows in a scene that no longer updates projectiles.
+    this.basicAttack?.disable()
+
+    if (died) {
+      // An open Void Blink targeting would still take a tap while the scene runs for the Died clip
+      // (teleport, blast, kills after run:ended): remove its handler and aura and restore the time
+      // scale, as the victory does (safe to call again in shutdown()).
+      this.specialSkills.destroy()
+      // The scene stays running for the Died clip; update() advances only the hero and pauses the
+      // scene when the clip has ended. The enemies hold their current frame meanwhile.
+      this.dyingRemainingMs = this.player.playDied()
+      this.anims.pauseAll()
+      if (this.dyingRemainingMs > 0) return
+    }
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
@@ -1831,6 +1908,10 @@ export class RunScene extends Phaser.Scene {
     // commands while the scene is tearing down.
     for (const unsub of this.unsubs) unsub()
     this.unsubs.length = 0
+
+    // A death pauses the global animation manager and runs a dying phase: end both.
+    this.dyingRemainingMs = 0
+    this.anims?.resumeAll()
 
     // Stop the heartbeat timer explicitly before the Clock shuts down.
     if (this.heartbeatTimer) {

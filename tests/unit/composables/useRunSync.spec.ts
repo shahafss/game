@@ -243,6 +243,8 @@ const emitEnded = (overrides: Partial<BridgeEventMap["run:ended"]> = {}): void =
     victory: false,
     stageId: toStageId("stage_1"),
     killGold: 25,
+    // feature 017: US5 death (T027): the payload carries the delay before the result screen
+    deathAnimMs: 0,
     ...overrides,
   })
 }
@@ -1390,6 +1392,58 @@ describe("run end", () => {
     await settle()
 
     expect(await storedRecord()).toBeNull()
+  })
+
+  // feature 017: US5 death (T027, R13, R19.11; FR-031): the death's result is fixed and reported at
+  // the moment of death. Only the screen waits, so a reload during the fall changes nothing.
+  it("copies deathAnimMs into lastRunResult.revealDelayMs", async () => {
+    install()
+    await startLiveRun()
+
+    emitEnded({ victory: false, deathAnimMs: 1500 })
+
+    expect(useRunSync().lastRunResult.value).toMatchObject({
+      phase: "saving",
+      victory: false,
+      revealDelayMs: 1500,
+    })
+  })
+
+  it("reveals at once (0) for a quit or a victory", async () => {
+    install()
+    await startLiveRun()
+
+    emitEnded({ victory: true, deathAnimMs: 0 })
+
+    expect(useRunSync().lastRunResult.value?.revealDelayMs).toBe(0)
+  })
+
+  it("keeps the delay when the saved numbers arrive", async () => {
+    install()
+    await startLiveRun()
+    runApi.endRun.mockResolvedValueOnce(endResponse(makeResult(), { gold: 1 }))
+
+    emitEnded({ victory: false, deathAnimMs: 1500 })
+    await settle()
+
+    expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", revealDelayMs: 1500 })
+  })
+
+  it("persists the pending end and clears the active run at once for a death with a delay", async () => {
+    install()
+    await startLiveRun()
+    phaserBridge.emit("run:heartbeat", { snapshot: makeSnapshot() })
+    await settle()
+    expect(useGameState().state.activeRun).not.toBeNull()
+    runApi.endRun.mockImplementation(() => new Promise(() => undefined))
+
+    emitEnded({ victory: false, deathAnimMs: 1500, stageTimeMs: 200_000 })
+    await settle()
+
+    const stored = await storedRecord()
+    expect(stored?.status).toBe("ending")
+    expect(stored?.pendingEnd).toMatchObject({ outcome: "death", stageTimeMs: 200_000 })
+    expect(useGameState().state.activeRun).toBeNull()
   })
 
   it("ignores run:ended when no run is being played", async () => {

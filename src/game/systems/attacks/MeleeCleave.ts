@@ -3,6 +3,7 @@ import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/Attac
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { WeaponType } from "@/types/item"
+import { SWORD_SLASH_TIMING } from "@/data/heroArt.config"
 
 const VFX_DURATION_MS = 220
 const VFX_DEPTH = 12
@@ -122,7 +123,15 @@ export class MeleeCleave implements AttackStrategy {
     g.setDepth(VFX_DEPTH)
     g.setPosition(x, y)
 
-    const tint = this.weaponType === "sword" ? SWORD_TINT : PUNCH_TINT
+    // The sword's arc is the swing's slash: it shows when the sword starts to slash and fades until
+    // the sword is back, so the effect and the swing (WeaponSwing) share SWORD_SLASH_TIMING. The
+    // damage was dealt at once. The fist's effect is unchanged (research R19.10).
+    const isSword = this.weaponType === "sword"
+    const delayMs = isSword ? SWORD_SLASH_TIMING.windUpMs : 0
+    const durationMs = isSword
+      ? SWORD_SLASH_TIMING.slashMs + SWORD_SLASH_TIMING.recoverMs
+      : VFX_DURATION_MS
+    const tint = isSword ? SWORD_TINT : PUNCH_TINT
     g.fillStyle(tint, 0.22)
     g.slice(0, 0, range, baseAngle - halfArcRad, baseAngle + halfArcRad, false)
     g.fillPath()
@@ -131,13 +140,16 @@ export class MeleeCleave implements AttackStrategy {
     g.arc(0, 0, range, baseAngle - halfArcRad, baseAngle + halfArcRad, false)
     g.strokePath()
 
+    if (delayMs > 0) g.setVisible(false)
     scene.tweens.add({
       targets: g,
       alpha: 0,
       scaleX: 1.12,
       scaleY: 1.12,
-      duration: VFX_DURATION_MS,
+      delay: delayMs,
+      duration: durationMs,
       ease: "Power2.Out",
+      onStart: () => g.setVisible(true),
       onComplete: () => g.destroy(),
     })
   }

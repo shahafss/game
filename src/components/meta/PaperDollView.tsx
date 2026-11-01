@@ -14,7 +14,7 @@ import { ClassSetLine } from "@/components/meta/ClassSetLineRow"
 import { ITEM_ICONS } from "@/components/icons/items"
 import { ITEM_IMAGES } from "@/assets/items"
 import { getItemBase, getItemClassHero } from "@/data/items.catalog"
-import { PaperDollPart } from "@/components/meta/PaperDollPart"
+import { HeroRigCanvas } from "@/components/meta/HeroRigCanvas"
 import {
   colors,
   fontSize,
@@ -123,52 +123,43 @@ const EquipSlotCard = defineComponent({
   },
 })
 
-// ─── Hero composite (layered paper-doll) ─────────────────────────────────────
+/**
+ * Height of the hero name banner. The hero's box ends above it: the composite's bottom inset is
+ * this same value, so the whole hero and its weapon stay visible (feature 017 R17).
+ */
+export const HERO_NAME_BANNER_HEIGHT = "2rem"
 
-// Defined here (before compositeStyle) so the const is in scope when used below
-const heroIdleAnimation = keyframes({
-  "0%, 100%": { transform: "translateY(0) scaleY(1)" },
-  "50%": { transform: "translateY(-0.25rem) scaleY(1.02)" },
-})
+// ─── Hero composite (aura + hero canvas) ─────────────────────────────────────
 
-/** Stacks body → armor → weapon as absolute layers inside the hero frame. */
+/** The CSS aura behind the hero canvas (feature 010); the canvas draws the animated hero. */
 const HeroComposite = defineComponent({
   name: "HeroComposite",
   props: {
-    weaponItem: { type: Object as () => Item | undefined, default: undefined },
-    armorItem: { type: Object as () => Item | undefined, default: undefined },
-    heroAccent: { type: String, required: true },
+    heroId: { type: String, required: true },
+    inventory: { type: Array as () => readonly Item[], required: true },
+    equipped: {
+      type: Object as () => Partial<Record<EquipSlot, ItemId>>,
+      required: true,
+    },
     /** Aura step 11-15 (feature 010); null shows no aura. */
     auraStep: { type: Number as unknown as () => number | null, default: null },
   },
   setup(props) {
     return () => {
-      const { weaponItem, armorItem, heroAccent, auraStep } = props
+      const { heroId, inventory, equipped, auraStep } = props
       const aura = getAuraStep(auraStep)
 
       return (
-        <div class={compositeStyle}>
-          {/* Layer -1: hero aura, behind the body */}
+        <div
+          class={compositeStyle}
+          data-testid="hero-composite"
+          style={{ paddingBottom: HERO_NAME_BANNER_HEIGHT }}
+        >
+          {/* Layer -1: hero aura, behind the hero */}
           {aura ? <div class={auraStyleFor(aura.step)} data-aura-step={aura.step} /> : null}
 
-          {/* Layer 0: hero body silhouette — always rendered */}
-          <PaperDollPart partType="body" heroAccent={heroAccent} />
-
-          {/* Layer 1: armor chest-plate */}
-          <PaperDollPart
-            partType="armor"
-            rarity={armorItem?.rarity}
-            itemId={armorItem?.baseId}
-            level={armorItem?.level}
-          />
-
-          {/* Layer 2: weapon — topmost layer */}
-          <PaperDollPart
-            partType="weapon"
-            rarity={weaponItem?.rarity}
-            itemId={weaponItem?.baseId}
-            level={weaponItem?.level}
-          />
+          {/* Layer 0: the animated hero with its gear and glow (feature 017) */}
+          <HeroRigCanvas heroId={heroId} inventory={inventory} equipped={equipped} />
         </div>
       )
     }
@@ -210,10 +201,11 @@ const auraStyleFor = (step: number): string => AURA_CLASSES[step] ?? ""
 const compositeStyle = css({
   position: "relative",
   width: "100%",
+  boxSizing: "border-box",
   flex: 1,
-  // Character floats inside the static frame; willChange promotes to its own GPU layer
-  animation: `${heroIdleAnimation} 3s ease-in-out infinite`,
-  willChange: "transform",
+  display: "flex",
+  // The canvas animates the hero itself (15 fps); the aura layer stays behind it
+  minHeight: 0,
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -338,6 +330,9 @@ const SlotPickerModal = defineComponent({
   },
 })
 
+// A hero without an equipment entry: one shared object, so the canvas props stay stable
+const NO_EQUIPMENT: Readonly<Partial<Record<EquipSlot, ItemId>>> = Object.freeze({})
+
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export const PaperDollView = defineComponent({
@@ -393,7 +388,7 @@ export const PaperDollView = defineComponent({
 
     return () => {
       const shownHeroId = game.shownHeroId.value
-      const heroEquipped = game.state.heroEquipment[shownHeroId] ?? {}
+      const heroEquipped = game.state.heroEquipment[shownHeroId] ?? NO_EQUIPMENT
       const theme = HERO_STAGE_THEMES[shownHeroId] ?? DEFAULT_THEME
 
       return (
@@ -429,12 +424,16 @@ export const PaperDollView = defineComponent({
               </div>
               <div class={heroFrameStyle(theme.gradient, theme.accent)}>
                 <HeroComposite
-                  weaponItem={getEquippedItem("weapon")}
-                  armorItem={getEquippedItem("armor")}
+                  heroId={shownHeroId}
+                  inventory={game.state.inventory}
+                  equipped={heroEquipped}
                   auraStep={heroAuraStep.value}
-                  heroAccent={theme.accent}
                 />
-                <div class={heroNameBannerStyle}>
+                <div
+                  class={heroNameBannerStyle}
+                  data-testid="hero-name-banner"
+                  style={{ height: HERO_NAME_BANNER_HEIGHT }}
+                >
                   <span class={heroNameTextStyle(theme.accent)}>{theme.heroName}</span>
                 </div>
                 <div class={heroFrameShineStyle(theme.accent)} />
@@ -597,8 +596,7 @@ const heroFrameStyle = (gradient: string, accent: string) =>
     display: "flex",
     flexDirection: "column",
     alignItems: "stretch",
-    // Buffer so the composite starts 0.5rem below the frame top — the 0.25rem upward
-    // peak of the idle animation still has 0.25rem clearance inside the frame boundary
+    // Buffer so the hero starts 0.5rem below the frame top
     paddingTop: spacing.sm,
   })
 
@@ -607,6 +605,7 @@ const heroNameBannerStyle = css({
   bottom: 0,
   left: 0,
   right: 0,
+  boxSizing: "border-box",
   padding: `${spacing.xs} ${spacing.sm}`,
   background: "linear-gradient(to top, rgba(0,0,0,0.75) 0%, transparent 100%)",
   display: "flex",

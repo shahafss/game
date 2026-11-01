@@ -78,6 +78,7 @@ const publishSaved = (
     phase: "saved",
     victory,
     kills,
+    revealDelayMs: 0,
     result: makeDto(overrides),
   }
   published.lastRunResult.value = next
@@ -85,7 +86,14 @@ const publishSaved = (
 }
 
 const publishPhase = (phase: "saving" | "unavailable", victory = false): void => {
-  published.lastRunResult.value = { seq: ++seq, phase, victory, kills: 0, result: null }
+  published.lastRunResult.value = {
+    seq: ++seq,
+    phase,
+    victory,
+    kills: 0,
+    revealDelayMs: 0,
+    result: null,
+  }
 }
 
 const mountModal = async (attachTo?: HTMLElement): Promise<VueWrapper> => {
@@ -116,6 +124,7 @@ describe("RunResultModal saving state", () => {
       phase: "saved",
       victory: true,
       kills: 0,
+      revealDelayMs: 0,
       result: makeDto({
         stageTimeMs: 900_000,
         bossesKilled: 3,
@@ -487,6 +496,7 @@ describe("RunResultModal shows the upgrade scrolls by rank", () => {
       phase: "saved",
       victory: false,
       kills: 0,
+      revealDelayMs: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
     }
     await nextTick()
@@ -553,6 +563,7 @@ describe("RunResultModal shows the stones", () => {
       phase: "saved",
       victory: false,
       kills: 0,
+      revealDelayMs: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
     }
     await nextTick()
@@ -594,5 +605,129 @@ describe("RunResultModal keeps a long loot list on screen", () => {
     )
 
     expect(panelStyle.margin).toBe("auto")
+  })
+})
+
+// feature 017: US5 death (T027, R13, R19.11; FR-029-FR-031). After a death the result is reported
+// at once but the screen waits `revealDelayMs` (1500 ms) so the hero's fall is visible. Quitting
+// and victory carry 0 and show the screen at once, as before.
+describe("RunResultModal reveal delay (feature 017)", () => {
+  const MODAL = '[data-testid="run-result-modal"]'
+
+  const publishDeath = (revealDelayMs: number, phase: "saving" | "saved" = "saving"): number => {
+    const next: RunSyncResult = {
+      seq: ++seq,
+      phase,
+      victory: false,
+      kills: 3,
+      revealDelayMs,
+      result: phase === "saved" ? makeDto() : null,
+    }
+    published.lastRunResult.value = next
+    return next.seq
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("is absent at 999 ms and present at 1000 ms with a delay of 1000 ms", async () => {
+    const wrapper = await mountModal()
+    publishDeath(1000)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(999)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(1)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+  })
+
+  it("shows at once with a delay of 0 (quit and victory)", async () => {
+    const wrapper = await mountModal()
+    publishDeath(0)
+    await nextTick()
+
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+  })
+
+  it("restarts the delay for a result with a new seq", async () => {
+    const wrapper = await mountModal()
+    publishDeath(1000)
+    await nextTick()
+    vi.advanceTimersByTime(600)
+
+    publishDeath(1000)
+    await nextTick()
+    vi.advanceTimersByTime(600)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(400)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+  })
+
+  it("does not restart the delay when saving turns into saved (same seq)", async () => {
+    const wrapper = await mountModal()
+    const resultSeq = publishDeath(1000)
+    await nextTick()
+    vi.advanceTimersByTime(600)
+
+    published.lastRunResult.value = {
+      seq: resultSeq,
+      phase: "saved",
+      victory: false,
+      kills: 3,
+      revealDelayMs: 1000,
+      result: makeDto(),
+    }
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(400)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+    expect(wrapper.get(MODAL).text()).not.toContain("Saving your results")
+  })
+
+  it("shows the saved numbers, not the saving text, when the report came back inside the delay", async () => {
+    const wrapper = await mountModal()
+    const resultSeq = publishDeath(1500)
+    await nextTick()
+    vi.advanceTimersByTime(200)
+    published.lastRunResult.value = {
+      seq: resultSeq,
+      phase: "saved",
+      victory: false,
+      kills: 3,
+      revealDelayMs: 1500,
+      result: makeDto({ loot: { items: [], gold: 8, diamonds: 0, materials: {} } }),
+    }
+    await nextTick()
+
+    vi.advanceTimersByTime(1300)
+    await nextTick()
+
+    expect(wrapper.get(MODAL).text()).toContain("8Gold")
+  })
+
+  it("clears the timer when it unmounts, so nothing runs after", async () => {
+    const wrapper = await mountModal()
+    publishDeath(1000)
+    await nextTick()
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    wrapper.unmount()
+    mountedWrapper = null
+
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

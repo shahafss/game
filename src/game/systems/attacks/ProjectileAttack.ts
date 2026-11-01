@@ -1,13 +1,41 @@
+import type * as Phaser from "phaser"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import type { WeaponType } from "@/types/item"
 import type { Targetable } from "@/game/systems/CombatSystem"
 import { nearestTarget } from "@/game/util/math"
+import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 
 const PROJECTILE_TINT = 0xfff1a8
 const PROJECTILE_SPEED = 540
 const PROJECTILE_RANGE_MS = 1400
 const PROJECTILE_SCALE = 1
 const SPREAD_DEG = 14
+
+/** Places for the bow shots waiting for their release (an attack every frame at 120 fps needs 10). */
+const PENDING_SLOTS = 16
+
+/** The timers' argument list: shared, so a timer reset passes an existing list (the clock itself may still allocate a little). */
+const NO_TIMER_ARGS: unknown[] = []
+
+/**
+ * One bow shot between its attack and its release. Everything that decides the shot is stored here
+ * at the attack; the record, its timer and the timer's callback are made once and reused.
+ */
+interface PendingShot {
+  /** True from the attack until the release ran or was cancelled. */
+  queued: boolean
+  ctx: AttackContext | null
+  targetX: number
+  targetY: number
+  damage: number
+  crit: boolean
+  count: number
+  piercing: number
+  /** Made on the shot's first use, then reset and re-added to the clock for every later shot. */
+  timer: Phaser.Time.TimerEvent | null
+  /** Handed to the clock (and to `timer.reset`) unchanged; its callback is bound once. */
+  readonly timerConfig: { delay: number; callback: () => void; args: unknown[] }
+}
 
 /**
  * BOW archetype — finds the nearest target within range and fires N
@@ -16,21 +44,28 @@ const SPREAD_DEG = 14
  * Honours both `count` (number of arrows) and `piercing` (per-shot pierce
  * budget passed straight into Projectile.fire). Multi-shot fans the spread
  * around the targeting axis so volleys are visually readable.
+ *
+ * The arrows leave BOW_KICK_TIMING.releaseMs after the attack starts (feature 017). That release
+ * waits on the scene clock, so the strategy keeps its shots in a fixed set of places (records with
+ * their own timer, made once: no allocation per attack) and {@link cancelPending} removes the
+ * timers when combat ends (victory, death).
  */
 export class ProjectileAttack implements AttackStrategy {
   readonly weaponType: WeaponType = "bow"
 
+  private readonly shots: PendingShot[]
+
+  constructor() {
+    this.shots = Array.from({ length: PENDING_SLOTS }, () => this.createShot())
+  }
+
   execute(ctx: AttackContext): void {
-    const { player, enemies, projectiles, bosses, stats } = ctx
-    const origin = player.getWorldPosition()
+    const { player, enemies, bosses, stats } = ctx
+    const origin = player.container
     const rangeSq = stats.range * stats.range
 
     const target = nearestTarget<Targetable>(origin, enemies.all, bosses?.allBosses ?? [], rangeSq)
     if (!target) return
-
-    const dx = target.sprite.x - origin.x
-    const dy = target.sprite.y - origin.y
-    const baseAngle = Math.atan2(dy, dx)
 
     const crit = ctx.random() < player.critChance
     const damage = Math.max(
@@ -38,41 +73,116 @@ export class ProjectileAttack implements AttackStrategy {
       Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))
     )
 
-    const count = Math.max(1, stats.count)
-    const spreadRad = (SPREAD_DEG * Math.PI) / 180
+    // The bow's kick starts now and reaches its forward peak after BOW_KICK_TIMING.releaseMs: the
+    // arrows leave then, so the animation and the shot are in sync (research R19.11). Everything
+    // that decides the shot (target, crit, damage, count, pierce) is fixed at the attack; only the
+    // moment the arrows appear moves, so fire rate, damage and arrow speed do not change.
+    player.playAttack()
 
-    for (let i = 0; i < count; i++) {
+    // With every place taken the shot still fires (guarded by `isDisabled`), it just cannot be
+    // removed early. This path allocates, but it needs more than PENDING_SLOTS shots in 80 ms.
+    const freeShot = this.findFreeShot()
+    const shot = freeShot ?? this.createShot()
+    shot.queued = true
+    shot.ctx = ctx
+    // The target's position at the attack: the arrows are aimed at it from where the hero stands at
+    // the release, so a hero that moves in the delay still shoots at the target, not parallel to it.
+    shot.targetX = target.sprite.x
+    shot.targetY = target.sprite.y
+    shot.damage = damage
+    shot.crit = crit
+    shot.count = Math.max(1, stats.count)
+    shot.piercing = stats.piercing
+
+    if (!freeShot) {
+      ctx.scene.time.delayedCall(shot.timerConfig.delay, shot.timerConfig.callback)
+    } else if (shot.timer) {
+      shot.timer.reset(shot.timerConfig)
+      ctx.scene.time.addEvent(shot.timer)
+    } else {
+      shot.timer = ctx.scene.time.addEvent(shot.timerConfig)
+    }
+  }
+
+  /** Removes every bow shot that is still waiting for its release. */
+  cancelPending(): void {
+    for (let slot = 0; slot < this.shots.length; slot++) {
+      const shot = this.shots[slot]
+      if (!shot.queued) continue
+      shot.queued = false
+      shot.ctx = null
+      shot.timer?.remove()
+    }
+  }
+
+  private findFreeShot(): PendingShot | null {
+    for (let slot = 0; slot < this.shots.length; slot++) {
+      if (!this.shots[slot].queued) return this.shots[slot]
+    }
+    return null
+  }
+
+  private createShot(): PendingShot {
+    const shot: PendingShot = {
+      queued: false,
+      ctx: null,
+      targetX: 0,
+      targetY: 0,
+      damage: 0,
+      crit: false,
+      count: 1,
+      piercing: 0,
+      timer: null,
+      timerConfig: {
+        delay: BOW_KICK_TIMING.releaseMs,
+        callback: () => this.release(shot),
+        args: NO_TIMER_ARGS,
+      },
+    }
+    return shot
+  }
+
+  /** The arrows leave: from the hero's position now, aimed at the target of the attack. */
+  private release(shot: PendingShot): void {
+    // A shot that was cancelled (or whose timer fired twice) has nothing left to fire.
+    if (!shot.queued) return
+    shot.queued = false
+    const ctx = shot.ctx
+    shot.ctx = null
+    // Arrow Storm's guard: a shot still queued when combat ended must not fire (and fly forever).
+    if (ctx === null || ctx.isDisabled?.()) return
+
+    const { x: originX, y: originY } = ctx.player.container
+    const baseAngle = Math.atan2(shot.targetY - originY, shot.targetX - originX)
+    const spreadRad = (SPREAD_DEG * Math.PI) / 180
+    for (let i = 0; i < shot.count; i++) {
       let angle: number
-      if (count === 1) {
+      if (shot.count === 1) {
         angle = baseAngle
       } else {
-        const step = spreadRad / (count - 1)
+        const step = spreadRad / (shot.count - 1)
         angle = baseAngle - spreadRad / 2 + step * i
       }
 
       const dirX = Math.cos(angle)
       const dirY = Math.sin(angle)
 
-      const proj = projectiles.acquire()
+      const proj = ctx.projectiles.acquire()
       if (!proj) return
 
       proj.fire({
-        x: origin.x + dirX * 18,
-        y: origin.y + dirY * 18,
+        x: originX + dirX * 18,
+        y: originY + dirY * 18,
         dirX,
         dirY,
         speed: PROJECTILE_SPEED,
-        damage,
-        crit,
+        damage: shot.damage,
+        crit: shot.crit,
         rangeMs: PROJECTILE_RANGE_MS,
         scale: PROJECTILE_SCALE,
         tint: PROJECTILE_TINT,
-        piercesRemaining: stats.piercing,
+        piercesRemaining: shot.piercing,
       })
     }
-
-    // Trigger the player's attack swing facing the target — same hook the
-    // legacy base_arrow used so the warrior animator stays in sync.
-    player.playAttack()
   }
 }

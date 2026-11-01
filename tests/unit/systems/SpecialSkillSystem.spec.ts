@@ -424,3 +424,88 @@ describe("Void Blink time limit", () => {
     expect(enemy.applyDamage).toHaveBeenCalledTimes(1)
   })
 })
+
+// feature 017: death review (C1). The Mage can die while Void Blink targeting is open. The scene
+// then keeps running for the Died clip, so a tap in that window must not teleport the falling hero
+// or run the blast (FR-029: the world stops, damage included): no kills, no loot after run:ended.
+describe("Void Blink after the combat ended (feature 017: death review)", () => {
+  const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
+    scene.input.once.mock.calls[0][1] as (pointer: { worldX: number; worldY: number }) => void
+
+  const makeEnemyInBlast = (): BlinkEnemyStub => ({
+    alive: true,
+    hp: 5,
+    takeDamage: vi.fn(() => true),
+    sprite: { x: 10, y: 20, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
+    applyDamage: vi.fn(() => true),
+  })
+
+  it("a tap after disable() deals no damage, kills nobody and does not move the hero", () => {
+    const enemy = makeEnemyInBlast()
+    const { system, scene, player, useSkill } = makeSystem("mage", [enemy])
+    const onEnemyKilled = (system as unknown as { callbacks: { onEnemyKilled: SpyFn } }).callbacks
+      .onEnemyKilled
+    useSkill()
+    const pointerHandler = getPointerHandler(scene)
+
+    system.disable()
+    pointerHandler({ worldX: 10, worldY: 20 })
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(onEnemyKilled).not.toHaveBeenCalled()
+    expect(player.container.setPosition).not.toHaveBeenCalled()
+  })
+
+  it("a tap after disable() still tears the targeting down (time scale back to 1, aura gone)", () => {
+    const { system, scene, useSkill, graphicsStubs } = makeSystem("mage")
+    const auraIndex = graphicsStubs.length
+    useSkill()
+    const pointerHandler = getPointerHandler(scene)
+    const aura = graphicsStubs[auraIndex] as unknown as { destroy: SpyFn }
+    system.timeScale = 0.2
+
+    system.disable()
+    pointerHandler({ worldX: 10, worldY: 20 })
+
+    expect(system.timeScale).toBe(1)
+    expect(aura.destroy).toHaveBeenCalledTimes(1)
+    expect(scene.input.off).toHaveBeenCalledWith("pointerdown", pointerHandler)
+  })
+
+  it("the automatic blink after disable() does nothing either", () => {
+    const enemy = makeEnemyInBlast()
+    const { system, player, useSkill } = makeSystem("mage", [enemy], () => 0.9)
+    useSkill()
+
+    system.disable()
+    system.update(2000)
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(player.container.setPosition).not.toHaveBeenCalled()
+  })
+
+  it("destroy() removes the pointer handler and the aura, and restores the time scale", () => {
+    const { system, scene, useSkill, graphicsStubs } = makeSystem("mage")
+    const auraIndex = graphicsStubs.length
+    useSkill()
+    const pointerHandler = getPointerHandler(scene)
+    const aura = graphicsStubs[auraIndex] as unknown as { destroy: SpyFn }
+    system.timeScale = 0.2
+
+    system.disable()
+    system.destroy()
+
+    expect(scene.input.off).toHaveBeenCalledWith("pointerdown", pointerHandler)
+    expect(aura.destroy).toHaveBeenCalledTimes(1)
+    expect(system.timeScale).toBe(1)
+  })
+
+  it("destroy() is safe to call again (the scene calls it in shutdown too)", () => {
+    const { system, useSkill } = makeSystem("mage")
+    useSkill()
+
+    system.destroy()
+
+    expect(() => system.destroy()).not.toThrow()
+  })
+})

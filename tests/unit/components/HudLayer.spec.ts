@@ -141,6 +141,8 @@ describe("HudLayer developer stats panel", () => {
       victory: false,
       stageId: null,
       killGold: 0,
+      // feature 017: US5 death (T027): the payload carries the delay before the result screen
+      deathAnimMs: 0,
     })
     await nextTick()
     expect(readAtkPill()).toBe(gearOnlyAtk)

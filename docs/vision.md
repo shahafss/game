@@ -18,10 +18,11 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 6. **Fair because the server decides.** Anything that can be traded, ranked or bought is owned and checked by the server.
 7. **Cross-platform.** Web, Android and iOS with one account and the same progress everywhere. Consoles may come much later.
 
-## 3. Where we are today (2026-10-30)
+## 3. Where we are today (2026-11-01)
 
 - One-player survivor runs in Phaser: 50 stages (feature 013; five themes from Cursed Crypt to Abyssal Throne, repeated with tier numerals) with difficulties, a 15-minute timed stage with three bosses (feature 015), and resuming a run in progress.
-- Enemy variety and combat balance (feature 016): five new enemy types (swarmer, shaman, bomber, shieldbearer, splitter) placed on stages by rule, enemy HP refit to a time-to-kill target for a hero geared for the stage, and DEV-only tools to spawn, force and measure types (see 4.4 and 4.4a). Feature 017 adds the other roster types.
+- Enemy variety and combat balance (feature 016): five new enemy types (swarmer, shaman, bomber, shieldbearer, splitter) placed on stages by rule, enemy HP refit to a time-to-kill target for a hero geared for the stage, and DEV-only tools to spawn, force and measure types (see 4.4 and 4.4a). The other roster types come in a later feature.
+- Hero art (feature 017, 2026-11-01): the heroes use CraftPix chibi art (Armored Knight, Archer and Shaman packs as gear looks, one character per rarity), in a 3/4 view facing right and mirrored when moving left, with a gear look per slot. With no armor the Warrior shows the Barbarian Warrior body and arms (Archer, Barbarian and Mage pack 661390), the Archer shows Archer 3's and the Mage its own; each hero keeps its own head and face from that pack or the Magician pack (781165), and faces never change with the helmet (a closed visor, the Templar helmet, hides it). The weapon is the game's own item picture held in the right hand, and the arm stays still in Idle and Walk. The same art draws the run hero and the Character screen and carousel, and a dying hero shows 1.5 s before the result screen. All committed hero assets stay under 1 MB.
 - Three heroes (Warrior, Archer, Mage), each with a special skill, levels 1–50 and its own passive skill tree.
 - Gear has 7 slots (weapon, armor, helmet, gloves, boots, amulet, ring) and 21 items (feature 008), 5 rarities that drop by stage (feature 013, see 4.4), and upgrades to +15. The inventory is shared by all heroes.
 - Currencies are gold and diamonds. Passive points are no currency: each hero has its own, one per level gained (feature 014, see 4.1).
@@ -131,7 +132,7 @@ Decided in feature 013 (2026-10-23 to 2026-10-26).
   - **Shieldbearer**: stops projectiles that hit its 120 degree front arc (arrows and projectile cards); sword swings, staff lightning and area damage hurt it normally. It turns slowly, so a hero can get round it.
   - **Splitter**: bursts into 3 small fast copies with 30% of its HP each; the copies do not split and share the parent's XP and gold.
   - **Placement**: from stage 3 a stage features at most 3 special types besides grunt, runner and brute. A type debuting on a stage takes one slot; the other slots rotate over the unlocked types in start-stage order. A featured type enters the stream at **06:00 on its first stage and one minute earlier on each later stage, down to 02:00**; its first regular spawn after the entry minute is that type, then it joins the mix by weight.
-  - Looks are placeholders (tints and sizes on the orc sprite) until the visual polish milestone. Feature 017 adds the remaining roster types and the focus rework.
+  - Looks are placeholders (tints and sizes on the orc sprite) until the visual polish milestone. A later feature adds the remaining roster types and the focus rework.
 - The stage selection shows all 50 stages on a phone, with a jump bar to the player's highest unlocked stage.
 
 **Gear rarity by stage**
@@ -288,7 +289,7 @@ All made with `/speckit-constitution` on 2026-10-15 (v2.0.0, then v2.1.0):
 6. **Gems and moderation**: the store, in-app and web purchases, the auction house with its guardrails, and the moderation tools (6.7). **Public test.**
 7. **Multiplayer**: asynchronous guild bosses; separate run logic from Phaser (the spike is done early); real-time co-op bosses; then PvP.
 8. **M17 mobile packaging** fits in parallel with steps 4–6.
-9. **Visual polish** (one of the final milestones): real art for all gear, heroes, enemies and everything else, plus a richer upgrade glow on the hero closer to MU Online. It builds up by level: the outline from +6, a soft halo from about +9, flowing energy over the item from about +11, and sparks at +14 and +15. All of it is made in code from the item's own art (Phaser filters, no extra glow assets), with a matching version on the Character screen. Pair it with a low/high graphics setting (low keeps only the outline), and check the frame rate on the iPhone 11 again.
+9. **Visual polish** (one of the final milestones): hero art is done (feature 017, 2026-11-01). What remains: real art for enemies (for example the goblins in the chibi series' 3/4 view), item icons in the inventory tiles and more gear looks (more chibi characters from the series, recolours), plus a richer upgrade glow on the hero closer to MU Online. It builds up by level: the outline from +6, a soft halo from about +9, flowing energy over the item from about +11, and sparks at +14 and +15. All of it is made in code from the item's own art (Phaser filters, no extra glow assets), with a matching version on the Character screen (the outline and the knockout glow copy are already on the new hero art). Pair it with a low/high graphics setting (low keeps only the outline), and check the frame rate on the iPhone 11 again.
 
 ## 9. What happens to feature 007
 
@@ -302,6 +303,8 @@ All made with `/speckit-constitution` on 2026-10-15 (v2.0.0, then v2.1.0):
 ## 10. Open questions
 
 1. **Temporary buffs for gems**: put aside on 2026-10-14. Decide before the gems feature (roadmap step 6): which buffs exist, and whether drop-rate buffs are allowed (5.3).
+
+2. **Follow-up ticket, goblin and orc sheets** (from feature 017): shrink the enemy sprite sheets with the same build script as the hero art, then delete `src/assets/enemies/orcs/`. Not blocking; it belongs to the visual polish step (roadmap step 9).
 
 Answered on 2026-10-14 and moved into the sections above: failure rules for +6 to +10, bound items, gems for diamonds or gold, offline play, losing the connection mid-run, existing device progress, co-op order, leaderboard seasons, moderation tools. Answered on 2026-10-19: exact upgrade numbers (4.2, feature 010).
 
@@ -348,3 +351,4 @@ Answered on 2026-10-14 and moved into the sections above: failure rules for +6 t
 | 2026-10-30 | Enemy toughness rule (feature 016): HP = base x24.08 x band step x band growth^(stages into the band) x 6.9^(stage fraction); boss x0.0945 on top; mini-boss = 50% of the boss HP. Damage rises with the same 6.9 over the stage (one constant for both, user decision). Replaces the 1.0372 per stage growth of feature 014. |
 | 2026-10-30 | Combat balance target (feature 016): a hero geared for the stage (full 7-slot set of the band's newest rarity at +0, the pacing model's level at an 80% first-win rate, all passive points on damage) kills the stage's grunt at 00:00 in 2.5 s +/- 20% on every stage 1 to 50, and the reference stat-card build never kills a grunt faster at 06:00, 09:00 or 12:00 than at 03:00. The base hero's TTK is reported only. Boss 2 and 3 fights (about 86 s and 164 s without cards) are tuned in Phase D. |
 | 2026-10-30 | Enemy types (feature 016): swarmer (stage 3), shaman (6), bomber (9), shieldbearer (13), splitter (16); at most 3 featured per stage, entering at 06:00 on the first stage and one minute earlier per stage down to 02:00. The caster is removed. Feature 017 holds the other roster types. |
+| 2026-11-01 | Hero art (feature 017): the first prototype on the 4-Direction packs is replaced by CraftPix chibi packs, because their 3/4 view fits the game better (one view, mirrored, no per-direction art). Five packs: Armored Knight, Archer and Shaman as gear looks; Archer, Barbarian and Mage (661390) and Magician (781165) only for the bare Barbarian Warrior body and arms and each hero's own head and face (faces never change with the helmet; a closed visor, the Templar helmet, hides it). The CraftPix licence allows commercial use and changes but not sharing the raw packs or AI training, so the packs stay outside the repository and only baked output is committed: bone frames from the packs' Spriter rigs, per-image placements and two resized atlases, under a 1 MB budget. Theme picks the pack and rarity picks the character (1st, 2nd, 3rd). The game's own weapon PNGs are held in the right hand on top of the arm, which stays still in Idle and Walk; the item glow keeps its knockout copy of the armor; the hero hitbox no longer flips; the hero shows a Died clip for 1.5 s before the result screen. |

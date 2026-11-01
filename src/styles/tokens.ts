@@ -347,36 +347,3 @@ export const getGlowStyle = (level: number): string => {
   const step = getGlowStep(level)
   return step ? GLOW_CLASSES[step.level - GLOW_FIRST_LEVEL] : glowNoneClass
 }
-
-/**
- * The weapon and armor outline on the paper doll's hero picture (research R12). A copy of
- * whatever the part draws sits under the plain content and gets this class: a `drop-shadow`
- * follows the alpha of images and SVG alike. Only the copy's `opacity` animates, from the step's
- * `alphaMin` to 1 (static at the step without a CSS pulse); `translateZ(0)` keeps it on the GPU.
- */
-const buildHeroItemGlowClass = (step: GlowStep): string => {
-  const pulse =
-    step.cssPulseSeconds === null
-      ? null
-      : keyframes({
-          "0%, 100%": { opacity: step.alphaMin },
-          "50%": { opacity: 1 },
-        })
-  return css({
-    filter: `drop-shadow(0 0 ${step.outlineRem}rem ${step.color}) drop-shadow(0 0 ${step.outlineRem / 2}rem ${step.color})`,
-    transform: "translateZ(0)",
-    pointerEvents: "none",
-    animation: pulse ? `${pulse} ${step.cssPulseSeconds}s ease-in-out infinite` : undefined,
-  })
-}
-
-const HERO_ITEM_GLOW_CLASSES: readonly string[] = GLOW_STEPS.map(buildHeroItemGlowClass)
-
-/**
- * The paper-doll outline class of an item level: one precomputed class per step from +6 (levels
- * above +15 clamp to +15), the empty class below.
- */
-export const getHeroItemGlowStyle = (level: number): string => {
-  const step = getGlowStep(level)
-  return step ? HERO_ITEM_GLOW_CLASSES[step.level - GLOW_FIRST_LEVEL] : glowNoneClass
-}

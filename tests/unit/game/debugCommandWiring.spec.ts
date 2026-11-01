@@ -15,6 +15,8 @@ type WiringProbe = {
   pauseReasons: { wireCommands: () => () => void }
   victoryCollector: { isCollecting: boolean }
   applyDebugSpeed: ReturnType<typeof vi.fn>
+  player: { hp: number }
+  emitHpNow: ReturnType<typeof vi.fn>
   stageDir: {
     spawnDebugType: ReturnType<typeof vi.fn>
     setOverride: ReturnType<typeof vi.fn>
@@ -36,6 +38,8 @@ const createProbe = (): WiringProbe => {
   scene.pauseReasons = { wireCommands: () => () => undefined }
   scene.victoryCollector = { isCollecting: false }
   scene.applyDebugSpeed = vi.fn()
+  scene.player = { hp: 100 }
+  scene.emitHpNow = vi.fn()
   scene.stageDir = {
     spawnDebugType: vi.fn(),
     setOverride: vi.fn(),
@@ -277,6 +281,59 @@ describe("RunScene cmd:debug-feature-override wiring", () => {
     phaserBridge.emit("cmd:debug-feature-override", { archetype: "elite" as never })
 
     expect(scene.stageDir.setOverride).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// feature 017: US5 death (T028, contracts/bridge-ui.md): the dev panel's "Kill hero" sets the hero's
+// HP to 0 so the death flow runs (E2E, manual check). DEV only; ignored outside a live run.
+describe("RunScene cmd:debug-kill-hero wiring", () => {
+  it("sets the hero's HP to 0 under DEV, tells the HUD, and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    expect(scene.player.hp).toBe(0)
+    expect(scene.emitHpNow).toHaveBeenCalledTimes(1)
+
+    scene.player.hp = 100
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    expect(scene.player.hp).toBe(100)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+
+    expect(scene.player.hp).toBe(100)
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("is ignored before the run starts, after it ended and during the victory collection", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    scene.waitingForStart = true
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    scene.waitingForStart = false
+    scene.runEnded = true
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    scene.runEnded = false
+    scene.victoryCollector.isCollecting = true
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+
+    expect(scene.player.hp).toBe(100)
+    expect(scene.emitHpNow).not.toHaveBeenCalled()
     scene.unsubs.forEach((unsubscribe) => unsubscribe())
   })
 })

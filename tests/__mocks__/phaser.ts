@@ -77,22 +77,46 @@ export namespace GameObjects {
   export class Sprite {
     x = 0
     y = 0
-    setActive() { return this }
-    setVisible() { return this }
+    setActive() {
+      return this
+    }
+    setVisible() {
+      return this
+    }
     destroy() {}
   }
   export class Graphics {
-    fillStyle() { return this }
-    fillCircle() { return this }
-    fillRect() { return this }
-    strokeCircle() { return this }
-    strokeRect() { return this }
-    lineStyle() { return this }
-    lineBetween() { return this }
-    clear() { return this }
+    fillStyle() {
+      return this
+    }
+    fillCircle() {
+      return this
+    }
+    fillRect() {
+      return this
+    }
+    strokeCircle() {
+      return this
+    }
+    strokeRect() {
+      return this
+    }
+    lineStyle() {
+      return this
+    }
+    lineBetween() {
+      return this
+    }
+    clear() {
+      return this
+    }
     destroy() {}
-    setDepth() { return this }
-    setAlpha() { return this }
+    setDepth() {
+      return this
+    }
+    setAlpha() {
+      return this
+    }
   }
   export class Text {
     setText() {}
@@ -106,3 +130,6 @@ export namespace Types {
     export interface GameConfig {}
   }
 }
+
+// Phaser 4 tint modes (only the ones the hero code uses).
+export const TintModes = { MULTIPLY: 0, FILL: 1 }

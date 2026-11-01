@@ -86,6 +86,12 @@ export interface RunSyncResult {
   victory: boolean
   /** Kills of the run from `run:ended` (display only; the server does not take them). */
   kills: number
+  /**
+   * How long the result screen waits before it shows (`run:ended.deathAnimMs`): the death
+   * animation's time after a death, 0 for a quit or a victory. The result is fixed and reported
+   * at once; only the screen waits (feature 017, FR-031).
+   */
+  revealDelayMs: number
   result: RunResultDto | null
 }
 
@@ -768,6 +774,7 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
     phase: "saving",
     victory: event.victory,
     kills: event.kills,
+    revealDelayMs: event.deathAnimMs,
     result: null,
   }
   clearEndWindow()

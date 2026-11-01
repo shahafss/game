@@ -330,14 +330,6 @@ export const heroKeepOutDistance = (enemyBodyRadius: number): number =>
   )
 
 /**
- * Horizontal Arcade body offset that puts the hero's circle body centre on the container's x in
- * both facings. Phaser places the body at `x + scaleX * (offset - width / 2)`, and the hero's
- * container (width 2 x radius) is flipped with scaleX = facing (1 or -1).
- */
-export const heroBodyOffsetX = (heroRadius: number, facingX: number): number =>
-  heroRadius - heroRadius * facingX
-
-/**
  * Keeps the hero an immovable body (T038): removes the part of the velocity `out.vx` / `out.vy`
  * that would take the enemy inside `keepOutDistance` of the hero within one frame of `dtSeconds`,
  * so a crowd behind cannot push the front enemies into the hero. An enemy already inside is

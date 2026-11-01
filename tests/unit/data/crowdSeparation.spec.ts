@@ -26,7 +26,6 @@ import {
   composeEnemyVelocity,
   computeSeparation,
   createCrowdBuffers,
-  heroBodyOffsetX,
   heroKeepOutDistance,
   keepOutsideHero,
 } from "@/data/crowdSeparation.rules"
@@ -405,14 +404,8 @@ describe("the hero is an immovable body (T038, FR-024, FR-025)", () => {
     expect(heroKeepOutDistance(1000)).toBeLessThan(STOP_DISTANCE)
   })
 
-  it("puts the hero body centre on the container x in both facings (Phaser body math)", () => {
-    const containerWidth = 2 * HERO_BODY_RADIUS
-    for (const facing of [1, -1]) {
-      const position =
-        500 + facing * (heroBodyOffsetX(HERO_BODY_RADIUS, facing) - containerWidth / 2)
-      expect(position + HERO_BODY_RADIUS).toBe(500)
-    }
-  })
+  // feature 017: the container no longer flips (R19.4), so the heroBodyOffsetX cases are removed;
+  // the hero body centring is checked in tests/unit/game/playerAim.spec.ts.
 
   it("removes only the inward part of the velocity near the ring", () => {
     const out = { vx: 100, vy: 30 }
@@ -488,13 +481,6 @@ describe("physics bodies are centred on their game objects (T038)", () => {
     for (const sizeFactor of [1, 1.5]) {
       const scale = (enemySize / frame) * sizeFactor
       expect(bodyCentreX(300, scale, offset, frame / 2, radius)).toBeCloseTo(300, 9)
-    }
-  })
-
-  it("hero body: centred on the hero in both facings", () => {
-    for (const facing of [1, -1]) {
-      const offset = heroBodyOffsetX(HERO_BODY_RADIUS, facing)
-      expect(bodyCentreX(500, facing, offset, HERO_BODY_RADIUS, HERO_BODY_RADIUS)).toBe(500)
     }
   })
 })

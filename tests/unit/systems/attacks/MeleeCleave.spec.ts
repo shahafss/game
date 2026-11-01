@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest"
 import { MeleeCleave } from "@/game/systems/attacks/MeleeCleave"
 import { BASIC_ATTACK_CONFIG } from "@/data/basicAttack.config"
+import { SWORD_SLASH_TIMING } from "@/data/heroArt.config"
 import {
   createSceneStub,
   createPlayerStub,
@@ -153,5 +154,62 @@ describe("MeleeCleave aim", () => {
   it("passes the aim to the swing animation", () => {
     const { player } = swing({ x: 0, y: -1 }, [])
     expect(player.playAttack).toHaveBeenCalledWith(-1)
+  })
+})
+
+// Feature 017 T054 (research R19.10): the sword swing and the slash effect share one timing
+// value (SWORD_SLASH_TIMING). The damage lands at once; the arc shows when the sword starts to
+// slash and fades while the sword slashes and comes back, so both end together.
+describe("MeleeCleave slash effect timing (T054)", () => {
+  const sweepTween = (weapon: "sword" | "none") => {
+    const player = { ...createPlayerStub(), getAimDirection: vi.fn(() => ({ x: 1, y: 0 })) }
+    const scene = createSceneStub({ holdTweens: true })
+    const graphics = {
+      fillStyle: vi.fn().mockReturnThis(),
+      slice: vi.fn().mockReturnThis(),
+      fillPath: vi.fn().mockReturnThis(),
+      lineStyle: vi.fn().mockReturnThis(),
+      beginPath: vi.fn().mockReturnThis(),
+      arc: vi.fn().mockReturnThis(),
+      strokePath: vi.fn().mockReturnThis(),
+      setDepth: vi.fn().mockReturnThis(),
+      setPosition: vi.fn().mockReturnThis(),
+      setVisible: vi.fn().mockReturnThis(),
+      destroy: vi.fn(),
+    }
+    scene.add.graphics.mockReturnValue(graphics)
+    const ctx: AttackContext = {
+      scene: scene as unknown as Phaser.Scene,
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub([]) as unknown as EnemyPool,
+      projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+      stats: { ...BASIC_ATTACK_CONFIG[weapon] },
+      random: makeTestRng("combat"),
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+    }
+    new MeleeCleave(weapon).execute(ctx)
+    return { tween: scene.tweens.__held[0] as Record<string, unknown>, graphics }
+  }
+
+  it("shows the sword's arc when the slash starts and fades it until the sword is back", () => {
+    const { tween, graphics } = sweepTween("sword")
+    const { windUpMs, slashMs, recoverMs } = SWORD_SLASH_TIMING
+    expect(tween.delay).toBe(windUpMs)
+    expect(tween.duration).toBe(slashMs + recoverMs)
+    // The whole effect lasts as long as the swing
+    expect((tween.delay as number) + (tween.duration as number)).toBe(
+      windUpMs + slashMs + recoverMs
+    )
+    // Hidden until the delay is over
+    expect(graphics.setVisible).toHaveBeenCalledWith(false)
+    ;(tween.onStart as () => void)()
+    expect(graphics.setVisible).toHaveBeenLastCalledWith(true)
+  })
+
+  it("keeps the fist's effect as it was: at once, 220 ms", () => {
+    const { tween } = sweepTween("none")
+    expect(tween.delay ?? 0).toBe(0)
+    expect(tween.duration).toBe(220)
   })
 })
