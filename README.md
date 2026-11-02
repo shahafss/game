@@ -65,6 +65,8 @@ The accounts backend lives in `server/`. It is an independent npm project (its o
 3. `npm --prefix server install`, then `npm --prefix server run start:dev`. Migrations run on startup. `GET http://localhost:3000/health` answers `{ "status": "ok" }`.
 4. `npm run dev` for the client. `.env.development` points `VITE_API_BASE_URL` at `http://localhost:3000`. Without `VITE_API_BASE_URL` the client works offline: the welcome screen says accounts are not available and the game stays fully playable.
 
+To play the dev build on a phone on the same Wi-Fi, stop both dev servers and run `npm run dev:phone` instead of steps 3 and 4. It looks up the Mac's current network address, starts the server and Vite with that address (the environment wins over the env files, so none needs editing) and prints the URL to open on the phone. Ctrl+C stops both.
+
 To check the production path, run `npm --prefix server run build`, then `node dist/main.js` from `server/`.
 
 ### Shared rules (`sync-shared`)
