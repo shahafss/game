@@ -115,6 +115,17 @@ export class Enemy implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
   isDying = false
+  /**
+   * Feature 021 (research R4): where the last obstacle pass left this enemy (the spawn position
+   * until the first pass). `EnemyPool.resolveObstacles` resolves the move from here to the sprite.
+   */
+  resolvedX = 0
+  resolvedY = 0
+  /**
+   * Feature 021 (research R14): the side (-1 or 1) this enemy steers round an obstacle it is
+   * pressing into; 0 when it touches nothing. Kept while in contact, reset at spawn.
+   */
+  steerSide = 0
   archetypeId: EnemyArchetype = "grunt"
   hp = 0
   maxHp = 0
@@ -320,6 +331,9 @@ export class Enemy implements Poolable {
 
     const sprite = this.sprite
     sprite.setPosition(opts.x, opts.y)
+    this.resolvedX = opts.x
+    this.resolvedY = opts.y
+    this.steerSide = 0
     sprite.setActive(true)
     sprite.setVisible(true)
     sprite.setScale(ORC_SCALE * this.lookScale)

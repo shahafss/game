@@ -13,6 +13,9 @@ import { bossTimesMs, bossesReachedBy } from "@/data/stages.config"
 import { createRng, deriveSeed } from "@/data/rng"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
+import { createObstacleField, setArenaState } from "@/data/obstacleCollision.rules"
+import { DROP_CLEARANCE_PX } from "@/data/stageLooks.config"
+import type { ObstaclePiece } from "@/types/stageLooks"
 
 vi.mock("@/data/loot.rules", async (importOriginal) => ({
   ...(await importOriginal<typeof LootRules>()),
@@ -888,5 +891,91 @@ describe("BossDirector mini-boss chests", () => {
     expect(collectChestIdentities(resumed.director)).toEqual([
       { chestIndex: 0, stageTimeMs: 99, chestKind: "mini" },
     ])
+  })
+})
+
+// Feature 021 T015 (FR-014; research R7): a chest never lands inside a rock.
+describe("BossDirector and obstacles", () => {
+  const ROCK: ObstaclePiece = {
+    frame: "rock",
+    weight: 1,
+    shape: { offsetX: 0, offsetY: 0, halfWidth: 30, halfHeight: 20, cornerRadius: 6 },
+  }
+  // A 60 x 40 rounded rectangle centred on (1000, 1000).
+  const rockField = () =>
+    createObstacleField([{ x: 1000, y: 1000, pieceIndex: 0, flipX: false }], [ROCK])
+  const distanceToRock = (point: { x: number; y: number }): number => {
+    const dx = Math.max(Math.abs(point.x - 1000) - 24, 0)
+    const dy = Math.max(Math.abs(point.y - 1000) - 14, 0)
+    return Math.hypot(dx, dy) - 6
+  }
+  const expectClear = (director: BossDirectorType): void => {
+    const chests = collectChests(director)
+    expect(chests).toHaveLength(1)
+    expect(distanceToRock(chests[0])).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX - 0.01)
+  }
+
+  it("lands a mini chest dropped inside a rock outside it", () => {
+    const { director } = createDirector()
+    director.setObstacles(rockField())
+    director.dropMiniChest(1004, 1003)
+    expectClear(director)
+  })
+
+  it("lands a boss chest dropped inside a rock outside it", () => {
+    const { director } = createDirector()
+    director.setObstacles(rockField())
+    director.setStageTime(bossTimesMs(STAGE_NUMBER)[0])
+    director.spawnBoss(1, 0, 0)
+    const boss = director.allBosses.filter((candidate) => candidate.alive)[0]
+
+    director.onBossKilled(boss, 1004, 1003)
+
+    expectClear(director)
+  })
+
+  it("lands a hydrated chest (spawnChest) inside a rock outside it", () => {
+    const { director } = createDirector()
+    director.setObstacles(rockField())
+    director.spawnChest(1004, 1003, { chestIndex: 0, stageTimeMs: 5, chestKind: "boss" })
+    expectClear(director)
+  })
+
+  it("keeps a chest in the open where it is, and with no field", () => {
+    const { director } = createDirector()
+    director.spawnChest(120, -45)
+    director.setObstacles(rockField())
+    director.spawnChest(-300, 40)
+    expect(collectChests(director)).toEqual([
+      { x: 120, y: -45 },
+      { x: -300, y: 40 },
+    ])
+  })
+
+  it("resolveObstacles() moves an unopened chest out of an obstacle that came back", () => {
+    const { director } = createDirector()
+    const field = rockField()
+    setArenaState(field, true, 1000, 1000, 200)
+    director.setObstacles(field)
+    director.spawnChest(1004, 1003)
+    expect(collectChests(director)).toEqual([{ x: 1004, y: 1003 }])
+
+    setArenaState(field, false, 1000, 1000, 200)
+    director.resolveObstacles()
+
+    expectClear(director)
+  })
+
+  it("resolveObstacles() does nothing with no field or an inactive obstacle", () => {
+    const { director } = createDirector()
+    director.spawnChest(1004, 1003)
+    director.resolveObstacles()
+    expect(collectChests(director)).toEqual([{ x: 1004, y: 1003 }])
+
+    const field = rockField()
+    setArenaState(field, true, 1000, 1000, 200)
+    director.setObstacles(field)
+    director.resolveObstacles()
+    expect(collectChests(director)).toEqual([{ x: 1004, y: 1003 }])
   })
 })

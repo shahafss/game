@@ -4,7 +4,12 @@ import { join } from "node:path"
 import { gzipSync } from "node:zlib"
 import sharp from "sharp"
 import { STAGE_LOOK_BUILDS } from "../../../scripts/stage-art/config.ts"
-import { LOOKS, PROP_FIELD_MARGIN_PX, PROP_MAX_HEIGHT_PX } from "@/data/stageLooks.config"
+import {
+  LOOKS,
+  OBSTACLE_MAX_HEIGHT_PX,
+  PROP_FIELD_MARGIN_PX,
+  PROP_MAX_HEIGHT_PX,
+} from "@/data/stageLooks.config"
 
 // Feature 020 (T006, spec FR-016, FR-017, FR-007, FR-014): the shipped meadow assets stay under
 // 512 KB (WebP bytes plus the gzipped size of the JSON file, as the hero budget counts them) and
@@ -54,22 +59,53 @@ describe("sunlitMeadow assets budget", () => {
     expect(atlas.meta.image).toBe("props-atlas.webp")
   })
 
+  // feature 021: stones and stumps become obstacles (FR-010); the atlas holds props and obstacles
   it("names the frames after the build config keys and includes every piece the look draws", () => {
     const atlas = readAtlas()
     const names = Object.keys(atlas.frames).sort()
     const build = STAGE_LOOK_BUILDS.find((entry) => entry.lookId === "sunlitMeadow")
     expect(build).toBeDefined()
-    expect(names).toEqual((build?.props ?? []).map((prop) => prop.key).sort())
+    const buildKeys = [...(build?.props ?? []), ...(build?.obstacles ?? [])].map(
+      (piece) => piece.key
+    )
+    expect(names).toEqual(buildKeys.sort())
+    expect(names).toHaveLength(23)
     const art = LOOKS.sunlitMeadow.art
     expect(art).not.toBeNull()
     for (const piece of art?.props ?? []) expect(names, piece.frame).toContain(piece.frame)
+    for (const piece of art?.obstacles ?? []) expect(names, piece.frame).toContain(piece.frame)
   })
 
   it("keeps every prop frame under the height cap and inside the field margin", () => {
     const atlas = readAtlas()
-    for (const [name, entry] of Object.entries(atlas.frames)) {
-      expect(entry.frame.h, `${name} height`).toBeLessThanOrEqual(PROP_MAX_HEIGHT_PX)
-      expect(entry.frame.w, `${name} width`).toBeLessThanOrEqual(2 * PROP_FIELD_MARGIN_PX)
+    const art = LOOKS.sunlitMeadow.art
+    for (const piece of art?.props ?? []) {
+      const entry = atlas.frames[piece.frame]
+      expect(entry.frame.h, `${piece.frame} height`).toBeLessThanOrEqual(PROP_MAX_HEIGHT_PX)
+      expect(entry.frame.w, `${piece.frame} width`).toBeLessThanOrEqual(2 * PROP_FIELD_MARGIN_PX)
+    }
+  })
+
+  it("keeps every obstacle frame under the obstacle height cap and inside the field margin", () => {
+    const atlas = readAtlas()
+    const art = LOOKS.sunlitMeadow.art
+    for (const piece of art?.obstacles ?? []) {
+      const entry = atlas.frames[piece.frame]
+      expect(entry.frame.h, `${piece.frame} height`).toBeLessThanOrEqual(OBSTACLE_MAX_HEIGHT_PX)
+      expect(entry.frame.w, `${piece.frame} width`).toBeLessThanOrEqual(2 * PROP_FIELD_MARGIN_PX)
+    }
+  })
+
+  it("keeps every obstacle shape inside its frame (FR-003)", () => {
+    const atlas = readAtlas()
+    const art = LOOKS.sunlitMeadow.art
+    for (const piece of art?.obstacles ?? []) {
+      const { frame } = atlas.frames[piece.frame]
+      const { offsetX, offsetY, halfWidth, halfHeight } = piece.shape
+      expect(Math.abs(offsetX) + halfWidth, `${piece.frame} width`).toBeLessThanOrEqual(frame.w / 2)
+      expect(Math.abs(offsetY) + halfHeight, `${piece.frame} height`).toBeLessThanOrEqual(
+        frame.h / 2
+      )
     }
   })
 

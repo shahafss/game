@@ -8,6 +8,9 @@ import {
   VICTORY_PULL_TARGET_MS,
 } from "@/data/loot.config"
 import { createSceneStub } from "../../helpers/phaserStub"
+import { createObstacleField, setArenaState } from "@/data/obstacleCollision.rules"
+import { DROP_CLEARANCE_PX } from "@/data/stageLooks.config"
+import type { ObstaclePiece } from "@/types/stageLooks"
 import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
@@ -1568,5 +1571,138 @@ describe("GearDropSystem splitter family drops", () => {
         materialDropChance(scales, kind, "splitterCopy", DROP_TIME_MS, 1)
       )
     }
+  })
+})
+
+// Feature 021 T015 (FR-014; research R7): a drop never lands inside a rock.
+describe("GearDropSystem and obstacles", () => {
+  const ROCK: ObstaclePiece = {
+    frame: "rock",
+    weight: 1,
+    shape: { offsetX: 0, offsetY: 0, halfWidth: 30, halfHeight: 20, cornerRadius: 6 },
+  }
+  // A 60 x 40 rounded rectangle centred on (1000, 1000).
+  const rockField = () =>
+    createObstacleField([{ x: 1000, y: 1000, pieceIndex: 0, flipX: false }], [ROCK])
+  const distanceToRock = (point: { x: number; y: number }): number => {
+    const dx = Math.max(Math.abs(point.x - 1000) - 24, 0)
+    const dy = Math.max(Math.abs(point.y - 1000) - 14, 0)
+    return Math.hypot(dx, dy) - 6
+  }
+
+  it("lands a drop scattered into a rock outside it (spawnDrop)", () => {
+    // Random 0 scatters by -12 on both axes: (1040, 1000) is in the open, (1028, 988) is inside the
+    // rock, so the push-out must run after the scatter.
+    vi.spyOn(Math, "random").mockReturnValue(0)
+    const { system } = createSystem()
+    system.setObstacles(rockField())
+
+    system.spawnDropFromSave(1040, 1000, buildItem(), {
+      dropKind: "gear",
+      dropIndex: 0,
+      stageTimeMs: 0,
+    })
+
+    const drops = readDrops(system)
+    expect(drops).toHaveLength(1)
+    expect(distanceToRock(drops[0])).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX - 0.01)
+  })
+
+  it("lands a debug drop spawned inside a rock outside it", () => {
+    const { system } = createSystem()
+    system.setObstacles(rockField())
+
+    system.spawnDebugItemAt(1004, 1003, buildItem())
+
+    expect(distanceToRock(readDrops(system)[0])).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX - 0.01)
+  })
+
+  it("resolves the landing point of a chest spill before the flight starts", () => {
+    // The chest at (950, 1000) spills 40..80 px away; with random 0 the angle is 0 (to the east)
+    // and the distance 40, so the landing point is (990, 1000): inside the rock.
+    vi.spyOn(Math, "random").mockReturnValue(0)
+    const { system } = createSystem()
+    system.setObstacles(rockField())
+
+    system.spawnSpilled(950, 1000, buildItem(), SPILL_IDENTITY)
+
+    const [drop] = readDrops(system)
+    expect(distanceToRock(drop)).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX - 0.01)
+  })
+
+  it("lets a spill whose landing point is in the open land there", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0)
+    const { system } = createSystem()
+    system.setObstacles(rockField())
+    system.spawnSpilled(100, 100, buildItem(), SPILL_IDENTITY)
+    const withField = readDrops(system)[0]
+
+    const { system: plain } = createSystem()
+    plain.spawnSpilled(100, 100, buildItem(), SPILL_IDENTITY)
+
+    expect(withField).toMatchObject({ x: readDrops(plain)[0].x, y: readDrops(plain)[0].y })
+  })
+
+  it("resolveObstacles() moves a grounded drop out of an obstacle that came back", () => {
+    const { system } = createSystem()
+    const field = rockField()
+    setArenaState(field, true, 1000, 1000, 200)
+    system.setObstacles(field)
+    system.spawnDebugItemAt(1004, 1003, buildItem())
+    expect(readDrops(system)[0]).toMatchObject({ x: 1004, y: 1003 })
+
+    setArenaState(field, false, 1000, 1000, 200)
+    system.resolveObstacles()
+
+    expect(distanceToRock(readDrops(system)[0])).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX - 0.01)
+  })
+
+  it("resolveObstacles() restarts the bob from the new position (the old tween would snap back)", () => {
+    const { scene, system } = createSystem()
+    const field = rockField()
+    setArenaState(field, true, 1000, 1000, 200)
+    system.setObstacles(field)
+    system.spawnDebugItemAt(1004, 1003, buildItem())
+    setArenaState(field, false, 1000, 1000, 200)
+    const killsBefore = scene.tweens.killTweensOf.mock.calls.length
+
+    system.resolveObstacles()
+
+    const [moved] = readDrops(system)
+    expect(moved.y).not.toBe(1003)
+    expect(scene.tweens.killTweensOf.mock.calls.length).toBe(killsBefore + 1)
+    const bob = scene.tweens.__held[scene.tweens.__held.length - 1] as { y?: number }
+    expect(bob.y).toBe(moved.y - 5)
+  })
+
+  it("resolveObstacles() skips a drop that is still spilling", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0)
+    const { scene, system } = createSystem()
+    // The chest sits inside the rock, so the flying sprite starts inside it (the held tween does
+    // not move it). A skipped drop is not touched.
+    system.spawnSpilled(1004, 1003, buildItem(), SPILL_IDENTITY)
+    system.setObstacles(rockField())
+
+    system.resolveObstacles()
+
+    const { pool } = system as unknown as {
+      pool: { all: ReadonlyArray<{ sprite: { x: number; y: number } }> }
+    }
+    expect(pool.all[0].sprite.x).toBe(1004)
+    expect(pool.all[0].sprite.y).toBe(1003)
+    scene.tweens.__completeHeld()
+  })
+
+  it("resolveObstacles() does nothing with no field or an inactive obstacle", () => {
+    const { system } = createSystem()
+    system.spawnDebugItemAt(1004, 1003, buildItem())
+    system.resolveObstacles()
+    expect(readDrops(system)[0]).toMatchObject({ x: 1004, y: 1003 })
+
+    const field = rockField()
+    setArenaState(field, true, 1000, 1000, 200)
+    system.setObstacles(field)
+    system.resolveObstacles()
+    expect(readDrops(system)[0]).toMatchObject({ x: 1004, y: 1003 })
   })
 })

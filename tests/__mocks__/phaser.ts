@@ -139,3 +139,8 @@ export const BlendModes = { NORMAL: 0, ADD: 1 }
 
 // Phaser 4 tint modes (only the ones the hero code uses).
 export const TintModes = { MULTIPLY: 0, FILL: 1 }
+
+// Feature 021: the scene events RunScene's obstacle pass listens to (and the teardown ones).
+export const Scenes = {
+  Events: { POST_UPDATE: "postupdate", SHUTDOWN: "shutdown", DESTROY: "destroy" },
+}

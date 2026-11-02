@@ -16,6 +16,12 @@ import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { Rng } from "@/data/rng"
+import {
+  createObstacleField,
+  isInsideObstacle,
+  pushOutOfObstacles,
+} from "@/data/obstacleCollision.rules"
+import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
 // The warrior gets a distinct cooldown so the tests prove where the length comes from.
@@ -577,5 +583,75 @@ describe("Void Blink after the combat ended (feature 017: death review)", () => 
     system.destroy()
 
     expect(() => system.destroy()).not.toThrow()
+  })
+})
+
+// Feature 021 T009 (FR-005, US3 scenario 4; contracts/obstacles-in-run.md "Movement"): the blink's
+// target goes through pushOutOfObstacles with the hero radius before the teleport, the blast and
+// the arrival effect.
+describe("Void Blink with obstacles (feature 021)", () => {
+  const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
+    scene.input.once.mock.calls[0][1] as (pointer: { worldX: number; worldY: number }) => void
+
+  const rockField = () =>
+    createObstacleField(
+      [{ x: 0, y: 0, pieceIndex: 0, flipX: false }],
+      [
+        {
+          frame: "rock",
+          weight: 1,
+          shape: { offsetX: 0, offsetY: 0, halfWidth: 20, halfHeight: 15, cornerRadius: 4 },
+        },
+      ]
+    )
+
+  it("lands outside the rock and centres the blast on the landing point", () => {
+    const field = rockField()
+    const landing = { x: 0, y: 0 }
+    expect(pushOutOfObstacles(field, 0, 0, HERO_BODY_RADIUS, landing)).toBe(true)
+    // In the blast of the landing point (199 px), but outside the blast of the tapped point.
+    const enemy: BlinkEnemyStub = {
+      alive: true,
+      hp: 50,
+      takeDamage: vi.fn(() => false),
+      sprite: {
+        x: landing.x + 199,
+        y: landing.y,
+        body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() },
+      },
+      applyDamage: vi.fn(() => false),
+    }
+    const { system, scene, player, useSkill, graphicsStubs } = makeSystem("mage", [enemy])
+    system.setObstacles(field)
+    useSkill()
+
+    getPointerHandler(scene)({ worldX: 0, worldY: 0 })
+
+    // The arrival effect (its two graphics are the last ones created) is centred on the landing
+    // point too.
+    const arrivalStubs = graphicsStubs.slice(-2) as unknown as Array<{ setPosition: SpyFn }>
+    expect(arrivalStubs).toHaveLength(2)
+    for (const arrival of arrivalStubs) {
+      const [arrivalX, arrivalY] = arrival.setPosition.mock.calls[0] as [number, number]
+      expect(arrivalX).toBeCloseTo(landing.x, 6)
+      expect(arrivalY).toBeCloseTo(landing.y, 6)
+    }
+    expect(player.container.setPosition).toHaveBeenCalledTimes(1)
+    const [landedX, landedY] = player.container.setPosition.mock.calls[0] as [number, number]
+    expect(landedX).toBeCloseTo(landing.x, 6)
+    expect(landedY).toBeCloseTo(landing.y, 6)
+    expect(isInsideObstacle(field, landedX, landedY, HERO_BODY_RADIUS)).toBe(false)
+    expect(enemy.applyDamage).toHaveBeenCalledTimes(1)
+  })
+
+  it("blinks to the tapped point when the field is null", () => {
+    const { system, scene, player, useSkill } = makeSystem("mage")
+    system.setObstacles(rockField())
+    system.setObstacles(null)
+    useSkill()
+
+    getPointerHandler(scene)({ worldX: 0, worldY: 0 })
+
+    expect(player.container.setPosition).toHaveBeenCalledWith(0, 0)
   })
 })

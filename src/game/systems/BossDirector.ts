@@ -10,6 +10,8 @@ import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import { bossStats } from "@/data/enemies.config"
 import { bossesReachedBy } from "@/data/stages.config"
+import { resolveDropPoint } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import type { Player } from "@/game/entities/Player"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
@@ -84,6 +86,10 @@ export class BossDirector {
   private nextMiniChestIndex: number
   private hitListener: HitListener | null = null
   private goldBonus = 0
+  // Feature 021 (FR-014): the stage's obstacle field; null = chests land where they are asked to.
+  private obstacles: ObstacleField | null = null
+  // Scratch output of resolveDropPoint: no allocation per chest.
+  private readonly dropPoint = { x: 0, y: 0 }
 
   constructor(scene: Phaser.Scene, player: Player, options: BossDirectorOptions) {
     this.options = options
@@ -142,7 +148,8 @@ export class BossDirector {
   dropMiniChest(x: number, y: number): void {
     const chest = this.chestPool.acquire()
     if (!chest) return
-    chest.spawn(x, y, {
+    const point = this.resolvePoint(x, y)
+    chest.spawn(point.x, point.y, {
       chestIndex: this.nextMiniChestIndex++,
       stageTimeMs: this.stageTimeMs,
       chestKind: "mini",
@@ -331,15 +338,39 @@ export class BossDirector {
   spawnChest(x: number, y: number, identity?: ChestIdentity): void {
     const chest = this.chestPool.acquire()
     if (!chest) return
+    const point = this.resolvePoint(x, y)
     chest.spawn(
-      x,
-      y,
+      point.x,
+      point.y,
       identity ?? {
         chestIndex: this.nextChestIndex++,
         stageTimeMs: this.stageTimeMs,
         chestKind: "boss",
       }
     )
+  }
+
+  /** Takes the stage's obstacle field (RunScene; null for looks without obstacles). */
+  setObstacles(field: ObstacleField | null): void {
+    this.obstacles = field
+  }
+
+  /**
+   * Moves every unopened chest out of the active obstacles (an arena that gives its obstacles
+   * back). A chest that is opening stays where it is.
+   */
+  resolveObstacles(): void {
+    const field = this.obstacles
+    if (field === null) return
+    const chests = this.chestPool.all
+    const point = this.dropPoint
+    for (let i = 0; i < chests.length; i++) {
+      const chest = chests[i]
+      if (!chest.alive || chest.isOpen) continue
+      if (resolveDropPoint(field, chest.sprite.x, chest.sprite.y, point)) {
+        chest.sprite.setPosition(point.x, point.y)
+      }
+    }
   }
 
   /** Releases every alive boss (chests stay). Dev hook for cmd:debug-trigger-victory. */
@@ -353,6 +384,15 @@ export class BossDirector {
   }
 
   // ─── Private ─────────────────────────────────────────────────────────────
+
+  /** The chest point after the obstacle push-out (the scratch point; the input with no field). */
+  private resolvePoint(x: number, y: number): { x: number; y: number } {
+    const point = this.dropPoint
+    point.x = x
+    point.y = y
+    if (this.obstacles !== null) resolveDropPoint(this.obstacles, x, y, point)
+    return point
+  }
 
   /** Starts the open animation of a closed chest; the rewards are granted when it ends. */
   private openChest(chest: Chest): void {
@@ -429,7 +469,8 @@ export class BossDirector {
   private dropChest(x: number, y: number): void {
     const chest = this.chestPool.acquire()
     if (!chest) return
-    chest.spawn(x, y, {
+    const point = this.resolvePoint(x, y)
+    chest.spawn(point.x, point.y, {
       chestIndex: this.nextChestIndex++,
       stageTimeMs: this.stageTimeMs,
       chestKind: "boss",

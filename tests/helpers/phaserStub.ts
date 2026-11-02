@@ -436,9 +436,28 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
     this.depth = value
     return this
   }),
-  setTint: vi.fn().mockReturnThis(),
+  setTint: vi.fn(function (this: { tint: number }, value: number) {
+    this.tint = value
+    return this
+  }),
+  // Feature 021: the obstacle impact plays the blood splash filled with a colour.
+  tint: 0xffffff,
+  tintMode: 0,
+  setTintMode: vi.fn(function (this: { tintMode: number }, mode: number) {
+    this.tintMode = mode
+    return this
+  }),
+  // Feature 021: obstacle pieces are mirrored with setFlipX.
+  flipX: false,
+  setFlipX: vi.fn(function (this: { flipX: boolean }, value: boolean) {
+    this.flipX = value
+    return this
+  }),
   setTexture: vi.fn().mockReturnThis(),
-  clearTint: vi.fn().mockReturnThis(),
+  clearTint: vi.fn(function (this: { tint: number }) {
+    this.tint = 0xffffff
+    return this
+  }),
   setAlpha: vi.fn(function (this: { alpha: number }, value: number) {
     this.alpha = value
     return this

@@ -39,6 +39,8 @@ export const DevControls = defineComponent({
     const paused = ref(false)
     const speed = ref<DebugSpeed>(1)
     const invulnerable = ref(false)
+    // Feature 021 T019: whether the obstacle shape outlines are shown (a new run starts with them off).
+    const outlines = ref(false)
     // Local selection only; nothing is saved. The forced type resets with every new run.
     const selectedType = ref<DebugSpawnType>(DEBUG_SPAWN_TYPE_CYCLE[0])
     const forcedType = ref<RegularArchetype | null>(null)
@@ -46,6 +48,7 @@ export const DevControls = defineComponent({
     bridge.on("run:started", () => {
       speed.value = 1
       invulnerable.value = false
+      outlines.value = false
       paused.value = false
       forcedType.value = null
     })
@@ -110,6 +113,11 @@ export const DevControls = defineComponent({
     const makeInvulnerable = (): void => {
       invulnerable.value = true
       bridge.emit("cmd:debug-invulnerable", {})
+    }
+
+    const toggleOutlines = (): void => {
+      outlines.value = !outlines.value
+      bridge.emit("cmd:debug-obstacle-outlines", { visible: outlines.value })
     }
 
     const killHero = (): void => {
@@ -217,6 +225,14 @@ export const DevControls = defineComponent({
               onClick={killHero}
             >
               Kill hero
+            </button>
+            <button
+              type="button"
+              class={buttonStyle}
+              data-testid="dev-obstacle-outlines"
+              onClick={toggleOutlines}
+            >
+              {outlines.value ? "Outlines ON" : "Outlines"}
             </button>
           </div>
         )}

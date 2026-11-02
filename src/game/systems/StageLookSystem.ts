@@ -1,7 +1,10 @@
 import * as Phaser from "phaser"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
+import { buildObstacleLayout } from "@/data/obstacleLayout.rules"
+import type { ObstaclePlacement } from "@/data/obstacleLayout.rules"
 import { deriveSeed } from "@/data/rng"
 import { buildPropLayout, mulColor } from "@/data/stageLayout.rules"
-import type { ResolvedStageLook } from "@/data/stageLayout.rules"
+import type { FrameSizes, ResolvedStageLook } from "@/data/stageLayout.rules"
 import {
   EDGE_DEPTH,
   LAYOUT_BASE_SEED,
@@ -12,11 +15,15 @@ import {
 import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 import { stageEdgeKey, stageGroundKey, stagePropsKey } from "@/game/stageArt/stageArtAssets"
 import { AmbientParticles } from "@/game/systems/AmbientParticles"
+import type { ArenaObstacleLink } from "@/game/systems/ArenaSystem"
+import { StageObstacles } from "@/game/systems/StageObstacles"
 import type { LookArt } from "@/types/stageLooks"
 
 // Feature 020 (contracts/stage-look-system.md "StageLookSystem"): draws the ground of a run.
 // - Art path (T010-T012): the look's tiled ground, the four-sided edge band just outside the field,
 //   the props in one GPU layer, the drifting pollen and the vignette.
+// - Feature 021: a look with obstacles also draws them (StageObstacles) and exposes their collision
+//   field; the obstacle layout is built once and shared by the props and the obstacles.
 // - Fallback path (T009): a look without art (and the cold boot, and a look whose textures failed
 //   to load) gets today's stone ground and border, moved here unchanged from RunScene.
 // The objects are built once in the constructor and destroyed by `destroy()`; nothing is created
@@ -54,8 +61,13 @@ export class StageLookSystem {
   readonly cameraMargin: number
   /** False when the fallback is drawn. */
   readonly usesArt: boolean
+  /** Feature 021: the collision field of the stage's obstacles; null on the fallback and with none. */
+  readonly obstacles: ObstacleField | null
+  /** Feature 021: the obstacles as the arena's link (fade on close, back on open); null with none. */
+  readonly arenaLink: ArenaObstacleLink | null
 
   private readonly scene: Phaser.Scene
+  private obstacleDrawing: StageObstacles | null = null
   private pollen: AmbientParticles | null = null
   private vignette: Phaser.GameObjects.Image | null = null
   // The camera size the vignette was last fitted to.
@@ -71,7 +83,10 @@ export class StageLookSystem {
     this.cameraMargin = art !== null ? art.edgeWidthPx : 0
     if (art !== null) {
       this.buildArtGround(look, art)
-      this.buildProps(look, art, stageNumber)
+      const obstacleLayout = buildObstacleLayout(stageNumber, look.lookId, art)
+      this.buildProps(look, art, stageNumber, obstacleLayout)
+      this.obstacleDrawing =
+        obstacleLayout.length > 0 ? new StageObstacles(scene, look, art, obstacleLayout) : null
       this.buildPollen(look, art, stageNumber)
       this.buildVignette(look, art)
     } else {
@@ -79,10 +94,13 @@ export class StageLookSystem {
       this.buildBackground()
       this.buildWorldBorder()
     }
+    this.obstacles = this.obstacleDrawing?.field ?? null
+    this.arenaLink = this.obstacleDrawing
   }
 
   /** Per-frame step: drifts the pollen and refits the vignette when the camera size changed. */
   update(deltaMs: number): void {
+    this.obstacleDrawing?.update(deltaMs)
     if (this.pollen === null) return
     const camera = this.scene.cameras.main
     this.pollen.update(deltaMs, camera)
@@ -94,10 +112,17 @@ export class StageLookSystem {
     }
   }
 
+  /** DEV only (feature 021): shows or hides the outlines of the blocking shapes. No-op without obstacles. */
+  setShapeOutlines(visible: boolean): void {
+    this.obstacleDrawing?.setShapeOutlines(visible)
+  }
+
   /** Destroys every object this system made. Safe to call again. */
   destroy(): void {
     for (const object of this.objects) object.destroy()
     this.objects.length = 0
+    this.obstacleDrawing?.destroy()
+    this.obstacleDrawing = null
     this.pollen?.destroy()
     this.pollen = null
     this.vignette = null
@@ -160,8 +185,20 @@ export class StageLookSystem {
    * frame, and off-screen props fill no pixels (FR-020; research R4). One member object is reused
    * for every placement. A prop has no physics body.
    */
-  private buildProps(look: ResolvedStageLook, art: LookArt, stageNumber: number): void {
-    const placements = buildPropLayout(stageNumber, look.lookId, art)
+  private buildProps(
+    look: ResolvedStageLook,
+    art: LookArt,
+    stageNumber: number,
+    obstacleLayout: readonly ObstaclePlacement[]
+  ): void {
+    // Feature 021 (FR-018): the props keep clear of the obstacles.
+    const placements = buildPropLayout(
+      stageNumber,
+      look.lookId,
+      art,
+      obstacleLayout,
+      this.readFrameSizes(look, art)
+    )
     if (placements.length === 0) return
 
     const layer = this.scene.add.spriteGPULayer(stagePropsKey(look.lookId), placements.length)
@@ -191,6 +228,27 @@ export class StageLookSystem {
       member.scaleX = placement.flipX ? -1 : 1
       layer.addMember(member)
     }
+  }
+
+  /** The drawn size of every prop and obstacle frame, read from the loaded props texture. */
+  private readFrameSizes(look: ResolvedStageLook, art: LookArt): FrameSizes {
+    const textureKey = stagePropsKey(look.lookId)
+    const sizes: Record<string, { w: number; h: number }> = {}
+    const frames = [
+      ...art.props.map((piece) => piece.frame),
+      ...art.obstacles.map((piece) => piece.frame),
+    ]
+    for (const frame of frames) {
+      const textureFrame = this.scene.textures.getFrame(textureKey, frame) as
+        | Phaser.Textures.Frame
+        | null
+        | undefined
+      if (textureFrame === null || textureFrame === undefined) {
+        throw new Error(`The props atlas "${textureKey}" has no frame "${frame}"`)
+      }
+      sizes[frame] = { w: textureFrame.realWidth, h: textureFrame.realHeight }
+    }
+    return sizes
   }
 
   private buildPollen(look: ResolvedStageLook, art: LookArt, stageNumber: number): void {

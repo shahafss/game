@@ -37,8 +37,11 @@ export interface StageLookBuild {
   groundFile: string
   groundScale: number
   edge: EdgeBandSource
-  // The allowed pieces only (research R12)
+  // The allowed walk-over pieces only (research R12)
   props: StagePieceSource[]
+  // Feature 021: the blocking pieces (stones, stump, barrel), at most OBSTACLE_MAX_HEIGHT_PX tall
+  // once trimmed; packed into the same atlas page as the props
+  obstacles: StagePieceSource[]
 }
 
 // Props are at most PROP_MAX_HEIGHT_PX (24) tall once trimmed (the user's decision at the Phase B
@@ -77,18 +80,23 @@ export const STAGE_LOOK_BUILDS: StageLookBuild[] = [
       // The berry bush: the flowering piece
       piece("greenery_9", 0.19),
       piece("greenery_10", 0.4),
-      piece("stones_2", 0.15),
-      piece("stones_3", 0.4),
-      piece("stones_4", 0.17),
-      piece("stones_5", 0.28),
-      piece("stones_6", 0.25),
-      piece("stones_7", 0.31),
-      piece("tree_13", 0.29),
-      piece("tree_14", 0.26),
-      piece("tree_15", 0.24),
       piece("decor_5", 0.37),
       piece("decor_6", 0.4),
       piece("decor_7", 0.4),
+    ],
+    // Feature 021 (research R10): start scales so every trimmed frame is at most 32 px tall; by-eye
+    // values, lowered where the build report shows a taller frame.
+    obstacles: [
+      piece("stones_2", 0.21),
+      piece("stones_3", 0.5),
+      piece("stones_4", 0.23),
+      piece("stones_5", 0.37),
+      piece("stones_6", 0.34),
+      piece("stones_7", 0.42),
+      piece("decor_10", 0.26),
+      piece("tree_13", 0.4),
+      piece("tree_14", 0.35),
+      piece("tree_15", 0.33),
     ],
   },
 ]
@@ -105,6 +113,8 @@ export interface StageLookPaths {
   edgeLip: string
   // Piece key to file path
   props: Record<string, string>
+  // Feature 021: obstacle piece key to file path
+  obstacles: Record<string, string>
 }
 
 export type StageInputCheck =
@@ -137,11 +147,14 @@ export function checkStageInputs(
     const pngRoot = `${packRoot}/${build.pngDir}`
     const props: Record<string, string> = {}
     for (const prop of build.props) props[prop.key] = `${pngRoot}/${prop.file}`
+    const obstacles: Record<string, string> = {}
+    for (const obstacle of build.obstacles) obstacles[obstacle.key] = `${pngRoot}/${obstacle.file}`
     paths[build.lookId] = {
       ground: `${pngRoot}/${build.groundFile}`,
       edgeFill: `${pngRoot}/${build.edge.fillFile}`,
       edgeLip: `${pngRoot}/${build.edge.lipFile}`,
       props,
+      obstacles,
     }
     if (!exists(packRoot)) {
       const message = `Missing pack folder: ${packRoot}`
@@ -150,7 +163,13 @@ export function checkStageInputs(
       continue
     }
     const look = paths[build.lookId]
-    for (const path of [look.ground, look.edgeFill, look.edgeLip, ...Object.values(look.props)]) {
+    for (const path of [
+      look.ground,
+      look.edgeFill,
+      look.edgeLip,
+      ...Object.values(look.props),
+      ...Object.values(look.obstacles),
+    ]) {
       if (!exists(path)) problems.push(`Missing file: ${path}`)
     }
   }

@@ -7,6 +7,9 @@ import { pickAutoBlinkTarget } from "@/game/util/pickAutoBlinkTarget"
 import type { Player } from "@/game/entities/Player"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Rng } from "@/data/rng"
+import { pushOutOfObstacles } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
+import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 
@@ -61,6 +64,10 @@ export class SpecialSkillSystem {
   /** The run's skills stream (the auto-blink target). */
   private readonly random: Rng
   private cooldown: SkillCooldown
+  /** The stage's obstacle field (feature 021); null = no obstacles, the blink lands as aimed. */
+  private obstacles: ObstacleField | null = null
+  /** Scratch point for the blink landing (no allocation). */
+  private readonly landingScratch = { x: 0, y: 0 }
 
   /** Set by disable(): every later command is rejected (the run has ended). */
   private disabled = false
@@ -97,6 +104,11 @@ export class SpecialSkillSystem {
     this.callbacks = callbacks
     this.random = random
     this.cooldown = this.buildCooldown(skillCooldownReduction)
+  }
+
+  /** Takes the stage's obstacle field (RunScene; null on shutdown and for looks without obstacles). */
+  setObstacles(field: ObstacleField | null): void {
+    this.obstacles = field
   }
 
   /**
@@ -403,8 +415,16 @@ export class SpecialSkillSystem {
       return
     }
 
-    const targetX = Phaser.Math.Clamp(worldX, -WORLD_CLAMP, WORLD_CLAMP)
-    const targetY = Phaser.Math.Clamp(worldY, -WORLD_CLAMP, WORLD_CLAMP)
+    let targetX = Phaser.Math.Clamp(worldX, -WORLD_CLAMP, WORLD_CLAMP)
+    let targetY = Phaser.Math.Clamp(worldY, -WORLD_CLAMP, WORLD_CLAMP)
+    // Feature 021: never land inside an obstacle; the blast and the arrival effect follow.
+    if (this.obstacles) {
+      const landing = this.landingScratch
+      if (pushOutOfObstacles(this.obstacles, targetX, targetY, HERO_BODY_RADIUS, landing)) {
+        targetX = landing.x
+        targetY = landing.y
+      }
+    }
 
     // ── 2. Departure flash ────────────────────────────────────────────────
     this.playBlinkDepartureVfx(this.player.container.x, this.player.container.y)

@@ -311,7 +311,15 @@ describe("RunScene.setupStageLook with the meadow look", () => {
     Object.assign(scene, createUpdateProbeState(move))
     ;(scene as unknown as { update: (time: number, delta: number) => void }).update(0, 16)
 
-    expect(move).toHaveBeenCalledWith(expect.anything(), expect.any(Number), -1500, 1500)
+    // Feature 021: the 5th argument is the stage's obstacle field (the meadow has one).
+    expect(scene.stageLook?.obstacles).not.toBeNull()
+    expect(move).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.any(Number),
+      -1500,
+      1500,
+      scene.stageLook?.obstacles
+    )
   })
 })
 

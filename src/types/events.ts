@@ -264,6 +264,12 @@ export interface BridgeEventMap {
    * current state, even while paused. Ignored while waiting for start. Changes no state.
    */
   "cmd:debug-emit-cooldown": Record<string, never>
+  /**
+   * Dev builds only (feature 021 T019): shows or hides the outlines of the blocking obstacle
+   * shapes, for tuning them by eye. Registered by RunScene.wireCommands() under
+   * import.meta.env.DEV; changes no run state.
+   */
+  "cmd:debug-obstacle-outlines": { visible: boolean }
 }
 
 export type BridgeEventKey = keyof BridgeEventMap

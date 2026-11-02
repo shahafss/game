@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest"
-import type { vi } from "vitest"
+import { describe, it, expect, vi } from "vitest"
 import type * as Phaser from "phaser"
 import { StageLookSystem } from "@/game/systems/StageLookSystem"
+import { StageObstacles } from "@/game/systems/StageObstacles"
+import { buildObstacleLayout } from "@/data/obstacleLayout.rules"
 import {
   FALLBACK_LOOK,
   buildPropLayout,
@@ -18,6 +19,7 @@ import {
 } from "@/data/stageLooks.config"
 import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 import { stageEdgeKey, stageGroundKey, stagePropsKey } from "@/game/stageArt/stageArtAssets"
+import { meadowFrameSizes } from "tests/helpers/meadowFrameSizes"
 import { createSceneStub } from "tests/helpers/phaserStub"
 import type { SpriteGPULayerStub } from "tests/helpers/phaserStub"
 
@@ -146,11 +148,15 @@ const meadowArt = () => {
 
 const makeMeadowScene = (cachedKeys: string[] = MEADOW_KEYS) => {
   const scene = makeScene(cachedKeys)
-  scene.textures.getFrame.mockImplementation((key: string) =>
-    key === EDGE_KEY
-      ? { realWidth: 58, realHeight: EDGE_IMAGE_HEIGHT }
-      : { realWidth: 1, realHeight: 1 }
-  )
+  const atlasSizes = meadowFrameSizes()
+  // Feature 021: the props atlas frames report the shipped atlas sizes, as the loaded texture does.
+  scene.textures.getFrame.mockImplementation((key: string, frame?: string) => {
+    if (key === EDGE_KEY) return { realWidth: 58, realHeight: EDGE_IMAGE_HEIGHT }
+    if (key === PROPS_KEY && frame !== undefined && atlasSizes[frame] !== undefined) {
+      return { realWidth: atlasSizes[frame].w, realHeight: atlasSizes[frame].h }
+    }
+    return { realWidth: 1, realHeight: 1 }
+  })
   return scene
 }
 
@@ -337,7 +343,14 @@ const layerOf = (scene: ReturnType<typeof makeScene>): SpriteGPULayerStub => {
 describe("StageLookSystem - meadow props (stage 1)", () => {
   const art = meadowArt()
   const tier = resolveStageLook(1).tier
-  const placements = buildPropLayout(1, "sunlitMeadow", art)
+  // feature 021: props avoid obstacles (FR-018): the system builds the obstacle layout first.
+  const placements = buildPropLayout(
+    1,
+    "sunlitMeadow",
+    art,
+    buildObstacleLayout(1, "sunlitMeadow", art),
+    meadowFrameSizes()
+  )
   const propTint = mulColor(art.propTint, tier.tint)
 
   it("makes one layer on the props atlas, sized to the placements, below every actor", () => {
@@ -405,7 +418,7 @@ describe("StageLookSystem - meadow props (stage 1)", () => {
     const laterTier = resolveStageLook(46).tier
     const expected = mulColor(art.propTint, laterTier.tint)
     const layer = layerOf(scene)
-    expect(layer.members).toHaveLength(buildPropLayout(46, "sunlitMeadow", art).length)
+    expect(layer.members).toHaveLength(art.propCount)
     for (const member of layer.members) expect(member.tintTopLeft).toBe(expected)
   })
 
@@ -524,14 +537,22 @@ describe("StageLookSystem - meadow pollen and vignette", () => {
   it("draws the vignette and pollen textures only when they are missing", () => {
     const missing = makeMeadowScene()
     build(missing, 1)
-    expect(missing.textures.createCanvas).toHaveBeenCalledTimes(1)
-    expect(missing.textures.createCanvas.mock.calls[0][0]).toBe(VIGNETTE_KEY)
+    // feature 021: the obstacle shadow texture is the other canvas made on the meadow.
+    expect(missing.textures.createCanvas.mock.calls.map((call: unknown[]) => call[0])).toEqual([
+      "stage_obstacle_shadow",
+      VIGNETTE_KEY,
+    ])
     const dotTextures = missing.make.graphics.mock.results.flatMap((result) =>
       result.value.generateTexture.mock.calls.map((call: unknown[]) => call[0])
     )
     expect(dotTextures).toEqual([POLLEN_KEY])
 
-    const cached = makeMeadowScene([...MEADOW_KEYS, VIGNETTE_KEY, POLLEN_KEY])
+    const cached = makeMeadowScene([
+      ...MEADOW_KEYS,
+      VIGNETTE_KEY,
+      POLLEN_KEY,
+      "stage_obstacle_shadow",
+    ])
     build(cached, 1)
     expect(cached.textures.createCanvas).not.toHaveBeenCalled()
     expect(cached.make.graphics).not.toHaveBeenCalled()
@@ -541,7 +562,11 @@ describe("StageLookSystem - meadow pollen and vignette", () => {
     const scene = makeMeadowScene()
     build(scene, 1)
 
-    const canvas = scene.textures.createCanvas.mock.results[0].value
+    // feature 021: the vignette canvas is found by key, the obstacle shadow canvas is also made.
+    const vignetteCall = scene.textures.createCanvas.mock.calls.findIndex(
+      (call: unknown[]) => call[0] === VIGNETTE_KEY
+    )
+    const canvas = scene.textures.createCanvas.mock.results[vignetteCall].value
     expect(scene.textures.createCanvas).toHaveBeenCalledWith(VIGNETTE_KEY, 256, 256)
     expect(canvas.context.createRadialGradient).toHaveBeenCalledTimes(1)
     const stops = canvas.gradient.addColorStop.mock.calls
@@ -770,5 +795,146 @@ describe("StageLookSystem - the tier mood (feature 020 T015)", () => {
     for (const strip of tileSpritesOf(scene, EDGE_KEY)) {
       expect(strip.setTint).toHaveBeenCalledWith(mulColor(art.groundTint, tier.tint))
     }
+  })
+})
+
+// ─── Art path: the obstacles (feature 021 T008) ──────────────────────────────
+
+describe("StageLookSystem - obstacles (feature 021 T008)", () => {
+  const art = meadowArt()
+  const obstacleLayout = buildObstacleLayout(1, "sunlitMeadow", art)
+  const obstacleImages = (scene: ReturnType<typeof makeScene>) =>
+    scene.add.image.mock.calls.filter(
+      (call) => call[2] === PROPS_KEY || call[2] === "stage_obstacle_shadow"
+    )
+
+  it("builds a field with art.obstacleCount obstacles and their images on the meadow", () => {
+    const scene = makeMeadowScene()
+    const system = build(scene, 1)
+
+    expect(system.obstacles).not.toBeNull()
+    expect(system.obstacles?.count).toBe(art.obstacleCount)
+    expect(obstacleLayout).toHaveLength(art.obstacleCount)
+    expect(obstacleImages(scene)).toHaveLength(2 * art.obstacleCount)
+  })
+
+  it("passes the prop layer the layout built with the same obstacle layout", () => {
+    const scene = makeMeadowScene()
+    build(scene, 1)
+
+    const expected = buildPropLayout(1, "sunlitMeadow", art, obstacleLayout, meadowFrameSizes())
+    const members = layerOf(scene).members
+    expect(members).toHaveLength(expected.length)
+    expected.forEach((placement, index) => {
+      expect(members[index]).toMatchObject({ x: placement.x, y: placement.y })
+    })
+    // The pieces are drawn where that same layout puts them.
+    const pieceCalls = scene.add.image.mock.calls.filter((call) => call[2] === PROPS_KEY)
+    obstacleLayout.forEach((placement, index) => {
+      expect([pieceCalls[index][0], pieceCalls[index][1]]).toEqual([placement.x, placement.y])
+    })
+  })
+
+  // Feature 021 T018 (FR-015, SC-003): the obstacle images do not depend on the scene instance.
+  it("creates identical obstacle images on two fresh scenes for stage 1, and others for stage 6", () => {
+    const describeImages = (scene: ReturnType<typeof makeScene>) =>
+      obstacleImages(scene).map((call) => [call[0], call[1], call[2], call[3]])
+    const first = makeMeadowScene()
+    const second = makeMeadowScene()
+    const stage6 = makeMeadowScene()
+    build(first, 1)
+    build(second, 1)
+    build(stage6, 6)
+
+    expect(describeImages(first)).toHaveLength(2 * art.obstacleCount)
+    expect(describeImages(second)).toEqual(describeImages(first))
+    expect(describeImages(stage6)).not.toEqual(describeImages(first))
+    const flips = (scene: ReturnType<typeof makeScene>) =>
+      scene.add.image.mock.results
+        .filter((_, index) => scene.add.image.mock.calls[index][2] === PROPS_KEY)
+        .map((result) => result.value.flipX)
+    expect(flips(second)).toEqual(flips(first))
+  })
+
+  it("exposes the obstacles as the arena link, and none without obstacles", () => {
+    const system = build(makeMeadowScene(), 1)
+    expect(system.arenaLink).not.toBeNull()
+    expect(system.arenaLink?.closeArena).toBeTypeOf("function")
+    expect(system.arenaLink?.openArena).toBeTypeOf("function")
+
+    expect(build(makeMeadowScene(), 2).arenaLink).toBeNull()
+  })
+
+  it("has no obstacles and no obstacle image on the fallback path (stage 2)", () => {
+    const scene = makeScene([TILE_KEY])
+    const system = build(scene, 2)
+    expect(system.obstacles).toBeNull()
+    expect(obstacleImages(scene)).toHaveLength(0)
+  })
+
+  it("has no obstacles for the cold boot look", () => {
+    const scene = makeScene([TILE_KEY])
+    const system = new StageLookSystem(scene as unknown as Phaser.Scene, FALLBACK_LOOK, 1)
+    expect(system.obstacles).toBeNull()
+    expect(obstacleImages(scene)).toHaveLength(0)
+  })
+
+  it("has no obstacles when a texture is missing", () => {
+    const scene = makeMeadowScene([GROUND_KEY, EDGE_KEY])
+    const system = build(scene, 1)
+    expect(system.usesArt).toBe(false)
+    expect(system.obstacles).toBeNull()
+    expect(obstacleImages(scene)).toHaveLength(0)
+  })
+
+  it("has no obstacles for a look with obstacleCount 0", () => {
+    const scene = makeMeadowScene()
+    const look = { ...resolveStageLook(1), art: { ...art, obstacleCount: 0 } }
+    const system = new StageLookSystem(scene as unknown as Phaser.Scene, look, 1)
+    expect(system.usesArt).toBe(true)
+    expect(system.obstacles).toBeNull()
+    expect(obstacleImages(scene)).toHaveLength(0)
+  })
+
+  it("passes the outline switch through to the obstacles, and ignores it without any", () => {
+    const scene = makeMeadowScene()
+    const system = build(scene, 1)
+    system.setShapeOutlines(true)
+    expect(scene.add.graphics).toHaveBeenCalledTimes(1)
+
+    const fallbackScene = makeScene()
+    const fallback = build(fallbackScene, 2)
+    expect(() => fallback.setShapeOutlines(true)).not.toThrow()
+    expect(fallbackScene.add.graphics).toHaveBeenCalledTimes(1) // the fallback border only
+    const borderGraphics = fallbackScene.add.graphics.mock.results[0].value
+    expect(borderGraphics.setVisible).not.toHaveBeenCalled()
+  })
+
+  it("forwards update to the obstacles and destroys them with the system", () => {
+    const scene = makeMeadowScene()
+    const updateSpy = vi.spyOn(StageObstacles.prototype, "update")
+    const system = build(scene, 1)
+    system.update(16)
+    expect(updateSpy).toHaveBeenCalledWith(16)
+    updateSpy.mockRestore()
+
+    const images = scene.add.image.mock.results
+      .filter((_result, index) => {
+        const key = scene.add.image.mock.calls[index][2]
+        return key === PROPS_KEY || key === "stage_obstacle_shadow"
+      })
+      .map((result) => result.value)
+    system.destroy()
+    for (const image of images) expect(image.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it("fails with a clear message when the props atlas lacks an obstacle frame", () => {
+    const scene = makeMeadowScene()
+    scene.textures.getFrame.mockImplementation((key: string, frame?: string) =>
+      key === PROPS_KEY && frame === art.obstacles[0].frame
+        ? undefined
+        : { realWidth: 20, realHeight: 20 }
+    )
+    expect(() => build(scene, 1)).toThrow(`no frame "${art.obstacles[0].frame}"`)
   })
 })

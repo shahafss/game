@@ -25,6 +25,34 @@ export interface PropPiece {
   weight: number
 }
 
+/**
+ * Feature 021 (data-model.md "BlockShape"): the blocking shape of an obstacle piece, an axis-aligned
+ * rounded rectangle in drawn px, relative to the frame's centre. `cornerRadius` equal to both halves
+ * is a circle; a small one is a box.
+ */
+export interface BlockShape {
+  /** Shape centre minus frame centre, x (mirrored for a flipped placement). */
+  offsetX: number
+  /** The same, y; positive is lower (the footprint is the picture's lower part). */
+  offsetY: number
+  /** Above 0. */
+  halfWidth: number
+  /** Above 0. */
+  halfHeight: number
+  /** Above 0 and at most min(halfWidth, halfHeight). */
+  cornerRadius: number
+}
+
+/** One obstacle piece of a look: a frame of its props atlas, its pick weight and its blocking shape. */
+export interface ObstaclePiece {
+  /** A frame name in the look's props atlas. */
+  frame: string
+  /** Relative pick weight, above 0. */
+  weight: number
+  /** What blocks, set by eye per piece. */
+  shape: BlockShape
+}
+
 /** What a look with built art draws. */
 export interface LookArt {
   /** 0xRRGGBB multiplied into the ground (and the edge) to mute it for readability. */
@@ -37,6 +65,12 @@ export interface LookArt {
   props: readonly PropPiece[]
   /** Props over the whole field at tier I. */
   propCount: number
+  /** Feature 021: the solid pieces; empty for a look with art but no obstacles. */
+  obstacles: readonly ObstaclePiece[]
+  /** Feature 021: obstacles per stage, the same on every stage and tier of the look. */
+  obstacleCount: number
+  /** Feature 021: no obstacle shape lies within this distance of the start point (0, 0). */
+  startClearRadiusPx: number
   /** Ambient particles at tier I. */
   particleCount: number
   /** 0xRRGGBB of the vignette. */

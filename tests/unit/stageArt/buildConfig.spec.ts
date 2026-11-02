@@ -29,6 +29,7 @@ function everyPath(packsDir: string): Set<string> {
     paths.add(`${dir}/${build.edge.fillFile}`)
     paths.add(`${dir}/${build.edge.lipFile}`)
     for (const prop of build.props) paths.add(`${dir}/${prop.file}`)
+    for (const obstacle of build.obstacles) paths.add(`${dir}/${obstacle.file}`)
   }
   return paths
 }
@@ -51,33 +52,67 @@ describe("STAGE_LOOK_BUILDS", () => {
     expect(build.edge.scale).toBeGreaterThan(0)
   })
 
-  it("has unique prop keys that are the file names without .png, and positive scales", () => {
-    const props = meadowBuild().props
-    const keys = props.map((prop) => prop.key)
+  // feature 021: stones and stumps become obstacles (FR-010)
+  it("has unique keys across props and obstacles that are the file names without .png, and positive scales", () => {
+    const build = meadowBuild()
+    const pieces = [...build.props, ...build.obstacles]
+    const keys = pieces.map((piece) => piece.key)
     expect(new Set(keys).size).toBe(keys.length)
-    for (const prop of props) {
-      expect(prop.file).toBe(`${prop.key}.png`)
-      expect(prop.scale).toBeGreaterThan(0)
+    for (const piece of pieces) {
+      expect(piece.file).toBe(`${piece.key}.png`)
+      expect(piece.scale).toBeGreaterThan(0)
     }
   })
 
-  it("builds exactly the frames the meadow look draws", () => {
+  // feature 021: stones and stumps become obstacles (FR-010)
+  it("builds exactly the props and the obstacles the meadow look draws", () => {
     const art = LOOKS.sunlitMeadow.art
     expect(art).not.toBeNull()
     if (!art) return
-    const keys = meadowBuild()
-      .props.map((prop) => prop.key)
-      .sort()
-    expect(keys).toEqual(art.props.map((piece) => piece.frame).sort())
+    const build = meadowBuild()
+    const propKeys = build.props.map((prop) => prop.key).sort()
+    expect(propKeys).toEqual(art.props.map((piece) => piece.frame).sort())
+    const obstacleKeys = build.obstacles.map((obstacle) => obstacle.key).sort()
+    expect(obstacleKeys).toEqual(art.obstacles.map((piece) => piece.frame).sort())
+    expect(propKeys).toEqual(
+      [
+        ...Array.from({ length: 10 }, (_, index) => `greenery_${index + 1}`),
+        "decor_5",
+        "decor_6",
+        "decor_7",
+      ].sort()
+    )
+    expect(obstacleKeys).toEqual(
+      [
+        ...Array.from({ length: 6 }, (_, index) => `stones_${index + 2}`),
+        "decor_10",
+        ...Array.from({ length: 3 }, (_, index) => `tree_${index + 13}`),
+      ].sort()
+    )
   })
 
-  // research R12: only low decoration pieces are allowed
+  // research R12 and R10: only low decoration pieces are allowed, props and obstacles separately
   it("uses only the allowed pieces", () => {
-    const keys = meadowBuild().props.map((prop) => prop.key)
-    expect(keys).not.toContain("stones_1")
-    for (const key of keys) {
-      if (key.startsWith("tree_")) expect(["tree_13", "tree_14", "tree_15"]).toContain(key)
-      if (key.startsWith("decor_")) expect(["decor_5", "decor_6", "decor_7"]).toContain(key)
+    const build = meadowBuild()
+    const allowedPropKey = /^(greenery_\d+|decor_[567])$/
+    for (const prop of build.props) expect(prop.key, prop.key).toMatch(allowedPropKey)
+    const allowedObstacleKeys = [
+      "stones_2",
+      "stones_3",
+      "stones_4",
+      "stones_5",
+      "stones_6",
+      "stones_7",
+      "decor_10",
+      "tree_13",
+      "tree_14",
+      "tree_15",
+    ]
+    for (const obstacle of build.obstacles) {
+      expect(allowedObstacleKeys, obstacle.key).toContain(obstacle.key)
+    }
+    for (const key of [...build.props, ...build.obstacles].map((piece) => piece.key)) {
+      expect(key).not.toBe("stones_1")
       for (const forbidden of ["building_", "road_", "river", "land_"]) {
         expect(key.startsWith(forbidden), key).toBe(false)
       }
@@ -106,6 +141,8 @@ describe("checkStageInputs", () => {
     expect(meadow.edgeLip).toBe(`${dir}/${PACK_FOLDER}/PNG/land_18.png`)
     expect(meadow.props.greenery_1).toBe(`${dir}/${PACK_FOLDER}/PNG/greenery_1.png`)
     expect(Object.keys(meadow.props)).toHaveLength(meadowBuild().props.length)
+    expect(meadow.obstacles.stones_2).toBe(`${dir}/${PACK_FOLDER}/PNG/stones_2.png`)
+    expect(Object.keys(meadow.obstacles)).toHaveLength(meadowBuild().obstacles.length)
   })
 
   it("defaults to $HOME/Downloads when only HOME is set", () => {
@@ -150,11 +187,23 @@ describe("checkStageInputs", () => {
     expect(result.error).toBe(`Missing file: ${missing}`)
   })
 
+  // feature 021: obstacle files are checked too
+  it("names a missing obstacle file by its full path", () => {
+    const paths = everyPath("/packs")
+    const missing = `/packs/${PACK_FOLDER}/PNG/tree_14.png`
+    expect(paths.has(missing)).toBe(true)
+    paths.delete(missing)
+    const result = checkStageInputs({ STAGE_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toBe(`Missing file: ${missing}`)
+  })
+
   it("names every missing prop file", () => {
     const paths = everyPath("/packs")
     const missing = [
       `/packs/${PACK_FOLDER}/PNG/greenery_1.png`,
-      `/packs/${PACK_FOLDER}/PNG/tree_14.png`,
+      `/packs/${PACK_FOLDER}/PNG/decor_6.png`,
     ]
     for (const path of missing) paths.delete(path)
     const result = checkStageInputs({ STAGE_PACKS_DIR: "/packs" }, (p) => paths.has(p))

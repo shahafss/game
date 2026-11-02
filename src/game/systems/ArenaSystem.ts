@@ -12,6 +12,16 @@ const WALL_ALPHA = 0.85
 const WALL_DEPTH = 7
 const CLOSE_TWEEN_MS = 450
 
+/**
+ * Feature 021 (research R6): what the arena asks of the stage's obstacles. `closeArena` makes the
+ * obstacles inside the circle stop blocking at once and fades them out (`instant`: hides them);
+ * `openArena` gives them back and returns true when any came back.
+ */
+export interface ArenaObstacleLink {
+  closeArena(cx: number, cy: number, radius: number, instant: boolean): void
+  openArena(): boolean
+}
+
 export interface ArenaSystemOptions {
   worldMin: number
   worldMax: number
@@ -28,6 +38,8 @@ export interface ArenaBody {
   sprite: { x: number; y: number }
 }
 
+const noop = (): void => {}
+
 export class ArenaSystem {
   private readonly scene: Phaser.Scene
   private readonly worldMin: number
@@ -38,6 +50,8 @@ export class ArenaSystem {
 
   private wall: Phaser.GameObjects.Graphics | null = null
   private closed = false
+  private obstacleLink: ArenaObstacleLink | null = null
+  private onObstaclesReturned: () => void = noop
   private readonly centre = { x: 0, y: 0 }
   // Scratch output of the clamp: no allocation per frame.
   private readonly clamped = { x: 0, y: 0 }
@@ -49,6 +63,16 @@ export class ArenaSystem {
     this.heroRadius = opts.heroRadius
     this.bossMargin = opts.bossMargin
     this.radius = opts.radius ?? ARENA_RADIUS_PX
+  }
+
+  /**
+   * Feature 021: the stage's obstacles follow the arena (null = none, today's behaviour).
+   * `onObstaclesReturned` runs when `open()` gave obstacles back (RunScene moves the loot out of
+   * them).
+   */
+  setObstacleLink(link: ArenaObstacleLink | null, onObstaclesReturned: () => void): void {
+    this.obstacleLink = link
+    this.onObstaclesReturned = onObstaclesReturned
   }
 
   get isClosed(): boolean {
@@ -72,6 +96,7 @@ export class ArenaSystem {
     wall.setVisible(true)
     wall.setAlpha(0)
     this.scene.tweens.add({ targets: wall, alpha: WALL_ALPHA, duration: CLOSE_TWEEN_MS })
+    this.obstacleLink?.closeArena(this.centre.x, this.centre.y, this.radius, false)
   }
 
   /**
@@ -86,12 +111,16 @@ export class ArenaSystem {
     wall.setPosition(centreX, centreY)
     wall.setVisible(true)
     wall.setAlpha(WALL_ALPHA)
+    this.obstacleLink?.closeArena(centreX, centreY, this.radius, true)
   }
 
   /** Opens the arena: nothing is clamped any more and the wall is hidden. */
   open(): void {
+    const wasClosed = this.closed
     this.closed = false
     this.wall?.setVisible(false)
+    if (!wasClosed || this.obstacleLink === null) return
+    if (this.obstacleLink.openArena()) this.onObstaclesReturned()
   }
 
   /**
@@ -139,6 +168,8 @@ export class ArenaSystem {
     this.wall?.destroy()
     this.wall = null
     this.closed = false
+    this.obstacleLink = null
+    this.onObstaclesReturned = noop
   }
 
   private ensureWall(): Phaser.GameObjects.Graphics {

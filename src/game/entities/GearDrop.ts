@@ -195,6 +195,19 @@ export class GearDrop implements Poolable {
     })
   }
 
+  /**
+   * Moves the drop to (x, y). The idle bob tween records its start `y` once and would write the old
+   * one back next frame, so it is killed and, for a grounded drop, restarted around the new spot.
+   */
+  moveTo(x: number, y: number): void {
+    const sprite = this.sprite
+    sprite.scene.tweens.killTweensOf(sprite)
+    sprite.setPosition(x, y)
+    this.landingX = x
+    this.landingY = y
+    if (this.state === "grounded") this.startBob()
+  }
+
   /** Switches to homing on the hero (stops the bob). */
   startPull(): void {
     this.state = "pulled"

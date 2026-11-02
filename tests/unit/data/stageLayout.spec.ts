@@ -6,9 +6,17 @@ import {
   mulColor,
   resolveStageLook,
 } from "@/data/stageLayout.rules"
-import { LOOKS, PROP_FIELD_MARGIN_PX, PROP_JITTER_SHARE } from "@/data/stageLooks.config"
+import { buildObstacleLayout } from "@/data/obstacleLayout.rules"
+import {
+  LOOKS,
+  PROP_CELL_SPARE,
+  PROP_FIELD_MARGIN_PX,
+  PROP_JITTER_SHARE,
+  PROP_OBSTACLE_CLEARANCE_PX,
+} from "@/data/stageLooks.config"
 import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 import type { LookArt, LookTier } from "@/types/stageLooks"
+import { meadowFrameSizes } from "tests/helpers/meadowFrameSizes"
 
 // Feature 020 T004 (FR-012..FR-015; research R2, R3, R9): tier table, colour multiply, look
 // resolution and the seeded prop layout are pure rules.
@@ -108,28 +116,42 @@ describe("FALLBACK_LOOK", () => {
   })
 })
 
+const GOLDEN_PLACEMENTS = [
+  { x: 73.75389421202233, y: 1327.012496147454, pieceIndex: 7, flipX: false },
+  { x: -162.7858217822389, y: -1241.135635750741, pieceIndex: 1, flipX: true },
+  { x: 202.3809910370781, y: -64.80204056847855, pieceIndex: 11, flipX: false },
+]
+
+// feature 021: props avoid obstacles (FR-018)
 describe("buildPropLayout", () => {
   const art = meadowArt()
+  const frameSizes = meadowFrameSizes()
+  const layoutOf = (stageNumber: number) =>
+    buildPropLayout(
+      stageNumber,
+      "sunlitMeadow",
+      art,
+      buildObstacleLayout(stageNumber, "sunlitMeadow", art),
+      frameSizes
+    )
+  const MEADOW_STAGES = [1, 6, 11, 16, 21, 26, 31, 36, 41, 46]
 
-  it("returns propCount placements in every tier (feature 020: Phase D feedback)", () => {
-    expect(buildPropLayout(1, "sunlitMeadow", art)).toHaveLength(art.propCount)
-    expect(buildPropLayout(46, "sunlitMeadow", art)).toHaveLength(art.propCount)
+  it.each(MEADOW_STAGES)("returns exactly propCount (50) placements on stage %i", (stage) => {
+    expect(art.propCount).toBe(50)
+    expect(layoutOf(stage)).toHaveLength(50)
   })
 
   it("is the same for the same inputs (FR-012)", () => {
-    expect(buildPropLayout(1, "sunlitMeadow", art)).toEqual(buildPropLayout(1, "sunlitMeadow", art))
+    expect(layoutOf(1)).toEqual(layoutOf(1))
   })
 
   // Feature 020 T013 (FR-012): a golden check, recorded from the output when the test was written.
   // A change to the seed derivation, the grid or the draw order shows up here as a changed layout.
   it("places the first three props of stage 1 at fixed positions (golden)", () => {
-    const placements = buildPropLayout(1, "sunlitMeadow", art)
-    // Re-recorded for 50 props (feature 020: Phase D feedback round 2)
-    const golden = [
-      { x: 920.0535323415418, y: 996.2115901654586, pieceIndex: 18, flipX: true },
-      { x: -514.7055526513607, y: -146.61920789084397, pieceIndex: 7, flipX: false },
-      { x: -830.4667893152684, y: -839.5332217864692, pieceIndex: 8, flipX: false },
-    ]
+    const placements = layoutOf(1)
+    // Re-recorded for feature 021: props avoid obstacles (FR-018): the grid has more cells
+    // (PROP_CELL_SPARE) and the piece list has 13 entries.
+    const golden = GOLDEN_PLACEMENTS
     golden.forEach((expected, index) => {
       expect(placements[index].x).toBeCloseTo(expected.x, 6)
       expect(placements[index].y).toBeCloseTo(expected.y, 6)
@@ -139,15 +161,13 @@ describe("buildPropLayout", () => {
   })
 
   it("differs between stage 1 and stage 6 (FR-013)", () => {
-    expect(buildPropLayout(1, "sunlitMeadow", art)).not.toEqual(
-      buildPropLayout(6, "sunlitMeadow", art)
-    )
+    expect(layoutOf(1)).not.toEqual(layoutOf(6))
   })
 
-  it("keeps every prop inside the field margin (FR-014)", () => {
+  it.each(MEADOW_STAGES)("keeps every prop inside the field margin (FR-014), stage %i", (stage) => {
     const low = WORLD_MIN_PX + PROP_FIELD_MARGIN_PX
     const high = WORLD_MAX_PX - PROP_FIELD_MARGIN_PX
-    for (const placement of buildPropLayout(1, "sunlitMeadow", art)) {
+    for (const placement of layoutOf(stage)) {
       expect(placement.x).toBeGreaterThanOrEqual(low)
       expect(placement.x).toBeLessThanOrEqual(high)
       expect(placement.y).toBeGreaterThanOrEqual(low)
@@ -156,7 +176,7 @@ describe("buildPropLayout", () => {
   })
 
   it("uses only valid piece indexes", () => {
-    for (const placement of buildPropLayout(3, "sunlitMeadow", art)) {
+    for (const placement of layoutOf(3)) {
       expect(Number.isInteger(placement.pieceIndex)).toBe(true)
       expect(placement.pieceIndex).toBeGreaterThanOrEqual(0)
       expect(placement.pieceIndex).toBeLessThan(art.props.length)
@@ -165,8 +185,8 @@ describe("buildPropLayout", () => {
   })
 
   it("keeps any two props apart, so there are no clumps (FR-014)", () => {
-    const placements = buildPropLayout(1, "sunlitMeadow", art)
-    const columns = Math.ceil(Math.sqrt(placements.length))
+    const placements = layoutOf(1)
+    const columns = Math.ceil(Math.sqrt(art.propCount * PROP_CELL_SPARE))
     const cellSize = (WORLD_SIZE_PX - 2 * PROP_FIELD_MARGIN_PX) / columns
     const minimumGap = (1 - 2 * PROP_JITTER_SHARE) * cellSize
     for (let first = 0; first < placements.length; first++) {
@@ -180,6 +200,47 @@ describe("buildPropLayout", () => {
     }
   })
 
+  it.each(MEADOW_STAGES)(
+    "keeps every prop's frame box clear of every obstacle's frame box (FR-018), stage %i",
+    (stage) => {
+      const obstacles = buildObstacleLayout(stage, "sunlitMeadow", art)
+      for (const prop of layoutOf(stage)) {
+        const propSize = frameSizes[art.props[prop.pieceIndex].frame]
+        for (const obstacle of obstacles) {
+          const obstacleSize = frameSizes[art.obstacles[obstacle.pieceIndex].frame]
+          const overlapsX =
+            Math.abs(prop.x - obstacle.x) <
+            (propSize.w + obstacleSize.w) / 2 + PROP_OBSTACLE_CLEARANCE_PX
+          const overlapsY =
+            Math.abs(prop.y - obstacle.y) <
+            (propSize.h + obstacleSize.h) / 2 + PROP_OBSTACLE_CLEARANCE_PX
+          expect(overlapsX && overlapsY).toBe(false)
+        }
+      }
+    }
+  )
+
+  it("skips candidates that overlap an obstacle and still gives 50 props", () => {
+    // An obstacle stack the size of the field forces the rule to reject nearly every cell; with
+    // a single small obstacle on a cell the prop of that cell is dropped and another takes over.
+    const withoutObstacles = buildPropLayout(1, "sunlitMeadow", art, [], frameSizes)
+    expect(withoutObstacles).toHaveLength(50)
+    const first = withoutObstacles[0]
+    const blocker = {
+      x: first.x,
+      y: first.y,
+      pieceIndex: 0,
+      flipX: false,
+    }
+    const avoided = buildPropLayout(1, "sunlitMeadow", art, [blocker], frameSizes)
+    expect(avoided).toHaveLength(50)
+    expect(avoided.some((prop) => prop.x === first.x && prop.y === first.y)).toBe(false)
+  })
+
+  it("gives 50 placements with an empty obstacle list", () => {
+    expect(buildPropLayout(1, "sunlitMeadow", art, [], frameSizes)).toHaveLength(50)
+  })
+
   it("picks pieces by weight", () => {
     const fakeArt: LookArt = {
       ...art,
@@ -189,7 +250,7 @@ describe("buildPropLayout", () => {
         { frame: "light", weight: 1 },
       ],
     }
-    const placements = buildPropLayout(1, "sunlitMeadow", fakeArt)
+    const placements = buildPropLayout(1, "sunlitMeadow", fakeArt, [], {})
     expect(placements).toHaveLength(2000)
     const heavyShare =
       placements.filter((placement) => placement.pieceIndex === 0).length / placements.length
@@ -198,7 +259,7 @@ describe("buildPropLayout", () => {
   })
 
   it("flips about half of the props", () => {
-    const placements = buildPropLayout(1, "sunlitMeadow", art)
+    const placements = layoutOf(1)
     const flipped = placements.filter((placement) => placement.flipX).length
     expect(flipped / placements.length).toBeGreaterThan(0.35)
     expect(flipped / placements.length).toBeLessThan(0.65)

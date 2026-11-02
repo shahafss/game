@@ -1,11 +1,14 @@
+import type { ObstaclePlacement } from "@/data/obstacleLayout.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import { STAGES, stageTierIndex } from "@/data/stages.config"
 import {
   LAYOUT_BASE_SEED,
   LOOKS,
   LOOK_IDS,
+  PROP_CELL_SPARE,
   PROP_FIELD_MARGIN_PX,
   PROP_JITTER_SHARE,
+  PROP_OBSTACLE_CLEARANCE_PX,
 } from "@/data/stageLooks.config"
 import { WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 import type { LookArt, LookId, LookTier } from "@/types/stageLooks"
@@ -101,30 +104,38 @@ export const FALLBACK_LOOK: ResolvedStageLook = {
   art: null,
 }
 
+/** The drawn size of a frame of the look's props atlas, read by the caller from the loaded texture. */
+export type FrameSizes = Readonly<Record<string, { w: number; h: number }>>
+
 /**
- * Where the props of a stage stand (research R3): a jittered grid. The field minus a margin is cut
- * into `columns x columns` cells (the smallest square grid with at least `count` cells); a seeded
- * shuffle picks `count` cells; each prop sits at its cell centre plus a seeded offset of at most
- * `PROP_JITTER_SHARE` of the cell per axis, so two props are always at least
- * `(1 - 2 * PROP_JITTER_SHARE)` of a cell apart and none leaves the field. The same stage gives the
- * same layout on every device and every run.
+ * Where the props of a stage stand (research R3, feature 021 R9): a jittered grid. The field minus a
+ * margin is cut into `columns x columns` cells (`columns = ceil(sqrt(count * PROP_CELL_SPARE))`);
+ * a seeded shuffle orders the cells; each candidate sits at its cell centre plus a seeded offset of
+ * at most `PROP_JITTER_SHARE` of the cell per axis, so two props are always at least
+ * `(1 - 2 * PROP_JITTER_SHARE)` of a cell apart and none leaves the field. A candidate whose frame
+ * box, grown by `PROP_OBSTACLE_CLEARANCE_PX`, overlaps an obstacle's frame box is skipped (its random
+ * draws still happen, so the order is fixed); the next cell is tried until `count` props stand.
+ * `frameSizes` holds the atlas frame sizes (this module must not read the atlas). The same stage
+ * gives the same layout on every device and every run. Throws when the grid runs out of cells.
  */
 export const buildPropLayout = (
   stageNumber: number,
   lookId: LookId,
-  art: LookArt
+  art: LookArt,
+  obstacles: readonly ObstaclePlacement[],
+  frameSizes: FrameSizes
 ): PropPlacement[] => {
   const count = art.propCount
   if (count <= 0 || art.props.length === 0) return []
 
   const nextRandom = createRng(deriveSeed(LAYOUT_BASE_SEED, `layout:${lookId}:${stageNumber}`)).next
-  const columns = Math.ceil(Math.sqrt(count))
+  const columns = Math.ceil(Math.sqrt(count * PROP_CELL_SPARE))
   const cellCount = columns * columns
   const cellSize = (WORLD_SIZE_PX - 2 * PROP_FIELD_MARGIN_PX) / columns
   const fieldStart = WORLD_MIN_PX + PROP_FIELD_MARGIN_PX
   const maxOffset = PROP_JITTER_SHARE * cellSize
 
-  // Fisher-Yates over all the cells; the first `count` of the shuffled order are used.
+  // Fisher-Yates over all the cells; they are used in the shuffled order.
   const cells = Array.from({ length: cellCount }, (_, index) => index)
   for (let index = cellCount - 1; index > 0; index--) {
     const swapIndex = Math.floor(nextRandom() * (index + 1))
@@ -137,7 +148,7 @@ export const buildPropLayout = (
   for (const piece of art.props) totalWeight += piece.weight
 
   const placements: PropPlacement[] = []
-  for (let order = 0; order < count; order++) {
+  for (let order = 0; order < cellCount && placements.length < count; order++) {
     const cell = cells[order]
     const column = cell % columns
     const row = Math.floor(cell / columns)
@@ -151,13 +162,42 @@ export const buildPropLayout = (
       pieceIndex++
       reached += art.props[pieceIndex].weight
     }
+    const flipX = nextRandom() < 0.5
 
-    placements.push({
-      x: fieldStart + (column + 0.5) * cellSize + offsetX,
-      y: fieldStart + (row + 0.5) * cellSize + offsetY,
-      pieceIndex,
-      flipX: nextRandom() < 0.5,
-    })
+    const x = fieldStart + (column + 0.5) * cellSize + offsetX
+    const y = fieldStart + (row + 0.5) * cellSize + offsetY
+    if (overlapsAnyObstacle(x, y, art.props[pieceIndex].frame, art, obstacles, frameSizes)) continue
+
+    placements.push({ x, y, pieceIndex, flipX })
+  }
+  if (placements.length < count) {
+    throw new Error(`Prop layout of ${lookId} ${stageNumber}: grid ran out of cells`)
   }
   return placements
+}
+
+const frameSizeOf = (frameSizes: FrameSizes, frame: string): { w: number; h: number } => {
+  const size = frameSizes[frame]
+  if (size === undefined) throw new Error(`No frame size for "${frame}"`)
+  return size
+}
+
+/** True when the prop's frame box (grown by the clearance) overlaps an obstacle's frame box. */
+const overlapsAnyObstacle = (
+  propX: number,
+  propY: number,
+  propFrame: string,
+  art: LookArt,
+  obstacles: readonly ObstaclePlacement[],
+  frameSizes: FrameSizes
+): boolean => {
+  if (obstacles.length === 0) return false
+  const propSize = frameSizeOf(frameSizes, propFrame)
+  for (const obstacle of obstacles) {
+    const obstacleSize = frameSizeOf(frameSizes, art.obstacles[obstacle.pieceIndex].frame)
+    const reachX = (propSize.w + obstacleSize.w) / 2 + PROP_OBSTACLE_CLEARANCE_PX
+    const reachY = (propSize.h + obstacleSize.h) / 2 + PROP_OBSTACLE_CLEARANCE_PX
+    if (Math.abs(propX - obstacle.x) < reachX && Math.abs(propY - obstacle.y) < reachY) return true
+  }
+  return false
 }

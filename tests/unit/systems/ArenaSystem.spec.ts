@@ -139,3 +139,122 @@ describe("XP gems are never clamped (FR-012)", () => {
     expect(addXp).toHaveBeenCalledWith(7)
   })
 })
+
+// Feature 021 T016 (FR-012; research R6): the arena tells its obstacle link when it closes, is
+// restored and opens.
+describe("ArenaSystem - obstacle link", () => {
+  const makeLink = (opens = true) => ({
+    closeArena: vi.fn(),
+    openArena: vi.fn(() => opens),
+  })
+
+  it("close() fades the obstacles in the arena circle", () => {
+    const { arena } = makeArena()
+    const link = makeLink()
+    arena.setObstacleLink(link, vi.fn())
+
+    arena.close(100, -50)
+
+    expect(link.closeArena).toHaveBeenCalledTimes(1)
+    expect(link.closeArena).toHaveBeenCalledWith(100, -50, ARENA_RADIUS_PX, false)
+  })
+
+  it("close() passes the world-fitted centre", () => {
+    const { arena } = makeArena()
+    const link = makeLink()
+    arena.setObstacleLink(link, vi.fn())
+
+    arena.close(1990, -1990)
+
+    expect(link.closeArena).toHaveBeenCalledWith(
+      2000 - ARENA_RADIUS_PX,
+      -2000 + ARENA_RADIUS_PX,
+      ARENA_RADIUS_PX,
+      false
+    )
+  })
+
+  it("restore() hides them at once", () => {
+    const { arena } = makeArena()
+    const link = makeLink()
+    arena.setObstacleLink(link, vi.fn())
+
+    arena.restore(300, 200)
+
+    expect(link.closeArena).toHaveBeenCalledWith(300, 200, ARENA_RADIUS_PX, true)
+  })
+
+  it("open() after a close gives them back and reports it when some returned", () => {
+    const { arena } = makeArena()
+    const link = makeLink(true)
+    const onObstaclesReturned = vi.fn()
+    arena.setObstacleLink(link, onObstaclesReturned)
+    arena.close(0, 0)
+
+    arena.open()
+
+    expect(link.openArena).toHaveBeenCalledTimes(1)
+    expect(onObstaclesReturned).toHaveBeenCalledTimes(1)
+  })
+
+  it("open() does not report when no obstacle came back", () => {
+    const { arena } = makeArena()
+    const link = makeLink(false)
+    const onObstaclesReturned = vi.fn()
+    arena.setObstacleLink(link, onObstaclesReturned)
+    arena.close(0, 0)
+
+    arena.open()
+
+    expect(link.openArena).toHaveBeenCalledTimes(1)
+    expect(onObstaclesReturned).not.toHaveBeenCalled()
+  })
+
+  it("open() after a restore gives them back too", () => {
+    const { arena } = makeArena()
+    const link = makeLink()
+    const onObstaclesReturned = vi.fn()
+    arena.setObstacleLink(link, onObstaclesReturned)
+    arena.restore(0, 0)
+
+    arena.open()
+
+    expect(link.openArena).toHaveBeenCalledTimes(1)
+    expect(onObstaclesReturned).toHaveBeenCalledTimes(1)
+  })
+
+  it("open() when already open calls nothing", () => {
+    const { arena } = makeArena()
+    const link = makeLink()
+    const onObstaclesReturned = vi.fn()
+    arena.setObstacleLink(link, onObstaclesReturned)
+
+    arena.open()
+    arena.close(0, 0)
+    arena.open()
+    arena.open()
+
+    expect(link.openArena).toHaveBeenCalledTimes(1)
+    expect(onObstaclesReturned).toHaveBeenCalledTimes(1)
+  })
+
+  it("a null link is today's behaviour", () => {
+    const { arena } = makeArena()
+    arena.setObstacleLink(makeLink(), vi.fn())
+    arena.setObstacleLink(null, vi.fn())
+
+    expect(() => {
+      arena.close(0, 0)
+      arena.restore(10, 10)
+      arena.open()
+    }).not.toThrow()
+    expect(arena.isClosed).toBe(false)
+  })
+
+  it("works with no link set at all", () => {
+    const { arena } = makeArena()
+    arena.close(0, 0)
+    arena.open()
+    expect(arena.isClosed).toBe(false)
+  })
+})

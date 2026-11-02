@@ -94,15 +94,19 @@ async function buildEdge(build: StageLookBuild, paths: StageLookPaths): Promise<
     .toBuffer()
 }
 
-// Each prop is resized by its own scale, trimmed to its opaque box and packed into one page.
+// Each prop and obstacle (feature 021) is resized by its own scale, trimmed to its opaque box and
+// packed into one page.
 async function buildProps(
   build: StageLookBuild,
   paths: StageLookPaths
 ): Promise<{ image: Buffer; json: string; width: number; height: number; frames: number }> {
   const entries: AtlasEntry[] = []
   const pixels = new Map<string, RawImage>()
-  for (const prop of build.props) {
-    const source = paths.props[prop.key]
+  const sources = [
+    ...build.props.map((prop) => ({ prop, source: paths.props[prop.key] })),
+    ...build.obstacles.map((prop) => ({ prop, source: paths.obstacles[prop.key] })),
+  ]
+  for (const { prop, source } of sources) {
     const original = await sharp(source).metadata()
     const width = Math.max(1, Math.round((original.width ?? 0) * prop.scale))
     const height = Math.max(1, Math.round((original.height ?? 0) * prop.scale))

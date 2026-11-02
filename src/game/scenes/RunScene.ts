@@ -42,6 +42,7 @@ import { goldForKill } from "@/data/loot.rules"
 import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
 import { FALLBACK_LOOK, resolveStageLook } from "@/data/stageLayout.rules"
 import { ARENA_RADIUS_PX, bossSpawnPoint } from "@/data/arena.rules"
+import { pushOutOfObstacles } from "@/data/obstacleCollision.rules"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type { MidRunSnapshot, EnemySnapshot, LootCollectedCallback } from "@/types/save"
 import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
@@ -637,6 +638,10 @@ export class RunScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this)
     this.events.once(Phaser.Scenes.Events.DESTROY, this.shutdown, this)
 
+    // Feature 021: the obstacle field reaches every consumer before beginRun() (which may restore
+    // a resumed fight).
+    this.wireObstacles()
+
     // If this (re)boot carried stage data, begin the run immediately.
     // Otherwise we're on the initial cold boot and sit idle in the lobby.
     if (this.shouldAutoStart) {
@@ -677,6 +682,17 @@ export class RunScene extends Phaser.Scene {
       // Put the hero back where the run was saved, before loot is hydrated and before the first
       // heartbeat. The body follows the container on the next physics step.
       const resumePosition = resolveResumePosition(resume.heroPosition, WORLD_MIN, WORLD_MAX)
+      // Feature 021: a hero saved inside a rock (a changed layout) starts on its outside.
+      const obstacles = this.stageLook?.obstacles ?? null
+      if (obstacles !== null) {
+        pushOutOfObstacles(
+          obstacles,
+          resumePosition.x,
+          resumePosition.y,
+          PLAYER_BODY_RADIUS,
+          resumePosition
+        )
+      }
       this.player.container.setPosition(resumePosition.x, resumePosition.y)
       // Start the camera on the restored hero too, so it does not lerp in from the map centre and
       // SpawnDirector places off-screen spawns relative to the right view.
@@ -1039,6 +1055,12 @@ export class RunScene extends Phaser.Scene {
         this.specialSkills.emitCooldownNow()
       })
       this.unsubs.push(unsubDebugEmitCooldown)
+
+      // Feature 021 T019: outlines of the blocking obstacle shapes (tuning by eye).
+      const unsubDebugObstacleOutlines = phaserBridge.on("cmd:debug-obstacle-outlines", (event) => {
+        this.stageLook?.setShapeOutlines(event.visible)
+      })
+      this.unsubs.push(unsubDebugObstacleOutlines)
     }
   }
 
@@ -1143,7 +1165,13 @@ export class RunScene extends Phaser.Scene {
     const effectiveDelta = simDelta * this.specialSkills.timeScale
 
     const vector = this.input$.readVector(this.vectorScratch)
-    this.player.move(vector, effectiveDelta, WORLD_MIN, WORLD_MAX)
+    this.player.move(
+      vector,
+      effectiveDelta,
+      WORLD_MIN,
+      WORLD_MAX,
+      this.stageLook?.obstacles ?? null
+    )
     this.arena.constrain(this.player, this.bossDir.allBosses)
 
     const playerPos = this.player.getWorldPosition()
@@ -1208,7 +1236,7 @@ export class RunScene extends Phaser.Scene {
    * the dying phase uses the raw delta anyway. The scene pauses once the clip has ended.
    */
   private updateDying(delta: number): void {
-    this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX)
+    this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
     // Beams in flight at the hero's death finish instead of freezing (feature 018)
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
@@ -1224,7 +1252,7 @@ export class RunScene extends Phaser.Scene {
    */
   private updateVictoryCollect(delta: number): void {
     const vector = this.input$.readVector(this.vectorScratch)
-    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX)
+    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
 
     this.gearDrops.update(delta)
     this.bossDir.update(delta)
@@ -1941,6 +1969,59 @@ export class RunScene extends Phaser.Scene {
       equipped: {},
       effects: NO_RUN_EFFECTS,
     }
+  }
+
+  // ─── Obstacles (feature 021) ──────────────────────────────────────────────
+
+  /**
+   * Hands the stage's obstacle field to the systems that take it and adds the one POST_UPDATE
+   * listener that keeps enemies out of it. Runs once in create(), after the systems exist and
+   * before beginRun(). With no field (fallback look, cold boot, looks without
+   * obstacles) nothing is added and every system keeps its null field: behaviour as before
+   * (FR-020). The teardown is pushed to `unsubs`, so shutdown() undoes it.
+   */
+  private wireObstacles(): void {
+    const field = this.stageLook?.obstacles ?? null
+    this.specialSkills.setObstacles(field)
+    this.xpSystem.setObstacles(field)
+    this.bossDir.setObstacles(field)
+    this.gearDrops.setObstacles(field)
+    const onObstaclesReturned = (): void => this.pushLootOutOfObstacles()
+    this.arena.setObstacleLink(this.stageLook?.arenaLink ?? null, onObstaclesReturned)
+    if (field === null) return
+
+    this.events.on(Phaser.Scenes.Events.POST_UPDATE, this.resolveObstaclesAfterStep, this)
+    this.unsubs.push(() => {
+      this.events.off(Phaser.Scenes.Events.POST_UPDATE, this.resolveObstaclesAfterStep, this)
+      this.specialSkills?.setObstacles(null)
+      this.xpSystem?.setObstacles(null)
+      this.bossDir?.setObstacles(null)
+      this.gearDrops?.setObstacles(null)
+      this.arena?.setObstacleLink(null, onObstaclesReturned)
+    })
+  }
+
+  /**
+   * The arena gave its obstacles back (its `onObstaclesReturned`): moves every alive gem, unopened
+   * chest and gear drop out of them, so no loot sits inside a rock.
+   */
+  private pushLootOutOfObstacles(): void {
+    this.xpSystem.resolveObstacles()
+    this.bossDir.resolveObstacles()
+    this.gearDrops.resolveObstacles()
+  }
+
+  /**
+   * POST_UPDATE (after Arcade wrote the bodies back to the sprites, before the render): moves every
+   * alive enemy out of the obstacles, so nothing is drawn inside a rock whatever moved it this
+   * frame (research R4, FR-013). Only while the run is active. Allocates nothing.
+   */
+  private resolveObstaclesAfterStep(): void {
+    if (this.waitingForStart || this.runEnded || this.dyingRemainingMs > 0) return
+    const field = this.stageLook?.obstacles ?? null
+    if (field === null) return
+    const hero = this.player.container
+    this.enemies.resolveObstacles(field, hero.x, hero.y)
   }
 
   // ─── Stage look ──────────────────────────────────────────────────────────
