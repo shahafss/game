@@ -56,6 +56,9 @@ export const Scale = { RESIZE: 0, CENTER_BOTH: 0 }
 export const Math = {
   Clamp: (value: number, min: number, max: number): number =>
     globalThis.Math.min(globalThis.Math.max(value, min), max),
+  // Feature 020: the stage look's fallback ground draws specks with it (visual-only random).
+  Between: (min: number, max: number): number =>
+    globalThis.Math.floor(globalThis.Math.random() * (max - min + 1)) + min,
 }
 
 export namespace Physics {

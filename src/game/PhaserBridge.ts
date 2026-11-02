@@ -126,6 +126,13 @@ class PhaserBridge {
       scene: [RunScene],
     }
 
+    // Phaser 4.0.0's ESM build does not define the global `Phaser`, but several of its classes read
+    // it as a bare global: `SpriteGPULayer` (`new Phaser.Structs.Map()`), `Texture.setSmoothPixelArt`,
+    // and the `ImageLight` and `CombineColorMatrix` filters. Provide it before the game is created.
+    // Remove this once Phaser fixes it upstream.
+    const phaserGlobal = globalThis as { Phaser?: typeof Phaser }
+    if (phaserGlobal.Phaser === undefined) phaserGlobal.Phaser = Phaser
+
     this.game = new Phaser.Game(config)
 
     // Eagerly stop RunScene when the user returns to the lobby so the

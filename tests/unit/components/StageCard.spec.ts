@@ -56,27 +56,29 @@ describe("StageCard material factor", () => {
 })
 
 // Feature 013 T002 (FR-003): a locked stage names the stage to clear, not a wave to reach.
+// feature 020: theme arc (the theme names changed; the lock line behaviour is unchanged).
 describe("StageCard lock line", () => {
   it("shows 'Clear <previous stage name>' on a locked stage 7", () => {
     seedPlayerState({ unlockedStages: [STAGES[0].id] })
 
     const text = mountCard(7, false).text()
 
-    expect(STAGES[6].name).toBe("Ashen Forest II")
-    expect(text).toContain("Clear Cursed Crypt II")
+    expect(STAGES[6].name).toBe("Autumn Forest II")
+    expect(text).toContain("Clear Sunlit Meadow II")
     expect(text).not.toContain("Reach wave")
   })
 })
 
 // Feature 013 T011 (FR-018, contracts/stage-select-ui.md "Stage card").
+// feature 020: theme arc (the theme names changed; the card layout is unchanged).
 describe("StageCard stage number", () => {
-  it("shows 'Stage 7' above the name 'Ashen Forest II' and a test id for the card", () => {
+  it("shows 'Stage 7' above the name 'Autumn Forest II' and a test id for the card", () => {
     seedPlayerState({ unlockedStages: [STAGES[0].id] })
 
     const wrapper = mountCard(7, false)
 
     expect(wrapper.text()).toContain("Stage 7")
-    expect(wrapper.text()).toContain("Ashen Forest II")
+    expect(wrapper.text()).toContain("Autumn Forest II")
     expect(wrapper.find('[data-testid="stage-card-stage_7"]').exists()).toBe(true)
   })
 })

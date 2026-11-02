@@ -57,6 +57,8 @@ export interface SceneStub {
     exists: ReturnType<typeof vi.fn>
     /** Feature 018: the frame of a texture; only the source size is modelled. */
     getFrame: ReturnType<typeof vi.fn>
+    /** Feature 020: a canvas texture with a 2D context stub and refresh. */
+    createCanvas: ReturnType<typeof vi.fn>
   }
   make: {
     graphics: ReturnType<typeof vi.fn>
@@ -86,17 +88,79 @@ export interface SceneStub {
     image: ReturnType<typeof vi.fn>
     particles: ReturnType<typeof vi.fn>
     sprite: ReturnType<typeof vi.fn>
+    /** Feature 020: (x, y, width, height, texture); the result also models setTileScale. */
+    tileSprite: ReturnType<typeof vi.fn>
+    /** Feature 020: (texture, size); the result records a copy of each member added. */
+    spriteGPULayer: ReturnType<typeof vi.fn>
     text: ReturnType<typeof vi.fn>
   }
   cameras: {
     main: {
       width: number
       height: number
-      worldView: { left: number; right: number; top: number; bottom: number }
+      scrollX: number
+      scrollY: number
+      worldView: {
+        x: number
+        y: number
+        width: number
+        height: number
+        left: number
+        right: number
+        top: number
+        bottom: number
+      }
     }
   }
   sys: {
     game: { renderer: { type: number } }
+  }
+}
+
+/** Feature 020: what a SpriteGPULayer stub records (the real one keeps members in a GPU buffer). */
+export interface SpriteGPULayerStub {
+  depth: number
+  size: number
+  /** The member objects as passed (the same object when the caller reuses one). */
+  memberObjects: Record<string, unknown>[]
+  /** A copy of each member taken when it was added. */
+  members: Record<string, unknown>[]
+  addMember: ReturnType<typeof vi.fn>
+  setDepth: ReturnType<typeof vi.fn>
+  destroy: ReturnType<typeof vi.fn>
+}
+
+const createSpriteGPULayerStub = (size: number): SpriteGPULayerStub => {
+  const layer: SpriteGPULayerStub = {
+    depth: 0,
+    size,
+    memberObjects: [],
+    members: [],
+    addMember: vi.fn(function (this: SpriteGPULayerStub, member: Record<string, unknown>) {
+      this.memberObjects.push(member)
+      this.members.push({ ...member })
+      return this
+    }),
+    setDepth: vi.fn(function (this: SpriteGPULayerStub, value: number) {
+      this.depth = value
+      return this
+    }),
+    destroy: vi.fn(),
+  }
+  return layer
+}
+
+/** Feature 020: a canvas texture with the 2D context calls the vignette gradient uses. */
+const createCanvasTextureStub = () => {
+  const gradient = { addColorStop: vi.fn() }
+  return {
+    context: {
+      fillStyle: "" as unknown,
+      createRadialGradient: vi.fn(() => gradient),
+      fillRect: vi.fn(),
+    },
+    gradient,
+    refresh: vi.fn(),
   }
 }
 
@@ -204,6 +268,7 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
           ? { realWidth: 96, realHeight: 38, cutWidth: 92, cutHeight: 19 }
           : { realWidth: 77, realHeight: 429 }
       ),
+      createCanvas: vi.fn(() => createCanvasTextureStub()),
     },
     make: {
       graphics: vi.fn(() => createGraphicsStub()),
@@ -241,8 +306,9 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
       container: vi.fn(() => ({ add: vi.fn(), setVisible: vi.fn(), destroy: vi.fn() })),
       graphics: vi.fn(() => createGraphicsStub()),
       // Feature 018: like sprite, the optional 4th argument is the initial frame name.
-      image: vi.fn((_x?: number, _y?: number, _key?: string, frame?: string) => {
-        const image = createSpriteStub(0, 0, stub)
+      // Feature 020: the start position is kept (the pollen specks start over the view).
+      image: vi.fn((x?: number, y?: number, _key?: string, frame?: string) => {
+        const image = createSpriteStub(x ?? 0, y ?? 0, stub)
         image.frameName = frame
         return image
       }),
@@ -257,13 +323,48 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
         sprite.frameName = frame
         return sprite
       }),
+      // Feature 020: a tile sprite is a sprite with its size, texture and tile scale.
+      tileSprite: vi.fn((x?: number, y?: number, width?: number, height?: number, key?: string) => {
+        const tileSprite = createSpriteStub(x ?? 0, y ?? 0, stub)
+        return Object.assign(tileSprite, {
+          width,
+          height,
+          textureKey: key,
+          tileScaleX: 1,
+          tileScaleY: 1,
+          setTileScale: vi.fn(function (
+            this: { tileScaleX: number; tileScaleY: number },
+            scaleX: number,
+            scaleY?: number
+          ) {
+            this.tileScaleX = scaleX
+            this.tileScaleY = scaleY ?? scaleX
+            return this
+          }),
+        })
+      }),
+      spriteGPULayer: vi.fn((_texture?: string, size?: number) =>
+        createSpriteGPULayerStub(size ?? 1)
+      ),
       text: vi.fn(() => ({ setText: vi.fn(), destroy: vi.fn(), setVisible: vi.fn() })),
     },
     cameras: {
       main: {
         width: 800,
         height: 600,
-        worldView: { left: -400, right: 400, top: -300, bottom: 300 },
+        scrollX: 0,
+        scrollY: 0,
+        // Feature 020: Phase D feedback: x/y/width/height for the world-anchored pollen
+        worldView: {
+          x: -400,
+          y: -300,
+          width: 800,
+          height: 600,
+          left: -400,
+          right: 400,
+          top: -300,
+          bottom: 300,
+        },
       },
     },
     sys: {
@@ -357,6 +458,29 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
   }),
   setBlendMode: vi.fn(function (this: { blendMode: number }, mode: number) {
     this.blendMode = mode
+    return this
+  }),
+  // Feature 020: the screen-fixed pollen and vignette
+  scrollFactorX: 1,
+  scrollFactorY: 1,
+  displayWidth: 0,
+  displayHeight: 0,
+  setScrollFactor: vi.fn(function (
+    this: { scrollFactorX: number; scrollFactorY: number },
+    fx: number,
+    fy?: number
+  ) {
+    this.scrollFactorX = fx
+    this.scrollFactorY = fy ?? fx
+    return this
+  }),
+  setDisplaySize: vi.fn(function (
+    this: { displayWidth: number; displayHeight: number },
+    width: number,
+    height: number
+  ) {
+    this.displayWidth = width
+    this.displayHeight = height
     return this
   }),
   setVelocity: vi.fn().mockReturnThis(),
@@ -468,8 +592,14 @@ export const createEnemyPoolStub = (enemies: EnemyStub[] = []): PoolStub<EnemySt
     all: enemies,
     group,
     acquire: vi.fn(() => enemies.find((e) => !e.alive) ?? null),
-    release: vi.fn((e: EnemyStub) => { e.alive = false }),
-    releaseAll: vi.fn(() => enemies.forEach((e) => { e.alive = false })),
+    release: vi.fn((e: EnemyStub) => {
+      e.alive = false
+    }),
+    releaseAll: vi.fn(() =>
+      enemies.forEach((e) => {
+        e.alive = false
+      })
+    ),
     forEach: vi.fn((cb: (e: EnemyStub) => void) => enemies.filter((e) => e.alive).forEach(cb)),
     countAlive: vi.fn(() => enemies.filter((e) => e.alive).length),
   }

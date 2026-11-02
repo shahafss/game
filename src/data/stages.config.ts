@@ -1,5 +1,6 @@
 import type { StageConfig } from "@/types/stages"
 import { toStageId } from "@/types/ids"
+import type { LookId } from "@/types/stageLooks"
 
 // Feature 013 (research R1, FR-001..FR-003): 50 stages generated from five themes. A stage opens
 // only by clearing the one before it (the server's `markStageCompleted`), so a stage has no
@@ -14,35 +15,35 @@ export const BOSS_COUNT = 3
 
 interface StageTheme {
   name: string
-  background: string
+  lookId: LookId
   description: string
 }
 
 const STAGE_THEMES: readonly StageTheme[] = [
   {
-    name: "Cursed Crypt",
-    background: "bg_crypt",
-    description: "The entrance to the undead halls. A good place to begin your legend.",
+    name: "Sunlit Meadow",
+    lookId: "sunlitMeadow",
+    description: "A bright, quiet meadow. A good place to begin your legend.",
   },
   {
-    name: "Ashen Forest",
-    background: "bg_forest",
-    description: "A smouldering woodland haunted by wraiths.",
+    name: "Autumn Forest",
+    lookId: "autumnForest",
+    description: "Falling leaves hide what stalks between the trees.",
   },
   {
-    name: "Sunken Citadel",
-    background: "bg_citadel",
-    description: "Flooded ruins teeming with aquatic horrors.",
+    name: "Emerald Jungle",
+    lookId: "emeraldJungle",
+    description: "A steaming jungle where every vine might bite.",
   },
   {
-    name: "Volcanic Wastes",
-    background: "bg_volcano",
-    description: "A scorched hellscape where only veterans survive.",
+    name: "Frostpeak Pass",
+    lookId: "frostpeakPass",
+    description: "A frozen mountain pass only the hardy cross.",
   },
   {
-    name: "Abyssal Throne",
-    background: "bg_abyss",
-    description: "The heart of darkness, home of the true evil.",
+    name: "Dark Crypt",
+    lookId: "darkCrypt",
+    description: "The dark halls below, home of the true evil.",
   },
 ]
 
@@ -79,16 +80,20 @@ export const bossesReachedBy = (stageNumber: number, stageTimeMs: number): numbe
   return reached
 }
 
+/** The stage's tier within its theme, 0..9 (tier I..X). Feature 020: the look's mood follows it. */
+export const stageTierIndex = (stageNumber: number): number =>
+  Math.floor((stageNumber - 1) / THEME_COUNT)
+
 const buildStage = (stageNumber: number): StageConfig => {
   const theme = STAGE_THEMES[(stageNumber - 1) % THEME_COUNT]
-  const tier = Math.floor((stageNumber - 1) / THEME_COUNT)
+  const tier = stageTierIndex(stageNumber)
   return {
     id: toStageId(`stage_${stageNumber}`),
     stageNumber,
     name: tier === 0 ? theme.name : `${theme.name} ${ROMAN_NUMERALS[tier]}`,
     description: theme.description,
     stageLengthMs: stageLengthMs(stageNumber),
-    background: theme.background,
+    lookId: theme.lookId,
   }
 }
 

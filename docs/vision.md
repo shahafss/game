@@ -20,7 +20,7 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 
 ## 3. Where we are today (2026-11-01)
 
-- One-player survivor runs in Phaser: 50 stages (feature 013; five themes from Cursed Crypt to Abyssal Throne, repeated with tier numerals) with difficulties, a 15-minute timed stage with three bosses (feature 015), and resuming a run in progress.
+- One-player survivor runs in Phaser: 50 stages (feature 013; five themes from Sunlit Meadow to Dark Crypt, repeated with tier numerals) with difficulties, a 15-minute timed stage with three bosses (feature 015), and resuming a run in progress.
 - Enemy variety and combat balance (feature 016): five new enemy types (swarmer, shaman, bomber, shieldbearer, splitter) placed on stages by rule, enemy HP refit to a time-to-kill target for a hero geared for the stage, and DEV-only tools to spawn, force and measure types (see 4.4 and 4.4a). The other roster types come in a later feature.
 - Hero art (feature 017, 2026-11-01): the heroes use CraftPix chibi art (Armored Knight, Archer and Shaman packs as gear looks, one character per rarity), in a 3/4 view facing right and mirrored when moving left, with a gear look per slot. With no armor the Warrior shows the Barbarian Warrior body and arms (Archer, Barbarian and Mage pack 661390), the Archer shows Archer 3's and the Mage its own; each hero keeps its own head and face from that pack or the Magician pack (781165), and faces never change with the helmet (a closed visor, the Templar helmet, hides it). The weapon is the game's own item picture held in the right hand, and the arm stays still in Idle and Walk. The same art draws the run hero and the Character screen and carousel, and a dying hero shows 1.5 s before the result screen. All committed hero assets stay under 1 MB.
 - Three heroes (Warrior, Archer, Mage), each with a special skill, levels 1–50 and its own passive skill tree.
@@ -111,7 +111,7 @@ Decided in feature 013 (2026-10-23 to 2026-10-26).
 
 **Stages**
 
-- **50 stages** from one rule on the stage number: the five themes in order (Cursed Crypt, Ashen Forest, Sunken Citadel, Volcanic Wastes, Abyssal Throne), with a tier numeral for repeats (stage 6 = Cursed Crypt II, stage 11 = Cursed Crypt III).
+- **50 stages** from one rule on the stage number: the five themes in order (Sunlit Meadow, Autumn Forest, Emerald Jungle, Frostpeak Pass, Dark Crypt), with a tier numeral for repeats (stage 6 = Sunlit Meadow II, stage 11 = Sunlit Meadow III).
 - **Timed stage** (feature 015): every stage is 15:00 of stage time, with no waves. Enemies spawn on a schedule that rises with the clock and the stage number.
 - **Unlock** by clearing (winning) the stage before; stage 1 is open. The server decides it from the checked run result.
 - **Bosses**: three per stage, at 05:00, 10:00 and 15:00 of stage time; the last one ends the stage in victory. When a boss appears, the regular enemies vanish, an arena (a circle of radius 400 px) closes around the hero and the stage clock pauses until the boss dies; the arena then opens and play continues. Every boss drops its own chest.

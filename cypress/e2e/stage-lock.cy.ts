@@ -75,6 +75,7 @@ describe("Stage lock — START follows the viewed stage", () => {
   })
 
   // Feature 013 (FR-018, SC-001): the jump bar reaches any of the 50 stages in one tap.
+  // feature 020: theme arc (stage 41 is now named Sunlit Meadow IX).
   it("jumps to the locked stage 41 with START disabled, and back to stage_1 with Frontier", () => {
     cy.get('[data-testid="stage-card-stage_1"]').should("be.visible")
     cy.get(START_BUTTON_SELECTOR).should("be.enabled")
@@ -82,7 +83,7 @@ describe("Stage lock — START follows the viewed stage", () => {
     cy.get('[data-testid="stage-jump-41"]').click()
     cy.get('[data-testid="stage-card-stage_41"]')
       .should("be.visible")
-      .and("contain.text", "Cursed Crypt IX")
+      .and("contain.text", "Sunlit Meadow IX")
       .and("contain.text", "Clear")
     cy.get(START_BUTTON_SELECTOR).should("be.disabled")
 

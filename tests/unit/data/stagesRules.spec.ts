@@ -10,7 +10,9 @@ import {
   getStageById,
   stageLengthMs,
   stageNumberOf,
+  stageTierIndex,
 } from "@/data/stages.config"
+import { LOOK_IDS } from "@/data/stageLooks.config"
 import { toStageId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
 
@@ -30,21 +32,58 @@ describe("generated stages", () => {
     })
   })
 
+  // feature 020: theme arc (FR-003, US4): Sunlit Meadow to Dark Crypt.
   it.each<[number, string]>([
-    [1, "Cursed Crypt"],
-    [2, "Ashen Forest"],
-    [5, "Abyssal Throne"],
-    [6, "Cursed Crypt II"],
-    [11, "Cursed Crypt III"],
-    [21, "Cursed Crypt V"],
-    [50, "Abyssal Throne X"],
+    [1, "Sunlit Meadow"],
+    [2, "Autumn Forest"],
+    [5, "Dark Crypt"],
+    [6, "Sunlit Meadow II"],
+    [11, "Sunlit Meadow III"],
+    [21, "Sunlit Meadow V"],
+    [50, "Dark Crypt X"],
   ])("names stage %i %s", (number, name) => {
     expect(getStageById(`stage_${number}`)?.name).toBe(name)
   })
 
-  it("cycles the five backgrounds", () => {
-    const cycle = ["bg_crypt", "bg_forest", "bg_citadel", "bg_volcano", "bg_abyss"]
-    STAGES.forEach((stage, index) => expect(stage.background).toBe(cycle[index % 5]))
+  // feature 020: theme arc. The descriptions of the five themes (data-model.md "Stage").
+  it.each<[number, string]>([
+    [1, "A bright, quiet meadow. A good place to begin your legend."],
+    [2, "Falling leaves hide what stalks between the trees."],
+    [3, "A steaming jungle where every vine might bite."],
+    [4, "A frozen mountain pass only the hardy cross."],
+    [5, "The dark halls below, home of the true evil."],
+  ])("describes stage %i as its theme", (number, description) => {
+    expect(getStageById(`stage_${number}`)?.description).toBe(description)
+  })
+
+  it("describes a repeated tier like the theme's first stage", () => {
+    expect(getStageById("stage_6")?.description).toBe(getStageById("stage_1")?.description)
+    expect(getStageById("stage_50")?.description).toBe(getStageById("stage_5")?.description)
+  })
+
+  // feature 020: look id replaces the unused background (FR-001, FR-002).
+  it("gives every stage the look of its theme and no background", () => {
+    expect(LOOK_IDS).toEqual([
+      "sunlitMeadow",
+      "autumnForest",
+      "emeraldJungle",
+      "frostpeakPass",
+      "darkCrypt",
+    ])
+    STAGES.forEach((stage, index) => {
+      expect(stage.lookId).toBe(LOOK_IDS[index % 5])
+      expect("background" in stage).toBe(false)
+    })
+  })
+
+  it.each<[number, number]>([
+    [1, 0],
+    [5, 0],
+    [6, 1],
+    [46, 9],
+    [50, 9],
+  ])("puts stage %i in tier index %i", (number, tierIndex) => {
+    expect(stageTierIndex(number)).toBe(tierIndex)
   })
 
   it("has a flavour-only description without unlock wording", () => {
