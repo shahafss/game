@@ -22,13 +22,15 @@ import { ENEMY_ARCHETYPE_STATS, ENEMY_TRAITS } from "@/data/enemies.config"
 import {
   DROP_CLEARANCE_PX,
   LOOKS,
+  LOOK_IDS,
   OBSTACLE_MIN_GAP_PX,
   OBSTACLE_MIN_HALF_THICKNESS_PX,
   OBSTACLE_QUERY_MARGIN_PX,
 } from "@/data/stageLooks.config"
+import { STAGES } from "@/data/stages.config"
 import { WORLD_MAX_PX } from "@/data/world.config"
 import { BASE_CHARACTER_STATS } from "@/types/character"
-import type { ObstaclePiece } from "@/types/stageLooks"
+import type { LookId, ObstaclePiece } from "@/types/stageLooks"
 
 // Feature 021 T006 (FR-005..FR-008 rules, FR-012 state, FR-014 drop point, FR-022, SC-002, SC-008;
 // contracts/obstacle-rules.md "obstacleCollision.rules.ts"; research R3, R4): the pure collision
@@ -75,10 +77,76 @@ const meadowArt = () => {
   return art
 }
 
-const stage1Field = (): ObstacleField => {
-  const art = meadowArt()
-  return createObstacleField(buildObstacleLayout(1, "sunlitMeadow", art), art.obstacles)
+const lookArt = (lookId: LookId) => {
+  const art = LOOKS[lookId].art
+  if (art === null) throw new Error(`The look ${lookId} has art`)
+  return art
 }
+
+// Feature 022 T013 (FR-009, SC-002; research R12): the stage-1 cases run on the first stage of every
+// look (stages 1 to 5), and the walker, chase-step and lone-enemy cases also on a hand-built field
+// per look.
+const firstStageNumberOf = (lookId: LookId): number => {
+  const stage = STAGES.find((candidate) => candidate.lookId === lookId)
+  if (stage === undefined) throw new Error(`No stage has the look ${lookId}`)
+  return stage.stageNumber
+}
+
+const lookStageField = (lookId: LookId): ObstacleField => {
+  const art = lookArt(lookId)
+  return createObstacleField(
+    buildObstacleLayout(firstStageNumberOf(lookId), lookId, art),
+    art.obstacles
+  )
+}
+
+/**
+ * One placement of every obstacle piece of a look, unflipped and flipped, on a square grid spaced
+ * OBSTACLE_MIN_GAP_PX + 200 px beyond the widest shape (a weighted pick of 32 may miss a piece).
+ */
+const handBuiltField = (lookId: LookId): ObstacleField => {
+  const art = lookArt(lookId)
+  const widestReach = Math.max(
+    ...art.obstacles.map(({ shape }) =>
+      Math.max(
+        Math.abs(shape.offsetX) + shape.halfWidth,
+        Math.abs(shape.offsetY) + shape.halfHeight
+      )
+    )
+  )
+  const pitch = 2 * widestReach + OBSTACLE_MIN_GAP_PX + 200
+  const placementCount = art.obstacles.length * 2
+  const columns = Math.ceil(Math.sqrt(placementCount))
+  const rows = Math.ceil(placementCount / columns)
+  const layout: ObstaclePlacement[] = []
+  for (let pieceIndex = 0; pieceIndex < art.obstacles.length; pieceIndex++) {
+    for (const flipX of [false, true]) {
+      const slot = layout.length
+      layout.push({
+        x: ((slot % columns) - (columns - 1) / 2) * pitch,
+        y: (Math.floor(slot / columns) - (rows - 1) / 2) * pitch,
+        pieceIndex,
+        flipX,
+      })
+    }
+  }
+  return createObstacleField(layout, art.obstacles)
+}
+
+/** The first-stage layout of each look: [name, field factory]. */
+const LAYOUT_FIELD_CASES: [string, () => ObstacleField][] = LOOK_IDS.map((lookId) => [
+  `${lookId} stage ${firstStageNumberOf(lookId)}`,
+  () => lookStageField(lookId),
+])
+
+/** The layout cases plus the hand-built field of each look. */
+const ALL_FIELD_CASES: [string, () => ObstacleField][] = [
+  ...LAYOUT_FIELD_CASES,
+  ...LOOK_IDS.map((lookId): [string, () => ObstacleField] => [
+    `${lookId} hand-built field`,
+    () => handBuiltField(lookId),
+  ]),
+]
 
 const scratch = (): Point => ({ x: 0, y: 0 })
 
@@ -179,16 +247,19 @@ describe("pushOutOfObstacles", () => {
     expect(isInsideObstacle(field, 2, 5, RADIUS)).toBe(false)
   })
 
-  it("resolves the stage-1 layout's every shape from its centre", () => {
-    const field = stage1Field()
-    const out = scratch()
-    for (let index = 0; index < field.count; index++) {
-      const centreX = field.centreX[index]
-      const centreY = field.centreY[index]
-      expect(pushOutOfObstacles(field, centreX, centreY, HERO_BODY_RADIUS, out)).toBe(true)
-      expect(isInsideObstacle(field, out.x, out.y, HERO_BODY_RADIUS)).toBe(false)
+  it.each(LAYOUT_FIELD_CASES)(
+    "resolves the layout's every shape from its centre, %s",
+    (_name, makeField) => {
+      const field = makeField()
+      const out = scratch()
+      for (let index = 0; index < field.count; index++) {
+        const centreX = field.centreX[index]
+        const centreY = field.centreY[index]
+        expect(pushOutOfObstacles(field, centreX, centreY, HERO_BODY_RADIUS, out)).toBe(true)
+        expect(isInsideObstacle(field, out.x, out.y, HERO_BODY_RADIUS)).toBe(false)
+      }
     }
-  })
+  )
 
   it("sends a centre-inside point out through the nearest side of the elite wedge case (two shapes)", () => {
     // Two circles exactly OBSTACLE_MIN_GAP_PX apart; an elite pushed into the middle ends outside both.
@@ -420,70 +491,73 @@ describe("SC-002: walkers never end a step inside or on the far side", () => {
     expect(ELITE_RADIUS).toBeLessThanOrEqual(OBSTACLE_QUERY_MARGIN_PX)
   })
 
-  it("holds over more than 10,000 steps from 64 directions at hero and enemy speeds", () => {
-    const field = stage1Field()
-    const heroSpeed = BASE_CHARACTER_STATS.moveSpeed
-    const fastestEnemySpeed = Math.max(
-      ...Object.values(ENEMY_ARCHETYPE_STATS).map((stats) => stats.moveSpeed)
-    )
-    const walkers = [
-      { radius: HERO_BODY_RADIUS, speed: heroSpeed },
-      { radius: HERO_BODY_RADIUS, speed: fastestEnemySpeed },
-      { radius: ELITE_RADIUS, speed: heroSpeed },
-      { radius: ELITE_RADIUS, speed: fastestEnemySpeed },
-    ]
-    // Frame deltas up to 200 ms (Phaser's fps.min cap), cycling through the common sizes.
-    const frameDeltasMs = [16.7, 33.3, 100, 200]
-    const DIRECTIONS = 64
-    const STEPS_PER_WALKER = 6
-    const position = scratch()
-    const resolved = scratch()
-    const hit = scratch()
-    let steps = 0
-    let endedInside = 0
-    let endedOnFarSide = 0
+  it.each(ALL_FIELD_CASES)(
+    "holds over more than 10,000 steps from 64 directions at hero and enemy speeds, %s",
+    (_name, makeField) => {
+      const field = makeField()
+      const heroSpeed = BASE_CHARACTER_STATS.moveSpeed
+      const fastestEnemySpeed = Math.max(
+        ...Object.values(ENEMY_ARCHETYPE_STATS).map((stats) => stats.moveSpeed)
+      )
+      const walkers = [
+        { radius: HERO_BODY_RADIUS, speed: heroSpeed },
+        { radius: HERO_BODY_RADIUS, speed: fastestEnemySpeed },
+        { radius: ELITE_RADIUS, speed: heroSpeed },
+        { radius: ELITE_RADIUS, speed: fastestEnemySpeed },
+      ]
+      // Frame deltas up to 200 ms (Phaser's fps.min cap), cycling through the common sizes.
+      const frameDeltasMs = [16.7, 33.3, 100, 200]
+      const DIRECTIONS = 64
+      const STEPS_PER_WALKER = 6
+      const position = scratch()
+      const resolved = scratch()
+      const hit = scratch()
+      let steps = 0
+      let endedInside = 0
+      let endedOnFarSide = 0
 
-    for (const { radius, speed } of walkers) {
-      for (let obstacle = 0; obstacle < field.count; obstacle++) {
-        const centreX = field.centreX[obstacle]
-        const centreY = field.centreY[obstacle]
-        const reach =
-          field.innerHalfWidth[obstacle] +
-          field.innerHalfHeight[obstacle] +
-          field.cornerRadius[obstacle]
-        for (let direction = 0; direction < DIRECTIONS; direction++) {
-          const angle = (direction / DIRECTIONS) * Math.PI * 2
-          const awayX = Math.cos(angle)
-          const awayY = Math.sin(angle)
-          position.x = centreX + awayX * (reach + radius + 80)
-          position.y = centreY + awayY * (reach + radius + 80)
-          if (Math.abs(position.x) > WORLD_MAX_PX || Math.abs(position.y) > WORLD_MAX_PX) continue
-          if (isInsideObstacle(field, position.x, position.y, radius)) continue
+      for (const { radius, speed } of walkers) {
+        for (let obstacle = 0; obstacle < field.count; obstacle++) {
+          const centreX = field.centreX[obstacle]
+          const centreY = field.centreY[obstacle]
+          const reach =
+            field.innerHalfWidth[obstacle] +
+            field.innerHalfHeight[obstacle] +
+            field.cornerRadius[obstacle]
+          for (let direction = 0; direction < DIRECTIONS; direction++) {
+            const angle = (direction / DIRECTIONS) * Math.PI * 2
+            const awayX = Math.cos(angle)
+            const awayY = Math.sin(angle)
+            position.x = centreX + awayX * (reach + radius + 80)
+            position.y = centreY + awayY * (reach + radius + 80)
+            if (Math.abs(position.x) > WORLD_MAX_PX || Math.abs(position.y) > WORLD_MAX_PX) continue
+            if (isInsideObstacle(field, position.x, position.y, radius)) continue
 
-          for (let step = 0; step < STEPS_PER_WALKER; step++) {
-            const deltaMs = frameDeltasMs[(step + direction) % frameDeltasMs.length]
-            const stepLength = (speed * deltaMs) / 1000
-            const targetX = position.x - awayX * stepLength
-            const targetY = position.y - awayY * stepLength
-            resolveMove(field, position.x, position.y, targetX, targetY, radius, resolved)
-            // The actor's centre never crosses a shape, whatever the slide did (a slide may
-            // legitimately end past the shape's centre line, so "far side" is read from the path).
-            if (firstObstacleHit(field, position.x, position.y, resolved.x, resolved.y, 0, hit)) {
-              endedOnFarSide++
+            for (let step = 0; step < STEPS_PER_WALKER; step++) {
+              const deltaMs = frameDeltasMs[(step + direction) % frameDeltasMs.length]
+              const stepLength = (speed * deltaMs) / 1000
+              const targetX = position.x - awayX * stepLength
+              const targetY = position.y - awayY * stepLength
+              resolveMove(field, position.x, position.y, targetX, targetY, radius, resolved)
+              // The actor's centre never crosses a shape, whatever the slide did (a slide may
+              // legitimately end past the shape's centre line, so "far side" is read from the path).
+              if (firstObstacleHit(field, position.x, position.y, resolved.x, resolved.y, 0, hit)) {
+                endedOnFarSide++
+              }
+              position.x = resolved.x
+              position.y = resolved.y
+              steps++
+              if (isInsideObstacle(field, position.x, position.y, radius)) endedInside++
             }
-            position.x = resolved.x
-            position.y = resolved.y
-            steps++
-            if (isInsideObstacle(field, position.x, position.y, radius)) endedInside++
           }
         }
       }
-    }
 
-    expect(steps).toBeGreaterThan(10_000)
-    expect(endedInside).toBe(0)
-    expect(endedOnFarSide).toBe(0)
-  })
+      expect(steps).toBeGreaterThan(10_000)
+      expect(endedInside).toBe(0)
+      expect(endedOnFarSide).toBe(0)
+    }
+  )
 })
 
 describe("FR-022: a point far from every obstacle reads no obstacle", () => {
@@ -529,15 +603,18 @@ describe("FR-022: a point far from every obstacle reads no obstacle", () => {
 })
 
 describe("resolveDropPoint", () => {
-  it("lands at least DROP_CLEARANCE_PX outside every shape", () => {
-    const field = stage1Field()
-    const out = scratch()
-    for (let index = 0; index < field.count; index++) {
-      expect(resolveDropPoint(field, field.centreX[index], field.centreY[index], out)).toBe(true)
-      // A circle of radius 0 at the drop point, with the clearance as the distance to the shape.
-      expect(isInsideObstacle(field, out.x, out.y, DROP_CLEARANCE_PX - 0.02)).toBe(false)
+  it.each(LAYOUT_FIELD_CASES)(
+    "lands at least DROP_CLEARANCE_PX outside every shape, %s",
+    (_name, makeField) => {
+      const field = makeField()
+      const out = scratch()
+      for (let index = 0; index < field.count; index++) {
+        expect(resolveDropPoint(field, field.centreX[index], field.centreY[index], out)).toBe(true)
+        // A circle of radius 0 at the drop point, with the clearance as the distance to the shape.
+        expect(isInsideObstacle(field, out.x, out.y, DROP_CLEARANCE_PX - 0.02)).toBe(false)
+      }
     }
-  })
+  )
 
   it("keeps a free point where it is", () => {
     const out = scratch()
@@ -554,7 +631,7 @@ describe("resolveDropPoint", () => {
 
 describe("createObstacleField", () => {
   it("starts with every obstacle active and the shapes from the placements", () => {
-    const field = stage1Field()
+    const field = lookStageField("sunlitMeadow")
     expect(field.count).toBe(meadowArt().obstacleCount)
     expect(Array.from(field.active)).toEqual(new Array(field.count).fill(1))
     for (let index = 0; index < field.count; index++) {
@@ -846,54 +923,59 @@ describe("steerAroundObstacles", () => {
     expect(isInsideObstacle(field, out.x, out.y, RADIUS)).toBe(false)
   })
 
-  it("never moves further than the chase step, on every obstacle of stage 1", () => {
-    const field = stage1Field()
-    const resolved = scratch()
-    const out = scratch()
-    let steered = 0
-    for (let obstacle = 0; obstacle < field.count; obstacle++) {
-      for (let direction = 0; direction < 16; direction++) {
-        const angle = (direction / 16) * Math.PI * 2
-        const reach =
-          field.innerHalfWidth[obstacle] +
-          field.innerHalfHeight[obstacle] +
-          field.cornerRadius[obstacle] +
-          RADIUS +
-          1
-        const fromX = field.centreX[obstacle] + Math.cos(angle) * reach
-        const fromY = field.centreY[obstacle] + Math.sin(angle) * reach
-        const toX = fromX - Math.cos(angle) * 5
-        const toY = fromY - Math.sin(angle) * 5
-        if (isInsideObstacle(field, fromX, fromY, RADIUS)) continue
-        resolveMove(field, fromX, fromY, toX, toY, RADIUS, resolved)
-        const side = steerAroundObstacles(
-          field,
-          fromX,
-          fromY,
-          resolved.x,
-          resolved.y,
-          toX,
-          toY,
-          RADIUS,
-          field.centreX[obstacle] - Math.cos(angle) * 300,
-          field.centreY[obstacle] - Math.sin(angle) * 300,
-          0,
-          out
-        )
-        if (side !== 0) steered++
-        expect(Math.hypot(out.x - fromX, out.y - fromY)).toBeLessThanOrEqual(5 + 1e-3)
-        expect(isInsideObstacle(field, out.x, out.y, RADIUS)).toBe(false)
+  it.each(ALL_FIELD_CASES)(
+    "never moves further than the chase step, on every obstacle of %s",
+    (_name, makeField) => {
+      const field = makeField()
+      const resolved = scratch()
+      const out = scratch()
+      let steered = 0
+      for (let obstacle = 0; obstacle < field.count; obstacle++) {
+        for (let direction = 0; direction < 16; direction++) {
+          const angle = (direction / 16) * Math.PI * 2
+          const reach =
+            field.innerHalfWidth[obstacle] +
+            field.innerHalfHeight[obstacle] +
+            field.cornerRadius[obstacle] +
+            RADIUS +
+            1
+          const fromX = field.centreX[obstacle] + Math.cos(angle) * reach
+          const fromY = field.centreY[obstacle] + Math.sin(angle) * reach
+          const toX = fromX - Math.cos(angle) * 5
+          const toY = fromY - Math.sin(angle) * 5
+          if (isInsideObstacle(field, fromX, fromY, RADIUS)) continue
+          resolveMove(field, fromX, fromY, toX, toY, RADIUS, resolved)
+          const side = steerAroundObstacles(
+            field,
+            fromX,
+            fromY,
+            resolved.x,
+            resolved.y,
+            toX,
+            toY,
+            RADIUS,
+            field.centreX[obstacle] - Math.cos(angle) * 300,
+            field.centreY[obstacle] - Math.sin(angle) * 300,
+            0,
+            out
+          )
+          if (side !== 0) steered++
+          expect(Math.hypot(out.x - fromX, out.y - fromY)).toBeLessThanOrEqual(5 + 1e-3)
+          expect(isInsideObstacle(field, out.x, out.y, RADIUS)).toBe(false)
+        }
       }
+      // Stage 1 has 32 obstacles and needs more than 100 steered steps; a hand-built field has
+      // fewer obstacles, so the same share (100 per 32 obstacles) applies.
+      expect(steered).toBeGreaterThan((100 / 32) * field.count)
     }
-    expect(steered).toBeGreaterThan(100)
-  })
+  )
 
   // SC-009 (research R14 limit): a lone enemy starting 60 px behind an obstacle's centre, the hero
   // 300 px beyond the centre on the same line, reaches within bodyRadius + 20 px of the hero in at
   // most 2 x (straight distance / speed) + 1 s of 60 fps frames, for every obstacle piece of stage 1.
   // The chase step is the one of `Enemy.update` (straight at the hero); the step budget lives in
   // `steerAroundObstacles` itself (the path of a frame never exceeds the chase step).
-  describe("SC-009: no lone enemy stays stuck behind a stage-1 obstacle", () => {
+  describe("SC-009: no lone enemy stays stuck behind an obstacle", () => {
     const FRAME_S = 1 / 60
     const enemySpeeds = Object.entries(ENEMY_ARCHETYPE_STATS)
       .filter(([archetype]) => archetype !== "boss")
@@ -994,18 +1076,20 @@ describe("steerAroundObstacles", () => {
       ["the slowest elite", SLOWEST, ELITE_RADIUS],
       ["the fastest elite", FASTEST, ELITE_RADIUS],
     ])("%s gets past every piece on four axes", (_name, speed, radius) => {
-      const field = stage1Field()
-      const stuck: string[] = []
-      let overBudget = 0
-      for (let obstacle = 0; obstacle < field.count; obstacle++) {
-        for (const axis of AXES) {
-          const result = chase(field, obstacle, axis, speed, radius)
-          overBudget += result.stepsOverBudget
-          if (!result.reached) stuck.push(`${obstacle}@${axis.join(",")}`)
+      for (const [fieldName, makeField] of ALL_FIELD_CASES) {
+        const field = makeField()
+        const stuck: string[] = []
+        let overBudget = 0
+        for (let obstacle = 0; obstacle < field.count; obstacle++) {
+          for (const axis of AXES) {
+            const result = chase(field, obstacle, axis, speed, radius)
+            overBudget += result.stepsOverBudget
+            if (!result.reached) stuck.push(`${obstacle}@${axis.join(",")}`)
+          }
         }
+        expect(stuck, fieldName).toEqual([])
+        expect(overBudget, fieldName).toBe(0)
       }
-      expect(stuck).toEqual([])
-      expect(overBudget).toBe(0)
     })
   })
 })

@@ -7,22 +7,22 @@ import {
 } from "@/game/stageArt/stageArtAssets"
 import { LOOKS, LOOK_IDS } from "@/data/stageLooks.config"
 
-// Feature 020 (T007, research R10): the Vite URLs and Phaser keys of the stage art. Every look
-// with built art has an entry, and only those.
+// Feature 020 (T007, research R10): the Vite URLs and Phaser keys of the stage art. Feature 022
+// (FR-001, FR-014): every look has built art, so every look has an entry of four URLs.
 
 describe("STAGE_ART_URLS", () => {
-  it("has an entry exactly for the looks that have art", () => {
+  it("has an entry for every look", () => {
     const withArt = LOOK_IDS.filter((lookId) => LOOKS[lookId].art !== null)
-    expect(Object.keys(STAGE_ART_URLS).sort()).toEqual([...withArt].sort())
-    expect(Object.keys(STAGE_ART_URLS)).toEqual(["sunlitMeadow"])
+    expect(withArt).toEqual([...LOOK_IDS])
+    expect(Object.keys(STAGE_ART_URLS).sort()).toEqual([...LOOK_IDS].sort())
   })
 
-  it("gives the meadow four non-empty URLs", () => {
-    const urls = STAGE_ART_URLS.sunlitMeadow
+  it.each([...LOOK_IDS])("gives %s four non-empty URLs", (lookId) => {
+    const urls = STAGE_ART_URLS[lookId]
     expect(urls).toBeDefined()
-    for (const url of [urls?.ground, urls?.edge, urls?.propsImage, urls?.propsJson]) {
+    for (const url of [urls.ground, urls.edge, urls.propsImage, urls.propsJson]) {
       expect(typeof url).toBe("string")
-      expect(url?.length ?? 0).toBeGreaterThan(0)
+      expect(url.length).toBeGreaterThan(0)
     }
   })
 })

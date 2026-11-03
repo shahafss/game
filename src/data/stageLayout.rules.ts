@@ -10,7 +10,7 @@ import {
   PROP_JITTER_SHARE,
   PROP_OBSTACLE_CLEARANCE_PX,
 } from "@/data/stageLooks.config"
-import { WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
+import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 import type { LookArt, LookId, LookTier } from "@/types/stageLooks"
 
 // Feature 020 (data-model.md "Layout", "Resolved look"; research R2, R3, R9): the pure rules of the
@@ -200,4 +200,35 @@ const overlapsAnyObstacle = (
     if (Math.abs(propX - obstacle.x) < reachX && Math.abs(propY - obstacle.y) < reachY) return true
   }
   return false
+}
+
+/** Where one wall torch stands: the centre of its extent, in world px. */
+export interface EdgeTorchPlacement {
+  x: number
+  y: number
+}
+
+/**
+ * Feature 022 (data-model.md "Edge torch layout"; research R5): the crypt's wall torches. On each of
+ * the four strips (bottom, top, left, right, in that order) they stand on the strip's centre line,
+ * `WORLD_MAX_PX + edgeWidthPx / 2` from the centre, at `WORLD_MIN_PX + spacingPx / 2 + i * spacingPx`
+ * along it for every `i` while that value is below `WORLD_MAX_PX`. So every torch is outside the
+ * field, none is in a corner, and the layout is the same on every call (no random draw).
+ */
+export const buildEdgeTorchLayout = (
+  edgeWidthPx: number,
+  spacingPx: number
+): EdgeTorchPlacement[] => {
+  const centreLine = WORLD_MAX_PX + edgeWidthPx / 2
+  const alongStrip: number[] = []
+  for (let index = 0; WORLD_MIN_PX + spacingPx / 2 + index * spacingPx < WORLD_MAX_PX; index++) {
+    alongStrip.push(WORLD_MIN_PX + spacingPx / 2 + index * spacingPx)
+  }
+
+  const placements: EdgeTorchPlacement[] = []
+  for (const along of alongStrip) placements.push({ x: along, y: centreLine })
+  for (const along of alongStrip) placements.push({ x: along, y: -centreLine })
+  for (const along of alongStrip) placements.push({ x: -centreLine, y: along })
+  for (const along of alongStrip) placements.push({ x: centreLine, y: along })
+  return placements
 }

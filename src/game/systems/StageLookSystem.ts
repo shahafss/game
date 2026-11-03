@@ -9,6 +9,7 @@ import {
   EDGE_DEPTH,
   LAYOUT_BASE_SEED,
   PARTICLE_POOL_MAX,
+  PARTICLE_TUNING,
   PROP_DEPTH,
   VIGNETTE_DEPTH,
 } from "@/data/stageLooks.config"
@@ -16,6 +17,7 @@ import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 import { stageEdgeKey, stageGroundKey, stagePropsKey } from "@/game/stageArt/stageArtAssets"
 import { AmbientParticles } from "@/game/systems/AmbientParticles"
 import type { ArenaObstacleLink } from "@/game/systems/ArenaSystem"
+import { EdgeTorches } from "@/game/systems/EdgeTorches"
 import { StageObstacles } from "@/game/systems/StageObstacles"
 import type { LookArt } from "@/types/stageLooks"
 
@@ -24,6 +26,8 @@ import type { LookArt } from "@/types/stageLooks"
 //   the props in one GPU layer, the drifting pollen and the vignette.
 // - Feature 021: a look with obstacles also draws them (StageObstacles) and exposes their collision
 //   field; the obstacle layout is built once and shared by the props and the obstacles.
+// - Feature 022: every look has art. The look's particle kind drives the specks, and the crypt also
+//   draws its wall torches (EdgeTorches) on the edge band.
 // - Fallback path (T009): a look without art (and the cold boot, and a look whose textures failed
 //   to load) gets today's stone ground and border, moved here unchanged from RunScene.
 // The objects are built once in the constructor and destroyed by `destroy()`; nothing is created
@@ -68,6 +72,7 @@ export class StageLookSystem {
 
   private readonly scene: Phaser.Scene
   private obstacleDrawing: StageObstacles | null = null
+  private torches: EdgeTorches | null = null
   private pollen: AmbientParticles | null = null
   private vignette: Phaser.GameObjects.Image | null = null
   // The camera size the vignette was last fitted to.
@@ -83,6 +88,7 @@ export class StageLookSystem {
     this.cameraMargin = art !== null ? art.edgeWidthPx : 0
     if (art !== null) {
       this.buildArtGround(look, art)
+      this.buildTorches(look, art)
       const obstacleLayout = buildObstacleLayout(stageNumber, look.lookId, art)
       this.buildProps(look, art, stageNumber, obstacleLayout)
       this.obstacleDrawing =
@@ -98,9 +104,13 @@ export class StageLookSystem {
     this.arenaLink = this.obstacleDrawing
   }
 
-  /** Per-frame step: drifts the pollen and refits the vignette when the camera size changed. */
+  /**
+   * Per-frame step: flickers the torches, drifts the particles and refits the vignette when the
+   * camera size changed.
+   */
   update(deltaMs: number): void {
     this.obstacleDrawing?.update(deltaMs)
+    this.torches?.update(deltaMs)
     if (this.pollen === null) return
     const camera = this.scene.cameras.main
     this.pollen.update(deltaMs, camera)
@@ -123,6 +133,8 @@ export class StageLookSystem {
     this.objects.length = 0
     this.obstacleDrawing?.destroy()
     this.obstacleDrawing = null
+    this.torches?.destroy()
+    this.torches = null
     this.pollen?.destroy()
     this.pollen = null
     this.vignette = null
@@ -176,6 +188,18 @@ export class StageLookSystem {
     strip.setTileScale(tileScale, tileScale)
     strip.setTint(tint)
     this.objects.push(strip)
+  }
+
+  /** Feature 022: the crypt's wall torches, drawn on the edge band; every other look has none. */
+  private buildTorches(look: ResolvedStageLook, art: LookArt): void {
+    if (art.edgeTorches === null) return
+    this.torches = new EdgeTorches(
+      this.scene,
+      stagePropsKey(look.lookId),
+      art,
+      art.edgeTorches,
+      mulColor(art.propTint, look.tier.tint)
+    )
   }
 
   // ─── Art path: props, pollen and vignette ────────────────────────────────
@@ -237,6 +261,9 @@ export class StageLookSystem {
     const frames = [
       ...art.props.map((piece) => piece.frame),
       ...art.obstacles.map((piece) => piece.frame),
+      ...(art.edgeTorches === null
+        ? []
+        : [art.edgeTorches.handleFrame, ...art.edgeTorches.fireFrames]),
     ]
     for (const frame of frames) {
       const textureFrame = this.scene.textures.getFrame(textureKey, frame) as
@@ -254,7 +281,13 @@ export class StageLookSystem {
   private buildPollen(look: ResolvedStageLook, art: LookArt, stageNumber: number): void {
     const count = Math.min(PARTICLE_POOL_MAX, art.particleCount)
     const seed = deriveSeed(LAYOUT_BASE_SEED, `pollen:${look.lookId}:${stageNumber}`)
-    this.pollen = new AmbientParticles(this.scene, count, art.pollenColor, seed)
+    this.pollen = new AmbientParticles(
+      this.scene,
+      count,
+      art.particleColor,
+      seed,
+      PARTICLE_TUNING[art.particleKind]
+    )
   }
 
   /** One screen-fixed image over the view on a radial gradient: clear centre, dark corners. */

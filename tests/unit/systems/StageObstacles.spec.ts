@@ -8,7 +8,6 @@ import {
   OBSTACLE_DEPTH,
   OBSTACLE_FADE_MS,
   OBSTACLE_SHADOW_ALPHA,
-  OBSTACLE_SHADOW_COLOR,
   OBSTACLE_SHADOW_DEPTH,
   OBSTACLE_SHADOW_HEIGHT_SHARE,
   OBSTACLE_SHADOW_WIDTH_SHARE,
@@ -69,7 +68,8 @@ describe("StageObstacles - drawing (stage 1)", () => {
       expect(call[0]).toBe(centre.x)
       expect(call[1]).toBe(centre.y)
       expect(image.depth).toBe(OBSTACLE_SHADOW_DEPTH)
-      expect(image.setTint).toHaveBeenCalledWith(OBSTACLE_SHADOW_COLOR)
+      // feature 022: the shadow colour is per look (FR-010)
+      expect(image.setTint).toHaveBeenCalledWith(art.obstacleShadowColor)
       expect(image.alpha).toBe(OBSTACLE_SHADOW_ALPHA)
       expect(image.displayWidth).toBeCloseTo(
         2 * piece.shape.halfWidth * OBSTACLE_SHADOW_WIDTH_SHARE
@@ -78,6 +78,27 @@ describe("StageObstacles - drawing (stage 1)", () => {
         2 * piece.shape.halfWidth * OBSTACLE_SHADOW_HEIGHT_SHARE
       )
     })
+  })
+
+  // Feature 022 review: stage 1's colour equals the old constant, so a look with another colour
+  // catches a regression to a hard-coded value.
+  it.each([
+    [4, "frostpeakPass"],
+    [5, "darkCrypt"],
+  ] as const)("tints the shadows of stage %i with its look's own colour", (stageNumber, lookId) => {
+    const art = LOOKS[lookId].art
+    if (art === null) throw new Error(`${lookId} has art`)
+    expect(art.obstacleShadowColor).not.toBe(meadowArt().obstacleShadowColor)
+    const layout = buildObstacleLayout(stageNumber, lookId, art)
+    const scene = makeScene()
+    new StageObstacles(scene as unknown as Phaser.Scene, resolveStageLook(stageNumber), art, layout)
+
+    const shadows = imagesOf(scene, SHADOW_KEY)
+    expect(shadows).toHaveLength(layout.length)
+    expect(layout.length).toBeGreaterThan(0)
+    for (const { image } of shadows) {
+      expect(image.setTint).toHaveBeenCalledWith(art.obstacleShadowColor)
+    }
   })
 
   it("makes one piece image per placement with its frame, flip, tint and depth", () => {

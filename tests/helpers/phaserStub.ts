@@ -167,6 +167,8 @@ const createCanvasTextureStub = () => {
 const createGraphicsStub = () => ({
   fillStyle: vi.fn().mockReturnThis(),
   fillCircle: vi.fn().mockReturnThis(),
+  // Feature 022: the leaf particle texture is a code-drawn ellipse.
+  fillEllipse: vi.fn().mockReturnThis(),
   fillRect: vi.fn().mockReturnThis(),
   fillRoundedRect: vi.fn().mockReturnThis(),
   fillPath: vi.fn().mockReturnThis(),

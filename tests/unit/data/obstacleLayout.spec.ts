@@ -2,9 +2,9 @@ import { describe, it, expect } from "vitest"
 import { buildObstacleLayout, obstacleShapeCentre } from "@/data/obstacleLayout.rules"
 import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import { STAGES } from "@/data/stages.config"
-import { DROP_CLEARANCE_PX, LOOKS, OBSTACLE_MIN_GAP_PX } from "@/data/stageLooks.config"
+import { DROP_CLEARANCE_PX, LOOKS, LOOK_IDS, OBSTACLE_MIN_GAP_PX } from "@/data/stageLooks.config"
 import { WORLD_MAX_PX, WORLD_MIN_PX } from "@/data/world.config"
-import type { LookArt, ObstaclePiece } from "@/types/stageLooks"
+import type { LookArt, LookId, ObstaclePiece } from "@/types/stageLooks"
 
 // Feature 021 T004 (FR-004, FR-013 start area, FR-015..FR-017, SC-003, SC-004; contracts/
 // obstacle-rules.md "obstacleLayout.rules.ts"; research R2): the seeded obstacle layout is pure.
@@ -233,4 +233,125 @@ describe("stage-1 layout and the E2E points", () => {
     expect(clearance({ x: 400, y: 300 })).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX)
     expect(clearance({ x: 700, y: 300 })).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX)
   })
+})
+
+// Feature 022 T012 (FR-009, FR-011, FR-012, SC-002, SC-003; research R12): the slice B layout rules
+// hold on every look. Verification only: the cases above stay as they are for the meadow.
+const lookArt = (lookId: LookId): LookArt => {
+  const art = LOOKS[lookId].art
+  if (art === null) throw new Error(`The look ${lookId} has art`)
+  return art
+}
+
+const stageNumbersOf = (lookId: LookId): number[] =>
+  STAGES.filter((stage) => stage.lookId === lookId).map((stage) => stage.stageNumber)
+
+const lookShapeCentres = (
+  lookId: LookId,
+  stageNumber: number
+): { centre: Point; piece: ObstaclePiece }[] => {
+  const art = lookArt(lookId)
+  return buildObstacleLayout(stageNumber, lookId, art).map((placement) => {
+    const centre: Point = { x: 0, y: 0 }
+    const piece = art.obstacles[placement.pieceIndex]
+    obstacleShapeCentre(placement, piece, centre)
+    return { centre, piece }
+  })
+}
+
+describe.each([...LOOK_IDS])("obstacle layout rules on %s (feature 022)", (lookId) => {
+  const art = lookArt(lookId)
+  const stageNumbers = stageNumbersOf(lookId)
+
+  it("covers ten stages", () => {
+    expect(stageNumbers).toHaveLength(10)
+  })
+
+  it("returns exactly obstacleCount placements with valid piece indexes on every stage (FR-011)", () => {
+    expect(art.obstacleCount).toBeGreaterThan(0)
+    for (const stageNumber of stageNumbers) {
+      const placements = buildObstacleLayout(stageNumber, lookId, art)
+      expect(placements).toHaveLength(art.obstacleCount)
+      for (const placement of placements) {
+        expect(Number.isInteger(placement.pieceIndex)).toBe(true)
+        expect(placement.pieceIndex).toBeGreaterThanOrEqual(0)
+        expect(placement.pieceIndex).toBeLessThan(art.obstacles.length)
+        expect(typeof placement.flipX).toBe("boolean")
+      }
+    }
+  })
+
+  it("is the same for the same inputs, ten calls (SC-003)", () => {
+    for (const stageNumber of stageNumbers) {
+      const first = buildObstacleLayout(stageNumber, lookId, art)
+      for (let run = 0; run < 10; run++) {
+        expect(buildObstacleLayout(stageNumber, lookId, art)).toEqual(first)
+      }
+    }
+  })
+
+  it("keeps every shape OBSTACLE_MIN_GAP_PX from the field edge and from every other shape", () => {
+    for (const stageNumber of stageNumbers) {
+      const shapes = lookShapeCentres(lookId, stageNumber)
+      for (const { centre, piece } of shapes) {
+        const { halfWidth, halfHeight } = piece.shape
+        expect(centre.x - halfWidth - WORLD_MIN_PX).toBeGreaterThanOrEqual(OBSTACLE_MIN_GAP_PX)
+        expect(WORLD_MAX_PX - (centre.x + halfWidth)).toBeGreaterThanOrEqual(OBSTACLE_MIN_GAP_PX)
+        expect(centre.y - halfHeight - WORLD_MIN_PX).toBeGreaterThanOrEqual(OBSTACLE_MIN_GAP_PX)
+        expect(WORLD_MAX_PX - (centre.y + halfHeight)).toBeGreaterThanOrEqual(OBSTACLE_MIN_GAP_PX)
+      }
+      for (let first = 0; first < shapes.length; first++) {
+        for (let second = first + 1; second < shapes.length; second++) {
+          const gap = distanceBetweenShapes(
+            shapes[first].centre,
+            shapes[first].piece,
+            shapes[second].centre,
+            shapes[second].piece
+          )
+          expect(gap, `stage ${stageNumber}, shapes ${first} and ${second}`).toBeGreaterThanOrEqual(
+            OBSTACLE_MIN_GAP_PX - 1e-9
+          )
+        }
+      }
+    }
+  })
+
+  it("leaves the start area clear on every stage", () => {
+    for (const stageNumber of stageNumbers) {
+      for (const { centre, piece } of lookShapeCentres(lookId, stageNumber)) {
+        expect(distanceToShape({ x: 0, y: 0 }, centre, piece)).toBeGreaterThanOrEqual(
+          art.startClearRadiusPx - 1e-9
+        )
+      }
+    }
+  })
+
+  // The Cypress fixtures play only stage 1 (research R12); the spec's edge case also covers the
+  // first stage of every look, so the same points are checked on stages 2 to 5.
+  it("keeps the resume point (400, 300) clear by the hero's body radius on the first stage", () => {
+    const shapes = lookShapeCentres(lookId, stageNumbers[0])
+    const clearance = Math.min(
+      ...shapes.map(({ centre, piece }) => distanceToShape(RESUME_POINT, centre, piece))
+    )
+    expect(clearance).toBeGreaterThanOrEqual(HERO_BODY_RADIUS)
+  })
+
+  it.each([
+    ["the fresh-run start", FRESH_START],
+    ["the resume point", RESUME_POINT],
+  ])(
+    "keeps every E2E loot point around %s clear by DROP_CLEARANCE_PX on the first stage",
+    (_name, origin) => {
+      const shapes = lookShapeCentres(lookId, stageNumbers[0])
+      for (const offset of LOOT_OFFSETS) {
+        const point = { x: origin.x + offset.x, y: origin.y + offset.y }
+        const clearance = Math.min(
+          ...shapes.map(({ centre, piece }) => distanceToShape(point, centre, piece))
+        )
+        expect(clearance, `loot at (${point.x}, ${point.y})`).toBeGreaterThanOrEqual(
+          DROP_CLEARANCE_PX
+        )
+      }
+    }
+  )
 })

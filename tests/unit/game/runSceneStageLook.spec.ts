@@ -8,6 +8,7 @@ import {
 } from "@/game/stageArt/stageArtAssets"
 import { StageLookSystem } from "@/game/systems/StageLookSystem"
 import { LOOKS } from "@/data/stageLooks.config"
+import type { LookId } from "@/types/stageLooks"
 import { createSceneStub, type SpriteGPULayerStub } from "tests/helpers/phaserStub"
 import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
@@ -32,6 +33,12 @@ const MEADOW_KEYS = [
   stageGroundKey("sunlitMeadow"),
   stageEdgeKey("sunlitMeadow"),
   stagePropsKey("sunlitMeadow"),
+]
+
+const lookKeys = (lookId: LookId): string[] => [
+  stageGroundKey(lookId),
+  stageEdgeKey(lookId),
+  stagePropsKey(lookId),
 ]
 
 const createProbe = (options: { cachedTextures?: string[] } = {}) => {
@@ -110,13 +117,35 @@ describe("RunScene.preload stage look", () => {
     expect(loadedKeys(scene).sort()).toEqual([...MEADOW_KEYS].sort())
   })
 
-  it("loads no stage art on stage 2, whose look has no art", () => {
+  // feature 022: every look has art (FR-001), so stage 2 loads the autumn look and nothing else
+  it("loads the autumn ground, edge and atlas only on stage 2", () => {
     const scene = createProbe()
     startStage(scene, 2)
 
     scene.preload()
 
-    expect(loadedKeys(scene)).toEqual([])
+    const urls = STAGE_ART_URLS.autumnForest
+    expect(loadedKeys(scene).sort()).toEqual(lookKeys("autumnForest").sort())
+    expect(scene.load.image.mock.calls).toContainEqual([stageGroundKey("autumnForest"), urls.ground])
+    expect(scene.load.image.mock.calls).toContainEqual([stageEdgeKey("autumnForest"), urls.edge])
+    expect(scene.load.atlas.mock.calls).toContainEqual([
+      stagePropsKey("autumnForest"),
+      urls.propsImage,
+      urls.propsJson,
+    ])
+  })
+
+  it.each([
+    [3, "emeraldJungle"],
+    [4, "frostpeakPass"],
+    [5, "darkCrypt"],
+  ] as const)("loads only the own look on stage %i", (stage, lookId) => {
+    const scene = createProbe()
+    startStage(scene, stage)
+
+    scene.preload()
+
+    expect(loadedKeys(scene).sort()).toEqual(lookKeys(lookId).sort())
   })
 
   it("loads no stage art on the cold boot, when no stage is set", () => {
@@ -179,14 +208,33 @@ const createSetupProbe = (cachedTextures: string[] = []) => {
 }
 
 describe("RunScene.setupStageLook", () => {
-  it("sets the field-sized camera bounds for stage 2, whose look has no art", () => {
+  // feature 022: every look has art, so the fallback is a load failure (FR-016)
+  it("sets the field-sized camera bounds for stage 2 when the look's textures failed to load", () => {
     const scene = createSetupProbe()
     startStage(scene as unknown as PreloadProbe, 2)
 
     scene.setupStageLook()
 
     expect(scene.stageLook).toBeInstanceOf(StageLookSystem)
+    expect(scene.stageLook?.usesArt).toBe(false)
     expect(scene.cameras.main.setBounds).toHaveBeenCalledWith(-1500, -1500, 3000, 3000)
+  })
+
+  it("grows the camera bounds by the edge width for stage 2 when the textures are there", () => {
+    const edgeWidthPx = LOOKS.autumnForest.art?.edgeWidthPx ?? 0
+    expect(edgeWidthPx).toBe(64)
+    const scene = createSetupProbe(lookKeys("autumnForest"))
+    startStage(scene as unknown as PreloadProbe, 2)
+
+    scene.setupStageLook()
+
+    expect(scene.stageLook?.usesArt).toBe(true)
+    expect(scene.cameras.main.setBounds).toHaveBeenCalledWith(
+      -1500 - edgeWidthPx,
+      -1500 - edgeWidthPx,
+      3000 + 2 * edgeWidthPx,
+      3000 + 2 * edgeWidthPx
+    )
   })
 
   it("uses the fallback explicitly on the cold boot, even with the meadow textures cached", () => {

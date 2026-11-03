@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest"
 import {
   FALLBACK_LOOK,
+  buildEdgeTorchLayout,
   buildPropLayout,
   buildTierTable,
   mulColor,
@@ -9,6 +10,7 @@ import {
 import { buildObstacleLayout } from "@/data/obstacleLayout.rules"
 import {
   LOOKS,
+  LOOK_IDS,
   PROP_CELL_SPARE,
   PROP_FIELD_MARGIN_PX,
   PROP_JITTER_SHARE,
@@ -16,7 +18,7 @@ import {
 } from "@/data/stageLooks.config"
 import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 import type { LookArt, LookTier } from "@/types/stageLooks"
-import { meadowFrameSizes } from "tests/helpers/meadowFrameSizes"
+import { lookFrameSizes, meadowFrameSizes } from "tests/helpers/meadowFrameSizes"
 
 // Feature 020 T004 (FR-012..FR-015; research R2, R3, R9): tier table, colour multiply, look
 // resolution and the seeded prop layout are pure rules.
@@ -96,9 +98,11 @@ describe("resolveStageLook", () => {
     expect(look.tier).toEqual(LOOKS.sunlitMeadow.tierEnds.last)
   })
 
-  it("resolves a stage of another theme to a look without art", () => {
+  // feature 022: every look has art (FR-001)
+  it("resolves stage 2 to the autumn look with art", () => {
     expect(resolveStageLook(2).lookId).toBe("autumnForest")
-    expect(resolveStageLook(2).art).toBeNull()
+    expect(resolveStageLook(2).art).toBe(LOOKS.autumnForest.art)
+    expect(resolveStageLook(2).art).not.toBeNull()
   })
 
   it("throws for a stage number outside 1..50", () => {
@@ -263,5 +267,187 @@ describe("buildPropLayout", () => {
     const flipped = placements.filter((placement) => placement.flipX).length
     expect(flipped / placements.length).toBeGreaterThan(0.35)
     expect(flipped / placements.length).toBeLessThan(0.65)
+  })
+})
+
+// Feature 022 T006 (FR-001, FR-012): the layouts build on every stage of every look, so a run on a
+// new look never throws. Frame sizes come from each look's built atlas.
+describe("layouts on every look (feature 022)", () => {
+  it.each([...LOOK_IDS])("builds the obstacle and prop layouts of every stage of %s", (lookId) => {
+    const art = LOOKS[lookId].art
+    if (art === null) throw new Error(`The look ${lookId} has art`)
+    const frameSizes = lookFrameSizes(lookId)
+    const stages = Array.from({ length: 50 }, (_, index) => index + 1).filter(
+      (stageNumber) => resolveStageLook(stageNumber).lookId === lookId
+    )
+    expect(stages).toHaveLength(10)
+    for (const stageNumber of stages) {
+      const obstacles = buildObstacleLayout(stageNumber, lookId, art)
+      expect(obstacles).toHaveLength(art.obstacleCount)
+      const props = buildPropLayout(stageNumber, lookId, art, obstacles, frameSizes)
+      expect(props).toHaveLength(art.propCount)
+    }
+  })
+})
+
+// Feature 022 T012 (FR-012, SC-003; research R12): the prop layout rules hold on every look, on all
+// ten stages of each: 50 props, inside the margin, spaced by the cell rule, none overlapping an
+// obstacle frame box grown by PROP_OBSTACLE_CLEARANCE_PX. Verification only.
+describe.each([...LOOK_IDS])("prop layout rules on %s (feature 022)", (lookId) => {
+  const art = LOOKS[lookId].art
+  if (art === null) throw new Error(`The look ${lookId} has art`)
+  const frameSizes = lookFrameSizes(lookId)
+  const stageNumbers = Array.from({ length: 50 }, (_, index) => index + 1).filter(
+    (stageNumber) => resolveStageLook(stageNumber).lookId === lookId
+  )
+
+  it("gives exactly 50 props on every stage", () => {
+    expect(art.propCount).toBe(50)
+    for (const stageNumber of stageNumbers) {
+      const obstacles = buildObstacleLayout(stageNumber, lookId, art)
+      expect(buildPropLayout(stageNumber, lookId, art, obstacles, frameSizes)).toHaveLength(50)
+    }
+  })
+
+  it("is the same for the same inputs", () => {
+    const obstacles = buildObstacleLayout(stageNumbers[0], lookId, art)
+    const first = buildPropLayout(stageNumbers[0], lookId, art, obstacles, frameSizes)
+    for (let run = 0; run < 10; run++) {
+      expect(buildPropLayout(stageNumbers[0], lookId, art, obstacles, frameSizes)).toEqual(first)
+    }
+  })
+
+  it("keeps every prop inside the field margin and spaced by the cell rule", () => {
+    const low = WORLD_MIN_PX + PROP_FIELD_MARGIN_PX
+    const high = WORLD_MAX_PX - PROP_FIELD_MARGIN_PX
+    const columns = Math.ceil(Math.sqrt(art.propCount * PROP_CELL_SPARE))
+    const cellSize = (WORLD_SIZE_PX - 2 * PROP_FIELD_MARGIN_PX) / columns
+    const minimumGap = (1 - 2 * PROP_JITTER_SHARE) * cellSize
+    for (const stageNumber of stageNumbers) {
+      const obstacles = buildObstacleLayout(stageNumber, lookId, art)
+      const props = buildPropLayout(stageNumber, lookId, art, obstacles, frameSizes)
+      for (const placement of props) {
+        expect(placement.x).toBeGreaterThanOrEqual(low)
+        expect(placement.x).toBeLessThanOrEqual(high)
+        expect(placement.y).toBeGreaterThanOrEqual(low)
+        expect(placement.y).toBeLessThanOrEqual(high)
+        expect(placement.pieceIndex).toBeGreaterThanOrEqual(0)
+        expect(placement.pieceIndex).toBeLessThan(art.props.length)
+      }
+      for (let first = 0; first < props.length; first++) {
+        for (let second = first + 1; second < props.length; second++) {
+          const gap = Math.hypot(props[first].x - props[second].x, props[first].y - props[second].y)
+          expect(gap, `stage ${stageNumber}`).toBeGreaterThanOrEqual(minimumGap - 1e-9)
+        }
+      }
+    }
+  })
+
+  it("keeps every prop's frame box clear of every obstacle's frame box", () => {
+    for (const stageNumber of stageNumbers) {
+      const obstacles = buildObstacleLayout(stageNumber, lookId, art)
+      const props = buildPropLayout(stageNumber, lookId, art, obstacles, frameSizes)
+      for (const prop of props) {
+        const propSize = frameSizes[art.props[prop.pieceIndex].frame]
+        for (const obstacle of obstacles) {
+          const obstacleSize = frameSizes[art.obstacles[obstacle.pieceIndex].frame]
+          const overlapsX =
+            Math.abs(prop.x - obstacle.x) <
+            (propSize.w + obstacleSize.w) / 2 + PROP_OBSTACLE_CLEARANCE_PX
+          const overlapsY =
+            Math.abs(prop.y - obstacle.y) <
+            (propSize.h + obstacleSize.h) / 2 + PROP_OBSTACLE_CLEARANCE_PX
+          expect(overlapsX && overlapsY, `stage ${stageNumber}`).toBe(false)
+        }
+      }
+    }
+  })
+})
+
+// Feature 022 T009 (FR-006; data-model.md "Edge torch layout"; contracts/stage-looks-in-run.md "Pure
+// rules"): the crypt's wall torches stand on the four edge strips, outside the field.
+describe("buildEdgeTorchLayout", () => {
+  const EDGE_WIDTH_PX = 64
+  const SPACING_PX = 375
+  const CENTRE_LINE_PX = WORLD_MAX_PX + EDGE_WIDTH_PX / 2
+
+  // Per strip in order: bottom, top, left, right (data-model.md)
+  const stripOf = (placement: { x: number; y: number }) => {
+    if (placement.y > WORLD_MAX_PX) return "bottom"
+    if (placement.y < WORLD_MIN_PX) return "top"
+    if (placement.x < WORLD_MIN_PX) return "left"
+    return "right"
+  }
+
+  it("returns 32 placements, 8 on each strip", () => {
+    const placements = buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)
+
+    expect(placements).toHaveLength(32)
+    for (const strip of ["bottom", "top", "left", "right"]) {
+      expect(placements.filter((placement) => stripOf(placement) === strip)).toHaveLength(8)
+    }
+  })
+
+  it("lists the strips in the order bottom, top, left, right", () => {
+    const strips = buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX).map(stripOf)
+
+    expect(strips).toEqual([
+      ...Array<string>(8).fill("bottom"),
+      ...Array<string>(8).fill("top"),
+      ...Array<string>(8).fill("left"),
+      ...Array<string>(8).fill("right"),
+    ])
+  })
+
+  it("puts every placement outside the field and on its strip's centre line", () => {
+    for (const placement of buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)) {
+      expect(Math.abs(placement.x) > WORLD_MAX_PX || Math.abs(placement.y) > WORLD_MAX_PX).toBe(
+        true
+      )
+      switch (stripOf(placement)) {
+        case "bottom":
+          expect(placement.y).toBe(CENTRE_LINE_PX)
+          break
+        case "top":
+          expect(placement.y).toBe(-CENTRE_LINE_PX)
+          break
+        case "left":
+          expect(placement.x).toBe(-CENTRE_LINE_PX)
+          break
+        default:
+          expect(placement.x).toBe(CENTRE_LINE_PX)
+      }
+    }
+  })
+
+  it("spaces the torches along a strip: the first at WORLD_MIN_PX + spacing / 2, then every spacing", () => {
+    const placements = buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)
+    const bottom = placements.filter((placement) => stripOf(placement) === "bottom")
+    const left = placements.filter((placement) => stripOf(placement) === "left")
+
+    const alongBottom = bottom.map((placement) => placement.x)
+    const alongLeft = left.map((placement) => placement.y)
+    for (const along of [alongBottom, alongLeft]) {
+      expect(along[0]).toBe(WORLD_MIN_PX + SPACING_PX / 2)
+      along.forEach((value, index) => {
+        expect(value).toBe(WORLD_MIN_PX + SPACING_PX / 2 + index * SPACING_PX)
+        expect(value).toBeLessThan(WORLD_MAX_PX)
+      })
+    }
+  })
+
+  it("keeps every torch at least spacing / 2 from the corner ends of its strip (no corner torch)", () => {
+    for (const placement of buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)) {
+      const along =
+        stripOf(placement) === "bottom" || stripOf(placement) === "top" ? placement.x : placement.y
+      expect(along - WORLD_MIN_PX).toBeGreaterThanOrEqual(SPACING_PX / 2)
+      expect(WORLD_MAX_PX - along).toBeGreaterThanOrEqual(SPACING_PX / 2)
+    }
+  })
+
+  it("is deterministic", () => {
+    expect(buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)).toEqual(
+      buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)
+    )
   })
 })

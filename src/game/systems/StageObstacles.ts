@@ -9,7 +9,6 @@ import {
   OBSTACLE_DEPTH,
   OBSTACLE_FADE_MS,
   OBSTACLE_SHADOW_ALPHA,
-  OBSTACLE_SHADOW_COLOR,
   OBSTACLE_SHADOW_DEPTH,
   OBSTACLE_SHADOW_HEIGHT_SHARE,
   OBSTACLE_SHADOW_WIDTH_SHARE,
@@ -92,7 +91,7 @@ export class StageObstacles implements ArenaObstacleLink {
         const shadowWidth = 2 * piece.shape.halfWidth
         const shadow = scene.add.image(centre.x, centre.y, SHADOW_TEXTURE_KEY)
         shadow.setDepth(OBSTACLE_SHADOW_DEPTH)
-        shadow.setTint(OBSTACLE_SHADOW_COLOR)
+        shadow.setTint(art.obstacleShadowColor)
         shadow.setAlpha(OBSTACLE_SHADOW_ALPHA)
         shadow.setDisplaySize(
           shadowWidth * OBSTACLE_SHADOW_WIDTH_SHARE,

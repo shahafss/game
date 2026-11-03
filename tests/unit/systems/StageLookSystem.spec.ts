@@ -15,11 +15,13 @@ import {
   PARTICLE_POOL_MAX,
   POLLEN_DEPTH,
   PROP_DEPTH,
+  TORCH_DEPTH,
   VIGNETTE_DEPTH,
 } from "@/data/stageLooks.config"
 import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
+import type { LookId } from "@/types/stageLooks"
 import { stageEdgeKey, stageGroundKey, stagePropsKey } from "@/game/stageArt/stageArtAssets"
-import { meadowFrameSizes } from "tests/helpers/meadowFrameSizes"
+import { lookFrameSizes, meadowFrameSizes } from "tests/helpers/meadowFrameSizes"
 import { createSceneStub } from "tests/helpers/phaserStub"
 import type { SpriteGPULayerStub } from "tests/helpers/phaserStub"
 
@@ -42,7 +44,9 @@ const makeScene = (cachedKeys: string[] = []) => {
 const build = (scene: ReturnType<typeof makeScene>, stageNumber = 2) =>
   new StageLookSystem(scene as unknown as Phaser.Scene, resolveStageLook(stageNumber), stageNumber)
 
-describe("StageLookSystem - fallback path (stage 2, no art)", () => {
+// Feature 022: every look has art (FR-001), so the fallback is drawn for a look whose textures are
+// missing (a load failure, FR-016): stage 2 here, with none of the autumn textures cached.
+describe("StageLookSystem - fallback path (stage 2, textures missing)", () => {
   it("draws the tile texture only when it is missing", () => {
     const missing = makeScene()
     build(missing)
@@ -477,7 +481,7 @@ describe("StageLookSystem - meadow pollen and vignette", () => {
       expect(specks).toHaveLength(expected)
       for (const speck of specks) {
         expect(speck.depth).toBe(POLLEN_DEPTH)
-        expect(speck.setTint).toHaveBeenCalledWith(art.pollenColor)
+        expect(speck.setTint).toHaveBeenCalledWith(art.particleColor)
       }
     }
   )
@@ -938,3 +942,246 @@ describe("StageLookSystem - obstacles (feature 021 T008)", () => {
     expect(() => build(scene, 1)).toThrow(`no frame "${art.obstacles[0].frame}"`)
   })
 })
+
+// ─── Art path: every look is drawn completely (feature 022 T011) ─────────────
+
+/** The first stage of each look and its particle texture (stages 2-5 are the four new looks). */
+const NEW_LOOK_STAGES: readonly { stage: number; lookId: LookId; particleKey: string }[] = [
+  { stage: 2, lookId: "autumnForest", particleKey: "stage_particle_leaf" },
+  { stage: 3, lookId: "emeraldJungle", particleKey: POLLEN_KEY },
+  { stage: 4, lookId: "frostpeakPass", particleKey: POLLEN_KEY },
+  { stage: 5, lookId: "darkCrypt", particleKey: POLLEN_KEY },
+]
+const CRYPT_STAGE = 5
+const TORCH_COUNT = 32
+const LOOK_STAGES: readonly { stage: number; lookId: LookId }[] = [
+  { stage: 1, lookId: "sunlitMeadow" },
+  ...NEW_LOOK_STAGES,
+]
+
+const lookKeys = (lookId: LookId) => [
+  stageGroundKey(lookId),
+  stageEdgeKey(lookId),
+  stagePropsKey(lookId),
+]
+
+/** A scene whose textures for `lookId` are loaded, with the look's built frame sizes. */
+const makeLookScene = (lookId: LookId, cachedKeys: string[] = lookKeys(lookId)) => {
+  const scene = makeScene(cachedKeys)
+  const atlasSizes = lookFrameSizes(lookId)
+  const propsKey = stagePropsKey(lookId)
+  scene.textures.getFrame.mockImplementation((key: string, frame?: string) => {
+    if (key === stageEdgeKey(lookId)) return { realWidth: 58, realHeight: EDGE_IMAGE_HEIGHT }
+    if (key === propsKey && frame !== undefined && atlasSizes[frame] !== undefined) {
+      return { realWidth: atlasSizes[frame].w, realHeight: atlasSizes[frame].h }
+    }
+    return key === propsKey ? null : { realWidth: 1, realHeight: 1 }
+  })
+  return scene
+}
+
+const lookArtOf = (lookId: LookId) => {
+  const art = LOOKS[lookId].art
+  if (art === null) throw new Error(`${lookId} has art`)
+  return art
+}
+
+/** The images that are torch handles or flames (frames of the torch art), in creation order. */
+const torchImagesOf = (scene: ReturnType<typeof makeScene>, lookId: LookId) => {
+  const propsKey = stagePropsKey(lookId)
+  return scene.add.image.mock.calls
+    .map((call, index) => ({ call, image: scene.add.image.mock.results[index].value }))
+    .filter(
+      ({ call }) =>
+        call[2] === propsKey &&
+        (call[3] === "torch" || (typeof call[3] === "string" && call[3].startsWith("fire_")))
+    )
+}
+
+describe.each(NEW_LOOK_STAGES)(
+  "StageLookSystem - $lookId on stage $stage (feature 022 T011)",
+  ({ stage, lookId, particleKey }) => {
+    const art = lookArtOf(lookId)
+    const tier = resolveStageLook(stage).tier
+
+    it("draws the ground tinted ground x tier, and four edge strips", () => {
+      const scene = makeLookScene(lookId)
+      const system = build(scene, stage)
+
+      expect(system.usesArt).toBe(true)
+      expect(system.cameraMargin).toBe(art.edgeWidthPx)
+      const [ground, ...otherGrounds] = tileSpritesOf(scene, stageGroundKey(lookId))
+      expect(otherGrounds).toHaveLength(0)
+      expect(ground.setTint).toHaveBeenCalledWith(mulColor(art.groundTint, tier.tint))
+      const strips = tileSpritesOf(scene, stageEdgeKey(lookId))
+      expect(strips).toHaveLength(4)
+      for (const strip of strips) {
+        expect(strip.setTint).toHaveBeenCalledWith(mulColor(art.groundTint, tier.tint))
+      }
+    })
+
+    it("draws the prop layer and the obstacles of the look", () => {
+      const scene = makeLookScene(lookId)
+      const system = build(scene, stage)
+
+      const members = layerMembersOf(scene)
+      expect(members).toHaveLength(art.propCount)
+      for (const member of members) expect(member.tintTopLeft).toBe(mulColor(art.propTint, tier.tint))
+      expect(system.obstacles).not.toBeNull()
+      expect(system.arenaLink).not.toBeNull()
+    })
+
+    it("draws the particles of the look's kind, colour and count, and the vignette", () => {
+      const scene = makeLookScene(lookId)
+      build(scene, stage)
+
+      const specks = imagesOf(scene, particleKey)
+      expect(specks).toHaveLength(Math.min(PARTICLE_POOL_MAX, art.particleCount))
+      for (const speck of specks) {
+        expect(speck.depth).toBe(POLLEN_DEPTH)
+        expect(speck.setTint).toHaveBeenCalledWith(art.particleColor)
+      }
+      const [vignette] = imagesOf(scene, VIGNETTE_KEY)
+      expect(vignette.setTint).toHaveBeenCalledWith(art.vignetteColor)
+      expect(vignette.alpha).toBe(tier.vignetteAlpha)
+    })
+
+    it("falls back to the stone ground with no obstacles, particles or torches when a texture is missing", () => {
+      const scene = makeLookScene(lookId, [])
+      const system = build(scene, stage)
+
+      expect(system.usesArt).toBe(false)
+      expect(system.cameraMargin).toBe(0)
+      expect(system.obstacles).toBeNull()
+      expect(system.arenaLink).toBeNull()
+      expect(imagesOf(scene, particleKey)).toHaveLength(0)
+      expect(torchImagesOf(scene, lookId)).toHaveLength(0)
+      expect(scene.add.spriteGPULayer).not.toHaveBeenCalled()
+    })
+  }
+)
+
+describe("StageLookSystem - the crypt's torches (feature 022 T011)", () => {
+  const art = lookArtOf("darkCrypt")
+  const tier = resolveStageLook(CRYPT_STAGE).tier
+  const torches = art.edgeTorches
+  if (torches === null) throw new Error("The crypt has torches")
+
+  it("builds 32 handles and 32 flames with the props texture, depth and tint of the look", () => {
+    const scene = makeLookScene("darkCrypt")
+    build(scene, CRYPT_STAGE)
+
+    const images = torchImagesOf(scene, "darkCrypt")
+    expect(images).toHaveLength(2 * TORCH_COUNT)
+    expect(images.filter(({ call }) => call[3] === torches.handleFrame)).toHaveLength(TORCH_COUNT)
+    for (const { image } of images) {
+      expect(image.depth).toBe(TORCH_DEPTH)
+      expect(image.setTint).toHaveBeenCalledWith(mulColor(art.propTint, tier.tint))
+    }
+  })
+
+  it("builds no torch on the other looks", () => {
+    for (const { stage, lookId } of LOOK_STAGES.filter((entry) => entry.lookId !== "darkCrypt")) {
+      const scene = makeLookScene(lookId)
+      build(scene, stage)
+      expect(torchImagesOf(scene, lookId)).toHaveLength(0)
+    }
+  })
+
+  it.each([torches.handleFrame, torches.fireFrames[3]])(
+    "fails with a clear message when the props atlas lacks the torch frame %s",
+    (missingFrame) => {
+      const scene = makeLookScene("darkCrypt")
+      const sizes = lookFrameSizes("darkCrypt")
+      scene.textures.getFrame.mockImplementation((key: string, frame?: string) => {
+        if (key === stageEdgeKey("darkCrypt")) return { realWidth: 58, realHeight: 128 }
+        if (frame === undefined || frame === missingFrame || sizes[frame] === undefined) return null
+        return { realWidth: sizes[frame].w, realHeight: sizes[frame].h }
+      })
+      expect(() => build(scene, CRYPT_STAGE)).toThrow(`no frame "${missingFrame}"`)
+    }
+  )
+
+  it("steps the torches in update, also when the particles have nothing to do", () => {
+    const scene = makeLookScene("darkCrypt")
+    const system = build(scene, CRYPT_STAGE)
+    const flames = torchImagesOf(scene, "darkCrypt").filter(
+      ({ call }) => call[3] !== torches.handleFrame
+    )
+
+    system.update(torches.frameMs)
+
+    expect(flames).toHaveLength(TORCH_COUNT)
+    for (const { image } of flames) expect(image.setFrame).toHaveBeenCalledTimes(1)
+  })
+
+  it("destroys the torches with the system, once", () => {
+    const scene = makeLookScene("darkCrypt")
+    const system = build(scene, CRYPT_STAGE)
+    const images = torchImagesOf(scene, "darkCrypt")
+
+    system.destroy()
+    system.destroy()
+
+    expect(images).toHaveLength(2 * TORCH_COUNT)
+    for (const { image } of images) expect(image.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it("creates nothing over 300 updates, torches included", () => {
+    const scene = makeLookScene("darkCrypt")
+    const system = build(scene, CRYPT_STAGE)
+    const before = creationSpyCounts(scene)
+
+    for (let step = 0; step < 300; step++) system.update(16)
+
+    expect(creationSpyCounts(scene)).toEqual(before)
+  })
+
+  it("places the same torches on two fresh scenes for stage 5 (restart)", () => {
+    const first = makeLookScene("darkCrypt")
+    const second = makeLookScene("darkCrypt")
+    build(first, CRYPT_STAGE)
+    build(second, CRYPT_STAGE)
+
+    const describeTorches = (scene: ReturnType<typeof makeScene>) =>
+      torchImagesOf(scene, "darkCrypt").map(({ call, image }) => [call[3], image.x, image.y])
+    expect(describeTorches(second)).toHaveLength(2 * TORCH_COUNT)
+    expect(describeTorches(second)).toEqual(describeTorches(first))
+  })
+})
+
+describe.each(NEW_LOOK_STAGES)(
+  "StageLookSystem - $lookId after a restart and on a later tier (feature 022 T011)",
+  ({ stage, lookId }) => {
+    it("makes the same prop members and obstacle images on two fresh scenes", () => {
+      const first = makeLookScene(lookId)
+      const second = makeLookScene(lookId)
+      build(first, stage)
+      build(second, stage)
+
+      expect(layerMembersOf(second).length).toBeGreaterThan(0)
+      expect(layerMembersOf(second)).toEqual(layerMembersOf(first))
+      const obstaclePieces = (scene: ReturnType<typeof makeScene>) =>
+        scene.add.image.mock.calls
+          .map((call, index) => ({ call, image: scene.add.image.mock.results[index].value }))
+          .filter(({ call }) => call[2] === stagePropsKey(lookId))
+          .map(({ call, image }) => [call[3], image.x, image.y, image.flipX])
+      expect(obstaclePieces(second)).toEqual(obstaclePieces(first))
+    })
+
+    // FR-004: later tiers add neither props nor particles
+    it("places the same props and the same particles on stage n + 45 as on stage n", () => {
+      const counts = (stageNumber: number) => {
+        const scene = makeLookScene(lookId)
+        build(scene, stageNumber)
+        return {
+          props: layerOf(scene).members.length,
+          particles: scene.add.image.mock.calls.filter(
+            (call) => call[2] === "stage_pollen" || call[2] === "stage_particle_leaf"
+          ).length,
+        }
+      }
+      expect(counts(stage + 45)).toEqual(counts(stage))
+    })
+  }
+)
