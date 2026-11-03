@@ -17,6 +17,7 @@ import type {
   StartRunRequest,
   StartRunResponse,
 } from "@/types/api"
+import type { AdminCurrency } from "@/types/admin"
 import type { HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
@@ -261,11 +262,14 @@ describe("ApiErrorCode", () => {
     expect(body.code).toBe("RUN_ACTIVE")
   })
 
-  it("carries typed details for RUN_ACTIVE, RUN_NOT_RESUMABLE and RUN_NOT_ACTIVE only (T067, T082)", () => {
+  it("carries typed details for the three RUN_* codes and the two BALANCE_* codes only (T067, T082)", () => {
+    // Feature 024 adds BALANCE_TOO_LOW/HIGH details.
     expectTypeOf<ApiErrorDetailsByCode>().toEqualTypeOf<{
       RUN_ACTIVE: { runId: string; sameDevice: boolean }
       RUN_NOT_RESUMABLE: { reason: "ended" | "abandoned" | "expired" | "other_device" }
       RUN_NOT_ACTIVE: { reason?: "victory" | "death" | "surrender" | "abandoned" | "expired" }
+      BALANCE_TOO_LOW: { currency: AdminCurrency; owned: number; requested: number }
+      BALANCE_TOO_HIGH: { currency: AdminCurrency; owned: number; max: number }
     }>()
     expectTypeOf<ApiErrorBody["details"]>().toEqualTypeOf<ApiErrorDetails | undefined>()
     const active: ApiErrorBody = {

@@ -89,7 +89,9 @@ The Railway service uses the repository root as its root directory (leave Root D
 | `EMAIL_FROM`        | same as `RESEND_API_KEY`                     | For example `Gem Survivor <noreply@yourdomain>`                                                                                                                           |
 | `TRUST_PROXY`       | no                                           | Express `trust proxy` hop count, default `1` (Railway's proxy). A wrong value makes all players share one rate-limit bucket                                               |
 | `DEV_TOOLS`         | no                                           | `1` adds the `/dev/*` routes (grant, reset, debug items) and accepts dev runs. Allowed only when `NODE_ENV` is `development` or `test`; startup fails otherwise. Never set it on Railway |
+| `ADMIN_ACCOUNT_IDS` | no                                           | Comma-separated account ids (UUIDs) that may use the admin panel; empty or missing = no admins. Read at startup. Get an id with `SELECT id FROM accounts WHERE email = '…'` |
 | `RATE_LIMIT_PROFILE`| no                                           | `test` relaxes the auth rate limits (local E2E registers many accounts). Same `NODE_ENV` restriction as `DEV_TOOLS`                                                    |
+| `STARTER_WEAPONS`   | no                                           | `0` gives new accounts (and a dev reset) no starter weapons, so the E2E suite starts from an empty inventory. Default `1`. `0` has the same `NODE_ENV` restriction as `DEV_TOOLS` |
 | `PORT`              | no                                           | Default `3000`                                                                                                                                                            |
 | `NODE_ENV`          | no                                           | `development` locally, `test` in Vitest, `production` on Railway                                                                                                          |
 
@@ -105,6 +107,10 @@ Missing required variables stop startup with a message naming the variable. The 
 
 The full contract is in `specs/006-backend-auth/contracts/auth-api.md`.
 
+### Admin panel
+
+An admin can look up a player by account id or email, grant or remove gold, diamonds and materials, grant or remove items, and read a per-player history of these changes. The admins are the accounts whose ids are listed in `ADMIN_ACCOUNT_IDS`; the list is read at startup, so changing it needs a restart or redeploy. Without it the entry is never shown and every `/admin/players/*` route answers 403 to a signed-in account (`GET /admin/status` answers `200 { isAdmin: false }`, and a signed-out caller gets 401). Every change is one atomic, idempotent step recorded in the ledger with reason `admin`, the admin's id, the request id and the written reason; the history is read from those rows. The panel is the "Admin panel" button on the Account screen, shown only to admins. See `specs/024-admin-panel/` for the contracts.
+
 ### Database and migrations
 
 The schema is in `server/src/db/schema.ts`. After changing it, run `npm --prefix server run db:generate` and commit the new SQL in `server/drizzle/`. The server applies pending migrations on startup.
@@ -118,7 +124,7 @@ The schema is in `server/src/db/schema.ts`. After changing it, run `npm --prefix
 
 The Cypress suite runs against a real server (the client needs `VITE_API_BASE_URL`, set in `.env.development`):
 
-1. Build and start the server with `NODE_ENV=development DEV_TOOLS=1 RATE_LIMIT_PROFILE=test` and a Postgres `DATABASE_URL` (for example `npm --prefix server run build`, then `node dist/main.js` from `server/`).
+1. Build and start the server with `NODE_ENV=development DEV_TOOLS=1 RATE_LIMIT_PROFILE=test STARTER_WEAPONS=0` and a Postgres `DATABASE_URL` (for example `npm --prefix server run build`, then `node dist/main.js` from `server/`).
 2. `npm run test:e2e:ci` starts the Vite dev server and runs Cypress headless. The tests only create new accounts; they never reuse one.
 
 CI does the same in the `e2e` job with a Postgres service container. The job runs as 4 parallel shards (`e2e (1/4)` … `e2e (4/4)`), each with its own server and database; [cypress-split](https://github.com/bahmutov/cypress-split) gives each shard its share of the spec files through `SPLIT` / `SPLIT_INDEX`. Locally, without those variables, every spec runs. To run one shard locally: `SPLIT=4 SPLIT_INDEX=0 npm run test:e2e:ci`.

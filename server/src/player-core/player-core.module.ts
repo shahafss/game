@@ -1,4 +1,6 @@
 import { Module } from "@nestjs/common"
+import { CONFIG } from "../config/config"
+import type { AppConfig } from "../config/config"
 import { IdempotencyService } from "../player/idempotency.service"
 import { LedgerService } from "./ledger.service"
 import { DEFAULT_STARTER_WEAPONS, PlayerStateService, STARTER_WEAPONS } from "./player-state.service"
@@ -12,7 +14,12 @@ import { DEFAULT_STARTER_WEAPONS, PlayerStateService, STARTER_WEAPONS } from "./
     LedgerService,
     IdempotencyService,
     PlayerStateService,
-    { provide: STARTER_WEAPONS, useValue: DEFAULT_STARTER_WEAPONS },
+    // `STARTER_WEAPONS=0` (development and test only) gives new accounts no starter weapons.
+    {
+      provide: STARTER_WEAPONS,
+      useFactory: (config: AppConfig) => (config.starterWeapons ? DEFAULT_STARTER_WEAPONS : {}),
+      inject: [CONFIG],
+    },
   ],
   exports: [LedgerService, IdempotencyService, PlayerStateService],
 })

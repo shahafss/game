@@ -23,6 +23,16 @@ export interface AppConfig {
    * whether the dev tools are on.
    */
   devTools: boolean
+  /**
+   * `ADMIN_ACCOUNT_IDS` (feature 024, research R1): lowercased account ids that may use the admin
+   * panel. Empty = no admins. Read at startup.
+   */
+  adminAccountIds: readonly string[]
+  /**
+   * `STARTER_WEAPONS=0` turns off the common weapons a new account (and a dev reset) starts with,
+   * so the E2E suite starts from an empty inventory. On by default.
+   */
+  starterWeapons: boolean
   email: EmailConfig
 }
 
@@ -77,6 +87,37 @@ function parseDevTools(raw: string | undefined, isDevelopmentOrTest: boolean): b
   return true
 }
 
+// Turning the starter weapons off changes what a new account gets, so it is an allow-list like the
+// dev tools: `STARTER_WEAPONS=0` stops startup unless NODE_ENV is development or test.
+function parseStarterWeapons(raw: string | undefined, isDevelopmentOrTest: boolean): boolean {
+  const value = raw?.trim() ?? ""
+  if (value === "" || value === "1") return true
+  if (value !== "0") {
+    throw new Error("Environment variable STARTER_WEAPONS must be '0' or '1'")
+  }
+  if (!isDevelopmentOrTest) {
+    throw new Error(
+      "Environment variable STARTER_WEAPONS=0 is allowed only when NODE_ENV is development or test"
+    )
+  }
+  return false
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+// A comma-separated list of account ids. Allowed in every NODE_ENV: it only names who may use the
+// admin panel, and an id that matches no account does nothing.
+function parseAdminAccountIds(raw: string | undefined): readonly string[] {
+  const ids = (raw ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0)
+  if (ids.some((id) => !UUID_PATTERN.test(id))) {
+    throw new Error("Environment variable ADMIN_ACCOUNT_IDS must list account ids (UUIDs)")
+  }
+  return ids
+}
+
 export function loadConfig(env: Env): AppConfig {
   const nodeEnv = env.NODE_ENV
   const databaseUrl = requireVariable(env, "DATABASE_URL")
@@ -121,6 +162,8 @@ export function loadConfig(env: Env): AppConfig {
     trustProxy: parseNonNegativeInteger("TRUST_PROXY", env.TRUST_PROXY, DEFAULT_TRUST_PROXY),
     rateLimitProfile,
     devTools: parseDevTools(env.DEV_TOOLS, relaxedEmail),
+    adminAccountIds: parseAdminAccountIds(env.ADMIN_ACCOUNT_IDS),
+    starterWeapons: parseStarterWeapons(env.STARTER_WEAPONS, relaxedEmail),
     email,
   }
 }

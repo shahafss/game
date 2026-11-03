@@ -8,15 +8,17 @@ let accountCounter = 0
 export async function insertAccount(
   db: TestDb["db"],
   kind: AccountKind,
-  createdAt: Date
+  createdAt: Date,
+  id?: string
 ): Promise<string> {
   accountCounter += 1
   const [row] = await db
     .insert(accounts)
     .values(
       kind === "guest"
-        ? { kind, createdAt }
+        ? { ...(id ? { id } : {}), kind, createdAt }
         : {
+            ...(id ? { id } : {}),
             kind,
             email: `player${accountCounter}@example.com`,
             passwordHash: "not-a-real-hash",

@@ -7,11 +7,23 @@ import { ApiErrorFilter } from "./common/api-error.filter"
 import { CONFIG } from "./config/config"
 import type { AppConfig } from "./config/config"
 
+// The first message of an error, or of its first nested error (an item of a list, for example).
+function firstMessage(error: ValidationError): string | undefined {
+  const [message] = Object.values(error.constraints ?? {})
+  if (message !== undefined) return message
+  for (const child of error.children ?? []) {
+    const nested = firstMessage(child)
+    if (nested !== undefined) return nested
+  }
+  return undefined
+}
+
+// Nested errors are reported on the top-level property that holds them (contracts/admin-api.md).
 function firstMessagePerProperty(errors: ValidationError[]): Record<string, string> {
   const fields: Record<string, string> = {}
   for (const error of errors) {
-    const messages = Object.values(error.constraints ?? {})
-    if (messages.length > 0) fields[error.property] = messages[0]
+    const message = firstMessage(error)
+    if (message !== undefined) fields[error.property] = message
   }
   return fields
 }

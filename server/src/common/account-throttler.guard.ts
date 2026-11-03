@@ -26,6 +26,11 @@ export const ACCOUNT_RATE_LIMITS = {
   runEnd: { limit: 60, windowMs: HOUR_MS },
   runAbandon: { limit: 60, windowMs: HOUR_MS },
   runResume: { limit: 60, windowMs: HOUR_MS },
+  // The admin panel (feature 024, research R10).
+  adminStatus: { limit: 30, windowMs: MINUTE_MS },
+  adminFind: { limit: 60, windowMs: MINUTE_MS },
+  adminChange: { limit: 30, windowMs: MINUTE_MS },
+  adminHistory: { limit: 60, windowMs: MINUTE_MS },
 } as const satisfies Record<string, AccountRateLimitOptions>
 
 /** The name of a route's limit in `ACCOUNT_RATE_LIMITS`. */

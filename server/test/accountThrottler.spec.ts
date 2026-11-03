@@ -150,6 +150,11 @@ describe("account rate limits (research R12)", () => {
       runEnd: { limit: 60, windowMs: 3_600_000 },
       runAbandon: { limit: 60, windowMs: 3_600_000 },
       runResume: { limit: 60, windowMs: 3_600_000 },
+      // Feature 024 admin limits
+      adminStatus: { limit: 30, windowMs: 60_000 },
+      adminFind: { limit: 60, windowMs: 60_000 },
+      adminChange: { limit: 30, windowMs: 60_000 },
+      adminHistory: { limit: 60, windowMs: 60_000 },
     })
   })
 

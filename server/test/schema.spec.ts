@@ -256,13 +256,16 @@ describe("player-state schema invariants (feature 007)", () => {
       itemChange?: string | null
       itemId?: string | null
       runId?: string | null
+      requestId?: string | null
+      adminAccountId?: string | null
     } = {}
   ) {
     return testDb.db.execute(
       sql`INSERT INTO ledger_entries (account_id, gold_delta, diamonds_delta, passive_points_delta,
-            item_id, item_change, reason, run_id, request_id, created_at)
+            item_id, item_change, reason, run_id, request_id, admin_account_id, created_at)
           VALUES (${accountId}, 0, 0, 0, ${overrides.itemId ?? null}, ${overrides.itemChange ?? null},
-            ${overrides.reason ?? "account_created"}, ${overrides.runId ?? null}, null, ${NOW})`
+            ${overrides.reason ?? "account_created"}, ${overrides.runId ?? null},
+            ${overrides.requestId ?? null}, ${overrides.adminAccountId ?? null}, ${NOW})`
     )
   }
 
@@ -367,7 +370,8 @@ describe("player-state schema invariants (feature 007)", () => {
       const accountId = await insertGuest()
       await expectViolation(insertItem(accountId, { investedDiamonds: -1 }), CHECK_VIOLATION)
       await expectViolation(insertItem(accountId, { source: "found" }), CHECK_VIOLATION)
-      for (const source of ["gear_drop", "chest", "dev"]) {
+      // Feature 024 adds "admin" (the starter-weapons change added "starter").
+      for (const source of ["gear_drop", "chest", "dev", "starter", "admin"]) {
         await insertItem(accountId, { source })
       }
     })
@@ -954,6 +958,73 @@ describe("player-state schema invariants (feature 007)", () => {
       expect(await count("ledger_entries", accountId)).toBe(2)
     })
 
+    // Feature 024 T004 (data-model.md "ledger_entries")
+    describe("admin entries", () => {
+      it("accepts reason admin with an admin account id and a request id", async () => {
+        const accountId = await insertGuest()
+        await insertLedger(accountId, {
+          reason: "admin",
+          adminAccountId: randomUUID(),
+          requestId: randomUUID(),
+        })
+        expect(await count("ledger_entries", accountId)).toBe(1)
+      })
+
+      it("refuses reason admin without an admin account id or without a request id", async () => {
+        const accountId = await insertGuest()
+        await expectViolation(
+          insertLedger(accountId, { reason: "admin", requestId: randomUUID() }),
+          CHECK_VIOLATION
+        )
+        await expectViolation(
+          insertLedger(accountId, { reason: "admin", adminAccountId: randomUUID() }),
+          CHECK_VIOLATION
+        )
+        await expectViolation(insertLedger(accountId, { reason: "admin" }), CHECK_VIOLATION)
+      })
+
+      it("accepts a non-admin row with both columns null", async () => {
+        const accountId = await insertGuest()
+        await insertLedger(accountId, { reason: "run_loot" })
+        const result = await testDb.db.execute(
+          sql`SELECT admin_account_id, request_id FROM ledger_entries`
+        )
+        expect(result.rows[0]).toMatchObject({ admin_account_id: null, request_id: null })
+      })
+
+      it("has a nullable admin_account_id with no foreign key (an id with no account is accepted)", async () => {
+        const columns = await testDb.db.execute(
+          sql`SELECT is_nullable FROM information_schema.columns
+              WHERE table_name = 'ledger_entries' AND column_name = 'admin_account_id'`
+        )
+        expect(columns.rows[0]).toMatchObject({ is_nullable: "YES" })
+        const accountId = await insertGuest()
+        // An id that matches no account row, and none that is deleted later either.
+        await insertLedger(accountId, {
+          reason: "admin",
+          adminAccountId: randomUUID(),
+          requestId: randomUUID(),
+        })
+        const foreignKeys = await testDb.db.execute(
+          sql`SELECT count(*)::int AS total FROM information_schema.table_constraints
+              WHERE table_name = 'ledger_entries' AND constraint_type = 'FOREIGN KEY'
+                AND constraint_name LIKE '%admin%'`
+        )
+        expect(foreignKeys.rows[0]).toMatchObject({ total: 0 })
+      })
+
+      it("has the index (account_id, reason, id) for the history query", async () => {
+        const result = await testDb.db.execute(
+          sql`SELECT indexdef FROM pg_indexes
+              WHERE tablename = 'ledger_entries' AND indexname = 'ledger_entries_account_reason_idx'`
+        )
+        expect(result.rows).toHaveLength(1)
+        expect((result.rows[0] as { indexdef: string }).indexdef).toMatch(
+          /\(account_id, reason, id\)/
+        )
+      })
+    })
+
     it("numbers its rows with an increasing id", async () => {
       const accountId = await insertGuest()
       await insertLedger(accountId)
@@ -983,7 +1054,8 @@ describe("player-state schema invariants (feature 007)", () => {
     it("rejects an unknown kind", async () => {
       const accountId = await insertGuest()
       await expectViolation(insertRequest(accountId, randomUUID(), "trade"), CHECK_VIOLATION)
-      for (const kind of ["action", "run_start", "run_end", "run_abandon"]) {
+      // Feature 024 adds "admin".
+      for (const kind of ["action", "run_start", "run_end", "run_abandon", "admin"]) {
         await insertRequest(accountId, randomUUID(), kind)
       }
     })
