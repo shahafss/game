@@ -32,6 +32,8 @@ export const TEST_CONFIG: AppConfig = {
   rateLimitProfile: "default",
   devTools: false,
   adminAccountIds: [],
+  // Not read here: the STARTER_WEAPONS provider is overridden by the `starterWeapons` option.
+  starterWeapons: true,
   email: { mode: "console", resendApiKey: null, from: null },
 }
 

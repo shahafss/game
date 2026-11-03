@@ -160,6 +160,32 @@ describe("loadConfig", () => {
     })
   })
 
+  describe("STARTER_WEAPONS", () => {
+    it.each([undefined, "", "1", " 1 "])("is on for %j", (raw) => {
+      expect(loadConfig(productionEnv({ STARTER_WEAPONS: raw })).starterWeapons).toBe(true)
+    })
+
+    it.each(["development", "test"])("is off with STARTER_WEAPONS=0 in %s", (nodeEnv) => {
+      const config = loadConfig(productionEnv({ NODE_ENV: nodeEnv, STARTER_WEAPONS: "0" }))
+      expect(config.starterWeapons).toBe(false)
+    })
+
+    it.each(["production", undefined, "staging", ""])(
+      "stops startup with STARTER_WEAPONS=0 when NODE_ENV is %j (unset counts as production)",
+      (nodeEnv) => {
+        expect(() =>
+          loadConfig(productionEnv({ NODE_ENV: nodeEnv, STARTER_WEAPONS: "0" }))
+        ).toThrow("STARTER_WEAPONS=0 is allowed only when NODE_ENV is development or test")
+      }
+    )
+
+    it.each(["true", "off", "2"])("throws for %j", (raw) => {
+      expect(() => loadConfig(productionEnv({ NODE_ENV: "test", STARTER_WEAPONS: raw }))).toThrow(
+        "Environment variable STARTER_WEAPONS must be '0' or '1'"
+      )
+    })
+  })
+
   // Feature 024 T003 (research R1)
   describe("ADMIN_ACCOUNT_IDS", () => {
     const ID_A = "a1b2c3d4-0000-4000-8000-000000000001"

@@ -1,6 +1,7 @@
 /// <reference types="cypress" />
 // Commands that talk to the real local server (feature 007, research R13 and R14). The server
-// must run with DEV_TOOLS=1 and RATE_LIMIT_PROFILE=test (register otherwise hits 10/hour) and NODE_ENV=development or test; its URL is `API_BASE_URL` below
+// must run with DEV_TOOLS=1, RATE_LIMIT_PROFILE=test (register otherwise hits 10/hour),
+// STARTER_WEAPONS=0 (the specs start from an empty inventory) and NODE_ENV=development or test; its URL is `API_BASE_URL` below
 // (Cypress env `apiBaseUrl`, default http://localhost:3000, matching `.env.development` and CI).
 // Only `import type` from src/: the Cypress bundler does not resolve "@/" at run time.
 import type {
