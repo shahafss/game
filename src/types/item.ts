@@ -2,6 +2,11 @@ import type { ItemId } from "@/types/ids"
 import type { StatBlock } from "@/types/character"
 
 export type Rarity = "common" | "uncommon" | "rare" | "epic" | "legendary"
+/**
+ * Where an item came from (stored in `items.source`). `starter` = a new account's starter weapon,
+ * `admin` = granted from the admin panel (feature 024).
+ */
+export type ItemSource = "gear_drop" | "chest" | "dev" | "starter" | "admin"
 export type EquipSlot = "weapon" | "armor" | "helmet" | "gloves" | "boots" | "amulet" | "ring"
 
 /**

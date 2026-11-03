@@ -107,6 +107,43 @@ describe("http layer", () => {
     })
   })
 
+  // Feature 024 T002: a 403 ADMIN_ONLY body must be parsed as that code, not as the fallback.
+  describe("error codes of the admin panel (feature 024)", () => {
+    it("keeps the ADMIN_ONLY code of a 403 error body", async () => {
+      setup(() => reply(403, errorBody("ADMIN_ONLY", "Admins only.")))
+
+      const result = await apiRequest("GET", "/admin/status", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { kind: "api", status: 403, body: { code: "ADMIN_ONLY", message: "Admins only." } },
+      })
+    })
+
+    it.each(["PLAYER_NOT_FOUND", "BALANCE_TOO_LOW", "BALANCE_TOO_HIGH"])(
+      "keeps the %s code of a 4xx error body",
+      async (code) => {
+        setup(() => reply(code === "PLAYER_NOT_FOUND" ? 404 : 409, errorBody(code)))
+
+        const result = await apiRequest("POST", "/admin/players/x/changes", { auth: true })
+
+        expect(result).toMatchObject({ ok: false, error: { kind: "api", body: { code } } })
+      }
+    )
+
+    it("exposes the details of a BALANCE_TOO_LOW error body", async () => {
+      const details = { currency: "purity_stone", owned: 2, requested: 5 }
+      setup(() => reply(409, errorBody("BALANCE_TOO_LOW", "Too low.", details)))
+
+      const result = await apiRequest("POST", "/admin/players/x/changes", { auth: true })
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: { body: { code: "BALANCE_TOO_LOW", details } },
+      })
+    })
+  })
+
   describe("typed error details (feature 007 T067)", () => {
     it("exposes the details of a RUN_ACTIVE error body", async () => {
       setup(() =>

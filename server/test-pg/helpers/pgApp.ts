@@ -22,7 +22,11 @@ import type { Database } from "../../src/db/db.module"
 import { migrationsConfig } from "../../src/db/migrate"
 import * as schema from "../../src/db/schema"
 import { EMAIL_SENDER, InMemoryEmailSender } from "../../src/email/email-sender"
-import { PlayerStateService } from "../../src/player-core/player-state.service"
+import {
+  DEFAULT_STARTER_WEAPONS,
+  PlayerStateService,
+  STARTER_WEAPONS,
+} from "../../src/player-core/player-state.service"
 import { fakeHasher } from "../../test/helpers/fakeHasher"
 import type { AccountKind } from "@/types/api"
 
@@ -52,7 +56,7 @@ export interface PgApp {
    * Inserts an account with its starting player state and a session through the services and
    * returns a signed-in caller (the same as `createTestApp().createSession`).
    */
-  createSession: (kind: AccountKind) => Promise<PgSession>
+  createSession: (kind: AccountKind, options?: { id?: string }) => Promise<PgSession>
   close: () => Promise<void>
 }
 
@@ -64,6 +68,13 @@ export interface PgAppOptions {
    * thousands of requests from one account; the production limits are never weakened.
    */
   accountLimits?: AccountLimits
+  /** Merged over the test config (for example `adminAccountIds`). */
+  config?: Partial<AppConfig>
+  /**
+   * New accounts get the real starter weapons. Off by default, so most specs start from an empty
+   * inventory (the same as `createTestApp`).
+   */
+  starterWeapons?: boolean
 }
 
 // One real Postgres container per spec file, with every migration applied by the same migrator
@@ -90,7 +101,9 @@ export async function createPgApp(
     trustProxy: 1,
     rateLimitProfile: "default",
     devTools: false,
+    adminAccountIds: [],
     email: { mode: "console", resendApiKey: null, from: null },
+    ...options.config,
   }
   const builder = Test.createTestingModule({ imports: [AppModule.forRoot(config)] })
     .overrideProvider(CONFIG)
@@ -99,6 +112,8 @@ export async function createPgApp(
     .useValue(options.hasher ?? fakeHasher)
     .overrideProvider(EMAIL_SENDER)
     .useValue(new InMemoryEmailSender())
+    .overrideProvider(STARTER_WEAPONS)
+    .useValue(options.starterWeapons ? DEFAULT_STARTER_WEAPONS : {})
   if (options.accountLimits)
     builder.overrideProvider(ACCOUNT_LIMITS).useValue(options.accountLimits)
   const moduleRef = await builder.compile()
@@ -115,14 +130,19 @@ export async function createPgApp(
   const accessTokens = app.get(AccessTokensService)
   const playerState = app.get(PlayerStateService)
   let accountCounter = 0
-  const createSession = async (kind: AccountKind): Promise<PgSession> => {
+  const createSession = async (
+    kind: AccountKind,
+    sessionOptions: { id?: string } = {}
+  ): Promise<PgSession> => {
     accountCounter += 1
+    const idColumn = sessionOptions.id ? { id: sessionOptions.id } : {}
     const [account] = await db
       .insert(schema.accounts)
       .values(
         kind === "guest"
-          ? { kind, createdAt: new Date() }
+          ? { ...idColumn, kind, createdAt: new Date() }
           : {
+              ...idColumn,
               kind,
               email: `pg-player-${randomUUID()}-${accountCounter}@mail.com`,
               passwordHash: await fakeHasher.hash("password1"),

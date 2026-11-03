@@ -159,4 +159,43 @@ describe("loadConfig", () => {
       expect(devToolsEnabled({ nodeEnv: "test", devTools: false })).toBe(false)
     })
   })
+
+  // Feature 024 T003 (research R1)
+  describe("ADMIN_ACCOUNT_IDS", () => {
+    const ID_A = "a1b2c3d4-0000-4000-8000-000000000001"
+    const ID_B = "c3d4e5f6-0000-4000-8000-000000000002"
+
+    it("is an empty list when missing", () => {
+      expect(loadConfig(productionEnv()).adminAccountIds).toEqual([])
+    })
+
+    it.each(["", "   ", " , ", ",,"])("is an empty list for %j", (raw) => {
+      expect(loadConfig(productionEnv({ ADMIN_ACCOUNT_IDS: raw })).adminAccountIds).toEqual([])
+    })
+
+    it("lists the ids, trimmed and lowercased", () => {
+      const config = loadConfig(
+        productionEnv({ ADMIN_ACCOUNT_IDS: ` ${ID_A.toUpperCase()} , ${ID_B}, ` })
+      )
+      expect(config.adminAccountIds).toEqual([ID_A, ID_B])
+    })
+
+    it("throws for an entry that is not a UUID (for example an email)", () => {
+      const message = "Environment variable ADMIN_ACCOUNT_IDS must list account ids (UUIDs)"
+      expect(() => loadConfig(productionEnv({ ADMIN_ACCOUNT_IDS: "me@example.com" }))).toThrow(
+        message
+      )
+      expect(() => loadConfig(productionEnv({ ADMIN_ACCOUNT_IDS: `${ID_A}, nope` }))).toThrow(
+        message
+      )
+    })
+
+    it.each(["production", "development", "test", undefined, "staging"])(
+      "is accepted when NODE_ENV is %j",
+      (nodeEnv) => {
+        const config = loadConfig(productionEnv({ NODE_ENV: nodeEnv, ADMIN_ACCOUNT_IDS: ID_A }))
+        expect(config.adminAccountIds).toEqual([ID_A])
+      }
+    )
+  })
 })

@@ -9,11 +9,20 @@ import type {
   UpgradeResponse,
 } from "@/types/api"
 import { toStageId } from "@/types/ids"
+import type * as AdminApiModule from "@/api/admin"
+import type { useAdmin as UseAdmin } from "@/composables/useAdmin"
+import type { AdminPlayerView } from "@/types/admin"
 import type { TokenSetV1 } from "@/types/auth"
 import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
 
 vi.mock("@/api/http", () => ({ configureApi: vi.fn() }))
 vi.mock("@/api/player", () => ({ getPlayerState: vi.fn(), sendAction: vi.fn() }))
+// Feature 024 T007: the admin panel's state is reset with the game state.
+vi.mock("@/api/admin", () => ({
+  getAdminStatus: vi.fn(),
+  findPlayer: vi.fn(),
+  getAdminHistory: vi.fn(async () => ({ ok: true, data: { changes: [], nextBefore: null } })),
+}))
 // T040: leaving an account mid-run abandons its run first (useRunSync's own spec covers how).
 const abandonForAccountSwitchMock = vi.hoisted(() => vi.fn())
 // T045: a session that ends during a run pauses it, and signing back in resumes or drops it.
@@ -3273,5 +3282,91 @@ describe("useAuth FR-019a progress decision and the guest reminder flag", () => 
     const auth = await installWith(guestAccount)
     expect("welcomeSeen" in auth).toBe(false)
     expect("dismissWelcome" in auth).toBe(false)
+  })
+})
+
+// Feature 024 T007 (contracts/admin-ui.md "Behaviour"): the admin panel's state belongs to the
+// signed-in account, so it is reset where the game state is cleared.
+describe("useAuth resets the admin panel when the account changes (feature 024)", () => {
+  let modules: Modules
+  let adminApi: typeof AdminApiModule
+  let useAdmin: typeof UseAdmin
+
+  const accountBPair: TokenPairResponse = {
+    accessToken: "b-access",
+    accessTokenExpiresIn: 600,
+    refreshToken: "b-refresh",
+    account: { ...emailAccount, id: "account-b" },
+  }
+  const playerView = {
+    account: { id: "player-1", kind: "email", email: "p@mail.com" },
+    gold: 1,
+    diamonds: 1,
+    materials: {},
+    items: [],
+    version: 1,
+  } as unknown as AdminPlayerView
+
+  beforeEach(async () => {
+    vi.stubEnv("VITE_API_BASE_URL", "http://api.test")
+    modules = await loadModules()
+    adminApi = await import("@/api/admin")
+    useAdmin = (await import("@/composables/useAdmin")).useAdmin
+    abandonForAccountSwitchMock.mockReset()
+    abandonForAccountSwitchMock.mockResolvedValue(undefined)
+    vi.mocked(modules.authApi.refresh).mockResolvedValue(unreachable)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  const installWith = async (account: AccountDto) => {
+    await modules.tokenStore.save(tokenSet({ refreshToken: "previous-refresh" }))
+    await modules.persistence.updateAuthRecord({ account })
+    modules.installAuth()
+    await flush()
+    return modules.useAuth()
+  }
+
+  it("signing in to another account clears the entry, the view and the panel, then asks again", async () => {
+    // Account A is an admin who found a player; account B is not an admin.
+    vi.mocked(adminApi.getAdminStatus).mockResolvedValueOnce({ ok: true, data: { isAdmin: true } })
+    vi.mocked(adminApi.findPlayer).mockResolvedValue({ ok: true, data: playerView })
+    vi.mocked(modules.authApi.login).mockResolvedValue({ ok: true, data: accountBPair })
+    const auth = await installWith(emailAccount)
+    const admin = useAdmin()
+    await admin.refreshStatus()
+    admin.openAdminView()
+    await admin.find("p@mail.com")
+    expect(admin.isAdmin.value).toBe(true)
+    expect(admin.view.value).not.toBeNull()
+    vi.mocked(adminApi.getAdminStatus).mockResolvedValue({ ok: true, data: { isAdmin: false } })
+    vi.mocked(adminApi.getAdminStatus).mockClear()
+
+    expect(await auth.signIn("b@mail.com", "password1")).toBe(true)
+
+    expect(admin.isAdmin.value).toBe(false)
+    expect(admin.view.value).toBeNull()
+    expect(admin.adminViewOpen.value).toBe(false)
+    await vi.waitFor(() => expect(adminApi.getAdminStatus).toHaveBeenCalledTimes(1))
+    expect(admin.isAdmin.value).toBe(false)
+  })
+
+  it("signing out clears the admin state and sends no status call", async () => {
+    vi.mocked(adminApi.getAdminStatus).mockResolvedValue({ ok: true, data: { isAdmin: true } })
+    vi.mocked(adminApi.findPlayer).mockResolvedValue({ ok: true, data: playerView })
+    const auth = await installWith(emailAccount)
+    const admin = useAdmin()
+    await admin.refreshStatus()
+    await admin.find("p@mail.com")
+    vi.mocked(adminApi.getAdminStatus).mockClear()
+
+    expect(await auth.signOut()).toBe(true)
+
+    expect(admin.isAdmin.value).toBe(false)
+    expect(admin.view.value).toBeNull()
+    expect(adminApi.getAdminStatus).not.toHaveBeenCalled()
   })
 })

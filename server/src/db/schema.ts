@@ -22,7 +22,7 @@ import type { RunEffects } from "@/types/character"
 import type { StageId } from "@/types/ids"
 import type { MaterialCounts } from "@/types/material"
 import { MATERIAL_IDS } from "@/data/materials.config"
-import type { EquipSlot, ItemOption, Rarity, WeaponType } from "@/types/item"
+import type { EquipSlot, ItemOption, ItemSource, Rarity, WeaponType } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
@@ -116,7 +116,8 @@ export const emailTokens = pgTable(
 // outlive their rows: ledger_entries.run_id, ledger_entries.item_id and review_flags.run_id have
 // no foreign key, so dismantling an item or deleting a run never touches the change record.
 
-export type ItemSource = "gear_drop" | "chest" | "dev" | "starter"
+// The one list of item sources lives in src/types/item.ts (the admin view shares it).
+export type { ItemSource }
 export type RunStatus = "active" | "ended" | "abandoned"
 export type LedgerItemChange =
   | "created"
@@ -140,7 +141,8 @@ export type LedgerReason =
   | "materials_reset"
   | "progress_reset"
   | "dev"
-export type ActionRequestKind = "action" | "run_start" | "run_end" | "run_abandon"
+  | "admin"
+export type ActionRequestKind = "action" | "run_start" | "run_end" | "run_abandon" | "admin"
 export type ReviewFlagReason =
   "claim_over_limit" | "claim_rule" | "end_over_limit" | "end_rule" | "duration"
 
@@ -252,7 +254,7 @@ export const items = pgTable(
       sql`${table.level} BETWEEN 0 AND ${sql.raw(String(MAX_ITEM_LEVEL))}`
     ),
     check("items_invested_diamonds_check", sql`${table.investedDiamonds} >= 0`),
-    check("items_source_check", sql`${table.source} IN ('gear_drop','chest','dev','starter')`),
+    check("items_source_check", sql`${table.source} IN ('gear_drop','chest','dev','starter','admin')`),
   ]
 )
 
@@ -373,17 +375,28 @@ export const ledgerEntries = pgTable(
     /** No foreign key, so deleting runs (dev reset) never touches the ledger. */
     runId: uuid("run_id"),
     requestId: uuid("request_id"),
+    /**
+     * The admin who made the change (reason `admin`, feature 024). No foreign key, so the record
+     * outlives the admin's account.
+     */
+    adminAccountId: uuid("admin_account_id"),
     details: jsonb("details").$type<Record<string, unknown>>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => [
+    // The admin history query (feature 024, research R8).
+    index("ledger_entries_account_reason_idx").on(table.accountId, table.reason, table.id),
+    check(
+      "ledger_entries_admin_check",
+      sql`${table.reason} <> 'admin' OR (${table.adminAccountId} IS NOT NULL AND ${table.requestId} IS NOT NULL)`
+    ),
     check(
       "ledger_entries_item_change_check",
       sql`${table.itemChange} IS NULL OR ${table.itemChange} IN ('created','upgraded','downgraded','upgrade_failed','dismantled','removed','enhanced','options_reset')`
     ),
     check(
       "ledger_entries_reason_check",
-      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','materials_reset','progress_reset','dev')`
+      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','materials_reset','progress_reset','dev','admin')`
     ),
   ]
 )
@@ -404,7 +417,7 @@ export const actionRequests = pgTable(
     primaryKey({ name: "action_requests_pkey", columns: [table.accountId, table.requestId] }),
     check(
       "action_requests_kind_check",
-      sql`${table.kind} IN ('action','run_start','run_end','run_abandon')`
+      sql`${table.kind} IN ('action','run_start','run_end','run_abandon','admin')`
     ),
   ]
 )

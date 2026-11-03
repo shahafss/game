@@ -23,6 +23,11 @@ export interface AppConfig {
    * whether the dev tools are on.
    */
   devTools: boolean
+  /**
+   * `ADMIN_ACCOUNT_IDS` (feature 024, research R1): lowercased account ids that may use the admin
+   * panel. Empty = no admins. Read at startup.
+   */
+  adminAccountIds: readonly string[]
   email: EmailConfig
 }
 
@@ -77,6 +82,21 @@ function parseDevTools(raw: string | undefined, isDevelopmentOrTest: boolean): b
   return true
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+// A comma-separated list of account ids. Allowed in every NODE_ENV: it only names who may use the
+// admin panel, and an id that matches no account does nothing.
+function parseAdminAccountIds(raw: string | undefined): readonly string[] {
+  const ids = (raw ?? "")
+    .split(",")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0)
+  if (ids.some((id) => !UUID_PATTERN.test(id))) {
+    throw new Error("Environment variable ADMIN_ACCOUNT_IDS must list account ids (UUIDs)")
+  }
+  return ids
+}
+
 export function loadConfig(env: Env): AppConfig {
   const nodeEnv = env.NODE_ENV
   const databaseUrl = requireVariable(env, "DATABASE_URL")
@@ -121,6 +141,7 @@ export function loadConfig(env: Env): AppConfig {
     trustProxy: parseNonNegativeInteger("TRUST_PROXY", env.TRUST_PROXY, DEFAULT_TRUST_PROXY),
     rateLimitProfile,
     devTools: parseDevTools(env.DEV_TOOLS, relaxedEmail),
+    adminAccountIds: parseAdminAccountIds(env.ADMIN_ACCOUNT_IDS),
     email,
   }
 }

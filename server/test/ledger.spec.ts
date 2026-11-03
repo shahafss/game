@@ -95,6 +95,41 @@ describe("LedgerService", () => {
       expect(entry.createdAt).toEqual(START)
     })
 
+    // Feature 024 T004
+    it("stores adminAccountId in its column, and null without it", async () => {
+      const accountId = await newAccount()
+      const adminAccountId = randomUUID()
+      const requestId = randomUUID()
+
+      await testApp.db.transaction((tx) =>
+        ledger.record(tx, [
+          { accountId, reason: "admin", goldDelta: 50, adminAccountId, requestId },
+          { accountId, reason: "run_loot", goldDelta: 5 },
+        ])
+      )
+
+      const [adminEntry, otherEntry] = await entriesOf(accountId)
+      expect(adminEntry).toMatchObject({ reason: "admin", adminAccountId, requestId })
+      expect(otherEntry.adminAccountId).toBeNull()
+    })
+
+    it("applies an admin entry's signed deltas like any entry and stays balanced", async () => {
+      const accountId = await newAccount()
+      const adminAccountId = randomUUID()
+      const base = { accountId, reason: "admin", adminAccountId } as const
+
+      await testApp.db.transaction((tx) =>
+        ledger.record(tx, [
+          { ...base, requestId: randomUUID(), goldDelta: 500, materials: { enhancement_stone: 3 } },
+          { ...base, requestId: randomUUID(), goldDelta: -200, diamondsDelta: 0 },
+        ])
+      )
+
+      expect(await stateOf(accountId)).toMatchObject({ gold: 300 })
+      expect(await materialsOf(testApp.db, accountId)).toMatchObject({ enhancement_stone: 3 })
+      // afterEach runs assertLedgerBalanced for this account.
+    })
+
     it("stores several entries in the order given", async () => {
       const accountId = await newAccount()
 

@@ -60,6 +60,24 @@ class TestOnlyController {
     })
   }
 
+  @Get("balance-too-low")
+  throwBalanceTooLow(): never {
+    return apiErrorWithDetails(409, "BALANCE_TOO_LOW", "Not enough.", {
+      currency: "purity_stone",
+      owned: 2,
+      requested: 5,
+    })
+  }
+
+  @Get("balance-too-high")
+  throwBalanceTooHigh(): never {
+    return apiErrorWithDetails(409, "BALANCE_TOO_HIGH", "Too much.", {
+      currency: "gold",
+      owned: 2_147_483_000,
+      max: 2_147_483_647,
+    })
+  }
+
   @Get("run-not-resumable")
   throwRunNotResumable(): never {
     return apiErrorWithDetails(409, "RUN_NOT_RESUMABLE", "The run cannot be resumed.", {
@@ -142,6 +160,11 @@ describe("HTTP plumbing", () => {
     // Feature 014 T008
     "NODE_MAXED",
     "NODE_FORK_LOCKED",
+    // Feature 024 T002
+    "ADMIN_ONLY",
+    "PLAYER_NOT_FOUND",
+    "BALANCE_TOO_LOW",
+    "BALANCE_TOO_HIGH",
   ])("passes the %s error code through unchanged", async (code) => {
     const response = await testApp.http.get(`/__test/coded/${code}`)
     expect(response.status).toBe(409)
@@ -165,6 +188,26 @@ describe("HTTP plumbing", () => {
       code: "RUN_NOT_RESUMABLE",
       message: "The run cannot be resumed.",
       details: { reason: "other_device" },
+    })
+  })
+
+  it("passes the typed details of BALANCE_TOO_LOW through unchanged (feature 024 T002)", async () => {
+    const response = await testApp.http.get("/__test/balance-too-low")
+    expect(response.status).toBe(409)
+    expect(response.body).toEqual({
+      code: "BALANCE_TOO_LOW",
+      message: "Not enough.",
+      details: { currency: "purity_stone", owned: 2, requested: 5 },
+    })
+  })
+
+  it("passes the typed details of BALANCE_TOO_HIGH through unchanged (feature 024 T002)", async () => {
+    const response = await testApp.http.get("/__test/balance-too-high")
+    expect(response.status).toBe(409)
+    expect(response.body).toEqual({
+      code: "BALANCE_TOO_HIGH",
+      message: "Too much.",
+      details: { currency: "gold", owned: 2_147_483_000, max: 2_147_483_647 },
     })
   })
 

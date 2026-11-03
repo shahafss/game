@@ -7,6 +7,7 @@ import type { EndedSessionCode } from "@/api/http"
 import type { ApiFailure } from "@/api/client"
 import * as authApi from "@/api/auth"
 import { buildTokenSet } from "@/api/tokenSet"
+import { resetAdmin } from "@/composables/useAdmin"
 import { useConnection } from "@/composables/useConnection"
 import { useGameState } from "@/composables/useGameState"
 import {
@@ -103,6 +104,8 @@ const bumpSessionGeneration = (options: { fetchState: boolean }): void => {
   sessionGeneration += 1
   const game = useGameState()
   game.clearState()
+  // The admin panel belongs to the account too (feature 024): a new account asks for its own status.
+  resetAdmin({ refresh: options.fetchState })
   if (options.fetchState) void game.refresh().catch(() => undefined)
 }
 

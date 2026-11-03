@@ -264,7 +264,7 @@ Paying for gems and spending them on other players' loot is **pay-to-skip**. Dia
 - Payment receipts are always checked on the server.
 - **Moderation tools, required before the public test** (not needed for the friends beta):
   - an admin can freeze or ban an account and remove leaderboard entries,
-  - an admin can look up an account's trade and currency history,
+  - an admin can look up an account's trade and currency history (feature 024 added currency and item corrections with a per-player history of admin changes; freezing, banning and leaderboard removal stay open),
   - the server automatically flags impossible results into a list for review.
 
   Admin-only server routes or a simple admin page are enough.

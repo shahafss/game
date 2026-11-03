@@ -2,6 +2,7 @@ import { Module } from "@nestjs/common"
 import type { DynamicModule } from "@nestjs/common"
 import { APP_GUARD } from "@nestjs/core"
 import { ThrottlerModule } from "@nestjs/throttler"
+import { AdminModule } from "./admin/admin.module"
 import { AuthModule } from "./auth/auth.module"
 import { AccountLimitsModule } from "./common/account-throttler.guard"
 import { ClockModule } from "./common/clock"
@@ -28,6 +29,7 @@ import { RunsModule } from "./runs/runs.module"
     PlayerCoreModule,
     PlayerModule,
     RunsModule,
+    AdminModule,
     ThrottlerModule.forRoot([{ name: "default", ttl: 60_000, limit: 120 }]),
   ],
   controllers: [HealthController],

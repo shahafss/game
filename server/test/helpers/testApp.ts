@@ -31,6 +31,7 @@ export const TEST_CONFIG: AppConfig = {
   trustProxy: 1,
   rateLimitProfile: "default",
   devTools: false,
+  adminAccountIds: [],
   email: { mode: "console", resendApiKey: null, from: null },
 }
 
@@ -66,7 +67,7 @@ export interface TestApp {
    * Inserts an account with its starting player state and a session through the services and
    * returns a signed-in caller.
    */
-  createSession: (kind: AccountKind) => Promise<TestSession>
+  createSession: (kind: AccountKind, options?: { id?: string }) => Promise<TestSession>
   outbox: InMemoryEmailSender["outbox"]
   close: () => Promise<void>
 }
@@ -106,8 +107,11 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   const sessionsService = app.get(SessionsService)
   const accessTokens = app.get(AccessTokensService)
   const playerState = app.get(PlayerStateService)
-  const createSession = async (kind: AccountKind): Promise<TestSession> => {
-    const accountId = await insertAccount(testDb.db, kind, clock())
+  const createSession = async (
+    kind: AccountKind,
+    sessionOptions: { id?: string } = {}
+  ): Promise<TestSession> => {
+    const accountId = await insertAccount(testDb.db, kind, clock(), sessionOptions.id)
     // Every account has a player state from its creation (feature 007).
     await testDb.db.transaction((tx) => playerState.createInitial(tx, accountId))
     const { sessionId, refreshToken } = await sessionsService.create(accountId, kind)
