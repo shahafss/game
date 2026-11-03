@@ -9,6 +9,8 @@ import { gearDropChance, rollGearDrop } from "@/data/loot.rules"
 import { materialDropChance, rollScrollRank } from "@/data/materialDrops.rules"
 import { gearChanceShare } from "@/data/enemyBehaviour.rules"
 import type { EnemyArchetype } from "@/data/enemies.config"
+import { resolveDropPoint } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import type { Item } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 import type { MaterialCounts, MaterialDropScales, MaterialId } from "@/types/material"
@@ -133,6 +135,10 @@ export class GearDropSystem {
   private nextScrollDropIndex: number
   /** Set by startVictoryPull(): every grounded drop (also one that lands later) is pulled. */
   private victoryPullActive = false
+  // Feature 021 (FR-014): the stage's obstacle field; null = drops land where they are asked to.
+  private obstacles: ObstacleField | null = null
+  // Scratch output of resolveDropPoint: no allocation per drop.
+  private readonly dropPoint = { x: 0, y: 0 }
 
   constructor(scene: Phaser.Scene, options: GearDropSystemOptions) {
     this.player = options.player
@@ -419,7 +425,12 @@ export class GearDropSystem {
     const dropIndex = this.nextGearDropIndex++
     const drop = this.pool.acquire()
     if (!drop) return
-    drop.spawn(x, y, this.rollDropItem(dropIndex), { dropKind: "gear", dropIndex, stageTimeMs })
+    const point = this.resolvePoint(x, y)
+    drop.spawn(point.x, point.y, this.rollDropItem(dropIndex), {
+      dropKind: "gear",
+      dropIndex,
+      stageTimeMs,
+    })
   }
 
   /** Reconstructs a saved stone or Purity drop, keeping its identity (feature 011). */
@@ -436,7 +447,8 @@ export class GearDropSystem {
     const drop = this.pool.acquire()
     if (!drop) return
     const dropIndex = kind === "stone" ? this.nextStoneDropIndex++ : this.nextPurityDropIndex++
-    drop.spawn(x, y, null, { dropKind: kind, dropIndex, stageTimeMs })
+    const point = this.resolvePoint(x, y)
+    drop.spawn(point.x, point.y, null, { dropKind: kind, dropIndex, stageTimeMs })
   }
 
   /** Reconstructs a saved scroll drop, keeping its identity (feature 012). */
@@ -451,7 +463,12 @@ export class GearDropSystem {
   spawnNextScrollDropAt(x: number, y: number, stageTimeMs: number): void {
     const drop = this.pool.acquire()
     if (!drop) return
-    drop.spawn(x, y, null, { dropKind: "scroll", dropIndex: this.nextScrollDropIndex++, stageTimeMs })
+    const point = this.resolvePoint(x, y)
+    drop.spawn(point.x, point.y, null, {
+      dropKind: "scroll",
+      dropIndex: this.nextScrollDropIndex++,
+      stageTimeMs,
+    })
   }
 
   /**
@@ -461,7 +478,8 @@ export class GearDropSystem {
   spawnDebugItemAt(x: number, y: number, item: Item, stageTimeMs = 0): void {
     const drop = this.pool.acquire()
     if (!drop) return
-    drop.spawn(x, y, item, { dropKind: "debug", dropIndex: 0, stageTimeMs })
+    const point = this.resolvePoint(x, y)
+    drop.spawn(point.x, point.y, item, { dropKind: "debug", dropIndex: 0, stageTimeMs })
   }
 
   /**
@@ -485,9 +503,36 @@ export class GearDropSystem {
       this.worldMax,
       Math.max(this.worldMin, y + Math.sin(angle) * distance)
     )
+    // The landing point is resolved before the flight starts: a chest next to a rock never spills
+    // an item into it (feature 021, FR-014).
+    const landing = this.resolvePoint(landingX, landingY)
     drop.spawn(x, y, item, identity)
-    drop.startSpill(x, y, landingX, landingY, CHEST_SPILL_DURATION_MS)
+    drop.startSpill(x, y, landing.x, landing.y, CHEST_SPILL_DURATION_MS)
     return true
+  }
+
+  /** Takes the stage's obstacle field (RunScene; null for looks without obstacles). */
+  setObstacles(field: ObstacleField | null): void {
+    this.obstacles = field
+  }
+
+  /**
+   * Moves every alive drop out of the active obstacles (an arena that gives its obstacles back).
+   * A spilling drop is skipped: its tween would overwrite the move, and its landing point is
+   * already resolved.
+   */
+  resolveObstacles(): void {
+    const field = this.obstacles
+    if (field === null) return
+    const all = this.pool.all
+    const point = this.dropPoint
+    for (let i = 0; i < all.length; i++) {
+      const drop = all[i]
+      if (!drop.alive || drop.state === "spilling" || drop.state === "collected") continue
+      if (resolveDropPoint(field, drop.sprite.x, drop.sprite.y, point)) {
+        drop.moveTo(point.x, point.y)
+      }
+    }
   }
 
   /** Release all active drops (kills tweens, hides sprites). Called on teardown. */
@@ -564,7 +609,17 @@ export class GearDropSystem {
     // Slight random scatter so stacked drops are distinguishable
     const offsetX = (Math.random() - 0.5) * 24 // visual-only random
     const offsetY = (Math.random() - 0.5) * 24 // visual-only random
-    drop.spawn(x + offsetX, y + offsetY, item, identity)
+    const point = this.resolvePoint(x + offsetX, y + offsetY)
+    drop.spawn(point.x, point.y, item, identity)
+  }
+
+  /** The drop point after the obstacle push-out (the scratch point; the input with no field). */
+  private resolvePoint(x: number, y: number): { x: number; y: number } {
+    const point = this.dropPoint
+    point.x = x
+    point.y = y
+    if (this.obstacles !== null) resolveDropPoint(this.obstacles, x, y, point)
+    return point
   }
 }
 

@@ -16,6 +16,8 @@ import {
 } from "@/game/entities/playerAppearance"
 import { getAuraStep } from "@/styles/tokens"
 import { heroAuraStepFor } from "@/data/heroAura.rules"
+import { resolveMove } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
 
 const GLOW_TEXTURE_KEY = "glow_mask"
 /** Pixel size of the generated `glow_mask` texture (RunScene.buildGlowMaskTexture), used by the aura. */
@@ -85,6 +87,8 @@ export class Player {
   private currentWeaponType: WeaponType | undefined = undefined
   private hurtFlashMs = 0
   private readonly scene: Phaser.Scene
+  /** Scratch point `move` writes the obstacle-resolved position into (feature 021, no allocation). */
+  private readonly obstacleScratch = { x: 0, y: 0 }
 
   // ── Hit flash ────────────────────────────────────────────────────────────
   private hitFlashTimer: Phaser.Time.TimerEvent | null = null
@@ -169,13 +173,20 @@ export class Player {
    * Position update driven by the input vector. Clamps to world bounds
    * BEFORE writing to the container — the scene never touches x/y
    * directly, so this is the only place we reconcile movement.
+   *
+   * Feature 021: with an obstacle field the position is then resolved against it, on every call
+   * (also standing still), so a blink landing, a resume position or a returning obstacle never
+   * leaves the hero inside one. `null` or omitted behaves as before.
    */
   move(
     vector: { x: number; y: number },
     deltaMs: number,
     worldMin: number,
-    worldMax: number
+    worldMax: number,
+    obstacles: ObstacleField | null = null
   ): void {
+    const previousX = this.container.x
+    const previousY = this.container.y
     const moving = vector.x !== 0 || vector.y !== 0
 
     if (moving) {
@@ -192,6 +203,23 @@ export class Player {
       const maxBound = worldMax - BODY_RADIUS
       this.container.x = Phaser.Math.Clamp(candidateX, minBound, maxBound)
       this.container.y = Phaser.Math.Clamp(candidateY, minBound, maxBound)
+    }
+
+    if (obstacles) {
+      const resolved = this.obstacleScratch
+      const moved = resolveMove(
+        obstacles,
+        previousX,
+        previousY,
+        this.container.x,
+        this.container.y,
+        BODY_RADIUS,
+        resolved
+      )
+      if (moved) {
+        this.container.x = resolved.x
+        this.container.y = resolved.y
+      }
     }
 
     this.rig.setMovement(vector.x, vector.y)

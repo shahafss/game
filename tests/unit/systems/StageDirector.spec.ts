@@ -8,11 +8,16 @@ import { makeTestRng } from "../../helpers/runRandomFixture"
 import { compositionAt, MAX_BATCH, scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
 import { splitShare, swarmerOffsets } from "@/data/enemyBehaviour.rules"
 import { featuredEntries } from "@/data/featuredTypes.rules"
-import { SPLITTER_COPIES, SPLITTER_COPY_HP_SHARE, SWARMER_GROUP_MAX } from "@/data/enemyTypes.config"
+import {
+  SPLITTER_COPIES,
+  SPLITTER_COPY_HP_SHARE,
+  SWARMER_GROUP_MAX,
+} from "@/data/enemyTypes.config"
 import { scaleEnemyStats } from "@/data/enemies.config"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
 import { RING_RADIUS_PX, RUSH_SPACING_PX, SWARM_RADIUS_PX } from "@/data/eventShapes.rules"
+import { fitViewInsideWorld } from "@/data/spawnView.rules"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
 
@@ -99,7 +104,7 @@ const makeDirector = (opts: MakeOpts = {}) => {
       },
     }
   )
-  return { director, pool, onBossStart, onVictory, draws }
+  return { director, pool, onBossStart, onVictory, draws, scene }
 }
 
 const runFor = (director: StageDirector, totalMs: number, frameMs = FRAME_MS) => {
@@ -622,6 +627,108 @@ describe("StageDirector - timeline events", () => {
     runFor(director, 60_000, 1_000)
     expect(pool.acquire.mock.calls.length).toBe(acquired)
     expect(director.firedEventCount).toBe(upToBoss)
+  })
+})
+
+// Feature 020 T008 (research R6; FR-006, SC-005): a look with an edge grows the camera bounds, so
+// the raw camera view can reach past the field. The spawn paths use the view moved back inside the
+// field, which is what today's camera limits give. "Same random draws" below: two runs of the same
+// seeded director, one with the raw view past the edge and one with the fitted view.
+describe("StageDirector - spawn view fitted inside the field (feature 020)", () => {
+  const WORLD_MIN = -1_000
+  const WORLD_MAX = 1_000
+  const WORLD_PAD = 48
+  const timeline = stageTimeline(1, "normal")
+  const indexOfKind = (kind: string) => timeline.findIndex((event) => event.kind === kind)
+  type ViewStub = { left: number; right: number; top: number; bottom: number }
+  type SpawnPoint = { x: number; y: number }
+  /** The default stub view (800 x 600) moved so its right side is 64 px past the field. */
+  const PAST_RIGHT: ViewStub = { left: 264, right: 1_064, top: -300, bottom: 300 }
+  const FITTED: ViewStub = { left: 200, right: 1_000, top: -300, bottom: 300 }
+
+  const spawnPoints = (pool: ReturnType<typeof makeDirector>["pool"]): SpawnPoint[] =>
+    pool.acquire.mock.results
+      .filter((result) => result.value !== null)
+      .map((result) => result.value.spawn.mock.calls[0][0] as SpawnPoint)
+
+  /** Fires only event `eventIndex` with the camera view set first; returns the spawn points. */
+  const fireWithView = (eventIndex: number, view: ViewStub): SpawnPoint[] => {
+    const startMs = timeline[eventIndex].startMs
+    const { director, pool, scene } = makeDirector({
+      initialState: {
+        stageTimeMs: startMs - 8,
+        spawnedRegular: scheduledSpawnsBy(1, "normal", startMs + FRAME_MS),
+        firedEventCount: eventIndex,
+      },
+    })
+    Object.assign(scene.cameras.main.worldView, view)
+    director.update(FRAME_MS)
+    return spawnPoints(pool)
+  }
+
+  it("spawns a mini-boss at the same point as with the fitted view, inside the field", () => {
+    const index = indexOfKind("miniBoss")
+    const raw = fireWithView(index, PAST_RIGHT)
+    expect(raw.length).toBe(1)
+    expect(raw).toEqual(fireWithView(index, FITTED))
+    expect(raw[0].x).toBeLessThanOrEqual(WORLD_MAX - WORLD_PAD)
+  })
+
+  it("spawns the regular stream at the same points as with the fitted view", () => {
+    const stream = (view: ViewStub): SpawnPoint[] => {
+      const { director, pool, scene } = makeDirector()
+      Object.assign(scene.cameras.main.worldView, view)
+      runFor(director, 3_000)
+      return spawnPoints(pool)
+    }
+    const raw = stream(PAST_RIGHT)
+    expect(raw.length).toBeGreaterThan(0)
+    expect(raw).toEqual(stream(FITTED))
+    for (const point of raw) expect(point.x).toBeLessThanOrEqual(WORLD_MAX - WORLD_PAD)
+  })
+
+  it("places a rush from the fitted view", () => {
+    const index = indexOfKind("rush")
+    const raw = fireWithView(index, PAST_RIGHT)
+    expect(raw.length).toBe(timeline[index].count)
+    expect(raw).toEqual(fireWithView(index, FITTED))
+  })
+
+  it("places a swarm from the fitted view", () => {
+    const index = indexOfKind("swarm")
+    const raw = fireWithView(index, PAST_RIGHT)
+    expect(raw.length).toBe(timeline[index].count)
+    expect(raw).toEqual(fireWithView(index, FITTED))
+  })
+
+  // T014 (FR-020): the fitted view is written into one scratch rect, never a new object per spawn.
+  it("reuses the same spawnView object for 100 edge spawns", () => {
+    const { director, scene } = makeDirector()
+    Object.assign(scene.cameras.main.worldView, PAST_RIGHT)
+    const internals = director as unknown as {
+      spawnView: ViewStub
+      fittedWorldView: () => ViewStub
+      pickEdgeSpawnPoint: (out: SpawnPoint) => void
+    }
+    const scratchView = internals.spawnView
+    const out: SpawnPoint = { x: 0, y: 0 }
+
+    for (let spawn = 0; spawn < 100; spawn++) {
+      internals.pickEdgeSpawnPoint(out)
+      expect(internals.spawnView).toBe(scratchView)
+      expect(internals.fittedWorldView()).toBe(scratchView)
+      expect(out.x).toBeLessThanOrEqual(WORLD_MAX - WORLD_PAD)
+    }
+    // The fitted view is the moved copy; the camera's own view is left as it was
+    expect(scratchView).toEqual(FITTED)
+    // feature 020: Phase D feedback: the stub view also carries x/y/width/height now
+    expect(scene.cameras.main.worldView).toMatchObject(PAST_RIGHT)
+  })
+
+  it("fits a view that lies inside the field to itself (today's results are unchanged)", () => {
+    const inside: ViewStub = { left: -400, right: 400, top: -300, bottom: 300 }
+    const out: ViewStub = { left: 0, top: 0, right: 0, bottom: 0 }
+    expect(fitViewInsideWorld(inside, WORLD_MIN, WORLD_MAX, out)).toEqual(inside)
   })
 })
 

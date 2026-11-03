@@ -107,6 +107,23 @@ describe("DevControls", () => {
     expect(button.text()).toContain("ON")
   })
 
+  // feature 021 T019: the obstacle outline toggle (DEV panel only)
+  it("sends the obstacle outline toggle with the new visibility and shows ON", async () => {
+    const panel = await mountPanel()
+    const outlineSpy = spyOnBridge("cmd:debug-obstacle-outlines")
+    const button = panel.get('[data-testid="dev-obstacle-outlines"]')
+    expect(button.text()).not.toContain("ON")
+
+    await button.trigger("click")
+    expect(outlineSpy).toHaveBeenLastCalledWith({ visible: true })
+    expect(button.text()).toContain("ON")
+
+    await button.trigger("click")
+    expect(outlineSpy).toHaveBeenLastCalledWith({ visible: false })
+    expect(outlineSpy).toHaveBeenCalledTimes(2)
+    expect(button.text()).not.toContain("ON")
+  })
+
   // feature 017: US5 death (T028): a button next to Invulnerable sets the hero's HP to 0
   it("sends the kill hero command from a button next to Invulnerable", async () => {
     const panel = await mountPanel()
@@ -181,6 +198,17 @@ describe("DevControls", () => {
 
     expect(panel.get('[data-testid="dev-speed"]').text()).toContain("×1")
     expect(panel.get('[data-testid="dev-invulnerable"]').text()).not.toContain("ON")
+  })
+
+  // A new run builds new obstacles with the outlines off, so the shown state resets too.
+  it("resets the shown outline state on run:started", async () => {
+    const panel = await mountPanel()
+    await panel.get('[data-testid="dev-obstacle-outlines"]').trigger("click")
+
+    phaserBridge.emit("run:started", {})
+    await nextTick()
+
+    expect(panel.get('[data-testid="dev-obstacle-outlines"]').text()).not.toContain("ON")
   })
 
   // ─── Feature 016 T028 (research R13; contracts/bridge-ui.md; FR-027, FR-028) ───────────────────

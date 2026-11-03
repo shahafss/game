@@ -5,6 +5,9 @@ import type { EnemyPool as EnemyPoolType } from "@/game/pools/EnemyPool"
 import type { Enemy as EnemyType } from "@/game/entities/Enemy"
 import { ARCHETYPE_MASS } from "@/data/crowd.config"
 import { DevTimings } from "@/game/systems/DevTimings"
+import { createObstacleField, isInsideObstacle } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
+import type { ObstaclePiece } from "@/types/stageLooks"
 
 // Feature 015 T024 (research R10; FR-024..FR-027): the pool fills the crowd buffers from the alive
 // enemies once per frame, runs computeSeparation once and hands each enemy its push.
@@ -318,5 +321,239 @@ describe("EnemyPool ability listener (feature 016)", () => {
     pool.setAbilityListener(listener)
     pool.update(10_000, 0, 0)
     expect(listener).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 021 T010 (FR-006, FR-013; contracts/obstacles-in-run.md "Movement"; research R4): the
+// POST_UPDATE pass that keeps every enemy outside the obstacles.
+describe("EnemyPool.resolveObstacles (feature 021)", () => {
+  const piece = (halfWidth: number, halfHeight: number, cornerRadius: number): ObstaclePiece => ({
+    frame: "test",
+    weight: 1,
+    shape: { offsetX: 0, offsetY: 0, halfWidth, halfHeight, cornerRadius },
+  })
+  const fieldOfOne = (rock: ObstaclePiece): ObstacleField =>
+    createObstacleField([{ x: 0, y: 0, pieceIndex: 0, flipX: false }], [rock])
+
+  const ROCK = piece(20, 15, 4)
+  const STUMP = piece(10, 30, 4)
+
+  const spawnEnemy = (
+    pool: EnemyPoolType,
+    x: number,
+    y: number,
+    archetype: "grunt" | "brute" = "grunt"
+  ) => {
+    const enemy = pool.acquire()
+    if (!enemy) throw new Error("pool full")
+    enemy.spawn({
+      archetypeId: archetype,
+      x,
+      y,
+      hp: 5,
+      damage: 1,
+      moveSpeed: 60,
+      xpValue: 1,
+      goldValue: 1,
+    })
+    return enemy
+  }
+
+  it("moves an alive enemy overlapping a rock to just outside it by its bodyRadius", () => {
+    const pool = makePool(4)
+    const field = fieldOfOne(ROCK)
+    const enemy = spawnEnemy(pool, 2, 1)
+
+    pool.resolveObstacles(field, 0, 400)
+
+    expect(isInsideObstacle(field, enemy.sprite.x, enemy.sprite.y, enemy.bodyRadius)).toBe(false)
+    // Out through the nearest side (the top or bottom), exactly corner radius + body radius away.
+    expect(Math.abs(enemy.sprite.y)).toBeCloseTo(11 + 4 + enemy.bodyRadius, 3)
+    expect(enemy.resolvedX).toBe(enemy.sprite.x)
+    expect(enemy.resolvedY).toBe(enemy.sprite.y)
+  })
+
+  it("does the same for an elite, with its larger radius", () => {
+    const pool = makePool(4)
+    const field = fieldOfOne(ROCK)
+    const enemy = spawnEnemy(pool, 2, 1, "brute")
+    enemy.isElite = true
+
+    pool.resolveObstacles(field, 0, 400)
+
+    expect(isInsideObstacle(field, enemy.sprite.x, enemy.sprite.y, enemy.bodyRadius)).toBe(false)
+    expect(Math.abs(enemy.sprite.y)).toBeCloseTo(11 + 4 + enemy.bodyRadius, 3)
+  })
+
+  it("ends a 40 px step across a thin rock before it, never on the far side", () => {
+    const pool = makePool(4)
+    const field = fieldOfOne(STUMP)
+    const enemy = spawnEnemy(pool, -30, 0)
+    // Whatever moved it this frame (chase, push, knockback) left it past the rock's centre.
+    enemy.sprite.setPosition(10, 0)
+
+    pool.resolveObstacles(field, 0, 400)
+
+    // The steer (R14 step 6) runs along the edge from the step's start, so the enemy stays before
+    // the rock (x < 0, outside it) and moves down by the step length towards the hero.
+    expect(enemy.sprite.x).toBeLessThan(0)
+    expect(isInsideObstacle(field, enemy.sprite.x, enemy.sprite.y, enemy.bodyRadius)).toBe(false)
+    expect(enemy.sprite.y).toBeCloseTo(40, 3)
+    expect(enemy.resolvedX).toBe(enemy.sprite.x)
+  })
+
+  it("leaves enemies outside untouched and records their position", () => {
+    const pool = makePool(4)
+    const field = fieldOfOne(ROCK)
+    const enemy = spawnEnemy(pool, 200, 100)
+    const setPositionCalls = (enemy.sprite.setPosition as ReturnType<typeof vi.fn>).mock.calls
+      .length
+    enemy.sprite.setPosition(205, 101)
+
+    pool.resolveObstacles(field, 0, 400)
+
+    expect(enemy.sprite.x).toBe(205)
+    expect(enemy.sprite.y).toBe(101)
+    expect(enemy.resolvedX).toBe(205)
+    expect(enemy.resolvedY).toBe(101)
+    expect((enemy.sprite.setPosition as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      setPositionCalls + 1
+    )
+  })
+
+  it("skips dying and released enemies", () => {
+    const pool = makePool(4)
+    const field = fieldOfOne(ROCK)
+    const dying = spawnEnemy(pool, 2, 1)
+    const released = spawnEnemy(pool, 3, 1)
+    // After both spawns: a not-alive slot counts as free for the pool.
+    dying.alive = false
+    dying.isDying = true
+    pool.release(released)
+    released.sprite.setPosition(3, 1)
+
+    pool.resolveObstacles(field, 0, 400)
+
+    expect(dying.sprite.x).toBe(2)
+    expect(dying.sprite.y).toBe(1)
+    expect(released.sprite.x).toBe(3)
+    expect(released.sprite.y).toBe(1)
+  })
+
+  it("creates nothing", () => {
+    const sprite = vi.fn(() => makeSprite())
+    const group = vi.fn(() => ({ add: vi.fn() }))
+    const scene = { physics: { add: { sprite, group } } }
+    const pool = new EnemyPool(scene as unknown as Phaser.Scene, 4, CAMERA)
+    const field = fieldOfOne(ROCK)
+    spawnEnemy(pool, 2, 1)
+    const spritesBefore = sprite.mock.calls.length
+    const groupsBefore = group.mock.calls.length
+
+    pool.resolveObstacles(field, 0, 400)
+
+    expect(sprite.mock.calls.length).toBe(spritesBefore)
+    expect(group.mock.calls.length).toBe(groupsBefore)
+  })
+
+  // Feature 021 T026 (FR-006; research R14): an enemy that meets a rock head-on steers along it.
+  describe("steering", () => {
+    const placeAndMove = (pool: EnemyPoolType, fromX: number, toX: number, toY: number) => {
+      const enemy = spawnEnemy(pool, fromX, -27)
+      enemy.sprite.setPosition(toX, toY)
+      return enemy
+    }
+
+    it("steers a head-on enemy along the edge, towards the hero's side", () => {
+      const pool = makePool(4)
+      const field = fieldOfOne(ROCK)
+      const enemy = spawnEnemy(pool, 0, 0)
+      const rest = enemy.bodyRadius + 4 + 11
+      // The enemy rests on the rock's top, then the chase step pushes straight down into it.
+      enemy.resolvedX = 0
+      enemy.resolvedY = -rest
+      enemy.sprite.setPosition(0, -rest + 2)
+
+      pool.resolveObstacles(field, -60, 400)
+
+      expect(enemy.steerSide).toBe(-1)
+      expect(enemy.sprite.x).toBeCloseTo(-2, 2)
+      expect(enemy.sprite.y).toBeCloseTo(-rest, 2)
+      expect(enemy.resolvedX).toBe(enemy.sprite.x)
+      expect(enemy.resolvedY).toBe(enemy.sprite.y)
+      expect(isInsideObstacle(field, enemy.sprite.x, enemy.sprite.y, enemy.bodyRadius)).toBe(false)
+    })
+
+    it("keeps its side across frames while in contact, while the hero is within the slack", () => {
+      const pool = makePool(4)
+      const field = fieldOfOne(ROCK)
+      const enemy = spawnEnemy(pool, 0, 0)
+      const rest = enemy.bodyRadius + 4 + 11
+      enemy.resolvedX = 0
+      enemy.resolvedY = -rest
+      enemy.sprite.setPosition(0, -rest + 2)
+      pool.resolveObstacles(field, -60, 400)
+      expect(enemy.steerSide).toBe(-1)
+
+      enemy.sprite.setPosition(enemy.resolvedX, enemy.resolvedY + 2)
+      pool.resolveObstacles(field, 15, 400)
+
+      expect(enemy.steerSide).toBe(-1)
+      expect(enemy.sprite.x).toBeCloseTo(-4, 2)
+    })
+
+    it("resets the side when the move touches nothing, and at spawn", () => {
+      const pool = makePool(4)
+      const field = fieldOfOne(ROCK)
+      const enemy = spawnEnemy(pool, 200, 100)
+      enemy.steerSide = 1
+      enemy.sprite.setPosition(203, 100)
+
+      pool.resolveObstacles(field, 0, 400)
+
+      expect(enemy.steerSide).toBe(0)
+      enemy.steerSide = -1
+      enemy.spawn({
+        archetypeId: "grunt",
+        x: 300,
+        y: 300,
+        hp: 5,
+        damage: 1,
+        moveSpeed: 60,
+        xpValue: 1,
+        goldValue: 1,
+      })
+      expect(enemy.steerSide).toBe(0)
+    })
+
+    it("never moves an enemy further than its chase step in a frame", () => {
+      const pool = makePool(4)
+      const field = fieldOfOne(ROCK)
+      const enemy = spawnEnemy(pool, 0, 0)
+      const rest = enemy.bodyRadius + 4 + 11
+      // A 45 degree press into the top-right corner region: it slides and steers within one step.
+      enemy.resolvedX = 12
+      enemy.resolvedY = -rest
+      enemy.sprite.setPosition(12 + 1.5, -rest + 1.5)
+      const step = Math.hypot(1.5, 1.5)
+
+      pool.resolveObstacles(field, 0, 400)
+
+      const moved = Math.hypot(enemy.sprite.x - 12, enemy.sprite.y + rest)
+      expect(moved).toBeLessThanOrEqual(step + 0.05)
+      expect(isInsideObstacle(field, enemy.sprite.x, enemy.sprite.y, enemy.bodyRadius)).toBe(false)
+    })
+
+    it("leaves a far enemy untouched and creates nothing", () => {
+      const pool = makePool(4)
+      const field = fieldOfOne(ROCK)
+      const enemy = placeAndMove(pool, 500, 503, -27)
+
+      pool.resolveObstacles(field, 0, 400)
+
+      expect(enemy.sprite.x).toBe(503)
+      expect(enemy.sprite.y).toBe(-27)
+      expect(enemy.steerSide).toBe(0)
+    })
   })
 })

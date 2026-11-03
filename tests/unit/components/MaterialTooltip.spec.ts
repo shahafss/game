@@ -87,6 +87,7 @@ describe("MaterialTooltip", () => {
 
 // Feature 012 T018 (FR-005b): a scroll tooltip lists the rank odds of the stage selected in the
 // lobby; the figures are whole percents at 10% and above and one decimal below 10%.
+// feature 020: theme arc (stage 1 is now named Sunlit Meadow; the odds are unchanged).
 describe("MaterialTooltip rank odds", () => {
   const ODDS_SELECTOR = '[data-testid="material-tooltip"] [data-testid="material-rank-odds"]'
   const oddsText = (): string | null => document.body.querySelector(ODDS_SELECTOR)?.textContent ?? null
@@ -97,7 +98,7 @@ describe("MaterialTooltip rank odds", () => {
       mountTooltip(material, 1, 1)
 
       expect(oddsText()).toBe(
-        "On Cursed Crypt: Low 85% · Medium 11% · High 3.5% · Highest 0.5%"
+        "On Sunlit Meadow: Low 85% · Medium 11% · High 3.5% · Highest 0.5%"
       )
     }
   )

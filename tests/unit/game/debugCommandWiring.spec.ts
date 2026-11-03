@@ -23,6 +23,7 @@ type WiringProbe = {
     jumpTo: ReturnType<typeof vi.fn>
     phase: string
   }
+  stageLook: { setShapeOutlines: ReturnType<typeof vi.fn> } | null
   wireCommands: () => void
   shutdown: () => void
 }
@@ -46,6 +47,7 @@ const createProbe = (): WiringProbe => {
     jumpTo: vi.fn(),
     phase: "playing",
   }
+  scene.stageLook = { setShapeOutlines: vi.fn() }
   return scene
 }
 
@@ -334,6 +336,49 @@ describe("RunScene cmd:debug-kill-hero wiring", () => {
 
     expect(scene.player.hp).toBe(100)
     expect(scene.emitHpNow).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 021 T019 (contracts/obstacles-in-run.md "StageObstacles"): the DEV outline toggle.
+describe("RunScene cmd:debug-obstacle-outlines wiring", () => {
+  it("reaches the stage look under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })
+    expect(scene.stageLook?.setShapeOutlines).toHaveBeenLastCalledWith(true)
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: false })
+    expect(scene.stageLook?.setShapeOutlines).toHaveBeenLastCalledWith(false)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })
+    expect(scene.stageLook?.setShapeOutlines).toHaveBeenCalledTimes(2)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })
+
+    expect(scene.stageLook?.setShapeOutlines).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("does not throw without a stage look", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.stageLook = null
+    scene.wireCommands()
+
+    expect(() => phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })).not.toThrow()
     scene.unsubs.forEach((unsubscribe) => unsubscribe())
   })
 })

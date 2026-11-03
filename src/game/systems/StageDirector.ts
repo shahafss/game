@@ -20,6 +20,8 @@ import { splitterCopyStats, swarmerOffsets } from "@/data/enemyBehaviour.rules"
 import { SWARMER_GROUP_MAX } from "@/data/enemyTypes.config"
 import { featuredEntries, forcedTypeAt } from "@/data/featuredTypes.rules"
 import { ringPositions, rushPositions, swarmPositions } from "@/data/eventShapes.rules"
+import type { ViewRect } from "@/data/eventShapes.rules"
+import { fitViewInsideWorld } from "@/data/spawnView.rules"
 import { stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
 import type { TimelineEvent } from "@/data/timeline.rules"
@@ -101,6 +103,9 @@ export class StageDirector {
   // Reused scratch objects (no allocation per spawn or per event).
   private readonly spawnPoint = { x: 0, y: 0 }
   private readonly eventHeading = { x: 0, y: 0 }
+  // The camera view moved back inside the field (feature 020): the spawn geometry stays what the
+  // field-sized camera limits give, although a look's edge lets the camera reach past the field.
+  private readonly spawnView: ViewRect = { left: 0, top: 0, right: 0, bottom: 0 }
   private readonly eventX: Float32Array
   private readonly eventY: Float32Array
   // Offsets of one swarmer group, written by swarmerOffsets (preallocated for the largest group).
@@ -339,7 +344,7 @@ export class StageDirector {
     const fitting = Math.min(event.count, this.enemies.freeSlots())
     if (fitting <= 0) return
 
-    const view = this.scene.cameras.main.worldView
+    const view = this.fittedWorldView()
     const heroX = this.player.container.x
     const heroY = this.player.container.y
     const isRush = event.kind === "rush"
@@ -481,12 +486,22 @@ export class StageDirector {
     phaserBridge.emit("run:stage-clock", { stageTimeMs: secondMs, display, bossIndex })
   }
 
+  /** The camera's world view moved back inside the field; the shared scratch rect (no allocation). */
+  private fittedWorldView(): ViewRect {
+    return fitViewInsideWorld(
+      this.scene.cameras.main.worldView,
+      this.worldMin,
+      this.worldMax,
+      this.spawnView
+    )
+  }
+
   /**
    * Picks a position just outside the current camera viewport, clamped to world bounds and pushed
    * at least MIN_SPAWN_DIST away from the player. Writes into `out`.
    */
   private pickEdgeSpawnPoint(out: { x: number; y: number }): void {
-    const view = this.scene.cameras.main.worldView
+    const view = this.fittedWorldView()
     const left = view.left - VIEW_MARGIN
     const right = view.right + VIEW_MARGIN
     const top = view.top - VIEW_MARGIN

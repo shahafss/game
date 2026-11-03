@@ -6,6 +6,8 @@ import { ARCHETYPE_MASS, HOLD_ENABLED, SEPARATION_SPACING } from "@/data/crowd.c
 import { computeSeparation, createCrowdBuffers } from "@/data/crowdSeparation.rules"
 import type { CrowdBuffers } from "@/data/crowdSeparation.rules"
 import { bomberStep, shamanFireStep } from "@/data/enemyBehaviour.rules"
+import { resolveMove, steerAroundObstacles } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import type { ShieldArcPool } from "@/game/pools/ShieldArcPool"
 import type { DevTimings } from "@/game/systems/DevTimings"
 
@@ -38,6 +40,9 @@ export class EnemyPool {
   private abilityListener: EnemyAbilityListener | null = null
   /** DEV only (T041): where the pool records its timings; null outside the DEV panel. */
   private devTimings: DevTimings | null = null
+  /** Scratch point of `resolveObstacles` (feature 021, no allocation). */
+  private readonly obstacleScratch = { x: 0, y: 0 }
+  private readonly steerScratch = { x: 0, y: 0 }
 
   /**
    * `camera` gives the view rectangle of the separation grid; without one (or with `spacing` 0)
@@ -204,6 +209,63 @@ export class EnemyPool {
       }
     } else if (bomberStep(enemy.bomber, distSq, deltaMs, enemy.isFrozen) === "blast") {
       this.abilityListener?.(enemy, "blast")
+    }
+  }
+
+  /**
+   * Feature 021 (FR-006, FR-013; research R4): moves every alive enemy out of the obstacles. Runs
+   * once per frame after the physics step wrote the bodies back, so whatever moved an enemy (chase,
+   * crowd push, knockback, charge, spawn, split copy, restore) it is outside every obstacle when
+   * drawn. The move from the last resolved position is cut into short steps by `resolveMove`.
+   * An enemy `resolveMove` moved (it pressed into an obstacle) gets the lost part of its step back
+   * as motion along the edge (`steerAroundObstacles`, research R14), towards the side nearer the
+   * hero `(heroX, heroY)` and then the side it kept (`Enemy.steerSide`); out of contact the side is
+   * reset. Dying enemies are left alone. Allocates nothing.
+   */
+  resolveObstacles(field: ObstacleField, heroX: number, heroY: number): void {
+    const all = this.pool.all
+    const resolved = this.obstacleScratch
+    const steered = this.steerScratch
+    for (let i = 0; i < all.length; i++) {
+      const enemy = all[i]
+      if (!enemy.alive || enemy.isDying) continue
+      const sprite = enemy.sprite
+      const wantedX = sprite.x
+      const wantedY = sprite.y
+      if (
+        resolveMove(
+          field,
+          enemy.resolvedX,
+          enemy.resolvedY,
+          wantedX,
+          wantedY,
+          enemy.bodyRadius,
+          resolved
+        )
+      ) {
+        // The obstacle took part of the step: give it back as motion along the edge (research R14).
+        // The rule applies the step budget itself, so steering never speeds an enemy up.
+        const side = steerAroundObstacles(
+          field,
+          enemy.resolvedX,
+          enemy.resolvedY,
+          resolved.x,
+          resolved.y,
+          wantedX,
+          wantedY,
+          enemy.bodyRadius,
+          heroX,
+          heroY,
+          enemy.steerSide,
+          steered
+        )
+        enemy.steerSide = side
+        sprite.setPosition(steered.x, steered.y)
+      } else {
+        enemy.steerSide = 0
+      }
+      enemy.resolvedX = sprite.x
+      enemy.resolvedY = sprite.y
     }
   }
 

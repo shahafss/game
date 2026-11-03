@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:phone": "node scripts/dev-phone.mjs",
     "build": "vue-tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint src tests scripts",
@@ -19,6 +20,7 @@
     "typecheck:cypress": "tsc -p cypress/tsconfig.json --noEmit",
     "hero-art:build": "node scripts/hero-art/build.ts",
     "effect-art:build": "node scripts/effect-art/build.ts",
+    "stage-art:build": "node scripts/stage-art/build.ts",
     "verify:server": "npm --prefix server run verify",
     "test:e2e": "cypress open",
     "test:e2e:ci": "start-server-and-test dev http://localhost:5173 'cypress run'",

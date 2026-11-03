@@ -37,9 +37,12 @@ import { DevTimings } from "@/game/systems/DevTimings"
 import { DevCombatStats } from "@/game/systems/DevCombatStats"
 import type { BridgeEventMap } from "@/types/events"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
+import { StageLookSystem } from "@/game/systems/StageLookSystem"
 import { goldForKill } from "@/data/loot.rules"
 import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
+import { FALLBACK_LOOK, resolveStageLook } from "@/data/stageLayout.rules"
 import { ARENA_RADIUS_PX, bossSpawnPoint } from "@/data/arena.rules"
+import { pushOutOfObstacles } from "@/data/obstacleCollision.rules"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type { MidRunSnapshot, EnemySnapshot, LootCollectedCallback } from "@/types/save"
 import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
@@ -71,8 +74,15 @@ import {
 
 // ─── Effects art (feature 018): the atlas URLs, resolved by Vite at build time ──
 import { EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS } from "@/game/effects/effectAssets"
+import {
+  STAGE_ART_URLS,
+  stageEdgeKey,
+  stageGroundKey,
+  stagePropsKey,
+} from "@/game/stageArt/stageArtAssets"
 
 import { DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
+import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 
 // ─── Orc sprite-sheet URLs (resolved by Vite at build time) ──────────────────
 import orcWalkFront from "@/assets/enemies/orc/Front - Walking.png"
@@ -104,15 +114,12 @@ interface RunSceneData {
  * played then, and every run restarts the scene with its own seed.
  */
 
-const WORLD_HALF = 1500
-const WORLD_MIN = -WORLD_HALF
-const WORLD_MAX = WORLD_HALF
-const WORLD_SIZE = WORLD_HALF * 2
+const WORLD_MIN = WORLD_MIN_PX
+const WORLD_MAX = WORLD_MAX_PX
+const WORLD_SIZE = WORLD_SIZE_PX
 /** The input of the dying hero: none (the Died clip plays in place). */
 const NO_MOVEMENT = Object.freeze({ x: 0, y: 0 })
 
-const TILE_SIZE = 64
-const TILE_TEXTURE_KEY = "tile_stone"
 const PARTICLE_TEXTURE_KEY = "fx_particle"
 const GLOW_TEXTURE_KEY = "glow_mask"
 const GLOW_TEXTURE_SIZE = 64
@@ -136,10 +143,6 @@ const COMBAT_STATS_EMIT_INTERVAL_MS = 500
 // gating is done by Enemy.hasDealtDamageThisCycle so all surrounding orcs
 // can still deal damage independently within their own animation cycles.
 const PLAYER_HURT_COOLDOWN_MS = 50
-
-const COLOR_BORDER = 0x6b5e4b
-const COLOR_BORDER_RIM = 0xe0b45a
-const BORDER_THICKNESS = 32
 
 /** How far inside the arena wall a boss centre stays (the boss sprite is large). */
 const BOSS_ARENA_MARGIN_PX = 60
@@ -176,8 +179,9 @@ const HEARTBEAT_INTERVAL_MS = 3000
 export class RunScene extends Phaser.Scene {
   private player!: Player
   private input$!: InputAdapter
-  private ground!: Phaser.GameObjects.TileSprite
-  private worldBorder!: Phaser.GameObjects.Graphics
+  // The ground, edge and decoration of the stage (feature 020). Always called with `?.`, so the
+  // prototype probes of the tests that have no stage look keep working.
+  private stageLook: StageLookSystem | null = null
 
   private enemies!: EnemyPool
   // Feature 016: the shieldbearer arc images (their display objects die with the scene).
@@ -301,6 +305,24 @@ export class RunScene extends Phaser.Scene {
       this.load.atlas(EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS.image, EFFECTS_ATLAS_URLS.json)
     }
 
+    // Stage look art (feature 020): the ground, the edge and the props atlas of the starting
+    // stage's look, only when that look has art and the files are not cached. A stage of a look
+    // without art and the cold boot (no stage yet) load nothing (SC-004).
+    if (this.currentStageId) {
+      const look = resolveStageLook(this.stageNumber)
+      const urls = look.art ? STAGE_ART_URLS[look.lookId] : undefined
+      if (urls) {
+        const groundKey = stageGroundKey(look.lookId)
+        const edgeKey = stageEdgeKey(look.lookId)
+        const propsKey = stagePropsKey(look.lookId)
+        if (!this.textures.exists(groundKey)) this.load.image(groundKey, urls.ground)
+        if (!this.textures.exists(edgeKey)) this.load.image(edgeKey, urls.edge)
+        if (!this.textures.exists(propsKey)) {
+          this.load.atlas(propsKey, urls.propsImage, urls.propsJson)
+        }
+      }
+    }
+
     // The held weapons are the game's item PNGs (research R17)
     for (const weaponId of ["sword", "bow", "staff"] as const) {
       const key = weaponTextureKey(weaponId)
@@ -385,19 +407,16 @@ export class RunScene extends Phaser.Scene {
     this.debugInvulnerable = false
     this.applyDebugSpeed(1)
 
-    this.buildTileTexture()
     this.buildParticleTexture()
     this.buildGlowMaskTexture()
     this.registerOrcAnimations()
-    this.buildBackground()
-    this.buildWorldBorder()
+    this.setupStageLook()
 
     const loadout = this.readLoadout()
     this.player = new Player(this, 0, 0, loadout.stats, loadout.heroId)
     this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
 
     const cam = this.cameras.main
-    cam.setBounds(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE)
     // startFollow must be called after the player container exists.
     cam.startFollow(this.player.container, true, 0.15, 0.15)
     cam.centerOn(0, 0)
@@ -619,6 +638,10 @@ export class RunScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.shutdown, this)
     this.events.once(Phaser.Scenes.Events.DESTROY, this.shutdown, this)
 
+    // Feature 021: the obstacle field reaches every consumer before beginRun() (which may restore
+    // a resumed fight).
+    this.wireObstacles()
+
     // If this (re)boot carried stage data, begin the run immediately.
     // Otherwise we're on the initial cold boot and sit idle in the lobby.
     if (this.shouldAutoStart) {
@@ -659,6 +682,17 @@ export class RunScene extends Phaser.Scene {
       // Put the hero back where the run was saved, before loot is hydrated and before the first
       // heartbeat. The body follows the container on the next physics step.
       const resumePosition = resolveResumePosition(resume.heroPosition, WORLD_MIN, WORLD_MAX)
+      // Feature 021: a hero saved inside a rock (a changed layout) starts on its outside.
+      const obstacles = this.stageLook?.obstacles ?? null
+      if (obstacles !== null) {
+        pushOutOfObstacles(
+          obstacles,
+          resumePosition.x,
+          resumePosition.y,
+          PLAYER_BODY_RADIUS,
+          resumePosition
+        )
+      }
       this.player.container.setPosition(resumePosition.x, resumePosition.y)
       // Start the camera on the restored hero too, so it does not lerp in from the map centre and
       // SpawnDirector places off-screen spawns relative to the right view.
@@ -1021,6 +1055,12 @@ export class RunScene extends Phaser.Scene {
         this.specialSkills.emitCooldownNow()
       })
       this.unsubs.push(unsubDebugEmitCooldown)
+
+      // Feature 021 T019: outlines of the blocking obstacle shapes (tuning by eye).
+      const unsubDebugObstacleOutlines = phaserBridge.on("cmd:debug-obstacle-outlines", (event) => {
+        this.stageLook?.setShapeOutlines(event.visible)
+      })
+      this.unsubs.push(unsubDebugObstacleOutlines)
     }
   }
 
@@ -1125,7 +1165,13 @@ export class RunScene extends Phaser.Scene {
     const effectiveDelta = simDelta * this.specialSkills.timeScale
 
     const vector = this.input$.readVector(this.vectorScratch)
-    this.player.move(vector, effectiveDelta, WORLD_MIN, WORLD_MAX)
+    this.player.move(
+      vector,
+      effectiveDelta,
+      WORLD_MIN,
+      WORLD_MAX,
+      this.stageLook?.obstacles ?? null
+    )
     this.arena.constrain(this.player, this.bossDir.allBosses)
 
     const playerPos = this.player.getWorldPosition()
@@ -1146,6 +1192,7 @@ export class RunScene extends Phaser.Scene {
     this.bossDir.update(effectiveDelta)
     this.arena.constrain(this.player, this.bossDir.allBosses)
     this.stageDir.update(effectiveDelta)
+    this.stageLook?.update(effectiveDelta)
 
     if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= simDelta
     tickTouchWindow(this.touchWindow, simDelta)
@@ -1189,7 +1236,7 @@ export class RunScene extends Phaser.Scene {
    * the dying phase uses the raw delta anyway. The scene pauses once the clip has ended.
    */
   private updateDying(delta: number): void {
-    this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX)
+    this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
     // Beams in flight at the hero's death finish instead of freezing (feature 018)
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
@@ -1205,12 +1252,13 @@ export class RunScene extends Phaser.Scene {
    */
   private updateVictoryCollect(delta: number): void {
     const vector = this.input$.readVector(this.vectorScratch)
-    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX)
+    this.player.move(vector, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
 
     this.gearDrops.update(delta)
     this.bossDir.update(delta)
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
+    this.stageLook?.update(delta)
     // The final boss's kills and gold still reach the HUD (FR-032).
     this.tickRunCounters(delta)
     this.victoryCollector.update(delta)
@@ -1923,68 +1971,76 @@ export class RunScene extends Phaser.Scene {
     }
   }
 
-  // ─── Background / border builders ────────────────────────────────────────
+  // ─── Obstacles (feature 021) ──────────────────────────────────────────────
 
-  private buildTileTexture(): void {
-    if (this.textures.exists(TILE_TEXTURE_KEY)) return
-    const g = this.make.graphics({ x: 0, y: 0 }, false)
+  /**
+   * Hands the stage's obstacle field to the systems that take it and adds the one POST_UPDATE
+   * listener that keeps enemies out of it. Runs once in create(), after the systems exist and
+   * before beginRun(). With no field (fallback look, cold boot, looks without
+   * obstacles) nothing is added and every system keeps its null field: behaviour as before
+   * (FR-020). The teardown is pushed to `unsubs`, so shutdown() undoes it.
+   */
+  private wireObstacles(): void {
+    const field = this.stageLook?.obstacles ?? null
+    this.specialSkills.setObstacles(field)
+    this.xpSystem.setObstacles(field)
+    this.bossDir.setObstacles(field)
+    this.gearDrops.setObstacles(field)
+    const onObstaclesReturned = (): void => this.pushLootOutOfObstacles()
+    this.arena.setObstacleLink(this.stageLook?.arenaLink ?? null, onObstaclesReturned)
+    if (field === null) return
 
-    g.fillStyle(0x2a1d10, 1)
-    g.fillRect(0, 0, TILE_SIZE, TILE_SIZE)
-    g.fillStyle(0x3a2a18, 1)
-    g.fillRect(0, 0, TILE_SIZE, TILE_SIZE / 2)
-
-    g.fillStyle(0x4e5b2c, 1)
-    for (let i = 0; i < 20; i++) {
-      const x = Phaser.Math.Between(0, TILE_SIZE - 2) // visual-only random
-      const y = Phaser.Math.Between(0, TILE_SIZE - 2) // visual-only random
-      g.fillRect(x, y, 2, 2)
-    }
-    g.fillStyle(0x6e7a3a, 1)
-    for (let i = 0; i < 8; i++) {
-      const x = Phaser.Math.Between(0, TILE_SIZE - 1) // visual-only random
-      const y = Phaser.Math.Between(0, TILE_SIZE - 1) // visual-only random
-      g.fillRect(x, y, 1, 1)
-    }
-
-    g.lineStyle(1, 0x0f0a06, 0.75)
-    g.strokeRect(0, 0, TILE_SIZE, TILE_SIZE)
-    g.lineStyle(1, 0x0f0a06, 0.4)
-    g.lineBetween(TILE_SIZE / 2, 0, TILE_SIZE / 2, TILE_SIZE)
-    g.lineBetween(0, TILE_SIZE / 2, TILE_SIZE, TILE_SIZE / 2)
-
-    g.generateTexture(TILE_TEXTURE_KEY, TILE_SIZE, TILE_SIZE)
-    g.destroy()
+    this.events.on(Phaser.Scenes.Events.POST_UPDATE, this.resolveObstaclesAfterStep, this)
+    this.unsubs.push(() => {
+      this.events.off(Phaser.Scenes.Events.POST_UPDATE, this.resolveObstaclesAfterStep, this)
+      this.specialSkills?.setObstacles(null)
+      this.xpSystem?.setObstacles(null)
+      this.bossDir?.setObstacles(null)
+      this.gearDrops?.setObstacles(null)
+      this.arena?.setObstacleLink(null, onObstaclesReturned)
+    })
   }
 
-  private buildBackground(): void {
-    this.ground = this.add.tileSprite(0, 0, WORLD_SIZE, WORLD_SIZE, TILE_TEXTURE_KEY)
-    this.ground.setOrigin(0.5, 0.5)
-    this.ground.setDepth(-100)
+  /**
+   * The arena gave its obstacles back (its `onObstaclesReturned`): moves every alive gem, unopened
+   * chest and gear drop out of them, so no loot sits inside a rock.
+   */
+  private pushLootOutOfObstacles(): void {
+    this.xpSystem.resolveObstacles()
+    this.bossDir.resolveObstacles()
+    this.gearDrops.resolveObstacles()
   }
 
-  private buildWorldBorder(): void {
-    this.worldBorder = this.add.graphics()
-    this.worldBorder.setDepth(-50)
+  /**
+   * POST_UPDATE (after Arcade wrote the bodies back to the sprites, before the render): moves every
+   * alive enemy out of the obstacles, so nothing is drawn inside a rock whatever moved it this
+   * frame (research R4, FR-013). Only while the run is active. Allocates nothing.
+   */
+  private resolveObstaclesAfterStep(): void {
+    if (this.waitingForStart || this.runEnded || this.dyingRemainingMs > 0) return
+    const field = this.stageLook?.obstacles ?? null
+    if (field === null) return
+    const hero = this.player.container
+    this.enemies.resolveObstacles(field, hero.x, hero.y)
+  }
 
-    this.worldBorder.fillStyle(COLOR_BORDER, 1)
-    this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS,
-      WORLD_MIN - BORDER_THICKNESS,
-      WORLD_SIZE + BORDER_THICKNESS * 2,
-      BORDER_THICKNESS
-    )
-    this.worldBorder.fillRect(
-      WORLD_MIN - BORDER_THICKNESS,
-      WORLD_MAX,
-      WORLD_SIZE + BORDER_THICKNESS * 2,
-      BORDER_THICKNESS
-    )
-    this.worldBorder.fillRect(WORLD_MIN - BORDER_THICKNESS, WORLD_MIN, BORDER_THICKNESS, WORLD_SIZE)
-    this.worldBorder.fillRect(WORLD_MAX, WORLD_MIN, BORDER_THICKNESS, WORLD_SIZE)
+  // ─── Stage look ──────────────────────────────────────────────────────────
 
-    this.worldBorder.lineStyle(4, COLOR_BORDER_RIM, 0.95)
-    this.worldBorder.strokeRect(WORLD_MIN, WORLD_MIN, WORLD_SIZE, WORLD_SIZE)
+  /**
+   * Builds the ground, edge and decoration of the stage and sets the camera bounds: the field
+   * plus the look's margin on every side (0 for the fallback). The cold boot (no stage set) draws
+   * the fallback explicitly, never a stage's look.
+   */
+  private setupStageLook(): void {
+    const look = this.currentStageId ? resolveStageLook(this.stageNumber) : FALLBACK_LOOK
+    this.stageLook = new StageLookSystem(this, look, this.stageNumber)
+    const margin = this.stageLook.cameraMargin
+    this.cameras.main.setBounds(
+      WORLD_MIN - margin,
+      WORLD_MIN - margin,
+      WORLD_SIZE + margin * 2,
+      WORLD_SIZE + margin * 2
+    )
   }
 
   // ─── Teardown ─────────────────────────────────────────────────────────────
@@ -2052,5 +2108,7 @@ export class RunScene extends Phaser.Scene {
     this.levelUpDir?.destroy()
     this.specialSkills?.destroy()
     this.damageNumbers?.destroy()
+    this.stageLook?.destroy()
+    this.stageLook = null
   }
 }

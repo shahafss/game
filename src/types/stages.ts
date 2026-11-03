@@ -1,4 +1,5 @@
 import type { StageId } from "@/types/ids"
+import type { LookId } from "@/types/stageLooks"
 
 export type Difficulty = "normal" | "hard"
 
@@ -10,7 +11,8 @@ export interface StageConfig {
   description: string
   /** Stage time in ms; 900,000 on every stage (feature 015, FR-002). */
   stageLengthMs: number
-  background: string
+  /** The look the stage is drawn with (feature 020). */
+  lookId: LookId
 }
 
 /** The stage clock's phase (feature 015): time runs only while playing. */

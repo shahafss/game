@@ -2,6 +2,8 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import { XpGemPool } from "@/game/pools/XpGemPool"
 import type { LevelUpDirector } from "@/game/systems/LevelUpDirector"
+import { resolveDropPoint } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
 
 /**
  * Distance at which a gem is collected (px). Kept small so the player
@@ -36,6 +38,10 @@ export class XpSystem {
   private readonly gems: XpGemPool
   private readonly player: Player
   private readonly director: LevelUpDirector
+  // Feature 021 (FR-014): the stage's obstacle field; null = drops land where they are asked to.
+  private obstacles: ObstacleField | null = null
+  // Scratch output of resolveDropPoint: no allocation per drop.
+  private readonly dropPoint = { x: 0, y: 0 }
 
   constructor(scene: Phaser.Scene, player: Player, director: LevelUpDirector, capacity = 1_000) {
     this.gems = new XpGemPool(scene, capacity)
@@ -53,7 +59,34 @@ export class XpSystem {
       this.director.addXp(value)
       return
     }
-    gem.spawn(x, y, value)
+    const point = this.dropPoint
+    point.x = x
+    point.y = y
+    if (this.obstacles !== null) resolveDropPoint(this.obstacles, x, y, point)
+    gem.spawn(point.x, point.y, value)
+  }
+
+  /** Takes the stage's obstacle field (RunScene; null for looks without obstacles). */
+  setObstacles(field: ObstacleField | null): void {
+    this.obstacles = field
+  }
+
+  /**
+   * Moves every alive gem out of the active obstacles (an arena that gives its obstacles back).
+   * Gems homing on the hero are not checked in `update`; they fly over rocks.
+   */
+  resolveObstacles(): void {
+    const field = this.obstacles
+    if (field === null) return
+    const all = this.gems.all
+    const point = this.dropPoint
+    for (let i = 0; i < all.length; i++) {
+      const gem = all[i]
+      if (!gem.alive) continue
+      if (resolveDropPoint(field, gem.sprite.x, gem.sprite.y, point)) {
+        gem.sprite.setPosition(point.x, point.y)
+      }
+    }
   }
 
   /**

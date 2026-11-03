@@ -466,3 +466,24 @@ describe("Enemy shieldbearer (feature 016 T007)", () => {
     expect(pool.freeSlots).toBe(2)
   })
 })
+
+// Feature 021 T010 (research R4): the position of the last obstacle resolve starts at the spawn.
+describe("Enemy.resolvedX / resolvedY (feature 021)", () => {
+  it("is set to the spawn position", () => {
+    const { enemy } = makeEnemy(123)
+
+    enemy.spawn({
+      archetypeId: "grunt",
+      x: -80,
+      y: 31,
+      hp: 10,
+      damage: 1,
+      moveSpeed: SPEED,
+      xpValue: 1,
+      goldValue: 1,
+    })
+
+    expect(enemy.resolvedX).toBe(-80)
+    expect(enemy.resolvedY).toBe(31)
+  })
+})
