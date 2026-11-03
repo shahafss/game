@@ -23,7 +23,7 @@ const HALF_DURATION_MS = ATTACK_DURATION_MS / 2
 const SWORD_WINDUP_ROT = -0.3 // slight wind-up counter-clockwise
 const SWORD_SLASH_ROT = 1.1 // ~63 degree forward slash
 // The sword rotates 0 -> wind-up -> slash -> 0 in three steps, so it ends at rest. The phase
-// lengths are SWORD_SLASH_TIMING, which the slash effect (MeleeCleave) uses too, so the swing and
+// lengths are SWORD_SLASH_TIMING, which the slash effect (SwordSlashSystem) uses too, so the swing and
 // the effect stay in sync (research R19.10).
 const SWORD_STEPS: readonly SwingStep[] = [
   { to: SWORD_WINDUP_ROT, durationMs: SWORD_SLASH_TIMING.windUpMs, ease: "Quad.Out" },

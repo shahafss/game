@@ -15,6 +15,7 @@ import { ATLAS_MAX_SIZE, WEBP_OPTIONS } from "../../../scripts/hero-art/config.t
 const PACK_FOLDER = "craftpix-net-840730-free-animated-explosion-sprite-pack"
 const ARCHER_PACK_FOLDER = "craftpix-341176-archer-chibi-2d-game-sprites"
 const BLOOD_PACK_FOLDER = "craftpix-net-538115-blood-splash-sprite-effects-asset-pack"
+const SLASH_PACK_FOLDER = "craftpix-net-837255-free-magic-slash-effects-asset-pack"
 
 function everyPath(packsDir: string): Set<string> {
   const paths = new Set<string>()
@@ -28,8 +29,8 @@ function everyPath(packsDir: string): Set<string> {
 }
 
 describe("EFFECTS", () => {
-  // feature 019: arrow and blood effects
-  it("has exactly the lightning, arrow and blood entries", () => {
+  // feature 023: slash effect
+  it("has exactly the lightning, arrow, blood and slash entries", () => {
     expect(EFFECTS).toEqual([
       {
         key: "lightning",
@@ -59,7 +60,28 @@ describe("EFFECTS", () => {
         frames: ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png"],
         scale: 0.35,
       },
+      {
+        key: "slash",
+        packFolder: SLASH_PACK_FOLDER,
+        frameDir: "Fire Slash/PNG",
+        frames: [
+          "Fire Slash_Frame_01.png",
+          "Fire Slash_Frame_02.png",
+          "Fire Slash_Frame_03.png",
+          "Fire Slash_Frame_04.png",
+          "Fire Slash_Frame_05.png",
+          "Fire Slash_Frame_06.png",
+          "Fire Slash_Frame_07.png",
+          "Fire Slash_Frame_08.png",
+          "Fire Slash_Frame_09.png",
+          "Fire Slash_Frame_10.png",
+          "Fire Slash_Frame_11.png",
+          "Fire Slash_Frame_12.png",
+        ],
+        scale: 0.5,
+      },
     ])
+    expect(EFFECTS).toHaveLength(4)
   })
 
   it("has unique keys, at least one frame and a positive scale per effect", () => {
@@ -85,6 +107,7 @@ describe("effectFrameName", () => {
     expect(effectFrameName("lightning", 5)).toBe("lightning/5")
     expect(effectFrameName("arrow", 0)).toBe("arrow/0")
     expect(effectFrameName("blood", 7)).toBe("blood/7")
+    expect(effectFrameName("slash", 11)).toBe("slash/11")
   })
 })
 
@@ -92,7 +115,9 @@ describe("checkEffectInputs", () => {
   it("uses EFFECT_PACKS_DIR when set and lists the frame paths per effect key", () => {
     const dir = "/custom/packs"
     const paths = everyPath(dir)
-    const result = checkEffectInputs({ EFFECT_PACKS_DIR: dir, HOME: "/home/x" }, (p) => paths.has(p))
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: dir, HOME: "/home/x" }, (p) =>
+      paths.has(p)
+    )
     expect(result.ok).toBe(true)
     if (!result.ok) return
     expect(result.packsDir).toBe(dir)
@@ -129,6 +154,7 @@ describe("checkEffectInputs", () => {
       expect(result.error).toContain(PACK_FOLDER)
       expect(result.error).toContain(ARCHER_PACK_FOLDER)
       expect(result.error).toContain(BLOOD_PACK_FOLDER)
+      expect(result.error).toContain(SLASH_PACK_FOLDER)
       expect(result.error).toContain("the CraftPix packs")
     }
   })
@@ -142,7 +168,44 @@ describe("checkEffectInputs", () => {
       `Missing pack folder: /packs/${PACK_FOLDER}`,
       `Missing pack folder: /packs/${ARCHER_PACK_FOLDER}`,
       `Missing pack folder: /packs/${BLOOD_PACK_FOLDER}`,
+      `Missing pack folder: /packs/${SLASH_PACK_FOLDER}`,
     ])
+  })
+
+  it("reports only the slash pack folder, once, when just that pack is missing", () => {
+    const paths = everyPath("/packs")
+    for (const path of [...paths]) {
+      if (path.includes(SLASH_PACK_FOLDER)) paths.delete(path)
+    }
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.split("\n")).toEqual([`Missing pack folder: /packs/${SLASH_PACK_FOLDER}`])
+  })
+
+  it("names a missing Fire Slash_Frame_07.png by its path, spaces kept", () => {
+    const paths = everyPath("/packs")
+    const missing = `/packs/${SLASH_PACK_FOLDER}/Fire Slash/PNG/Fire Slash_Frame_07.png`
+    expect(paths.has(missing)).toBe(true)
+    paths.delete(missing)
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toBe(`Missing frame file: ${missing}`)
+  })
+
+  it("lists the 12 frame paths of the slash effect in order", () => {
+    const paths = everyPath("/packs")
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.framePaths.slash).toHaveLength(12)
+    expect(result.framePaths.slash[0]).toBe(
+      `/packs/${SLASH_PACK_FOLDER}/Fire Slash/PNG/Fire Slash_Frame_01.png`
+    )
+    expect(result.framePaths.slash[11]).toBe(
+      `/packs/${SLASH_PACK_FOLDER}/Fire Slash/PNG/Fire Slash_Frame_12.png`
+    )
   })
 
   it("reports only the blood pack folder, once, when just that pack is missing", () => {

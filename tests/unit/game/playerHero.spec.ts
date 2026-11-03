@@ -40,6 +40,7 @@ const createSubject = () => {
       playDied: vi.fn(() => 500),
       writeBeamStart: vi.fn((_out: { x: number; y: number }) => false),
       writeArrowStart: vi.fn((_out: { x: number; y: number }) => false),
+      getFacing: vi.fn((): 1 | -1 => 1),
     },
     swing: { trigger: vi.fn(), destroy: vi.fn() },
     scene: {
@@ -115,6 +116,18 @@ describe("Player.writeBeamStart", () => {
 
     expect(written).toBe(false)
     expect(out).toEqual({ x: 1, y: 2 })
+  })
+})
+
+// Feature 023 T007 (research R2, R4): the sword slash mirrors itself with the hero's facing.
+describe("Player.getFacing", () => {
+  it("returns the rig's facing", () => {
+    const { subject } = createSubject()
+
+    expect(Player.prototype.getFacing.call(asPlayer(subject))).toBe(1)
+
+    subject.rig.getFacing.mockReturnValue(-1)
+    expect(Player.prototype.getFacing.call(asPlayer(subject))).toBe(-1)
   })
 })
 

@@ -176,7 +176,7 @@ describe("ProjectileAttack", () => {
 // feature 017: T056 re-check, R19.11 (T059, spec Clarifications "The Archer's attack?"): "the
 // archer's attack animation is not in sync with the attack". The arrows leave when the bow's kick
 // reaches its forward peak, through one shared timing value (BOW_KICK_TIMING), the way the sword's
-// slash effect uses SWORD_SLASH_TIMING. Fire rate, damage and projectile speed do not change.
+// slash effect (SwordSlashSystem) uses SWORD_SLASH_TIMING. Fire rate, damage and projectile speed do not change.
 describe("ProjectileAttack release timing (T059)", () => {
   const strategy = new ProjectileAttack()
 

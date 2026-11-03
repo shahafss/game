@@ -47,6 +47,27 @@ export const EFFECTS: EffectDefinition[] = [
     frames: ["1.png", "2.png", "3.png", "4.png", "5.png", "6.png", "7.png", "8.png"],
     scale: 0.35,
   },
+  // feature 023: the sword's fire slash (CraftPix pack 837255)
+  {
+    key: "slash",
+    packFolder: "craftpix-net-837255-free-magic-slash-effects-asset-pack",
+    frameDir: "Fire Slash/PNG",
+    frames: [
+      "Fire Slash_Frame_01.png",
+      "Fire Slash_Frame_02.png",
+      "Fire Slash_Frame_03.png",
+      "Fire Slash_Frame_04.png",
+      "Fire Slash_Frame_05.png",
+      "Fire Slash_Frame_06.png",
+      "Fire Slash_Frame_07.png",
+      "Fire Slash_Frame_08.png",
+      "Fire Slash_Frame_09.png",
+      "Fire Slash_Frame_10.png",
+      "Fire Slash_Frame_11.png",
+      "Fire Slash_Frame_12.png",
+    ],
+    scale: 0.5,
+  },
 ]
 
 export const EFFECTS_OUTPUT_DIR = "src/assets/effects"

@@ -14,7 +14,12 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
-import type { AttackStrategy, LightningEffects } from "@/game/systems/attacks/AttackStrategy"
+import type {
+  AttackStrategy,
+  HitSplashEffects,
+  LightningEffects,
+  SwordSlashEffects,
+} from "@/game/systems/attacks/AttackStrategy"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 
@@ -24,7 +29,9 @@ const makeSystem = (
   weaponType: WeaponType = "bow",
   playerOverrides = {},
   enemies = [createEnemyStub(200, 0)],
-  lightning?: LightningEffects
+  lightning?: LightningEffects,
+  slashes?: SwordSlashEffects,
+  hitSparks?: HitSplashEffects
 ) => {
   const scene = createSceneStub()
   const player = {
@@ -51,6 +58,8 @@ const makeSystem = (
     onBossKilled,
     onDamageDealt,
     lightning,
+    slashes,
+    hitSparks,
   })
 
   return { system, scene, player, enemyPool, projectilePool, onEnemyKilled, onBossKilled }
@@ -140,6 +149,43 @@ describe("BasicAttackSystem — lightning effects", () => {
 
   it("leaves it absent when none was given", () => {
     expect(executedContext(undefined).lightning).toBeUndefined()
+  })
+})
+
+// Feature 023 T009: the sword's fire slash and the blood splash reach the strategy through the
+// attack context, as the lightning does.
+describe("BasicAttackSystem — sword slash and hit splash effects", () => {
+  const executedContext = (slashes?: SwordSlashEffects, hitSparks?: HitSplashEffects) => {
+    const { system } = makeSystem(
+      "sword",
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      slashes,
+      hitSparks
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => {})
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it("hands the same slash and splash objects to the strategy", () => {
+    const slashes: SwordSlashEffects = { play: vi.fn(() => true) }
+    const hitSparks: HitSplashEffects = { play: vi.fn(() => true) }
+
+    const context = executedContext(slashes, hitSparks)
+
+    expect(context.slashes).toBe(slashes)
+    expect(context.hitSparks).toBe(hitSparks)
+  })
+
+  it("leaves them absent when none were given", () => {
+    const context = executedContext(undefined, undefined)
+
+    expect(context.slashes).toBeUndefined()
+    expect(context.hitSparks).toBeUndefined()
   })
 })
 

@@ -70,3 +70,33 @@ export const SPARK_POOL_SIZE = 32
 
 // Above the enemies (6) and the arrows (8), below the hero (10).
 export const SPARK_DEPTH = 9
+
+// Fire slash start values (feature 023, data-model "Tuning values", research R1/R3/R4/R5), tuned
+// by eye at the check with the user.
+
+// Playback speed of the slash (12 frames at 40 fps = 300 ms).
+export const SLASH_FPS = 40
+
+// Frames in the slash (`slash/0` ... `slash/11` in the effects atlas).
+export const SLASH_FRAME_COUNT = 12
+
+// The wedge apex (the hero) inside the slash frame (sprite origin, 0-1).
+export const SLASH_ORIGIN_X = 0.6625
+export const SLASH_ORIGIN_Y = 0.558
+
+// Direction from the apex to the middle of the art's body in the source image, radians, y down
+// (left and 13 degrees up).
+export const SLASH_FORWARD_ANGLE_RAD = 3.37
+
+// Distance from the apex to the art's outer reach (90 % of its mass), as a share of the frame
+// width. It is drawn at the attack's range.
+export const SLASH_REACH_FRACTION = 0.4525
+
+// Angle the art's body spans from the apex, degrees. It is drawn at the attack's arc.
+export const SLASH_ART_ARC_DEG = 90
+
+// Fixed pool size, created once with the scene (Principle V).
+export const SLASH_POOL_SIZE = 4
+
+// Above the enemies (6) and the hero (10), below the damage numbers (22).
+export const SLASH_DEPTH = 12

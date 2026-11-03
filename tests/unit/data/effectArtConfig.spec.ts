@@ -78,3 +78,38 @@ describe("arrow and hit splash tuning values", () => {
     expect(effectArt.SPARK_DEPTH).toBeLessThan(10)
   })
 })
+
+// Feature 023 T004 (data-model "Tuning values"): the fire slash start values. The numbers are
+// tuned by eye at the check with the user; these tests pin their shape.
+describe("fire slash tuning values", () => {
+  it("plays the slash for about 300 ms (spec FR-006)", () => {
+    const durationMs = (effectArt.SLASH_FRAME_COUNT * 1000) / effectArt.SLASH_FPS
+    expect(durationMs).toBeGreaterThanOrEqual(250)
+    expect(durationMs).toBeLessThanOrEqual(350)
+  })
+
+  it("counts the slash frames the effects build produces", () => {
+    const slash = EFFECTS.find((effect) => effect.key === "slash")
+    expect(slash).toBeDefined()
+    expect(effectArt.SLASH_FRAME_COUNT).toBe(slash?.frames.length)
+  })
+
+  it("has a slash pool that lets at least two slashes overlap", () => {
+    expect(effectArt.SLASH_POOL_SIZE).toBeGreaterThanOrEqual(2)
+  })
+
+  it("has a start origin inside the frame and a positive fps and reach", () => {
+    expect(effectArt.SLASH_FPS).toBeGreaterThan(0)
+    expect(effectArt.SLASH_ORIGIN_X).toBeGreaterThanOrEqual(0)
+    expect(effectArt.SLASH_ORIGIN_X).toBeLessThanOrEqual(1)
+    expect(effectArt.SLASH_ORIGIN_Y).toBeGreaterThanOrEqual(0)
+    expect(effectArt.SLASH_ORIGIN_Y).toBeLessThanOrEqual(1)
+    expect(effectArt.SLASH_REACH_FRACTION).toBeGreaterThan(0)
+    expect(effectArt.SLASH_ART_ARC_DEG).toBeGreaterThan(0)
+  })
+
+  it("draws the slash above the hero (10) and under the damage numbers (22)", () => {
+    expect(effectArt.SLASH_DEPTH).toBeGreaterThan(10)
+    expect(effectArt.SLASH_DEPTH).toBeLessThan(22)
+  })
+})
