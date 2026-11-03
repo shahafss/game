@@ -1,0 +1,2 @@
+ALTER TABLE "items" DROP CONSTRAINT "items_source_check";--> statement-breakpoint
+ALTER TABLE "items" ADD CONSTRAINT "items_source_check" CHECK ("items"."source" IN ('gear_drop','chest','dev','starter'));

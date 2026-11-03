@@ -146,6 +146,7 @@ export class DevService {
         .update(playerStates)
         .set(this.playerState.startingValues())
         .where(eq(playerStates.accountId, accountId))
+      await this.playerState.grantStarterWeapons(tx, accountId, "dev")
 
       await this.playerState.bumpVersion(tx, accountId)
       return this.playerState.toDto(accountId, deviceKey, tx)

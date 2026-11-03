@@ -64,6 +64,13 @@
       "when": 1793222923134,
       "tag": "0008_wandering_zuras",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1793693462980,
+      "tag": "0009_previous_grandmaster",
+      "breakpoints": true
     }
   ]
 }
