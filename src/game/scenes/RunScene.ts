@@ -9,6 +9,7 @@ import { EnemyPool } from "@/game/pools/EnemyPool"
 import { ShieldArcPool } from "@/game/pools/ShieldArcPool"
 import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
 import { HitSparkSystem } from "@/game/systems/HitSparkSystem"
+import { SwordSlashSystem } from "@/game/systems/SwordSlashSystem"
 import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
 import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
 import { shieldBlocks } from "@/data/enemyBehaviour.rules"
@@ -209,6 +210,8 @@ export class RunScene extends Phaser.Scene {
   private lightning: LightningEffectSystem | null = null
   // The blood splash on an arrow hit (feature 019); built in create(), always called as `hitSparks?.`
   private hitSparks: HitSparkSystem | null = null
+  // The sword's fire slash (feature 023); built in create(), always called as `swordSlashes?.`
+  private swordSlashes: SwordSlashSystem | null = null
   private damageNumbers!: DamageNumberSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
@@ -432,6 +435,7 @@ export class RunScene extends Phaser.Scene {
     this.shieldArcs = new ShieldArcPool(this)
     this.lightning = new LightningEffectSystem(this)
     this.hitSparks = new HitSparkSystem(this)
+    this.swordSlashes = new SwordSlashSystem(this)
     this.enemies = new EnemyPool(
       this,
       ENEMY_POOL_CAPACITY,
@@ -734,6 +738,8 @@ export class RunScene extends Phaser.Scene {
       random: this.runRandom.streams.combat,
       onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
       lightning: this.lightning ?? undefined,
+      slashes: this.swordSlashes ?? undefined,
+      hitSparks: this.hitSparks ?? undefined,
     })
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
@@ -1185,6 +1191,7 @@ export class RunScene extends Phaser.Scene {
     // Before the attack, so a beam played this frame is first drawn at frame 0 (feature 018)
     this.lightning?.update(effectiveDelta)
     this.hitSparks?.update(effectiveDelta)
+    this.swordSlashes?.update(effectiveDelta)
     this.basicAttack?.update(effectiveDelta)
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
@@ -1237,9 +1244,10 @@ export class RunScene extends Phaser.Scene {
    */
   private updateDying(delta: number): void {
     this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
-    // Beams in flight at the hero's death finish instead of freezing (feature 018)
+    // Beams in flight at the hero's death finish instead of freezing (feature 018); so do splashes and the sword's slash
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
+    this.swordSlashes?.update(delta)
     this.dyingRemainingMs -= delta
     if (this.dyingRemainingMs > 0) return
     this.dyingRemainingMs = 0
@@ -1258,6 +1266,7 @@ export class RunScene extends Phaser.Scene {
     this.bossDir.update(delta)
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
+    this.swordSlashes?.update(delta)
     this.stageLook?.update(delta)
     // The final boss's kills and gold still reach the HUD (FR-032).
     this.tickRunCounters(delta)
@@ -1719,6 +1728,7 @@ export class RunScene extends Phaser.Scene {
     // death with a Died clip returned above: the effects keep ticking and finish (feature 018, 019).
     this.lightning?.clear()
     this.hitSparks?.clear()
+    this.swordSlashes?.clear()
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
@@ -2103,6 +2113,7 @@ export class RunScene extends Phaser.Scene {
     this.gearDrops?.releaseAll()
     this.lightning?.clear()
     this.hitSparks?.clear()
+    this.swordSlashes?.clear()
 
     // Dispose systems that hold bridge subscriptions of their own.
     this.levelUpDir?.destroy()

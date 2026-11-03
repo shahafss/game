@@ -84,7 +84,7 @@ describe("WeaponSwing", () => {
   })
 
   // Feature 017 T054 (research R19.10): the sword's phases come from the value the slash effect
-  // (MeleeCleave) uses too, so the swing and the slash stay in sync.
+  // (SwordSlashSystem) uses too, so the swing and the slash stay in sync.
   it("sword: the steps last the shared slash timing, wind-up then slash then recovery", () => {
     swing.trigger("sword", 0)
 

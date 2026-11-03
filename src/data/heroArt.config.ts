@@ -92,8 +92,8 @@ export const WEAPON_ARM_POSE: Record<WeaponArtId, WeaponArmPose> = {
 export const NO_ARM_POSE: WeaponArmPose = { dx: 0, dy: 0, angle: 0 }
 
 // The sword swing's phases in ms (research R19.10): the wind-up, the slash and the way back. One
-// value for both the weapon swing (WeaponSwing) and the warrior's slash effect (MeleeCleave): the
-// effect's arc shows when the slash starts and fades until the sword is back.
+// value for both the weapon swing (WeaponSwing) and the warrior's slash effect (SwordSlashSystem): the
+// fire slash shows when the sword's slash starts and plays its frames from there.
 export const SWORD_SLASH_TIMING = { windUpMs: 40, slashMs: 60, recoverMs: 120 } as const
 
 // The bow's attack in ms (research R19.11 "Bow sync"): the kick goes forward over `releaseMs` and

@@ -551,6 +551,7 @@ export interface PlayerStub {
   writeBeamStart: ReturnType<typeof vi.fn>
   // Feature 019: writes the bow's arrow start into `out`; false = the hero holds no weapon with one
   writeArrowStart: ReturnType<typeof vi.fn>
+  getFacing: ReturnType<typeof vi.fn<() => 1 | -1>> // feature 023: 1 = right, -1 = left
 }
 
 export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStub => {
@@ -575,6 +576,7 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     takeDamage: vi.fn(),
     writeBeamStart: vi.fn(() => false),
     writeArrowStart: vi.fn(() => false),
+    getFacing: vi.fn((): 1 | -1 => 1),
   }
   return { ...base, ...overrides }
 }

@@ -34,8 +34,8 @@ describe("effects assets budget", () => {
     expect(total).toBeLessThanOrEqual(BUDGET_BYTES)
   })
 
-  // feature 019: the atlas also holds the arrow and the blood splash
-  it("lists exactly lightning/0-5, arrow/0 and blood/0-7 and points at the WebP", () => {
+  // feature 019: the atlas also holds the arrow and the blood splash; feature 023: the fire slash
+  it("lists exactly lightning/0-5, arrow/0, blood/0-7 and slash/0-11 and points at the WebP", () => {
     const atlas = JSON.parse(readFileSync(join(ASSET_DIR, "effects-atlas.json"), "utf8")) as {
       frames: Record<string, unknown>
       meta: { image: string }
@@ -44,6 +44,7 @@ describe("effects assets budget", () => {
       ...[0, 1, 2, 3, 4, 5].map((index) => `lightning/${index}`),
       "arrow/0",
       ...[0, 1, 2, 3, 4, 5, 6, 7].map((index) => `blood/${index}`),
+      ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((index) => `slash/${index}`),
     ]
     expect(Object.keys(atlas.frames).sort()).toEqual(expectedFrames.sort())
     expect(atlas.meta.image).toBe("effects-atlas.webp")

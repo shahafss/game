@@ -278,6 +278,11 @@ export class HeroRig {
     }
   }
 
+  /** The hero's current facing (1 = as drawn, facing right; -1 = mirrored). Feature 023. */
+  getFacing(): Facing {
+    return this.facing
+  }
+
   /** Starts the Died clip (once) and returns its length in ms. */
   playDied(): number {
     if (!this.dying) {

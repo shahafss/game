@@ -845,6 +845,33 @@ describe("HeroRig Died", () => {
     expect(subject.glowCopy.scaleX).toBe(1)
   })
 
+  // feature 023 T007: the sword slash reads the facing to mirror itself
+  it("getFacing is 1 at start, -1 after moving left, kept for a vertical move, 1 after moving right", () => {
+    const subject = build()
+    expect(subject.rig.getFacing()).toBe(1)
+
+    subject.rig.setMovement(-1, 0)
+    expect(subject.rig.getFacing()).toBe(-1)
+
+    subject.rig.setMovement(0, 1)
+    expect(subject.rig.getFacing()).toBe(-1)
+    subject.rig.setMovement(0, -1)
+    expect(subject.rig.getFacing()).toBe(-1)
+
+    subject.rig.setMovement(1, 0)
+    expect(subject.rig.getFacing()).toBe(1)
+  })
+
+  it("getFacing is unchanged once dying", () => {
+    const subject = build()
+    subject.rig.setMovement(-1, 0)
+
+    subject.rig.playDied()
+    subject.rig.setMovement(1, 0)
+
+    expect(subject.rig.getFacing()).toBe(-1)
+  })
+
   it("starts Died once: a second call returns the length without restarting the clip", () => {
     const subject = build()
 

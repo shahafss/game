@@ -1,11 +1,12 @@
 // Vite URLs of the shipped effects atlas (feature 018, research R9) and its Phaser keys. The JSON
-// uses `?url`, so Vite serves it as a file in dev; it is under Vite's 4 KB inline limit, so the
-// production build inlines it as a base64 data URI, which Phaser's loader handles. Phaser-only,
-// so it lives under src/game/.
+// uses `?url`, so Vite serves it as a file in dev. With the fire slash (feature 023) it is about
+// 4.5 KB, over Vite's 4 KB inline limit, so the production build emits it as a hashed file in
+// dist/assets (as the WebP) and the URL points at that file. Phaser-only, so it lives under
+// src/game/.
 
 import effectsAtlasImage from "../../assets/effects/effects-atlas.webp"
 import effectsAtlasJson from "../../assets/effects/effects-atlas.json?url"
-import { BEAM_FRAME_COUNT, SPARK_FRAME_COUNT } from "@/data/effectArt.config"
+import { BEAM_FRAME_COUNT, SLASH_FRAME_COUNT, SPARK_FRAME_COUNT } from "@/data/effectArt.config"
 
 // Phaser texture key of the effects atlas.
 export const EFFECTS_ATLAS_KEY = "effects_atlas"
@@ -31,4 +32,11 @@ export const ARROW_FRAME = "arrow/0"
 export const BLOOD_FRAMES: readonly string[] = Array.from(
   { length: SPARK_FRAME_COUNT },
   (_unused, index) => `blood/${index}`
+)
+
+// The frame names of the sword's fire slash (`slash/0` ... `slash/11`, feature 023), built once.
+// The count is SLASH_FRAME_COUNT, the one source.
+export const SLASH_FRAMES: readonly string[] = Array.from(
+  { length: SLASH_FRAME_COUNT },
+  (_unused, index) => `slash/${index}`
 )

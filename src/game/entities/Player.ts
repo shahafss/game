@@ -2,7 +2,7 @@ import * as Phaser from "phaser"
 import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import type { CharacterStats, StatBlock } from "@/types/character"
 import type { WeaponType } from "@/types/item"
-import type { HeroId, HeroRigFile, PartsFile } from "@/types/heroArt"
+import type { Facing, HeroId, HeroRigFile, PartsFile } from "@/types/heroArt"
 import { HeroRig, readAtlasScale } from "@/game/entities/player/HeroRig"
 import { WeaponSwing } from "@/game/entities/player/WeaponSwing"
 import { HeroItemGlow } from "@/game/entities/player/HeroItemGlow"
@@ -255,6 +255,11 @@ export class Player {
     out.x += this.container.x
     out.y += this.container.y
     return true
+  }
+
+  /** The hero's facing: 1 = facing right as drawn, -1 = mirrored (the rig's). Feature 023. */
+  getFacing(): Facing {
+    return this.rig.getFacing()
   }
 
   /** Trigger the one-shot attack clip with weapon-type-specific animation. */

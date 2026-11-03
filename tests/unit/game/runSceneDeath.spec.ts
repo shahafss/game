@@ -70,6 +70,7 @@ type DeathProbe = {
   basicAttack: { update: Stub; disable: Stub } | null
   lightning: { update: Stub; clear: Stub } | null
   hitSparks: { update: Stub; clear: Stub } | null
+  swordSlashes: { update: Stub; clear: Stub } | null
   combat: { update: Stub }
   xpSystem: { update: Stub }
   gearDrops: { update: Stub }
@@ -128,6 +129,7 @@ const buildProbe = (hp = 100): DeathProbe => {
     basicAttack: { update: vi.fn(), disable: vi.fn() },
     lightning: { update: vi.fn(), clear: vi.fn() },
     hitSparks: { update: vi.fn(), clear: vi.fn() },
+    swordSlashes: { update: vi.fn(), clear: vi.fn() },
     combat: { update: vi.fn() },
     xpSystem: { update: vi.fn() },
     gearDrops: { update: vi.fn() },
@@ -524,6 +526,56 @@ describe("RunScene run end: the hit sparks", () => {
   it("a run end without the sparks (a bare scene) does not throw", () => {
     const scene = buildProbe(100)
     scene.hitSparks = null
+
+    expect(() => scene.endRun(false)).not.toThrow()
+  })
+})
+
+// Feature 023 T011 (contracts/sword-slash.md "RunScene wiring"): the sword's fire slash is cleared at
+// the run end like the hit sparks, and keeps running through a death's Died clip on the raw delta.
+describe("RunScene run end: the sword slashes", () => {
+  it("a quit clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(false)
+
+    expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a victory clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(true)
+
+    expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a death with a Died clip keeps them and ticks them with the raw delta", () => {
+    const scene = buildProbe(0)
+    // The death frame itself runs the normal branch; the dying branch starts on the next frame.
+    scene.update(0, FRAME_MS)
+    scene.swordSlashes?.update.mockClear()
+    const dyingFrameMs = 20
+
+    scene.update(0, dyingFrameMs)
+
+    expect(scene.swordSlashes?.clear).not.toHaveBeenCalled()
+    expect(scene.swordSlashes?.update).toHaveBeenCalledTimes(1)
+    expect(scene.swordSlashes?.update).toHaveBeenCalledWith(dyingFrameMs)
+  })
+
+  it("a death without a Died clip clears them", () => {
+    const scene = buildProbe(0)
+    scene.player.playDied.mockReturnValue(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a run end without the slashes (a bare scene) does not throw", () => {
+    const scene = buildProbe(100)
+    scene.swordSlashes = null
 
     expect(() => scene.endRun(false)).not.toThrow()
   })

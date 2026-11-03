@@ -12,7 +12,9 @@ import { cloneBasicAttackStats } from "@/data/basicAttack.config"
 import type {
   AttackContext,
   AttackStrategy,
+  HitSplashEffects,
   LightningEffects,
+  SwordSlashEffects,
 } from "@/game/systems/attacks/AttackStrategy"
 import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
 import type { Rng } from "@/data/rng"
@@ -34,6 +36,10 @@ export interface BasicAttackContext {
   onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
   /** Forwarded to the staff strategy: the lightning beams and halos (feature 018). */
   lightning?: LightningEffects
+  /** Forwarded to the sword strategy: its fire slash (feature 023). */
+  slashes?: SwordSlashEffects
+  /** Forwarded to the sword strategy: the blood splash on a hit (feature 023). */
+  hitSparks?: HitSplashEffects
 }
 
 /**
@@ -101,6 +107,8 @@ export class BasicAttackSystem {
       onBossKilled: this.ctx.onBossKilled,
       onDamageDealt: this.ctx.onDamageDealt,
       lightning: this.ctx.lightning,
+      slashes: this.ctx.slashes,
+      hitSparks: this.ctx.hitSparks,
       isDisabled: this.isDisabledFn,
     }
     this.strategy.execute(attackCtx)
