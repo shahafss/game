@@ -5,7 +5,11 @@ import { AppModule } from "../../src/app.module"
 import { AccessTokensService } from "../../src/auth/access-tokens.service"
 import { SessionsService } from "../../src/auth/sessions.service"
 import { CLOCK } from "../../src/common/clock"
-import { PlayerStateService } from "../../src/player-core/player-state.service"
+import {
+  DEFAULT_STARTER_WEAPONS,
+  PlayerStateService,
+  STARTER_WEAPONS,
+} from "../../src/player-core/player-state.service"
 import type { Clock } from "../../src/common/clock"
 import { configureApp } from "../../src/configure-app"
 import { CONFIG } from "../../src/config/config"
@@ -37,6 +41,11 @@ export interface TestAppOptions {
   imports?: NonNullable<ModuleMetadata["imports"]>
   config?: Partial<AppConfig>
   clock?: Clock
+  /**
+   * New accounts get the real starter weapons. Off by default, so most specs start from an empty
+   * inventory.
+   */
+  starterWeapons?: boolean
   /** Replaces providers of the real modules (for example the upgrade roll source). */
   overrides?: { token: unknown; value: unknown }[]
 }
@@ -86,6 +95,8 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     .useValue(clock)
     .overrideProvider(EMAIL_SENDER)
     .useValue(emailSender)
+    .overrideProvider(STARTER_WEAPONS)
+    .useValue(options.starterWeapons ? DEFAULT_STARTER_WEAPONS : {})
     .compile()
 
   const app = moduleRef.createNestApplication()

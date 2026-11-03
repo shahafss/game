@@ -116,7 +116,7 @@ export const emailTokens = pgTable(
 // outlive their rows: ledger_entries.run_id, ledger_entries.item_id and review_flags.run_id have
 // no foreign key, so dismantling an item or deleting a run never touches the change record.
 
-export type ItemSource = "gear_drop" | "chest" | "dev"
+export type ItemSource = "gear_drop" | "chest" | "dev" | "starter"
 export type RunStatus = "active" | "ended" | "abandoned"
 export type LedgerItemChange =
   | "created"
@@ -252,7 +252,7 @@ export const items = pgTable(
       sql`${table.level} BETWEEN 0 AND ${sql.raw(String(MAX_ITEM_LEVEL))}`
     ),
     check("items_invested_diamonds_check", sql`${table.investedDiamonds} >= 0`),
-    check("items_source_check", sql`${table.source} IN ('gear_drop','chest','dev')`),
+    check("items_source_check", sql`${table.source} IN ('gear_drop','chest','dev','starter')`),
   ]
 )
 
