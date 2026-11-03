@@ -56,7 +56,7 @@ const upgradeAnswer = (): ApiResult<PlayerActionResponse> => ({
       previousLevel: 3,
       newLevel: 4,
       leveledDown: false,
-      spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+      spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
     },
   },
 })
@@ -85,7 +85,7 @@ const mountAnvil = (item: Item | null): VueWrapper => {
 
 const mountWithSelectedSword = (): VueWrapper => {
   // Feature 010: the +3 -> +4 attempt costs 280 gold (the old brackets charged diamonds only).
-  seedPlayerState({ gold: 280, diamonds: 10, inventory: [sword] })
+  seedPlayerState({ gold: 280, diamonds: 10, materials: { scroll_low: 1 }, inventory: [sword] })
   return mountAnvil(sword)
 }
 
@@ -191,21 +191,23 @@ describe("UpgradeAnvil preview", () => {
   }
 
   it("shows a gold row only, the success chance and 'level kept' for a +3 item", () => {
-    const wrapper = mountAt(3, { gold: 280 })
+    const wrapper = mountAt(3, { gold: 280, materials: { scroll_low: 3 } })
 
     expect(wrapper.get('[data-testid="anvil-cost-gold"]').text()).toContain("280")
     expect(wrapper.find('[data-testid="anvil-cost-diamonds"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="anvil-cost-scrolls"]').exists()).toBe(false)
+    // Every step costs scrolls now (feature 012 FR-003), so the chip shows below +10 as well.
+    expect(wrapper.get('[data-testid="anvil-cost-scrolls"]').text()).toContain("Low scroll × 1")
     expect(wrapper.get('[data-testid="anvil-success"]').text()).toBe("Success 90%")
     expect(wrapper.get('[data-testid="anvil-on-failure"]').text()).toBe("On failure: level kept")
   })
 
   it("shows gold, diamonds and scrolls, the success chance and the level-drop chance for a +10 item", () => {
-    const wrapper = mountAt(10, { gold: 5000, diamonds: 50, rareScrolls: 3 })
+    const wrapper = mountAt(10, { gold: 5000, diamonds: 50, materials: { scroll_low: 3 } })
 
     expect(wrapper.get('[data-testid="anvil-cost-gold"]').text()).toContain("1,750")
     expect(wrapper.get('[data-testid="anvil-cost-diamonds"]').text()).toContain("14")
-    expect(wrapper.get('[data-testid="anvil-cost-scrolls"]').text()).toContain("1")
+    expect(wrapper.get('[data-testid="anvil-cost-scrolls"]').text()).toContain("Low scroll × 3")
+    expect(wrapper.get('[data-testid="anvil-scroll-owned"]').text()).toBe("You have 3")
     expect(wrapper.get('[data-testid="anvil-success"]').text()).toBe("Success 40%")
     expect(wrapper.get('[data-testid="anvil-on-failure"]').text()).toBe(
       "On failure: 30% chance of level −1"
@@ -214,23 +216,60 @@ describe("UpgradeAnvil preview", () => {
   })
 
   it("disables the button and names each missing material with the amount short", () => {
-    const wrapper = mountAt(10, { gold: 1750, diamonds: 11, rareScrolls: 0 })
+    const wrapper = mountAt(10, { gold: 1750, diamonds: 11, materials: { scroll_low: 0 } })
 
     expect(buttonWithText(wrapper, "Upgrade")?.attributes("disabled")).toBeDefined()
     const missing = wrapper.get('[data-testid="anvil-missing"]').text()
-    expect(missing).toContain("Need 3 more diamonds")
-    expect(missing).toContain("1 more rare scroll")
+    expect(missing).toContain("Needs 3 more diamonds")
+    expect(missing).toContain("3 more Low scrolls")
     expect(missing).not.toContain("gold")
   })
 
   it("names the gold that is short", () => {
-    const wrapper = mountAt(3, { gold: 100 })
+    const wrapper = mountAt(3, { gold: 100, materials: { scroll_low: 3 } })
 
-    expect(wrapper.get('[data-testid="anvil-missing"]').text()).toContain("Need 180 more gold")
+    expect(wrapper.get('[data-testid="anvil-missing"]').text()).toContain("Needs 180 more gold")
+  })
+
+  // Feature 012 T009 (US1 AC1, AC3): guarding.
+  it("shows a rare item's Medium scroll cost, the owned count and the odds at +7", () => {
+    seedPlayerState({
+      gold: 5000,
+      diamonds: 50,
+      materials: { scroll_medium: 2 },
+      inventory: [{ ...swordAt(7), rarity: "rare" }],
+    })
+    const wrapper = mountAnvil({ ...swordAt(7), rarity: "rare" })
+
+    expect(wrapper.get('[data-testid="anvil-cost-scrolls"]').text()).toContain("Medium scroll × 2")
+    expect(wrapper.get('[data-testid="anvil-scroll-owned"]').text()).toBe("You have 2")
+    expect(wrapper.get('[data-testid="anvil-success"]').text()).toBe("Success 55%")
+    expect(wrapper.get('[data-testid="anvil-on-failure"]').text()).toContain("15% chance")
+  })
+
+  it("disables the attempt and says 'Needs a Highest scroll' for a legendary with only lower ranks", () => {
+    const legendary = { ...swordAt(0), rarity: "legendary" as const }
+    seedPlayerState({
+      gold: 5000,
+      materials: { scroll_low: 5, scroll_medium: 5, scroll_high: 5 },
+      inventory: [legendary],
+    })
+    const wrapper = mountAnvil(legendary)
+
+    expect(buttonWithText(wrapper, "Upgrade")?.attributes("disabled")).toBeDefined()
+    expect(wrapper.get('[data-testid="anvil-missing"]').text()).toBe("Needs a Highest scroll")
+    expect(wrapper.get('[data-testid="anvil-scroll-owned"]').text()).toBe("You have 0")
+  })
+
+  it("shows the scroll chip for every level below +15", () => {
+    for (let level = 0; level < 15; level++) {
+      const wrapper = mountAt(level, { gold: 99_999 })
+      expect(wrapper.find('[data-testid="anvil-cost-scrolls"]').exists()).toBe(true)
+    }
   })
 
   it("shows MAX and no cost block at +15", () => {
-    const wrapper = mountAt(15, { gold: 9999, diamonds: 99, rareScrolls: 9 })
+    const wrapper = mountAt(15, { gold: 9999, diamonds: 99, materials: { scroll_low: 9 } })
 
     expect(wrapper.text()).toContain("MAX")
     expect(wrapper.find('[data-testid="anvil-cost-block"]').exists()).toBe(false)
@@ -248,14 +287,14 @@ describe("UpgradeAnvil preview", () => {
         previousLevel,
         newLevel,
         leveledDown,
-        spent: { gold: 420, diamonds: 0, rareScrolls: 0 },
+        spent: { gold: 420, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
       },
     },
   })
 
   it("says 'Materials lost' on a failed attempt", async () => {
     sendActionMock.mockResolvedValue(failureAnswer(4, 4, false))
-    const wrapper = mountAt(4, { gold: 420 })
+    const wrapper = mountAt(4, { gold: 420, materials: { scroll_low: 3 } })
 
     await buttonWithText(wrapper, "Upgrade")?.trigger("click")
     await flushPromises()
@@ -268,7 +307,7 @@ describe("UpgradeAnvil preview", () => {
 
   it("says 'Materials lost' on a failed attempt that dropped a level", async () => {
     sendActionMock.mockResolvedValue(failureAnswer(9, 8, true))
-    const wrapper = mountAt(9, { gold: 1400, diamonds: 11 })
+    const wrapper = mountAt(9, { gold: 1400, diamonds: 11, materials: { scroll_low: 2 } })
 
     await buttonWithText(wrapper, "Upgrade")?.trigger("click")
     await flushPromises()
@@ -340,7 +379,12 @@ describe("UpgradeAnvil dismantle", () => {
 
   const mountWithItem = (overrides: Partial<Item>): VueWrapper => {
     const item = { ...sword, ...overrides }
-    seedPlayerState({ gold: 100000, diamonds: 100, rareScrolls: 5, inventory: [item] })
+    seedPlayerState({
+      gold: 100000,
+      diamonds: 100,
+      materials: { scroll_low: 5 },
+      inventory: [item],
+    })
     return mountAnvil(item)
   }
 
@@ -407,6 +451,36 @@ describe("UpgradeAnvil dismantle", () => {
     expect(wrapper.emitted("dismantled")).toBeUndefined()
   })
 
+  // Feature 014 T005 (FR-008, contracts/ui.md "Dismantle confirmation").
+  it("asks first for an item with only drop options and lists them", async () => {
+    const wrapper = mountWithItem({ dropOptions: [{ kind: "atkPct", value: 7 }] })
+
+    await buttonWithText(wrapper, "Dismantle")?.trigger("click")
+
+    const dialog = wrapper.get('[data-testid="confirm-dialog"]')
+    expect(wrapper.get('[data-testid="dismantle-confirm-drop-options"]').text()).toContain(
+      formatItemOption({ kind: "atkPct", value: 7 })
+    )
+    expect(dialog.find('[data-testid="dismantle-confirm-options"]').exists()).toBe(false)
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("lists both groups for an item with drop and stone options", async () => {
+    const wrapper = mountWithItem({
+      dropOptions: [{ kind: "atkPct", value: 7 }],
+      options: [{ kind: "lifesteal", value: 0.8 }],
+    })
+
+    await buttonWithText(wrapper, "Dismantle")?.trigger("click")
+
+    expect(wrapper.get('[data-testid="dismantle-confirm-drop-options"]').text()).toContain(
+      formatItemOption({ kind: "atkPct", value: 7 })
+    )
+    expect(wrapper.get('[data-testid="dismantle-confirm-options"]').text()).toContain(
+      formatItemOption({ kind: "lifesteal", value: 0.8 })
+    )
+  })
+
   it("dismantles once when the dialog is confirmed", async () => {
     sendActionMock.mockResolvedValue(dismantleAnswer())
     const wrapper = mountWithItem(enhanced)
@@ -446,7 +520,13 @@ describe("UpgradeAnvil with an item from a running run", () => {
     })
     const wrapper = mountAnvil(sword)
 
-    seedPlayerState({ gold: 280, diamonds: 10, inventory: [sword], activeRunRef: null })
+    seedPlayerState({
+      gold: 280,
+      diamonds: 10,
+      materials: { scroll_low: 1 },
+      inventory: [sword],
+      activeRunRef: null,
+    })
     await flushPromises()
 
     expect(buttonWithText(wrapper, "Upgrade")?.attributes("disabled")).toBeUndefined()
@@ -459,7 +539,12 @@ describe("UpgradeAnvil with an item from a running run", () => {
 describe("UpgradeAnvil success burst colour", () => {
   const succeedTo = async (previousLevel: number): Promise<VueWrapper> => {
     const startItem: Item = { ...sword, level: previousLevel }
-    seedPlayerState({ gold: 100000, diamonds: 100, rareScrolls: 10, inventory: [startItem] })
+    seedPlayerState({
+      gold: 100000,
+      diamonds: 100,
+      materials: { scroll_low: 10 },
+      inventory: [startItem],
+    })
     const wrapper = mountAnvil(startItem)
     sendActionMock.mockResolvedValue({
       ok: true,
@@ -471,7 +556,7 @@ describe("UpgradeAnvil success burst colour", () => {
           previousLevel,
           newLevel: previousLevel + 1,
           leveledDown: false,
-          spent: { gold: 0, diamonds: 0, rareScrolls: 0 },
+          spent: { gold: 0, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
         },
       },
     })

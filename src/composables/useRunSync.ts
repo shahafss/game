@@ -84,6 +84,14 @@ export interface RunSyncResult {
   seq: number
   phase: "saving" | "saved" | "unavailable"
   victory: boolean
+  /** Kills of the run from `run:ended` (display only; the server does not take them). */
+  kills: number
+  /**
+   * How long the result screen waits before it shows (`run:ended.deathAnimMs`): the death
+   * animation's time after a death, 0 for a quit or a victory. The result is fixed and reported
+   * at once; only the screen waits (feature 017, FR-031).
+   */
+  revealDelayMs: number
   result: RunResultDto | null
 }
 
@@ -322,9 +330,7 @@ const sendClaim = (runId: string, claim: RunClaim): Promise<void> => {
           result.data.items,
           result.data.gold,
           result.data.diamonds,
-          result.data.rareScrolls,
-          result.data.enhancementStones,
-          result.data.purityStones
+          result.data.materials
         )
       }
       setRecord({
@@ -754,7 +760,8 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
   const pendingEnd: EndRunRequest = {
     requestId: randomUuid(),
     outcome: event.victory ? "victory" : "death",
-    survivedWaves: event.survivedWaves,
+    stageTimeMs: event.stageTimeMs,
+    bossesKilled: event.bossesKilled,
     killGold: event.killGold,
   }
   // Before any request: the run can never be offered for resume again (no undo of a death).
@@ -766,6 +773,8 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
     seq: (lastRunResult.value?.seq ?? 0) + 1,
     phase: "saving",
     victory: event.victory,
+    kills: event.kills,
+    revealDelayMs: event.deathAnimMs,
     result: null,
   }
   clearEndWindow()
@@ -999,13 +1008,14 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       return startFailure(isNetworkFailure(error) ? "connection" : "refused", failureMessage(error))
     }
 
-    const { runId, seed, state } = result.data
+    const { runId, seed, state, materialFactor } = result.data
     applyServerState(state)
     setRecord({
       version: 1,
       accountId,
       runId,
       seed,
+      materialFactor,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -1026,6 +1036,7 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       stageId,
       difficulty,
       seed,
+      materialFactor,
       equippedWeapon: resolveEquippedWeapon(snapshot.inventory, snapshot.equipped),
     })
     return { ok: true, runId, seed }
@@ -1065,8 +1076,10 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
   if (!resumed || resumed.runId !== current.runId) {
     return { ok: false, kind: "no-record", message: playerMessageFor("not-ready") }
   }
-  if (resumed.seed !== result.data.seed) {
-    setRecord({ ...resumed, seed: result.data.seed })
+  // The server's stored factor is the one applied (feature 012, research R17).
+  const { materialFactor } = result.data
+  if (resumed.seed !== result.data.seed || resumed.materialFactor !== materialFactor) {
+    setRecord({ ...resumed, seed: result.data.seed, materialFactor })
     void persist()
   }
   beginLiveRun({ stageId: snapshot.stageId, difficulty: snapshot.difficulty })
@@ -1078,6 +1091,7 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
     stageId: snapshot.stageId,
     difficulty: snapshot.difficulty,
     seed: result.data.seed,
+    materialFactor,
     resumeSnapshot: snapshot,
     equippedWeapon:
       snapshot.equippedWeapon ??
@@ -1088,7 +1102,7 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
 
 /**
  * The resume dialog's "Surrender": pending claims first, then `endRun({ outcome: "surrender" })`
- * with the snapshot's wave and kill gold. The report is kept as an `ending` record, so a failed
+ * with the snapshot's stage time, boss kills and kill gold. The report is kept as an `ending` record, so a failed
  * attempt is retried like any other end report.
  */
 export const surrenderRun = async (): Promise<SurrenderOutcome> => {
@@ -1109,7 +1123,8 @@ export const surrenderRun = async (): Promise<SurrenderOutcome> => {
     pendingEnd: {
       requestId: randomUuid(),
       outcome: "surrender",
-      survivedWaves: snapshot?.currentWave ?? 0,
+      stageTimeMs: snapshot?.stageTimeMs ?? 0,
+      bossesKilled: snapshot?.bossesKilled ?? 0,
       killGold: snapshot?.collectedGold ?? 0,
     },
   })

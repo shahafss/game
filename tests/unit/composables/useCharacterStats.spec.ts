@@ -8,7 +8,7 @@ import {
   LEVEL_SCALE_PER_LEVEL,
   type StatsContext,
 } from "@/composables/useCharacterStats"
-import { computePassiveBonus } from "@/data/passiveSkills.config"
+import { computePassiveBonus } from "@/data/passiveSkills.rules"
 import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
 import { HERO_CONFIGS, computeHeroLevelBonus } from "@/data/heroes.config"
 import { toItemId } from "@/types/ids"
@@ -99,7 +99,7 @@ describe("scaleItemStats", () => {
 // ─── computePassiveBonus ──────────────────────────────────────────────────────
 
 describe("computePassiveBonus", () => {
-  it("returns empty block when no nodes are unlocked", () => {
+  it("returns empty block when no node has a rank", () => {
     const bonus = computePassiveBonus({})
     // All stat keys should either be missing or 0
     for (const key of STAT_KEYS) {
@@ -107,12 +107,12 @@ describe("computePassiveBonus", () => {
     }
   })
 
-  it("sums only unlocked node effects", () => {
+  it("sums only ranked node effects", () => {
     // Lock all nodes except test a manual override — here we test the structure
     // without depending on the exact node IDs (which belong to the data layer)
-    const skillTree: Record<string, boolean> = {}
+    const skillTree: Record<string, number> = {}
     const bonus = computePassiveBonus(skillTree)
-    // With no unlocked nodes the sum should be all zeros
+    // With no ranked nodes the sum should be all zeros
     expect(Object.values(bonus).every((v) => v === 0 || v === undefined)).toBe(true)
   })
 })
@@ -181,7 +181,7 @@ describe("computeCharacterStats — hero level bonus", () => {
       inventory: [weapon, armor],
       equipped: { weapon: weapon.id, armor: armor.id },
       heroBaseStats: { hp: 60, def: 5 },
-      skillTree: { vitality_1: true }, // hp +10
+      skillTree: { vitality: 2 }, // hp +10
     }
     const before = computeCharacterStats(withoutLevel)
     const after = computeCharacterStats({ ...withoutLevel, heroLevelBonus: { hp: 24, def: 1.5 } })
@@ -205,11 +205,11 @@ describe("computeCharacterStats — hero level bonus", () => {
       inventory: [weapon],
       equipped: { weapon: weapon.id },
       heroBaseStats: { atk: 10, critChance: 0.1 },
-      skillTree: { vitality_1: true },
+      skillTree: { vitality: 2 },
     }
     const today = computeCharacterStats(context)
     // Exact expected values, so this lock can fail on its own: base + hero bonus + the level-2
-    // weapon (atk 10 scaled by 1.2 = 12) + the vitality_1 node (+10 hp).
+    // weapon (atk 10 scaled by 1.2 = 12) + Vitality rank 2 (+10 hp).
     expect(today.atk).toBe(BASE_CHARACTER_STATS.atk + 10 + 12)
     expect(today.hp).toBe(BASE_CHARACTER_STATS.hp + 10)
     expect(today.critChance).toBeCloseTo(BASE_CHARACTER_STATS.critChance + 0.1, 6)
@@ -264,7 +264,7 @@ describe("breakdownCharacterStats — hero level contribution", () => {
     equipped: { weapon: weapon.id, armor: armor.id },
     heroBaseStats: { hp: 60, def: 5 },
     heroLevelBonus: { hp: 32, def: 2 },
-    skillTree: { vitality_1: true },
+    skillTree: { vitality: 2 },
   }
 
   it("reports the level bonus as fromLevel for the stats it grows and 0 elsewhere", () => {

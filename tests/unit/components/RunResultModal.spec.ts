@@ -21,7 +21,9 @@ import type { RunResultDto } from "@/types/api"
 import type { Item } from "@/types/item"
 import { phaserBridge } from "@/game/PhaserBridge"
 
-const published = vi.hoisted(() => ({ lastRunResult: null as unknown as Ref<RunSyncResult | null> }))
+const published = vi.hoisted(() => ({
+  lastRunResult: null as unknown as Ref<RunSyncResult | null>,
+}))
 vi.mock("@/composables/useRunSync", async () => {
   const { ref } = await import("vue")
   published.lastRunResult = ref<RunSyncResult | null>(null)
@@ -52,26 +54,31 @@ const makeItems = (count: number, rarity: Item["rarity"] = "common"): Item[] =>
 
 const makeDto = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   outcome: "death",
-  survivedWaves: 3,
+  stageTimeMs: 180_000,
+  bossesKilled: 0,
   heroXp: 0,
+  xpFactor: 1,
   killGold: 0,
   passivePointsEarned: 0,
   levelBefore: 1,
   levelAfter: 1,
   newlyUnlockedStageIds: [],
-  loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
+  loot: { items: [], gold: 0, diamonds: 0, materials: {} },
   capped: false,
   ...overrides,
 })
 
 const publishSaved = (
   overrides: Partial<RunResultDto> = {},
-  victory = false
+  victory = false,
+  kills = 0
 ): RunSyncResult => {
   const next: RunSyncResult = {
     seq: ++seq,
     phase: "saved",
     victory,
+    kills,
+    revealDelayMs: 0,
     result: makeDto(overrides),
   }
   published.lastRunResult.value = next
@@ -79,7 +86,14 @@ const publishSaved = (
 }
 
 const publishPhase = (phase: "saving" | "unavailable", victory = false): void => {
-  published.lastRunResult.value = { seq: ++seq, phase, victory, result: null }
+  published.lastRunResult.value = {
+    seq: ++seq,
+    phase,
+    victory,
+    kills: 0,
+    revealDelayMs: 0,
+    result: null,
+  }
 }
 
 const mountModal = async (attachTo?: HTMLElement): Promise<VueWrapper> => {
@@ -109,7 +123,13 @@ describe("RunResultModal saving state", () => {
       seq,
       phase: "saved",
       victory: true,
-      result: makeDto({ survivedWaves: 9, loot: { items: [], gold: 12, diamonds: 1, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } }),
+      kills: 0,
+      revealDelayMs: 0,
+      result: makeDto({
+        stageTimeMs: 900_000,
+        bossesKilled: 3,
+        loot: { items: [], gold: 12, diamonds: 1, materials: {} },
+      }),
     }
     await nextTick()
 
@@ -133,25 +153,38 @@ describe("RunResultModal saving state", () => {
 })
 
 describe("RunResultModal server numbers", () => {
-  it("shows the waves the server counted", async () => {
+  it("shows the stage time the server accepted as Time Survived", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ survivedWaves: 7 })
+    publishSaved({ stageTimeMs: 450_000 })
     await nextTick()
 
-    expect(wrapper.text()).toContain("Waves Survived7")
+    expect(wrapper.text()).toContain("Time Survived07:30")
+    expect(wrapper.text()).not.toMatch(/wave/i)
   })
 
-  it("shows the loot gold plus the kill gold as the run's gold, with the skill points", async () => {
+  it("shows the Kills value of the run:ended kills", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ killGold: 40, passivePointsEarned: 2, loot: { items: [], gold: 60, diamonds: 3, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({}, false, 1234)
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="result-kills"]').text()).toBe("1234")
+    expect(wrapper.text()).toContain("Kills1234")
+  })
+
+  it("shows the loot gold plus the kill gold as the run's gold", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({
+      killGold: 40,
+      loot: { items: [], gold: 60, diamonds: 3, materials: {} },
+    })
     await nextTick()
 
     const text = wrapper.get('[data-testid="run-result-modal"]').text()
     expect(text).toContain("100Gold")
     expect(text).toContain("3Diamonds")
-    expect(text).toContain("+2")
   })
 
   it("shows 'This run couldn't be fully verified.' only for a capped result", async () => {
@@ -192,7 +225,10 @@ describe("RunResultModal server numbers", () => {
     const goldBefore = game.state.gold
     const wrapper = await mountModal()
 
-    publishSaved({ killGold: 40, loot: { items: makeItems(2), gold: 60, diamonds: 3, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({
+      killGold: 40,
+      loot: { items: makeItems(2), gold: 60, diamonds: 3, materials: {} },
+    })
     await nextTick()
 
     expect(wrapper.find('[data-testid="run-result-modal"]').exists()).toBe(true)
@@ -213,6 +249,59 @@ describe("RunResultModal level-up", () => {
 
     expect(wrapper.findAll('[data-testid="run-result-level-up"]')).toHaveLength(1)
     expect(wrapper.get('[data-testid="run-result-new-level"]').text()).toBe(levels.expected)
+  })
+
+  // feature 014 T014: the XP line shows the replay factor only when it is below 1.
+  it("shows '+640 XP (56%)' when the XP factor is below 1", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ heroXp: 640, xpFactor: 0.5625 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-xp"]').text()).toBe("+640 XP (56%)")
+  })
+
+  it("shows '+640 XP' with no percentage at factor 1", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ heroXp: 640, xpFactor: 1 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-xp"]').text()).toBe("+640 XP")
+  })
+
+  // feature 014: the passive points are the hero's level-ups, shown with the level line.
+  it("shows 'Level 6 → 8 · +2 passive points' when two levels were gained", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ levelBefore: 6, levelAfter: 8, passivePointsEarned: 2 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-level-line"]').text()).toBe(
+      "Level 6 → 8 · +2 passive points"
+    )
+  })
+
+  it("says '+1 passive point' for one level", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ levelBefore: 1, levelAfter: 2, passivePointsEarned: 1 })
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-level-line"]').text()).toBe(
+      "Level 1 → 2 · +1 passive point"
+    )
+  })
+
+  it("shows no points line and no old skill-points chip when no level was gained", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ levelBefore: 3, levelAfter: 3, passivePointsEarned: 0 })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="run-result-level-line"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("passive point")
+    expect(wrapper.text()).not.toContain("Skill Pts")
   })
 
   it.each([
@@ -262,7 +351,7 @@ describe("RunResultModal lists the run's loot", () => {
     const items = [...makeItems(2), ...makeItems(1, "epic")]
     const wrapper = await mountModal()
 
-    publishSaved({ loot: { items, gold: 250, diamonds: 4, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } }, true)
+    publishSaved({ loot: { items, gold: 250, diamonds: 4, materials: {} } }, true)
     await nextTick()
 
     const text = wrapper.get('[data-testid="run-result-modal"]').text()
@@ -273,10 +362,29 @@ describe("RunResultModal lists the run's loot", () => {
     expect(text).toContain("Epic")
   })
 
+  it("shows the drop options on a chest item tile only", async () => {
+    const plain = makeItems(1)[0]
+    const withDrop = createItem({
+      id: toItemId(nanoid(10)),
+      baseId: Object.keys(ITEM_CATALOG)[1],
+      rarity: "epic",
+      dropOptions: [{ kind: "hpPct", value: 7 }],
+    })
+    const wrapper = await mountModal()
+
+    publishSaved({ loot: { items: [plain, withDrop], gold: 0, diamonds: 0, materials: {} } })
+    await nextTick()
+
+    const groups = wrapper.findAll('[data-testid="item-drop-options"]')
+    expect(groups).toHaveLength(1)
+    expect(groups[0].text()).toContain("◆")
+    expect(groups[0].text()).toContain("Max HP")
+  })
+
   it("shows no item grid when the run collected no items", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, materials: {} } })
     await nextTick()
 
     expect(wrapper.find('[data-testid="run-result-items"]').exists()).toBe(false)
@@ -284,41 +392,116 @@ describe("RunResultModal lists the run's loot", () => {
   })
 })
 
-// Feature 010 T009: the run's rare scrolls are listed with the other currencies, only when there are some.
-describe("RunResultModal shows the rare scrolls", () => {
-  it("shows the scroll count with its label", async () => {
+// Feature 010 T009, moved to materials by feature 012 T006; T017 lists the scrolls by rank, in rank
+// order, before the stones (FR-007). A rank with 0 has no line.
+describe("RunResultModal shows the upgrade scrolls by rank", () => {
+  const SCROLL_TESTIDS = [
+    "result-scroll-low",
+    "result-scroll-medium",
+    "result-scroll-high",
+    "result-scroll-highest",
+  ]
+
+  it("shows one line per rank earned, in rank order, then the stone", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 2, enhancementStones: 0, purityStones: 0 } })
+    publishSaved({
+      loot: {
+        items: [],
+        gold: 5,
+        diamonds: 0,
+        materials: { enhancement_stone: 1, scroll_highest: 1, scroll_low: 2 },
+      },
+    })
     await nextTick()
 
-    const row = wrapper.get('[data-testid="result-rare-scrolls"]')
-    expect(row.text()).toContain("2")
-    expect(row.text()).toContain("Rare Scrolls")
-  })
-
-  it("shows no scroll row with 0 scrolls", async () => {
-    const wrapper = await mountModal()
-
-    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
-    await nextTick()
-
+    expect(wrapper.get('[data-testid="result-scroll-low"]').text()).toContain("Low scroll ×2")
+    expect(wrapper.get('[data-testid="result-scroll-highest"]').text()).toContain(
+      "Highest scroll ×1"
+    )
+    expect(wrapper.find('[data-testid="result-scroll-medium"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="result-scroll-high"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="result-rare-scrolls"]').exists()).toBe(false)
+    const text = wrapper.get('[data-testid="run-result-modal"]').text()
+    const lowAt = text.indexOf("Low scroll ×2")
+    const highestAt = text.indexOf("Highest scroll ×1")
+    const stoneAt = text.indexOf("Enhancement Stone ×1")
+    expect(lowAt).toBeGreaterThanOrEqual(0)
+    expect(lowAt).toBeLessThan(highestAt)
+    expect(highestAt).toBeLessThan(stoneAt)
   })
 
-  it("copes with a result stored before 010 that has no rareScrolls field", async () => {
+  it("lists all four ranks in the order Low, Medium, High, Highest", async () => {
     const wrapper = await mountModal()
-    const stored = makeDto({ loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } })
-    const { rareScrolls: _removed, ...oldLoot } = stored.loot
+
+    publishSaved({
+      loot: {
+        items: [],
+        gold: 0,
+        diamonds: 0,
+        materials: { scroll_highest: 4, scroll_high: 3, scroll_medium: 2, scroll_low: 1 },
+      },
+    })
+    await nextTick()
+
+    const rows = SCROLL_TESTIDS.map((testId) => wrapper.get(`[data-testid="${testId}"]`).text())
+    expect(rows).toEqual([
+      expect.stringContaining("Low scroll ×1"),
+      expect.stringContaining("Medium scroll ×2"),
+      expect.stringContaining("High scroll ×3"),
+      expect.stringContaining("Highest scroll ×4"),
+    ])
+    const html = wrapper.html()
+    const positions = SCROLL_TESTIDS.map((testId) => html.indexOf(`data-testid="${testId}"`))
+    expect([...positions].sort((first, second) => first - second)).toEqual(positions)
+  })
+
+  it("shows no scroll line when none was earned", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({ loot: { items: [], gold: 5, diamonds: 0, materials: { enhancement_stone: 1 } } })
+    await nextTick()
+
+    for (const testId of SCROLL_TESTIDS) {
+      expect(wrapper.find(`[data-testid="${testId}"]`).exists()).toBe(false)
+    }
+    expect(wrapper.get('[data-testid="run-result-modal"]').text()).not.toContain("scroll")
+  })
+
+  it.each([
+    ["won", true, "victory" as const],
+    ["lost", false, "death" as const],
+    ["quit", false, "surrender" as const],
+  ])("works for a %s result", async (_label, victory, outcome) => {
+    const wrapper = await mountModal()
+
+    publishSaved(
+      {
+        outcome,
+        loot: { items: [], gold: 0, diamonds: 0, materials: { scroll_medium: 3 } },
+      },
+      victory
+    )
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="result-scroll-medium"]').text()).toContain("Medium scroll ×3")
+  })
+
+  it("copes with a result stored before 012 that has no materials field", async () => {
+    const wrapper = await mountModal()
+    const stored = makeDto({ loot: { items: [], gold: 5, diamonds: 0, materials: {} } })
+    const { materials: _removed, ...oldLoot } = stored.loot
     published.lastRunResult.value = {
       seq: ++seq,
       phase: "saved",
       victory: false,
+      kills: 0,
+      revealDelayMs: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
     }
     await nextTick()
 
-    expect(wrapper.find('[data-testid="result-rare-scrolls"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="result-scroll-low"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="run-result-modal"]').text()).toContain("5Gold")
   })
 })
@@ -326,7 +509,15 @@ describe("RunResultModal shows the rare scrolls", () => {
 // Feature 011 T018 (FR-015): the run's stones are listed with the other loot, only when earned.
 describe("RunResultModal shows the stones", () => {
   const withStones = (enhancementStones: number, purityStones: number) => ({
-    loot: { items: [], gold: 5, diamonds: 0, rareScrolls: 0, enhancementStones, purityStones },
+    loot: {
+      items: [],
+      gold: 5,
+      diamonds: 0,
+      materials: {
+        ...(enhancementStones > 0 ? { enhancement_stone: enhancementStones } : {}),
+        ...(purityStones > 0 ? { purity_stone: purityStones } : {}),
+      },
+    },
   })
 
   it("shows the Enhancement Stone count and no Purity row when there is none", async () => {
@@ -335,7 +526,9 @@ describe("RunResultModal shows the stones", () => {
     publishSaved(withStones(1, 0))
     await nextTick()
 
-    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain("Enhancement Stone ×1")
+    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain(
+      "Enhancement Stone ×1"
+    )
     expect(wrapper.find('[data-testid="run-result-purity"]').exists()).toBe(false)
   })
 
@@ -345,7 +538,9 @@ describe("RunResultModal shows the stones", () => {
     publishSaved(withStones(2, 1))
     await nextTick()
 
-    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain("Enhancement Stone ×2")
+    expect(wrapper.get('[data-testid="run-result-stones"]').text()).toContain(
+      "Enhancement Stone ×2"
+    )
     expect(wrapper.get('[data-testid="run-result-purity"]').text()).toContain("Purity Stone ×1")
   })
 
@@ -359,14 +554,16 @@ describe("RunResultModal shows the stones", () => {
     expect(wrapper.find('[data-testid="run-result-purity"]').exists()).toBe(false)
   })
 
-  it("copes with a result stored before 011 that has no stone fields", async () => {
+  it("copes with a result stored before 012 that has no materials field", async () => {
     const wrapper = await mountModal()
     const stored = makeDto(withStones(0, 0))
-    const { enhancementStones: _stones, purityStones: _purity, ...oldLoot } = stored.loot
+    const { materials: _removed, ...oldLoot } = stored.loot
     published.lastRunResult.value = {
       seq: ++seq,
       phase: "saved",
       victory: false,
+      kills: 0,
+      revealDelayMs: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
     }
     await nextTick()
@@ -382,7 +579,10 @@ describe("RunResultModal keeps a long loot list on screen", () => {
 
   const showManyItems = async (): Promise<VueWrapper> => {
     const wrapper = await mountModal(document.body)
-    publishSaved({ loot: { items: makeItems(MANY_ITEMS), gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 } }, true)
+    publishSaved(
+      { loot: { items: makeItems(MANY_ITEMS), gold: 0, diamonds: 0, materials: {} } },
+      true
+    )
     await nextTick()
     return wrapper
   }
@@ -405,5 +605,129 @@ describe("RunResultModal keeps a long loot list on screen", () => {
     )
 
     expect(panelStyle.margin).toBe("auto")
+  })
+})
+
+// feature 017: US5 death (T027, R13, R19.11; FR-029-FR-031). After a death the result is reported
+// at once but the screen waits `revealDelayMs` (1500 ms) so the hero's fall is visible. Quitting
+// and victory carry 0 and show the screen at once, as before.
+describe("RunResultModal reveal delay (feature 017)", () => {
+  const MODAL = '[data-testid="run-result-modal"]'
+
+  const publishDeath = (revealDelayMs: number, phase: "saving" | "saved" = "saving"): number => {
+    const next: RunSyncResult = {
+      seq: ++seq,
+      phase,
+      victory: false,
+      kills: 3,
+      revealDelayMs,
+      result: phase === "saved" ? makeDto() : null,
+    }
+    published.lastRunResult.value = next
+    return next.seq
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("is absent at 999 ms and present at 1000 ms with a delay of 1000 ms", async () => {
+    const wrapper = await mountModal()
+    publishDeath(1000)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(999)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(1)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+  })
+
+  it("shows at once with a delay of 0 (quit and victory)", async () => {
+    const wrapper = await mountModal()
+    publishDeath(0)
+    await nextTick()
+
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+  })
+
+  it("restarts the delay for a result with a new seq", async () => {
+    const wrapper = await mountModal()
+    publishDeath(1000)
+    await nextTick()
+    vi.advanceTimersByTime(600)
+
+    publishDeath(1000)
+    await nextTick()
+    vi.advanceTimersByTime(600)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(400)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+  })
+
+  it("does not restart the delay when saving turns into saved (same seq)", async () => {
+    const wrapper = await mountModal()
+    const resultSeq = publishDeath(1000)
+    await nextTick()
+    vi.advanceTimersByTime(600)
+
+    published.lastRunResult.value = {
+      seq: resultSeq,
+      phase: "saved",
+      victory: false,
+      kills: 3,
+      revealDelayMs: 1000,
+      result: makeDto(),
+    }
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(false)
+
+    vi.advanceTimersByTime(400)
+    await nextTick()
+    expect(wrapper.find(MODAL).exists()).toBe(true)
+    expect(wrapper.get(MODAL).text()).not.toContain("Saving your results")
+  })
+
+  it("shows the saved numbers, not the saving text, when the report came back inside the delay", async () => {
+    const wrapper = await mountModal()
+    const resultSeq = publishDeath(1500)
+    await nextTick()
+    vi.advanceTimersByTime(200)
+    published.lastRunResult.value = {
+      seq: resultSeq,
+      phase: "saved",
+      victory: false,
+      kills: 3,
+      revealDelayMs: 1500,
+      result: makeDto({ loot: { items: [], gold: 8, diamonds: 0, materials: {} } }),
+    }
+    await nextTick()
+
+    vi.advanceTimersByTime(1300)
+    await nextTick()
+
+    expect(wrapper.get(MODAL).text()).toContain("8Gold")
+  })
+
+  it("clears the timer when it unmounts, so nothing runs after", async () => {
+    const wrapper = await mountModal()
+    publishDeath(1000)
+    await nextTick()
+    expect(vi.getTimerCount()).toBeGreaterThan(0)
+
+    wrapper.unmount()
+    mountedWrapper = null
+
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

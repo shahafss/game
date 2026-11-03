@@ -26,20 +26,20 @@ const SPEC_TABLE: ReadonlyArray<
     drop: number,
   ]
 > = [
-  [1, 1, 70, 0, 0, 0],
-  [2, 1, 100, 0, 0, 0],
-  [3, 1, 180, 0, 0, 0],
-  [4, 0.9, 280, 0, 0, 0],
-  [5, 0.8, 420, 0, 0, 0],
-  [6, 0.7, 560, 2, 0, 0],
-  [7, 0.6, 700, 4, 0, 0],
-  [8, 0.55, 910, 6, 0, 0.15],
-  [9, 0.5, 1120, 8, 0, 0.2],
-  [10, 0.45, 1400, 11, 0, 0.25],
-  [11, 0.4, 1750, 14, 1, 0.3],
-  [12, 0.35, 2100, 18, 1, 0.35],
-  [13, 0.3, 2450, 21, 2, 0.4],
-  [14, 0.25, 2800, 28, 2, 0.45],
+  [1, 1, 70, 0, 1, 0],
+  [2, 1, 100, 0, 1, 0],
+  [3, 1, 180, 0, 1, 0],
+  [4, 0.9, 280, 0, 1, 0],
+  [5, 0.8, 420, 0, 1, 0],
+  [6, 0.7, 560, 2, 2, 0],
+  [7, 0.6, 700, 4, 2, 0],
+  [8, 0.55, 910, 6, 2, 0.15],
+  [9, 0.5, 1120, 8, 2, 0.2],
+  [10, 0.45, 1400, 11, 2, 0.25],
+  [11, 0.4, 1750, 14, 3, 0.3],
+  [12, 0.35, 2100, 18, 3, 0.35],
+  [13, 0.3, 2450, 21, 3, 0.4],
+  [14, 0.25, 2800, 28, 3, 0.45],
   [15, 0.2, 3500, 35, 3, 0.5],
 ]
 
@@ -47,13 +47,13 @@ describe("UPGRADE_STEPS", () => {
   it("has 15 rows equal to the spec table, row by row", () => {
     expect(UPGRADE_STEPS).toHaveLength(15)
     UPGRADE_STEPS.forEach((step, index) => {
-      const [target, success, gold, diamonds, rareScrolls, drop] = SPEC_TABLE[index]
+      const [target, success, gold, diamonds, scrolls, drop] = SPEC_TABLE[index]
       expect(step).toEqual({
         targetLevel: target,
         successChance: success,
         gold,
         diamonds,
-        rareScrolls,
+        scrolls,
         levelDropChance: drop,
       })
     })
@@ -65,7 +65,7 @@ describe("UPGRADE_STEPS", () => {
       successChance: 0.45,
       gold: 1400,
       diamonds: 11,
-      rareScrolls: 0,
+      scrolls: 2,
       levelDropChance: 0.25,
     })
     expect(UPGRADE_STEPS[14]).toEqual({
@@ -73,7 +73,7 @@ describe("UPGRADE_STEPS", () => {
       successChance: 0.2,
       gold: 3500,
       diamonds: 35,
-      rareScrolls: 3,
+      scrolls: 3,
       levelDropChance: 0.5,
     })
   })
@@ -95,7 +95,12 @@ describe("upgrade roll", () => {
     expect(outcome.success).toBe(true)
     expect(outcome.item.level).toBe(2)
     expect(outcome.item.investedDiamonds).toBe(1)
-    expect(outcome.spent).toEqual({ gold: 100, diamonds: 0, rareScrolls: 0 })
+    expect(outcome.spent).toEqual({
+      gold: 100,
+      diamonds: 0,
+      scrolls: 1,
+      scrollMaterial: "scroll_low",
+    })
   })
 
   it.each<[number, number, number, boolean, boolean, number]>([
@@ -149,7 +154,9 @@ describe("upgrade roll", () => {
       const expectedSpent = {
         gold: step.gold,
         diamonds: step.diamonds,
-        rareScrolls: step.rareScrolls,
+        // Feature 012 T005: the cost names the scroll rank of the item's rarity (common: Low).
+        scrolls: step.scrolls,
+        scrollMaterial: "scroll_low",
       }
       const success = applyUpgradeRoll(buildItem(level, 5), 0, 0.999)
       const failure = applyUpgradeRoll(buildItem(level, 5), 0.999, 0.999)
@@ -164,6 +171,36 @@ describe("upgrade roll", () => {
         expect(failure.item.investedDiamonds).toBe(5 + step.diamonds)
       }
     }
+  })
+
+  it("costs 1, 2 or 3 scrolls of the rarity's rank for every rarity and level (SC-001)", () => {
+    const rankByRarity: Record<Rarity, string> = {
+      common: "scroll_low",
+      uncommon: "scroll_low",
+      rare: "scroll_medium",
+      epic: "scroll_high",
+      legendary: "scroll_highest",
+    }
+    for (const rarity of Object.keys(rankByRarity) as Rarity[]) {
+      for (let level = 0; level < 15; level++) {
+        const step = UPGRADE_STEPS[level]
+        const expectedScrolls = level < 5 ? 1 : level < 10 ? 2 : 3
+        const outcome = applyUpgradeRoll(buildItem(level, 0, rarity), 0.999, 0.999)
+        expect(outcome.spent).toEqual({
+          gold: step.gold,
+          diamonds: step.diamonds,
+          scrolls: expectedScrolls,
+          scrollMaterial: rankByRarity[rarity],
+        })
+      }
+    }
+  })
+
+  it("a level drop across a 5-level boundary changes the next cost (+10 to +9: 3 then 2)", () => {
+    const before = applyUpgradeRoll(buildItem(10, 0), 0.999, 0)
+    expect(before.spent.scrolls).toBe(3)
+    expect(before.item.level).toBe(9)
+    expect(applyUpgradeRoll(before.item, 0.999, 0.999).spent.scrolls).toBe(2)
   })
 
   it("keeps everything else about the item", () => {
@@ -212,7 +249,7 @@ describe("upgrade rates over a large sample (SC-002)", () => {
 // level-drop chance and c the cost of one attempt, the expected cost T(L) to go from L-1 to L
 // satisfies T(L) = c + (1 - p) * (d * T(L-1) + T(L)), so T(L) = (c + (1 - p) * d * T(L-1)) / p
 // (a drop to L-2 has to climb back to L-1 first). The total to reach L is the sum of T(1)..T(L).
-type Material = "gold" | "diamonds" | "rareScrolls"
+type Material = "gold" | "diamonds" | "scrolls"
 
 const expectedCost = (material: Material, targetLevel: number): number => {
   let previousStepCost = 0
@@ -231,15 +268,16 @@ const expectedCost = (material: Material, targetLevel: number): number => {
 describe("expected climb cost (SC-005)", () => {
   it("the Markov reference is about the spec's figures", () => {
     const reference = {
+      to5: { scrolls: expectedCost("scrolls", 5) },
       to10: {
         gold: expectedCost("gold", 10),
         diamonds: expectedCost("diamonds", 10),
-        rareScrolls: expectedCost("rareScrolls", 10),
+        scrolls: expectedCost("scrolls", 10),
       },
       to15: {
         gold: expectedCost("gold", 15),
         diamonds: expectedCost("diamonds", 15),
-        rareScrolls: expectedCost("rareScrolls", 15),
+        scrolls: expectedCost("scrolls", 15),
       },
     }
     // The exact reference values (rounded), so a change to the table shows up here.
@@ -247,7 +285,10 @@ describe("expected climb cost (SC-005)", () => {
     expect(reference.to10.diamonds).toBeCloseTo(69.65, 2)
     expect(Math.round(reference.to15.gold)).toBe(166_983)
     expect(reference.to15.diamonds).toBeCloseTo(1_456.69, 2)
-    expect(reference.to15.rareScrolls).toBeCloseTo(100.77, 2)
+    // Feature 012 FR-003 (research R6): scrolls 1/2/3 per five targets.
+    expect(Math.abs(reference.to5.scrolls - 5.4) / 5.4).toBeLessThan(0.01)
+    expect(Math.abs(reference.to10.scrolls - 26.3) / 26.3).toBeLessThan(0.01)
+    expect(Math.abs(reference.to15.scrolls - 224.7) / 224.7).toBeLessThan(0.01)
     expect(reference.to10.gold).toBeGreaterThan(10_500)
     expect(reference.to10.gold).toBeLessThan(11_500)
     expect(reference.to10.diamonds).toBeGreaterThan(66)
@@ -256,8 +297,6 @@ describe("expected climb cost (SC-005)", () => {
     expect(reference.to15.gold).toBeLessThan(175_350)
     expect(reference.to15.diamonds).toBeGreaterThan(1_387)
     expect(reference.to15.diamonds).toBeLessThan(1_533)
-    expect(reference.to15.rareScrolls).toBeGreaterThan(95)
-    expect(reference.to15.rareScrolls).toBeLessThan(105)
   })
 
   it("2,000 simulated climbs from +0 are within 5% of the reference", () => {
@@ -274,7 +313,7 @@ describe("expected climb cost (SC-005)", () => {
         const outcome = applyUpgradeRoll(item, rng.next(), rng.next())
         gold += outcome.spent.gold
         diamonds += outcome.spent.diamonds
-        scrolls += outcome.spent.rareScrolls
+        scrolls += outcome.spent.scrolls
         item = outcome.item
         if (item.level === 10 && !reached10) {
           reached10 = true
@@ -293,7 +332,7 @@ describe("expected climb cost (SC-005)", () => {
     expect(within(totals.to10.diamonds, expectedCost("diamonds", 10))).toBe(true)
     expect(within(totals.to15.gold, expectedCost("gold", 15))).toBe(true)
     expect(within(totals.to15.diamonds, expectedCost("diamonds", 15))).toBe(true)
-    expect(within(totals.to15.scrolls, expectedCost("rareScrolls", 15))).toBe(true)
+    expect(within(totals.to15.scrolls, expectedCost("scrolls", 15))).toBe(true)
   })
 })
 

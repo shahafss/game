@@ -6,23 +6,26 @@ import type { WeaponType } from "@/types/item"
 
 const VFX_DURATION_MS = 220
 const VFX_DEPTH = 12
-const SWORD_TINT = 0xffe0a0
 const PUNCH_TINT = 0xffd6b0
 
 /**
- * SWORD / PUNCH archetype — sweeps a forward-facing arc in front of the
- * player, applying damage and a knockback impulse to every alive enemy
+ * SWORD / PUNCH archetype — sweeps an arc along the player's last movement
+ * direction, applying damage and a short knockback slide to every alive enemy
  * inside the wedge.
  *
  * The wedge is approximated as: enemies within `stats.range` whose bearing
- * from the player falls inside `stats.arcDeg / 2` of the facing direction.
+ * from the player falls inside `stats.arcDeg / 2` of the aim direction.
  * Squared-distance check filters out distant enemies cheaply before the
  * (more expensive) angular gate runs.
  *
+ * Visuals: the sword plays the pooled fire slash through `ctx.slashes` (feature 023,
+ * SwordSlashSystem; its timing follows the sword's swing) and one blood splash per target it
+ * damages through `ctx.hitSparks`. The fist draws its own short arc and splashes nothing.
+ *
  * Difference between SWORD and NONE:
- *  - SWORD has medium range / wide arc / strong knockback (passed via stats).
+ *  - SWORD has medium range / wide arc / a short push-back (passed via stats).
  *  - PUNCH (NONE) inherits the same logic with shorter range / smaller arc
- *    / softer knockback — the per-archetype defaults live in basicAttack.config.
+ *    / no push-back — the per-archetype defaults live in basicAttack.config.
  */
 export class MeleeCleave implements AttackStrategy {
   readonly weaponType: WeaponType
@@ -35,8 +38,8 @@ export class MeleeCleave implements AttackStrategy {
     const { player, enemies, bosses, stats, scene, onEnemyKilled, onBossKilled, onDamageDealt } =
       ctx
     const origin = player.getWorldPosition()
-    const facingX = player.container.scaleX >= 0 ? 1 : -1
-    const baseAngle = facingX === 1 ? 0 : Math.PI
+    const aim = player.getAimDirection()
+    const baseAngle = Math.atan2(aim.y, aim.x)
 
     const rangeSq = stats.range * stats.range
     const halfArcRad = ((stats.arcDeg / 2) * Math.PI) / 180
@@ -50,6 +53,8 @@ export class MeleeCleave implements AttackStrategy {
 
     const cosBase = Math.cos(baseAngle)
     const sinBase = Math.sin(baseAngle)
+    // Only the sword splashes blood on a hit (feature 023); the fist does not.
+    const hitSparks = this.weaponType === "sword" ? ctx.hitSparks : undefined
 
     const killedEnemies: Enemy[] = []
     const all = enemies.all
@@ -64,7 +69,9 @@ export class MeleeCleave implements AttackStrategy {
       if (distSq < 1) {
         if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
         onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
-        applyKnockback(enemy, dx, dy, stats.knockback)
+        // On top of the hero: no bearing, so the splash sprays along the aim.
+        hitSparks?.play(enemy.sprite.x, enemy.sprite.y, aim.x, aim.y)
+        if (stats.knockback > 0) enemy.applyKnockback(dx, dy, stats.knockback)
         continue
       }
 
@@ -75,9 +82,10 @@ export class MeleeCleave implements AttackStrategy {
       const dot = nx * cosBase + ny * sinBase
       if (dot < cosHalf) continue
 
-      applyKnockback(enemy, dx, dy, stats.knockback)
+      if (stats.knockback > 0) enemy.applyKnockback(dx, dy, stats.knockback)
       if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
       onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
+      hitSparks?.play(enemy.sprite.x, enemy.sprite.y, nx, ny)
     }
 
     // Bosses pass through the same wedge filter — they have larger bodies but
@@ -92,18 +100,35 @@ export class MeleeCleave implements AttackStrategy {
         const dy = boss.sprite.y - origin.y
         const distSq = dx * dx + dy * dy
         if (distSq > rangeSq) continue
+        // The splash sprays away from the hero, or along the aim when the boss is on top of it.
+        let sprayX = aim.x
+        let sprayY = aim.y
         if (distSq >= 1) {
           const invLen = 1 / Math.sqrt(distSq)
-          const dot = dx * invLen * cosBase + dy * invLen * sinBase
+          sprayX = dx * invLen
+          sprayY = dy * invLen
+          const dot = sprayX * cosBase + sprayY * sinBase
           if (dot < cosHalf) continue
         }
         if (boss.applyDamage(damage)) killedBosses.push(boss)
         onDamageDealt?.(boss.sprite.x, boss.sprite.y, damage, crit)
+        hitSparks?.play(boss.sprite.x, boss.sprite.y, sprayX, sprayY)
       }
     }
 
-    this.playSweepVfx(scene, origin.x, origin.y, baseAngle, stats.range, halfArcRad)
-    player.playAttack()
+    if (this.weaponType === "sword") {
+      ctx.slashes?.play(
+        player.container,
+        aim.x,
+        aim.y,
+        player.getFacing(),
+        stats.range,
+        stats.arcDeg
+      )
+    } else {
+      this.playSweepVfx(scene, origin.x, origin.y, baseAngle, stats.range, halfArcRad)
+    }
+    player.playAttack(aim.y)
 
     // Process kills after the iteration so we don't mutate pools mid-loop.
     for (const e of killedEnemies) onEnemyKilled(e)
@@ -122,11 +147,11 @@ export class MeleeCleave implements AttackStrategy {
     g.setDepth(VFX_DEPTH)
     g.setPosition(x, y)
 
-    const tint = this.weaponType === "sword" ? SWORD_TINT : PUNCH_TINT
-    g.fillStyle(tint, 0.22)
+    // The fist's arc shows at once and fades over VFX_DURATION_MS.
+    g.fillStyle(PUNCH_TINT, 0.22)
     g.slice(0, 0, range, baseAngle - halfArcRad, baseAngle + halfArcRad, false)
     g.fillPath()
-    g.lineStyle(3, tint, 0.85)
+    g.lineStyle(3, PUNCH_TINT, 0.85)
     g.beginPath()
     g.arc(0, 0, range, baseAngle - halfArcRad, baseAngle + halfArcRad, false)
     g.strokePath()
@@ -141,12 +166,4 @@ export class MeleeCleave implements AttackStrategy {
       onComplete: () => g.destroy(),
     })
   }
-}
-
-const applyKnockback = (enemy: Enemy, dx: number, dy: number, force: number): void => {
-  if (force <= 0) return
-  const len = Math.sqrt(dx * dx + dy * dy) || 1
-  const body = enemy.sprite.body as Phaser.Physics.Arcade.Body | null
-  if (!body) return
-  body.setVelocity((dx / len) * force, (dy / len) * force)
 }

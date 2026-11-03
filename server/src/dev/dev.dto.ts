@@ -23,7 +23,8 @@ const MAX_ID_LENGTH = 64
 // Far above anything a test needs, and inside the database's integer columns.
 export const DEV_MAX_AMOUNT = 100_000_000
 const MAX_ITEMS = 100
-const MAX_STAGES = 20
+const MAX_STAGES = 50
+const MAX_DROP_OPTIONS = 3
 
 const OPTION_KINDS = ITEM_OPTIONS.map((definition) => definition.kind)
 
@@ -44,15 +45,20 @@ export class DevGrantItemDto {
   @ValidateNested({ each: true })
   @Type(() => DevGrantItemOptionDto)
   options?: DevGrantItemOptionDto[]
+
+  // At most 3, like a chest's roll (feature 014); the service checks the rest.
+  @IsOptional()
+  @ArrayMaxSize(MAX_DROP_OPTIONS)
+  @ValidateNested({ each: true })
+  @Type(() => DevGrantItemOptionDto)
+  dropOptions?: DevGrantItemOptionDto[]
 }
 
 export class DevGrantRequestDto {
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) gold?: number
   @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) diamonds?: number
-  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) rareScrolls?: number
-  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) enhancementStones?: number
-  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) purityStones?: number
-  @IsOptional() @IsInt() @Min(0) @Max(DEV_MAX_AMOUNT) passivePoints?: number
+  // Keys and counts are checked by the service (the six material ids, whole numbers 0..max).
+  @IsOptional() @IsObject() materials?: Record<string, unknown>
   @IsOptional() @IsObject() heroXp?: Record<string, unknown>
 
   @IsOptional()

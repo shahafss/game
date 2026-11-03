@@ -8,7 +8,7 @@ import { createMovableClock, insertAccount } from "./helpers/fixtures"
 import { assertLedgerBalanced, grantForTest } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp } from "./helpers/testApp"
-import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
+import { DEFAULT_HERO_ID, heroLevelFromXp, xpForLevel } from "@/data/heroes.config"
 
 // Feature 007 T015 (data-model.md "player_states", FR-020): the starting state, created inside the
 // account's own transaction, and the DTO the API answers with.
@@ -59,8 +59,7 @@ describe("PlayerStateService", () => {
       expect(row).toMatchObject({
         gold: 0,
         diamonds: 0,
-        passivePoints: 0,
-        highestWave: 0,
+        bestStageTimeMs: 0,
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
@@ -128,11 +127,8 @@ describe("PlayerStateService", () => {
       expect(dto).toEqual({
         gold: 0,
         diamonds: 0,
-        rareScrolls: 0,
-        enhancementStones: 0,
-        purityStones: 0,
-        passivePoints: 0,
-        highestWave: 0,
+        materials: {},
+        bestStageTimeMs: 0,
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
@@ -147,24 +143,27 @@ describe("PlayerStateService", () => {
       })
     })
 
-    it("reports the stored rare scroll balance (feature 010)", async () => {
+    // Feature 012 T005
+    it("reports the non-zero material counts of the account", async () => {
       const accountId = await stateAccount()
-      await grantForTest(testApp.db, accountId, { rareScrolls: 7 })
+      await grantForTest(testApp.db, accountId, {
+        materials: { scroll_medium: 7, enhancement_stone: 4, purity_stone: 2 },
+      })
 
       const dto = await service.toDto(accountId)
 
-      expect(dto.rareScrolls).toBe(7)
+      expect(dto.materials).toEqual({ scroll_medium: 7, enhancement_stone: 4, purity_stone: 2 })
     })
 
-    // Feature 011 T005
-    it("reports the stored enhancement stone and purity stone balances", async () => {
+    it("materialCounts returns every row of the account and nothing of other accounts", async () => {
       const accountId = await stateAccount()
-      await grantForTest(testApp.db, accountId, { enhancementStones: 4, purityStones: 2 })
+      const otherId = await stateAccount()
+      await grantForTest(testApp.db, accountId, { materials: { scroll_low: 2, scroll_high: 1 } })
+      await grantForTest(testApp.db, otherId, { materials: { scroll_low: 9 } })
 
-      const dto = await service.toDto(accountId)
+      const counts = await testApp.db.transaction((tx) => service.materialCounts(tx, accountId))
 
-      expect(dto.enhancementStones).toBe(4)
-      expect(dto.purityStones).toBe(2)
+      expect(counts).toEqual({ scroll_low: 2, scroll_high: 1 })
     })
 
     it("leaves options out of an item stored with none and carries them when there are some", async () => {
@@ -202,24 +201,49 @@ describe("PlayerStateService", () => {
       expect(typeof dto.version).toBe("number")
     })
 
-    it("derives each hero's level from its XP and passes the skill tree through", async () => {
+    // Feature 014: points are derived: level - 1 - sum of ranks; the tree holds ranks.
+    it("derives each hero's level and unspent points from its XP and ranks", async () => {
       const accountId = await stateAccount()
       await testApp.db
         .update(playerStates)
         .set({
-          heroProgression: { warrior: { xp: 1000 }, mage: { xp: 0 } },
-          skillTree: { warrior: { vitality_1: true } },
+          heroProgression: {
+            warrior: { xp: xpForLevel(6), highestClearedStage: 3 },
+            mage: { xp: 0 },
+          },
+          skillTree: { warrior: { vitality: 4 } },
         })
         .where(eq(playerStates.accountId, accountId))
 
       const dto = await service.toDto(accountId)
 
       expect(dto.heroProgression).toEqual({
-        warrior: { xp: 1000, level: heroLevelFromXp(1000) },
-        mage: { xp: 0, level: 1 },
+        warrior: {
+          xp: xpForLevel(6),
+          level: heroLevelFromXp(xpForLevel(6)),
+          passivePoints: 1,
+          highestClearedStage: 3,
+        },
+        mage: { xp: 0, level: 1, passivePoints: 0, highestClearedStage: 0 },
       })
-      expect(heroLevelFromXp(1000)).toBe(2)
-      expect(dto.skillTree).toEqual({ warrior: { vitality_1: true } })
+      expect(heroLevelFromXp(xpForLevel(6))).toBe(6)
+      expect(dto.skillTree).toEqual({ warrior: { vitality: 4 } })
+      expect("passivePoints" in dto).toBe(false)
+    })
+
+    it("never reports negative points", async () => {
+      const accountId = await stateAccount()
+      await testApp.db
+        .update(playerStates)
+        .set({
+          heroProgression: { warrior: { xp: 0 } },
+          skillTree: { warrior: { vitality: 4 } },
+        })
+        .where(eq(playerStates.accountId, accountId))
+
+      const dto = await service.toDto(accountId)
+
+      expect(dto.heroProgression.warrior.passivePoints).toBe(0)
     })
 
     it("orders the inventory by created_at, then id, so the order is stable (T067)", async () => {

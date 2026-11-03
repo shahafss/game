@@ -54,4 +54,23 @@ describe("RunItemsList", () => {
     expect(mountedWrapper.findAll('[data-testid="run-item"]')).toHaveLength(0)
     expect(mountedWrapper.text()).toContain("Nothing yet")
   })
+
+  it("shows the drop options of a chest item and nothing for an item without them", () => {
+    const plain = buildItem(0, "rare")
+    const withDrop = createItem({
+      id: toItemId(nanoid(10)),
+      baseId: Object.keys(ITEM_CATALOG)[1],
+      rarity: "rare",
+      dropOptions: [{ kind: "atkPct", value: 6 }],
+    })
+    mountedWrapper = mount(RunItemsList, {
+      props: { items: [plain, withDrop], emptyText: "Nothing yet" },
+    })
+
+    const rows = mountedWrapper.findAll('[data-testid="run-item"]')
+    expect(rows[0].find('[data-testid="item-drop-options"]').exists()).toBe(false)
+    const group = rows[1].get('[data-testid="item-drop-options"]')
+    expect(group.text()).toContain("◆")
+    expect(group.text()).toContain("Attack")
+  })
 })

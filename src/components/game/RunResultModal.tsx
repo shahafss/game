@@ -1,8 +1,11 @@
-import { defineComponent, ref, watch } from "vue"
+import { defineComponent, onBeforeUnmount, ref, watch } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
 import { useRunSync } from "@/composables/useRunSync"
+import { MATERIALS } from "@/data/materials.config"
+import { scrollRankLabel, scrollRankRarity } from "@/data/materials.rules"
+import { formatStageTime } from "@/data/stageClock.rules"
 import { getStageById } from "@/data/stages.config"
 import {
   colors,
@@ -14,14 +17,16 @@ import {
   zIndex,
   rarityPalette,
 } from "@/styles/tokens"
+import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 
 /**
  * RunResultModal — full-screen post-run summary.
  *
- * Shows itself when `useRunSync` publishes a new `lastRunResult`. While the end report is on its
+ * Shows itself when `useRunSync` publishes a new `lastRunResult`, `revealDelayMs` later (after a
+ * death the hero's fall plays first, feature 017; 0 for a quit or a victory). While the end report is on its
  * way it says "Saving your results…"; once the server answers it displays the server's numbers
  * (`RunResultDto`):
- *   - Waves survived badge, level-up and unlocked stages
+ *   - Time survived badge, level-up and unlocked stages
  *   - The run's loot (`RunResultDto.loot`, rarity-coloured items)
  *   - Gold and Diamond totals
  * The modal is display-only: the server granted everything, and no user action here grants
@@ -36,10 +41,30 @@ export const RunResultModal = defineComponent({
     const { lastRunResult } = useRunSync()
     const visible = ref(false)
 
+    // The reveal timer of the newest result; the saving -> saved change keeps its seq, so it does
+    // not restart it.
+    let revealTimer: ReturnType<typeof setTimeout> | null = null
+    const clearRevealTimer = (): void => {
+      if (revealTimer === null) return
+      clearTimeout(revealTimer)
+      revealTimer = null
+    }
+
     watch(lastRunResult, (result, previous) => {
       if (result === null || result.seq === previous?.seq) return
-      visible.value = true
+      clearRevealTimer()
+      if (result.revealDelayMs <= 0) {
+        visible.value = true
+        return
+      }
+      visible.value = false
+      revealTimer = setTimeout(() => {
+        revealTimer = null
+        visible.value = true
+      }, result.revealDelayMs)
     })
+
+    onBeforeUnmount(clearRevealTimer)
 
     const handleContinue = (): void => {
       visible.value = false
@@ -89,16 +114,26 @@ export const RunResultModal = defineComponent({
 
       const { victory } = published
       const dto = published.result
-      const survivedWaves = dto.survivedWaves
+      const timeSurvived = formatStageTime(dto.stageTimeMs)
       const items = dto.loot.items
       // The run's gold: what the claims granted plus the kill gold the server paid at the end.
       const gold = dto.loot.gold + dto.killGold
       const diamonds = dto.loot.diamonds
-      // A result stored before feature 010 has no scroll count (a repeated end request returns it).
-      const rareScrolls = dto.loot.rareScrolls ?? 0
-      // A result stored before feature 011 has no stone counts.
-      const enhancementStones = dto.loot.enhancementStones ?? 0
-      const purityStones = dto.loot.purityStones ?? 0
+      // A result stored before feature 012 has no materials map (a repeated end request returns it).
+      const materials = dto.loot.materials ?? {}
+      // One line per scroll rank earned, in rank order (MATERIALS order), before the stones.
+      const scrollLines = MATERIALS.filter(
+        (material) => material.kind === "scroll" && (materials[material.id] ?? 0) > 0
+      ).map((material) => ({
+        id: material.id,
+        testId: `result-${material.id.replace("_", "-")}`,
+        label: `${scrollRankLabel(material.id)} scroll`,
+        count: materials[material.id] ?? 0,
+        color: rarityPalette[scrollRankRarity(material.id)].fg,
+      }))
+      const enhancementStones = materials.enhancement_stone ?? 0
+      const purityStones = materials.purity_stone ?? 0
+      // One passive point per level gained, for that hero (feature 014).
       const passivePointsEarned = dto.passivePointsEarned
       const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
       const unlocked = dto.newlyUnlockedStageIds.map(
@@ -117,11 +152,29 @@ export const RunResultModal = defineComponent({
               )}
               <h2 class={titleStyle}>{victory ? "Stage Cleared" : "Battle Report"}</h2>
 
-              <div class={waveBadgeStyle}>
-                <span class={waveLabelStyle}>{victory ? "Waves Cleared" : "Waves Survived"}</span>
-                <span class={waveCountStyle}>{survivedWaves}</span>
+              <div class={summaryRowStyle}>
+                <div class={timeBadgeStyle}>
+                  <span class={timeLabelStyle}>Time Survived</span>
+                  <span class={timeValueStyle} data-testid="result-time">
+                    {timeSurvived}
+                  </span>
+                </div>
+                <div class={timeBadgeStyle}>
+                  <span class={timeLabelStyle}>Kills</span>
+                  <span class={timeValueStyle} data-testid="result-kills">
+                    {published.kills}
+                  </span>
+                </div>
               </div>
             </div>
+
+            {/* ── Hero XP (feature 014): the share is shown only when below 100% ── */}
+            {dto.heroXp > 0 && (
+              <span class={xpLineStyle} data-testid="run-result-xp">
+                {`+${dto.heroXp} XP`}
+                {dto.xpFactor < 1 ? ` (${Math.round(dto.xpFactor * 100)}%)` : ""}
+              </span>
+            )}
 
             {/* ── Level up ── */}
             {levelUpTo !== null && (
@@ -129,6 +182,11 @@ export const RunResultModal = defineComponent({
                 <span class={levelUpLabelStyle}>Level up!</span>
                 <span class={levelUpValueStyle} data-testid="run-result-new-level">
                   Lv.{levelUpTo}
+                </span>
+                <span class={levelUpLineStyle} data-testid="run-result-level-line">
+                  Level {dto.levelBefore} → {dto.levelAfter}
+                  {passivePointsEarned > 0 &&
+                    ` · +${passivePointsEarned} passive ${passivePointsEarned === 1 ? "point" : "points"}`}
                 </span>
               </div>
             )}
@@ -149,39 +207,28 @@ export const RunResultModal = defineComponent({
                   <span class={currencyValueStyle}>{diamonds}</span>
                   <span class={currencyLabelStyle}>Diamonds</span>
                 </div>
-                {rareScrolls > 0 && (
+                {scrollLines.map((line) => (
                   <div
-                    class={currencyChipStyle(rarityPalette.epic.fg)}
-                    data-testid="result-rare-scrolls"
+                    key={line.id}
+                    class={currencyChipStyle(line.color)}
+                    data-testid={line.testId}
                   >
                     <span class={currencyIconStyle}>📜</span>
-                    <span class={currencyValueStyle}>{rareScrolls}</span>
-                    <span class={currencyLabelStyle}>Rare Scrolls</span>
+                    <span class={currencyLabelStyle}>
+                      {line.label} ×{line.count}
+                    </span>
                   </div>
-                )}
+                ))}
                 {enhancementStones > 0 && (
-                  <div
-                    class={currencyChipStyle(STONE_CHIP_COLOR)}
-                    data-testid="run-result-stones"
-                  >
+                  <div class={currencyChipStyle(STONE_CHIP_COLOR)} data-testid="run-result-stones">
                     <span class={currencyIconStyle}>⬢</span>
                     <span class={currencyLabelStyle}>Enhancement Stone ×{enhancementStones}</span>
                   </div>
                 )}
                 {purityStones > 0 && (
-                  <div
-                    class={currencyChipStyle(PURITY_CHIP_COLOR)}
-                    data-testid="run-result-purity"
-                  >
+                  <div class={currencyChipStyle(PURITY_CHIP_COLOR)} data-testid="run-result-purity">
                     <span class={currencyIconStyle}>⬢</span>
                     <span class={currencyLabelStyle}>Purity Stone ×{purityStones}</span>
-                  </div>
-                )}
-                {passivePointsEarned > 0 && (
-                  <div class={currencyChipStyle("#d4a548")}>
-                    <span class={currencyIconStyle}>✦</span>
-                    <span class={currencyValueStyle}>+{passivePointsEarned}</span>
-                    <span class={currencyLabelStyle}>Skill Pts</span>
                   </div>
                 )}
               </div>
@@ -196,6 +243,7 @@ export const RunResultModal = defineComponent({
                         <span class={itemRarityStyle(pal.fg)}>{rarityLabel[item.rarity]}</span>
                         <span class={itemNameStyle}>{item.baseId.replace(/_/g, " ")}</span>
                         <span class={itemSlotStyle}>{item.slot}</span>
+                        <ItemOptionsList options={item.dropOptions} variant="drop" />
                       </div>
                     )
                   })}
@@ -328,19 +376,26 @@ const titleStyle = css({
   textShadow: `0 0.125rem 1rem rgba(212, 165, 72, 0.4)`,
 })
 
-const waveBadgeStyle = css({
+const summaryRowStyle = css({
+  display: "flex",
+  flexWrap: "wrap",
+  justifyContent: "center",
+  gap: spacing.md,
+})
+
+const timeBadgeStyle = css({
   display: "flex",
   flexDirection: "column",
   alignItems: "center",
   gap: spacing.xxs,
-  padding: `${spacing.md} ${spacing.xxl}`,
+  padding: `${spacing.md} ${spacing.xl}`,
   background: `linear-gradient(135deg, rgba(212,165,72,0.15), rgba(212,165,72,0.05))`,
   border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.lg,
   minWidth: "8.75rem",
 })
 
-const waveLabelStyle = css({
+const timeLabelStyle = css({
   fontSize: fontSize.xs,
   color: colors.textMuted,
   letterSpacing: "0.1em",
@@ -348,7 +403,7 @@ const waveLabelStyle = css({
   fontWeight: 600,
 })
 
-const waveCountStyle = css({
+const timeValueStyle = css({
   fontSize: fontSize.hero,
   fontWeight: 900,
   color: colors.gold,
@@ -358,6 +413,7 @@ const waveCountStyle = css({
 
 const levelUpSectionStyle = css({
   display: "flex",
+  flexWrap: "wrap" as const,
   alignItems: "center",
   justifyContent: "center",
   gap: spacing.md,
@@ -380,6 +436,21 @@ const levelUpValueStyle = css({
   fontSize: fontSize.lg,
   fontWeight: 900,
   color: colors.text,
+})
+
+const levelUpLineStyle = css({
+  flexBasis: "100%",
+  textAlign: "center" as const,
+  fontSize: fontSize.sm,
+  fontWeight: 700,
+  color: colors.textMuted,
+})
+
+const xpLineStyle = css({
+  textAlign: "center" as const,
+  fontSize: fontSize.sm,
+  fontWeight: 700,
+  color: colors.textMuted,
 })
 
 const sectionStyle = css({

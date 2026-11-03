@@ -1,7 +1,12 @@
-import { defineComponent, type PropType } from "vue"
+import { computed, defineComponent, type PropType } from "vue"
 import { css } from "@emotion/css"
 import type { StageConfig } from "@/types/stages"
 import type { Difficulty } from "@/types/stages"
+import { useGameState } from "@/composables/useGameState"
+import { HERO_CONFIGS, heroXpFactor } from "@/data/heroes.config"
+import { highestUnlockedStageNumber, materialFactor } from "@/data/materialDrops.rules"
+import { formatStageTime } from "@/data/stageClock.rules"
+import { STAGES, stageNumberOf } from "@/data/stages.config"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const StageCard = defineComponent({
@@ -19,7 +24,7 @@ export const StageCard = defineComponent({
       type: String as PropType<Difficulty>,
       default: undefined,
     },
-    highestWave: {
+    bestStageTimeMs: {
       type: Number,
       default: 0,
     },
@@ -29,20 +34,47 @@ export const StageCard = defineComponent({
   },
   setup(props, { emit }) {
     const unlockHint = (): string => {
-      const cond = props.stage.unlockCondition
-      if (!cond) return ""
-      if ("highestWave" in cond) return `Reach wave ${cond.highestWave}`
-      return "Complete previous stage"
+      // Feature 013 (FR-003): a stage opens by clearing the one before it.
+      const previousStage = STAGES[props.stage.stageNumber - 2]
+      return previousStage ? `Clear ${previousStage.name}` : ""
     }
+
+    // Feature 012 (FR-005c): an unlocked stage far below the best unlocked one keeps only part of
+    // the material drops. Computed here, not in render; empty at 100% and on locked stages.
+    const { state } = useGameState()
+    const materialDropsLabel = computed((): string => {
+      if (!props.unlocked) return ""
+      const factor = materialFactor(
+        stageNumberOf(props.stage.id),
+        highestUnlockedStageNumber(state.unlockedStages)
+      )
+      return factor < 1 ? `Material drops ${Math.round(factor * 100)}%` : ""
+    })
+
+    // Feature 014 (FR-010): one row per hero with a cleared mark and the share of XP the hero
+    // would earn here. Same pure rule as the server's, computed here, not in render.
+    const heroXpRows = computed(() =>
+      props.unlocked
+        ? HERO_CONFIGS.map((hero) => {
+            const highestCleared = state.heroProgression[hero.id]?.highestClearedStage ?? 0
+            return {
+              id: hero.id,
+              name: hero.name,
+              cleared: highestCleared >= props.stage.stageNumber,
+              percent: Math.round(heroXpFactor(props.stage.stageNumber, highestCleared) * 100),
+            }
+          })
+        : []
+    )
 
     const handleDifficulty = (d: Difficulty): void => {
       emit("difficulty", d)
     }
 
     return () => {
-      const { stage, unlocked, selectedDifficulty, highestWave } = props
+      const { stage, unlocked, selectedDifficulty, bestStageTimeMs } = props
       return (
-        <div class={cardStyle(unlocked)}>
+        <div class={cardStyle(unlocked)} data-testid={`stage-card-${stage.id}`}>
           <div class={topRowStyle}>
             <div class={thumbnailStyle(unlocked)}>
               {unlocked ? (
@@ -53,16 +85,29 @@ export const StageCard = defineComponent({
             </div>
 
             <div class={infoStyle}>
+              <span class={stageNumberStyle}>Stage {stage.stageNumber}</span>
               <span class={nameStyle(unlocked)}>{stage.name}</span>
               <span class={descStyle}>{stage.description}</span>
 
               <div class={metaRowStyle}>
-                <span class={wavePillStyle(unlocked)}>{stage.waveCount} Waves</span>
+                <span class={timePillStyle(unlocked)}>{formatStageTime(stage.stageLengthMs)}</span>
                 {!unlocked && <span class={lockHintStyle}>{unlockHint()}</span>}
-                {unlocked && highestWave > 0 && (
-                  <span class={wavePillStyle(true)}>Best: Wave {highestWave}</span>
+                {unlocked && bestStageTimeMs > 0 && (
+                  <span class={timePillStyle(true)}>Best: {formatStageTime(bestStageTimeMs)}</span>
                 )}
               </div>
+              {materialDropsLabel.value !== "" && (
+                <span class={materialFactorStyle} data-testid="stage-material-factor">
+                  {materialDropsLabel.value}
+                </span>
+              )}
+              {heroXpRows.value.map((row) => (
+                <span class={heroXpRowStyle} key={row.id} data-testid={`stage-hero-xp-${row.id}`}>
+                  <span>{row.name}</span>
+                  {row.cleared && <span class={clearedMarkStyle}>✓</span>}
+                  <span>XP {row.percent}%</span>
+                </span>
+              ))}
             </div>
           </div>
 
@@ -145,6 +190,13 @@ const nameStyle = (unlocked: boolean) =>
     lineHeight: 1.2,
   })
 
+const stageNumberStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+  letterSpacing: "0.08em",
+  textTransform: "uppercase",
+})
+
 const descStyle = css({
   fontSize: fontSize.xs,
   color: colors.textDim,
@@ -162,7 +214,7 @@ const metaRowStyle = css({
   marginTop: spacing.xxs,
 })
 
-const wavePillStyle = (unlocked: boolean) =>
+const timePillStyle = (unlocked: boolean) =>
   css({
     padding: `${spacing.xxs} ${spacing.sm}`,
     background: unlocked ? `rgba(212,165,72,0.15)` : `rgba(100,90,70,0.2)`,
@@ -173,6 +225,25 @@ const wavePillStyle = (unlocked: boolean) =>
     fontWeight: 600,
     letterSpacing: "0.06em",
   })
+
+const materialFactorStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+  fontStyle: "italic",
+})
+
+const heroXpRowStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.xs,
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+})
+
+const clearedMarkStyle = css({
+  color: colors.accent,
+  fontWeight: 700,
+})
 
 const lockHintStyle = css({
   fontSize: fontSize.xs,

@@ -14,12 +14,14 @@ import type { DevClaimDebugItemRequestDto, DevGrantRequestDto } from "./dev.dto"
 import { createItem } from "@/data/itemFactory"
 import { ENHANCEABLE_SLOTS, ITEM_OPTIONS } from "@/data/itemOptions.config"
 import { getHeroConfig } from "@/data/heroes.config"
+import { MATERIAL_IDS } from "@/data/materials.config"
 import { getItemBase } from "@/data/items.catalog"
 import { getStageById } from "@/data/stages.config"
 import type { PlayerStateDto, RunClaimResponse } from "@/types/api"
 import { toItemId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
 import type { Item, ItemOption, Rarity } from "@/types/item"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 
 // The development tools (research R13). Every write goes through the ledger with reason `dev` and
 // increases `player_states.version` by 1, like any other write of the player's state. Reset never
@@ -40,40 +42,30 @@ export class DevService {
       if (!stage) return this.invalid("unlockStages", "contains an unknown stage")
       return stage.id
     })
+    const materials = this.validatedMaterials(body.materials)
     const itemOptions = (body.items ?? []).map((spec) => {
       this.assertItemExists(spec.baseId)
-      return this.validatedOptions(spec.baseId, spec.options)
+      const options = this.validatedOptions(spec.baseId, spec.options)
+      const dropOptions = this.validatedOptions(spec.baseId, spec.dropOptions, "dropOptions")
+      const stoneKinds = new Set(options.map((option) => option.kind))
+      if (dropOptions.some((option) => stoneKinds.has(option.kind))) {
+        this.invalid("dropOptions", "can't share a kind with the stone options")
+      }
+      return { options, dropOptions }
     })
 
     return this.db.transaction(async (tx) => {
       const state = await this.playerState.lock(tx, accountId)
 
-      const {
-        gold = 0,
-        diamonds = 0,
-        rareScrolls = 0,
-        enhancementStones = 0,
-        purityStones = 0,
-        passivePoints = 0,
-      } = body
-      if (
-        gold !== 0 ||
-        diamonds !== 0 ||
-        rareScrolls !== 0 ||
-        enhancementStones !== 0 ||
-        purityStones !== 0 ||
-        passivePoints !== 0
-      ) {
+      const { gold = 0, diamonds = 0 } = body
+      if (gold !== 0 || diamonds !== 0 || Object.keys(materials).length > 0) {
         await this.ledger.record(tx, [
           {
             accountId,
             reason: "dev",
             goldDelta: gold,
             diamondsDelta: diamonds,
-            rareScrollsDelta: rareScrolls,
-            enhancementStonesDelta: enhancementStones,
-            purityStonesDelta: purityStones,
-            passivePointsDelta: passivePoints,
+            materials,
           },
         ])
       }
@@ -87,13 +79,14 @@ export class DevService {
           spec.rarity,
           spec.level ?? 0,
           undefined,
-          itemOptions[index]
+          itemOptions[index].options,
+          itemOptions[index].dropOptions
         )
       }
 
       const heroProgression = { ...state.heroProgression }
       for (const [heroId, xp] of Object.entries(heroXp)) {
-        heroProgression[heroId] = { xp: (heroProgression[heroId]?.xp ?? 0) + xp }
+        heroProgression[heroId] = { ...heroProgression[heroId], xp: (heroProgression[heroId]?.xp ?? 0) + xp }
       }
       const unlockedStages: StageId[] = [...state.unlockedStages]
       for (const stageId of unlockStages) {
@@ -128,24 +121,20 @@ export class DevService {
           details: { baseId: item.baseId },
         }))
       )
-      if (
-        state.gold !== 0 ||
-        state.diamonds !== 0 ||
-        state.rareScrolls !== 0 ||
-        state.enhancementStones !== 0 ||
-        state.purityStones !== 0 ||
-        state.passivePoints !== 0
-      ) {
+      // Every material is zeroed by the same entry, with the negated counts.
+      const materialCounts = await this.playerState.materialCounts(tx, accountId)
+      const reversedMaterials: MaterialCounts = {}
+      for (const [material, owned] of Object.entries(materialCounts)) {
+        reversedMaterials[material as MaterialId] = -owned
+      }
+      if (state.gold !== 0 || state.diamonds !== 0 || Object.keys(reversedMaterials).length > 0) {
         await this.ledger.record(tx, [
           {
             accountId,
             reason: "dev",
             goldDelta: -state.gold,
             diamondsDelta: -state.diamonds,
-            rareScrollsDelta: -state.rareScrolls,
-            enhancementStonesDelta: -state.enhancementStones,
-            purityStonesDelta: -state.purityStones,
-            passivePointsDelta: -state.passivePoints,
+            materials: reversedMaterials,
           },
         ])
       }
@@ -172,10 +161,7 @@ export class DevService {
     this.assertItemExists(body.baseId)
     return this.db.transaction(async (tx) => {
       await this.playerState.lock(tx, accountId)
-      const [run] = await tx
-        .select()
-        .from(runs)
-        .where(eq(runs.id, runId))
+      const [run] = await tx.select().from(runs).where(eq(runs.id, runId))
       if (!run || run.accountId !== accountId || !run.dev || run.status !== "active") {
         return apiError(409, "RUN_NOT_ACTIVE", "The run is not an active dev run.")
       }
@@ -186,9 +172,7 @@ export class DevService {
         items: [item],
         gold: 0,
         diamonds: 0,
-        rareScrolls: 0,
-        enhancementStones: 0,
-        purityStones: 0,
+        materials: {},
         repeat: false,
       }
     })
@@ -201,7 +185,8 @@ export class DevService {
     rarity: Rarity,
     level: number,
     runId?: string,
-    options: readonly ItemOption[] = []
+    options: readonly ItemOption[] = [],
+    dropOptions: readonly ItemOption[] = []
   ): Promise<Item> {
     const item = createItem({ id: toItemId(randomUUID()), baseId, rarity, level })
     const [row] = await tx
@@ -217,6 +202,7 @@ export class DevService {
         baseStats: item.baseStats,
         weaponType: item.weaponType ?? null,
         options: [...options],
+        dropOptions: [...dropOptions],
         equippedHeroId: null,
         createdAt: this.clock(),
         source: "dev",
@@ -232,6 +218,7 @@ export class DevService {
           baseId: item.baseId,
           rarity: item.rarity,
           ...(options.length > 0 ? { options } : {}),
+          ...(dropOptions.length > 0 ? { dropOptions } : {}),
         },
         ...(runId ? { runId } : {}),
       },
@@ -251,25 +238,46 @@ export class DevService {
     return heroXp
   }
 
+  /** Only the six material ids, each a whole number from 0 to the cap (feature 012, R15). */
+  private validatedMaterials(raw: Record<string, unknown> | undefined): MaterialCounts {
+    const materials: MaterialCounts = {}
+    for (const [material, amount] of Object.entries(raw ?? {})) {
+      if (!(MATERIAL_IDS as readonly string[]).includes(material)) {
+        return this.invalid("materials", "contains an unknown material")
+      }
+      if (
+        typeof amount !== "number" ||
+        !Number.isInteger(amount) ||
+        amount < 0 ||
+        amount > DEV_MAX_AMOUNT
+      ) {
+        return this.invalid("materials", "must hold whole numbers from 0 to the maximum")
+      }
+      if (amount > 0) materials[material as MaterialId] = amount
+    }
+    return materials
+  }
+
   /** Known kinds only once each, 0 < value <= cap, and only on a slot a stone can enhance. */
   private validatedOptions(
     baseId: string,
-    raw: readonly ItemOption[] | undefined
+    raw: readonly ItemOption[] | undefined,
+    field: "options" | "dropOptions" = "options"
   ): readonly ItemOption[] {
     const options = raw ?? []
     if (options.length === 0) return []
     const base = getItemBase(baseId)
     if (!base || !ENHANCEABLE_SLOTS.includes(base.slot)) {
-      return this.invalid("options", "can't be set on this item")
+      return this.invalid(field, "can't be set on this item")
     }
     const seen = new Set<string>()
     for (const option of options) {
       const definition = ITEM_OPTIONS.find((candidate) => candidate.kind === option.kind)
-      if (!definition) return this.invalid("options", "contains an unknown option")
-      if (seen.has(option.kind)) return this.invalid("options", "contains a repeated option")
+      if (!definition) return this.invalid(field, "contains an unknown option")
+      if (seen.has(option.kind)) return this.invalid(field, "contains a repeated option")
       seen.add(option.kind)
       if (option.value <= 0 || option.value > definition.cap) {
-        return this.invalid("options", "contains a value outside its range")
+        return this.invalid(field, "contains a value outside its range")
       }
     }
     return options.map(({ kind, value }) => ({ kind, value }))

@@ -5,13 +5,15 @@ import { CLOCK } from "../common/clock"
 import type { Clock } from "../common/clock"
 import { DB } from "../db/db.module"
 import type { Database } from "../db/db.module"
-import { items, playerStates, runClaims, runs } from "../db/schema"
+import { items, playerMaterials, playerStates, runClaims, runs } from "../db/schema"
 import { LedgerService } from "./ledger.service"
 import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
+import { availablePassivePoints } from "@/data/passiveSkills.rules"
 import type { PlayerStateDto } from "@/types/api"
 import type { ItemId } from "@/types/ids"
 import { toItemId } from "@/types/ids"
 import type { EquipSlot, Item } from "@/types/item"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import { DEFAULT_DIFFICULTY, DEFAULT_STAGE_ID } from "@/types/save"
 
 type ItemRow = typeof items.$inferSelect
@@ -28,6 +30,8 @@ export const itemRowToDto = (row: ItemRow): Item => ({
   ...(row.weaponType ? { weaponType: row.weaponType } : {}),
   // Only an enhanced item carries options (feature 011), like weaponType above.
   ...(row.options.length > 0 ? { options: row.options } : {}),
+  // Likewise only an item that dropped with drop options carries them (feature 014).
+  ...(row.dropOptions.length > 0 ? { dropOptions: row.dropOptions } : {}),
 })
 
 // The player's server-owned state: its starting values and the DTO the API answers with
@@ -52,16 +56,28 @@ export class PlayerStateService {
     await this.ledger.record(tx, [{ accountId, reason: "account_created" }])
   }
 
+  /**
+   * The account's non-zero material counts from `player_materials` (feature 012, research R11).
+   * Pass the transaction to read inside it, so a check sees the locked player's own balances.
+   */
+  async materialCounts(executor: Database, accountId: string): Promise<MaterialCounts> {
+    const rows = await executor
+      .select({ material: playerMaterials.material, count: playerMaterials.count })
+      .from(playerMaterials)
+      .where(eq(playerMaterials.accountId, accountId))
+    const counts: MaterialCounts = {}
+    for (const row of rows) {
+      if (row.count > 0) counts[row.material as MaterialId] = row.count
+    }
+    return counts
+  }
+
   /** The player-state columns of a new account (also what the dev reset puts back). */
   startingValues(): Omit<typeof playerStates.$inferInsert, "accountId" | "version"> {
     return {
       gold: 0,
       diamonds: 0,
-      rareScrolls: 0,
-      enhancementStones: 0,
-      purityStones: 0,
-      passivePoints: 0,
-      highestWave: 0,
+      bestStageTimeMs: 0,
       selectedHeroId: DEFAULT_HERO_ID,
       selectedStageId: DEFAULT_STAGE_ID,
       selectedDifficulty: DEFAULT_DIFFICULTY,
@@ -169,17 +185,20 @@ export class PlayerStateService {
 
     const heroProgression: PlayerStateDto["heroProgression"] = {}
     for (const [heroId, progress] of Object.entries(state.heroProgression)) {
-      heroProgression[heroId] = { xp: progress.xp, level: heroLevelFromXp(progress.xp) }
+      const level = heroLevelFromXp(progress.xp)
+      heroProgression[heroId] = {
+        xp: progress.xp,
+        level,
+        passivePoints: availablePassivePoints(level, state.skillTree[heroId] ?? {}),
+        highestClearedStage: progress.highestClearedStage ?? 0,
+      }
     }
 
     return {
       gold: state.gold,
       diamonds: state.diamonds,
-      rareScrolls: state.rareScrolls,
-      enhancementStones: state.enhancementStones,
-      purityStones: state.purityStones,
-      passivePoints: state.passivePoints,
-      highestWave: state.highestWave,
+      materials: await this.materialCounts(executor, accountId),
+      bestStageTimeMs: state.bestStageTimeMs,
       selectedHeroId: state.selectedHeroId,
       selectedStageId: state.selectedStageId,
       selectedDifficulty: state.selectedDifficulty,

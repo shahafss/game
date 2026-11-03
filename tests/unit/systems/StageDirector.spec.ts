@@ -1,0 +1,1213 @@
+import { describe, it, expect, vi } from "vitest"
+import type * as Phaser from "phaser"
+import { StageDirector } from "@/game/systems/StageDirector"
+import type { StageDirectorOptions } from "@/game/systems/StageDirector"
+import { spyOnBridge } from "tests/helpers/bridgeHelpers"
+import { createSceneStub } from "tests/helpers/phaserStub"
+import { makeTestRng } from "../../helpers/runRandomFixture"
+import { compositionAt, MAX_BATCH, scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
+import { splitShare, swarmerOffsets } from "@/data/enemyBehaviour.rules"
+import { featuredEntries } from "@/data/featuredTypes.rules"
+import {
+  SPLITTER_COPIES,
+  SPLITTER_COPY_HP_SHARE,
+  SWARMER_GROUP_MAX,
+} from "@/data/enemyTypes.config"
+import { scaleEnemyStats } from "@/data/enemies.config"
+import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
+import { stageTimeline } from "@/data/timeline.rules"
+import { RING_RADIUS_PX, RUSH_SPACING_PX, SWARM_RADIUS_PX } from "@/data/eventShapes.rules"
+import { fitViewInsideWorld } from "@/data/spawnView.rules"
+import type { EnemyPool } from "@/game/pools/EnemyPool"
+import type { Player } from "@/game/entities/Player"
+
+// Feature 015 T016: this file replaces SpawnDirector.spec.ts (waves replaced by stage time).
+//
+// Old wave case -> where it went (FR-049):
+//   "starts at wave 1 / restoreMode / isBossWave"              -> dropped: no waves; the clock
+//                                                                 start and the restore are the
+//                                                                 "resume" cases below.
+//   "waiting -> break -> next wave", "stop() halts", victory   -> boss start/resume/victory below.
+//   "hard spawns faster / 5x quantity / 60 ms interval floor"  -> the schedule rules
+//                                                                 (spawnSchedule.spec.ts) and the
+//                                                                 hard case below.
+//   "boss wave spawns N bosses at once" / "boss wave company"  -> BossDirector (T017); the
+//                                                                 director only calls onBossStart.
+//   "resume keeps unspawned enemies (spawnedThisWave)"         -> the `spawnedRegular` resume case.
+//   "no enemy is thrown away": the pool-full cases are ported (now: skipped, no backlog).
+//   "does not stretch short intervals": dropped; spawns come from the closed-form schedule.
+
+const FRAME_MS = 16
+
+const createSpawnEnemyShape = () => ({
+  spawn: vi.fn(),
+  startCharge: vi.fn(),
+  isElite: false,
+  sprite: { scaleX: 1, setTint: vi.fn(), setScale: vi.fn() },
+})
+
+// With `countAcquired` every acquire takes a slot, so an event meets the cap (T022).
+const createSpawnEnemyPool = (
+  aliveRef = { current: 0 },
+  capacity = 5_000,
+  countAcquired = false
+) => ({
+  countAlive: vi.fn(() => aliveRef.current),
+  freeSlots: vi.fn(() => Math.max(0, capacity - aliveRef.current)),
+  acquire: vi.fn(() => {
+    if (aliveRef.current >= capacity) return null
+    if (countAcquired) aliveRef.current += 1
+    return createSpawnEnemyShape()
+  }),
+  release: vi.fn(),
+  releaseAll: vi.fn(),
+  vanishAll: vi.fn(),
+})
+
+interface MakeOpts extends Partial<StageDirectorOptions> {
+  aliveRef?: { current: number }
+  capacity?: number
+  countAcquired?: boolean
+  /** Fire the timeline events; by default they are consumed so the tests see the regular stream. */
+  withEvents?: boolean
+}
+
+const makeDirector = (opts: MakeOpts = {}) => {
+  const scene = createSceneStub()
+  const pool = createSpawnEnemyPool(opts.aliveRef, opts.capacity, opts.countAcquired)
+  const onBossStart = opts.onBossStart ?? vi.fn()
+  const onVictory = opts.onVictory ?? vi.fn()
+  const draws = { count: 0 }
+  const baseRandom = makeTestRng("spawn")
+  const random =
+    opts.random ??
+    (() => {
+      draws.count += 1
+      return baseRandom()
+    })
+  const director = new StageDirector(
+    scene as unknown as Phaser.Scene,
+    pool as unknown as EnemyPool,
+    { container: { x: 0, y: 0 } } as unknown as Player,
+    {
+      worldMin: -1000,
+      worldMax: 1000,
+      random,
+      difficulty: opts.difficulty ?? "normal",
+      stageNumber: opts.stageNumber ?? 1,
+      onBossStart,
+      onVictory,
+      initialState: {
+        ...opts.initialState,
+        firedEventCount:
+          opts.initialState?.firedEventCount ?? (opts.withEvents ? 0 : Number.MAX_SAFE_INTEGER),
+      },
+    }
+  )
+  return { director, pool, onBossStart, onVictory, draws, scene }
+}
+
+const runFor = (director: StageDirector, totalMs: number, frameMs = FRAME_MS) => {
+  for (let elapsed = 0; elapsed < totalMs; elapsed += frameMs) {
+    director.update(Math.min(frameMs, totalMs - elapsed))
+  }
+}
+
+describe("StageDirector - stage time", () => {
+  it("reports whole milliseconds, because the server rejects a fraction", () => {
+    const { director } = makeDirector()
+    director.update(16.6667)
+    director.update(16.6667)
+
+    expect(Number.isInteger(director.stageTimeMs)).toBe(true)
+    expect(director.stageTimeMs).toBe(33)
+  })
+})
+
+describe("StageDirector - the regular stream", () => {
+  it("has spawned scheduledSpawnsBy(1, normal, 10 s) after 10 s of 16 ms updates", () => {
+    const { director, pool } = makeDirector()
+    runFor(director, 10_000)
+    expect(director.stageTimeMs).toBe(10_000)
+    expect(pool.acquire).toHaveBeenCalledTimes(scheduledSpawnsBy(1, "normal", 10_000))
+    expect(director.spawnedRegular).toBe(scheduledSpawnsBy(1, "normal", 10_000))
+  })
+
+  it("spawns at most MAX_BATCH in one update", () => {
+    const { director, pool } = makeDirector()
+    // One huge step: thousands are due, the director hands out MAX_BATCH per update.
+    director.update(60_000)
+    expect(pool.acquire).toHaveBeenCalledTimes(MAX_BATCH)
+    director.update(0)
+    expect(pool.acquire).toHaveBeenCalledTimes(MAX_BATCH * 2)
+  })
+
+  it("spawns more on hard than on normal over the same time", () => {
+    const normal = makeDirector({ difficulty: "normal" })
+    const hard = makeDirector({ difficulty: "hard" })
+    runFor(normal.director, 10_000)
+    runFor(hard.director, 10_000)
+    expect(hard.pool.acquire.mock.calls.length).toBeGreaterThan(
+      normal.pool.acquire.mock.calls.length
+    )
+    expect(hard.pool.acquire).toHaveBeenCalledTimes(scheduledSpawnsBy(1, "hard", 10_000))
+  })
+
+  it("spawns on an edge outside the view with stats scaled by the stage time of the spawn", () => {
+    const { director, pool } = makeDirector()
+    director.update(1_000)
+    const first = pool.acquire.mock.results[0].value.spawn.mock.calls[0][0]
+    const expected = scaleEnemyStats("grunt", 1_000, 1)
+    expect(first.archetypeId).toBe("grunt")
+    expect(first.hp).toBe(expected.hp)
+    expect(first.moveSpeed).toBe(expected.moveSpeed)
+    // The view is -400..400 x -300..300 plus a 60 px margin: the point is on or beyond that edge.
+    expect(Math.abs(first.x) >= 400 || Math.abs(first.y) >= 300).toBe(true)
+  })
+
+  it("picks archetypes by compositionAt (grunt only before 60 s, a mix later)", () => {
+    const { director, pool } = makeDirector({ stageNumber: 20 })
+    runFor(director, 50_000)
+    const early = pool.acquire.mock.results.map((r) => r.value.spawn.mock.calls[0][0].archetypeId)
+    expect(new Set(early)).toEqual(new Set(["grunt"]))
+    runFor(director, 250_000 - 50_000)
+    const all = pool.acquire.mock.results.map((r) => r.value.spawn.mock.calls[0][0].archetypeId)
+    const allowed = new Set(
+      // feature 016: featured types join from their entry minute (02:00 on stage 20)
+      [0, 60_000, 120_000, 180_000].flatMap((t) => compositionAt(20, t).map((e) => e.archetype))
+    )
+    for (const archetype of all) expect(allowed.has(archetype)).toBe(true)
+    expect(new Set(all).size).toBeGreaterThan(1)
+  })
+
+  it("is deterministic for the same seed", () => {
+    const first = makeDirector()
+    const second = makeDirector()
+    runFor(first.director, 20_000)
+    runFor(second.director, 20_000)
+    const positions = (d: typeof first) =>
+      d.pool.acquire.mock.results.map((r) => r.value.spawn.mock.calls[0][0])
+    expect(positions(first)).toEqual(positions(second))
+  })
+})
+
+describe("StageDirector - a full pool", () => {
+  it("skips scheduled spawns and draws nothing from the spawn stream for them", () => {
+    const aliveRef = { current: 5_000 }
+    const { director, pool, draws } = makeDirector({ aliveRef })
+    runFor(director, 10_000)
+    expect(pool.acquire.mock.calls.length).toBeGreaterThan(0)
+    expect(pool.acquire.mock.results.every((r) => r.value === null)).toBe(true)
+    expect(draws.count).toBe(0)
+    // The skipped spawns are counted as consumed.
+    expect(director.spawnedRegular).toBe(scheduledSpawnsBy(1, "normal", 10_000))
+  })
+
+  it("has no backlog once room appears: only spawns due after that are made", () => {
+    const aliveRef = { current: 5_000 }
+    const { director, pool } = makeDirector({ aliveRef })
+    runFor(director, 10_000)
+    aliveRef.current = 0
+    pool.acquire.mockClear()
+    runFor(director, 1_000)
+    const dueAfter = scheduledSpawnsBy(1, "normal", 11_000) - scheduledSpawnsBy(1, "normal", 10_000)
+    expect(pool.acquire).toHaveBeenCalledTimes(dueAfter)
+  })
+})
+
+describe("StageDirector - boss phases", () => {
+  const FIRST_BOSS_MS = bossTimesMs(1)[0]
+
+  it("calls onBossStart once at the first boss time and pauses the clock", () => {
+    const { director, onBossStart, pool } = makeDirector()
+    runFor(director, FIRST_BOSS_MS - 1_000)
+    expect(onBossStart).not.toHaveBeenCalled()
+    runFor(director, 2_000)
+    expect(onBossStart).toHaveBeenCalledTimes(1)
+    expect(onBossStart).toHaveBeenCalledWith(1)
+    expect(director.stageTimeMs).toBe(FIRST_BOSS_MS)
+    expect(director.phase).toBe("bossFight")
+
+    const acquiredBefore = pool.acquire.mock.calls.length
+    runFor(director, 30_000)
+    expect(director.stageTimeMs).toBe(FIRST_BOSS_MS)
+    expect(pool.acquire.mock.calls.length).toBe(acquiredBefore)
+    expect(onBossStart).toHaveBeenCalledTimes(1)
+  })
+
+  it("resumes at the boss time on notifyBossKilled and continues from scheduledSpawnsBy(boss time)", () => {
+    const { director, pool } = makeDirector()
+    runFor(director, FIRST_BOSS_MS + 1_000)
+    expect(director.spawnedRegular).toBe(scheduledSpawnsBy(1, "normal", FIRST_BOSS_MS))
+    director.notifyBossKilled()
+    expect(director.phase).toBe("playing")
+    expect(director.bossesKilled).toBe(1)
+    pool.acquire.mockClear()
+    runFor(director, 1_000)
+    expect(director.stageTimeMs).toBe(FIRST_BOSS_MS + 1_000)
+    expect(pool.acquire).toHaveBeenCalledTimes(
+      scheduledSpawnsBy(1, "normal", FIRST_BOSS_MS + 1_000) -
+        scheduledSpawnsBy(1, "normal", FIRST_BOSS_MS)
+    )
+  })
+
+  it("fires onVictory once after boss 3, and never spawns again", () => {
+    const { director, onBossStart, onVictory, pool } = makeDirector()
+    for (let boss = 1; boss <= 3; boss++) {
+      runFor(director, 400_000, 1_000)
+      expect(onBossStart).toHaveBeenLastCalledWith(boss)
+      director.notifyBossKilled()
+    }
+    expect(onVictory).toHaveBeenCalledTimes(1)
+    director.notifyBossKilled()
+    expect(onVictory).toHaveBeenCalledTimes(1)
+    pool.acquire.mockClear()
+    runFor(director, 10_000)
+    expect(pool.acquire).not.toHaveBeenCalled()
+  })
+
+  it("holds stage time while it is not updated (the scene is paused)", () => {
+    const { director } = makeDirector()
+    runFor(director, 5_000)
+    const before = director.stageTimeMs
+    // A paused scene does not call update(): nothing else moves the clock.
+    director.broadcast()
+    expect(director.stageTimeMs).toBe(before)
+    director.update(FRAME_MS)
+    expect(director.stageTimeMs).toBe(before + FRAME_MS)
+  })
+
+  it("stop() makes update a no-op and is idempotent", () => {
+    const { director, pool } = makeDirector()
+    director.stop()
+    expect(() => director.stop()).not.toThrow()
+    director.update(10_000)
+    expect(pool.acquire).not.toHaveBeenCalled()
+    expect(director.stageTimeMs).toBe(0)
+  })
+})
+
+describe("StageDirector - run:stage-clock", () => {
+  it("emits once per whole second, never twice for the same values", () => {
+    const clockSpy = spyOnBridge("run:stage-clock")
+    const { director } = makeDirector()
+    runFor(director, 3_000)
+    const seconds = clockSpy.mock.calls.map(([payload]) => payload.stageTimeMs)
+    expect(seconds).toEqual([0, 1_000, 2_000, 3_000])
+    const keys = clockSpy.mock.calls.map(([p]) => `${p.stageTimeMs}|${p.display}|${p.bossIndex}`)
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  it("emits on the display change to bossWarning and to bossFight", () => {
+    const clockSpy = spyOnBridge("run:stage-clock")
+    const { director } = makeDirector()
+    const bossTime = bossTimesMs(1)[0]
+    runFor(director, bossTime - 11_000, 1_000)
+    clockSpy.mockClear()
+    runFor(director, 1_000, 1_000)
+    expect(clockSpy).toHaveBeenLastCalledWith({
+      stageTimeMs: bossTime - 10_000,
+      display: "bossWarning",
+      bossIndex: 1,
+    })
+    runFor(director, 10_000, 1_000)
+    expect(clockSpy).toHaveBeenLastCalledWith({
+      stageTimeMs: bossTime,
+      display: "bossFight",
+      bossIndex: 1,
+    })
+  })
+
+  it("broadcast() emits the current values once, even when unchanged", () => {
+    const clockSpy = spyOnBridge("run:stage-clock")
+    const { director } = makeDirector({ initialState: { stageTimeMs: 65_500, spawnedRegular: 10 } })
+    director.broadcast()
+    expect(clockSpy).toHaveBeenCalledWith({ stageTimeMs: 65_000, display: "playing", bossIndex: 1 })
+  })
+})
+
+describe("StageDirector - resume", () => {
+  it("starts at the saved stage time and spawned count and keeps spawning from there", () => {
+    const savedSpawned = scheduledSpawnsBy(1, "normal", 100_000)
+    const { director, pool } = makeDirector({
+      initialState: { stageTimeMs: 100_000, spawnedRegular: savedSpawned },
+    })
+    expect(director.stageTimeMs).toBe(100_000)
+    expect(director.spawnedRegular).toBe(savedSpawned)
+    runFor(director, 1_000)
+    expect(pool.acquire).toHaveBeenCalledTimes(
+      scheduledSpawnsBy(1, "normal", 101_000) - savedSpawned
+    )
+  })
+})
+
+describe("StageDirector - resume in a boss fight (T030)", () => {
+  const BOSS_TWO_MS = bossTimesMs(1)[1]
+
+  it("restores the clock at the boss time in the bossFight phase and spawns nothing", () => {
+    const clockSpy = spyOnBridge("run:stage-clock")
+    const { director, pool, onBossStart } = makeDirector({
+      initialState: {
+        stageTimeMs: BOSS_TWO_MS,
+        phase: "bossFight",
+        bossIndex: 2,
+        bossesKilled: 1,
+        spawnedRegular: scheduledSpawnsBy(1, "normal", BOSS_TWO_MS),
+      },
+    })
+    expect(director.phase).toBe("bossFight")
+    expect(director.stageTimeMs).toBe(BOSS_TWO_MS)
+    expect(director.bossIndex).toBe(2)
+
+    runFor(director, 20_000)
+    expect(pool.acquire).not.toHaveBeenCalled()
+    expect(onBossStart).not.toHaveBeenCalled()
+    expect(director.stageTimeMs).toBe(BOSS_TWO_MS)
+
+    director.broadcast()
+    expect(clockSpy).toHaveBeenLastCalledWith({
+      stageTimeMs: BOSS_TWO_MS,
+      display: "bossFight",
+      bossIndex: 2,
+    })
+  })
+
+  it("resumes play after the restored boss dies, from the saved stream position", () => {
+    const { director, pool } = makeDirector({
+      initialState: {
+        stageTimeMs: BOSS_TWO_MS,
+        phase: "bossFight",
+        bossIndex: 2,
+        bossesKilled: 1,
+        spawnedRegular: scheduledSpawnsBy(1, "normal", BOSS_TWO_MS),
+      },
+    })
+    director.notifyBossKilled()
+    expect(director.phase).toBe("playing")
+    expect(director.bossesKilled).toBe(2)
+    pool.acquire.mockClear()
+    runFor(director, 1_000)
+    expect(pool.acquire).toHaveBeenCalledTimes(
+      scheduledSpawnsBy(1, "normal", BOSS_TWO_MS + 1_000) -
+        scheduledSpawnsBy(1, "normal", BOSS_TWO_MS)
+    )
+  })
+
+  it("fires onVictory when a restored final-boss fight is reported won", () => {
+    const { director, onVictory } = makeDirector({
+      initialState: {
+        stageTimeMs: bossTimesMs(1)[2],
+        phase: "bossFight",
+        bossIndex: 3,
+        bossesKilled: 3,
+      },
+    })
+    director.notifyBossKilled()
+    director.notifyBossKilled()
+    expect(onVictory).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps the passed bosses of a jumped run passed (bossIndex from the snapshot)", () => {
+    const { director, onBossStart } = makeDirector({
+      initialState: { stageTimeMs: 400_000, bossIndex: 1, bossesKilled: 0 },
+    })
+    runFor(director, 20_000)
+    expect(onBossStart).not.toHaveBeenCalled()
+    runFor(director, bossTimesMs(1)[1] - 420_000 + 1_000)
+    expect(onBossStart).toHaveBeenCalledWith(2)
+  })
+
+  it("continues the timeline from firedEventCount, firing no event twice", () => {
+    const timeline = stageTimeline(1, "normal")
+    const firedBefore = timeline.filter((event) => event.startMs <= 432_000).length
+    const { director } = makeDirector({
+      withEvents: true,
+      initialState: {
+        stageTimeMs: 432_000,
+        bossIndex: 1,
+        spawnedRegular: scheduledSpawnsBy(1, "normal", 432_000),
+        firedEventCount: firedBefore,
+      },
+    })
+    expect(director.firedEventCount).toBe(firedBefore)
+    runFor(director, 30_000)
+    const firedAfter = timeline.filter((event) => event.startMs <= 462_000).length
+    expect(director.firedEventCount).toBe(firedAfter)
+  })
+})
+
+// Feature 015 T031 (research R14; FR-047): the dev jump.
+describe("StageDirector - jumpTo (dev)", () => {
+  it("sets the clock, the spawned count and the event cursor, and fires nothing as a burst", () => {
+    const timeline = stageTimeline(1, "normal")
+    const { director, pool } = makeDirector({ withEvents: true })
+    pool.acquire.mockClear()
+
+    director.jumpTo(290_000)
+
+    expect(director.stageTimeMs).toBe(290_000)
+    expect(director.phase).toBe("playing")
+    expect(director.spawnedRegular).toBe(scheduledSpawnsBy(1, "normal", 290_000))
+    expect(director.firedEventCount).toBe(
+      timeline.filter((event) => event.startMs < 290_000).length
+    )
+    expect(pool.acquire).not.toHaveBeenCalled()
+
+    // The first update after the jump spawns only what the next frame makes due.
+    director.update(FRAME_MS)
+    expect(pool.acquire.mock.calls.length).toBeLessThanOrEqual(MAX_BATCH)
+  })
+
+  it("lets the boss come at its time after a jump just before it", () => {
+    const { director, onBossStart } = makeDirector()
+    director.jumpTo(290_000)
+    runFor(director, 9_000)
+    expect(onBossStart).not.toHaveBeenCalled()
+    runFor(director, 2_000)
+    expect(onBossStart).toHaveBeenCalledWith(1)
+    expect(director.stageTimeMs).toBe(300_000)
+  })
+
+  it("marks the passed bosses passed without counting kills", () => {
+    const { director, onBossStart } = makeDirector()
+    director.jumpTo(400_000)
+    expect(director.bossIndex).toBe(1)
+    expect(director.bossesKilled).toBe(0)
+    runFor(director, 10_000)
+    expect(onBossStart).not.toHaveBeenCalled()
+  })
+
+  it("emits the new clock at once", () => {
+    const clockSpy = spyOnBridge("run:stage-clock")
+    const { director } = makeDirector()
+    director.jumpTo(65_000)
+    expect(clockSpy).toHaveBeenLastCalledWith({
+      stageTimeMs: 65_000,
+      display: "playing",
+      bossIndex: 1,
+    })
+  })
+
+  it("reports victory with the real kill count after the last boss, even on a jumped run", () => {
+    const { director, onVictory } = makeDirector()
+    director.jumpTo(bossTimesMs(1)[2] - 5_000)
+    runFor(director, 6_000)
+    expect(director.phase).toBe("bossFight")
+    director.notifyBossKilled()
+    expect(director.bossesKilled).toBe(1)
+    expect(onVictory).toHaveBeenCalledTimes(1)
+  })
+
+  it("clamps the target into the stage", () => {
+    const { director } = makeDirector()
+    director.jumpTo(5_000_000)
+    expect(director.stageTimeMs).toBe(stageLengthMs(1) - 1)
+    director.jumpTo(-50)
+    expect(director.stageTimeMs).toBe(0)
+  })
+
+  it("does nothing once the director is stopped", () => {
+    const { director } = makeDirector()
+    director.stop()
+    director.jumpTo(100_000)
+    expect(director.stageTimeMs).toBe(0)
+  })
+})
+
+// Feature 015 T022 (research R4; FR-018..FR-021): the timeline events.
+describe("StageDirector - timeline events", () => {
+  const timeline = stageTimeline(1, "normal")
+  const indexOfKind = (kind: string) => timeline.findIndex((event) => event.kind === kind)
+
+  // A director whose clock is one frame before event `eventIndex`, with every earlier event
+  // consumed and the regular stream ahead of the clock, so only that event spawns.
+  const directorBefore = (eventIndex: number, extra: MakeOpts = {}) => {
+    const startMs = timeline[eventIndex].startMs
+    const made = makeDirector({
+      ...extra,
+      initialState: {
+        stageTimeMs: startMs - 8,
+        spawnedRegular: scheduledSpawnsBy(1, "normal", startMs + FRAME_MS),
+        firedEventCount: eventIndex,
+      },
+    })
+    made.director.update(FRAME_MS)
+    return made
+  }
+  const spawned = (pool: ReturnType<typeof makeDirector>["pool"]) =>
+    pool.acquire.mock.results
+      .filter((result) => result.value !== null)
+      .map((result) => ({
+        enemy: result.value,
+        options: result.value.spawn.mock.calls[0][0],
+      }))
+
+  it("fires events in order, each exactly once, when startMs <= t", () => {
+    const { director } = makeDirector({ withEvents: true })
+    expect(director.firedEventCount).toBe(0)
+    runFor(director, timeline[0].startMs - 100)
+    expect(director.firedEventCount).toBe(0)
+    runFor(director, 200)
+    expect(director.firedEventCount).toBe(1)
+    runFor(director, 5_000)
+    const expected = timeline.filter((event) => event.startMs <= director.stageTimeMs).length
+    expect(director.firedEventCount).toBe(expected)
+  })
+
+  it("places a ring on a circle around the hero", () => {
+    const index = indexOfKind("ring")
+    const { pool } = directorBefore(index)
+    const placed = spawned(pool)
+    expect(placed.length).toBe(timeline[index].count)
+    for (const { options } of placed) {
+      expect(Math.hypot(options.x, options.y)).toBeCloseTo(RING_RADIUS_PX, 1)
+    }
+  })
+
+  it("sends a rush as a line of runners with one shared charge heading", () => {
+    const index = indexOfKind("rush")
+    const { pool } = directorBefore(index)
+    const placed = spawned(pool)
+    expect(placed.length).toBe(timeline[index].count)
+    for (const { options } of placed) expect(options.archetypeId).toBe("runner")
+    const first = placed[0].options
+    const second = placed[1].options
+    expect(Math.hypot(second.x - first.x, second.y - first.y)).toBeCloseTo(RUSH_SPACING_PX, 1)
+    const headings = placed.map(({ enemy }) => enemy.startCharge.mock.calls[0])
+    for (const heading of headings) expect(heading).toEqual(headings[0])
+    expect(Math.hypot(headings[0][0], headings[0][1])).toBeCloseTo(1, 5)
+  })
+
+  it("places a swarm as a cluster outside the view", () => {
+    const index = indexOfKind("swarm")
+    const { pool } = directorBefore(index)
+    const placed = spawned(pool)
+    expect(placed.length).toBe(timeline[index].count)
+    for (const { options } of placed) {
+      expect(Math.abs(options.x) > 400 || Math.abs(options.y) > 300).toBe(true)
+      expect(
+        Math.hypot(options.x - placed[0].options.x, options.y - placed[0].options.y)
+      ).toBeLessThanOrEqual(2 * SWARM_RADIUS_PX + 0.01)
+    }
+  })
+
+  it("spawns a mini-boss as one tinted, 1.5x elite", () => {
+    const index = indexOfKind("miniBoss")
+    const { pool } = directorBefore(index)
+    const placed = spawned(pool)
+    expect(placed.length).toBe(1)
+    const { enemy, options } = placed[0]
+    expect(options.archetypeId).toBe("elite")
+    expect(enemy.isElite).toBe(true)
+    expect(enemy.sprite.setTint).toHaveBeenCalledWith(0xff8030)
+    expect(enemy.sprite.setScale).toHaveBeenCalledWith(1.5)
+  })
+
+  it("spawns what fits under the cap and skips the rest", () => {
+    const index = indexOfKind("ring")
+    const { pool, director } = directorBefore(index, { capacity: 7, countAcquired: true })
+    expect(spawned(pool).length).toBe(7)
+    expect(director.firedEventCount).toBe(index + 1)
+  })
+
+  it("places the same positions for the same seed", () => {
+    const index = indexOfKind("swarm")
+    const first = spawned(directorBefore(index).pool).map(({ options }) => [options.x, options.y])
+    const second = spawned(directorBefore(index).pool).map(({ options }) => [options.x, options.y])
+    expect(first).toEqual(second)
+  })
+
+  it("fires no event during a boss fight and counts the events up to the boss time as fired", () => {
+    const { director, pool } = makeDirector({ withEvents: true })
+    runFor(director, bossTimesMs(1)[0] + 1_000, 1_000)
+    expect(director.phase).toBe("bossFight")
+    const upToBoss = timeline.filter((event) => event.startMs <= bossTimesMs(1)[0]).length
+    expect(director.firedEventCount).toBe(upToBoss)
+    const acquired = pool.acquire.mock.calls.length
+    runFor(director, 60_000, 1_000)
+    expect(pool.acquire.mock.calls.length).toBe(acquired)
+    expect(director.firedEventCount).toBe(upToBoss)
+  })
+})
+
+// Feature 020 T008 (research R6; FR-006, SC-005): a look with an edge grows the camera bounds, so
+// the raw camera view can reach past the field. The spawn paths use the view moved back inside the
+// field, which is what today's camera limits give. "Same random draws" below: two runs of the same
+// seeded director, one with the raw view past the edge and one with the fitted view.
+describe("StageDirector - spawn view fitted inside the field (feature 020)", () => {
+  const WORLD_MIN = -1_000
+  const WORLD_MAX = 1_000
+  const WORLD_PAD = 48
+  const timeline = stageTimeline(1, "normal")
+  const indexOfKind = (kind: string) => timeline.findIndex((event) => event.kind === kind)
+  type ViewStub = { left: number; right: number; top: number; bottom: number }
+  type SpawnPoint = { x: number; y: number }
+  /** The default stub view (800 x 600) moved so its right side is 64 px past the field. */
+  const PAST_RIGHT: ViewStub = { left: 264, right: 1_064, top: -300, bottom: 300 }
+  const FITTED: ViewStub = { left: 200, right: 1_000, top: -300, bottom: 300 }
+
+  const spawnPoints = (pool: ReturnType<typeof makeDirector>["pool"]): SpawnPoint[] =>
+    pool.acquire.mock.results
+      .filter((result) => result.value !== null)
+      .map((result) => result.value.spawn.mock.calls[0][0] as SpawnPoint)
+
+  /** Fires only event `eventIndex` with the camera view set first; returns the spawn points. */
+  const fireWithView = (eventIndex: number, view: ViewStub): SpawnPoint[] => {
+    const startMs = timeline[eventIndex].startMs
+    const { director, pool, scene } = makeDirector({
+      initialState: {
+        stageTimeMs: startMs - 8,
+        spawnedRegular: scheduledSpawnsBy(1, "normal", startMs + FRAME_MS),
+        firedEventCount: eventIndex,
+      },
+    })
+    Object.assign(scene.cameras.main.worldView, view)
+    director.update(FRAME_MS)
+    return spawnPoints(pool)
+  }
+
+  it("spawns a mini-boss at the same point as with the fitted view, inside the field", () => {
+    const index = indexOfKind("miniBoss")
+    const raw = fireWithView(index, PAST_RIGHT)
+    expect(raw.length).toBe(1)
+    expect(raw).toEqual(fireWithView(index, FITTED))
+    expect(raw[0].x).toBeLessThanOrEqual(WORLD_MAX - WORLD_PAD)
+  })
+
+  it("spawns the regular stream at the same points as with the fitted view", () => {
+    const stream = (view: ViewStub): SpawnPoint[] => {
+      const { director, pool, scene } = makeDirector()
+      Object.assign(scene.cameras.main.worldView, view)
+      runFor(director, 3_000)
+      return spawnPoints(pool)
+    }
+    const raw = stream(PAST_RIGHT)
+    expect(raw.length).toBeGreaterThan(0)
+    expect(raw).toEqual(stream(FITTED))
+    for (const point of raw) expect(point.x).toBeLessThanOrEqual(WORLD_MAX - WORLD_PAD)
+  })
+
+  it("places a rush from the fitted view", () => {
+    const index = indexOfKind("rush")
+    const raw = fireWithView(index, PAST_RIGHT)
+    expect(raw.length).toBe(timeline[index].count)
+    expect(raw).toEqual(fireWithView(index, FITTED))
+  })
+
+  it("places a swarm from the fitted view", () => {
+    const index = indexOfKind("swarm")
+    const raw = fireWithView(index, PAST_RIGHT)
+    expect(raw.length).toBe(timeline[index].count)
+    expect(raw).toEqual(fireWithView(index, FITTED))
+  })
+
+  // T014 (FR-020): the fitted view is written into one scratch rect, never a new object per spawn.
+  it("reuses the same spawnView object for 100 edge spawns", () => {
+    const { director, scene } = makeDirector()
+    Object.assign(scene.cameras.main.worldView, PAST_RIGHT)
+    const internals = director as unknown as {
+      spawnView: ViewStub
+      fittedWorldView: () => ViewStub
+      pickEdgeSpawnPoint: (out: SpawnPoint) => void
+    }
+    const scratchView = internals.spawnView
+    const out: SpawnPoint = { x: 0, y: 0 }
+
+    for (let spawn = 0; spawn < 100; spawn++) {
+      internals.pickEdgeSpawnPoint(out)
+      expect(internals.spawnView).toBe(scratchView)
+      expect(internals.fittedWorldView()).toBe(scratchView)
+      expect(out.x).toBeLessThanOrEqual(WORLD_MAX - WORLD_PAD)
+    }
+    // The fitted view is the moved copy; the camera's own view is left as it was
+    expect(scratchView).toEqual(FITTED)
+    // feature 020: Phase D feedback: the stub view also carries x/y/width/height now
+    expect(scene.cameras.main.worldView).toMatchObject(PAST_RIGHT)
+  })
+
+  it("fits a view that lies inside the field to itself (today's results are unchanged)", () => {
+    const inside: ViewStub = { left: -400, right: 400, top: -300, bottom: 300 }
+    const out: ViewStub = { left: 0, top: 0, right: 0, bottom: 0 }
+    expect(fitViewInsideWorld(inside, WORLD_MIN, WORLD_MAX, out)).toEqual(inside)
+  })
+})
+
+// Feature 015 T026 (research R14): the dev crowd command spawns grunts at the edge points.
+// Feature 016 T026 rewrite: `spawnDebugGrunts(count)` became `spawnDebugType("grunt", count)` (R13),
+// so these two cases call the new name. Reason: the method was generalized; the behaviour they pin
+// (min(count, free slots) grunts outside the view, the count returned) is unchanged.
+describe("StageDirector - debug crowd", () => {
+  it("spawns min(count, free slots) grunts outside the view and returns how many", () => {
+    const { director, pool } = makeDirector({ capacity: 6, countAcquired: true })
+
+    const spawnedCount = director.spawnDebugType("grunt", 10)
+
+    expect(spawnedCount).toBe(6)
+    const spawns = pool.acquire.mock.results
+      .filter((result) => result.value !== null)
+      .map((result) => result.value.spawn.mock.calls[0][0])
+    expect(spawns).toHaveLength(6)
+    for (const spawn of spawns) {
+      expect(spawn.archetypeId).toBe("grunt")
+      expect(Math.abs(spawn.x) >= 400 || Math.abs(spawn.y) >= 300).toBe(true)
+    }
+  })
+
+  it("spawns exactly count when there is room", () => {
+    const { director } = makeDirector({ countAcquired: true })
+    expect(director.spawnDebugType("grunt", 25)).toBe(25)
+  })
+})
+
+// ─── Feature 016 T015 (research R4, R5; FR-004, FR-013, FR-014) ───────────────────────────────────
+
+const MINUTE_MS = 60_000
+const spawnsOf = (pool: ReturnType<typeof makeDirector>["pool"]) =>
+  pool.acquire.mock.results
+    .filter((result) => result.value !== null)
+    .map((result) => result.value.spawn.mock.calls[0][0])
+
+/** A random source that returns `scripted[n]` on call n and 0.5 after that. */
+const scriptedRandom = (scripted: readonly number[]) => {
+  let calls = 0
+  return () => {
+    const value = calls < scripted.length ? scripted[calls] : 0.5
+    calls += 1
+    return value
+  }
+}
+
+/** Stage 3 at 06:00 (after boss 1) with nothing due, so the next update draws one stream spawn. */
+const atStage3Entry = (random: () => number, extra: Partial<MakeOpts> = {}) => {
+  const stageTimeMs = 6 * MINUTE_MS
+  return makeDirector({
+    stageNumber: 3,
+    random,
+    initialState: {
+      stageTimeMs,
+      bossIndex: 1,
+      bossesKilled: 1,
+      spawnedRegular: scheduledSpawnsBy(3, "normal", stageTimeMs + 1_000) - 1,
+    },
+    ...extra,
+  })
+}
+
+describe("StageDirector - swarmer groups", () => {
+  // Draw order of one stream spawn: edge (2 draws), type (1), group size (1).
+  const SWARMER_TYPE_DRAW = 0.999
+  const SIZE_12_DRAW = 0.99
+
+  it("spawns one group at one edge point, drawing the size right after the type", () => {
+    const { director, pool } = atStage3Entry(
+      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW])
+    )
+    const dueBefore = scheduledSpawnsBy(3, "normal", 6 * MINUTE_MS + 1_000)
+
+    director.update(1_000)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(12)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    // The group exceeds MAX_BATCH and still spawns whole.
+    expect(spawns.length).toBeGreaterThan(MAX_BATCH)
+    const offsetX = new Float32Array(SWARMER_GROUP_MAX)
+    const offsetY = new Float32Array(SWARMER_GROUP_MAX)
+    swarmerOffsets(12, offsetX, offsetY)
+    spawns.forEach((spawn, member) => {
+      expect(spawn.x - spawns[0].x).toBeCloseTo(offsetX[member] - offsetX[0], 3)
+      expect(spawn.y - spawns[0].y).toBeCloseTo(offsetY[member] - offsetY[0], 3)
+    })
+    // The group took 12 slots: one past the schedule's 1 pending slot.
+    expect(director.spawnedRegular).toBe(dueBefore - 1 + 12)
+  })
+
+  it("then waits until the schedule has caught up with the slots the group used", () => {
+    const { director, pool } = atStage3Entry(
+      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW])
+    )
+    director.update(1_000)
+    const acquiredAfterGroup = pool.acquire.mock.calls.length
+
+    // 11 slots ahead of the schedule at about 1.2 x the stage multiplier a second: still waiting.
+    runFor(director, 4_000)
+    expect(pool.acquire.mock.calls.length).toBe(acquiredAfterGroup)
+    expect(director.spawnedRegular).toBeGreaterThan(
+      scheduledSpawnsBy(3, "normal", director.stageTimeMs)
+    )
+
+    runFor(director, 30_000)
+    expect(pool.acquire.mock.calls.length).toBeGreaterThan(acquiredAfterGroup)
+  })
+
+  it("spawns only the members that fit and keeps every slot consumed", () => {
+    const { director, pool } = atStage3Entry(
+      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW]),
+      { capacity: 4, countAcquired: true }
+    )
+    const dueBefore = scheduledSpawnsBy(3, "normal", 6 * MINUTE_MS + 1_000)
+
+    director.update(1_000)
+
+    expect(spawnsOf(pool)).toHaveLength(4)
+    expect(director.spawnedRegular).toBe(dueBefore - 1 + 12)
+  })
+
+  it("a swarmer drawn in an event is one swarmer (events place their own positions)", () => {
+    const timeline = stageTimeline(3, "normal")
+    const event = timeline.find(
+      (candidate) =>
+        (candidate.kind === "ring" || candidate.kind === "swarm") &&
+        candidate.archetype === "mix" &&
+        candidate.startMs >= 6 * MINUTE_MS
+    )
+    expect(event).toBeDefined()
+    if (!event) return
+    const bossesPassed = bossTimesMs(3).filter((bossTime) => bossTime <= event.startMs).length
+    // A draw of 0.99999 picks the last entry of the mix, which is the swarmer on stage 3.
+    const { director, pool } = makeDirector({
+      stageNumber: 3,
+      random: () => 0.99999,
+      initialState: {
+        stageTimeMs: event.startMs - 100,
+        bossIndex: bossesPassed,
+        bossesKilled: bossesPassed,
+        spawnedRegular: scheduledSpawnsBy(3, "normal", event.startMs + 200),
+        firedEventCount: timeline.indexOf(event),
+        forcedEntryCount: 1,
+      },
+    })
+
+    director.update(200)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(event.count)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+  })
+})
+
+describe("StageDirector - featured types in events", () => {
+  it("ring and swarm events draw featured types after the entry minute", () => {
+    const events = stageTimeline(9, "normal").filter(
+      (event) => (event.kind === "ring" || event.kind === "swarm") && event.archetype === "mix"
+    )
+    const late = events.filter((event) => event.startMs >= 6 * MINUTE_MS)
+    expect(late.length).toBeGreaterThan(0)
+    const featured = new Set(["swarmer", "shaman", "bomber"])
+    const seen = new Set<string>()
+    for (const event of late) {
+      const eventIndex = stageTimeline(9, "normal").indexOf(event)
+      const { director, pool } = makeDirector({
+        stageNumber: 9,
+        initialState: {
+          stageTimeMs: event.startMs - 100,
+          bossIndex: 1,
+          bossesKilled: 1,
+          spawnedRegular: scheduledSpawnsBy(9, "normal", event.startMs + 200),
+          firedEventCount: eventIndex,
+          forcedEntryCount: 3,
+        },
+      })
+      director.update(200)
+      const allowed = new Set(compositionAt(9, event.startMs).map((entry) => entry.archetype))
+      for (const spawn of spawnsOf(pool)) {
+        expect(allowed.has(spawn.archetypeId)).toBe(true)
+        if (featured.has(spawn.archetypeId)) seen.add(spawn.archetypeId)
+      }
+    }
+    expect(seen.size).toBeGreaterThan(0)
+  })
+
+  it("gives the same types and positions for the same seed", () => {
+    const run = () => {
+      const { director, pool } = makeDirector({
+        stageNumber: 9,
+        withEvents: true,
+        initialState: {
+          stageTimeMs: 118_000,
+          spawnedRegular: scheduledSpawnsBy(9, "normal", 118_000),
+        },
+      })
+      runFor(director, 100_000)
+      return spawnsOf(pool)
+    }
+    const first = run()
+    expect(first.some((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    expect(run()).toEqual(first)
+  })
+})
+
+describe("StageDirector - guaranteed first spawn of a featured type (FR-013, SC-001)", () => {
+  /** Runs 16 ms frames from `fromMs` until the first spawn at or after `entryMs`; returns it. */
+  const firstSpawnFrom = (
+    stageNumber: number,
+    entryMs: number,
+    forcedEntryCount: number,
+    boss: { bossIndex: number } = { bossIndex: 0 }
+  ) => {
+    const { director, pool, draws } = makeDirector({
+      stageNumber,
+      initialState: {
+        stageTimeMs: entryMs - 500,
+        bossIndex: boss.bossIndex,
+        bossesKilled: boss.bossIndex,
+        spawnedRegular: scheduledSpawnsBy(stageNumber, "normal", entryMs - 500),
+        forcedEntryCount,
+      },
+    })
+    for (let frame = 0; frame < 200; frame++) {
+      const acquiredBefore = pool.acquire.mock.calls.length
+      const drawsBefore = draws.count
+      director.update(FRAME_MS)
+      if (pool.acquire.mock.calls.length > acquiredBefore && director.stageTimeMs >= entryMs) {
+        return {
+          director,
+          archetype: pool.acquire.mock.results[acquiredBefore].value.spawn.mock.calls[0][0]
+            .archetypeId as string,
+          spawned: pool.acquire.mock.calls.length - acquiredBefore,
+          drawsOfThatFrame: draws.count - drawsBefore,
+        }
+      }
+    }
+    throw new Error("no spawn after the entry minute")
+  }
+
+  it("spawns a swarmer group first on stage 3 at 06:00", () => {
+    const first = firstSpawnFrom(3, 6 * MINUTE_MS, 0, { bossIndex: 1 })
+    expect(first.archetype).toBe("swarmer")
+    expect(first.spawned).toBeGreaterThanOrEqual(8)
+    expect(first.director.forcedEntryCount).toBe(1)
+  })
+
+  it("spawns swarmer, shaman and bomber first at 02:00, 03:00 and 06:00 on stage 9", () => {
+    expect(firstSpawnFrom(9, 2 * MINUTE_MS, 0).archetype).toBe("swarmer")
+    expect(firstSpawnFrom(9, 3 * MINUTE_MS, 1).archetype).toBe("shaman")
+    expect(firstSpawnFrom(9, 6 * MINUTE_MS, 2, { bossIndex: 1 }).archetype).toBe("bomber")
+  })
+
+  it("still consumes one pickArchetype number: edge point (2) + type (1) for a forced shaman", () => {
+    const first = firstSpawnFrom(9, 3 * MINUTE_MS, 1)
+    expect(first.spawned).toBe(1)
+    expect(first.drawsOfThatFrame).toBe(3)
+  })
+
+  it("leaves the entry pending while the pool is full", () => {
+    const aliveRef = { current: 5_000 }
+    const entryMs = 2 * MINUTE_MS
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      aliveRef,
+      initialState: {
+        stageTimeMs: entryMs - 500,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", entryMs - 500),
+      },
+    })
+    runFor(director, 4_000)
+    expect(director.forcedEntryCount).toBe(0)
+    expect(spawnsOf(pool)).toHaveLength(0)
+
+    aliveRef.current = 0
+    runFor(director, 3_000)
+    expect(spawnsOf(pool)[0].archetypeId).toBe("swarmer")
+    expect(director.forcedEntryCount).toBe(1)
+  })
+
+  it("forces the type of an entry minute inside a boss quiet window after the fight", () => {
+    // Stage 4: the swarmer started on stage 3, so its entry is 06:00 - 1 min = 05:00 = boss 1.
+    expect(featuredEntries(4)[0]).toEqual({ archetype: "swarmer", entryMs: 5 * MINUTE_MS })
+    const onBossStart = vi.fn()
+    const { director, pool } = makeDirector({
+      stageNumber: 4,
+      onBossStart,
+      initialState: {
+        stageTimeMs: 5 * MINUTE_MS - 2_000,
+        spawnedRegular: scheduledSpawnsBy(4, "normal", 5 * MINUTE_MS - 2_000),
+      },
+    })
+    runFor(director, 3_000)
+    expect(onBossStart).toHaveBeenCalledTimes(1)
+    const spawnedBeforeBoss = spawnsOf(pool).length
+    expect(director.forcedEntryCount).toBe(0)
+
+    director.notifyBossKilled()
+    runFor(director, 3_000)
+
+    const after = spawnsOf(pool).slice(spawnedBeforeBoss)
+    expect(after.length).toBeGreaterThanOrEqual(8)
+    expect(after[0].archetypeId).toBe("swarmer")
+    expect(director.forcedEntryCount).toBe(1)
+  })
+
+  it("round-trips forcedEntryCount through the initial state and jumpTo", () => {
+    const { director } = makeDirector({
+      stageNumber: 9,
+      initialState: { stageTimeMs: 200_000, forcedEntryCount: 2 },
+    })
+    expect(director.forcedEntryCount).toBe(2)
+
+    director.jumpTo(2 * MINUTE_MS)
+    expect(director.forcedEntryCount).toBe(0)
+    director.jumpTo(2 * MINUTE_MS + 1)
+    expect(director.forcedEntryCount).toBe(1)
+    director.jumpTo(150_000)
+    expect(director.forcedEntryCount).toBe(1)
+    director.jumpTo(400_000)
+    expect(director.forcedEntryCount).toBe(3)
+  })
+})
+
+// ─── Feature 016 T026 (research R13; FR-027, FR-028): the dev spawn and the feature override ──────
+
+describe("StageDirector - spawnDebugType", () => {
+  it("spawns count of the type at edge points with the current stage-time stats", () => {
+    const { director, pool } = makeDirector({
+      stageNumber: 12,
+      countAcquired: true,
+      initialState: { stageTimeMs: 4 * MINUTE_MS },
+    })
+
+    expect(director.spawnDebugType("shaman", 10)).toBe(10)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(10)
+    const stats = scaleEnemyStats("shaman", 4 * MINUTE_MS, 12)
+    for (const spawn of spawns) {
+      expect(spawn).toMatchObject({ archetypeId: "shaman", ...stats })
+      expect(Math.abs(spawn.x) >= 400 || Math.abs(spawn.y) >= 300).toBe(true)
+    }
+  })
+
+  it("stops at the cap and leaves the schedule untouched", () => {
+    const { director, pool } = makeDirector({
+      stageNumber: 3,
+      capacity: 4,
+      countAcquired: true,
+      initialState: { stageTimeMs: 30_000, spawnedRegular: 7 },
+    })
+
+    expect(director.spawnDebugType("bomber", 50)).toBe(4)
+
+    expect(spawnsOf(pool)).toHaveLength(4)
+    expect(director.spawnedRegular).toBe(7)
+  })
+
+  it("spawns a swarmer request as single swarmers (the count is the count)", () => {
+    const { director, pool } = makeDirector({ stageNumber: 3, countAcquired: true })
+    expect(director.spawnDebugType("swarmer", 10)).toBe(10)
+    const spawns = spawnsOf(pool)
+    expect(spawns).toHaveLength(10)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+  })
+
+  it("gives a splitterCopy 30% of the splitter's current HP and the share of index 0", () => {
+    const { director, pool } = makeDirector({
+      stageNumber: 20,
+      countAcquired: true,
+      initialState: { stageTimeMs: 7 * MINUTE_MS },
+    })
+
+    director.spawnDebugType("splitterCopy", 1)
+
+    const splitter = scaleEnemyStats("splitter", 7 * MINUTE_MS, 20)
+    const copy = spawnsOf(pool)[0]
+    expect(copy.archetypeId).toBe("splitterCopy")
+    expect(copy.hp).toBe(Math.round(SPLITTER_COPY_HP_SHARE * splitter.hp))
+    expect(copy.xpValue).toBe(splitShare(splitter.xpValue, SPLITTER_COPIES, 0))
+    expect(copy.goldValue).toBe(splitShare(splitter.goldValue, SPLITTER_COPIES, 0))
+  })
+})
+
+describe("StageDirector - feature override", () => {
+  /** Runs a stage 9 stretch from 118 s (the swarmer enters at 02:00) with every event firing. */
+  const runStage9 = (override: Parameters<StageDirector["setOverride"]>[0]) => {
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      withEvents: true,
+      initialState: {
+        stageTimeMs: 118_000,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", 118_000),
+      },
+    })
+    director.setOverride(override)
+    runFor(director, 150_000)
+    return { director, spawns: spawnsOf(pool) }
+  }
+
+  it("makes every stream draw and event slot that type, with the same count and positions", () => {
+    const plain = runStage9(null)
+    const forced = runStage9("grunt")
+
+    // The plain run has swarmer groups, so the override must keep their slots (FR-028).
+    expect(plain.spawns.some((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    expect(forced.spawns.length).toBe(plain.spawns.length)
+    expect(forced.director.spawnedRegular).toBe(plain.director.spawnedRegular)
+    expect(forced.spawns.map((spawn) => [spawn.x, spawn.y])).toEqual(
+      plain.spawns.map((spawn) => [spawn.x, spawn.y])
+    )
+    for (let index = 0; index < forced.spawns.length; index++) {
+      const expected = plain.spawns[index].archetypeId === "elite" ? "elite" : "grunt"
+      expect(forced.spawns[index].archetypeId).toBe(expected)
+    }
+  })
+
+  it("keeps mini-bosses elites", () => {
+    const forced = runStage9("shaman")
+    const plain = runStage9(null)
+    const elitesOf = (spawns: ReturnType<typeof spawnsOf>) =>
+      spawns.filter((spawn) => spawn.archetypeId === "elite").length
+    expect(elitesOf(plain.spawns)).toBeGreaterThan(0)
+    expect(elitesOf(forced.spawns)).toBe(elitesOf(plain.spawns))
+  })
+
+  it("restores the mix on setOverride(null)", () => {
+    const plain = runStage9(null)
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      withEvents: true,
+      initialState: {
+        stageTimeMs: 118_000,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", 118_000),
+      },
+    })
+    director.setOverride("grunt")
+    director.setOverride(null)
+    runFor(director, 150_000)
+    expect(spawnsOf(pool)).toEqual(plain.spawns)
+  })
+
+  it("spawns swarmer groups for a swarmer override: they draw a size and consume slots", () => {
+    // Stage 1 draws grunts only; the override turns the first stream draw into a whole group.
+    const { director, pool } = makeDirector({ stageNumber: 1 })
+    director.setOverride("swarmer")
+    const dueBefore = scheduledSpawnsBy(1, "normal", 1_000)
+
+    director.update(1_000)
+
+    const spawns = spawnsOf(pool)
+    expect(spawns.length).toBeGreaterThanOrEqual(8)
+    expect(spawns.length).toBeLessThanOrEqual(SWARMER_GROUP_MAX)
+    expect(spawns.every((spawn) => spawn.archetypeId === "swarmer")).toBe(true)
+    // Only the group spawned (it is larger than what was due): it consumed one slot per member.
+    expect(dueBefore).toBeLessThan(spawns.length)
+    expect(director.spawnedRegular).toBe(spawns.length)
+  })
+
+  it("lets a pending guaranteed entry advance on its draw while the override decides the type", () => {
+    // Stage 9: the shaman entry (03:00) is pending (forcedEntryCount 1); the override is a grunt.
+    const entryMs = 3 * MINUTE_MS
+    const { director, pool } = makeDirector({
+      stageNumber: 9,
+      initialState: {
+        stageTimeMs: entryMs - 500,
+        spawnedRegular: scheduledSpawnsBy(9, "normal", entryMs - 500),
+        forcedEntryCount: 1,
+      },
+    })
+    director.setOverride("grunt")
+
+    runFor(director, 3_000)
+
+    expect(director.forcedEntryCount).toBe(2)
+    expect(spawnsOf(pool)[0].archetypeId).toBe("grunt")
+  })
+})

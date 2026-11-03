@@ -5,7 +5,7 @@ import type { Item, EquipSlot } from "@/types/item"
 import { EQUIP_SLOTS } from "@/types/item"
 import type { CharacterStats, StatBlock } from "@/types/character"
 import { BASE_CHARACTER_STATS, STAT_KEYS, applyStatBlock } from "@/types/character"
-import { computePassiveBonus } from "@/data/passiveSkills.config"
+import { computePassiveBonus } from "@/data/passiveSkills.rules"
 import { getItemClassHero } from "@/data/items.catalog"
 import { CLASS_SET_SLOTS, classSetBonusFor, countClassSetPieces } from "@/data/classSet.rules"
 import { applyItemOptionsToStats, computeItemOptionTotals } from "@/data/itemOptions.rules"
@@ -36,7 +36,7 @@ export interface StatsContext {
   heroId: string
   inventory: readonly Item[]
   equipped: Partial<Record<EquipSlot, ItemId>>
-  skillTree?: Record<string, boolean>
+  skillTree?: Record<string, number>
   heroBaseStats?: StatBlock
   /** Stat gain from the hero's level, merged between the archetype bonus and gear. */
   heroLevelBonus?: StatBlock

@@ -25,12 +25,16 @@ import {
   getHeroConfig,
   heroLevelBonusFromXp,
   heroLevelFromXp,
+  heroXpFactor,
   heroXpForRun,
 } from "@/data/heroes.config"
 import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
-import { computePassivePointsReward } from "@/data/rewards.rules"
-import { STAGES, getStageById } from "@/data/stages.config"
-import { evaluateUnlocks, markStageCompleted } from "@/data/stages.rules"
+import {
+  highestUnlockedStageNumber,
+  materialFactor as computeMaterialFactor,
+} from "@/data/materialDrops.rules"
+import { STAGES, getStageById, stageNumberOf } from "@/data/stages.config"
+import { markStageCompleted } from "@/data/stages.rules"
 import type {
   AbandonRunResponse,
   EndRunResponse,
@@ -48,6 +52,10 @@ const SEED_BYTES = 16
 
 export { loadoutEffects }
 
+/** The below-frontier factor of a run on `stageId` for a player with these stages unlocked. */
+const materialFactorFor = (stageId: string, unlockedStages: readonly string[]): number =>
+  computeMaterialFactor(stageNumberOf(stageId), highestUnlockedStageNumber(unlockedStages))
+
 /** What an end stores for its `requestId`: the run too, so another run's end can't reuse it. */
 interface StoredEnd {
   runId: string
@@ -55,7 +63,10 @@ interface StoredEnd {
 }
 
 /** What a start stores for its `requestId`: the run, not the state (a repeat gets the current one). */
-type StartedRun = Pick<StartRunResponse, "runId" | "seed" | "loadout">
+type StartedRun = Pick<
+  StartRunResponse,
+  "runId" | "seed" | "loadout" | "materialFactor" | "xpFactor"
+>
 
 // The lifecycle of a run outside loot claims and the end report: start, ping, resume and abandon
 // (contracts/player-api.md, research R6). Writes that change the player state run in one
@@ -146,7 +157,7 @@ export class RunsService {
           eq(runs.deviceKey, deviceKey)
         )
       )
-      .returning({ runId: runs.id, seed: runs.seed })
+      .returning({ runId: runs.id, seed: runs.seed, materialFactor: runs.materialFactor })
     if (resumed.length > 0) return resumed[0]
 
     const [run] = await this.db
@@ -262,19 +273,20 @@ export class RunsService {
     const now = this.clock()
     const reported = {
       outcome: body.outcome,
-      survivedWaves: body.survivedWaves,
+      stageTimeMs: body.stageTimeMs,
+      bossesKilled: body.bossesKilled,
       killGold: body.killGold,
     }
-    // Dev runs skip the duration, victory-wave and gold limits (research R13), but a report is
-    // still cut to the stage's wave count. That counts as cut back (`capped`), as for any run; a
-    // dev run never writes a review flag.
+    // Dev runs skip the duration, boss, victory and gold limits (research R13), but a report is
+    // still cut to the stage's length. That counts as cut back (`capped`), as for any run; a dev
+    // run never writes a review flag.
     let accepted: CappedEndReport
     let capped: boolean
     if (run.dev) {
-      const waveCount = getStageById(run.stageId)?.waveCount ?? reported.survivedWaves
-      const survivedWaves = Math.min(reported.survivedWaves, waveCount)
-      accepted = { ...reported, survivedWaves, violations: [] }
-      capped = survivedWaves !== reported.survivedWaves
+      const stageLengthMs = getStageById(run.stageId)?.stageLengthMs ?? reported.stageTimeMs
+      const stageTimeMs = Math.min(reported.stageTimeMs, stageLengthMs)
+      accepted = { ...reported, stageTimeMs, violations: [] }
+      capped = stageTimeMs !== reported.stageTimeMs
     } else {
       accepted = capEndReport(
         run.stageId,
@@ -285,7 +297,7 @@ export class RunsService {
       )
       capped = accepted.violations.length > 0
     }
-    const { outcome, survivedWaves, killGold } = accepted
+    const { outcome, stageTimeMs, bossesKilled, killGold } = accepted
     for (const violation of accepted.violations) {
       await this.reviewFlags.record(tx, {
         accountId,
@@ -294,89 +306,109 @@ export class RunsService {
         details: {
           rule: violation.rule,
           reported,
-          granted: { outcome, survivedWaves, killGold },
+          granted: { outcome, stageTimeMs, bossesKilled, killGold },
           ...(violation.limits ? { limits: violation.limits } : {}),
         },
       })
     }
 
-    // Rewards. A surrender is only kill gold and the XP of the waves; the other two outcomes
-    // also record the highest wave, give passive points and unlock stages.
+    // Rewards. A surrender is only kill gold and the XP of the stage time; the other two outcomes
+    // also record the best stage time and unlock stages. Passive points are not granted here: a hero
+    // gets 1 per level (feature 014).
     const heroId = run.heroId
     const isVictory = outcome === "victory"
     const isSurrender = outcome === "surrender"
-    const heroXp = heroXpForRun(survivedWaves, isVictory)
+    const stageNumber = stageNumberOf(run.stageId)
+    // The factor was decided at the start and stored (feature 014, research R6).
+    const xpFactor = run.xpFactor
+    const heroXp = Math.round(heroXpForRun(stageTimeMs, isVictory) * xpFactor)
     const xpBefore = state.heroProgression[heroId]?.xp ?? 0
     const xpAfter = xpBefore + heroXp
-    const highestWave = isSurrender ? state.highestWave : Math.max(state.highestWave, survivedWaves)
-    const passivePointsEarned = isSurrender
-      ? 0
-      : computePassivePointsReward(survivedWaves, run.difficulty)
+    const bestStageTimeMs = isSurrender
+      ? state.bestStageTimeMs
+      : Math.max(state.bestStageTimeMs, stageTimeMs)
+    const levelBefore = heroLevelFromXp(xpBefore)
+    const levelAfter = heroLevelFromXp(xpAfter)
+    // One point per level gained (FR-011); the points themselves are derived, never stored.
+    const passivePointsEarned = levelAfter - levelBefore
 
-    // The next stage on victory first, then the condition-based unlocks on top (as the game did).
+    // Feature 013 (FR-003): only a server-accepted victory unlocks, and only the next stage.
     const newlyUnlockedStageIds: StageId[] = []
     let unlockedStages = state.unlockedStages
-    if (!isSurrender) {
-      if (isVictory) {
-        const nextStageId = markStageCompleted(unlockedStages, run.stageId)
-        if (nextStageId) {
-          newlyUnlockedStageIds.push(nextStageId)
-          unlockedStages = [...unlockedStages, nextStageId]
-        }
+    if (isVictory) {
+      const nextStageId = markStageCompleted(unlockedStages, run.stageId)
+      if (nextStageId) {
+        newlyUnlockedStageIds.push(nextStageId)
+        unlockedStages = [...unlockedStages, nextStageId]
       }
-      const byCondition = evaluateUnlocks(unlockedStages, highestWave)
-      newlyUnlockedStageIds.push(...byCondition)
-      unlockedStages = [...unlockedStages, ...byCondition]
     }
     // The lobby lands on the newly unlocked stage that comes last in stage order.
     const newestStage = STAGES.filter((stage) => newlyUnlockedStageIds.includes(stage.id)).at(-1)
 
-    if (killGold !== 0 || passivePointsEarned !== 0) {
+    // A death or victory with a second of stage time always leaves a run_end row (zero deltas when
+    // there is no gold), which marks the account as having progress; this was the rule while the
+    // run granted passive points (feature 014 keeps it; feature 015: the unit is a second of stage time).
+    if (killGold !== 0 || (!isSurrender && stageTimeMs >= 1000)) {
       await this.ledger.record(tx, [
         {
           accountId,
           reason: isSurrender ? "run_surrender" : "run_end",
           goldDelta: killGold,
-          passivePointsDelta: passivePointsEarned,
           runId,
           requestId: body.requestId,
-          details: { outcome, survivedWaves, capped },
+          details: { outcome, stageTimeMs, bossesKilled, capped },
         },
       ])
     }
+    // A server-accepted victory raises the hero's highest cleared stage (feature 014, R6). Every
+    // write of the hero's row keeps its other fields.
+    const clearedBefore = state.heroProgression[heroId]?.highestClearedStage ?? 0
+    const clearedAfter = isVictory ? Math.max(clearedBefore, stageNumber) : clearedBefore
+    const heroRowChanged = heroXp > 0 || clearedAfter !== clearedBefore
     await tx
       .update(playerStates)
       .set({
-        highestWave,
+        bestStageTimeMs,
         unlockedStages,
         ...(newestStage ? { selectedStageId: newestStage.id } : {}),
-        ...(heroXp > 0
-          ? { heroProgression: { ...state.heroProgression, [heroId]: { xp: xpAfter } } }
+        ...(heroRowChanged
+          ? {
+              heroProgression: {
+                ...state.heroProgression,
+                [heroId]: {
+                  ...state.heroProgression[heroId],
+                  xp: xpAfter,
+                  ...(isVictory ? { highestClearedStage: clearedAfter } : {}),
+                },
+              },
+            }
           : {}),
       })
       .where(eq(playerStates.accountId, accountId))
 
     const { loot, claims } = await this.claims.lootOf(tx, accountId, runId)
-    // Loot collected at a wave the (capped) report says the player never reached: flagged, and
-    // nothing is taken back.
-    const claimsAboveReport = claims.filter((claim) => claim.wave > survivedWaves)
+    // Loot collected at a stage time the (capped) report says the player never reached: flagged,
+    // and nothing is taken back.
+    const claimsAboveReport = claims.filter((claim) => claim.stageTimeMs > stageTimeMs)
     if (!run.dev && claimsAboveReport.length > 0) {
       await this.reviewFlags.record(tx, {
         accountId,
         runId,
         reason: "end_rule",
-        details: { rule: "claims_above_survived_waves", survivedWaves, claims: claimsAboveReport },
+        details: { rule: "claims_above_stage_time", stageTimeMs, claims: claimsAboveReport },
       })
     }
 
     const result: RunResultDto = {
       outcome,
-      survivedWaves,
+      stageTimeMs,
+      bossesKilled,
       heroXp,
+      xpFactor,
       killGold,
       passivePointsEarned,
-      levelBefore: heroLevelFromXp(xpBefore),
-      levelAfter: heroLevelFromXp(xpAfter),
+      levelBefore,
+      levelAfter,
       newlyUnlockedStageIds,
       loot,
       capped,
@@ -425,6 +457,13 @@ export class RunsService {
     const runId = randomUUID()
     const seed = randomBytes(SEED_BYTES).toString("hex")
     const now = this.clock()
+    // Decided now from the locked row and stored: unlocking a stage mid-run changes nothing
+    // (feature 012, research R17).
+    const materialFactor = materialFactorFor(stage.id, state.unlockedStages)
+    const xpFactor = heroXpFactor(
+      stage.stageNumber,
+      state.heroProgression[state.selectedHeroId]?.highestClearedStage ?? 0
+    )
     await tx.insert(runs).values({
       id: runId,
       accountId,
@@ -436,6 +475,8 @@ export class RunsService {
       seed,
       deviceKey,
       dev: body.dev === true,
+      materialFactor,
+      xpFactor,
       startedAt: now,
       lastActivityAt: now,
     })
@@ -445,7 +486,7 @@ export class RunsService {
       .set({ selectedStageId: stage.id, selectedDifficulty: body.difficulty })
       .where(eq(playerStates.accountId, accountId))
     await this.playerState.bumpVersion(tx, accountId)
-    return { runId, seed, loadout }
+    return { runId, seed, loadout, materialFactor, xpFactor }
   }
 
   // The hero's equipped items and the stats they give, as of now. Never changes afterwards.

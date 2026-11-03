@@ -18,14 +18,17 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 6. **Fair because the server decides.** Anything that can be traded, ranked or bought is owned and checked by the server.
 7. **Cross-platform.** Web, Android and iOS with one account and the same progress everywhere. Consoles may come much later.
 
-## 3. Where we are today (2026-10-14)
+## 3. Where we are today (2026-11-01)
 
-- One-player survivor runs in Phaser: 5 stages (Cursed Crypt to Abyssal Throne) with difficulties, waves, bosses, and resuming a run in progress.
+- One-player survivor runs in Phaser: 50 stages (feature 013; five themes from Sunlit Meadow to Dark Crypt, repeated with tier numerals) with difficulties, a 15-minute timed stage with three bosses (feature 015), and resuming a run in progress.
+- Enemy variety and combat balance (feature 016): five new enemy types (swarmer, shaman, bomber, shieldbearer, splitter) placed on stages by rule, enemy HP refit to a time-to-kill target for a hero geared for the stage, and DEV-only tools to spawn, force and measure types (see 4.4 and 4.4a). The other roster types come in a later feature.
+- Hero art (feature 017, 2026-11-01): the heroes use CraftPix chibi art (Armored Knight, Archer and Shaman packs as gear looks, one character per rarity), in a 3/4 view facing right and mirrored when moving left, with a gear look per slot. With no armor the Warrior shows the Barbarian Warrior body and arms (Archer, Barbarian and Mage pack 661390), the Archer shows Archer 3's and the Mage its own; each hero keeps its own head and face from that pack or the Magician pack (781165), and faces never change with the helmet (a closed visor, the Templar helmet, hides it). The weapon is the game's own item picture held in the right hand, and the arm stays still in Idle and Walk. The same art draws the run hero and the Character screen and carousel, and a dying hero shows 1.5 s before the result screen. All committed hero assets stay under 1 MB.
 - Three heroes (Warrior, Archer, Mage), each with a special skill, levels 1–50 and its own passive skill tree.
-- Gear has 7 slots (weapon, armor, helmet, gloves, boots, amulet, ring) and 21 items (feature 008), 5 rarities, and upgrades to +10 with gold and diamonds. The inventory is shared by all heroes.
-- Currencies are gold and diamonds, plus passive points.
+- Gear has 7 slots (weapon, armor, helmet, gloves, boots, amulet, ring) and 21 items (feature 008), 5 rarities that drop by stage (feature 013, see 4.4), and upgrades to +15. The inventory is shared by all heroes.
+- Currencies are gold and diamonds. Passive points are no currency: each hero has its own, one per level gained (feature 014, see 4.1).
 - Accounts (feature 006): guest and email/password accounts, sessions, email verification and account deletion, on a NestJS + Postgres server on Railway.
-- All progress is stored only on the device. The constitution currently requires offline play (Principle II).
+- Server-owned player state (feature 007): the server is the only source of truth for currencies, inventory, gear, upgrades, hero levels and unlocked stages. The game sends actions and shows the state the server returns; the server starts every rewarded run and grants its rewards. Every device gets a guest account, and the device keeps only a display cache, settings, auth state and a run in progress (see 6.1 and 6.2).
+- The game requires a connection; there is no offline play. Without one the game says a connection is needed, and a solo run in progress pauses until it returns. The constitution was amended to match (Principle II, v2.0.0, 2026-10-15).
 
 ## 4. Game design
 
@@ -34,35 +37,40 @@ A survivor-like action game in the spirit of **Survivor!.io**, crossed with the 
 - Any hero can equip any gear. Each class gets **extra benefits from its own gear**: the Warrior from swords, the Archer from bows, the Mage from staves, and likewise for armor types. The extra benefit is a **set bonus** over the five class slots (weapon, armor, helmet, gloves, boots): wearing 2 pieces of the hero's own class raises those pieces' stats by 10%, 4 pieces by 20% and 5 pieces by 30%. Amulets and rings are classless and never count; the hero–weapon synergies are unchanged.
 - Gear slots: **helmet, gloves and boots** shipped in feature 008, for 7 slots in total. Armor-like gear (armor, helmet, gloves, boots) comes in three themes: plate (Warrior), leather (Archer) and cloth (Mage). Amulets and rings are classless. Class set bonuses for a hero's own theme shipped in feature 009.
 - Heroes keep their own levels, skill trees and loadouts. The inventory stays shared.
+- **Hero levels and XP** (feature 014, 2026-10-26). A hero's level 1 to 50 comes from its own XP. Each level costs more XP than the one before. Anchors at frontier play: level 10 after about 40 min, level 25 after about 12 h, level 50 after about 60 h (about 2 months at 1 h a day). XP per run follows the minutes of stage time played (about 155 XP per minute, feature 015), so XP per hour is the same on every stage and the curve alone sets the pace; a victory doubles the run's XP.
+- **Replays give less XP per hero.** The factor uses the material rule's numbers (full XP on the hero's highest cleared stage and the 2 below it, x0.75 per stage further down, floor 10%), measured from that **hero's own** highest cleared stage. Stage unlocks stay per player and shared by all heroes; the hero's cleared stage only sets the XP factor. The stage card lists the three heroes, marks which cleared the stage and shows each one's XP percentage.
+- **Passive points per hero.** A hero has one passive point per level gained (level 50 = 49 points); points are derived from level and spent ranks, not stored, and a point spent on one hero is never shared. The run result shows "+N passive points" when levels were gained.
+- **The ranked passive tree.** Every node has ranks (each rank costs 1 point); a node opens when its parent is at max rank. The tree is a root (Vitality, 4 ranks), then three exclusive branches (Might, Guard, Swiftness) of three 5-rank nodes each, each ending in an exclusive fork of two specializations of three 10-rank nodes. Taking a node on one side of a fork locks the other side for that hero. Every full path is 4 + 15 + 30 = 49 points, so a level-50 hero fills one chosen path: 28 nodes, 6 builds. A tree reset is not part of feature 014.
 
 ### 4.2 Upgrades (+0 to +15)
 
 Approved on 2026-10-19 (feature 010, ladder B, "steep, reachable"). Costs are per attempt; the level-drop chance applies only after a failed roll.
 
-| Target | Success | Gold | Diamonds | Rare scrolls | Level-drop chance on failure |
+| Target | Success | Gold | Diamonds | Scrolls (item's rank) | Level-drop chance on failure |
 |---|---|---|---|---|---|
-| +1 | 100% | 70 | – | – | – |
-| +2 | 100% | 100 | – | – | – |
-| +3 | 100% | 180 | – | – | – |
-| +4 | 90% | 280 | – | – | – |
-| +5 | 80% | 420 | – | – | – |
-| +6 | 70% | 560 | 2 | – | – |
-| +7 | 60% | 700 | 4 | – | – |
-| +8 | 55% | 910 | 6 | – | 15% |
-| +9 | 50% | 1,120 | 8 | – | 20% |
-| +10 | 45% | 1,400 | 11 | – | 25% |
-| +11 | 40% | 1,750 | 14 | 1 | 30% |
-| +12 | 35% | 2,100 | 18 | 1 | 35% |
-| +13 | 30% | 2,450 | 21 | 2 | 40% |
-| +14 | 25% | 2,800 | 28 | 2 | 45% |
+| +1 | 100% | 70 | – | 1 | – |
+| +2 | 100% | 100 | – | 1 | – |
+| +3 | 100% | 180 | – | 1 | – |
+| +4 | 90% | 280 | – | 1 | – |
+| +5 | 80% | 420 | – | 1 | – |
+| +6 | 70% | 560 | 2 | 2 | – |
+| +7 | 60% | 700 | 4 | 2 | – |
+| +8 | 55% | 910 | 6 | 2 | 15% |
+| +9 | 50% | 1,120 | 8 | 2 | 20% |
+| +10 | 45% | 1,400 | 11 | 2 | 25% |
+| +11 | 40% | 1,750 | 14 | 3 | 30% |
+| +12 | 35% | 2,100 | 18 | 3 | 35% |
+| +13 | 30% | 2,450 | 21 | 3 | 40% |
+| +14 | 25% | 2,800 | 28 | 3 | 45% |
 | +15 | 20% | 3,500 | 35 | 3 | 50% |
 
-Failure always loses the materials. Up to +7 the level stays; from +8 it can drop 1 level. Expected totals from +0, including retries and drops: about 11,000 gold and 70 diamonds to +10; about 167,000 gold, 1,460 diamonds and 100 rare scrolls to +15. The source of truth is `specs/010-upgrades-plus-15/spec.md` (FR-002).
+Failure always loses the materials. Up to +7 the level stays; from +8 it can drop 1 level. Every attempt now costs scrolls of the item's rank (feature 012: Low for common and uncommon items, Medium for rare, High for epic, Highest for legendary; 1 per attempt at +1 to +5, 2 at +6 to +10, 3 at +11 to +15). Expected totals from +0, including retries and drops: about 11,000 gold and 70 diamonds to +10; about 167,000 gold and 1,460 diamonds to +15; and about 5 scrolls to +5, 26 to +10 and 225 to +15. The source of truth is `specs/010-upgrades-plus-15/spec.md` (FR-002) for gold, diamonds and chances, and `specs/012-ranked-scrolls/spec.md` (FR-003) for scrolls.
 
 - An item is **never destroyed** by an upgrade.
 - The success chance is shown before every attempt.
 - Gear starts to **glow from +6**, and the glow grows with each level: 10 steps (+6 to +15), each visibly stronger than the one below (feature 010). The equipped weapon and armor glow along their own outline on the hero, in the run and on the Character screen; helmet, gloves, boots, amulet and rings do not glow on the hero. Item tiles in the lobby keep their glowing frame.
-- **Rare scrolls** (needed from +11) drop only by chance, never guaranteed: the wave-20 boss chest has a 30% chance of 1 scroll, the wave-30 boss chest 60%. (Dismantling used to give a 25% scroll chance; feature 011 removed it, see 4.3.) The odds are shown before the player commits.
+- **Scrolls** come in four ranks tied to the rarity bands (Low, Medium, High, Highest) and drop only by chance, from kills and boss chests (feature 012). Feature 012 set a per-run stage budget (0.18 scrolls on stage 1, about 0.82 on stage 5, near 3.7 on far stages, R7); this is superseded by the budget below (per wave in feature 013, per minute of stage time since feature 015), which is the current one. Boss chests are part of the budget, not on top; hard gives 1.5x per run. The rank odds depend on the stage: stage 1 is 85 / 11 / 3.5 / 0.5% (Low / Medium / High / Highest) and moves toward a limit of 40 / 30 / 20 / 10% (R8). A stage far below the best unlocked one gives only part of the drops (the below-frontier factor, R17: full for the best stage and the two below it, then 75% per further stage down, floor 10%; shown on the stage card before the run). Feature 013 made the budget per wave played and feature 015 per minute of stage time (see below). Pacing target (013, FR-014, FR-015): the model's wave length is 22 s on stage 1, +0.2 s per stage, 30 s from stage 41; with 50% wins on the frontier and 1 hour of play a day, a common item on the stage-5 frontier (Low scrolls) reaches +10 in about 9 days and +15 in about 75 days (simulated: 9.3 and 79.6 days). The other reference frontiers: stage 20, a rare item with Medium scrolls, +15 in about 89 days (simulated 91.5); stage 50, an epic item with High scrolls, +15 in about 75 days (simulated 70.4). A legendary item with Highest scrolls on stage 50 is the long chase: about 150 days targeted, 142 simulated (information, not a target). Higher ranks are meant to come from later stages. (Dismantling used to give a 25% scroll chance; feature 011 removed it, see 4.3.)
+- **Material budget per minute (feature 015, refit of feature 013's per-wave budget)**: a run's expected drops are a per-minute budget times a stage curve times the minutes of stage time played, boss chests included. On stage 1 the budget per minute is 0.03226 scrolls, 0.01971 Enhancement Stones and 0.003943 Purity Stones (fitted so drops per hour of play stay within 5% of the per-wave model on stages 1, 5, 10, 20, 30, 40 and 50). The curve rises from 1 towards 16 (gain 15, levelling 38.75 on stage - 1), so materials per hour never drop when moving up a stage. A full 15-minute normal run on stage 1 gives about 0.48 scrolls (hard 1.5x). Anchor: a new player's first Low scroll comes after about 45 minutes of stage-1 play. Materials per hour never drop when moving up one stage. The rank odds and the below-frontier factor are unchanged.
 - **Hero aura**: when all 5 class slots (weapon, armor, helmet, gloves and boots; amulet and rings never count) hold items at +11 or higher, the hero wears an aura. Its step is the lowest of those 5 pieces (5 steps, +11 to +15). It is visual only.
 - Gems MUST NOT buy upgrade odds, protection from failure, or upgrade materials directly (see 5.3), because that is the classic pay-to-win hook.
 
@@ -91,15 +99,56 @@ Decided in feature 011 (2026-10-21).
 
 - **Options stay with the item.** They don't scale with the +level, survive every upgrade attempt (success, failure, level drop), move with the item between heroes, and are lost when the item is dismantled. Dismantling gives no stone of either kind.
 - **Reset needs a Purity Stone.** An enhanced item can't be enhanced again until it is reset; a reset removes all its options and costs 1 Purity Stone. Purity Stones drop 5 times less often than Enhancement Stones and have no dismantle source.
-- **Drop curve**: a stone can drop from any enemy and from boss chests. The base chance is multiplied per archetype (grunt and runner 1, brute and caster 3, elite 20, boss chest 300), grows 2% per wave and 5% per stage. Targets: about 0.05 stones per full normal run on stage 1 and 0.5 on stage 5; hard difficulty gives about 5 times as many.
+- **Drop curve**: a stone can drop from any enemy and from boss chests. Since feature 012 stones follow the same stage-based budget as scrolls (4.2): about 0.30 stones per full 15-minute normal run on stage 1, 0.73 on stage 5 and 3.5 on stage 50 (scrolls x 0.11 / 0.18; per minute of stage time since feature 015), hard gives 1.5 times as many per run, and the per-kill chance is derived from the budget and the stage's spawn schedule (archetype weights grunt and runner 1, brute 3, swarmer 0.25, shaman, bomber, shieldbearer and splitter 3, splitter copy 1, elite 20, boss chest 2000; feature 016). Purity Stones are one fifth of that.
+- **Drop options** (feature 014): a boss chest's gear item, when it is a weapon, armor, helmet, gloves or boots, comes with 1 to 3 drop options with a 3% chance (65/27/8% for the count, same 12 options and ranges as stones; amulets and rings never get them; regular kills and elites never roll them). Drop options are a second group on the item, apart from stone options: they are permanent, survive upgrades and a Purity Stone, and are listed in the dismantle confirmation. A stone's options never repeat a drop option's kind. Only stone options block another stone and are cleared by a Purity Stone (reset with only drop options is refused and costs nothing). Both groups count together against the per-hero caps, so one item can carry up to 6 options. The 3% chance is shown in the Enhance view.
 - **Blacksmith**: one screen with an Upgrade | Enhance switch, one tap. Dismantling an item that has options asks for confirmation and lists the options that would be lost; an item without options dismantles in one tap (decided 2026-10-21).
-- **Removed**: the 25% rare scroll chance when dismantling. Rare scrolls now come only from boss chests (4.2).
+- **Removed**: the 25% rare scroll chance when dismantling. Scrolls now come only from kills and boss chests (4.2, feature 012).
 - **Names**: the lobby tab that held the skill tree is called "Skills"; the Blacksmith holds both anvils.
 
-### 4.4 Stages and class affinity
+### 4.4 Stages, bosses and gear rarity
+
+Decided in feature 013 (2026-10-23 to 2026-10-26).
+
+**Stages**
+
+- **50 stages** from one rule on the stage number: the five themes in order (Sunlit Meadow, Autumn Forest, Emerald Jungle, Frostpeak Pass, Dark Crypt), with a tier numeral for repeats (stage 6 = Sunlit Meadow II, stage 11 = Sunlit Meadow III).
+- **Timed stage** (feature 015): every stage is 15:00 of stage time, with no waves. Enemies spawn on a schedule that rises with the clock and the stage number.
+- **Unlock** by clearing (winning) the stage before; stage 1 is open. The server decides it from the checked run result.
+- **Bosses**: three per stage, at 05:00, 10:00 and 15:00 of stage time; the last one ends the stage in victory. When a boss appears, the regular enemies vanish, an arena (a circle of radius 400 px) closes around the hero and the stage clock pauses until the boss dies; the arena then opens and play continues. Every boss drops its own chest.
+- **Timeline events**: rush (a pack of runners), ring (enemies around the hero), swarm (a large mixed group) at fixed points of each 5-minute segment, and a mini-boss (an elite with a small chest) every 90 s on stage 1 down to 60 s on stage 50, all generated by rule from the stage number. No event starts in the 20 s before a boss time.
+- **Hard**: 2.5x the spawn density and a stronger boss (2x HP, 1.5x damage).
+- **Per-stage difficulty**: enemy damage x1.06 per stage (feature 014) and HP by the band rule (see Enemy toughness; feature 016), enemy count +4% per stage (up to x2.5), speed +0.5% per stage (up to +20%), on top of the growth over stage time. Past the enemy cap (3,000 alive at once, raised after the Phase D phone play-test) the next spawn is skipped, so the field never grows beyond what a phone can draw.
+- **Contact and aiming** (FR-023, FR-024): an enemy also hurts the hero by touching it (a 400 ms window between touch hits), not only with its swing; the axe swing is 2x faster (0.5 s per swing). The hero's attacks, skill-card weapons and lightning aim at the nearest target, a regular enemy or a boss alike, with no boss priority.
+- **Enemy toughness** (feature 016, replaces feature 014's 3 / 6 hit target and 1.0372 growth). The target is a time to kill (TTK): a hero geared for the stage kills that stage's grunt at 00:00 in **2.5 s +/- 20%**, mean of the three classes, on every stage 1 to 50.
+  - **Reference hero**: a full 7-slot set of the band's newest rarity at **+0**; the hero level the pacing model gives a player on first reaching the stage, where the hours on each earlier stage are the expected time to its first win at an **80% win rate** (only this level model uses 80%; material and gear pacing keep 50%); all of that level's passive points spent on the class's damage passives. The base hero (level 1, common +0 weapon) is reported, not a target (stage 1: about 5.4 s).
+  - **HP rule**: HP scale of a stage = `BAND_HP_STEP[tier]` x `BAND_HP_GROWTH[tier]` ^ (stages into the band), tier = the newest rarity of the stage. Growth: common 1.0835, uncommon 1.011, rare 1.008, epic 1.0049. Step at the band's entry stage: common 1, uncommon 1.851, rare 2.565, epic 4.034 (HP never falls at an entry). Every archetype's base HP is x24.08 (`ENEMY_HP_MULTIPLIER`; stage 1 grunt 289 HP). The common-band growth is above the plan's 1.02 to 1.03 estimate because the 80% level model lifts the hero from level 1 to about 7 between stage 1 and stage 2. Damage stays x1.06 per stage.
+  - **Over the stage**: HP and damage both rise x6.9 from 00:00 to 15:00 (`TIME_HP_DAMAGE_RISE`, user decision: one constant for both; end-of-stage damage is about 2x what feature 015 gave). 6.9 is the smallest 0.01 step for which the reference stat-card build (attack, attack speed, crit at 03:00, 06:00, 09:00, 12:00; basic attack only) never kills a grunt faster at 06:00, 09:00 or 12:00 than at 03:00, on any stage. The margin on stage 1 is about 0.1% (3.59 s at both 03:00 and 06:00); any retune of HP, card values or the level model must rerun that check.
+  - **Bosses and mini-bosses**: the boss has its own factor on top (`BOSS_HP_FACTOR` 0.0945) so boss 1 takes about 45 s for the geared hero (40 to 50 s over stages 1 to 50; no cards). Boss 2 and boss 3 take about 86 s and 164 s for the same hero without cards; accepted by the user, to be tuned in Phase D. A mini-boss (elite) has **50% of the boss HP** of the same stage and stage time (`ELITE_BOSS_HP_SHARE`, user decision), on every difficulty, so it never exceeds the boss.
+  - Weapon skill cards are not modelled in the check; they are judged in play with DEV STATS, and the weapon skill cards get their own rework later.
+- **Enemy types** (feature 016). Each special type has a first stage (swarmer 3, shaman 6, bomber 9, shieldbearer 13, splitter 16) and a different way to fight:
+  - **Swarmer**: groups of 8 to 12 from one edge, fast, a quarter of a grunt's HP, no gold.
+  - **Shaman**: stops at about 260 px (it chases beyond that, with the crowd separation push like every walker) and fires one slow bolt every 2.5 s at the hero's position; the bolt lives 3.0 s (480 px), so a moving hero dodges it. It backs away when the hero closes in, but can be cornered. At most 200 bolts alive.
+  - **Bomber**: runs in, stops at about 60 px, flashes 0.8 s and explodes (80 px blast, hero only). Killed in the flash it gives its normal reward; an exploded bomber gives nothing.
+  - **Shieldbearer**: stops projectiles that hit its 120 degree front arc (arrows and projectile cards); sword swings, staff lightning and area damage hurt it normally. It turns slowly, so a hero can get round it.
+  - **Splitter**: bursts into 3 small fast copies with 30% of its HP each; the copies do not split and share the parent's XP and gold.
+  - **Placement**: from stage 3 a stage features at most 3 special types besides grunt, runner and brute. A type debuting on a stage takes one slot; the other slots rotate over the unlocked types in start-stage order. A featured type enters the stream at **06:00 on its first stage and one minute earlier on each later stage, down to 02:00**; its first regular spawn after the entry minute is that type, then it joins the mix by weight.
+  - Looks are placeholders (tints and sizes on the orc sprite) until the visual polish milestone. A later feature adds the remaining roster types and the focus rework.
+- The stage selection shows all 50 stages on a phone, with a jump bar to the player's highest unlocked stage.
+
+**Gear rarity by stage**
+
+- Rarity depends only on the stage played and the source (kill, elite, boss chest), never on what the player owns. Every drop is an independent chance from the run's seed; nothing arrives on a schedule.
+- **Entry stages**: common 1, uncommon 8, rare 15, epic 30, legendary 41; a rarity never drops below its entry stage. Between two entry stages (a band) kills and elites drop the band's newest tier and the one below; the newest tier's share rises from 10% on the band's first stage to 90% on its last. Elites get +30 points of newest-tier share. Legendary: elites 0.05% to 0.2% (stage 41 to 50), chests 0.5% to 2%.
+- **Boss chests** always hold gold, diamonds and materials, and hold at most one gear item by chance: 25% for boss 1 (05:00), 50% for boss 2 (10:00), 75% for boss 3 (15:00). The item is of the stage's newest tier.
+- **Hard** gives 1.5x a normal run's gear at the same rarity, through a per-stage chance factor (about 0.27 on stage 1 to 0.29 on stages 41-50), chests included.
+- **Stat multipliers**: common 1.0, uncommon 1.25, rare 1.6, epic 2.1, legendary 2.85 (was 3.0). Rule: an item at +15 is stronger than the next tier's item at +8 (a new tier passes the old one's +15 at about +9 to +11), so a new tier pays off once upgraded too.
+- **Information, not targets** (frontier model, 1 hour of play on the stage, `tests/unit/data/gearScarcity.spec.ts`): hours to a full 7-slot set of the newest tier, about 0.22 h of common on stage 1, 1.3 h of uncommon on stage 8, 0.9 h of rare on stage 15, 0.3 h on stage 20, 0.6 h of epic on stage 30, 0.1 h on stage 41, 0.06 h on stage 50. A legendary item takes about 18 h on stage 41 and 4.6 h on stage 50. Time in a band is set by stage difficulty (tuned in Phase D toward leaving a band when that tier's gear is around +8 to +10).
+
+### 4.4a Class affinity
 
 - Some stages are easier with a particular class (enemy types, layouts, boss mechanics), which pushes players to build all three heroes.
 - Players may still use any hero on any stage.
+- **Shieldbearer** (feature 016) leans to the Warrior and the Mage: the Archer's arrows and projectile cards are stopped from the front, while the sword swing and staff lightning always land. The Archer has to get round the side or back.
 
 ### 4.5 Focus targeting
 
@@ -145,7 +194,7 @@ Timed events: new stages, modifiers, boss rushes, and leaderboard seasons. Event
 | Gold | Runs | Upgrades, general costs, trading |
 | Diamonds | Runs (rarer) | Upgrades +6 and up, trading |
 | **Gems** (premium) | **Real money (about $1 per gem, sold in bundles)**, or selling loot to other players | Cosmetics, inventory space, buying from other players (temporary buffs on hold, see 5.3) |
-| Materials (scrolls, stones) | Rare drops | Upgrades +11 to +15, enhancement; tradeable |
+| Materials (scrolls, stones) | Drops from kills and boss chests, by chance | Every upgrade (a scroll of the item's rank, four ranks tied to the rarity bands), enhancement (stones); stacks of 5 in the inventory's Materials tab; tradeable. Stones follow the same stage-based budget model |
 
 ### 5.2 Rules that never change
 
@@ -221,13 +270,14 @@ Paying for gems and spending them on other players' loot is **pay-to-skip**. Dia
   Admin-only server routes or a simple admin page are enough.
 - The constitution's Principle VII applies to all of it.
 
-## 7. Constitution changes needed
+## 7. Constitution changes (done)
 
-Make these with `/speckit-constitution` before the first feature that depends on them:
+All made with `/speckit-constitution` on 2026-10-15 (v2.0.0, then v2.1.0):
 
-- **Principle II (State Ownership & Save Integrity)**: replace "fully playable offline" with "the game requires a connection; the server owns player state". Also redefine what the local save holds: a cache, settings, and possibly a run in progress.
-- Add rules for the server's action API, the economy (no cash-out, odds shown, nothing that decides competition can be bought), and server-run multiplayer.
-- Review Principle I (the bridge) for run logic separated from Phaser (6.3).
+- **Principle II** is now **Server-Owned Player State**: the game requires a connection, the server owns player state and changes it only through validated actions, and the local save holds only a display cache, settings, auth state and a run in progress.
+- **Principle VIII (Fair Economy)** covers the economy: no cash-out, a ledger for every currency and item change, odds shown, nothing that decides competition can be bought.
+- **Principle IX (Server-Run Multiplayer & Portable Run Logic)** covers server-run multiplayer and new gameplay rules written as pure logic without Phaser (6.3).
+- **Principle I (the bridge)** was reviewed in v2.1.0: the server may import values from the shared pure folders `src/types` and `src/data`, so it can apply the game's own rules.
 
 ## 8. Roadmap (proposed, order not final)
 
@@ -239,7 +289,7 @@ Make these with `/speckit-constitution` before the first feature that depends on
 6. **Gems and moderation**: the store, in-app and web purchases, the auction house with its guardrails, and the moderation tools (6.7). **Public test.**
 7. **Multiplayer**: asynchronous guild bosses; separate run logic from Phaser (the spike is done early); real-time co-op bosses; then PvP.
 8. **M17 mobile packaging** fits in parallel with steps 4–6.
-9. **Visual polish** (one of the final milestones): real art for all gear, heroes, enemies and everything else, plus a richer upgrade glow on the hero closer to MU Online. It builds up by level: the outline from +6, a soft halo from about +9, flowing energy over the item from about +11, and sparks at +14 and +15. All of it is made in code from the item's own art (Phaser filters, no extra glow assets), with a matching version on the Character screen. Pair it with a low/high graphics setting (low keeps only the outline), and check the frame rate on the iPhone 11 again.
+9. **Visual polish** (one of the final milestones): hero art is done (feature 017, 2026-11-01). What remains: real art for enemies (for example the goblins in the chibi series' 3/4 view), item icons in the inventory tiles and more gear looks (more chibi characters from the series, recolours), plus a richer upgrade glow on the hero closer to MU Online. It builds up by level: the outline from +6, a soft halo from about +9, flowing energy over the item from about +11, and sparks at +14 and +15. All of it is made in code from the item's own art (Phaser filters, no extra glow assets), with a matching version on the Character screen (the outline and the knockout glow copy are already on the new hero art). Pair it with a low/high graphics setting (low keeps only the outline), and check the frame rate on the iPhone 11 again.
 
 ## 9. What happens to feature 007
 
@@ -253,6 +303,8 @@ Make these with `/speckit-constitution` before the first feature that depends on
 ## 10. Open questions
 
 1. **Temporary buffs for gems**: put aside on 2026-10-14. Decide before the gems feature (roadmap step 6): which buffs exist, and whether drop-rate buffs are allowed (5.3).
+
+2. **Follow-up ticket, goblin and orc sheets** (from feature 017): shrink the enemy sprite sheets with the same build script as the hero art, then delete `src/assets/enemies/orcs/`. Not blocking; it belongs to the visual polish step (roadmap step 9).
 
 Answered on 2026-10-14 and moved into the sections above: failure rules for +6 to +10, bound items, gems for diamonds or gold, offline play, losing the connection mid-run, existing device progress, co-op order, leaderboard seasons, moderation tools. Answered on 2026-10-19: exact upgrade numbers (4.2, feature 010).
 
@@ -285,3 +337,18 @@ Answered on 2026-10-14 and moved into the sections above: failure rules for +6 t
 | 2026-10-21 | Feature 010 keeps the plain outline. A richer, MU Online-like glow (halo, flowing energy, sparks by level, made in code) moves to the visual polish milestone (roadmap step 9). |
 | 2026-10-21 | Enhancement (feature 011): 12 options with ranges and caps, 1/2/3 options at 65/27/8%, Purity Stone required to reset (drops 5x rarer, no dismantle source), drop curve with archetype multipliers, +2% per wave and +5% per stage (about 0.05 stones per normal stage-1 run, 0.5 on stage 5, hard about 5x). Options stay with the item. The dismantle rare scroll chance is removed. The skill tab is named "Skills". |
 | 2026-10-21 | Dismantling an enhanced item asks for confirmation and lists the options lost; an item without options dismantles in one tap. |
+| 2026-10-22 | Ranked scrolls (feature 012): four scroll ranks tied to the rarity bands, one scroll of the item's rank per attempt (1/2/3 by step, about 225 to +15), stacks of 5 in an inventory Materials tab, no scroll currency pill. Drops follow a stage-based budget (0.18 scrolls per normal stage-1 run, 0.82 on stage 5, boss chests inside it, hard 1.5x), rank odds by stage (85/11/3.5/0.5% moving to 40/30/20/10%) and a below-frontier factor; pacing target about 9 days to +10 and 75 days to +15 at 1 h a day on stage 5. Old scroll and stone balances are written off by the migration. |
+| 2026-10-23 | Feature 013 design session: 50 stages from a formula (waves 10/15/20/25/30 per block of 10 stages); boss waves only on round waves with about half a wave of regular enemies; more than one boss on late stages (2 on stages 21-40, 3 on 41-50, at most 5 on hard); per-stage enemy HP/damage, count and speed scaling; a table of start stages for new enemy types (feature 014); the stage unlocks by clearing the one before; pacing anchors move to a per-wave material budget. |
+| 2026-10-25 | Gear rarity by bands instead of a curve: entry stages uncommon 8, rare 15, epic 30, legendary 41; newest-tier share 10% to 90% per band; a boss chest holds at most one gear item (25% on the first boss wave, +25 points per later one) of the newest tier; the legendary stat multiplier goes from 3.0 to 2.85 so +15 beats the next tier's +8; hard's gear factor is set per stage (1.5x a normal run); the pacing model's wave length grows (22 s, +0.2 s per stage, 30 s from stage 41); the server refuses a chest claim whose index is at least the bosses so far. |
+| 2026-10-26 | Gear sources may tie in rarity (a chest at least as rare as an elite); no enemy is skipped, with one 500-alive limit on every device; a test-only switch lets the developer chest always hold gear in development test runs, and neither it nor developer chests can reach a real player; passive points and hero XP rework moves to the next feature together with chest drop options. |
+| 2026-10-26 | Combat tuning for the longer stages: enemies hurt by touch with a 400 ms window between touch hits, the axe swing is 2x faster (0.5 s per swing), and the hero aims at the nearest target (regular enemy or boss) with no boss priority. |
+| 2026-10-26 | Drop options (feature 014): 3% of boss chest gear on weapon, armor, helmet, gloves and boots carries 1 to 3 permanent drop options in a group apart from stone options; a Purity Stone never removes them; stones skip their kinds; both groups share the per-hero caps (up to 6 options per item). |
+| 2026-10-26 | Hero XP (feature 014): a rising cost per level, about 40 min to level 10, 12 h to level 25 and 60 h to level 50; XP per run scales with wave length so XP per hour is flat across stages, victory doubles it. |
+| 2026-10-26 | Replay XP is cut per hero by the material rule's numbers (full on the hero's highest cleared stage and 2 below, x0.75 per stage, floor 10%), from the hero's own highest cleared stage; stage unlocks stay per player; the stage card shows each hero's XP percentage. |
+| 2026-10-26 | Passive points are per hero, one per level gained (49 at level 50) and derived, not stored; the tree is ranked (28 nodes, ranks cost 1) with exclusive forks, 49 points per full path; no tree reset yet. Old progress is reset by a migration (sole player). |
+| 2026-10-26 | Combat balance (feature 014): enemy HP x88/12, HP growth 1.0372 per stage, damage 1.06; a level-1 hero needs about 3 hits (class mean) on a stage-1 grunt and 6 on stage 20. New enemy types move to feature 016. |
+| 2026-10-29 | Timed stages (feature 015): waves are replaced by a 15:00 stage clock with bosses at 05:00, 10:00 and 15:00 in a 400 px arena (clock paused during the fight), timeline events and mini-bosses, hard = 2.5x spawn density and a stronger boss, an enemy cap that skips spawns, boss chest gear chance 25/50/75% by boss, materials and hero XP per minute of stage time. New enemy types move to feature 016. |
+| 2026-10-30 | Enemy toughness rule (feature 016): HP = base x24.08 x band step x band growth^(stages into the band) x 6.9^(stage fraction); boss x0.0945 on top; mini-boss = 50% of the boss HP. Damage rises with the same 6.9 over the stage (one constant for both, user decision). Replaces the 1.0372 per stage growth of feature 014. |
+| 2026-10-30 | Combat balance target (feature 016): a hero geared for the stage (full 7-slot set of the band's newest rarity at +0, the pacing model's level at an 80% first-win rate, all passive points on damage) kills the stage's grunt at 00:00 in 2.5 s +/- 20% on every stage 1 to 50, and the reference stat-card build never kills a grunt faster at 06:00, 09:00 or 12:00 than at 03:00. The base hero's TTK is reported only. Boss 2 and 3 fights (about 86 s and 164 s without cards) are tuned in Phase D. |
+| 2026-10-30 | Enemy types (feature 016): swarmer (stage 3), shaman (6), bomber (9), shieldbearer (13), splitter (16); at most 3 featured per stage, entering at 06:00 on the first stage and one minute earlier per stage down to 02:00. The caster is removed. Feature 017 holds the other roster types. |
+| 2026-11-01 | Hero art (feature 017): the first prototype on the 4-Direction packs is replaced by CraftPix chibi packs, because their 3/4 view fits the game better (one view, mirrored, no per-direction art). Five packs: Armored Knight, Archer and Shaman as gear looks; Archer, Barbarian and Mage (661390) and Magician (781165) only for the bare Barbarian Warrior body and arms and each hero's own head and face (faces never change with the helmet; a closed visor, the Templar helmet, hides it). The CraftPix licence allows commercial use and changes but not sharing the raw packs or AI training, so the packs stay outside the repository and only baked output is committed: bone frames from the packs' Spriter rigs, per-image placements and two resized atlases, under a 1 MB budget. Theme picks the pack and rarity picks the character (1st, 2nd, 3rd). The game's own weapon PNGs are held in the right hand on top of the arm, which stays still in Idle and Walk; the item glow keeps its knockout copy of the armor; the hero hitbox no longer flips; the hero shows a Died clip for 1.5 s before the result screen. |

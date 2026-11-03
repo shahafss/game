@@ -4,6 +4,7 @@ import {
   bigserial,
   boolean,
   check,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -19,6 +20,8 @@ import type { StatBlock } from "@/types/character"
 import type { HeroLoadout } from "@/types/events"
 import type { RunEffects } from "@/types/character"
 import type { StageId } from "@/types/ids"
+import type { MaterialCounts } from "@/types/material"
+import { MATERIAL_IDS } from "@/data/materials.config"
 import type { EquipSlot, ItemOption, Rarity, WeaponType } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
@@ -134,17 +137,17 @@ export type LedgerReason =
   | "skill_node"
   | "enhance"
   | "reset_options"
+  | "materials_reset"
+  | "progress_reset"
   | "dev"
 export type ActionRequestKind = "action" | "run_start" | "run_end" | "run_abandon"
 export type ReviewFlagReason =
-  | "claim_over_limit"
-  | "claim_rule"
-  | "end_over_limit"
-  | "end_rule"
-  | "duration"
+  "claim_over_limit" | "claim_rule" | "end_over_limit" | "end_rule" | "duration"
 
 export interface HeroProgressionRow {
   xp: number
+  /** Highest stage this hero has cleared, 0 to 50; absent = 0 (feature 014). */
+  highestClearedStage?: number
 }
 
 export const playerStates = pgTable(
@@ -155,11 +158,8 @@ export const playerStates = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     gold: integer("gold").notNull(),
     diamonds: integer("diamonds").notNull(),
-    rareScrolls: integer("rare_scrolls").notNull().default(0),
-    enhancementStones: integer("enhancement_stones").notNull().default(0),
-    purityStones: integer("purity_stones").notNull().default(0),
-    passivePoints: integer("passive_points").notNull(),
-    highestWave: integer("highest_wave").notNull(),
+    /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
+    bestStageTimeMs: integer("best_stage_time_ms").notNull(),
     selectedHeroId: text("selected_hero_id").notNull(),
     selectedStageId: text("selected_stage_id").$type<StageId>().notNull(),
     selectedDifficulty: text("selected_difficulty").$type<Difficulty>().notNull(),
@@ -167,7 +167,7 @@ export const playerStates = pgTable(
     heroProgression: jsonb("hero_progression")
       .$type<Record<string, HeroProgressionRow>>()
       .notNull(),
-    skillTree: jsonb("skill_tree").$type<Record<string, Record<string, true>>>().notNull(),
+    skillTree: jsonb("skill_tree").$type<Record<string, Record<string, number>>>().notNull(),
     /** Set by LedgerService on the first ledger entry other than account_created; never cleared. */
     progressedAt: timestamp("progressed_at", { withTimezone: true }),
     /**
@@ -180,14 +180,33 @@ export const playerStates = pgTable(
   (table) => [
     check("player_states_gold_check", sql`${table.gold} >= 0`),
     check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
-    check("player_states_rare_scrolls_check", sql`${table.rareScrolls} >= 0`),
-    check("player_states_enhancement_stones_check", sql`${table.enhancementStones} >= 0`),
-    check("player_states_purity_stones_check", sql`${table.purityStones} >= 0`),
-    check("player_states_passive_points_check", sql`${table.passivePoints} >= 0`),
-    check("player_states_highest_wave_check", sql`${table.highestWave} >= 0`),
+    check("player_states_best_stage_time_check", sql`${table.bestStageTimeMs} >= 0`),
     check(
       "player_states_selected_difficulty_check",
       sql`${table.selectedDifficulty} IN ('normal','hard')`
+    ),
+  ]
+)
+
+/**
+ * Scrolls and stones an account owns (feature 012, research R3): one row per material, created on
+ * the first gain. Materials belong to the account, never to a hero (FR-015).
+ */
+export const playerMaterials = pgTable(
+  "player_materials",
+  {
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => accounts.id, { onDelete: "cascade" }),
+    material: text("material").notNull(),
+    count: integer("count").notNull(),
+  },
+  (table) => [
+    primaryKey({ name: "player_materials_pkey", columns: [table.accountId, table.material] }),
+    check("player_materials_count_check", sql`${table.count} >= 0`),
+    check(
+      "player_materials_material_check",
+      sql`${table.material} IN (${sql.raw(MATERIAL_IDS.map((id) => `'${id}'`).join(","))})`
     ),
   ]
 )
@@ -210,6 +229,11 @@ export const items = pgTable(
     weaponType: text("weapon_type").$type<WeaponType>(),
     /** Options rolled by an enhancement stone (feature 011); empty = not enhanced. */
     options: jsonb("options")
+      .$type<ItemOption[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** Options rolled when a boss chest dropped the item (feature 014); never changed. */
+    dropOptions: jsonb("drop_options")
       .$type<ItemOption[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
@@ -257,6 +281,10 @@ export const runs = pgTable(
     lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull(),
     endedAt: timestamp("ended_at", { withTimezone: true }),
     result: jsonb("result").$type<RunResultDto>(),
+    /** Scales every material drop chance of the run (feature 012, research R17); set at start. */
+    materialFactor: doublePrecision("material_factor").notNull().default(1),
+    /** Share of the run's hero XP the hero keeps (feature 014, research R6); set at start. */
+    xpFactor: doublePrecision("xp_factor").notNull().default(1),
   },
   (table) => [
     // One active run per account (FR-014).
@@ -271,6 +299,11 @@ export const runs = pgTable(
       sql`${table.endReason} IS NULL OR ${table.endReason} IN ('victory','death','surrender','abandoned','expired')`
     ),
     check("runs_difficulty_check", sql`${table.difficulty} IN ('normal','hard')`),
+    check(
+      "runs_material_factor_check",
+      sql`${table.materialFactor} >= 0.1 AND ${table.materialFactor} <= 1`
+    ),
+    check("runs_xp_factor_check", sql`${table.xpFactor} >= 0.1 AND ${table.xpFactor} <= 1`),
   ]
 )
 
@@ -278,11 +311,12 @@ export interface RunClaimGrant {
   itemIds: string[]
   gold: number
   diamonds: number
-  /** Missing in rows written before feature 010: it reads as 0. */
-  rareScrolls?: number
-  /** Missing in rows written before feature 011: they read as 0. */
-  enhancementStones?: number
-  purityStones?: number
+  /** Feature 012: scrolls and stones granted. Missing = none. */
+  materials?: MaterialCounts
+  /**
+   * Rows written before feature 012 carry `rareScrolls`, `enhancementStones` and `purityStones`
+   * instead. Those balances were reset by migration 0004, so readers ignore the old fields.
+   */
 }
 
 export const runClaims = pgTable(
@@ -294,8 +328,8 @@ export const runClaims = pgTable(
     kind: text("kind").$type<RunClaim["kind"]>().notNull(),
     /** The drop index within its kind; each kind counts on its own (research R3). */
     claimKey: integer("claim_key").notNull(),
-    /** The wave the drop came from (for a chest, the wave the boss died in). */
-    wave: integer("wave").notNull(),
+    /** The run's stage time in ms when the drop was created (for a chest, when its boss died). */
+    stageTimeMs: integer("stage_time_ms").notNull(),
     accountId: uuid("account_id")
       .notNull()
       .references(() => accounts.id, { onDelete: "cascade" }),
@@ -304,7 +338,11 @@ export const runClaims = pgTable(
   },
   (table) => [
     primaryKey({ name: "run_claims_pkey", columns: [table.runId, table.kind, table.claimKey] }),
-    check("run_claims_kind_check", sql`${table.kind} IN ('gear','elite','chest','stone','purity')`),
+    check(
+      "run_claims_kind_check",
+      sql`${table.kind} IN ('gear','chest','miniChest','stone','purity','scroll')`
+    ),
+    check("run_claims_stage_time_check", sql`${table.stageTimeMs} >= 0`),
   ]
 )
 
@@ -317,9 +355,16 @@ export const ledgerEntries = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     goldDelta: integer("gold_delta").notNull(),
     diamondsDelta: integer("diamonds_delta").notNull(),
+    // History before feature 012; never written since (the migration reset entry and older entries
+    // still explain themselves through these three columns). Materials use `materialDeltas`.
     rareScrollsDelta: integer("rare_scrolls_delta").notNull().default(0),
     enhancementStonesDelta: integer("enhancement_stones_delta").notNull().default(0),
     purityStonesDelta: integer("purity_stones_delta").notNull().default(0),
+    /** Signed material deltas of the entry (feature 012). */
+    materialDeltas: jsonb("material_deltas")
+      .$type<MaterialCounts>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     passivePointsDelta: integer("passive_points_delta").notNull(),
     /** No foreign key, so the record survives a dismantle. */
     itemId: uuid("item_id"),
@@ -338,7 +383,7 @@ export const ledgerEntries = pgTable(
     ),
     check(
       "ledger_entries_reason_check",
-      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','dev')`
+      sql`${table.reason} IN ('account_created','run_loot','run_end','run_surrender','upgrade','dismantle','skill_node','enhance','reset_options','materials_reset','progress_reset','dev')`
     ),
   ]
 )

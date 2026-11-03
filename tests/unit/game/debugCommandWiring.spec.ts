@@ -1,0 +1,384 @@
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { RunScene } from "@/game/scenes/RunScene"
+import { phaserBridge } from "@/game/PhaserBridge"
+
+// Feature 015 T026 review follow-up: the dev-only crowd command (FR-028, SC-004) is wired only
+// when import.meta.env.DEV is true, and its listener is removed when the scene shuts down.
+
+type WiringProbe = {
+  unsubs: Array<() => void>
+  waitingForStart: boolean
+  runEnded: boolean
+  isActive: boolean
+  scene: { isPaused: () => boolean }
+  specialSkills: { wireCommand: () => () => void }
+  pauseReasons: { wireCommands: () => () => void }
+  victoryCollector: { isCollecting: boolean }
+  applyDebugSpeed: ReturnType<typeof vi.fn>
+  player: { hp: number }
+  emitHpNow: ReturnType<typeof vi.fn>
+  stageDir: {
+    spawnDebugType: ReturnType<typeof vi.fn>
+    setOverride: ReturnType<typeof vi.fn>
+    jumpTo: ReturnType<typeof vi.fn>
+    phase: string
+  }
+  stageLook: { setShapeOutlines: ReturnType<typeof vi.fn> } | null
+  wireCommands: () => void
+  shutdown: () => void
+}
+
+const createProbe = (): WiringProbe => {
+  const scene = Object.create(RunScene.prototype) as WiringProbe
+  scene.unsubs = []
+  scene.waitingForStart = false
+  scene.runEnded = false
+  scene.isActive = true
+  scene.scene = { isPaused: () => false }
+  scene.specialSkills = { wireCommand: () => () => undefined }
+  scene.pauseReasons = { wireCommands: () => () => undefined }
+  scene.victoryCollector = { isCollecting: false }
+  scene.applyDebugSpeed = vi.fn()
+  scene.player = { hp: 100 }
+  scene.emitHpNow = vi.fn()
+  scene.stageDir = {
+    spawnDebugType: vi.fn(),
+    setOverride: vi.fn(),
+    jumpTo: vi.fn(),
+    phase: "playing",
+  }
+  scene.stageLook = { setShapeOutlines: vi.fn() }
+  return scene
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+})
+
+// Feature 016 T026 rewrite: the crowd command now reaches `stageDir.spawnDebugType("grunt", count)`
+// (the old `spawnDebugGrunts` was generalized, research R13). Reason: only the director method name
+// changed; the DEV-only registration and the cleanup these cases pin are unchanged.
+describe("RunScene cmd:debug-spawn-crowd wiring", () => {
+  it("is handled under DEV and unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-crowd", { count: 25 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledTimes(1)
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledWith("grunt", 25)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-spawn-crowd", { count: 25 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledTimes(1)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-crowd", { count: 25 })
+
+    expect(scene.stageDir.spawnDebugType).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 015 T031 (research R14; FR-047): the dev jump exists only in DEV.
+describe("RunScene cmd:debug-jump-to-time wiring", () => {
+  it("jumps the stage director under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 290_000 })
+    expect(scene.stageDir.jumpTo).toHaveBeenCalledWith(290_000)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 1_000 })
+    expect(scene.stageDir.jumpTo).toHaveBeenCalledTimes(1)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 290_000 })
+
+    expect(scene.stageDir.jumpTo).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("ignores the jump in a boss fight, before the run starts, after it ended and for a bad time", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    scene.stageDir.phase = "bossFight"
+    phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 1_000 })
+    scene.stageDir.phase = "playing"
+    scene.waitingForStart = true
+    phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 1_000 })
+    scene.waitingForStart = false
+    scene.runEnded = true
+    phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 1_000 })
+    scene.runEnded = false
+    phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: Number.NaN })
+
+    expect(scene.stageDir.jumpTo).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 015 T032 (research R14; FR-047a): the speed command exists only in DEV.
+describe("RunScene cmd:debug-set-speed wiring", () => {
+  it("sets the speed under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-set-speed", { speed: 4 })
+    expect(scene.applyDebugSpeed).toHaveBeenCalledWith(4)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-set-speed", { speed: 2 })
+    expect(scene.applyDebugSpeed).toHaveBeenCalledTimes(1)
+  })
+
+  it("is not registered outside DEV, and ignores a speed that is not offered", () => {
+    vi.stubEnv("DEV", false)
+    const off = createProbe()
+    off.wireCommands()
+    phaserBridge.emit("cmd:debug-set-speed", { speed: 4 })
+    expect(off.applyDebugSpeed).not.toHaveBeenCalled()
+
+    vi.stubEnv("DEV", true)
+    const on = createProbe()
+    on.wireCommands()
+    phaserBridge.emit("cmd:debug-set-speed", { speed: 3 as never })
+    expect(on.applyDebugSpeed).not.toHaveBeenCalled()
+    on.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 016 T026 (research R13; FR-027, FR-028): the type spawn and the feature override.
+describe("RunScene cmd:debug-spawn-type wiring", () => {
+  it("spawns the type under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "shaman", count: 10 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledWith("shaman", 10)
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "splitterCopy", count: 1 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenLastCalledWith("splitterCopy", 1)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "shaman", count: 10 })
+    expect(scene.stageDir.spawnDebugType).toHaveBeenCalledTimes(2)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "shaman", count: 10 })
+
+    expect(scene.stageDir.spawnDebugType).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("ignores an unknown type, a count that is not offered, and a run that is not live", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "elite" as never, count: 10 })
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 7 as never })
+    scene.waitingForStart = true
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 10 })
+    scene.waitingForStart = false
+    scene.runEnded = true
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 10 })
+    scene.runEnded = false
+    scene.scene = { isPaused: () => true }
+    phaserBridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 10 })
+
+    expect(scene.stageDir.spawnDebugType).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+describe("RunScene cmd:debug-feature-override wiring", () => {
+  it("sets and clears the override under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+    expect(scene.stageDir.setOverride).toHaveBeenLastCalledWith("bomber")
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: null })
+    expect(scene.stageDir.setOverride).toHaveBeenLastCalledWith(null)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+    expect(scene.stageDir.setOverride).toHaveBeenCalledTimes(2)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+
+    expect(scene.stageDir.setOverride).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("ignores the command before the run starts and after it ends", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    scene.waitingForStart = true
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+    scene.waitingForStart = false
+    scene.runEnded = true
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "bomber" })
+
+    expect(scene.stageDir.setOverride).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("ignores a type the stream cannot draw", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "splitterCopy" as never })
+    phaserBridge.emit("cmd:debug-feature-override", { archetype: "elite" as never })
+
+    expect(scene.stageDir.setOverride).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// feature 017: US5 death (T028, contracts/bridge-ui.md): the dev panel's "Kill hero" sets the hero's
+// HP to 0 so the death flow runs (E2E, manual check). DEV only; ignored outside a live run.
+describe("RunScene cmd:debug-kill-hero wiring", () => {
+  it("sets the hero's HP to 0 under DEV, tells the HUD, and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    expect(scene.player.hp).toBe(0)
+    expect(scene.emitHpNow).toHaveBeenCalledTimes(1)
+
+    scene.player.hp = 100
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    expect(scene.player.hp).toBe(100)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+
+    expect(scene.player.hp).toBe(100)
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("is ignored before the run starts, after it ended and during the victory collection", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    scene.waitingForStart = true
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    scene.waitingForStart = false
+    scene.runEnded = true
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+    scene.runEnded = false
+    scene.victoryCollector.isCollecting = true
+    phaserBridge.emit("cmd:debug-kill-hero", {})
+
+    expect(scene.player.hp).toBe(100)
+    expect(scene.emitHpNow).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 021 T019 (contracts/obstacles-in-run.md "StageObstacles"): the DEV outline toggle.
+describe("RunScene cmd:debug-obstacle-outlines wiring", () => {
+  it("reaches the stage look under DEV and is unsubscribed on shutdown", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })
+    expect(scene.stageLook?.setShapeOutlines).toHaveBeenLastCalledWith(true)
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: false })
+    expect(scene.stageLook?.setShapeOutlines).toHaveBeenLastCalledWith(false)
+
+    try {
+      scene.shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene; the listeners are removed first
+    }
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })
+    expect(scene.stageLook?.setShapeOutlines).toHaveBeenCalledTimes(2)
+  })
+
+  it("is not registered outside DEV", () => {
+    vi.stubEnv("DEV", false)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })
+
+    expect(scene.stageLook?.setShapeOutlines).not.toHaveBeenCalled()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+
+  it("does not throw without a stage look", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.stageLook = null
+    scene.wireCommands()
+
+    expect(() => phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })).not.toThrow()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})

@@ -1,0 +1,582 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type * as Phaser from "phaser"
+import { RunScene } from "@/game/scenes/RunScene"
+import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
+import { RunLootLedger } from "@/game/systems/RunLootLedger"
+import { createTouchWindowState } from "@/game/util/touchDamage"
+import { BOW_KICK_TIMING, DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
+import { spyOnBridge } from "tests/helpers/bridgeHelpers"
+import {
+  createSceneStub,
+  createPlayerStub,
+  createEnemyStub,
+  createEnemyPoolStub,
+  createProjectilePoolStub,
+  createWeaponInfo,
+} from "tests/helpers/phaserStub"
+import type { Player } from "@/game/entities/Player"
+import type { EnemyPool } from "@/game/pools/EnemyPool"
+import type { ProjectilePool } from "@/game/pools/ProjectilePool"
+import { makeTestRng } from "../../helpers/runRandomFixture"
+
+// feature 017: US5 death (T028, research R13 and R19.11; FR-029-FR-031). When the hero's HP reaches 0
+// the result is fixed and reported at once (as before), the world stops, and the hero plays the
+// Died clip (500 ms) and holds its end pose. The scene pauses when the clip has ended. The result
+// screen waits DEATH_SCREEN_DELAY_MS (1500) for a death: `run:ended.deathAnimMs`. A quit or a
+// victory reports 0 and pauses on the next frame as before. RunScene needs a booted game, so these
+// tests call its methods on a bare instance with stubs, like RunSceneCapture.spec.ts.
+
+const DIED_CLIP_MS = 500
+
+type Stub = ReturnType<typeof vi.fn>
+
+type DeathProbe = {
+  isActive: boolean
+  waitingForStart: boolean
+  runEnded: boolean
+  runElapsedMs: number
+  runGold: number
+  kills: number
+  ledger: RunLootLedger
+  currentStageId: string
+  debugSpeed: number
+  heartbeatTimer: { destroy: Stub } | null
+  vectorScratch: { x: number; y: number }
+  touchWindow: ReturnType<typeof createTouchWindowState>
+  playerHurtCooldownMs: number
+  healEmitCooldownMs: number
+  healEmitPending: boolean
+  lastHpEmit: number
+  lastCombatEmit: number
+  counterEmitElapsedMs: number
+  lastEmittedKills: number
+  lastEmittedGold: number
+  victoryCollector: { isCollecting: boolean }
+  input$: { setCapture: Stub; readVector: Stub }
+  player: {
+    hp: number
+    maxHp: number
+    move: Stub
+    getWorldPosition: Stub
+    playDied: Stub
+  }
+  arena: { constrain: Stub }
+  bossDir: { allBosses: unknown[]; update: Stub }
+  enemies: { update: Stub }
+  bolts: { update: Stub }
+  abilities: { update: Stub }
+  projectiles: { update: Stub }
+  specialSkills: { timeScale: number; update: Stub; disable: Stub; destroy: Stub }
+  basicAttack: { update: Stub; disable: Stub } | null
+  lightning: { update: Stub; clear: Stub } | null
+  hitSparks: { update: Stub; clear: Stub } | null
+  swordSlashes: { update: Stub; clear: Stub } | null
+  combat: { update: Stub }
+  xpSystem: { update: Stub }
+  gearDrops: { update: Stub }
+  stageDir: { stageTimeMs: number; bossesKilled: number; stop: Stub; update: Stub }
+  physics: { world: { pause: Stub } }
+  scene: { pause: Stub }
+  anims: { pauseAll: Stub; resumeAll: Stub }
+  tickRunCounters: Stub
+  emitHpNow: Stub
+  emitCombatStats: Stub
+  emitDevTimings: Stub
+  tickDevCombat: Stub
+  update: (time: number, delta: number) => void
+  endRun: (victory: boolean, died?: boolean) => void
+}
+
+const buildProbe = (hp = 100): DeathProbe => {
+  const scene = Object.create(RunScene.prototype) as DeathProbe
+  Object.assign(scene, {
+    isActive: true,
+    waitingForStart: false,
+    runEnded: false,
+    runElapsedMs: 0,
+    runGold: 12,
+    kills: 77,
+    ledger: new RunLootLedger(),
+    currentStageId: "stage_1",
+    debugSpeed: 1,
+    heartbeatTimer: { destroy: vi.fn() },
+    vectorScratch: { x: 0, y: 0 },
+    touchWindow: createTouchWindowState(),
+    playerHurtCooldownMs: 0,
+    healEmitCooldownMs: 0,
+    healEmitPending: false,
+    lastHpEmit: 0,
+    lastCombatEmit: 0,
+    counterEmitElapsedMs: 0,
+    lastEmittedKills: 0,
+    lastEmittedGold: 0,
+    victoryCollector: { isCollecting: false },
+    input$: { setCapture: vi.fn(), readVector: vi.fn(() => ({ x: 1, y: 0 })) },
+    player: {
+      hp,
+      maxHp: 100,
+      move: vi.fn(),
+      getWorldPosition: vi.fn(() => ({ x: 0, y: 0 })),
+      playDied: vi.fn(() => DIED_CLIP_MS),
+    },
+    arena: { constrain: vi.fn() },
+    bossDir: { allBosses: [], update: vi.fn() },
+    enemies: { update: vi.fn() },
+    bolts: { update: vi.fn() },
+    abilities: { update: vi.fn() },
+    projectiles: { update: vi.fn() },
+    specialSkills: { timeScale: 1, update: vi.fn(), disable: vi.fn(), destroy: vi.fn() },
+    basicAttack: { update: vi.fn(), disable: vi.fn() },
+    lightning: { update: vi.fn(), clear: vi.fn() },
+    hitSparks: { update: vi.fn(), clear: vi.fn() },
+    swordSlashes: { update: vi.fn(), clear: vi.fn() },
+    combat: { update: vi.fn() },
+    xpSystem: { update: vi.fn() },
+    gearDrops: { update: vi.fn() },
+    stageDir: { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn(), update: vi.fn() },
+    physics: { world: { pause: vi.fn() } },
+    scene: { pause: vi.fn() },
+    anims: { pauseAll: vi.fn(), resumeAll: vi.fn() },
+    tickRunCounters: vi.fn(),
+    emitHpNow: vi.fn(),
+    emitCombatStats: vi.fn(),
+    emitDevTimings: vi.fn(),
+    tickDevCombat: vi.fn(),
+  })
+  return scene
+}
+
+/** The systems an alive frame ticks (everything but the hero). */
+const systemTicks = (scene: DeathProbe): Stub[] => [
+  scene.enemies.update,
+  scene.bolts.update,
+  scene.abilities.update,
+  scene.projectiles.update,
+  scene.specialSkills.update,
+  scene.combat.update,
+  scene.xpSystem.update,
+  scene.gearDrops.update,
+  scene.bossDir.update,
+  scene.stageDir.update,
+]
+
+const FRAME_MS = 16
+
+describe("DEATH_SCREEN_DELAY_MS", () => {
+  it("is 1500 ms (research R19.11): the user asked for about 1 or 2 seconds", () => {
+    expect(DEATH_SCREEN_DELAY_MS).toBe(1500)
+  })
+})
+
+describe("RunScene death: the frame HP reaches 0", () => {
+  it("emits run:ended in the same update with victory false and deathAnimMs = DEATH_SCREEN_DELAY_MS", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(endedSpy).toHaveBeenCalledTimes(1)
+    expect(endedSpy.mock.calls[0][0]).toMatchObject({
+      victory: false,
+      deathAnimMs: DEATH_SCREEN_DELAY_MS,
+      stageTimeMs: 300_000,
+      kills: 77,
+      killGold: 12,
+    })
+  })
+
+  it("reports the delay (1500) while the Died clip is 500 ms: they are two different numbers", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.player.playDied).toHaveBeenCalledTimes(1)
+    expect(scene.player.playDied.mock.results[0].value).toBe(DIED_CLIP_MS)
+    expect(endedSpy.mock.calls[0][0].deathAnimMs).not.toBe(DIED_CLIP_MS)
+  })
+
+  it("stops the world as today: stage director, physics, heartbeat, specials, basic attack", () => {
+    const scene = buildProbe(0)
+    const heartbeat = scene.heartbeatTimer
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.stageDir.stop).toHaveBeenCalled()
+    expect(scene.physics.world.pause).toHaveBeenCalledTimes(1)
+    expect(heartbeat?.destroy).toHaveBeenCalledTimes(1)
+    expect(scene.heartbeatTimer).toBeNull()
+    expect(scene.specialSkills.disable).toHaveBeenCalled()
+    expect(scene.basicAttack?.disable).toHaveBeenCalledTimes(1)
+    expect(scene.input$.setCapture).toHaveBeenCalledWith(false)
+  })
+
+  // feature 017: death review (C1): an open Void Blink targeting must end with the hero's death:
+  // its pointer handler would otherwise teleport the falling hero and blast enemies while the scene
+  // keeps running for the Died clip, and its aura and slow motion would stay.
+  it("tears down a Void Blink that was open (destroy after disable), as the victory does", () => {
+    const scene = buildProbe(0)
+    const order: string[] = []
+    scene.specialSkills.disable.mockImplementation(() => order.push("disable"))
+    scene.specialSkills.destroy.mockImplementation(() => order.push("destroy"))
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.specialSkills.destroy).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(["disable", "destroy"])
+  })
+
+  it("pauses the enemies' sprite animations", () => {
+    const scene = buildProbe(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.anims.pauseAll).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not pause the scene yet", () => {
+    const scene = buildProbe(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.scene.pause).not.toHaveBeenCalled()
+  })
+
+  it("an alive hero does not end the run", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(1)
+
+    scene.update(0, FRAME_MS)
+
+    expect(endedSpy).not.toHaveBeenCalled()
+    expect(scene.player.playDied).not.toHaveBeenCalled()
+  })
+})
+
+describe("RunScene death: the dying phase", () => {
+  let scene: DeathProbe
+
+  beforeEach(() => {
+    scene = buildProbe(0)
+    scene.update(0, FRAME_MS)
+    scene.player.move.mockClear()
+    for (const tick of systemTicks(scene)) tick.mockClear()
+    scene.input$.readVector.mockClear()
+    scene.basicAttack?.update.mockClear()
+    scene.tickRunCounters.mockClear()
+    scene.emitHpNow.mockClear()
+  })
+
+  it("only advances the hero: no input, no system ticks, no counters", () => {
+    scene.update(0, FRAME_MS)
+    scene.update(0, FRAME_MS)
+
+    expect(scene.player.move).toHaveBeenCalledTimes(2)
+    expect(scene.input$.readVector).not.toHaveBeenCalled()
+    for (const tick of systemTicks(scene)) expect(tick).not.toHaveBeenCalled()
+    expect(scene.basicAttack?.update).not.toHaveBeenCalled()
+    expect(scene.tickRunCounters).not.toHaveBeenCalled()
+    expect(scene.emitHpNow).not.toHaveBeenCalled()
+  })
+
+  it("moves the hero by nothing (a zero vector), so the rig plays the clip in place", () => {
+    scene.update(0, FRAME_MS)
+
+    const [vector, deltaMs] = scene.player.move.mock.calls[0]
+    expect(vector).toEqual({ x: 0, y: 0 })
+    expect(deltaMs).toBe(FRAME_MS)
+  })
+
+  it("pauses the scene once the Died clip has ended, not before", () => {
+    // 31 frames of 16 ms = 496 ms: not yet
+    for (let frame = 0; frame < 31; frame++) scene.update(0, FRAME_MS)
+    expect(scene.scene.pause).not.toHaveBeenCalled()
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("pauses exactly once, however many updates follow", () => {
+    for (let frame = 0; frame < 60; frame++) scene.update(0, FRAME_MS)
+
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("the fall takes 500 ms on the raw frame delta, even in a slow-motion blink or the dev speed", () => {
+    scene.specialSkills.timeScale = 0.2
+    scene.debugSpeed = 4
+
+    for (let frame = 0; frame < 4; frame++) scene.update(0, 100)
+    expect(scene.scene.pause).not.toHaveBeenCalled()
+    scene.update(0, 100)
+
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+    for (const call of scene.player.move.mock.calls) expect(call[1]).toBe(100)
+  })
+
+  it("a long frame ends the phase at once", () => {
+    scene.update(0, 2000)
+
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a bow shot queued when the hero died never fires during the dying phase", () => {
+    const stageScene = createSceneStub()
+    const projectilePool = createProjectilePoolStub()
+    const basicAttack = new BasicAttackSystem(createWeaponInfo("bow"), {
+      scene: stageScene as unknown as Phaser.Scene,
+      player: createPlayerStub() as unknown as Player,
+      enemies: createEnemyPoolStub([createEnemyStub(100, 0)]) as unknown as EnemyPool,
+      projectiles: projectilePool as unknown as ProjectilePool,
+      random: makeTestRng("combat"),
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+    })
+    const dying = buildProbe(0)
+    dying.basicAttack = basicAttack as unknown as DeathProbe["basicAttack"]
+    basicAttack.update(1000) // the bow attack: the release is queued
+    // feature 017: death review (W3): the test is only worth something if a shot was really queued
+    expect(stageScene.time.__timers).toHaveLength(1)
+
+    dying.update(0, FRAME_MS)
+    for (let frame = 0; frame < 40; frame++) dying.update(0, FRAME_MS)
+    stageScene.time.__tick(BOW_KICK_TIMING.releaseMs)
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+})
+
+describe("RunScene quit and victory keep today's flow", () => {
+  it("a quit reports deathAnimMs 0, plays no Died clip and pauses on the next frame", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(100)
+
+    scene.endRun(false)
+
+    expect(endedSpy.mock.calls[0][0]).toMatchObject({ victory: false, deathAnimMs: 0 })
+    expect(scene.player.playDied).not.toHaveBeenCalled()
+    expect(scene.anims.pauseAll).not.toHaveBeenCalled()
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a victory reports deathAnimMs 0, plays no Died clip and pauses on the next frame", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(100)
+
+    scene.endRun(true)
+
+    expect(endedSpy.mock.calls[0][0]).toMatchObject({ victory: true, deathAnimMs: 0 })
+    expect(scene.player.playDied).not.toHaveBeenCalled()
+    expect(scene.anims.pauseAll).not.toHaveBeenCalled()
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a quit leaves no dying phase: the following updates do nothing", () => {
+    const scene = buildProbe(100)
+    scene.endRun(false)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.player.move).not.toHaveBeenCalled()
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a death after the run already ended (a second call) changes nothing", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(0)
+    scene.endRun(false, true)
+
+    scene.endRun(false, true)
+
+    expect(endedSpy).toHaveBeenCalledTimes(1)
+    expect(scene.player.playDied).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("RunScene resumes the animations it paused", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it("create() resumes the global animation clock before anything that needs a booted scene", () => {
+    const scene = Object.create(RunScene.prototype) as DeathProbe & {
+      create: () => void
+      textures: { exists: Stub }
+      time: { paused: boolean }
+    }
+    scene.physics = { world: { pause: vi.fn(), resume: vi.fn() } } as DeathProbe["physics"]
+    scene.time = { paused: true }
+    scene.anims = { pauseAll: vi.fn(), resumeAll: vi.fn() }
+    scene.textures = { exists: vi.fn(() => true) } // makes create() throw right after
+
+    expect(() => scene.create()).toThrow()
+
+    expect(scene.anims.resumeAll).toHaveBeenCalledTimes(1)
+  })
+
+  it("shutdown() resumes it too, and ends a dying phase that was still going", () => {
+    const scene = buildProbe(0)
+    ;(scene as unknown as { unsubs: Array<() => void> }).unsubs = []
+    scene.update(0, FRAME_MS) // the death: a dying phase starts, isActive is false
+    ;(scene as unknown as { unsubs: Array<() => void> }).unsubs.push(() => undefined)
+
+    try {
+      ;(scene as unknown as { shutdown: () => void }).shutdown()
+    } catch {
+      // the rest of the teardown needs a booted scene
+    }
+
+    expect(scene.anims.resumeAll).toHaveBeenCalledTimes(1)
+    scene.scene.pause.mockClear()
+    scene.update(0, 1000)
+    expect(scene.scene.pause).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 018 T011 (research R3): a beam still playing when the run ends must not stay frozen
+// behind the result screen. A death keeps the scene running for the Died clip, so the effects keep
+// ticking there and finish by themselves.
+describe("RunScene run end: the lightning effects", () => {
+  it("a quit clears them (the scene is paused right after)", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(false)
+
+    expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a victory clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(true)
+
+    expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a death with a Died clip keeps them for the clip", () => {
+    const scene = buildProbe(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.lightning?.clear).not.toHaveBeenCalled()
+  })
+
+  it("a death without a Died clip (the scene pauses at once) clears them", () => {
+    const scene = buildProbe(0)
+    scene.player.playDied.mockReturnValue(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  it("a run end without the effects (a bare scene) does not throw", () => {
+    const scene = buildProbe(100)
+    scene.lightning = null
+
+    expect(() => scene.endRun(false)).not.toThrow()
+  })
+})
+
+// Feature 019 T015 (contracts/hit-sparks.md "RunScene wiring"): the hit sparks are cleared at the
+// run end like the lightning effects, and keep running through a death's Died clip.
+describe("RunScene run end: the hit sparks", () => {
+  it("a quit clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(false)
+
+    expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a victory clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(true)
+
+    expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a death with a Died clip keeps them and ticks them with the raw delta", () => {
+    const scene = buildProbe(0)
+    // The death frame itself runs the normal branch; the dying branch starts on the next frame.
+    scene.update(0, FRAME_MS)
+    scene.hitSparks?.update.mockClear()
+    const dyingFrameMs = 20
+
+    scene.update(0, dyingFrameMs)
+
+    expect(scene.hitSparks?.clear).not.toHaveBeenCalled()
+    expect(scene.hitSparks?.update).toHaveBeenCalledTimes(1)
+    expect(scene.hitSparks?.update).toHaveBeenCalledWith(dyingFrameMs)
+  })
+
+  it("a death without a Died clip clears them", () => {
+    const scene = buildProbe(0)
+    scene.player.playDied.mockReturnValue(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a run end without the sparks (a bare scene) does not throw", () => {
+    const scene = buildProbe(100)
+    scene.hitSparks = null
+
+    expect(() => scene.endRun(false)).not.toThrow()
+  })
+})
+
+// Feature 023 T011 (contracts/sword-slash.md "RunScene wiring"): the sword's fire slash is cleared at
+// the run end like the hit sparks, and keeps running through a death's Died clip on the raw delta.
+describe("RunScene run end: the sword slashes", () => {
+  it("a quit clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(false)
+
+    expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a victory clears them", () => {
+    const scene = buildProbe(100)
+
+    scene.endRun(true)
+
+    expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a death with a Died clip keeps them and ticks them with the raw delta", () => {
+    const scene = buildProbe(0)
+    // The death frame itself runs the normal branch; the dying branch starts on the next frame.
+    scene.update(0, FRAME_MS)
+    scene.swordSlashes?.update.mockClear()
+    const dyingFrameMs = 20
+
+    scene.update(0, dyingFrameMs)
+
+    expect(scene.swordSlashes?.clear).not.toHaveBeenCalled()
+    expect(scene.swordSlashes?.update).toHaveBeenCalledTimes(1)
+    expect(scene.swordSlashes?.update).toHaveBeenCalledWith(dyingFrameMs)
+  })
+
+  it("a death without a Died clip clears them", () => {
+    const scene = buildProbe(0)
+    scene.player.playDied.mockReturnValue(0)
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it("a run end without the slashes (a bare scene) does not throw", () => {
+    const scene = buildProbe(100)
+    scene.swordSlashes = null
+
+    expect(() => scene.endRun(false)).not.toThrow()
+  })
+})

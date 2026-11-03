@@ -56,6 +56,9 @@ export const Scale = { RESIZE: 0, CENTER_BOTH: 0 }
 export const Math = {
   Clamp: (value: number, min: number, max: number): number =>
     globalThis.Math.min(globalThis.Math.max(value, min), max),
+  // Feature 020: the stage look's fallback ground draws specks with it (visual-only random).
+  Between: (min: number, max: number): number =>
+    globalThis.Math.floor(globalThis.Math.random() * (max - min + 1)) + min,
 }
 
 export namespace Physics {
@@ -77,22 +80,46 @@ export namespace GameObjects {
   export class Sprite {
     x = 0
     y = 0
-    setActive() { return this }
-    setVisible() { return this }
+    setActive() {
+      return this
+    }
+    setVisible() {
+      return this
+    }
     destroy() {}
   }
   export class Graphics {
-    fillStyle() { return this }
-    fillCircle() { return this }
-    fillRect() { return this }
-    strokeCircle() { return this }
-    strokeRect() { return this }
-    lineStyle() { return this }
-    lineBetween() { return this }
-    clear() { return this }
+    fillStyle() {
+      return this
+    }
+    fillCircle() {
+      return this
+    }
+    fillRect() {
+      return this
+    }
+    strokeCircle() {
+      return this
+    }
+    strokeRect() {
+      return this
+    }
+    lineStyle() {
+      return this
+    }
+    lineBetween() {
+      return this
+    }
+    clear() {
+      return this
+    }
     destroy() {}
-    setDepth() { return this }
-    setAlpha() { return this }
+    setDepth() {
+      return this
+    }
+    setAlpha() {
+      return this
+    }
   }
   export class Text {
     setText() {}
@@ -105,4 +132,15 @@ export namespace Types {
   export namespace Core {
     export interface GameConfig {}
   }
+}
+
+// Phaser blend modes (only the ones the effects code uses; feature 018).
+export const BlendModes = { NORMAL: 0, ADD: 1 }
+
+// Phaser 4 tint modes (only the ones the hero code uses).
+export const TintModes = { MULTIPLY: 0, FILL: 1 }
+
+// Feature 021: the scene events RunScene's obstacle pass listens to (and the teardown ones).
+export const Scenes = {
+  Events: { POST_UPDATE: "postupdate", SHUTDOWN: "shutdown", DESTROY: "destroy" },
 }

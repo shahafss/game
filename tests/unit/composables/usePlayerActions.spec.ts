@@ -5,6 +5,7 @@ import type { ApiResult } from "@/api/client"
 import { clearState, useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { usePlayerActions } from "@/composables/usePlayerActions"
+import { xpForLevel } from "@/data/heroes.config"
 import { playerMessageFor } from "@/data/playerMessages"
 import { toItemId, toStageId } from "@/types/ids"
 import type { ActionResultDto, ApiErrorCode, PlayerActionResponse, PlayerStateDto } from "@/types/api"
@@ -174,7 +175,7 @@ describe("upgrade, dismantle and unlock", () => {
         previousLevel: 2,
         newLevel: 3,
         leveledDown: false,
-        spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+        spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
       })
     )
     const outcome = await pendingOutcome
@@ -204,32 +205,32 @@ describe("upgrade, dismantle and unlock", () => {
     expect(game.state.gold).toBe(12)
   })
 
-  it("unlockSkillNode sends the selected hero and the node, and waits", async () => {
-    seedPlayerState({ selectedHeroId: "mage", passivePoints: 3 })
+  it("rankUpSkillNode sends the selected hero and the node, and waits", async () => {
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: xpForLevel(4) } })
     const reply = deferred()
     sendActionMock.mockReturnValue(reply.promise)
     const game = useGameState()
 
-    const pendingOutcome = usePlayerActions().unlockSkillNode("vitality_1")
-    expect(game.state.skillTree.mage?.vitality_1).toBeUndefined()
+    const pendingOutcome = usePlayerActions().rankUpSkillNode("vitality")
+    expect(game.state.skillTree.mage?.vitality).toBeUndefined()
     reply.resolve(
       success(
         buildPlayerStateDto({
           selectedHeroId: "mage",
-          passivePoints: 2,
-          skillTree: { mage: { vitality_1: true } },
+          heroXp: { mage: xpForLevel(4) },
+          skillTree: { mage: { vitality: 1 } },
         })
       )
     )
     await pendingOutcome
 
     expect(calls()[0].action).toEqual({
-      type: "unlockSkillNode",
+      type: "rankUpSkillNode",
       heroId: "mage",
-      nodeId: "vitality_1",
+      nodeId: "vitality",
     })
-    expect(game.state.skillTree.mage?.vitality_1).toBe(true)
-    expect(game.state.passivePoints).toBe(2)
+    expect(game.state.skillTree.mage?.vitality).toBe(1)
+    expect(game.state.heroProgression.mage.passivePoints).toBe(2)
   })
 
   it("keeps the state and returns the refusal's text when the server refuses", async () => {
@@ -256,20 +257,20 @@ describe("enhanceItem", () => {
   const rolled = [{ kind: "atkPct" as const, value: 7 }]
 
   it("sends the action and shows the server's state", async () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [makeItem("helmet", "helmet")] })
     sendActionMock.mockResolvedValue(
-      success(buildPlayerStateDto({ enhancementStones: 1 }), { kind: "enhance", options: rolled })
+      success(buildPlayerStateDto({ materials: { enhancement_stone: 1 } }), { kind: "enhance", options: rolled })
     )
 
     const outcome = await usePlayerActions().enhanceItem(toItemId("helmet"))
 
     expect(outcome).toEqual({ ok: true, result: { kind: "enhance", options: rolled } })
     expect(calls()[0].action).toEqual({ type: "enhanceItem", itemId: "helmet" })
-    expect(useGameState().state.enhancementStones).toBe(1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(1)
   })
 
   it("shows a refusal in the enhancement scope and keeps the state", async () => {
-    seedPlayerState({ enhancementStones: 0, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({ materials: { enhancement_stone: 0 }, inventory: [makeItem("helmet", "helmet")] })
     sendActionMock.mockResolvedValue(refused(409, "NOT_ENOUGH_STONES"))
     const actions = usePlayerActions()
 
@@ -281,7 +282,7 @@ describe("enhanceItem", () => {
   })
 
   it("is pending in the enhancement scope while in flight", async () => {
-    seedPlayerState({ enhancementStones: 1, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [makeItem("helmet", "helmet")] })
     const reply = deferred()
     sendActionMock.mockReturnValue(reply.promise)
     const actions = usePlayerActions()
@@ -332,20 +333,20 @@ describe("resetItemOptions", () => {
     ({ ...makeItem("helmet", "helmet"), options: [{ kind: "atkPct", value: 7 }] }) as Item
 
   it("sends the action and shows the server's state", async () => {
-    seedPlayerState({ purityStones: 2, inventory: [enhancedHelmet()] })
+    seedPlayerState({ materials: { purity_stone: 2 }, inventory: [enhancedHelmet()] })
     sendActionMock.mockResolvedValue(
-      success(buildPlayerStateDto({ purityStones: 1 }), { kind: "resetOptions" })
+      success(buildPlayerStateDto({ materials: { purity_stone: 1 } }), { kind: "resetOptions" })
     )
 
     const outcome = await usePlayerActions().resetItemOptions(toItemId("helmet"))
 
     expect(outcome).toEqual({ ok: true, result: { kind: "resetOptions" } })
     expect(calls()[0].action).toEqual({ type: "resetItemOptions", itemId: "helmet" })
-    expect(useGameState().state.purityStones).toBe(1)
+    expect(useGameState().state.materials.purity_stone).toBe(1)
   })
 
   it("shows a refusal in the enhancement scope", async () => {
-    seedPlayerState({ purityStones: 0, inventory: [enhancedHelmet()] })
+    seedPlayerState({ materials: { purity_stone: 0 }, inventory: [enhancedHelmet()] })
     sendActionMock.mockResolvedValue(refused(409, "NOT_ENOUGH_PURITY_STONES"))
     const actions = usePlayerActions()
 
@@ -357,7 +358,7 @@ describe("resetItemOptions", () => {
   })
 
   it("is pending in the enhancement scope while in flight", async () => {
-    seedPlayerState({ purityStones: 1, inventory: [enhancedHelmet()] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [enhancedHelmet()] })
     const reply = deferred()
     sendActionMock.mockReturnValue(reply.promise)
     const actions = usePlayerActions()
@@ -729,7 +730,7 @@ describe("while not online", () => {
     const outcomes = await Promise.all([
       actions.upgradeItem(toItemId("sword")),
       actions.dismantleItem(toItemId("sword")),
-      actions.unlockSkillNode("node-1"),
+      actions.rankUpSkillNode("node-1"),
       actions.equip(toItemId("sword"), "warrior"),
       actions.selectHero("mage"),
       actions.selectStage(toStageId("stage_2")),
@@ -1297,7 +1298,7 @@ describe("a run on another device", () => {
       actions.selectHero("mage"),
       actions.selectStage(toStageId("stage_2")),
       actions.selectDifficulty("hard"),
-      actions.unlockSkillNode("node-1"),
+      actions.rankUpSkillNode("node-1"),
       actions.upgradeItem(sword.id),
       actions.dismantleItem(sword.id),
     ])
@@ -1316,7 +1317,7 @@ describe("a run on another device", () => {
     await actions.equip(toItemId("sword"), "warrior")
     await actions.selectHero("mage")
     await actions.selectStage(toStageId("stage_2"))
-    await actions.unlockSkillNode("node-1")
+    await actions.rankUpSkillNode("node-1")
     await actions.upgradeItem(toItemId("sword"))
 
     for (const scope of ["equipment", "hero", "stage", "skills", "upgrade"] as const) {

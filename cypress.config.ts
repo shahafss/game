@@ -1,4 +1,5 @@
 import { defineConfig } from "cypress"
+import cypressSplit from "cypress-split"
 
 export default defineConfig({
   e2e: {
@@ -13,7 +14,7 @@ export default defineConfig({
     defaultCommandTimeout: 8000,
     // Give Phaser WebGL time to boot
     pageLoadTimeout: 30000,
-    setupNodeEvents(on) {
+    setupNodeEvents(on, config) {
       on("task", {
         // Prints a diagnostic line to the terminal (and the CI job log) from a spec.
         log(message: string) {
@@ -21,6 +22,9 @@ export default defineConfig({
           return null
         },
       })
+      // CI shards the specs across jobs (SPLIT / SPLIT_INDEX); without them every spec runs.
+      cypressSplit(on, config)
+      return config
     },
   },
 })

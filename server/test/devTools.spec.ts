@@ -3,7 +3,7 @@ import { asc, eq } from "drizzle-orm"
 import { afterEach, describe, expect, it } from "vitest"
 import type { Test } from "supertest"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
-import { items, ledgerEntries, runClaims, runs } from "../src/db/schema"
+import { items, ledgerEntries, playerStates, runClaims, runs } from "../src/db/schema"
 import { DEV_MAX_AMOUNT } from "../src/dev/dev.dto"
 import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
@@ -90,7 +90,6 @@ describe("dev tools", () => {
         const response = await post("/dev/player/grant", {
           gold: 500,
           diamonds: 40,
-          passivePoints: 3,
           heroXp: { warrior: 2500 },
           items: [
             { baseId: weaponBaseId, rarity: "rare", level: 2 },
@@ -103,8 +102,12 @@ describe("dev tools", () => {
         const state = response.body as PlayerStateDto
         expect(state.gold).toBe(500)
         expect(state.diamonds).toBe(40)
-        expect(state.passivePoints).toBe(3)
-        expect(state.heroProgression.warrior).toEqual({ xp: 2500, level: heroLevelFromXp(2500) })
+        expect(state.heroProgression.warrior).toEqual({
+          xp: 2500,
+          level: heroLevelFromXp(2500),
+          passivePoints: heroLevelFromXp(2500) - 1,
+          highestClearedStage: 0,
+        })
         expect(state.unlockedStages).toContain(STAGE_2)
         expect(state.inventory.map((item) => [item.baseId, item.rarity, item.level])).toEqual([
           [weaponBaseId, "rare", 2],
@@ -118,39 +121,66 @@ describe("dev tools", () => {
         expect(devRows.length).toBeGreaterThan(0)
         expect(devRows.reduce((total, row) => total + row.goldDelta, 0)).toBe(500)
         expect(devRows.reduce((total, row) => total + row.diamondsDelta, 0)).toBe(40)
-        expect(devRows.reduce((total, row) => total + row.passivePointsDelta, 0)).toBe(3)
+        expect(devRows.reduce((total, row) => total + row.passivePointsDelta, 0)).toBe(0)
         expect(devRows.filter((row) => row.itemChange === "created")).toHaveLength(2)
       }, 60_000)
 
-      it("grants rare scrolls with a dev ledger entry and accepts item level 15", async () => {
+      // feature 014: points are derived from hero levels, so the grant has no passivePoints field.
+      it("refuses a passivePoints field with 400", async () => {
+        await open(withDevTools)
+
+        const response = await post("/dev/player/grant", { passivePoints: 3 })
+
+        expect(response.status).toBe(400)
+        expect(((await getState()) as PlayerStateDto).heroProgression).toEqual({})
+      })
+
+      // feature 013 (FR-001): unlockStages takes up to 50 ids (was 20)
+      it("accepts all 50 stage ids in unlockStages and refuses 51 entries", async () => {
+        await open(withDevTools)
+        const allStages = Array.from({ length: 50 }, (_, index) => `stage_${index + 1}`)
+
+        const response = await post("/dev/player/grant", { unlockStages: allStages })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+        expect((response.body as PlayerStateDto).unlockedStages).toEqual(allStages)
+
+        const tooMany = await post("/dev/player/grant", { unlockStages: [...allStages, "stage_1"] })
+        expect(tooMany.status).toBe(400)
+        expect((tooMany.body as ApiErrorBody).code).toBe("VALIDATION_FAILED")
+      }, 60_000)
+
+      it("grants materials with one dev ledger entry and accepts item level 15", async () => {
         await open(withDevTools)
 
         const response = await post("/dev/player/grant", {
-          rareScrolls: 5,
+          materials: { scroll_high: 5, purity_stone: 2 },
           items: [{ baseId: weaponBaseId, rarity: "rare", level: 15 }],
         })
 
         expect(response.status, JSON.stringify(response.body)).toBe(200)
         const state = response.body as PlayerStateDto
-        expect(state.rareScrolls).toBe(5)
+        expect(state.materials).toEqual({ scroll_high: 5, purity_stone: 2 })
         expect(state.inventory.map((item) => item.level)).toEqual([15])
-        const devRows = (await ledgerRows()).filter((row) => row.reason === "dev")
-        expect(devRows.reduce((total, row) => total + row.rareScrollsDelta, 0)).toBe(5)
+        const materialRows = (await ledgerRows()).filter(
+          (row) => row.reason === "dev" && Object.keys(row.materialDeltas).length > 0
+        )
+        expect(materialRows).toHaveLength(1)
+        expect(materialRows[0].materialDeltas).toEqual({ scroll_high: 5, purity_stone: 2 })
       }, 60_000)
 
-      // Feature 011 T005
-      it("grants enhancement stones and purity stones with a dev ledger entry", async () => {
+      it("adds a second grant to the first", async () => {
         await open(withDevTools)
 
-        const response = await post("/dev/player/grant", { enhancementStones: 5, purityStones: 2 })
+        await post("/dev/player/grant", { materials: { scroll_low: 3 } })
+        const response = await post("/dev/player/grant", {
+          materials: { scroll_low: 2, enhancement_stone: 1 },
+        })
 
-        expect(response.status, JSON.stringify(response.body)).toBe(200)
-        const state = response.body as PlayerStateDto
-        expect(state.enhancementStones).toBe(5)
-        expect(state.purityStones).toBe(2)
-        const devRows = (await ledgerRows()).filter((row) => row.reason === "dev")
-        expect(devRows.reduce((total, row) => total + row.enhancementStonesDelta, 0)).toBe(5)
-        expect(devRows.reduce((total, row) => total + row.purityStonesDelta, 0)).toBe(2)
+        expect((response.body as PlayerStateDto).materials).toEqual({
+          scroll_low: 5,
+          enhancement_stone: 1,
+        })
       }, 60_000)
 
       it("stores the options of a granted item and carries them in the state", async () => {
@@ -184,6 +214,39 @@ describe("dev tools", () => {
         expect(stored.options).toEqual(state.inventory[0].options)
       }, 60_000)
 
+      // Feature 014 T003: the dev grant can create an item with drop options.
+      it("stores the drop options of a granted item and carries them in the state", async () => {
+        await open(withDevTools)
+
+        const response = await post("/dev/player/grant", {
+          items: [
+            {
+              baseId: weaponBaseId,
+              rarity: "rare",
+              dropOptions: [
+                { kind: "lifesteal", value: 1 },
+                { kind: "atkPct", value: 7 },
+              ],
+              options: [{ kind: "hpPct", value: 5 }],
+            },
+            { baseId: armorBaseId, rarity: "common" },
+          ],
+        })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+        const state = response.body as PlayerStateDto
+        expect(state.inventory[0].dropOptions).toEqual([
+          { kind: "lifesteal", value: 1 },
+          { kind: "atkPct", value: 7 },
+        ])
+        expect("dropOptions" in state.inventory[1]).toBe(false)
+        const [stored] = await testApp.db
+          .select()
+          .from(items)
+          .where(eq(items.id, state.inventory[0].id))
+        expect(stored.dropOptions).toEqual(state.inventory[0].dropOptions)
+      }, 60_000)
+
       it("adds to hero XP already there and an empty body still increases the version once", async () => {
         await open(withDevTools)
         await post("/dev/player/grant", { heroXp: { warrior: 1000 } })
@@ -199,6 +262,21 @@ describe("dev tools", () => {
         expect((empty.body as PlayerStateDto).version).toBe(state.version + 1)
       })
 
+      // feature 014 T013: a hero row keeps its other fields when XP is granted
+      it("keeps the hero's highest cleared stage when XP is granted", async () => {
+        await open(withDevTools)
+        await testApp.db
+          .update(playerStates)
+          .set({ heroProgression: { warrior: { xp: 10, highestClearedStage: 7 } } })
+          .where(eq(playerStates.accountId, session.accountId))
+
+        const response = await post("/dev/player/grant", { heroXp: { warrior: 500 } })
+
+        const state = response.body as PlayerStateDto
+        expect(state.heroProgression.warrior.xp).toBe(510)
+        expect(state.heroProgression.warrior.highestClearedStage).toBe(7)
+      })
+
       it.each([
         ["an unknown item base", { items: [{ baseId: "no_such_item", rarity: "rare" }] }],
         ["an unknown rarity", { items: [{ baseId: weaponBaseId, rarity: "mythic" }] }],
@@ -206,16 +284,15 @@ describe("dev tools", () => {
           "an item level above the maximum",
           { items: [{ baseId: weaponBaseId, rarity: "rare", level: 16 }] },
         ],
-        ["a negative rare scroll amount", { rareScrolls: -1 }],
-        ["a rare scroll amount above the maximum", { rareScrolls: DEV_MAX_AMOUNT + 1 }],
         ["a negative amount", { gold: -5 }],
-        ["a negative enhancement stone amount", { enhancementStones: -1 }],
+        ["a negative material amount", { materials: { scroll_low: -1 } }],
         [
-          "an enhancement stone amount above the maximum",
-          { enhancementStones: DEV_MAX_AMOUNT + 1 },
+          "a material amount above the maximum",
+          { materials: { enhancement_stone: DEV_MAX_AMOUNT + 1 } },
         ],
-        ["a negative purity stone amount", { purityStones: -1 }],
-        ["a purity stone amount above the maximum", { purityStones: DEV_MAX_AMOUNT + 1 }],
+        ["a non-integer material amount", { materials: { purity_stone: 1.5 } }],
+        ["an unknown material", { materials: { scroll_mythic: 1 } }],
+        ["materials that are not an object", { materials: 5 }],
         [
           "an option of an unknown kind",
           {
@@ -263,6 +340,71 @@ describe("dev tools", () => {
             ],
           },
         ],
+        [
+          "more than 3 drop options",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                dropOptions: [
+                  { kind: "atkPct", value: 5 },
+                  { kind: "hpPct", value: 5 },
+                  { kind: "defPct", value: 5 },
+                  { kind: "critDmg", value: 5 },
+                ],
+              },
+            ],
+          },
+        ],
+        [
+          "two drop options of the same kind",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                dropOptions: [
+                  { kind: "atkPct", value: 5 },
+                  { kind: "atkPct", value: 6 },
+                ],
+              },
+            ],
+          },
+        ],
+        [
+          "a drop option value above its cap",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                dropOptions: [{ kind: "atkPct", value: 31 }],
+              },
+            ],
+          },
+        ],
+        [
+          "drop options on a ring",
+          {
+            items: [
+              { baseId: ringBaseId, rarity: "rare", dropOptions: [{ kind: "atkPct", value: 5 }] },
+            ],
+          },
+        ],
+        [
+          "a drop option kind the item's stone options have",
+          {
+            items: [
+              {
+                baseId: weaponBaseId,
+                rarity: "rare",
+                options: [{ kind: "atkPct", value: 5 }],
+                dropOptions: [{ kind: "atkPct", value: 6 }],
+              },
+            ],
+          },
+        ],
         ["an unknown hero", { heroXp: { nobody: 100 } }],
         ["an unknown stage", { unlockStages: ["stage_99"] }],
       ])(
@@ -294,10 +436,7 @@ describe("dev tools", () => {
         await post("/dev/player/grant", {
           gold: 900,
           diamonds: 25,
-          rareScrolls: 6,
-          enhancementStones: 7,
-          purityStones: 3,
-          passivePoints: 4,
+          materials: { scroll_medium: 6, enhancement_stone: 7, purity_stone: 3 },
           heroXp: { warrior: 3000 },
           items: [
             { baseId: weaponBaseId, rarity: "rare" },
@@ -305,6 +444,11 @@ describe("dev tools", () => {
           ],
           unlockStages: [STAGE_2],
         })
+        // feature 014: the reset also clears hero progression and skill trees.
+        await testApp.db
+          .update(playerStates)
+          .set({ skillTree: { warrior: { vitality: 2 } } })
+          .where(eq(playerStates.accountId, session.accountId))
         const granted = await getState()
         const equip = await authorized(
           testApp.http.post("/player/actions").send({
@@ -315,7 +459,7 @@ describe("dev tools", () => {
         expect(equip.status, JSON.stringify(equip.body)).toBe(200)
         const afterEquip = (equip.body as PlayerActionResponse).state
         const dev = await startRun(true)
-        const claim = await post(`/runs/${dev.runId}/claims`, { kind: "gear", index: 0, wave: 1 })
+        const claim = await post(`/runs/${dev.runId}/claims`, { kind: "gear", index: 0, stageTimeMs: 0 })
         expect(claim.status, JSON.stringify(claim.body)).toBe(200)
         const ledgerBefore = await ledgerRows()
         const itemIds = (await testApp.db.select().from(items)).map((row) => row.id)
@@ -330,9 +474,7 @@ describe("dev tools", () => {
         expect(state).toEqual({ ...starting, version: versionBefore + 1 })
         expect(state.inventory).toEqual([])
         expect(state.activeRunRef).toBeNull()
-        expect(state.rareScrolls).toBe(0)
-        expect(state.enhancementStones).toBe(0)
-        expect(state.purityStones).toBe(0)
+        expect(state.materials).toEqual({})
         expect(await getState()).toEqual(state)
 
         expect(await testApp.db.select().from(items)).toEqual([])
@@ -349,6 +491,14 @@ describe("dev tools", () => {
         expect(added.every((row) => row.reason === "dev")).toBe(true)
         const removed = added.filter((row) => row.itemChange === "removed")
         expect(removed.map((row) => row.itemId).sort()).toEqual([...itemIds].sort())
+        // Feature 012: every material is zeroed by one dev entry that reverses the counts.
+        const materialReversals = added.filter((row) => Object.keys(row.materialDeltas).length > 0)
+        expect(materialReversals).toHaveLength(1)
+        expect(materialReversals[0].materialDeltas).toEqual({
+          scroll_medium: -6,
+          enhancement_stone: -7,
+          purity_stone: -3,
+        })
       }, 60_000)
 
       it("works on a fresh account and a second reset changes only the version", async () => {

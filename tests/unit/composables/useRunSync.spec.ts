@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { AccountDto, ApiErrorCode, ApiErrorDetails, RunClaim, RunClaimResponse, RunResultDto } from "@/types/api"
+import type {
+  AccountDto,
+  ApiErrorCode,
+  ApiErrorDetails,
+  RunClaim,
+  RunClaimResponse,
+  RunResultDto,
+} from "@/types/api"
 import type { ApiResult } from "@/api/client"
 import { useConnection } from "@/composables/useConnection"
 import { clearState, setActiveRun, useGameState } from "@/composables/useGameState"
@@ -28,7 +35,11 @@ import type { BridgeEventMap } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 import { spyOnBridge } from "../../helpers/bridgeHelpers"
 import { buildRunRandomFields, TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 
@@ -64,7 +75,9 @@ vi.mock("@/api/uuid", () => ({
   isUuid: () => true,
 }))
 
-vi.mock("@/composables/useAuth", async () => (await import("../../helpers/authStateMock")).authModuleMock())
+vi.mock("@/composables/useAuth", async () =>
+  (await import("../../helpers/authStateMock")).authModuleMock()
+)
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -100,7 +113,14 @@ const makeSnapshot = (overrides: Partial<MidRunSnapshot> = {}): MidRunSnapshot =
   currentLevel: 2,
   collectedGold: 15,
   activeUpgrades: [],
-  currentWave: 4,
+  stageTimeMs: 432_000,
+  phase: { kind: "playing" },
+  bossIndex: 1,
+  bossesKilled: 1,
+  kills: 120,
+  firedEventCount: 0,
+  spawnedRegular: 300,
+  forcedEntryCount: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -113,6 +133,7 @@ const makeRecord = (overrides: Partial<ActiveRunRecordV1> = {}): ActiveRunRecord
   accountId: ACCOUNT_ID,
   runId: RUN_ID,
   seed: SEED,
+  materialFactor: 1,
   status: "running",
   snapshot: makeSnapshot(),
   pendingClaims: [],
@@ -123,25 +144,32 @@ const makeRecord = (overrides: Partial<ActiveRunRecordV1> = {}): ActiveRunRecord
 
 const makeResult = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   outcome: "death",
-  survivedWaves: 4,
+  stageTimeMs: 240_000,
+  bossesKilled: 0,
   heroXp: 40,
+  xpFactor: 1,
   killGold: 25,
   passivePointsEarned: 1,
   levelBefore: 1,
   levelAfter: 2,
   newlyUnlockedStageIds: [],
-  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
+  loot: { items: [makeItem("server-sword")], gold: 30, diamonds: 2, materials: {} },
   capped: false,
   ...overrides,
 })
 
-const GEAR_0: RunClaim = { kind: "gear", index: 0, wave: 1 }
-const GEAR_1: RunClaim = { kind: "gear", index: 1, wave: 2 }
-const ELITE_0: RunClaim = { kind: "elite", index: 0, wave: 3 }
+const GEAR_0: RunClaim = { kind: "gear", index: 0, stageTimeMs: 60_000 }
+const GEAR_1: RunClaim = { kind: "gear", index: 1, stageTimeMs: 120_000 }
+const MINI_CHEST_0: RunClaim = { kind: "miniChest", index: 0, stageTimeMs: 180_000 }
 
 const ok = <T>(data: T): ApiResult<T> => ({ ok: true, data })
 
-const refused = (status: number, code: ApiErrorCode, details?: ApiErrorDetails, retryAfterSeconds?: number) =>
+const refused = (
+  status: number,
+  code: ApiErrorCode,
+  details?: ApiErrorDetails,
+  retryAfterSeconds?: number
+) =>
   ({
     ok: false,
     error: {
@@ -159,19 +187,18 @@ const claimResponse = (overrides: Partial<RunClaimResponse> = {}): ApiResult<Run
     items: [],
     gold: 0,
     diamonds: 0,
-    rareScrolls: 0,
-    enhancementStones: 0,
-    purityStones: 0,
+    materials: {},
     repeat: false,
     ...overrides,
   })
 
-const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}) =>
+const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}, materialFactor = 1) =>
   ok({
     runId,
     seed,
     loadout: {} as never,
     state: buildPlayerStateDto({ gold: 77, ...stateOverrides }),
+    materialFactor,
   })
 
 const endResponse = (result: RunResultDto = makeResult(), stateOverrides = {}) =>
@@ -209,11 +236,15 @@ const emitLoot = (
 
 const emitEnded = (overrides: Partial<BridgeEventMap["run:ended"]> = {}): void => {
   phaserBridge.emit("run:ended", {
-    survivedWaves: 4,
+    stageTimeMs: 240_000,
+    bossesKilled: 0,
+    kills: 80,
     rewards: { currency: {}, items: [], xp: 0 },
     victory: false,
     stageId: toStageId("stage_1"),
     killGold: 25,
+    // feature 017: US5 death (T027): the payload carries the delay before the result screen
+    deathAnimMs: 0,
     ...overrides,
   })
 }
@@ -293,7 +324,13 @@ describe("startRun", () => {
         runId: "run-0",
         status: "ending",
         pendingClaims: [GEAR_0],
-        pendingEnd: { requestId: "old-request", outcome: "death", survivedWaves: 3, killGold: 9 },
+        pendingEnd: {
+          requestId: "old-request",
+          outcome: "death",
+          stageTimeMs: 180_000,
+          bossesKilled: 0,
+          killGold: 9,
+        },
       })
     )
     install()
@@ -369,7 +406,9 @@ describe("startRun", () => {
   it("asks for the selected stage and difficulty with a request id, and applies the returned state", async () => {
     install()
     seedPlayerState({ selectedStageId: toStageId("stage_1"), selectedDifficulty: "hard", gold: 10 })
-    runApi.startRun.mockResolvedValueOnce(startResponse(RUN_ID, SEED, { selectedDifficulty: "hard" }))
+    runApi.startRun.mockResolvedValueOnce(
+      startResponse(RUN_ID, SEED, { selectedDifficulty: "hard" })
+    )
 
     await startRun()
 
@@ -399,7 +438,7 @@ describe("startRun", () => {
 
   it("writes the running record and leaves no resume offer before the first heartbeat", async () => {
     install()
-    setActiveRun(makeSnapshot({ currentWave: 9 }))
+    setActiveRun(makeSnapshot({ stageTimeMs: 540_000 }))
 
     await startLiveRun()
 
@@ -408,6 +447,7 @@ describe("startRun", () => {
       accountId: ACCOUNT_ID,
       runId: RUN_ID,
       seed: SEED,
+      materialFactor: 1,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -415,6 +455,18 @@ describe("startRun", () => {
       pendingEnd: null,
     })
     expect(useGameState().state.activeRun).toBeNull()
+  })
+
+  // Feature 012 T013 (research R17): the server's factor reaches the record and Phaser.
+  it("passes the server's material factor into the record and cmd:start-run", async () => {
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.startRun.mockResolvedValueOnce(startResponse(RUN_ID, SEED, {}, 0.5625))
+
+    await startRun()
+
+    expect((await storedRecord())?.materialFactor).toBe(0.5625)
+    expect(started.mock.calls[0][0]).toMatchObject({ materialFactor: 0.5625 })
   })
 
   it("reports a refused start without writing a record or emitting cmd:start-run", async () => {
@@ -516,7 +568,11 @@ describe("startRun with a run already going", () => {
 
     await startRun()
 
-    expect(useRunSync().runActive.value).toMatchObject({ runId: "lost-run", busy: false, error: null })
+    expect(useRunSync().runActive.value).toMatchObject({
+      runId: "lost-run",
+      busy: false,
+      error: null,
+    })
   })
 
   it("Abandon on this device's own lost run deletes the local record and retries the start", async () => {
@@ -602,7 +658,11 @@ describe("startRun with a run already going", () => {
 
     const outcome = await useRunSync().abandonActiveRunAndStart()
 
-    expect(outcome).toMatchObject({ ok: false, kind: "connection", message: playerMessageFor("unreachable") })
+    expect(outcome).toMatchObject({
+      ok: false,
+      kind: "connection",
+      message: playerMessageFor("unreachable"),
+    })
     expect(useRunSync().runActive.value).toMatchObject({
       runId: "other-run",
       busy: false,
@@ -726,7 +786,7 @@ describe("abandonOtherDeviceRun", () => {
     expect(useGameState().runElsewhere.value).toBe(true)
   })
 
-  it("shows \"Couldn't abandon the run. Try again.\" for any other failure", async () => {
+  it('shows "Couldn\'t abandon the run. Try again." for any other failure', async () => {
     install()
     seedRunElsewhere()
     runApi.abandonRun.mockResolvedValueOnce(refused(500, "INTERNAL"))
@@ -814,7 +874,10 @@ describe("claims", () => {
       pending.push(answer)
       return answer.promise
     })
-    const eight = Array.from({ length: 8 }, (_unused, index): RunClaim => ({ kind: "gear", index, wave: 1 }))
+    const eight = Array.from(
+      { length: 8 },
+      (_unused, index): RunClaim => ({ kind: "gear", index, stageTimeMs: 60_000 })
+    )
 
     emitLoot(eight)
     await settle()
@@ -849,61 +912,104 @@ describe("claims", () => {
     expect(useGameState().state.diamonds).toBe(diamonds + 3)
   })
 
-  it("adds the rare scrolls of a claim answer to the balance, but not those of a repeat (feature 010)", async () => {
+  it("adds the scrolls of a claim answer to the balance, but not those of a repeat", async () => {
     install()
     await startLiveRun()
-    const scrolls = useGameState().state.rareScrolls
+    const scrolls = useGameState().state.materials.scroll_medium
     runApi.claimLoot
-      .mockResolvedValueOnce(claimResponse({ rareScrolls: 1 }))
-      .mockResolvedValueOnce(claimResponse({ rareScrolls: 1, repeat: true }))
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_medium: 1 } }))
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_medium: 1 }, repeat: true }))
 
     emitLoot([GEAR_0])
     await settle()
-    expect(useGameState().state.rareScrolls).toBe(scrolls + 1)
+    expect(useGameState().state.materials.scroll_medium).toBe(scrolls + 1)
 
     emitLoot([GEAR_1])
     await settle()
-    expect(useGameState().state.rareScrolls).toBe(scrolls + 1)
+    expect(useGameState().state.materials.scroll_medium).toBe(scrolls + 1)
   })
 
-  // Feature 011 T017 (research R14): the stones of a claim answer reach the balance once.
+  // Feature 011 T017 (research R14), moved to materials by 012 T006: the stones of a claim answer
+  // reach the balance once.
   it("adds the stones of a claim answer to the balance, but not those of a repeat", async () => {
     install()
     await startLiveRun()
-    const stones = useGameState().state.enhancementStones
-    const purity = useGameState().state.purityStones
-    const stoneClaim: RunClaim = { kind: "stone", index: 0, wave: 2 }
-    const purityClaim: RunClaim = { kind: "purity", index: 0, wave: 2 }
+    const stones = useGameState().state.materials.enhancement_stone
+    const purity = useGameState().state.materials.purity_stone
+    const stoneClaim: RunClaim = { kind: "stone", index: 0, stageTimeMs: 120_000 }
+    const purityClaim: RunClaim = { kind: "purity", index: 0, stageTimeMs: 120_000 }
     runApi.claimLoot
-      .mockResolvedValueOnce(claimResponse({ enhancementStones: 1 }))
-      .mockResolvedValueOnce(claimResponse({ purityStones: 1 }))
-      .mockResolvedValueOnce(claimResponse({ enhancementStones: 1, repeat: true }))
+      .mockResolvedValueOnce(claimResponse({ materials: { enhancement_stone: 1 } }))
+      .mockResolvedValueOnce(claimResponse({ materials: { purity_stone: 1 } }))
+      .mockResolvedValueOnce(claimResponse({ materials: { enhancement_stone: 1 }, repeat: true }))
 
     emitLoot([stoneClaim])
     await settle()
     emitLoot([purityClaim])
     await settle()
-    expect(useGameState().state.enhancementStones).toBe(stones + 1)
-    expect(useGameState().state.purityStones).toBe(purity + 1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(stones + 1)
+    expect(useGameState().state.materials.purity_stone).toBe(purity + 1)
 
     emitLoot([GEAR_0])
     await settle()
-    expect(useGameState().state.enhancementStones).toBe(stones + 1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(stones + 1)
+  })
+
+  // Feature 012 T016: a scroll drop's claim is sent on pickup and its answer (the rank the server
+  // derived) is merged through mergeRunGrant, once.
+  it("sends a scroll claim on pickup and merges the answer's scroll once", async () => {
+    install()
+    await startLiveRun()
+    const scrolls = useGameState().state.materials.scroll_high
+    const scrollClaim: RunClaim = { kind: "scroll", index: 2, stageTimeMs: 300_000 }
+    runApi.claimLoot
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_high: 1 } }))
+      .mockResolvedValueOnce(claimResponse({ materials: { scroll_high: 1 }, repeat: true }))
+
+    emitLoot([scrollClaim])
+    await settle()
+
+    expect(claimCalls()).toEqual([{ runId: RUN_ID, claim: scrollClaim }])
+    expect(useGameState().state.materials.scroll_high).toBe(scrolls + 1)
+    expect((await storedRecord())?.pendingClaims).toEqual([])
+    expect((await storedRecord())?.confirmedClaimKeys).toContain("scroll:2")
+
+    // The same claim again is not sent and not merged again.
+    emitLoot([scrollClaim])
+    await settle()
+    expect(runApi.claimLoot).toHaveBeenCalledTimes(1)
+    expect(useGameState().state.materials.scroll_high).toBe(scrolls + 1)
+  })
+
+  it("drops a scroll claim refused with CLAIM_REFUSED like other refused loot", async () => {
+    install()
+    await startLiveRun()
+    const scrolls = useGameState().state.materials.scroll_low
+    runApi.claimLoot.mockResolvedValue(refused(409, "CLAIM_REFUSED"))
+
+    emitLoot([{ kind: "scroll", index: 0, stageTimeMs: 60_000 }])
+    await settle()
+    await vi.advanceTimersByTimeAsync(120_000)
+    await settle()
+
+    expect(runApi.claimLoot).toHaveBeenCalledTimes(1)
+    expect((await storedRecord())?.pendingClaims).toEqual([])
+    expect(useGameState().state.materials.scroll_low).toBe(scrolls)
   })
 
   it("does not merge a stone claim whose key was already confirmed", async () => {
     install()
     await startLiveRun()
-    const stones = useGameState().state.enhancementStones
-    const stoneClaim: RunClaim = { kind: "stone", index: 0, wave: 2 }
-    runApi.claimLoot.mockResolvedValue(claimResponse({ enhancementStones: 1 }))
+    const stones = useGameState().state.materials.enhancement_stone
+    const stoneClaim: RunClaim = { kind: "stone", index: 0, stageTimeMs: 120_000 }
+    runApi.claimLoot.mockResolvedValue(claimResponse({ materials: { enhancement_stone: 1 } }))
 
     emitLoot([stoneClaim])
     await settle()
     emitLoot([stoneClaim])
     await settle()
 
-    expect(useGameState().state.enhancementStones).toBe(stones + 1)
+    expect(useGameState().state.materials.enhancement_stone).toBe(stones + 1)
     expect(runApi.claimLoot).toHaveBeenCalledTimes(1)
   })
 
@@ -924,10 +1030,12 @@ describe("claims", () => {
   })
 
   it("does not merge a claim whose key was already confirmed", async () => {
-    await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0], confirmedClaimKeys: ["gear:0"] }))
+    await saveActiveRunRecord(
+      makeRecord({ pendingClaims: [GEAR_0], confirmedClaimKeys: ["gear:0"] })
+    )
     install()
     const gold = useGameState().state.gold
-    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED }))
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
     runApi.claimLoot.mockResolvedValue(
       claimResponse({ items: [makeItem("granted-1")], gold: 12, repeat: false })
     )
@@ -1122,7 +1230,7 @@ describe("heartbeat", () => {
   it("writes the snapshot to the record and offers it as the active run", async () => {
     install()
     await startLiveRun()
-    const snapshot = makeSnapshot({ currentWave: 7 })
+    const snapshot = makeSnapshot({ stageTimeMs: 420_000 })
 
     phaserBridge.emit("run:heartbeat", { snapshot })
     await settle()
@@ -1151,7 +1259,7 @@ describe("run end", () => {
     emitLoot([GEAR_0])
     await settle()
 
-    emitEnded({ victory: false, survivedWaves: 6, killGold: 40 })
+    emitEnded({ victory: false, stageTimeMs: 360_000, bossesKilled: 2, killGold: 40 })
     await settle()
 
     const stored = await storedRecord()
@@ -1159,7 +1267,8 @@ describe("run end", () => {
     expect(stored?.pendingEnd).toEqual({
       requestId: expect.any(String),
       outcome: "death",
-      survivedWaves: 6,
+      stageTimeMs: 360_000,
+      bossesKilled: 2,
       killGold: 40,
     })
     expect(runApi.endRun).not.toHaveBeenCalled()
@@ -1172,7 +1281,7 @@ describe("run end", () => {
     emitLoot([GEAR_0])
     await settle()
 
-    emitEnded({ victory: false, survivedWaves: 6, killGold: 40 })
+    emitEnded({ victory: false, stageTimeMs: 360_000, bossesKilled: 0, killGold: 40 })
     await vi.advanceTimersByTimeAsync(2_999)
     expect(runApi.endRun).not.toHaveBeenCalled()
 
@@ -1185,7 +1294,8 @@ describe("run end", () => {
         request: {
           requestId: expect.any(String),
           outcome: "death",
-          survivedWaves: 6,
+          stageTimeMs: 360_000,
+          bossesKilled: 0,
           killGold: 40,
         },
       },
@@ -1213,15 +1323,18 @@ describe("run end", () => {
   it.each([
     [true, "victory"],
     [false, "death"],
-  ] as const)("reports run:ended with victory %s as %s (the pause menu's Surrender is a death)", async (victory, outcome) => {
-    install()
-    await startLiveRun()
+  ] as const)(
+    "reports run:ended with victory %s as %s (the pause menu's Surrender is a death)",
+    async (victory, outcome) => {
+      install()
+      await startLiveRun()
 
-    emitEnded({ victory })
-    await settle()
+      emitEnded({ victory })
+      await settle()
 
-    expect(endCalls()[0].request.outcome).toBe(outcome)
-  })
+      expect(endCalls()[0].request.outcome).toBe(outcome)
+    }
+  )
 
   it("publishes lastRunResult from the server's RunResultDto, applies the state and deletes the record", async () => {
     install()
@@ -1230,10 +1343,14 @@ describe("run end", () => {
     runApi.endRun.mockResolvedValueOnce(endResponse(result, { gold: 321 }))
 
     emitEnded()
-    expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saving", result: null })
+    expect(useRunSync().lastRunResult.value).toMatchObject({
+      phase: "saving",
+      result: null,
+      kills: 80,
+    })
     await settle()
 
-    expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", result })
+    expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", result, kills: 80 })
     expect(useRunSync().lastRunResult.value?.result?.loot.items.map((item) => item.id)).toEqual([
       "server-sword",
     ])
@@ -1275,6 +1392,58 @@ describe("run end", () => {
     await settle()
 
     expect(await storedRecord()).toBeNull()
+  })
+
+  // feature 017: US5 death (T027, R13, R19.11; FR-031): the death's result is fixed and reported at
+  // the moment of death. Only the screen waits, so a reload during the fall changes nothing.
+  it("copies deathAnimMs into lastRunResult.revealDelayMs", async () => {
+    install()
+    await startLiveRun()
+
+    emitEnded({ victory: false, deathAnimMs: 1500 })
+
+    expect(useRunSync().lastRunResult.value).toMatchObject({
+      phase: "saving",
+      victory: false,
+      revealDelayMs: 1500,
+    })
+  })
+
+  it("reveals at once (0) for a quit or a victory", async () => {
+    install()
+    await startLiveRun()
+
+    emitEnded({ victory: true, deathAnimMs: 0 })
+
+    expect(useRunSync().lastRunResult.value?.revealDelayMs).toBe(0)
+  })
+
+  it("keeps the delay when the saved numbers arrive", async () => {
+    install()
+    await startLiveRun()
+    runApi.endRun.mockResolvedValueOnce(endResponse(makeResult(), { gold: 1 }))
+
+    emitEnded({ victory: false, deathAnimMs: 1500 })
+    await settle()
+
+    expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", revealDelayMs: 1500 })
+  })
+
+  it("persists the pending end and clears the active run at once for a death with a delay", async () => {
+    install()
+    await startLiveRun()
+    phaserBridge.emit("run:heartbeat", { snapshot: makeSnapshot() })
+    await settle()
+    expect(useGameState().state.activeRun).not.toBeNull()
+    runApi.endRun.mockImplementation(() => new Promise(() => undefined))
+
+    emitEnded({ victory: false, deathAnimMs: 1500, stageTimeMs: 200_000 })
+    await settle()
+
+    const stored = await storedRecord()
+    expect(stored?.status).toBe("ending")
+    expect(stored?.pendingEnd).toMatchObject({ outcome: "death", stageTimeMs: 200_000 })
+    expect(useGameState().state.activeRun).toBeNull()
   })
 
   it("ignores run:ended when no run is being played", async () => {
@@ -1336,7 +1505,9 @@ describe("end report not delivered", () => {
     await settle()
 
     expect(returned).toHaveBeenCalledTimes(1)
-    expect(useRunSync().notice.value).toBe("Your last run will be saved when the connection is back.")
+    expect(useRunSync().notice.value).toBe(
+      "Your last run will be saved when the connection is back."
+    )
     expect(useRunSync().lastRunResult.value?.phase).not.toBe("saved")
     const stored = await storedRecord()
     expect(stored?.status).toBe("ending")
@@ -1380,7 +1551,13 @@ describe("end report not delivered", () => {
   })
 
   it("retries at launch with the same requestId when installRunSync reads an ending record", async () => {
-    const pendingEnd = { requestId: "launch-request", outcome: "death" as const, survivedWaves: 5, killGold: 11 }
+    const pendingEnd = {
+      requestId: "launch-request",
+      outcome: "death" as const,
+      stageTimeMs: 300_000,
+      bossesKilled: 0,
+      killGold: 11,
+    }
     await saveActiveRunRecord(makeRecord({ status: "ending", pendingEnd }))
 
     install()
@@ -1452,7 +1629,13 @@ describe("end report not delivered", () => {
     await saveActiveRunRecord(
       makeRecord({
         status: "ending",
-        pendingEnd: { requestId: "r", outcome: "death", survivedWaves: 5, killGold: 11 },
+        pendingEnd: {
+          requestId: "r",
+          outcome: "death",
+          stageTimeMs: 300_000,
+          bossesKilled: 0,
+          killGold: 11,
+        },
       })
     )
     runApi.endRun.mockResolvedValue(unreachable())
@@ -1471,11 +1654,11 @@ describe("end report not delivered", () => {
 
 describe("resumeRun", () => {
   it("asks the server first, then starts Phaser from the snapshot with the server seed", async () => {
-    const snapshot = makeSnapshot({ currentWave: 6 })
+    const snapshot = makeSnapshot({ stageTimeMs: 360_000 })
     await saveActiveRunRecord(makeRecord({ snapshot }))
     install()
     const started = spyOnBridge("cmd:start-run")
-    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED }))
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
 
     const outcome = await resumeRun()
 
@@ -1483,6 +1666,20 @@ describe("resumeRun", () => {
     expect(runApi.resumeRun).toHaveBeenCalledWith(RUN_ID)
     expect(started).toHaveBeenCalledTimes(1)
     expect(started.mock.calls[0][0]).toMatchObject({ seed: SEED, resumeSnapshot: snapshot })
+  })
+
+  // Feature 012 T013 (research R17): the stored factor comes back from the server on resume.
+  it("passes the factor from the resume answer into cmd:start-run and the record", async () => {
+    await saveActiveRunRecord(makeRecord({ materialFactor: 1 }))
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 0.75 }))
+
+    await resumeRun()
+    await settle()
+
+    expect(started.mock.calls[0][0]).toMatchObject({ materialFactor: 0.75 })
+    expect((await storedRecord())?.materialFactor).toBe(0.75)
   })
 
   it("does not start Phaser when the server cannot be reached", async () => {
@@ -1499,7 +1696,7 @@ describe("resumeRun", () => {
   })
 
   it("deletes the record and shows the reason on RUN_NOT_RESUMABLE, after sending its pending claims", async () => {
-    await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, ELITE_0] }))
+    await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, MINI_CHEST_0] }))
     runApi.claimLoot.mockResolvedValue(unreachable())
     install()
     await settle() // launch tries the claims once while offline; they stay pending
@@ -1531,7 +1728,9 @@ describe("resumeRun", () => {
   it("shows the ended-elsewhere text on RUN_NOT_RESUMABLE with reason abandoned", async () => {
     await saveActiveRunRecord(makeRecord())
     install()
-    runApi.resumeRun.mockResolvedValueOnce(refused(409, "RUN_NOT_RESUMABLE", { reason: "abandoned" }))
+    runApi.resumeRun.mockResolvedValueOnce(
+      refused(409, "RUN_NOT_RESUMABLE", { reason: "abandoned" })
+    )
 
     const outcome = await resumeRun()
 
@@ -1545,9 +1744,9 @@ describe("resumeRun", () => {
   })
 
   it("re-sends the pending claims of a resumed record", async () => {
-    await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, ELITE_0] }))
+    await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, MINI_CHEST_0] }))
     install()
-    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED }))
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
     // Launch already sent them once and the player is offline.
     runApi.claimLoot.mockResolvedValueOnce(unreachable()).mockResolvedValueOnce(unreachable())
     await settle()
@@ -1557,15 +1756,15 @@ describe("resumeRun", () => {
     await resumeRun()
     await settle()
 
-    expect(claimCalls().map((call) => call.claim)).toEqual([GEAR_0, ELITE_0])
+    expect(claimCalls().map((call) => call.claim)).toEqual([GEAR_0, MINI_CHEST_0])
   })
 })
 
 describe("surrenderRun (the resume dialog's Surrender)", () => {
-  it("waits for pending claims, then ends the run as a surrender with the snapshot's wave and kill gold", async () => {
+  it("waits for pending claims, then ends the run as a surrender with the snapshot's stage time, boss kills and kill gold", async () => {
     await saveActiveRunRecord(
       makeRecord({
-        snapshot: makeSnapshot({ currentWave: 8, collectedGold: 140 }),
+        snapshot: makeSnapshot({ stageTimeMs: 480_000, bossesKilled: 2, collectedGold: 140 }),
         pendingClaims: [GEAR_0],
       })
     )
@@ -1588,13 +1787,15 @@ describe("surrenderRun (the resume dialog's Surrender)", () => {
     expect(order).toEqual(["claim", "end"])
     expect(endCalls()[0]).toMatchObject({
       runId: RUN_ID,
-      request: { outcome: "surrender", survivedWaves: 8, killGold: 140 },
+      request: { outcome: "surrender", stageTimeMs: 480_000, bossesKilled: 2, killGold: 140 },
     })
     expect(await storedRecord()).toBeNull()
   })
 
   it("keeps the report as an ending record when it cannot be delivered, and never offers it for resume", async () => {
-    await saveActiveRunRecord(makeRecord({ snapshot: makeSnapshot({ currentWave: 8, collectedGold: 140 }) }))
+    await saveActiveRunRecord(
+      makeRecord({ snapshot: makeSnapshot({ stageTimeMs: 480_000, collectedGold: 140 }) })
+    )
     install()
     runApi.endRun.mockResolvedValue(unreachable())
 
@@ -1752,12 +1953,12 @@ describe("abandonForAccountSwitch", () => {
 
 describe("launch", () => {
   it("sends the pending claims of a running record even when the player does not resume", async () => {
-    await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, ELITE_0] }))
+    await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, MINI_CHEST_0] }))
 
     install()
     await settle()
 
-    expect(claimCalls().map((call) => call.claim)).toEqual([GEAR_0, ELITE_0])
+    expect(claimCalls().map((call) => call.claim)).toEqual([GEAR_0, MINI_CHEST_0])
     expect(runApi.resumeRun).not.toHaveBeenCalled()
     const stored = await storedRecord()
     expect(stored?.status).toBe("running")
@@ -1765,7 +1966,7 @@ describe("launch", () => {
   })
 
   it("offers a running record for resume through the active run", async () => {
-    const snapshot = makeSnapshot({ currentWave: 5 })
+    const snapshot = makeSnapshot({ stageTimeMs: 300_000 })
     await saveActiveRunRecord(makeRecord({ snapshot }))
 
     install()
@@ -1775,7 +1976,7 @@ describe("launch", () => {
   })
 
   it("loads the active run again whenever the state is loaded for the same account", async () => {
-    const snapshot = makeSnapshot({ currentWave: 6 })
+    const snapshot = makeSnapshot({ stageTimeMs: 360_000 })
     await saveActiveRunRecord(makeRecord({ snapshot }))
     install()
     await settle()
@@ -1791,7 +1992,7 @@ describe("launch", () => {
   it("does not offer a resume over a run that is being played", async () => {
     install()
     await startLiveRun()
-    emitLoot([], { snapshot: makeSnapshot({ currentWave: 2 }) })
+    emitLoot([], { snapshot: makeSnapshot({ stageTimeMs: 120_000 }) })
     await settle()
 
     clearState()
@@ -1809,7 +2010,13 @@ describe("another account's record", () => {
         accountId: "someone-else",
         status: "ending",
         pendingClaims: [GEAR_0],
-        pendingEnd: { requestId: "r", outcome: "death", survivedWaves: 2, killGold: 1 },
+        pendingEnd: {
+          requestId: "r",
+          outcome: "death",
+          stageTimeMs: 120_000,
+          bossesKilled: 0,
+          killGold: 1,
+        },
       })
     )
 
@@ -2060,7 +2267,13 @@ describe("abandonForAccountSwitch details", () => {
     await saveActiveRunRecord(
       makeRecord({
         status: "ending",
-        pendingEnd: { requestId: "end-1", outcome: "death", survivedWaves: 4, killGold: 25 },
+        pendingEnd: {
+          requestId: "end-1",
+          outcome: "death",
+          stageTimeMs: 240_000,
+          bossesKilled: 0,
+          killGold: 25,
+        },
       })
     )
 
@@ -2076,7 +2289,13 @@ describe("abandonForAccountSwitch details", () => {
     await saveActiveRunRecord(
       makeRecord({
         status: "ending",
-        pendingEnd: { requestId: "end-1", outcome: "death", survivedWaves: 4, killGold: 25 },
+        pendingEnd: {
+          requestId: "end-1",
+          outcome: "death",
+          stageTimeMs: 240_000,
+          bossesKilled: 0,
+          killGold: 25,
+        },
       })
     )
     runApi.endRun.mockResolvedValue(unreachable())
@@ -2092,7 +2311,13 @@ describe("abandonForAccountSwitch details", () => {
     await saveActiveRunRecord(
       makeRecord({
         status: "ending",
-        pendingEnd: { requestId: "end-1", outcome: "death", survivedWaves: 4, killGold: 25 },
+        pendingEnd: {
+          requestId: "end-1",
+          outcome: "death",
+          stageTimeMs: 240_000,
+          bossesKilled: 0,
+          killGold: 25,
+        },
       })
     )
     const slowEnd = deferred<ReturnType<typeof endResponse>>()
@@ -2133,7 +2358,13 @@ describe("abandonForAccountSwitch details", () => {
     await saveActiveRunRecord(
       makeRecord({
         status: "ending",
-        pendingEnd: { requestId: "end-1", outcome: "death", survivedWaves: 4, killGold: 25 },
+        pendingEnd: {
+          requestId: "end-1",
+          outcome: "death",
+          stageTimeMs: 240_000,
+          bossesKilled: 0,
+          killGold: 25,
+        },
       })
     )
     const slowEnd = deferred<ReturnType<typeof refused>>()
@@ -2183,7 +2414,7 @@ describe("abandonForAccountSwitch details", () => {
     const claims: RunClaim[] = Array.from({ length: 7 }, (_, index) => ({
       kind: "gear",
       index,
-      wave: 1,
+      stageTimeMs: 60_000,
     }))
     emitLoot(claims)
     await settle()
@@ -2573,7 +2804,13 @@ describe("session ended during a run", () => {
     await saveActiveRunRecord(
       makeRecord({
         status: "ending",
-        pendingEnd: { requestId: "r", outcome: "death", survivedWaves: 3, killGold: 9 },
+        pendingEnd: {
+          requestId: "r",
+          outcome: "death",
+          stageTimeMs: 180_000,
+          bossesKilled: 0,
+          killGold: 9,
+        },
       })
     )
     install()

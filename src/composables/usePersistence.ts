@@ -1,11 +1,14 @@
+import { MATERIAL_FACTOR_FLOOR } from "@/data/materialDrops.config"
 import { Preferences } from "@capacitor/preferences"
 import type { AccountDto } from "@/types/api"
 import type { AuthRecordV1, DeviceRecordV1, TokenSetV1, TokenStore } from "@/types/auth"
 import { isUuid, randomUuid } from "@/api/uuid"
+import { ENEMY_ARCHETYPES } from "@/data/enemies.config"
 import { assertValidRngState } from "@/data/rng"
+import { BOSS_COUNT, STAGE_LENGTH_MS, getStageById } from "@/data/stages.config"
 import { OPTIONAL_RUN_STREAM_NAMES, REQUIRED_RUN_STREAM_NAMES } from "@/data/runRandom"
 import type { EndRunRequest, RunClaim, RunEndOutcome } from "@/types/api"
-import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
+import type { ActiveRunRecordV1, EnemySnapshot, MidRunSnapshot, SnapshotPhase } from "@/types/save"
 
 const AUTH_KEY = "gem-survivor.auth.v1"
 const TOKENS_KEY = "gem-survivor.tokens.v1"
@@ -201,15 +204,62 @@ const isNonNegativeInteger = (value: unknown): value is number =>
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value)
 
+/**
+ * A whole stage time in 0..L, where L is the length of the snapshot's own stage (data-model.md).
+ * A stage id the build does not know falls back to the common length.
+ */
+const isStageTimeOf = (stageTimeMs: unknown, stageId: unknown): stageTimeMs is number => {
+  if (!isNonNegativeInteger(stageTimeMs)) return false
+  const stageLengthMs =
+    (typeof stageId === "string" ? getStageById(stageId)?.stageLengthMs : undefined) ??
+    STAGE_LENGTH_MS
+  return stageTimeMs <= stageLengthMs
+}
+
+/** A whole number of bosses, 0..BOSS_COUNT (feature 015). */
+const isBossCount = (value: unknown): value is number =>
+  isNonNegativeInteger(value) && value <= BOSS_COUNT
+
+/**
+ * An enemy of a known type with finite position and HP; the optional XP and gold shares (splitter
+ * copies, feature 016) are finite numbers when present. An unknown type, such as the type
+ * removed in feature 016, fails, so the record is discarded (FR-031: no migration).
+ */
+const isEnemySnapshot = (value: unknown): value is EnemySnapshot =>
+  isRecord(value) &&
+  typeof value.archetypeId === "string" &&
+  (ENEMY_ARCHETYPES as readonly string[]).includes(value.archetypeId) &&
+  typeof value.isElite === "boolean" &&
+  isFiniteNumber(value.x) &&
+  isFiniteNumber(value.y) &&
+  isFiniteNumber(value.hp) &&
+  (value.xpValue === undefined || isFiniteNumber(value.xpValue)) &&
+  (value.goldValue === undefined || isFiniteNumber(value.goldValue))
+
+/** `playing`, or `bossFight` with a boss index 1..3 and a finite arena centre (feature 015). */
+const isSnapshotPhase = (value: unknown): value is SnapshotPhase => {
+  if (!isRecord(value)) return false
+  if (value.kind === "playing") return true
+  return (
+    value.kind === "bossFight" &&
+    isNonNegativeInteger(value.bossIndex) &&
+    value.bossIndex >= 1 &&
+    value.bossIndex <= BOSS_COUNT &&
+    isFiniteNumber(value.arenaX) &&
+    isFiniteNumber(value.arenaY)
+  )
+}
+
 const isRunClaim = (value: unknown): value is RunClaim =>
   isRecord(value) &&
   (value.kind === "gear" ||
-    value.kind === "elite" ||
     value.kind === "chest" ||
+    value.kind === "miniChest" ||
     value.kind === "stone" ||
-    value.kind === "purity") &&
+    value.kind === "purity" ||
+    value.kind === "scroll") &&
   isNonNegativeInteger(value.index) &&
-  isNonNegativeInteger(value.wave)
+  isNonNegativeInteger(value.stageTimeMs)
 
 const isRunEndOutcome = (value: unknown): value is RunEndOutcome =>
   value === "victory" || value === "death" || value === "surrender"
@@ -218,7 +268,8 @@ const isEndRunRequest = (value: unknown): value is EndRunRequest =>
   isRecord(value) &&
   isNonEmptyString(value.requestId) &&
   isRunEndOutcome(value.outcome) &&
-  isNonNegativeInteger(value.survivedWaves) &&
+  isNonNegativeInteger(value.stageTimeMs) &&
+  isBossCount(value.bossesKilled) &&
   isFiniteNumber(value.killGold) &&
   value.killGold >= 0
 
@@ -254,26 +305,54 @@ const isMidRunSnapshot = (value: unknown): value is MidRunSnapshot => {
     isFiniteNumber(value.currentXp) &&
     isNonNegativeInteger(value.currentLevel) &&
     isFiniteNumber(value.collectedGold) &&
-    isNonNegativeInteger(value.currentWave) &&
+    // Feature 015: a snapshot without a stage time fails here, so the record is discarded.
+    isStageTimeOf(value.stageTimeMs, value.stageId) &&
+    isSnapshotPhase(value.phase) &&
+    isBossCount(value.bossIndex) &&
+    isBossCount(value.bossesKilled) &&
+    isNonNegativeInteger(value.kills) &&
+    isNonNegativeInteger(value.firedEventCount) &&
+    isNonNegativeInteger(value.spawnedRegular) &&
     Array.isArray(value.activeUpgrades) &&
+    // Feature 016: forcedEntryCount is required; every enemy has a known type.
+    isNonNegativeInteger(value.forcedEntryCount) &&
     Array.isArray(value.enemies) &&
+    value.enemies.every(isEnemySnapshot) &&
     Array.isArray(value.loot) &&
     (value.pendingLevelUpChoices === null || Array.isArray(value.pendingLevelUpChoices)) &&
     hasValidRngStreams(value.rngState) &&
     isNonNegativeInteger(value.nextGearDropIndex) &&
-    isNonNegativeInteger(value.nextEliteDropIndex) &&
+    isNonNegativeInteger(value.nextMiniChestIndex) &&
     isNonNegativeInteger(value.nextChestIndex) &&
     // Added by feature 011: a snapshot saved before it has neither counter.
     (value.nextStoneDropIndex === undefined || isNonNegativeInteger(value.nextStoneDropIndex)) &&
-    (value.nextPurityDropIndex === undefined || isNonNegativeInteger(value.nextPurityDropIndex))
+    (value.nextPurityDropIndex === undefined || isNonNegativeInteger(value.nextPurityDropIndex)) &&
+    // Added by feature 012: a snapshot saved before it has no scroll counter.
+    (value.nextScrollDropIndex === undefined || isNonNegativeInteger(value.nextScrollDropIndex))
   )
 }
+
+const readMaterialFactor = (value: unknown): number =>
+  typeof value === "number" &&
+  Number.isFinite(value) &&
+  value >= MATERIAL_FACTOR_FLOOR &&
+  value <= 1
+    ? value
+    : 1
 
 /** The record if it is valid, otherwise null (the caller then deletes it and resumes nothing). */
 export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | null => {
   if (!isRecord(value) || value.version !== 1) return null
-  const { accountId, runId, seed, status, snapshot, pendingClaims, confirmedClaimKeys, pendingEnd } =
-    value
+  const {
+    accountId,
+    runId,
+    seed,
+    status,
+    snapshot,
+    pendingClaims,
+    confirmedClaimKeys,
+    pendingEnd,
+  } = value
   if (!isNonEmptyString(accountId) || !isNonEmptyString(runId) || !isNonEmptyString(seed)) {
     return null
   }
@@ -287,6 +366,8 @@ export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | nu
     accountId,
     runId,
     seed,
+    // Added by feature 012: an older record, or a damaged value, reads 1.
+    materialFactor: readMaterialFactor(value.materialFactor),
     status,
     snapshot,
     pendingClaims,

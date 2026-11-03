@@ -1,17 +1,13 @@
 import * as Phaser from "phaser"
+import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import type { CharacterStats, StatBlock } from "@/types/character"
-import type { Item, WeaponType } from "@/types/item"
-import {
-  buildPlayerLayers,
-  tintForRarity,
-  type BuiltLayers,
-} from "@/game/entities/player/PlayerLayers"
-import { PlayerAnimator } from "@/game/entities/player/PlayerAnimator"
-import {
-  HeroItemGlow,
-  WEAPON_SPRITE_SCALE,
-  buildArmorGlowContainer,
-} from "@/game/entities/player/HeroItemGlow"
+import type { WeaponType } from "@/types/item"
+import type { Facing, HeroId, HeroRigFile, PartsFile } from "@/types/heroArt"
+import { HeroRig, readAtlasScale } from "@/game/entities/player/HeroRig"
+import { WeaponSwing } from "@/game/entities/player/WeaponSwing"
+import { HeroItemGlow } from "@/game/entities/player/HeroItemGlow"
+import { PARTS_JSON_KEY, RUN_ATLAS_KEY, rigJsonKey } from "@/heroArt/assets"
+import { EMPTY_LOOKS, heroLooks, lookKey } from "@/heroArt/looks"
 import {
   heroItemGlowKey,
   auraKeyFor,
@@ -20,6 +16,8 @@ import {
 } from "@/game/entities/playerAppearance"
 import { getAuraStep } from "@/styles/tokens"
 import { heroAuraStepFor } from "@/data/heroAura.rules"
+import { resolveMove } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
 
 const GLOW_TEXTURE_KEY = "glow_mask"
 /** Pixel size of the generated `glow_mask` texture (RunScene.buildGlowMaskTexture), used by the aura. */
@@ -31,38 +29,41 @@ const HERO_AURA_Y = -4
 
 // Tight torso-only hitbox — the player should not take damage from enemies
 // grazing their visual "edge".  13 px ≈ the warrior's chest/belt region.
-const BODY_RADIUS = 13
+/** The hero's body radius in px (the arena keeps the hero's centre this far inside its wall). */
+export const PLAYER_BODY_RADIUS = HERO_BODY_RADIUS
+const BODY_RADIUS = PLAYER_BODY_RADIUS
 
 /**
- * Maps the WeaponType discriminator to the Phaser texture key loaded in
- * RunScene.preload. Unmapped types ("none") render no sprite — the slot is
- * either empty or a fallback fist attack.
+ * Sets up the hero's circle body, centred on the container (offset 0: the container is 2 x radius
+ * wide). The container never flips (the rig mirrors its own parts, research R19.4), so the offset
+ * is set here once and never changes.
  */
-const WEAPON_TYPE_TEXTURE: Partial<Record<WeaponType, string>> = {
-  sword: "wpn_sword",
-  bow: "wpn_bow",
-  staff: "wpn_staff",
+export const configureHeroBody = (
+  body: Pick<Phaser.Physics.Arcade.Body, "setCircle" | "setAllowGravity" | "setImmovable">
+): void => {
+  body.setCircle(BODY_RADIUS, 0, 0)
+  body.setAllowGravity(false)
+  body.setImmovable(true)
 }
 
-/** Local-container offset placing the weapon at the warrior's right-hand grip. */
-const WEAPON_HAND_X = 16
-const WEAPON_HAND_Y = -6
-/** Subtle breathing range — keeps the weapon "alive" without distracting from combat. */
-const WEAPON_SWAY_Y_DELTA = 1.6
-const WEAPON_SWAY_ROT = 0.07
-const WEAPON_SWAY_DURATION_MS = 1400
+/** The hero's rig file and the parts file the scene loaded into the JSON cache (RunScene.preload). */
+const readHeroFiles = (
+  scene: Phaser.Scene,
+  heroId: string
+): { rigFile: HeroRigFile; parts: PartsFile } => {
+  const rigFile = scene.cache.json.get(rigJsonKey(heroId as HeroId)) as HeroRigFile | undefined
+  if (!rigFile) throw new Error(`The rig file of "${heroId}" is not loaded`)
+  const parts = scene.cache.json.get(PARTS_JSON_KEY) as PartsFile | undefined
+  if (!parts) throw new Error("The hero parts file (parts.json) is not loaded")
+  return { rigFile, parts }
+}
 
 /**
- * Modular warrior (M5 Phase 1 — Paper Doll).
- *
- * Composition: a Phaser Container holds five layers (boots, armor,
- * body, head, weapon). Each layer is a rarity-tintable primitive group
- * so we avoid asset deps until atlases are ready. The Container also
- * carries an arcade physics body so RunScene can treat the player as a
- * first-class participant in the enemy-overlap graph.
- *
- * Animation is driven by {@link PlayerAnimator} which hands every layer
- * the same frame-perfect local transform — no per-layer Tweens.
+ * The run hero (feature 017). A Phaser Container carries an arcade physics body so RunScene can
+ * treat the player as a first-class participant in the enemy-overlap graph. The art is drawn by
+ * {@link HeroRig} (rig-animated chibi sprites from the run atlas, one 3/4 view facing right,
+ * mirrored inside the rig); the attack swing is {@link WeaponSwing}. The container is never
+ * flipped, so the physics body, the aura and the aim stay centred.
  */
 export class Player {
   readonly container: Phaser.GameObjects.Container
@@ -78,34 +79,32 @@ export class Player {
   critDmg: number
   pickupRadius: number
 
-  private readonly layers: BuiltLayers
-  private readonly animator: PlayerAnimator
-  private facingX = 1
+  private readonly rig: HeroRig
+  private readonly swing: WeaponSwing
+  /** Unit vector of the last non-zero movement; a new run starts facing right. */
+  private aimX = 1
+  private aimY = 0
   private currentWeaponType: WeaponType | undefined = undefined
   private hurtFlashMs = 0
   private readonly scene: Phaser.Scene
+  /** Scratch point `move` writes the obstacle-resolved position into (feature 021, no allocation). */
+  private readonly obstacleScratch = { x: 0, y: 0 }
 
   // ── Hit flash ────────────────────────────────────────────────────────────
-  // Snapshot of each shape's fillColor taken at flash-start so we can
-  // restore it precisely.  Only populated while a flash is in progress.
-  private readonly hitFlashSnapshot = new Map<Phaser.GameObjects.GameObject, number>()
   private hitFlashTimer: Phaser.Time.TimerEvent | null = null
 
-  /**
-   * The actual paper-doll weapon visual (sword/bow/staff PNG). Sits on top of
-   * the rarity-tinted weapon primitives so the player can immediately read
-   * which weapon archetype they're holding. Hidden when no weapon is equipped.
-   */
+  /** The weapon sprite of the rig; hidden without a weapon look. */
   readonly weaponSprite: Phaser.GameObjects.Sprite
-  private weaponSwayTween: Phaser.Tweens.Tween | null = null
-  /** Cached to avoid redundant setTexture calls when state pings without a real change. */
-  private currentWeaponTextureKey: string | null = null
+  /** The held weapon type's base scale (heightPx / PNG height); the weapon glow undoes it. */
+  get weaponBaseScale(): number {
+    return this.rig.weaponBaseScale
+  }
 
   /**
-   * Holds the armor layer's primitives so one Glow filter can outline them as a whole. Sized
-   * before any filter is enabled (see {@link buildArmorGlowContainer}).
+   * The rig's armor glow copy: one Glow filter outlines it as a whole (kept under its old name
+   * for the Cypress probe). It is sized before any filter is enabled (see HeroRig).
    */
-  private readonly armorContainer: Phaser.GameObjects.Container
+  readonly armorContainer: Phaser.GameObjects.Container
   /** The weapon and armor outline filters (feature 010, research R12). */
   private readonly itemGlow: HeroItemGlow
   /**
@@ -113,6 +112,8 @@ export class Player {
    * The filters are rebuilt only when it changes, never by no-op equipment refreshes.
    */
   private lastGlowKey = ""
+  /** Dirty key of the hero's looks; the rig starts with no gear, so it starts as that key. */
+  private lastLookKey = lookKey(EMPTY_LOOKS)
 
   /** Dirty key of the hero aura (feature 010): the aura step, empty without one. */
   private lastAuraKey = ""
@@ -139,77 +140,59 @@ export class Player {
     this.critDmg = stats.critDmg
     this.pickupRadius = stats.pickupRadius
 
-    this.layers = buildPlayerLayers(scene, heroId)
-    this.animator = new PlayerAnimator(scene, this.layers)
-
-    // The armor primitives live in their own sub-container, in the armor's depth slot (between
-    // body and head), so a single filter outlines the armor as a whole.
-    this.armorContainer = buildArmorGlowContainer(scene, this.layers.armor)
-    this.container = scene.add.container(
-      x,
-      y,
-      this.layers.all.flatMap((layer) =>
-        layer === this.layers.armor ? [this.armorContainer] : layer.children
-      ) as unknown as Phaser.GameObjects.GameObject[]
+    this.swing = new WeaponSwing(scene)
+    this.container = scene.add.container(x, y)
+    const { rigFile, parts } = readHeroFiles(scene, heroId)
+    this.rig = new HeroRig(
+      scene,
+      this.container,
+      heroId,
+      rigFile,
+      parts,
+      readAtlasScale(scene.textures.get(RUN_ATLAS_KEY)),
+      this.swing.offset
     )
+    this.weaponSprite = this.rig.weaponSprite
+    this.armorContainer = this.rig.armorGlowCopy
     this.container.setDepth(10)
     this.container.setSize(BODY_RADIUS * 2, BODY_RADIUS * 2)
     scene.physics.add.existing(this.container)
-    const body = this.container.body as Phaser.Physics.Arcade.Body
-    body.setCircle(BODY_RADIUS, -BODY_RADIUS, -BODY_RADIUS)
-    body.setAllowGravity(false)
-    body.setImmovable(true)
+    configureHeroBody(this.container.body as Phaser.Physics.Arcade.Body)
 
-    // Equipped-weapon paper-doll sprite. Appended LAST so it renders above
-    // the body/armor/head primitives but below any HUD (HUD lives outside
-    // this container). Container.scaleX flips it for free when facing left.
-    this.weaponSprite = scene.add.sprite(WEAPON_HAND_X, WEAPON_HAND_Y, "wpn_sword")
-    this.weaponSprite.setScale(WEAPON_SPRITE_SCALE)
-    this.weaponSprite.setVisible(false)
-    this.container.add(this.weaponSprite)
-
-    // Subtle perpetual sway/breathing — sells the weapon as a held object
-    // rather than a static decal. Tween targets the sprite's local x/y/rot
-    // so it composes with container.scaleX flip without extra work.
-    this.weaponSwayTween = scene.tweens.add({
-      targets: this.weaponSprite,
-      y: { from: WEAPON_HAND_Y, to: WEAPON_HAND_Y - WEAPON_SWAY_Y_DELTA },
-      rotation: { from: -WEAPON_SWAY_ROT * 0.5, to: WEAPON_SWAY_ROT },
-      duration: WEAPON_SWAY_DURATION_MS,
-      ease: "Sine.InOut",
-      yoyo: true,
-      repeat: -1,
-    })
-
-    this.itemGlow = new HeroItemGlow(scene, this.weaponSprite, this.armorContainer)
-
-    this.animator.initWeaponSprite(
+    this.itemGlow = new HeroItemGlow(
+      scene,
       this.weaponSprite,
-      this.weaponSwayTween,
-      WEAPON_HAND_X,
-      WEAPON_HAND_Y,
-      WEAPON_SPRITE_SCALE
+      this.armorContainer,
+      () => this.rig.weaponBaseScale
     )
 
-    this.animator.update(0, false)
+    this.rig.update(0)
   }
 
   /**
    * Position update driven by the input vector. Clamps to world bounds
    * BEFORE writing to the container — the scene never touches x/y
    * directly, so this is the only place we reconcile movement.
+   *
+   * Feature 021: with an obstacle field the position is then resolved against it, on every call
+   * (also standing still), so a blink landing, a resume position or a returning obstacle never
+   * leaves the hero inside one. `null` or omitted behaves as before.
    */
   move(
     vector: { x: number; y: number },
     deltaMs: number,
     worldMin: number,
-    worldMax: number
+    worldMax: number,
+    obstacles: ObstacleField | null = null
   ): void {
+    const previousX = this.container.x
+    const previousY = this.container.y
     const moving = vector.x !== 0 || vector.y !== 0
 
-    if (vector.x !== 0) {
-      this.facingX = vector.x >= 0 ? 1 : -1
-      this.container.scaleX = this.facingX
+    if (moving) {
+      const length = Math.hypot(vector.x, vector.y)
+      this.aimX = vector.x / length
+      this.aimY = vector.y / length
     }
 
     if (moving) {
@@ -222,7 +205,25 @@ export class Player {
       this.container.y = Phaser.Math.Clamp(candidateY, minBound, maxBound)
     }
 
-    this.animator.update(deltaMs, moving)
+    if (obstacles) {
+      const resolved = this.obstacleScratch
+      const moved = resolveMove(
+        obstacles,
+        previousX,
+        previousY,
+        this.container.x,
+        this.container.y,
+        BODY_RADIUS,
+        resolved
+      )
+      if (moved) {
+        this.container.x = resolved.x
+        this.container.y = resolved.y
+      }
+    }
+
+    this.rig.setMovement(vector.x, vector.y)
+    this.rig.update(deltaMs)
 
     if (this.hurtFlashMs > 0) {
       this.hurtFlashMs -= deltaMs
@@ -232,9 +233,43 @@ export class Player {
     }
   }
 
+  /**
+   * Writes the world position the staff's beam starts at (the weapon art's beam start, as drawn
+   * now) into `out`. Returns false, leaving `out` alone, when the held weapon has none (feature
+   * 018). Allocates nothing.
+   */
+  writeBeamStart(out: { x: number; y: number }): boolean {
+    if (!this.rig.writeBeamStart(out)) return false
+    out.x += this.container.x
+    out.y += this.container.y
+    return true
+  }
+
+  /**
+   * Writes the world position the bow's arrows start at (the weapon art's arrow start, as drawn
+   * now) into `out`. Returns false, leaving `out` alone, when the held weapon has none (feature
+   * 019). Allocates nothing.
+   */
+  writeArrowStart(out: { x: number; y: number }): boolean {
+    if (!this.rig.writeArrowStart(out)) return false
+    out.x += this.container.x
+    out.y += this.container.y
+    return true
+  }
+
+  /** The hero's facing: 1 = facing right as drawn, -1 = mirrored (the rig's). Feature 023. */
+  getFacing(): Facing {
+    return this.rig.getFacing()
+  }
+
   /** Trigger the one-shot attack clip with weapon-type-specific animation. */
-  playAttack(): void {
-    this.animator.triggerAttack(this.currentWeaponType)
+  playAttack(aimY = this.aimY): void {
+    this.swing.trigger(this.currentWeaponType, aimY)
+  }
+
+  /** Exact (unsnapped) unit vector of the last movement; standing still keeps it. */
+  getAimDirection(): { x: number; y: number } {
+    return { x: this.aimX, y: this.aimY }
   }
 
   takeDamage(amount: number): void {
@@ -276,36 +311,29 @@ export class Player {
   }
 
   /**
-   * Reads equipped gear from the game state snapshot and applies the
-   * paper-doll's visual contract:
-   *
-   *   - body:   ALWAYS visible (warrior's torso/belt/face).
-   *   - boots:  visible only when boots are equipped (tinted to their rarity).
-   *   - armor:  visible only when an armor item is equipped.
-   *   - head:   visible only when a helmet is equipped (tinted to its rarity).
-   *   - weapon: visible only when a weapon is equipped.
-   *   - amulet, ring and gloves drive no layer.
+   * Reads equipped gear from the game state snapshot: the hero's looks (the gear shown on the rig,
+   * set only when the look key changes), the weapon type for the swing, the aura and the item
+   * outlines.
    *
    * Glow rules (feature 010, research R12):
    *   - Only the `weapon` and `armor` get an outline, each in its own level's step from +6.
    *   - Ring, amulet, helmet, gloves and boots never glow on the hero.
-   *   - Dirty-check via `lastGlowKey` prevents redundant filter/tween churn;
-   *     visibility / tint writes are always performed (they are cheap).
+   *   - Dirty-check via `lastGlowKey` prevents redundant filter/tween churn.
    *
    * This runs ONLY on state changes (via the subscribe() firehose),
    * never per-frame.
    */
   updateAppearance(snapshot: EquippedSnapshot): void {
-    const { weapon: weaponItem, armor: armorItem, head, boots } = resolveAppearanceItems(snapshot)
+    const { weapon: weaponItem, armor: armorItem } = resolveAppearanceItems(snapshot)
+    this.currentWeaponType = weaponItem?.weaponType
 
-    // ── Visibility + tint (cheap property writes — always run) ───────────
-    this.applyLayer(armorItem, this.layers.armor)
-    this.applyLayer(boots, this.layers.boots)
-    this.applyLayer(head, this.layers.head)
-
-    // Resolve equipped weapon → PNG sprite. Weapon layer is gone; the sprite
-    // is the sole weapon visual. Body/armor/head primitives are unaffected.
-    this.applyWeaponSprite(weaponItem)
+    // ── Gear looks — the rig rebuilds its frame tables only when the looks change ──
+    const looks = heroLooks(snapshot.inventory, snapshot.equipped)
+    const nextLookKey = lookKey(looks)
+    if (nextLookKey !== this.lastLookKey) {
+      this.lastLookKey = nextLookKey
+      this.rig.setLooks(looks)
+    }
 
     // ── Hero aura — its own dirty key, checked before the outline's early return ──
     const auraKey = auraKeyFor(snapshot)
@@ -367,42 +395,6 @@ export class Player {
   }
 
   /**
-   * Resolves the equipped weapon's WeaponType → texture key and shows/hides
-   * the PNG sprite. Weapon primitives no longer exist — this sprite is the
-   * only weapon visual.
-   */
-  private applyWeaponSprite(item: Item | null): void {
-    const textureKey = item?.weaponType ? (WEAPON_TYPE_TEXTURE[item.weaponType] ?? null) : null
-
-    if (textureKey === null) {
-      this.weaponSprite.setVisible(false)
-      this.currentWeaponTextureKey = null
-      this.currentWeaponType = undefined
-      return
-    }
-
-    if (this.currentWeaponTextureKey !== textureKey) {
-      this.weaponSprite.setTexture(textureKey)
-      this.currentWeaponTextureKey = textureKey
-      this.currentWeaponType = item?.weaponType
-      console.log(`[PaperDoll] hero=${this.heroId} texture=${textureKey}`)
-    }
-    this.weaponSprite.setAlpha(1).setVisible(true)
-  }
-
-  private applyLayer(
-    item: Item | null,
-    layer: { setVisible(v: boolean): void; setTint(c: number): void }
-  ): void {
-    if (!item) {
-      layer.setVisible(false)
-      return
-    }
-    layer.setVisible(true)
-    layer.setTint(tintForRarity(item.rarity))
-  }
-
-  /**
    * Apply flat in-run stat bonuses (from skill cards). HP bonus also
    * raises current HP so the player isn't immediately damaged by their
    * own level-up.
@@ -447,33 +439,12 @@ export class Player {
   // ── Hit flash ──────────────────────────────────────────────────────────────
 
   /**
-   * Flashes the entire player solid white for `duration` ms to signal
-   * incoming damage.  Overlapping hits reset the timer so the flash always
-   * stays up for the full duration of the most recent hit.
-   *
-   * Strategy:
-   *   - Layer children are Phaser shape objects (Rectangle / Circle / Polygon).
-   *     Their color lives in `fillColor`, NOT in Phaser's tint pipeline.
-   *     We snapshot each shape's `fillColor`, overwrite with white, then
-   *     restore precisely from the snapshot on clear.
-   *   - weaponSprite is a true Phaser.GameObjects.Sprite and supports the
-   *     native setTintFill / clearTint API directly.
+   * Flashes the hero solid white for `duration` ms to signal incoming damage. Overlapping hits
+   * reset the timer so the flash always stays up for the full duration of the most recent hit.
    */
   private triggerHitFlash(duration = 100): void {
-    if (this.hitFlashTimer === null) {
-      // Not currently flashing — capture current fill colors and go white.
-      for (const layer of this.layers.all) {
-        for (const child of layer.children) {
-          const shape = child as unknown as { fillColor?: number }
-          if (typeof shape.fillColor === "number") {
-            this.hitFlashSnapshot.set(child, shape.fillColor)
-            shape.fillColor = 0xffffff
-          }
-        }
-      }
-      this.weaponSprite.setTint(0xffffff).setTintFill()
-    }
-    // Already white — just extend the timer below; no re-snapshot needed.
+    if (this.hitFlashTimer === null) this.rig.setFlash(true)
+    // Already white: just extend the timer below.
 
     this.hitFlashTimer?.remove()
     this.hitFlashTimer = this.scene.time.delayedCall(duration, () => {
@@ -481,15 +452,18 @@ export class Player {
     })
   }
 
-  /** Restores all layer shapes and the weapon sprite to their pre-flash colours. */
+  /** Puts the hero's sprites back to their normal colours. */
   private clearHitFlash(): void {
-    for (const [child, color] of this.hitFlashSnapshot) {
-      const shape = child as unknown as { fillColor: number }
-      shape.fillColor = color
-    }
-    this.hitFlashSnapshot.clear()
-    this.weaponSprite.clearTint()
+    this.rig.setFlash(false)
     this.hitFlashTimer = null
+  }
+
+  /**
+   * Starts the Died animation and returns its length in ms (the run scene waits that long before
+   * the result modal). The rig ignores movement from then on.
+   */
+  playDied(): number {
+    return this.rig.playDied()
   }
 
   destroy(): void {
@@ -499,21 +473,16 @@ export class Player {
       this.hitFlashTimer.remove()
       this.clearHitFlash()
     }
-    this.animator.destroy()
-
-    // Stop the weapon sway tween before the container destroys the sprite —
-    // a live tween targeting a released GameObject keeps ticking and throws.
-    if (this.weaponSwayTween) {
-      this.weaponSwayTween.stop()
-      this.weaponSwayTween.remove()
-      this.weaponSwayTween = null
-    }
+    this.swing.destroy()
 
     // Remove the outline filters and stop their tweens, and destroy the aura sprite, before
     // container teardown to prevent dangling tween updates against released GameObjects.
     this.itemGlow.destroy()
     this.tearDownHeroAura()
 
+    // The rig destroys its own glow copy and parts; the container then holds only what is left
+    // (the aura is already gone), so nothing is destroyed twice.
+    this.rig.destroy()
     this.container.destroy()
   }
 }

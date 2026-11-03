@@ -9,9 +9,6 @@ import { ITEM_CATALOG } from "@/data/items.catalog"
 import { toItemId } from "@/types/ids"
 import type { EquipSlot, Item } from "@/types/item"
 
-// Feature 008 T011 (research R7): the hero's head layer follows the helmet slot and the boots
-// layer follows the boots slot. Amulet, ring and gloves drive no layer.
-
 const buildItemForSlot = (slot: EquipSlot): Item => {
   const baseId = Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === slot)
   return createItem({ id: toItemId(`item-${slot}`), baseId: baseId ?? "", rarity: "rare" })
@@ -24,21 +21,11 @@ const snapshotWith = (...slots: EquipSlot[]) => {
   return { inventory, equipped }
 }
 
+// Feature 017 T019 (research R7): the hero's gear is drawn from looks (heroLooks), so
+// resolveAppearanceItems keeps only the weapon and the armor, which the outline key needs. The
+// layer mapping of feature 008 (helmet to head, boots to boots) is gone with the shape layers.
+
 describe("resolveAppearanceItems", () => {
-  it("maps the helmet to the head layer", () => {
-    const resolved = resolveAppearanceItems(snapshotWith("helmet"))
-
-    expect(resolved.head?.slot).toBe("helmet")
-    expect(resolved.boots).toBeNull()
-  })
-
-  it("maps the boots to the boots layer", () => {
-    const resolved = resolveAppearanceItems(snapshotWith("boots"))
-
-    expect(resolved.boots?.slot).toBe("boots")
-    expect(resolved.head).toBeNull()
-  })
-
   it("maps the weapon and the armor to their own entries", () => {
     const resolved = resolveAppearanceItems(snapshotWith("weapon", "armor"))
 
@@ -46,40 +33,28 @@ describe("resolveAppearanceItems", () => {
     expect(resolved.armor?.slot).toBe("armor")
   })
 
-  it("drives no head or boots layer from an amulet, a ring or gloves", () => {
-    const resolved = resolveAppearanceItems(snapshotWith("amulet", "ring", "gloves"))
+  it("has no entry for the other slots", () => {
+    const resolved = resolveAppearanceItems(
+      snapshotWith("helmet", "gloves", "boots", "amulet", "ring")
+    )
 
-    expect(resolved).toEqual({ weapon: null, armor: null, head: null, boots: null })
+    expect(resolved).toEqual({ weapon: null, armor: null })
   })
 
   it("gives nothing for an empty loadout", () => {
     expect(resolveAppearanceItems({ inventory: [], equipped: {} })).toEqual({
       weapon: null,
       armor: null,
-      head: null,
-      boots: null,
     })
   })
 
   it("gives nothing for an equipped id that is not in the inventory", () => {
     const resolved = resolveAppearanceItems({
       inventory: [],
-      equipped: { helmet: toItemId("gone"), boots: toItemId("gone-too") },
+      equipped: { weapon: toItemId("gone"), armor: toItemId("gone-too") },
     })
 
-    expect(resolved.head).toBeNull()
-    expect(resolved.boots).toBeNull()
-  })
-
-  it("fills all four entries when all seven slots are worn", () => {
-    const resolved = resolveAppearanceItems(
-      snapshotWith("weapon", "armor", "helmet", "gloves", "boots", "amulet", "ring")
-    )
-
-    expect(resolved.weapon?.slot).toBe("weapon")
-    expect(resolved.armor?.slot).toBe("armor")
-    expect(resolved.head?.slot).toBe("helmet")
-    expect(resolved.boots?.slot).toBe("boots")
+    expect(resolved).toEqual({ weapon: null, armor: null })
   })
 })
 
@@ -131,17 +106,40 @@ describe("heroItemGlowKey", () => {
     )
   })
 
-  it("is the same for two items at the same levels with different ids or base ids", () => {
-    const otherWeaponBase = Object.keys(ITEM_CATALOG).filter(
-      (key) => ITEM_CATALOG[key].slot === "weapon"
-    )[1]
-    const otherWeapon = {
-      ...createItem({ id: toItemId("another"), baseId: otherWeaponBase, rarity: "epic" }),
+  it("is the same for two weapons of one type at the same levels with different ids or rarity", () => {
+    const sameTypeWeapon = {
+      ...createItem({ id: toItemId("another"), baseId: "dex_sword", rarity: "epic" }),
       level: 9,
     } as Item
     expect(heroItemGlowKey(weaponAt(9, "first"), armorAt(8, "x"))).toBe(
-      heroItemGlowKey(otherWeapon, armorAt(8, "y"))
+      heroItemGlowKey(sameTypeWeapon, armorAt(8, "y"))
     )
+  })
+
+  // Feature 017 T034 (research R17): while the weapon glows, the key holds its type, so a swap of
+  // sword for bow at the same step rebuilds the outline for the new art.
+  describe("the weapon type (feature 017)", () => {
+    const weaponOf = (baseId: string, level: number): Item =>
+      ({
+        ...createItem({ id: toItemId(`w-${baseId}`), baseId, rarity: "rare" }),
+        level,
+      }) as Item
+
+    it("includes the type only while the weapon glows", () => {
+      expect(heroItemGlowKey(weaponOf("dex_bow", 9), armorAt(0))).toBe("w:bow:9|a:0")
+      expect(heroItemGlowKey(weaponOf("dex_staff", 6), armorAt(7))).toBe("w:staff:6|a:7")
+      expect(heroItemGlowKey(weaponOf("dex_sword", 3), armorAt(7))).toBe("w:0|a:7")
+    })
+
+    it("changes when a sword is swapped for a bow at the same step", () => {
+      expect(heroItemGlowKey(weaponOf("dex_sword", 9), null)).not.toBe(
+        heroItemGlowKey(weaponOf("dex_bow", 9), null)
+      )
+    })
+
+    it("stays empty when neither item glows, whatever the weapon type", () => {
+      expect(heroItemGlowKey(weaponOf("dex_bow", 4), armorAt(2))).toBe("")
+    })
   })
 })
 

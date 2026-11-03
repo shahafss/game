@@ -19,6 +19,7 @@ import type {
 } from "@/types/api"
 import type { HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import { toItemId, toStageId } from "@/types/ids"
 import type { ItemId } from "@/types/ids"
 
@@ -41,18 +42,15 @@ const sword: Item = {
 
 const playerState: PlayerStateDto = {
   gold: 10,
-  rareScrolls: 0,
-  enhancementStones: 0,
-  purityStones: 0,
+  materials: {},
   diamonds: 2,
-  passivePoints: 1,
-  highestWave: 3,
+  bestStageTimeMs: 312_000,
   selectedHeroId: "warrior",
   selectedStageId: STAGE_1,
   selectedDifficulty: "normal",
   unlockedStages: [STAGE_1],
-  heroProgression: { warrior: { xp: 120, level: 2 } },
-  skillTree: { warrior: { vitality_1: true } },
+  heroProgression: { warrior: { xp: 120, level: 2, passivePoints: 0, highestClearedStage: 0 } },
+  skillTree: { warrior: { vitality: 1 } },
   inventory: [sword],
   heroEquipment: { warrior: { weapon: sword.id } },
   activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
@@ -67,7 +65,10 @@ describe("PlayerStateDto", () => {
     expectTypeOf(playerState.hasProgress).toEqualTypeOf<boolean>()
     expectTypeOf(playerState.version).toEqualTypeOf<number>()
     expectTypeOf(playerState.heroProgression).toEqualTypeOf<
-      Record<string, { xp: number; level: number }>
+      Record<
+        string,
+        { xp: number; level: number; passivePoints: number; highestClearedStage: number }
+      >
     >()
     expectTypeOf(playerState.activeRunRef).toEqualTypeOf<{
       runId: string
@@ -91,7 +92,7 @@ describe("PlayerAction", () => {
       | "selectHero"
       | "selectStage"
       | "selectDifficulty"
-      | "unlockSkillNode"
+      | "rankUpSkillNode"
       | "upgradeItem"
       | "dismantleItem"
       | "enhanceItem"
@@ -106,7 +107,7 @@ describe("PlayerAction", () => {
       { type: "selectHero", heroId: "mage" },
       { type: "selectStage", stageId: STAGE_1 },
       { type: "selectDifficulty", difficulty: "hard" },
-      { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+      { type: "rankUpSkillNode", heroId: "warrior", nodeId: "vitality" },
       { type: "upgradeItem", itemId: sword.id },
       { type: "dismantleItem", itemId: sword.id },
       { type: "enhanceItem", itemId: sword.id },
@@ -136,7 +137,7 @@ describe("ActionResultDto", () => {
         previousLevel: 4,
         newLevel: 3,
         leveledDown: true,
-        spent: { gold: 280, diamonds: 0, rareScrolls: 0 },
+        spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
       },
       { kind: "dismantle", refund: { gold: 74, diamonds: 3 } },
     ]
@@ -146,7 +147,8 @@ describe("ActionResultDto", () => {
         expectTypeOf(result.spent).toEqualTypeOf<{
           gold: number
           diamonds: number
-          rareScrolls: number
+          scrolls: number
+          scrollMaterial: MaterialId
         }>()
       } else if (result.kind === "dismantle") {
         // FR-019a (feature 011) removed the dismantle scroll chance, so the refund has no scrolls.
@@ -173,16 +175,16 @@ describe("run types", () => {
     expectTypeOf<StartRunResponse>().toHaveProperty("state").toEqualTypeOf<PlayerStateDto>()
   })
 
-  it("RunClaim has a kind, an index and a wave; RunClaimResponse says if it was a repeat", () => {
-    const claim: RunClaim = { kind: "chest", index: 0, wave: 5 }
-    expectTypeOf(claim.kind).toEqualTypeOf<"gear" | "elite" | "chest" | "stone" | "purity">()
+  it("RunClaim has a kind, an index and a stage time; RunClaimResponse says if it was a repeat", () => {
+    const claim: RunClaim = { kind: "chest", index: 0, stageTimeMs: 300_000 }
+    expectTypeOf(claim.kind).toEqualTypeOf<
+      "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
+    >()
     expectTypeOf<RunClaimResponse>().toEqualTypeOf<{
       items: Item[]
       gold: number
       diamonds: number
-      rareScrolls: number
-      enhancementStones: number
-      purityStones: number
+      materials: MaterialCounts
       repeat: boolean
     }>()
   })
@@ -191,30 +193,31 @@ describe("run types", () => {
     const request: EndRunRequest = {
       requestId: "r-2",
       outcome: "victory",
-      survivedWaves: 10,
+      stageTimeMs: 900_000,
+      bossesKilled: 3,
       killGold: 500,
     }
     expectTypeOf(request.outcome).toEqualTypeOf<"victory" | "death" | "surrender">()
 
     const result: RunResultDto = {
       outcome: "death",
-      survivedWaves: 4,
+      stageTimeMs: 240_000,
+      bossesKilled: 0,
       heroXp: 40,
+      xpFactor: 1,
       killGold: 90,
       passivePointsEarned: 0,
       levelBefore: 1,
       levelAfter: 1,
       newlyUnlockedStageIds: [],
-      loot: { items: [], gold: 0, diamonds: 0, rareScrolls: 0, enhancementStones: 0, purityStones: 0 },
+      loot: { items: [], gold: 0, diamonds: 0, materials: {} },
       capped: false,
     }
     expectTypeOf(result.loot).toEqualTypeOf<{
       items: Item[]
       gold: number
       diamonds: number
-      rareScrolls: number
-      enhancementStones: number
-      purityStones: number
+      materials: MaterialCounts
     }>()
     expectTypeOf(result.capped).toEqualTypeOf<boolean>()
     expect(result.loot.items).toEqual([])
@@ -222,9 +225,14 @@ describe("run types", () => {
 
   it("AbandonRunRequest and ResumeRunResponse", () => {
     const abandon: AbandonRunRequest = { requestId: "r-3" }
-    const resume: ResumeRunResponse = { runId: "run-1", seed: "00112233445566778899aabbccddeeff" }
+    const resume: ResumeRunResponse = {
+      runId: "run-1",
+      seed: "00112233445566778899aabbccddeeff",
+      materialFactor: 0.75,
+    }
     expect(abandon.requestId).toBe("r-3")
     expect(resume.runId).toBe("run-1")
+    expect(resume.materialFactor).toBe(0.75)
   })
 })
 
@@ -241,12 +249,15 @@ describe("ApiErrorCode", () => {
       "ITEM_NOT_FOUND",
       "ITEM_IN_RUN",
       "NODE_LOCKED",
+      // feature 014
+      "NODE_MAXED",
+      "NODE_FORK_LOCKED",
       "STAGE_LOCKED",
       "MAX_LEVEL",
       "INVALID_ACTION",
     ]
     const body: ApiErrorBody = { code: codes[0], message: "A run is already active." }
-    expect(codes).toHaveLength(13)
+    expect(codes).toHaveLength(15)
     expect(body.code).toBe("RUN_ACTIVE")
   })
 

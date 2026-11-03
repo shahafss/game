@@ -10,6 +10,7 @@ import { playerMessageFor } from "@/data/playerMessages"
 import { STAGES } from "@/data/stages.config"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
+import type { StageId } from "@/types/ids"
 import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 
 const sendActionMock = vi.hoisted(() => vi.fn())
@@ -356,6 +357,55 @@ describe("StageCarousel viewed stage", () => {
 })
 
 // Feature 007 T024: choosing a stage or a difficulty is a server action.
+describe("StageCarousel dots (T040)", () => {
+  const dotLabels = (wrapper: VueWrapper): string[] =>
+    wrapper.findAll('[data-component="stage-dot"]').map((dot) => dot.attributes("aria-label") ?? "")
+
+  const dotWidths = (wrapper: VueWrapper): string[] =>
+    wrapper.findAll('[data-component="stage-dot"]').map((dot) => dot.classes().join(" "))
+
+  it("shows 3 dots at stage 1: stages 1, 2 and 3, the first active", async () => {
+    const wrapper = await mountCarousel(vi.fn())
+    expect(dotLabels(wrapper)).toEqual(["Go to stage 1", "Go to stage 2", "Go to stage 3"])
+    const classes = dotWidths(wrapper)
+    expect(classes[0]).not.toBe(classes[1])
+    expect(classes[1]).toBe(classes[2])
+  })
+
+  it("shows the previous, current and next stage at a middle stage", async () => {
+    const wrapper = await mountCarousel(vi.fn())
+    await scrollToCardIndex(wrapper, 9)
+    expect(dotLabels(wrapper)).toEqual(["Go to stage 9", "Go to stage 10", "Go to stage 11"])
+    const classes = dotWidths(wrapper)
+    expect(classes[1]).not.toBe(classes[0])
+    expect(classes[0]).toBe(classes[2])
+  })
+
+  it("keeps 3 dots at the last stage, the last one active", async () => {
+    const wrapper = await mountCarousel(vi.fn())
+    const last = STAGES.length - 1
+    await scrollToCardIndex(wrapper, last)
+    expect(dotLabels(wrapper)).toEqual([
+      `Go to stage ${last - 1}`,
+      `Go to stage ${last}`,
+      `Go to stage ${last + 1}`,
+    ])
+    const classes = dotWidths(wrapper)
+    expect(classes[2]).not.toBe(classes[1])
+    expect(classes[0]).toBe(classes[1])
+  })
+
+  it("scrolls to the stage of a tapped dot", async () => {
+    const scrollTo = mockScrollTo()
+    const wrapper = await mountCarousel(vi.fn())
+    await scrollToCardIndex(wrapper, 9)
+    scrollTo.mockClear()
+    await wrapper.get('[aria-label="Go to stage 11"]').trigger("click")
+    expect(scrollTo).toHaveBeenCalledTimes(1)
+    expect(scrollTo.mock.calls[0][0].left).toBe(10 * CARD_WIDTH)
+  })
+})
+
 describe("StageCarousel selection", () => {
   const hardButton = (wrapper: VueWrapper) =>
     wrapper.findAll("button").find((button) => button.text().includes("Hard"))
@@ -606,5 +656,105 @@ describe("StageCarousel snap-back after a refused selection", () => {
     expect(wrapper.get('[data-testid="action-notice-stage"]').text()).toBe(
       playerMessageFor("INVALID_ACTION")
     )
+  })
+})
+
+// Feature 013 T011 (FR-018, research R8): the jump bar scrolls the carousel across many cards.
+describe("StageCarousel jump bar", () => {
+  const unlockedUpTo = (lastStageNumber: number): StageId[] =>
+    STAGES.slice(0, lastStageNumber).map((stage) => stage.id)
+
+  /** A layout for the whole track and a browser model: an instant scroll lands on the target at once. */
+  const layOutTrack = (wrapper: VueWrapper): ReturnType<typeof vi.fn> => {
+    const track = wrapper.get('[data-component="scroll-track"]').element as HTMLElement
+    Object.defineProperty(track, "clientWidth", { value: TRACK_WIDTH, configurable: true })
+    Array.from(track.children).forEach((child, index) => {
+      Object.defineProperty(child, "offsetLeft", { value: index * CARD_WIDTH, configurable: true })
+      Object.defineProperty(child, "offsetWidth", { value: CARD_WIDTH, configurable: true })
+    })
+    return mockScrollTo(
+      vi.fn((options: ScrollToOptions) => {
+        if (options.behavior === "instant") track.scrollLeft = options.left ?? 0
+        track.dispatchEvent(new Event("scroll"))
+      })
+    )
+  }
+
+  it("renders 50 stage cards and the jump bar above the track", async () => {
+    const wrapper = await mountCarousel(vi.fn())
+
+    expect(wrapper.findAll('[data-component="snap-item"]')).toHaveLength(50)
+    expect(wrapper.find('[data-testid="stage-jump-frontier"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="stage-card-stage_50"]').exists()).toBe(true)
+  })
+
+  it("scrolls instantly to card index 20 for a jump to stage_21 and selects it on settle", async () => {
+    seedPlayerState({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[0].id })
+    sendActionMock.mockResolvedValue(
+      answer({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[20].id })
+    )
+    const wrapper = await mountCarousel(vi.fn())
+    const scrollTo = layOutTrack(wrapper)
+    scrollTo.mockClear()
+
+    await wrapper.get('[data-testid="stage-jump-21"]').trigger("click")
+    expect(scrollTo).toHaveBeenCalledWith({ left: 20 * CARD_WIDTH, behavior: "instant" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    vi.advanceTimersToNextFrame()
+    await letScrollSettle()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toEqual({
+      type: "selectStage",
+      stageId: STAGES[20].id,
+    })
+  })
+
+  it("shows a locked stage on a jump to it and sends no selection", async () => {
+    const onViewedStageChange = vi.fn()
+    const wrapper = await mountCarousel(onViewedStageChange)
+    layOutTrack(wrapper)
+
+    await wrapper.get('[data-testid="stage-jump-41"]').trigger("click")
+    vi.advanceTimersToNextFrame()
+    await letScrollSettle()
+
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[40].id)
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
+    expect(wrapper.get('[data-testid="stage-jump-41"]').attributes("data-active")).toBe("true")
+  })
+
+  it("sends exactly one request, for stage_41, on a jump from stage_1 with stages 1-45 unlocked", async () => {
+    seedPlayerState({ unlockedStages: unlockedUpTo(45), selectedStageId: STAGES[0].id })
+    sendActionMock.mockResolvedValue(
+      answer({ unlockedStages: unlockedUpTo(45), selectedStageId: STAGES[40].id })
+    )
+    const wrapper = await mountCarousel(vi.fn())
+    layOutTrack(wrapper)
+
+    await wrapper.get('[data-testid="stage-jump-41"]').trigger("click")
+    vi.advanceTimersToNextFrame()
+    await letScrollSettle()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toEqual({
+      type: "selectStage",
+      stageId: STAGES[40].id,
+    })
+  })
+
+  it("jumps to the highest unlocked stage from the Frontier chip", async () => {
+    seedPlayerState({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[0].id })
+    sendActionMock.mockResolvedValue(
+      answer({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[20].id })
+    )
+    const wrapper = await mountCarousel(vi.fn())
+    const scrollTo = layOutTrack(wrapper)
+    scrollTo.mockClear()
+
+    await wrapper.get('[data-testid="stage-jump-frontier"]').trigger("click")
+
+    expect(scrollTo).toHaveBeenCalledWith({ left: 20 * CARD_WIDTH, behavior: "instant" })
   })
 })

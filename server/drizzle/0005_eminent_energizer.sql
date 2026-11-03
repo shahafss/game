@@ -1,0 +1,1 @@
+ALTER TABLE "items" ADD COLUMN "drop_options" jsonb DEFAULT '[]'::jsonb NOT NULL;

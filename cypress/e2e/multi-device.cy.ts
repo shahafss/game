@@ -192,7 +192,7 @@ describe("Multi-device — one account on two devices", () => {
       apiRequest<unknown>({
         method: "POST",
         path: `/runs/${runId}/claims`,
-        body: { kind: "chest", index: 0, wave: 1 },
+        body: { kind: "chest", index: 0, stageTimeMs: 300_000 },
         session: sessionA,
         deviceKey: DEVICE_KEY_A,
         failOnStatusCode: false,

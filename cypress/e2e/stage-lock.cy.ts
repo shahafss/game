@@ -73,4 +73,57 @@ describe("Stage lock — START follows the viewed stage", () => {
     })
     cy.get(GAME_CANVAS_SELECTOR).should("be.visible")
   })
+
+  // Feature 013 (FR-018, SC-001): the jump bar reaches any of the 50 stages in one tap.
+  // feature 020: theme arc (stage 41 is now named Sunlit Meadow IX).
+  it("jumps to the locked stage 41 with START disabled, and back to stage_1 with Frontier", () => {
+    cy.get('[data-testid="stage-card-stage_1"]').should("be.visible")
+    cy.get(START_BUTTON_SELECTOR).should("be.enabled")
+
+    cy.get('[data-testid="stage-jump-41"]').click()
+    cy.get('[data-testid="stage-card-stage_41"]')
+      .should("be.visible")
+      .and("contain.text", "Sunlit Meadow IX")
+      .and("contain.text", "Clear")
+    cy.get(START_BUTTON_SELECTOR).should("be.disabled")
+
+    const capture: StartCapture = { runStartedCount: 0, startPayload: null }
+    cy.window().then((win) => {
+      getBridge(win).on("cmd:start-run", (payload) => {
+        capture.startPayload = payload
+      })
+    })
+    cy.get('[data-testid="stage-jump-frontier"]').click()
+    cy.get('[data-testid="stage-card-stage_1"]').should("be.visible")
+    cy.get(START_BUTTON_SELECTOR).should("be.enabled").click()
+
+    cy.wrap(capture, { timeout: RUN_START_TIMEOUT_MS }).should((captured: StartCapture) => {
+      expect(captured.startPayload?.stageId, "started stage").to.equal(FIRST_STAGE_ID)
+    })
+  })
+
+  it("jumps to the highest unlocked stage from Frontier after stages 1-21 are unlocked", () => {
+    const stagesTwoToTwentyOne = Array.from(
+      { length: 20 },
+      (_, index) => `stage_${index + 2}` as StageId
+    )
+    cy.devGrant({ unlockStages: stagesTwoToTwentyOne })
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+
+    cy.get('[data-testid="stage-jump-frontier"]').click()
+
+    cy.get('[data-testid="stage-card-stage_21"]').should("be.visible")
+    cy.get('[data-testid="stage-jump-21"]').should("have.attr", "data-active", "true")
+    cy.get(START_BUTTON_SELECTOR).should("be.enabled")
+  })
+
+  // Feature 014 (FR-010): an unlocked stage card lists the three heroes with their XP share.
+  it("shows the three hero XP rows on the unlocked stage card", () => {
+    cy.get(`[data-testid="stage-card-${FIRST_STAGE_ID}"]`).within(() => {
+      for (const heroId of ["warrior", "mage", "archer"]) {
+        cy.get(`[data-testid="stage-hero-xp-${heroId}"]`).should("contain.text", "XP 100%")
+      }
+    })
+  })
 })

@@ -5,13 +5,16 @@ import type { StatBlock } from "@/types/character"
 export interface PassiveSkillNode {
   id: string
   name: string
+  /** Short text of what one rank does, e.g. "+2 Attack". */
   description: string
-  /** Flat stat bonuses applied permanently when this node is unlocked. */
-  effect: StatBlock
-  /** Cost in passivePoints to unlock. */
-  cost: number
-  /** IDs of nodes that must already be unlocked before this one is available. */
-  prerequisites: string[]
+  /** Flat stat bonuses added by each rank (feature 014); every rank costs 1 passive point. */
+  effectPerRank: StatBlock
+  /** Highest rank, 1 to 10. */
+  maxRank: number
+  /** The node that must be at max rank before this one opens; null for the root. */
+  parent: string | null
+  /** Display label of the branch or specialization this node belongs to ("Might", "Berserker"). */
+  branch: string
   tier: number
   icon: string
   /** Pixel-space center position in the tree canvas (for SVG line rendering). */

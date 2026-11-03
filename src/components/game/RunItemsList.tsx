@@ -3,6 +3,7 @@ import type { PropType } from "vue"
 import { css } from "@emotion/css"
 import { colors, fontSize, radius, rarityPalette, spacing } from "@/styles/tokens"
 import type { Item, Rarity } from "@/types/item"
+import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 
 const rarityLabel: Record<Rarity, string> = {
   common: "Common",
@@ -40,9 +41,12 @@ export const RunItemsList = defineComponent({
                   data-testid="run-item"
                   data-item-id={item.id}
                 >
-                  <span class={dotStyle(palette.fg)} />
-                  <span class={nameStyle}>{item.baseId.replace(/_/g, " ")}</span>
-                  <span data-testid="run-item-rarity" class={rarityStyle(palette.fg)}>{rarityLabel[item.rarity]}</span>
+                  <div class={rowHeadStyle}>
+                    <span class={dotStyle(palette.fg)} />
+                    <span class={nameStyle}>{item.baseId.replace(/_/g, " ")}</span>
+                    <span data-testid="run-item-rarity" class={rarityStyle(palette.fg)}>{rarityLabel[item.rarity]}</span>
+                  </div>
+                  <ItemOptionsList options={item.dropOptions} variant="drop" />
                 </div>
               )
             })}
@@ -77,14 +81,20 @@ const listStyle = css({
 const rowStyle = (bg: string, glow: string) =>
   css({
     display: "flex",
-    alignItems: "center",
-    gap: spacing.sm,
+    flexDirection: "column",
+    gap: spacing.xxs,
     padding: `${spacing.xs} ${spacing.md}`,
     background: bg,
     border: `0.0625rem solid ${glow}`,
     borderRadius: radius.md,
     flexShrink: 0,
   })
+
+const rowHeadStyle = css({
+  display: "flex",
+  alignItems: "center",
+  gap: spacing.sm,
+})
 
 const dotStyle = (color: string) =>
   css({

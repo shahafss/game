@@ -2,6 +2,16 @@ import js from "@eslint/js"
 import tseslint from "typescript-eslint"
 import prettierConfig from "eslint-config-prettier"
 
+// Node globals for scripts/ (the "globals" package is not a dependency).
+const NODE_GLOBALS = {
+  process: "readonly",
+  console: "readonly",
+  Buffer: "readonly",
+  URL: "readonly",
+  setTimeout: "readonly",
+  clearTimeout: "readonly",
+}
+
 const VUE_SIDE_MESSAGE =
   "Constitution I: Vue code must not import from src/game/ except PhaserBridge. Use bridge commands (cmd:*) and events (run:*, meta:*); shared data and types are allowed from @/data and @/types."
 
@@ -20,6 +30,15 @@ const SHARED_GLOBAL_NAMES = [
   "location",
   "self",
 ]
+
+const HERO_ART_MESSAGE =
+  "Constitution I: the shared hero art module (src/heroArt) must not import Vue, Phaser, composables, components, src/game/, src/api or App. Phaser and Vue both use it, so it stays pure; allowed: @/types, @/data, relative files and asset URLs."
+
+const SCRIPTS_ALIAS_MESSAGE =
+  "scripts/ run under Node's type stripping, which cannot resolve the @/ alias: use relative imports with the .ts extension (feature 017, research R2)."
+
+const HERO_ART_GLOBALS_MESSAGE =
+  "Constitution I: the shared hero art module (src/heroArt) must not use browser globals. Phaser and Vue both use it; DOM access belongs to the caller."
 
 const API_LAYER_MESSAGE =
   "Constitution I: the API layer (src/api) must not import Vue, Phaser, composables, components, src/game/ or App. useAuth wires it up through configureApi; shared data and types are allowed from @/data and @/types."
@@ -245,6 +264,61 @@ export default tseslint.config(
             {
               regex: "^(\\.\\./)+(composables|components|game)(/|$)|^(\\.\\./)+App(\\.tsx)?$",
               message: API_LAYER_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  // Build scripts (feature 017): run by Node directly, so Node globals apply and the
+  // same TypeScript rules as src (set project-wide above) cover them.
+  {
+    files: ["scripts/**/*.ts"],
+    languageOptions: { globals: NODE_GLOBALS },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        { patterns: [{ group: ["@/*"], message: SCRIPTS_ALIAS_MESSAGE }] },
+      ],
+    },
+  },
+
+  // Shared hero art module (feature 017): used by Phaser (the run hero) and Vue (the lobby
+  // canvas), so it stays free of both and of the browser globals.
+  {
+    files: ["src/heroArt/**/*.ts"],
+    rules: {
+      "no-restricted-globals": [
+        "error",
+        ...SHARED_GLOBAL_NAMES.map((name) => ({ name, message: HERO_ART_GLOBALS_MESSAGE })),
+      ],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "vue", message: HERO_ART_MESSAGE },
+            { name: "phaser", message: HERO_ART_MESSAGE },
+          ],
+          patterns: [
+            {
+              group: [
+                "@/composables",
+                "@/composables/*",
+                "@/components",
+                "@/components/*",
+                "@/game",
+                "@/game/*",
+                "@/App",
+                "@/api",
+                "@/api/*",
+                "@vue/*",
+              ],
+              message: HERO_ART_MESSAGE,
+            },
+            {
+              regex: "^(\\.\\./)+(composables|components|game|api)(/|$)|^(\\.\\./)+App(\\.tsx)?$",
+              message: HERO_ART_MESSAGE,
             },
           ],
         },

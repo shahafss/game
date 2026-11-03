@@ -76,7 +76,7 @@ const enhanceAnswer = (): ApiResult<PlayerActionResponse> => ({
   ok: true,
   data: {
     state: buildPlayerStateDto({
-      enhancementStones: 1,
+      materials: { enhancement_stone: 1 },
       inventory: [
         {
           ...helmet,
@@ -99,7 +99,7 @@ const enhanceAnswer = (): ApiResult<PlayerActionResponse> => ({
 
 describe("EnhanceAnvil with an un-enhanced helmet and 2 stones", () => {
   beforeEach(() => {
-    seedPlayerState({ enhancementStones: 2, purityStones: 1, inventory: [helmet] })
+    seedPlayerState({ materials: { enhancement_stone: 2, purity_stone: 1 }, inventory: [helmet] })
   })
 
   it("shows the counts, the 1/2/3 chances and every option with its range", () => {
@@ -179,7 +179,7 @@ describe("EnhanceAnvil with an un-enhanced helmet and 2 stones", () => {
 
 describe("EnhanceAnvil disabled states", () => {
   it("asks for a stone when there is none", () => {
-    seedPlayerState({ enhancementStones: 0, inventory: [helmet] })
+    seedPlayerState({ materials: { enhancement_stone: 0 }, inventory: [helmet] })
     const wrapper = mountAnvil(helmet)
 
     expect(hook(wrapper, "enhance-button").attributes("disabled")).toBeDefined()
@@ -187,7 +187,7 @@ describe("EnhanceAnvil disabled states", () => {
   })
 
   it("explains that jewelry can't be enhanced", () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [ring] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [ring] })
     const wrapper = mountAnvil(ring)
 
     expect(hook(wrapper, "enhance-button").attributes("disabled")).toBeDefined()
@@ -197,7 +197,7 @@ describe("EnhanceAnvil disabled states", () => {
   // Feature 011 T022 review follow-up: the options are listed once (by `enhance-item-options`), so
   // the card is the compact one, which does not list them.
   it("shows the item on a compact card so its options are listed only once", () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [enhancedHelmet] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [enhancedHelmet] })
     const wrapper = mountAnvil(enhancedHelmet)
 
     expect(wrapper.findComponent({ name: "ItemCardStub" }).props("compact")).toBe(true)
@@ -205,7 +205,7 @@ describe("EnhanceAnvil disabled states", () => {
   })
 
   it("says that jewelry can't be enhanced once, under Enhance only", () => {
-    seedPlayerState({ enhancementStones: 2, purityStones: 2, inventory: [ring] })
+    seedPlayerState({ materials: { enhancement_stone: 2, purity_stone: 2 }, inventory: [ring] })
     const wrapper = mountAnvil(ring)
 
     expect(wrapper.text().split("Jewelry can't be enhanced.")).toHaveLength(2)
@@ -214,7 +214,7 @@ describe("EnhanceAnvil disabled states", () => {
   })
 
   it("asks to reset an enhanced item first, and lists its options", () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [enhancedHelmet] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [enhancedHelmet] })
     const wrapper = mountAnvil(enhancedHelmet)
 
     expect(hook(wrapper, "enhance-button").attributes("disabled")).toBeDefined()
@@ -223,7 +223,7 @@ describe("EnhanceAnvil disabled states", () => {
   })
 
   it("keeps the odds visible and the button disabled with no item selected", () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [helmet] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [helmet] })
     const wrapper = mountAnvil(null)
 
     expect(hook(wrapper, "enhance-button").attributes("disabled")).toBeDefined()
@@ -231,7 +231,7 @@ describe("EnhanceAnvil disabled states", () => {
   })
 
   it("says what to do when nothing in the inventory can be enhanced", () => {
-    seedPlayerState({ enhancementStones: 2, inventory: [ring, enhancedHelmet] })
+    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [ring, enhancedHelmet] })
     const wrapper = mountAnvil(null)
 
     expect(wrapper.text()).toContain(
@@ -254,8 +254,7 @@ const resetAnswer = (): ApiResult<PlayerActionResponse> => ({
   ok: true,
   data: {
     state: buildPlayerStateDto({
-      enhancementStones: 1,
-      purityStones: 0,
+      materials: { enhancement_stone: 1, purity_stone: 0 },
       inventory: [helmet],
     }),
     result: { kind: "resetOptions" },
@@ -263,17 +262,17 @@ const resetAnswer = (): ApiResult<PlayerActionResponse> => ({
 })
 
 describe("EnhanceAnvil Reset", () => {
-  it("is disabled with 'This item has no options.' for an item without options", () => {
-    seedPlayerState({ enhancementStones: 1, purityStones: 1, inventory: [helmet] })
+  it("is disabled with the no-stone-options reason for an item without options", () => {
+    seedPlayerState({ materials: { enhancement_stone: 1, purity_stone: 1 }, inventory: [helmet] })
     const wrapper = mountAnvil(helmet)
 
     expect(hook(wrapper, "reset-button").text()).toBe("Reset (Purity Stone)")
     expect(hook(wrapper, "reset-button").attributes("disabled")).toBeDefined()
-    expect(hook(wrapper, "reset-blocked-reason").text()).toBe("This item has no options.")
+    expect(hook(wrapper, "reset-blocked-reason").text()).toBe("This item has no stone options")
   })
 
   it("is disabled with 'You need a Purity Stone.' for an enhanced item and no Purity Stone", () => {
-    seedPlayerState({ purityStones: 0, inventory: [enhancedHelmet] })
+    seedPlayerState({ materials: { purity_stone: 0 }, inventory: [enhancedHelmet] })
     const wrapper = mountAnvil(enhancedHelmet)
 
     expect(hook(wrapper, "reset-button").attributes("disabled")).toBeDefined()
@@ -281,7 +280,7 @@ describe("EnhanceAnvil Reset", () => {
   })
 
   it("is disabled without an item, and names no reason", () => {
-    seedPlayerState({ purityStones: 1, inventory: [enhancedHelmet] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [enhancedHelmet] })
     const wrapper = mountAnvil(null)
 
     expect(hook(wrapper, "reset-button").attributes("disabled")).toBeDefined()
@@ -289,7 +288,7 @@ describe("EnhanceAnvil Reset", () => {
   })
 
   it("is enabled for an enhanced item with a Purity Stone and shows no reason", () => {
-    seedPlayerState({ purityStones: 1, inventory: [enhancedHelmet] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [enhancedHelmet] })
     const wrapper = mountAnvil(enhancedHelmet)
 
     expect(hook(wrapper, "reset-button").attributes("disabled")).toBeUndefined()
@@ -297,7 +296,7 @@ describe("EnhanceAnvil Reset", () => {
   })
 
   it("opens a confirmation that lists every option to be lost and says one Purity Stone is used", async () => {
-    seedPlayerState({ purityStones: 1, inventory: [twoOptionHelmet] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [twoOptionHelmet] })
     const wrapper = mountAnvil(twoOptionHelmet)
 
     expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
@@ -311,7 +310,7 @@ describe("EnhanceAnvil Reset", () => {
   })
 
   it("sends nothing when the confirmation is cancelled", async () => {
-    seedPlayerState({ purityStones: 1, inventory: [enhancedHelmet] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [enhancedHelmet] })
     const wrapper = mountAnvil(enhancedHelmet)
     await hook(wrapper, "reset-button").trigger("click")
 
@@ -322,7 +321,10 @@ describe("EnhanceAnvil Reset", () => {
   })
 
   it("sends once on confirm, then shows 'No options yet' and an enabled Enhance", async () => {
-    seedPlayerState({ enhancementStones: 1, purityStones: 1, inventory: [enhancedHelmet] })
+    seedPlayerState({
+      materials: { enhancement_stone: 1, purity_stone: 1 },
+      inventory: [enhancedHelmet],
+    })
     let answerRequest: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
     sendActionMock.mockReturnValue(
       new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
@@ -352,7 +354,7 @@ describe("EnhanceAnvil Reset", () => {
   })
 
   it("shows the server's message and keeps the options when the reset is refused", async () => {
-    seedPlayerState({ purityStones: 1, inventory: [enhancedHelmet] })
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [enhancedHelmet] })
     sendActionMock.mockResolvedValue({
       ok: false,
       error: {
@@ -375,8 +377,8 @@ describe("EnhanceAnvil Reset", () => {
 
 describe("EnhanceAnvil developer grants", () => {
   it.each([
-    ["+5 Stones", { enhancementStones: 5 }],
-    ["+2 Purity", { purityStones: 2 }],
+    ["+5 Stones", { materials: { enhancement_stone: 5 } }],
+    ["+2 Purity", { materials: { purity_stone: 2 } }],
   ])("%s asks the dev endpoint for the grant in development", async (label, request) => {
     vi.stubEnv("DEV", true)
     seedPlayerState({ inventory: [helmet] })
@@ -399,5 +401,71 @@ describe("EnhanceAnvil developer grants", () => {
 
     expect(wrapper.text()).not.toContain("+5 Stones")
     expect(wrapper.text()).not.toContain("+2 Purity")
+  })
+})
+
+// Feature 014 T005 (FR-008, FR-002, contracts/ui.md "Enhance view").
+describe("EnhanceAnvil drop options", () => {
+  const dropHelmet: Item = {
+    ...helmet,
+    dropOptions: [
+      { kind: "atkPct", value: 7 },
+      { kind: "lifesteal", value: 0.8 },
+    ],
+  }
+
+  it("enables Enhance for an item with only drop options and disables Reset with its reason", () => {
+    seedPlayerState({
+      materials: { enhancement_stone: 1, purity_stone: 1 },
+      inventory: [dropHelmet],
+    })
+    const wrapper = mountAnvil(dropHelmet)
+
+    expect(hook(wrapper, "enhance-button").attributes("disabled")).toBeUndefined()
+    expect(hook(wrapper, "reset-button").attributes("disabled")).toBeDefined()
+    expect(hook(wrapper, "reset-blocked-reason").text()).toBe("This item has no stone options")
+  })
+
+  it("lists the drop options and greys out their kinds in Possible options", () => {
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [dropHelmet] })
+    const wrapper = mountAnvil(dropHelmet)
+
+    expect(wrapper.find('[data-testid="item-drop-options"]').exists()).toBe(true)
+    const excluded = hook(wrapper, "enhance-option-list").findAll('[data-excluded="true"]')
+    expect(excluded).toHaveLength(2)
+    expect(excluded[0].text()).toContain("Attack")
+    expect(wrapper.text()).toContain(
+      "Drop options stay; a stone never rolls an option the item already has."
+    )
+  })
+
+  it("greys out nothing and omits the stay line for an item without drop options", () => {
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [helmet] })
+    const wrapper = mountAnvil(helmet)
+
+    expect(wrapper.find('[data-excluded="true"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("Drop options stay")
+  })
+
+  it("shows the drop option chance line", () => {
+    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [helmet] })
+    const wrapper = mountAnvil(helmet)
+
+    expect(hook(wrapper, "drop-option-chance").text()).toBe(
+      "Boss chest gear has a 3% chance to come with 1–3 drop options."
+    )
+  })
+
+  it("lists only the stone options in the reset confirmation and says drop options are kept", async () => {
+    const both: Item = { ...dropHelmet, options: [{ kind: "freezeChance", value: 3 }] }
+    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [both] })
+    const wrapper = mountAnvil(both)
+
+    await hook(wrapper, "reset-button").trigger("click")
+
+    const dialog = hook(wrapper, "confirm-dialog")
+    expect(hook(wrapper, "reset-confirm-options").text()).toContain("3% chance to freeze on hit")
+    expect(hook(wrapper, "reset-confirm-options").text()).not.toContain("Attack")
+    expect(dialog.text()).toContain("Drop options are kept.")
   })
 })

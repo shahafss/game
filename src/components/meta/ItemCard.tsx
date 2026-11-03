@@ -16,7 +16,7 @@ import { RARITY_CONFIG } from "@/data/rarity.config"
 import { getItemBase } from "@/data/items.catalog"
 import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
 import { getGearThemeLine } from "@/components/meta/gearThemeLine"
-import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
+import { ItemOptionGroups } from "@/components/meta/ItemOptionsList"
 
 /**
  * ItemCard
@@ -160,7 +160,9 @@ export const ItemCard = defineComponent({
           </ul>
         )}
 
-        {!props.compact && <ItemOptionsList options={props.item.options} />}
+        {!props.compact && (
+          <ItemOptionGroups dropOptions={props.item.dropOptions} options={props.item.options} />
+        )}
 
         <footer class={footerStyle}>
           <span class={investedStyle}>

@@ -2,6 +2,7 @@ import { computed, defineComponent, onUnmounted, ref } from "vue"
 import { css, cx, keyframes } from "@emotion/css"
 import type { Item } from "@/types/item"
 import type { ItemId } from "@/types/ids"
+import type { MaterialStack } from "@/types/material"
 import { RARITIES } from "@/types/item"
 import { colors, fontSize, radius, shadow, spacing } from "@/styles/tokens"
 import { Button } from "@/components/shared/Button"
@@ -14,6 +15,7 @@ import { useDevTools } from "@/composables/useDevTools"
 import { listItemBases } from "@/data/items.catalog"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
+import { MaterialTooltip } from "@/components/meta/MaterialTooltip"
 import { EnhanceAnvil } from "@/components/meta/EnhanceAnvil"
 import { UpgradeAnvil } from "@/components/meta/UpgradeAnvil"
 import type { UpgradeBanner, UpgradeBannerFlavor } from "@/components/meta/UpgradeAnvil"
@@ -61,6 +63,15 @@ export const BlacksmithView = defineComponent({
     // Tapping a tile selects it for the anvil; the grid opens the tooltip with Equip/Unequip.
     const handleSelect = (item: Item): void => {
       selectedItemId.value = item.id
+    }
+
+    // A material tap only opens its tooltip; it never becomes the anvil's item (FR-010).
+    const openedMaterial = ref<MaterialStack | null>(null)
+    const openMaterial = (stack: MaterialStack): void => {
+      openedMaterial.value = stack
+    }
+    const closeMaterial = (): void => {
+      openedMaterial.value = null
     }
 
     const showBanner = (banner: UpgradeBanner): void => {
@@ -121,16 +132,25 @@ export const BlacksmithView = defineComponent({
       void devTools.grant({ diamonds: 25 })
     }
     const grantDebugScrolls = (): void => {
-      void devTools.grant({ rareScrolls: 5 })
+      void devTools.grant({
+        materials: {
+          scroll_low: 5,
+          scroll_medium: 5,
+          scroll_high: 5,
+          scroll_highest: 5,
+          enhancement_stone: 2,
+          purity_stone: 2,
+        },
+      })
     }
     const grantDebugGold = (): void => {
       void devTools.grant({ gold: 500 })
     }
     const grantDebugStones = (): void => {
-      void devTools.grant({ enhancementStones: 5 })
+      void devTools.grant({ materials: { enhancement_stone: 5 } })
     }
     const grantDebugPurityStones = (): void => {
-      void devTools.grant({ purityStones: 2 })
+      void devTools.grant({ materials: { purity_stone: 2 } })
     }
 
     return () => {
@@ -191,6 +211,7 @@ export const BlacksmithView = defineComponent({
                   enhanceMode={mode.value === "enhance"}
                   onSelect={handleSelect}
                   onEquipToggle={handleCardEquipToggle}
+                  onOpenMaterial={openMaterial}
                 />
               </div>
               {import.meta.env.DEV && (
@@ -258,6 +279,14 @@ export const BlacksmithView = defineComponent({
                 }
               }}
               onCancel={cancelTransfer}
+            />
+          )}
+
+          {openedMaterial.value && (
+            <MaterialTooltip
+              stack={openedMaterial.value}
+              owned={gameState.state.materials[openedMaterial.value.material]}
+              onClose={closeMaterial}
             />
           )}
         </div>

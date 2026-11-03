@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { mount, flushPromises } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { defineComponent, h } from "vue"
+import { defineComponent, h, type Component } from "vue"
 import { CharacterView } from "@/components/meta/CharacterView"
 import { useGameState } from "@/composables/useGameState"
 import { playerMessageFor } from "@/data/playerMessages"
@@ -9,7 +9,12 @@ import { toItemId } from "@/types/ids"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
 import type { Item } from "@/types/item"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import type { MaterialStack } from "@/types/material"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 // Feature 007 T024: equip and unequip from the Character tab are server actions. They show their
 // change at once, mark the screen pending while the request is in flight, and say why when the
@@ -20,29 +25,47 @@ vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.
 
 // The inventory stub offers one button that toggles the first item. The other children are
 // stubbed because this spec is about the equip actions, not about the paper doll or the stats.
-vi.mock("@/components/meta/InventoryGrid", () => ({
-  InventoryGrid: defineComponent({
-    name: "InventoryGridStub",
-    emits: ["select", "equipToggle"],
-    setup(_props, { emit }) {
-      const game = useGameState()
-      return () =>
-        h(
-          "button",
-          {
-            "data-testid": "toggle-first-item",
-            onClick: () => emit("equipToggle", game.state.inventory[0]),
-          },
-          "toggle"
-        )
-    },
-  }),
-}))
+vi.mock("@/components/meta/InventoryGrid", async () => {
+  // The stub also renders the real grid, so the specs see the tab row and the material tiles
+  // (feature 012 T010/T011).
+  const actual = await vi.importActual<{ InventoryGrid: Component }>(
+    "@/components/meta/InventoryGrid"
+  )
+  return {
+    InventoryGrid: defineComponent({
+      name: "InventoryGridStub",
+      inheritAttrs: false,
+      emits: ["select", "equipToggle", "openMaterial"],
+      setup(_props, { emit, attrs }) {
+        const game = useGameState()
+        return () => [
+          h(
+            "button",
+            {
+              "data-testid": "toggle-first-item",
+              onClick: () => emit("equipToggle", game.state.inventory[0]),
+            },
+            "toggle"
+          ),
+          h(actual.InventoryGrid, {
+            ...attrs,
+            onSelect: (item: Item) => emit("select", item),
+            onEquipToggle: (item: Item) => emit("equipToggle", item),
+            onOpenMaterial: (stack: MaterialStack) => emit("openMaterial", stack),
+          }),
+        ]
+      },
+    }),
+  }
+})
 vi.mock("@/components/meta/PaperDollView", () => ({
   PaperDollView: defineComponent({ name: "PaperDollViewStub", setup: () => () => null }),
 }))
 vi.mock("@/components/meta/CharacterStatsPanel", () => ({
-  CharacterStatsPanel: defineComponent({ name: "CharacterStatsPanelStub", setup: () => () => null }),
+  CharacterStatsPanel: defineComponent({
+    name: "CharacterStatsPanelStub",
+    setup: () => () => null,
+  }),
 }))
 vi.mock("@/components/meta/TransferConfirmModal", () => ({
   TransferConfirmModal: defineComponent({
@@ -98,9 +121,7 @@ describe("CharacterView equipment actions", () => {
       heroId: "warrior",
     })
     expect(useGameState().currentHeroEquipped.value.weapon).toBe("sword-1")
-    expect(wrapper.get('[data-component="character-view"]').attributes("data-pending")).toBe(
-      "true"
-    )
+    expect(wrapper.get('[data-component="character-view"]').attributes("data-pending")).toBe("true")
 
     answerRequest({
       ok: true,
@@ -169,5 +190,33 @@ describe("CharacterView with an item from a running run", () => {
 
     expect(sendActionMock).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain(playerMessageFor("ITEM_IN_RUN"))
+  })
+})
+
+// Feature 012 T010/T011 (FR-010, FR-011, US2 AC2/AC3): the Materials tab on the Character screen.
+describe("CharacterView materials tab", () => {
+  it("shows the Gear and Materials tab row (AC3)", () => {
+    const wrapper = mountView()
+
+    expect(wrapper.find('[data-testid="inventory-tab-gear"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="inventory-tab-materials"]').exists()).toBe(true)
+  })
+
+  it("opens the material tooltip on a tap and never reaches a gear slot", async () => {
+    seedPlayerState({ inventory: [sword], materials: { scroll_high: 2 } })
+    mountedWrapper = mount(CharacterView, { attachTo: document.body })
+
+    await mountedWrapper.get('[data-testid="inventory-tab-materials"]').trigger("click")
+    await mountedWrapper.get('[data-material="scroll_high"]').trigger("click")
+
+    const tooltip = document.body.querySelector('[data-testid="material-tooltip"]')
+    expect(tooltip?.textContent).toContain("High Upgrade Scroll")
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(useGameState().currentHeroEquipped.value.weapon).toBeUndefined()
+    ;(
+      document.body.querySelector('[data-testid="material-tooltip-backdrop"]') as HTMLElement
+    ).click()
+    await flushPromises()
+    expect(document.body.querySelector('[data-testid="material-tooltip"]')).toBeNull()
   })
 })

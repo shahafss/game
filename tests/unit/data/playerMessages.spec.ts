@@ -13,6 +13,8 @@ describe("playerMessageFor", () => {
     "NOT_ENOUGH_SCROLLS",
     "NOT_ENOUGH_POINTS",
     "NODE_LOCKED",
+    "NODE_MAXED",
+    "NODE_FORK_LOCKED",
     "STAGE_LOCKED",
     "MAX_LEVEL",
     "INVALID_ACTION",
@@ -29,7 +31,9 @@ describe("playerMessageFor", () => {
 
   it("words the two new currency refusals (feature 010)", () => {
     expect(playerMessageFor("NOT_ENOUGH_GOLD")).toBe("Not enough gold.")
-    expect(playerMessageFor("NOT_ENOUGH_SCROLLS")).toBe("Not enough rare scrolls.")
+    expect(playerMessageFor("NOT_ENOUGH_SCROLLS")).toBe(
+      "You don't have enough scrolls of the rank this item needs."
+    )
   })
 
   // Feature 011 T005 (contracts/player-api.md "New error codes")

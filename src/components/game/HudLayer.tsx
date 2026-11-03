@@ -7,6 +7,11 @@ import { getHeroConfig } from "@/data/heroes.config"
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
 import type { CharacterStats } from "@/types/character"
 import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { formatStageTime } from "@/data/stageClock.rules"
+import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
+import { DevControls } from "@/components/game/DevControls"
+import { LEVEL_UP_FLASH_MS } from "@/components/game/LevelUpModal"
+import type { ClockDisplay } from "@/types/stages"
 
 interface HpState {
   hp: number
@@ -37,14 +42,37 @@ interface ActiveWeaponSlot {
   label: string
 }
 
-const BREAK_BANNER_DURATION_MS = 3_000
+/** What the timer badge shows (feature 015, FR-031). */
+interface StageClockView {
+  stageTimeMs: number
+  display: ClockDisplay
+  bossIndex: number
+}
+
+/** The kill and gold counters of the run (FR-032). */
+interface RunCountersView {
+  kills: number
+  killGold: number
+}
+
+const INITIAL_RUN_COUNTERS: RunCountersView = { kills: 0, killGold: 0 }
+
+const INITIAL_STAGE_CLOCK: StageClockView = { stageTimeMs: 0, display: "playing", bossIndex: 1 }
+
+/** The time while playing, the time with a warning before a boss, "BOSS k/3" in a fight. */
+const timerLabel = (clock: StageClockView): string => {
+  if (clock.display === "bossFight") return `BOSS ${clock.bossIndex}/${BOSS_COUNT}`
+  const time = formatStageTime(clock.stageTimeMs)
+  return clock.display === "bossWarning" ? `${time} ⚠ BOSS` : time
+}
+
 const MEGA_FLASH_DURATION_MS = 1_800
 
 /** Special skill ready state; `cooldownMs` stays > 0 so the ratio is never NaN. */
 const SPECIAL_SKILL_READY: SpecialCooldownState = { remainingMs: 0, cooldownMs: 1 }
 
 /**
- * Vue DOM HUD. Subscribes to bridge events for live HP, XP, wave and
+ * Vue DOM HUD. Subscribes to bridge events for live HP, XP, stage time and
  * combat-stats. Renders above the Phaser canvas via fixed positioning.
  *
  * All updates are event-driven (≤10 Hz from Phaser) so Vue never polls
@@ -75,10 +103,13 @@ export const HudLayer = defineComponent({
 
     const live = ref<HpState>({ hp: gearStats.value.hp, max: gearStats.value.hp })
     const xpState = ref<XpState>({ xp: 0, needed: 100, level: 1 })
-    const waveNum = ref(1)
-    const isBossWave = ref(false)
+    const stageClock = ref<StageClockView>(INITIAL_STAGE_CLOCK)
+    // Stage of the run being played (from run:started); null until a run starts.
+    const runStageNumber = ref<number | null>(null)
+    const runCounters = ref<RunCountersView>(INITIAL_RUN_COUNTERS)
+    // True for LEVEL_UP_FLASH_MS after a level-up offer: the XP bar plays its one-time flash.
+    const xpFlashing = ref(false)
     const combat = ref<CombatState>({ fps: 0, enemyCount: 0, projectileCount: 0 })
-    const breakBanner = ref<string | null>(null)
     // Live in-run stats (includes run-skill bonuses). Null until run starts.
     const runStats = ref<CharacterStats | null>(null)
     // Stats shown in the DEV STATS panel: live in-run stats when available, else gear-only stats.
@@ -91,8 +122,8 @@ export const HudLayer = defineComponent({
     const hpFillRef = ref<HTMLDivElement | null>(null)
     const xpFillRef = ref<HTMLDivElement | null>(null)
 
-    let breakTimer: ReturnType<typeof setTimeout> | null = null
     let megaTimer: ReturnType<typeof setTimeout> | null = null
+    let xpFlashTimer: ReturnType<typeof setTimeout> | null = null
 
     const handlePause = (): void => {
       bridge.emit("cmd:pause", {})
@@ -107,20 +138,37 @@ export const HudLayer = defineComponent({
         xpState.value = { xp: e.xp, needed: e.needed, level: e.level }
       })
 
-      bridge.on("run:wave-changed", (e) => {
-        waveNum.value = e.wave
-        isBossWave.value = e.isBossWave
-        breakBanner.value = null
+      // The game owns the stage clock; the HUD shows the last reported whole second.
+      bridge.on("run:stage-clock", (e) => {
+        const current = stageClock.value
+        if (
+          current.stageTimeMs === e.stageTimeMs &&
+          current.display === e.display &&
+          current.bossIndex === e.bossIndex
+        )
+          return
+        stageClock.value = {
+          stageTimeMs: e.stageTimeMs,
+          display: e.display,
+          bossIndex: e.bossIndex,
+        }
       })
 
-      bridge.on("run:wave-break", (e) => {
-        const label = `Wave ${e.wave} Complete — Get Ready!`
-        breakBanner.value = label
-        if (breakTimer !== null) clearTimeout(breakTimer)
-        breakTimer = setTimeout(() => {
-          breakBanner.value = null
-          breakTimer = null
-        }, BREAK_BANNER_DURATION_MS)
+      // Kills and kill gold come only from this event; an unchanged pair is ignored.
+      bridge.on("run:run-counters", (e) => {
+        const current = runCounters.value
+        if (current.kills === e.kills && current.killGold === e.killGold) return
+        runCounters.value = { kills: e.kills, killGold: e.killGold }
+      })
+
+      // The bar flashes just before the level-up cards show up (the modal waits the same time).
+      bridge.on("run:levelup-offer", () => {
+        xpFlashing.value = true
+        if (xpFlashTimer !== null) clearTimeout(xpFlashTimer)
+        xpFlashTimer = setTimeout(() => {
+          xpFlashing.value = false
+          xpFlashTimer = null
+        }, LEVEL_UP_FLASH_MS)
       })
 
       bridge.on("run:combat-stats", (e) => {
@@ -168,18 +216,21 @@ export const HudLayer = defineComponent({
 
       // Reset live stats on run start/end.
       // On resume (isResume=true) we skip the data resets — the LevelUpDirector
-      // constructor and SpawnDirector restoreMode already set correct values
+      // constructor and StageDirector restore already set correct values
       // before this event fires, and forceEmitCurrentState() re-confirms them
       // immediately after.  Only the UI-effect fields (megaFlash, cooldown) are
       // always reset regardless.
       bridge.on("run:started", (e) => {
         isRunActive.value = true
+        if (e.stageNumber !== undefined && runStageNumber.value !== e.stageNumber) {
+          runStageNumber.value = e.stageNumber
+        }
         megaFlash.value = false
         specialCooldown.value = SPECIAL_SKILL_READY
         if (!e.isResume) {
           xpState.value = { xp: 0, needed: 100, level: 1 }
-          waveNum.value = 1
-          isBossWave.value = false
+          stageClock.value = INITIAL_STAGE_CLOCK
+          runCounters.value = INITIAL_RUN_COUNTERS
           activeWeapons.value = []
         }
       })
@@ -192,9 +243,9 @@ export const HudLayer = defineComponent({
     })
 
     onBeforeUnmount(() => {
-      if (breakTimer !== null) {
-        clearTimeout(breakTimer)
-        breakTimer = null
+      if (xpFlashTimer !== null) {
+        clearTimeout(xpFlashTimer)
+        xpFlashTimer = null
       }
       if (megaTimer !== null) {
         clearTimeout(megaTimer)
@@ -224,6 +275,8 @@ export const HudLayer = defineComponent({
 
     return () => {
       const xp = xpState.value
+      const clock = stageClock.value
+      const counters = runCounters.value
       const heroConfig = getHeroConfig(game.state.selectedHeroId)
       const skillName = heroConfig?.specialSkill.name ?? "Special"
       const { remainingMs, cooldownMs } = specialCooldown.value
@@ -237,16 +290,30 @@ export const HudLayer = defineComponent({
           {/* Mega Evolution screen flash */}
           {megaFlash.value && <div class={megaFlashOverlayStyle} />}
 
-          {/* Wave break banner */}
-          {breakBanner.value && <div class={breakBannerStyle}>{breakBanner.value}</div>}
+          {/* XP bar: edge to edge inside the safe area (outside the max-width block), run level inside */}
+          <div class={xpBarWrapStyle}>
+            <div
+              class={xpBarShellStyle}
+              data-testid="hud-xp-bar"
+              data-flashing={xpFlashing.value ? "true" : "false"}
+            >
+              <div ref={xpFillRef} class={xpFillStyle} data-testid="hud-xp-fill" />
+              <span class={xpBarLevelStyle}>Lv.{xp.level}</span>
+            </div>
+          </div>
 
           <div class={topBlockStyle}>
-            {/* Wave badge + pause button row */}
-            <div class={waveBadgeRowStyle}>
-              <span class={waveBadgeStyle(isBossWave.value)}>
-                {isBossWave.value ? "⚠ BOSS WAVE" : `Wave ${waveNum.value}`}
+            {/* Stage timer, counters and pause button row */}
+            <div class={timerBadgeRowStyle}>
+              <span class={timerBadgeStyle(clock.display)} data-testid="hud-timer">
+                {timerLabel(clock)}
               </span>
-              <span class={levelBadgeStyle}>Lv.{xp.level}</span>
+              <span class={counterBadgeStyle} data-testid="hud-kills">
+                {`☠ ${counters.kills}`}
+              </span>
+              <span class={counterBadgeStyle} data-testid="hud-gold">
+                {`● ${counters.killGold}`}
+              </span>
               {/* Spacer */}
               <div style={{ flex: 1 }} />
               {/* Pause button — touch-friendly, pointer-events auto */}
@@ -272,17 +339,6 @@ export const HudLayer = defineComponent({
               </span>
             </div>
 
-            {/* XP bar */}
-            <div class={xpRowStyle}>
-              <span class={barLabelStyle}>XP</span>
-              <div class={barShellStyle}>
-                <div ref={xpFillRef} class={xpFillStyle} />
-              </div>
-              <span class={barValueStyle}>
-                {xp.xp} / {xp.needed}
-              </span>
-            </div>
-
             {/* Dev Stats Panel — base + gear + passive tree + in-run modifiers */}
             {import.meta.env.DEV && (
               <div class={devPanelStyle}>
@@ -299,6 +355,8 @@ export const HudLayer = defineComponent({
                 </div>
               </div>
             )}
+
+            {import.meta.env.DEV && <DevControls stageNumber={runStageNumber.value ?? stageNumberOf(game.state.selectedStage)} />}
 
             {/* Skill Bar — active weapons with levels */}
             {activeWeapons.value.length > 0 && (
@@ -373,7 +431,13 @@ const rootStyle = css({
   inset: 0,
   zIndex: zIndex.hud,
   pointerEvents: "none",
-  padding: `calc(env(safe-area-inset-top, 0) + ${spacing.md}) ${spacing.lg} 0`,
+  // Left and right only keep the safe area, so the XP bar can reach both edges of it.
+  padding: `calc(env(safe-area-inset-top, 0) + ${spacing.md}) env(safe-area-inset-right, 0) 0 env(safe-area-inset-left, 0)`,
+})
+
+const xpBarWrapStyle = css({
+  width: "100%",
+  marginBottom: spacing.sm,
 })
 
 const pauseBtnStyle = css({
@@ -394,31 +458,9 @@ const pauseBtnStyle = css({
   "&:active": { opacity: 0.6 },
 })
 
-const bannerEntrance = keyframes({
-  from: { opacity: 0, marginTop: "-0.75rem" },
-  to: { opacity: 1, marginTop: "0" },
-})
-
-const breakBannerStyle = css({
-  position: "fixed",
-  top: "50%",
-  left: "50%",
-  transform: "translate(-50%, -50%)",
-  padding: `${spacing.md} ${spacing.xxl}`,
-  background: "rgba(10, 7, 4, 0.88)",
-  border: `0.125rem solid ${colors.gold}`,
-  borderRadius: radius.lg,
-  fontSize: fontSize.lg,
-  fontWeight: 900,
-  color: colors.gold,
-  letterSpacing: "0.08em",
-  textAlign: "center",
-  boxShadow: "0 0 2rem rgba(212, 165, 72, 0.4), 0 0.5rem 2rem rgba(0,0,0,0.7)",
-  backdropFilter: "blur(0.375rem)",
-  pointerEvents: "none",
-  animation: `${bannerEntrance} 250ms ease-out`,
-  zIndex: zIndex.overlay,
-  whiteSpace: "nowrap",
+const bossWarningPulse = keyframes({
+  "0%, 100%": { opacity: 1 },
+  "50%": { opacity: 0.55 },
 })
 
 const topBlockStyle = css({
@@ -426,16 +468,18 @@ const topBlockStyle = css({
   flexDirection: "column",
   gap: spacing.sm,
   maxWidth: "40rem",
+  padding: `0 ${spacing.lg}`,
 })
 
-const waveBadgeRowStyle = css({
+const timerBadgeRowStyle = css({
   display: "flex",
   alignItems: "center",
   gap: spacing.sm,
 })
 
-const waveBadgeStyle = (boss: boolean) =>
-  css({
+const timerBadgeStyle = (display: ClockDisplay) => {
+  const boss = display !== "playing"
+  return css({
     padding: `${spacing.xxs} ${spacing.md}`,
     background: boss ? colors.danger : "rgba(36,25,15,0.88)",
     border: `0.125rem solid ${boss ? colors.danger : colors.borderStrong}`,
@@ -447,18 +491,24 @@ const waveBadgeStyle = (boss: boolean) =>
     textTransform: "uppercase",
     backdropFilter: "blur(0.375rem)",
     boxShadow: boss ? `0 0 0.625rem ${colors.danger}88` : "none",
+    fontVariantNumeric: "tabular-nums",
+    transform: "translateZ(0)",
+    animation: display === "bossWarning" ? `${bossWarningPulse} 1s ease-in-out infinite` : "none",
   })
+}
 
-const levelBadgeStyle = css({
+const counterBadgeStyle = css({
   padding: `${spacing.xxs} ${spacing.md}`,
   background: "rgba(36,25,15,0.88)",
   border: `0.125rem solid ${colors.borderStrong}`,
   borderRadius: radius.pill,
   fontSize: fontSize.xs,
   fontWeight: 900,
-  color: colors.diamond,
+  color: colors.parchment,
   backdropFilter: "blur(0.375rem)",
   letterSpacing: "0.06em",
+  fontVariantNumeric: "tabular-nums",
+  transform: "translateZ(0)",
 })
 
 const hpRowStyle = css({
@@ -473,16 +523,38 @@ const hpRowStyle = css({
   backdropFilter: "blur(0.375rem)",
 })
 
-const xpRowStyle = css({
-  display: "flex",
-  alignItems: "center",
-  gap: spacing.sm,
-  padding: `${spacing.xs} ${spacing.md}`,
-  background: colors.bgPanel,
-  border: `0.125rem solid ${colors.border}`,
+const xpFlashKeyframes = keyframes({
+  "0%": { opacity: 1, filter: "brightness(1)" },
+  "40%": { opacity: 1, filter: "brightness(2.4)" },
+  "100%": { opacity: 1, filter: "brightness(1)" },
+})
+
+const xpBarShellStyle = css({
+  position: "relative",
+  width: "100%",
+  height: "0.75rem",
   borderRadius: radius.pill,
-  boxShadow: "inset 0 0 0 0.0625rem rgba(0,0,0,0.3)",
-  backdropFilter: "blur(0.375rem)",
+  background: "rgba(0,0,0,0.55)",
+  border: `0.125rem solid ${colors.borderStrong}`,
+  overflow: "hidden",
+  transform: "translateZ(0)",
+  '&[data-flashing="true"]': {
+    animation: `${xpFlashKeyframes} ${LEVEL_UP_FLASH_MS}ms ease-out 1`,
+  },
+})
+
+const xpBarLevelStyle = css({
+  position: "absolute",
+  left: spacing.sm,
+  top: "50%",
+  transform: "translateY(-50%)",
+  fontSize: "0.5625rem",
+  fontWeight: 900,
+  lineHeight: 1,
+  letterSpacing: "0.06em",
+  color: colors.parchment,
+  textShadow: "0 0 0.1875rem rgba(0,0,0,0.9)",
+  pointerEvents: "none",
 })
 
 const barLabelStyle = css({
@@ -667,7 +739,7 @@ const megaBadgeStyle = css({
 const specialSkillAreaStyle = css({
   position: "absolute",
   bottom: `calc(env(safe-area-inset-bottom, 0) + 6.25rem)`,
-  right: spacing.xl,
+  right: `calc(env(safe-area-inset-right, 0) + ${spacing.xl})`,
   pointerEvents: "auto",
   display: "flex",
   flexDirection: "column",

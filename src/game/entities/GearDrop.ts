@@ -10,8 +10,11 @@ export const STONE_DROP_TEXTURE = "stone_drop_gem"
 const GEM_SIZE = 14
 const STONE_SIZE = 12
 
-/** Tint of the stone textures: a small blue gem for the Enhancement Stone, a white one for Purity. */
-export const STONE_TINT = { stone: 0x3d8bff, purity: 0xffffff } as const
+/**
+ * Tint of the stone textures: a small blue gem for the Enhancement Stone, a white one for Purity,
+ * and a warm parchment colour for a scroll (feature 012; the rank is not known until pickup).
+ */
+export const STONE_TINT = { stone: 0x3d8bff, purity: 0xffffff, scroll: 0xe6c86e } as const
 
 /**
  * Hexagonal cut stone, light grey with a bright facet, baked once and tinted per drop kind. It is
@@ -105,7 +108,7 @@ export class GearDrop implements Poolable {
   /** What the server must be told when this drop is picked up (a chest spill: nothing). */
   dropKind: GearDropKind = "gear"
   dropIndex = 0
-  wave = 1
+  stageTimeMs = 0
   /** Homing speed in px/s while pulled. */
   pullSpeed = LOOT_MAGNET_SPEED
   /** Where a spilling drop will land; read by the snapshot iterator while it flies. */
@@ -132,14 +135,14 @@ export class GearDrop implements Poolable {
     return this.dropKind === "stone" || this.dropKind === "purity"
   }
 
-  /** `item` is null for a `stone` or `purity` drop. */
+  /** `item` is null for a `stone`, `purity` or `scroll` drop. */
   spawn(x: number, y: number, item: Item | null, identity: GearDropIdentity): void {
     this.alive = true
     this.state = "grounded"
     this.item = item
     this.dropKind = identity.dropKind
     this.dropIndex = identity.dropIndex
-    this.wave = identity.wave
+    this.stageTimeMs = identity.stageTimeMs
     this.pullSpeed = LOOT_MAGNET_SPEED
     this.landingX = x
     this.landingY = y
@@ -152,7 +155,13 @@ export class GearDrop implements Poolable {
     sprite.setScale(1)
     if (item === null) {
       sprite.setTexture(STONE_DROP_TEXTURE)
-      sprite.setTint(identity.dropKind === "purity" ? STONE_TINT.purity : STONE_TINT.stone)
+      sprite.setTint(
+        identity.dropKind === "purity"
+          ? STONE_TINT.purity
+          : identity.dropKind === "scroll"
+            ? STONE_TINT.scroll
+            : STONE_TINT.stone
+      )
     } else {
       sprite.setTexture(GEAR_DROP_TEXTURE)
       sprite.setTint(RARITY_TINT[item.rarity])
@@ -184,6 +193,19 @@ export class GearDrop implements Poolable {
         this.startBob()
       },
     })
+  }
+
+  /**
+   * Moves the drop to (x, y). The idle bob tween records its start `y` once and would write the old
+   * one back next frame, so it is killed and, for a grounded drop, restarted around the new spot.
+   */
+  moveTo(x: number, y: number): void {
+    const sprite = this.sprite
+    sprite.scene.tweens.killTweensOf(sprite)
+    sprite.setPosition(x, y)
+    this.landingX = x
+    this.landingY = y
+    if (this.state === "grounded") this.startBob()
   }
 
   /** Switches to homing on the hero (stops the bob). */

@@ -46,8 +46,7 @@ describe("Blacksmith: Enhance and Reset", () => {
     cy.newGuestSession()
     cy.devGrant({
       gold: START_GOLD,
-      enhancementStones: START_STONES,
-      purityStones: START_PURITY_STONES,
+      materials: { enhancement_stone: START_STONES, purity_stone: START_PURITY_STONES },
       items: [
         { baseId: "plate_helm", rarity: "common" },
         { baseId: "dex_ring", rarity: "common" },
@@ -93,7 +92,7 @@ describe("Blacksmith: Enhance and Reset", () => {
           .and("have.attr", "data-option-count", String(optionCount))
         waitForPlayerState(
           (state) =>
-            state.enhancementStones === START_STONES - 1 &&
+            (state.materials.enhancement_stone ?? 0) === START_STONES - 1 &&
             state.inventory.some((item) => item.options?.length === optionCount),
           "one stone spent and the helmet's options stored"
         )
@@ -130,8 +129,8 @@ describe("Blacksmith: Enhance and Reset", () => {
     cy.get('[data-testid="enhance-button"]').should("not.be.disabled")
     waitForPlayerState(
       (state) =>
-        state.purityStones === START_PURITY_STONES - 1 &&
-        state.enhancementStones === START_STONES - 1 &&
+        (state.materials.purity_stone ?? 0) === START_PURITY_STONES - 1 &&
+        (state.materials.enhancement_stone ?? 0) === START_STONES - 1 &&
         state.inventory.every((item) => (item.options?.length ?? 0) === 0),
       "one Purity Stone spent and no options left"
     )
@@ -162,6 +161,103 @@ describe("Blacksmith: Enhance and Reset", () => {
   })
 })
 
+// Feature 014 T006 (FR-008, FR-002): drop options are shown, stay through enhance and reset, and
+// a stone never rolls their kinds.
+describe("Blacksmith: items with drop options", () => {
+  const DROP_OPTIONS = [
+    { kind: "atkPct", value: 7 },
+    { kind: "lifesteal", value: 0.8 },
+  ] as const
+
+  beforeEach(() => {
+    cy.newGuestSession()
+    cy.devGrant({
+      gold: START_GOLD,
+      materials: { enhancement_stone: START_STONES, purity_stone: START_PURITY_STONES },
+      items: [{ baseId: "plate_helm", rarity: "common", dropOptions: [...DROP_OPTIONS] }],
+    })
+  })
+
+  it("shows both labels, keeps the drop options through enhance and reset", () => {
+    openEnhanceMode()
+    selectTile(ENHANCEABLE_TILE)
+
+    // Drop options only: Enhance is open, Reset is not.
+    cy.get('[data-testid="enhance-anvil"] [data-testid="item-drop-options"]')
+      .should("contain.text", "Drop options")
+      .and("contain.text", "+7% Attack")
+    cy.get('[data-testid="enhance-button"]').should("not.be.disabled")
+    cy.get('[data-testid="reset-button"]').should("be.disabled")
+    cy.get('[data-testid="reset-blocked-reason"]').should(
+      "have.text",
+      "This item has no stone options"
+    )
+    cy.get('[data-testid="drop-option-chance"]').should(
+      "have.text",
+      "Boss chest gear has a 3% chance to come with 1–3 drop options."
+    )
+    cy.get('[data-testid="enhance-option-list"] [data-excluded="true"]').should("have.length", 2)
+    cy.get('[data-testid="tile-drop-options"]').should("have.length", 1)
+
+    // Enhance: stone options appear, the drop options remain, and never share a kind.
+    // The tile's tooltip is open (it also lists the drop options); a real player closes it with a
+    // tap outside the inventory before pressing Enhance.
+    cy.get('[data-testid="item-drop-options"]').should("have.length", 2)
+    cy.contains('[data-testid="enhance-anvil"] span', "Anvil").click()
+    cy.get('[data-testid="item-drop-options"]').should("have.length", 1)
+    cy.get('[data-testid="enhance-button"]').click()
+    cy.get('[data-testid="enhance-result"]').should("be.visible")
+    cy.get('[data-testid="enhance-item-options-list"]').should("exist")
+    cy.get('[data-testid="enhance-anvil"] [data-testid="item-drop-options"]').should(
+      "contain.text",
+      "+7% Attack"
+    )
+    waitForPlayerState((state) => {
+      const helmet = state.inventory.find((item) => item.baseId === "plate_helm")
+      const stoneKinds = (helmet?.options ?? []).map((option) => option.kind)
+      return (
+        (state.materials.enhancement_stone ?? 0) === START_STONES - 1 &&
+        stoneKinds.length >= MIN_OPTIONS &&
+        !stoneKinds.includes("atkPct") &&
+        !stoneKinds.includes("lifesteal") &&
+        helmet?.dropOptions?.length === DROP_OPTIONS.length
+      )
+    }, "stone options stored, none of the drop kinds, drop options kept")
+
+    // Reset with a Purity Stone: the stone options go, the drop options stay.
+    cy.get('[data-testid="reset-button"]').should("not.be.disabled").click()
+    cy.get('[data-testid="confirm-dialog"]').should("contain.text", "Drop options are kept.")
+    cy.get('[data-testid="confirm-accept"]').click()
+    cy.get('[data-testid="confirm-dialog"]').should("not.exist")
+    cy.get('[data-testid="enhance-item-options-list"]').should("not.exist")
+    cy.get('[data-testid="enhance-anvil"] [data-testid="item-drop-options"]').should(
+      "contain.text",
+      "+7% Attack"
+    )
+    waitForPlayerState((state) => {
+      const helmet = state.inventory.find((item) => item.baseId === "plate_helm")
+      return (
+        (state.materials.purity_stone ?? 0) === START_PURITY_STONES - 1 &&
+        (helmet?.options?.length ?? 0) === 0 &&
+        helmet?.dropOptions?.length === DROP_OPTIONS.length
+      )
+    }, "stone options gone, drop options kept")
+  })
+
+  it("shows the drop options in the tooltip on the Character screen inventory", () => {
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.contains("nav button", "Character").click()
+    selectTile('[data-component="inventory-tiles"] [role="button"]')
+    cy.get('[data-testid="item-drop-options"]')
+      .should("have.length", 1)
+      .and("contain.text", "Drop options")
+      .and("contain.text", "+7% Attack")
+      .and("contain.text", "Lifesteal")
+    cy.get('[data-testid="tile-drop-options"]').should("have.length", 1)
+  })
+})
+
 describe("Earning a stone in a run", () => {
   beforeEach(() => {
     cy.newGuestSession()
@@ -174,7 +270,7 @@ describe("Earning a stone in a run", () => {
 
     // A stone at the hero is collected at once; the server grants it through one claim.
     cy.spawnLoot("stone", 0, 0)
-    waitForPlayerState((state) => state.enhancementStones === 1, "one Enhancement Stone")
+    waitForPlayerState((state) => (state.materials.enhancement_stone ?? 0) === 1, "one Enhancement Stone")
 
     cy.get('[data-testid="hud-pause"]').click()
     let ended: Promise<BridgeEventMap["run:ended"]>
@@ -198,7 +294,7 @@ describe("Earning a stone in a run", () => {
     cy.get('[data-testid="mode-enhance"]').click()
     cy.get('[data-testid="enhance-stone-count"]').should("have.text", "Enhancement Stones: 1")
     waitForPlayerState(
-      (state) => state.enhancementStones === 1 && state.activeRunRef === null,
+      (state) => (state.materials.enhancement_stone ?? 0) === 1 && state.activeRunRef === null,
       "exactly one stone and no active run"
     )
   })

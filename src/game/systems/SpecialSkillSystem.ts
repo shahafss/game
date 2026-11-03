@@ -7,6 +7,9 @@ import { pickAutoBlinkTarget } from "@/game/util/pickAutoBlinkTarget"
 import type { Player } from "@/game/entities/Player"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Rng } from "@/data/rng"
+import { pushOutOfObstacles } from "@/data/obstacleCollision.rules"
+import type { ObstacleField } from "@/data/obstacleCollision.rules"
+import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 
@@ -18,14 +21,13 @@ const CLEAVE_KNOCKBACK = 500
 const CLEAVE_VFX_DURATION = 380
 
 // ── Archer: Arrow Storm ───────────────────────────────────────────────────────
-const STORM_ARROWS_PER_WAVE = 12
-const STORM_WAVES = 3
-const STORM_WAVE_DELAY_MS = 160
+const STORM_ARROWS_PER_VOLLEY = 12
+const STORM_VOLLEYS = 3
+const STORM_VOLLEY_DELAY_MS = 160
 const STORM_DAMAGE_MULT = 0.55
 const STORM_SPEED = 480
 const STORM_RANGE_MS = 1_600
 const STORM_PIERCE = 2
-const STORM_TINT = 0x4ec84e
 
 // ── Mage: Void Blink ──────────────────────────────────────────────────────────
 const BLINK_TIME_SCALE = 0.2
@@ -62,6 +64,10 @@ export class SpecialSkillSystem {
   /** The run's skills stream (the auto-blink target). */
   private readonly random: Rng
   private cooldown: SkillCooldown
+  /** The stage's obstacle field (feature 021); null = no obstacles, the blink lands as aimed. */
+  private obstacles: ObstacleField | null = null
+  /** Scratch point for the blink landing (no allocation). */
+  private readonly landingScratch = { x: 0, y: 0 }
 
   /** Set by disable(): every later command is rejected (the run has ended). */
   private disabled = false
@@ -98,6 +104,11 @@ export class SpecialSkillSystem {
     this.callbacks = callbacks
     this.random = random
     this.cooldown = this.buildCooldown(skillCooldownReduction)
+  }
+
+  /** Takes the stage's obstacle field (RunScene; null on shutdown and for looks without obstacles). */
+  setObstacles(field: ObstacleField | null): void {
+    this.obstacles = field
   }
 
   /**
@@ -280,8 +291,8 @@ export class SpecialSkillSystem {
   // ── Archer: Arrow Storm ─────────────────────────────────────────────────────
 
   /**
-   * Three rapid-fire 360° arrow barrages, STORM_WAVE_DELAY_MS apart.
-   * Odd waves are rotated by half a step to avoid perfect overlap between
+   * Three rapid-fire 360° arrow barrages, STORM_VOLLEY_DELAY_MS apart.
+   * Odd volleys are rotated by half a step to avoid perfect overlap between
    * bursts. All arrows are standard pooled projectiles with STORM_PIERCE
    * pierces — RunScene's existing overlap system handles enemy hits.
    */
@@ -290,14 +301,14 @@ export class SpecialSkillSystem {
     const py = this.player.container.y
     const damage = Math.round(this.player.atk * STORM_DAMAGE_MULT)
 
-    for (let wave = 0; wave < STORM_WAVES; wave++) {
-      const angleOffset = wave % 2 === 1 ? Math.PI / STORM_ARROWS_PER_WAVE : 0
+    for (let volley = 0; volley < STORM_VOLLEYS; volley++) {
+      const angleOffset = volley % 2 === 1 ? Math.PI / STORM_ARROWS_PER_VOLLEY : 0
 
-      this.scene.time.delayedCall(wave * STORM_WAVE_DELAY_MS, () => {
+      this.scene.time.delayedCall(volley * STORM_VOLLEY_DELAY_MS, () => {
         // A volley that was still queued when the run was won must not fire (and fly forever).
         if (this.disabled || !this.scene.scene.isActive()) return
-        for (let i = 0; i < STORM_ARROWS_PER_WAVE; i++) {
-          const angle = angleOffset + (i / STORM_ARROWS_PER_WAVE) * Math.PI * 2
+        for (let i = 0; i < STORM_ARROWS_PER_VOLLEY; i++) {
+          const angle = angleOffset + (i / STORM_ARROWS_PER_VOLLEY) * Math.PI * 2
           const proj = this.projectiles.acquire()
           if (!proj) return
           proj.fire({
@@ -309,7 +320,7 @@ export class SpecialSkillSystem {
             damage,
             crit: false,
             rangeMs: STORM_RANGE_MS,
-            tint: STORM_TINT,
+            look: "arrow",
             piercesRemaining: STORM_PIERCE,
           })
         }
@@ -397,8 +408,23 @@ export class SpecialSkillSystem {
    *  6. Restore time and tear down targeting state.
    */
   private executeVoidBlink(worldX: number, worldY: number): void {
-    const targetX = Phaser.Math.Clamp(worldX, -WORLD_CLAMP, WORLD_CLAMP)
-    const targetY = Phaser.Math.Clamp(worldY, -WORLD_CLAMP, WORLD_CLAMP)
+    // The run ended (the hero died, the scene keeps running for the Died clip): the world is
+    // stopped. Targeting is torn down so the slow-motion scale and the cooldown hold are released.
+    if (this.disabled) {
+      this.tearDownBlink()
+      return
+    }
+
+    let targetX = Phaser.Math.Clamp(worldX, -WORLD_CLAMP, WORLD_CLAMP)
+    let targetY = Phaser.Math.Clamp(worldY, -WORLD_CLAMP, WORLD_CLAMP)
+    // Feature 021: never land inside an obstacle; the blast and the arrival effect follow.
+    if (this.obstacles) {
+      const landing = this.landingScratch
+      if (pushOutOfObstacles(this.obstacles, targetX, targetY, HERO_BODY_RADIUS, landing)) {
+        targetX = landing.x
+        targetY = landing.y
+      }
+    }
 
     // ── 2. Departure flash ────────────────────────────────────────────────
     this.playBlinkDepartureVfx(this.player.container.x, this.player.container.y)

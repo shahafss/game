@@ -2,10 +2,12 @@ import type { SkillCard } from "@/types/skills"
 import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
-import type { Difficulty } from "@/types/stages"
+import type { ClockDisplay, DebugSpeed, Difficulty } from "@/types/stages"
 import type { CharacterStats, RunEffects } from "@/types/character"
+import type { MaterialCounts } from "@/types/material"
 import type { MidRunSnapshot } from "@/types/save"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
+import type { RegularArchetype } from "@/data/enemies.config"
 
 /**
  * Resolved equipped-weapon snapshot piped through cmd:start-run.
@@ -48,9 +50,41 @@ export interface HeroLoadout {
 export interface BridgeEventMap {
   "run:hp-changed": { hp: number; max: number }
   "run:xp-changed": { xp: number; needed: number; level: number }
-  "run:wave-changed": { wave: number; isBossWave: boolean }
-  "run:wave-break": { wave: number }
+  /** Whole-second stage time or display phase changed (feature 015, at most 1 Hz + phase edges). */
+  "run:stage-clock": {
+    /** Floored to whole seconds. */
+    stageTimeMs: number
+    display: ClockDisplay
+    /** The coming boss during playing and bossWarning (1..3), the current one in bossFight. */
+    bossIndex: number
+  }
+  /** Kills and kill gold of the run; at most every 100 ms, and only when a value changed. */
+  "run:run-counters": { kills: number; killGold: number }
   "run:combat-stats": { fps: number; enemyCount: number; projectileCount: number }
+  /**
+   * DEV only (feature 015 T041): rolling frame timings in ms and enemy counts for the DEV STATS
+   * panel, at most every 250 ms. Never emitted in a production build.
+   */
+  "run:dev-timings": {
+    separationMs: number
+    enemyLoopMs: number
+    physicsMs: number
+    frameMs: number
+    holdingEnemies: number
+  }
+  /**
+   * DEV only (feature 016 T025, FR-029): combat numbers for the DEV STATS panel, at most once a
+   * second of real time and only while the run is active. Never emitted in a production build.
+   */
+  "run:dev-combat": {
+    /** Mean ms from an enemy's first hit to its death, by type, over the kills of the last 60 s of stage time. Types with no kill are absent. */
+    ttkMsByType: Partial<Record<RegularArchetype | "splitterCopy" | "elite", number>>
+    /** Kills in the last 60 s of stage time. */
+    killsPerMinute: number
+    /** Raw damage passed to Player.takeDamage in the last 60 s of stage time. */
+    damageTakenPerMinute: number
+    boltsAlive: number
+  }
   "run:enemy-killed": { x: number; y: number; xp: number }
   "run:levelup-offer": { cards: SkillCard[] }
   "run:levelup-applied": { cardKey: string }
@@ -59,10 +93,12 @@ export interface BridgeEventMap {
   /**
    * Emitted once when the run becomes active.
    * `isResume: true` means the player is continuing a saved run — HUD consumers
-   * should skip their default-value resets so the pre-populated state (wave,
+   * should skip their default-value resets so the pre-populated state (stage time,
    * level, weapons) is preserved without a visual jump.
+   * `stageNumber` is the stage of the run being played (a resumed run may differ from the lobby's
+   * selected stage), so the dev controls can compute the right jump targets.
    */
-  "run:started": { isResume?: boolean }
+  "run:started": { isResume?: boolean; stageNumber?: number }
   /**
    * Emitted after run:started when resuming a saved run.
    * Carries the flat list of acquired skill cardKeys (duplicated for multi-level
@@ -71,7 +107,10 @@ export interface BridgeEventMap {
    */
   "run:skills-restored": { cardKeys: ReadonlyArray<string> }
   "run:ended": {
-    survivedWaves: number
+    stageTimeMs: number
+    bossesKilled: number
+    /** Display only. */
+    kills: number
     rewards: RunRewards
     victory: boolean
     stageId: StageId | null
@@ -81,6 +120,13 @@ export interface BridgeEventMap {
      * rewards.currency.gold is display-only.
      */
     killGold: number
+    /**
+     * How long after this event the result screen may appear (feature 017, FR-029, research R13 and
+     * R19.11): DEATH_SCREEN_DELAY_MS when the hero died, so the Died animation (500 ms, then the
+     * end pose) is seen; 0 for victory and for quitting, which show the screen at once. The result
+     * itself is fixed and reported now either way.
+     */
+    deathAnimMs: number
   }
   "run:stats-changed": { stats: CharacterStats }
   "run:weapons-changed": {
@@ -122,9 +168,8 @@ export interface BridgeEventMap {
     items: Item[]
     gold: number
     diamonds: number
-    /** Stones just collected (feature 011); set only when more than 0. */
-    enhancementStones?: number
-    purityStones?: number
+    /** Scrolls (by rank) and stones just collected (feature 012); set only when not empty. */
+    materials?: MaterialCounts
     snapshot: MidRunSnapshot
     debugItems?: DevClaimDebugItemRequest[]
   }
@@ -139,6 +184,8 @@ export interface BridgeEventMap {
     difficulty: Difficulty
     /** The run's seed (32 hex characters). Every random draw that affects the result comes from it. */
     seed: string
+    /** Share of the material drops the run keeps (feature 012, research R17). Missing: 1. */
+    materialFactor?: number
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
   }
@@ -164,7 +211,7 @@ export interface BridgeEventMap {
    * run ended, or while paused.
    */
   "cmd:debug-spawn-loot": {
-    kind: "gear" | "chest" | "stone" | "purity"
+    kind: "gear" | "chest" | "stone" | "purity" | "scroll"
     dx: number
     dy: number
     item?: Item
@@ -177,10 +224,52 @@ export interface BridgeEventMap {
   "cmd:debug-trigger-victory": Record<string, never>
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
+   * The hero takes no damage (touch, axe swing or boss contact) for the rest of this scene
+   * instance; a resumed run starts vulnerable again.
+   */
+  "cmd:debug-invulnerable": Record<string, never>
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV. Sets the
+   * hero's HP to 0 so the death flow runs (feature 017; E2E, dev panel). Ignored before the run
+   * starts or after it ended.
+   */
+  "cmd:debug-kill-hero": Record<string, never>
+  /**
+   * Dev builds only: jumps the stage clock to `stageTimeMs` (feature 015, research R14). A real
+   * boss kill count is not changed by a jump.
+   */
+  "cmd:debug-jump-to-time": { stageTimeMs: number }
+  /**
+   * Dev builds only: runs the simulation at `speed` times normal (feature 015, FR-047a). Starts
+   * at 1 on every run and is not saved.
+   */
+  "cmd:debug-set-speed": { speed: DebugSpeed }
+  /** Dev builds only: spawns `count` regular enemies around the hero (stress test, FR-028). */
+  "cmd:debug-spawn-crowd": { count: number }
+  /**
+   * Dev builds only (feature 016 T025, FR-027): spawns `count` enemies of `archetype` at edge spawn
+   * points with the current stage-time stats, as many as fit. Registered by
+   * RunScene.wireCommands() under import.meta.env.DEV.
+   */
+  "cmd:debug-spawn-type": { archetype: RegularArchetype | "splitterCopy"; count: 1 | 10 | 50 }
+  /**
+   * Dev builds only (feature 016 T025, FR-028): forces every stream draw and every rush, ring and
+   * swarm event slot to `archetype`; null clears it. Counts are unchanged. Registered by
+   * RunScene.wireCommands() under import.meta.env.DEV.
+   */
+  "cmd:debug-feature-override": { archetype: RegularArchetype | null }
+  /**
+   * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
    * Makes SpecialSkillSystem.emitCooldownNow() emit one run:special-cooldown with the
    * current state, even while paused. Ignored while waiting for start. Changes no state.
    */
   "cmd:debug-emit-cooldown": Record<string, never>
+  /**
+   * Dev builds only (feature 021 T019): shows or hides the outlines of the blocking obstacle
+   * shapes, for tuning them by eye. Registered by RunScene.wireCommands() under
+   * import.meta.env.DEV; changes no run state.
+   */
+  "cmd:debug-obstacle-outlines": { visible: boolean }
 }
 
 export type BridgeEventKey = keyof BridgeEventMap

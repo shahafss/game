@@ -16,6 +16,12 @@ import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { Rng } from "@/data/rng"
+import {
+  createObstacleField,
+  isInsideObstacle,
+  pushOutOfObstacles,
+} from "@/data/obstacleCollision.rules"
+import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
 // The warrior gets a distinct cooldown so the tests prove where the length comes from.
@@ -83,7 +89,7 @@ const makeSystem = (
         return { stop: vi.fn(), remove: vi.fn() }
       }),
     },
-    // Arrow Storm schedules its waves here; run them immediately.
+    // Arrow Storm schedules its volleys here; run them immediately.
     time: {
       ...sceneBase.time,
       delayedCall: vi.fn((_delayMs: number, callback: () => void) => callback()),
@@ -312,6 +318,76 @@ describe("SpecialSkillSystem cooldown", () => {
   })
 })
 
+// feature 019 T013 (spec US3, FR-002, FR-007): Arrow Storm's rings are the bow's arrows, drawn
+// untinted and pointing outward, from the hero's position at the cast (reason for dropping the
+// green dot's tint: "feature 019: arrow look"). Count, speed, damage, range and pierce are as before.
+describe("Arrow Storm arrows (feature 019)", () => {
+  const VOLLEYS = 3
+  const ARROWS_PER_VOLLEY = 12
+
+  const castStorm = () => {
+    const subject = makeSystem("archer")
+    Object.assign(subject.player.container, { x: 30, y: -5 })
+    subject.useSkill()
+    const projectile = subject.projectilePool.acquire.mock.results[0].value as {
+      fire: SpyFn
+    }
+    const shots = projectile.fire.mock.calls.map(
+      (call) => call[0] as Record<string, number | boolean | string | undefined>
+    )
+    return { ...subject, shots }
+  }
+
+  it("fires 12 arrows per volley, three volleys", () => {
+    const { shots } = castStorm()
+
+    expect(shots).toHaveLength(VOLLEYS * ARROWS_PER_VOLLEY)
+  })
+
+  it("fires every storm projectile with the arrow look and no tint", () => {
+    const { shots } = castStorm()
+
+    for (const shot of shots) {
+      expect(shot.look).toBe("arrow")
+      expect("tint" in shot).toBe(false)
+    }
+  })
+
+  it("starts every arrow at the hero's position at the cast", () => {
+    const { shots } = castStorm()
+
+    for (const shot of shots) {
+      expect(shot.x).toBe(30)
+      expect(shot.y).toBe(-5)
+    }
+  })
+
+  it("points the rings outward as before: angleOffset + i / 12 x 2 pi, odd volleys offset by half a step", () => {
+    const { shots } = castStorm()
+
+    shots.forEach((shot, index) => {
+      const volley = Math.floor(index / ARROWS_PER_VOLLEY)
+      const arrow = index % ARROWS_PER_VOLLEY
+      const angleOffset = volley % 2 === 1 ? Math.PI / ARROWS_PER_VOLLEY : 0
+      const angle = angleOffset + (arrow / ARROWS_PER_VOLLEY) * Math.PI * 2
+      expect(shot.dirX).toBeCloseTo(Math.cos(angle), 9)
+      expect(shot.dirY).toBeCloseTo(Math.sin(angle), 9)
+    })
+  })
+
+  it("keeps the storm's speed, damage, range, pierce and non-crit", () => {
+    const { shots, player } = castStorm()
+
+    for (const shot of shots) {
+      expect(shot.speed).toBe(480)
+      expect(shot.damage).toBe(Math.round(player.atk * 0.55))
+      expect(shot.rangeMs).toBe(1600)
+      expect(shot.piercesRemaining).toBe(2)
+      expect(shot.crit).toBe(false)
+    }
+  })
+})
+
 describe("Void Blink time limit", () => {
   const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
     scene.input.once.mock.calls[0][1] as (pointer: { worldX: number; worldY: number }) => void
@@ -422,5 +498,160 @@ describe("Void Blink time limit", () => {
     system.update(1)
 
     expect(enemy.applyDamage).toHaveBeenCalledTimes(1)
+  })
+})
+
+// feature 017: death review (C1). The Mage can die while Void Blink targeting is open. The scene
+// then keeps running for the Died clip, so a tap in that window must not teleport the falling hero
+// or run the blast (FR-029: the world stops, damage included): no kills, no loot after run:ended.
+describe("Void Blink after the combat ended (feature 017: death review)", () => {
+  const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
+    scene.input.once.mock.calls[0][1] as (pointer: { worldX: number; worldY: number }) => void
+
+  const makeEnemyInBlast = (): BlinkEnemyStub => ({
+    alive: true,
+    hp: 5,
+    takeDamage: vi.fn(() => true),
+    sprite: { x: 10, y: 20, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
+    applyDamage: vi.fn(() => true),
+  })
+
+  it("a tap after disable() deals no damage, kills nobody and does not move the hero", () => {
+    const enemy = makeEnemyInBlast()
+    const { system, scene, player, useSkill } = makeSystem("mage", [enemy])
+    const onEnemyKilled = (system as unknown as { callbacks: { onEnemyKilled: SpyFn } }).callbacks
+      .onEnemyKilled
+    useSkill()
+    const pointerHandler = getPointerHandler(scene)
+
+    system.disable()
+    pointerHandler({ worldX: 10, worldY: 20 })
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(onEnemyKilled).not.toHaveBeenCalled()
+    expect(player.container.setPosition).not.toHaveBeenCalled()
+  })
+
+  it("a tap after disable() still tears the targeting down (time scale back to 1, aura gone)", () => {
+    const { system, scene, useSkill, graphicsStubs } = makeSystem("mage")
+    const auraIndex = graphicsStubs.length
+    useSkill()
+    const pointerHandler = getPointerHandler(scene)
+    const aura = graphicsStubs[auraIndex] as unknown as { destroy: SpyFn }
+    system.timeScale = 0.2
+
+    system.disable()
+    pointerHandler({ worldX: 10, worldY: 20 })
+
+    expect(system.timeScale).toBe(1)
+    expect(aura.destroy).toHaveBeenCalledTimes(1)
+    expect(scene.input.off).toHaveBeenCalledWith("pointerdown", pointerHandler)
+  })
+
+  it("the automatic blink after disable() does nothing either", () => {
+    const enemy = makeEnemyInBlast()
+    const { system, player, useSkill } = makeSystem("mage", [enemy], () => 0.9)
+    useSkill()
+
+    system.disable()
+    system.update(2000)
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(player.container.setPosition).not.toHaveBeenCalled()
+  })
+
+  it("destroy() removes the pointer handler and the aura, and restores the time scale", () => {
+    const { system, scene, useSkill, graphicsStubs } = makeSystem("mage")
+    const auraIndex = graphicsStubs.length
+    useSkill()
+    const pointerHandler = getPointerHandler(scene)
+    const aura = graphicsStubs[auraIndex] as unknown as { destroy: SpyFn }
+    system.timeScale = 0.2
+
+    system.disable()
+    system.destroy()
+
+    expect(scene.input.off).toHaveBeenCalledWith("pointerdown", pointerHandler)
+    expect(aura.destroy).toHaveBeenCalledTimes(1)
+    expect(system.timeScale).toBe(1)
+  })
+
+  it("destroy() is safe to call again (the scene calls it in shutdown too)", () => {
+    const { system, useSkill } = makeSystem("mage")
+    useSkill()
+
+    system.destroy()
+
+    expect(() => system.destroy()).not.toThrow()
+  })
+})
+
+// Feature 021 T009 (FR-005, US3 scenario 4; contracts/obstacles-in-run.md "Movement"): the blink's
+// target goes through pushOutOfObstacles with the hero radius before the teleport, the blast and
+// the arrival effect.
+describe("Void Blink with obstacles (feature 021)", () => {
+  const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
+    scene.input.once.mock.calls[0][1] as (pointer: { worldX: number; worldY: number }) => void
+
+  const rockField = () =>
+    createObstacleField(
+      [{ x: 0, y: 0, pieceIndex: 0, flipX: false }],
+      [
+        {
+          frame: "rock",
+          weight: 1,
+          shape: { offsetX: 0, offsetY: 0, halfWidth: 20, halfHeight: 15, cornerRadius: 4 },
+        },
+      ]
+    )
+
+  it("lands outside the rock and centres the blast on the landing point", () => {
+    const field = rockField()
+    const landing = { x: 0, y: 0 }
+    expect(pushOutOfObstacles(field, 0, 0, HERO_BODY_RADIUS, landing)).toBe(true)
+    // In the blast of the landing point (199 px), but outside the blast of the tapped point.
+    const enemy: BlinkEnemyStub = {
+      alive: true,
+      hp: 50,
+      takeDamage: vi.fn(() => false),
+      sprite: {
+        x: landing.x + 199,
+        y: landing.y,
+        body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() },
+      },
+      applyDamage: vi.fn(() => false),
+    }
+    const { system, scene, player, useSkill, graphicsStubs } = makeSystem("mage", [enemy])
+    system.setObstacles(field)
+    useSkill()
+
+    getPointerHandler(scene)({ worldX: 0, worldY: 0 })
+
+    // The arrival effect (its two graphics are the last ones created) is centred on the landing
+    // point too.
+    const arrivalStubs = graphicsStubs.slice(-2) as unknown as Array<{ setPosition: SpyFn }>
+    expect(arrivalStubs).toHaveLength(2)
+    for (const arrival of arrivalStubs) {
+      const [arrivalX, arrivalY] = arrival.setPosition.mock.calls[0] as [number, number]
+      expect(arrivalX).toBeCloseTo(landing.x, 6)
+      expect(arrivalY).toBeCloseTo(landing.y, 6)
+    }
+    expect(player.container.setPosition).toHaveBeenCalledTimes(1)
+    const [landedX, landedY] = player.container.setPosition.mock.calls[0] as [number, number]
+    expect(landedX).toBeCloseTo(landing.x, 6)
+    expect(landedY).toBeCloseTo(landing.y, 6)
+    expect(isInsideObstacle(field, landedX, landedY, HERO_BODY_RADIUS)).toBe(false)
+    expect(enemy.applyDamage).toHaveBeenCalledTimes(1)
+  })
+
+  it("blinks to the tapped point when the field is null", () => {
+    const { system, scene, player, useSkill } = makeSystem("mage")
+    system.setObstacles(rockField())
+    system.setObstacles(null)
+    useSkill()
+
+    getPointerHandler(scene)({ worldX: 0, worldY: 0 })
+
+    expect(player.container.setPosition).toHaveBeenCalledWith(0, 0)
   })
 })

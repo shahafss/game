@@ -12,7 +12,7 @@ import type { BasicAttackStats } from "@/data/basicAttack.config"
  *
  * Tuning:
  *   archer + bow   →  +1 pierce per arrow.
- *   warrior + sword → +30% sword hit radius (140 → 182 px).
+ *   warrior + sword → +30% sword hit radius (90 → 117 px).
  *   mage + staff   →  +1 lightning bolt (chain to a second target).
  */
 const SYNERGY_TABLE: ReadonlyArray<{

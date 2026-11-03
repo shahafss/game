@@ -17,7 +17,7 @@ import {
 } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { computeCharacterStats, useCharacterStats } from "@/composables/useCharacterStats"
-import { HERO_CONFIGS, MAX_HERO_LEVEL, XP_PER_HERO_LEVEL } from "@/data/heroes.config"
+import { HERO_CONFIGS, MAX_HERO_LEVEL, xpForLevel } from "@/data/heroes.config"
 import { STAT_KEYS } from "@/types/character"
 import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
 import { toItemId, toStageId } from "@/types/ids"
@@ -70,7 +70,14 @@ const makeSnapshot = (): MidRunSnapshot => ({
   currentLevel: 1,
   collectedGold: 0,
   activeUpgrades: [],
-  currentWave: 1,
+  stageTimeMs: 432_000,
+  phase: { kind: "playing" },
+  bossIndex: 1,
+  bossesKilled: 1,
+  kills: 120,
+  firedEventCount: 0,
+  spawnedRegular: 300,
+  forcedEntryCount: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -107,15 +114,16 @@ describe("applyServerState", () => {
     const dto = buildPlayerStateDto({
       gold: 120,
       diamonds: 7,
-      rareScrolls: 4,
-      passivePoints: 3,
-      highestWave: 9,
+      materials: { scroll_low: 4 },
+      bestStageTimeMs: 432_000,
       selectedHeroId: "mage",
       selectedStageId: toStageId("stage_2"),
       selectedDifficulty: "hard",
       unlockedStages: [toStageId("stage_1"), toStageId("stage_2")],
-      heroProgression: { mage: { xp: 2400, level: 3 } },
-      skillTree: { mage: { vitality_1: true } },
+      heroProgression: {
+        mage: { xp: 2400, level: 6, passivePoints: 3, highestClearedStage: 2 },
+      },
+      skillTree: { mage: { vitality: 2 } },
       inventory: [sword],
       heroEquipment: { mage: { weapon: sword.id } },
       hasProgress: true,
@@ -126,15 +134,20 @@ describe("applyServerState", () => {
     const { state } = useGameState()
     expect(state.gold).toBe(120)
     expect(state.diamonds).toBe(7)
-    expect(state.rareScrolls).toBe(4)
-    expect(state.passivePoints).toBe(3)
-    expect(state.highestWave).toBe(9)
+    expect(state.materials.scroll_low).toBe(4)
+    expect(state).not.toHaveProperty("passivePoints")
+    expect(state.bestStageTimeMs).toBe(432_000)
     expect(state.selectedHeroId).toBe("mage")
     expect(state.selectedStage).toBe("stage_2")
     expect(state.selectedDifficulty).toBe("hard")
     expect(state.unlockedStages).toEqual(["stage_1", "stage_2"])
-    expect(state.heroProgression.mage).toEqual({ xp: 2400, level: 3 })
-    expect(state.skillTree.mage?.vitality_1).toBe(true)
+    expect(state.heroProgression.mage).toEqual({
+      xp: 2400,
+      level: 6,
+      passivePoints: 3,
+      highestClearedStage: 2,
+    })
+    expect(state.skillTree.mage?.vitality).toBe(2)
     expect(state.inventory).toEqual([sword])
     expect(state.heroEquipment.mage?.weapon).toBe(sword.id)
     expect(state.hasProgress).toBe(true)
@@ -276,6 +289,20 @@ describe("applyServerState", () => {
     expect(game.isItemLocked(toItemId("item-2"))).toBe(true)
   })
 
+  // feature 014: a hero the server has no entry for starts at level 1 with nothing earned.
+  it("heroProgressOf answers the defaults for a hero without an entry", () => {
+    seedPlayerState({ heroXp: { mage: 500 } })
+    const game = useGameState()
+
+    expect(game.heroProgressOf("archer")).toEqual({
+      xp: 0,
+      level: 1,
+      passivePoints: 0,
+      highestClearedStage: 0,
+    })
+    expect(game.heroProgressOf("mage").xp).toBe(500)
+  })
+
   it("marks the state ready", () => {
     clearState()
     expect(useGameState().isReady.value).toBe(false)
@@ -289,7 +316,7 @@ describe("applyServerState", () => {
     seedPlayerState({
       inventory: [makeWeapon("gone")],
       heroEquipment: { warrior: { weapon: toItemId("gone") } },
-      skillTree: { warrior: { vitality_1: true } },
+      skillTree: { warrior: { vitality: 1 } },
     })
 
     applyServerState(buildPlayerStateDto())
@@ -297,7 +324,7 @@ describe("applyServerState", () => {
     const { state } = useGameState()
     expect(state.inventory).toEqual([])
     expect(state.heroEquipment.warrior?.weapon).toBeUndefined()
-    expect(state.skillTree.warrior?.vitality_1).toBeUndefined()
+    expect(state.skillTree.warrior?.vitality).toBeUndefined()
   })
 
   it("does not notify subscribers again for a state it already has", async () => {
@@ -710,7 +737,7 @@ describe("run-side writers", () => {
 
     for (const removed of [
       "addCurrency",
-      "recordHighestWave",
+      "recordBestStageTime",
       "grantLoot",
       "grantPassivePoints",
       "addHeroXp",
@@ -721,7 +748,7 @@ describe("run-side writers", () => {
   })
 
   it("clearState empties the hero progression", () => {
-    seedPlayerState({ heroXp: { warrior: 3000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(4) } })
     clearState()
     expect(useGameState().state.heroProgression).toEqual({})
   })
@@ -762,7 +789,7 @@ describe("snapshot stats with hero level", () => {
       for (let level = 1; level <= MAX_HERO_LEVEL; level++) {
         seedPlayerState({
           selectedHeroId: heroId,
-          heroXp: { [heroId]: (level - 1) * XP_PER_HERO_LEVEL },
+          heroXp: { [heroId]: xpForLevel(level) },
         })
         const stats = snapshotStats()
         for (const key of STAT_KEYS) {
@@ -775,7 +802,7 @@ describe("snapshot stats with hero level", () => {
 
   it("raises only HP and DEF for a level 4 Warrior", () => {
     const levelOne = snapshotStats()
-    seedPlayerState({ heroXp: { warrior: 3000 } })
+    seedPlayerState({ heroXp: { warrior: xpForLevel(4) } })
     const levelFour = snapshotStats()
     expect(levelFour.hp).toBe(levelOne.hp + 24)
     expect(levelFour.def).toBeCloseTo(levelOne.def + 1.5, 6)
@@ -794,7 +821,7 @@ describe("snapshot stats with hero level", () => {
   })
 
   it("includes the Archer's own level bonus after switching hero", () => {
-    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: 3000 } })
+    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: xpForLevel(4) } })
     const archer = HERO_CONFIGS.find((config) => config.id === "archer")
     const levelOne = computeCharacterStats({
       heroId: "archer",
@@ -817,7 +844,7 @@ describe("snapshot stats with hero level", () => {
       equipped: {},
       heroBaseStats: mage?.baseStats,
     })
-    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: 60000 } })
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: 2_000_000 } })
     const stats = snapshotStats()
     expect(stats.hp).toBeCloseTo(levelOne.hp + 98, 6)
     expect(stats.atk).toBeCloseTo(levelOne.atk + 49, 6)
@@ -831,12 +858,12 @@ describe("snapshot stats with hero level", () => {
       selectedHeroId: "mage",
       inventory: [weapon],
       heroEquipment: { mage: { weapon: weapon.id } },
-      skillTree: { mage: { vitality_1: true } },
+      skillTree: { mage: { vitality: 1 } },
     }
     seedPlayerState(mageState)
     const levelOneHp = snapshotStats().hp
 
-    seedPlayerState({ ...mageState, heroXp: { mage: 4000 } }) // level 5
+    seedPlayerState({ ...mageState, heroXp: { mage: xpForLevel(5) } }) // level 5
 
     const runStats = snapshotStats()
     expect(useCharacterStats().stats.value).toEqual(runStats)
@@ -869,93 +896,83 @@ describe("snapshot stats with hero level", () => {
   })
 })
 
-// ─── Rare scrolls (feature 010 T004) ───────────────────────────────────────────
+// ─── Materials (feature 012 T006, research R11) ───────────────────────────────
+// Feature 012 replaced the rare scroll and the two stone counters with one materials map.
 
-describe("rare scrolls", () => {
+describe("materials", () => {
   beforeEach(() => {
     clearState()
   })
 
-  it("canAfford needs all three of gold, diamonds and rare scrolls", () => {
-    seedPlayerState({ gold: 100, diamonds: 2, rareScrolls: 1 })
-
-    expect(canAfford({ gold: 100, diamonds: 2, rareScrolls: 1 })).toBe(true)
-    expect(canAfford({ gold: 101, diamonds: 2, rareScrolls: 1 })).toBe(false)
-    expect(canAfford({ gold: 100, diamonds: 3, rareScrolls: 1 })).toBe(false)
-    expect(canAfford({ gold: 100, diamonds: 2, rareScrolls: 2 })).toBe(false)
-    expect(canAfford({ gold: 100 })).toBe(true)
+  it("the blank state has all six materials at 0", () => {
+    const { state } = useGameState()
+    expect(state.materials).toEqual({
+      scroll_low: 0,
+      scroll_medium: 0,
+      scroll_high: 0,
+      scroll_highest: 0,
+      enhancement_stone: 0,
+      purity_stone: 0,
+    })
   })
 
-  it("mergeRunGrant adds the scrolls of a claim", () => {
-    seedPlayerState({ gold: 10, diamonds: 1, rareScrolls: 2 })
+  it("applyServerState fills the map from the DTO, a missing key reading 0", () => {
+    applyServerState(buildPlayerStateDto({ materials: { scroll_medium: 6, purity_stone: 2 } }))
 
-    mergeRunGrant([], 5, 1, 3, 0, 0)
+    const { state } = useGameState()
+    expect(state.materials.scroll_medium).toBe(6)
+    expect(state.materials.purity_stone).toBe(2)
+    expect(state.materials.scroll_low).toBe(0)
+    expect(state.materials.enhancement_stone).toBe(0)
+  })
+
+  it("a newer state without a key puts that material back to 0", () => {
+    seedPlayerState({ materials: { scroll_high: 4 } })
+    seedPlayerState({ materials: {} })
+
+    expect(useGameState().state.materials.scroll_high).toBe(0)
+  })
+
+  it("clearState puts every material back to 0", () => {
+    seedPlayerState({ materials: { enhancement_stone: 3, scroll_low: 1 } })
+    clearState()
+
+    const { state } = useGameState()
+    expect(Object.values(state.materials).every((count) => count === 0)).toBe(true)
+  })
+
+  it("canAfford follows gold, diamonds and each material count", () => {
+    seedPlayerState({ gold: 100, diamonds: 2, materials: { scroll_medium: 2, purity_stone: 1 } })
+
+    expect(canAfford({ gold: 100, diamonds: 2 })).toBe(true)
+    expect(canAfford({ gold: 101 })).toBe(false)
+    expect(canAfford({}, { scroll_medium: 2 })).toBe(true)
+    expect(canAfford({}, { scroll_medium: 3 })).toBe(false)
+    expect(canAfford({}, { scroll_low: 1 })).toBe(false)
+    expect(canAfford({ gold: 100 }, { scroll_medium: 1, purity_stone: 1 })).toBe(true)
+    expect(canAfford({ gold: 100 }, { scroll_medium: 1, purity_stone: 2 })).toBe(false)
+  })
+
+  it("the snapshot carries a copy of the counts", () => {
+    seedPlayerState({ materials: { enhancement_stone: 4, purity_stone: 2 } })
+
+    const snapshot = useGameState().snapshot()
+
+    expect(snapshot.materials.enhancement_stone).toBe(4)
+    expect(snapshot.materials.purity_stone).toBe(2)
+  })
+
+  it("mergeRunGrant adds the materials of a claim along with gold and diamonds", () => {
+    seedPlayerState({ gold: 10, diamonds: 1, materials: { scroll_low: 2, enhancement_stone: 1 } })
+
+    mergeRunGrant([], 5, 1, { scroll_low: 1, enhancement_stone: 1 })
 
     const { state } = useGameState()
     expect(state.gold).toBe(15)
     expect(state.diamonds).toBe(2)
-    expect(state.rareScrolls).toBe(5)
-  })
-})
-
-// ─── Enhancement and Purity Stones (feature 011 T006) ─────────────────────────
-
-describe("enhancement stones and purity stones", () => {
-  beforeEach(() => {
-    clearState()
-  })
-
-  it("the blank state has none of either", () => {
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(0)
-    expect(state.purityStones).toBe(0)
-  })
-
-  it("applyServerState copies both counts", () => {
-    applyServerState(buildPlayerStateDto({ enhancementStones: 6, purityStones: 2 }))
-
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(6)
-    expect(state.purityStones).toBe(2)
-  })
-
-  it("clearState puts both back to 0", () => {
-    seedPlayerState({ enhancementStones: 3, purityStones: 1 })
-    clearState()
-
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(0)
-    expect(state.purityStones).toBe(0)
-  })
-
-  it("canAfford follows each balance", () => {
-    seedPlayerState({ enhancementStones: 2, purityStones: 1 })
-
-    expect(canAfford({ enhancementStones: 2 })).toBe(true)
-    expect(canAfford({ enhancementStones: 3 })).toBe(false)
-    expect(canAfford({ purityStones: 1 })).toBe(true)
-    expect(canAfford({ purityStones: 2 })).toBe(false)
-    expect(canAfford({ gold: 0, enhancementStones: 1, purityStones: 1 })).toBe(true)
-  })
-
-  // Gap from the T006 review: the snapshot (what Phaser and the bridge read) carries both counts.
-  it("the snapshot carries both counts", () => {
-    seedPlayerState({ enhancementStones: 4, purityStones: 2 })
-
-    const snapshot = useGameState().snapshot()
-
-    expect(snapshot.enhancementStones).toBe(4)
-    expect(snapshot.purityStones).toBe(2)
-  })
-
-  it("mergeRunGrant adds the stones of a claim", () => {
-    seedPlayerState({ enhancementStones: 1, purityStones: 0 })
-
-    mergeRunGrant([], 0, 0, 0, 2, 1)
-
-    const { state } = useGameState()
-    expect(state.enhancementStones).toBe(3)
-    expect(state.purityStones).toBe(1)
+    expect(state.materials.scroll_low).toBe(3)
+    expect(state.materials.enhancement_stone).toBe(2)
+    expect(state.materials.purity_stone).toBe(0)
   })
 })
 

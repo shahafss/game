@@ -8,8 +8,11 @@ import type {
   ApiErrorCode,
   ApiErrorDetails,
   ApiErrorDetailsByCode,
+  EndRunRequest,
   PlayerAction,
   PlayerStateDto,
+  RunClaim,
+  RunResultDto,
 } from "@/types/api"
 
 // Compile-time check (FR-030): the server can type its code with the client's shared types.
@@ -17,9 +20,25 @@ import type {
 describe("shared client types", () => {
   // SaveFileV1 is retired (T026); the run snapshot is what stays in src/types/save.ts.
   it("MidRunSnapshot is usable from the server project", () => {
-    expectTypeOf<MidRunSnapshot>().toHaveProperty("currentWave").toEqualTypeOf<number>()
+    expectTypeOf<MidRunSnapshot>().toHaveProperty("stageTimeMs").toEqualTypeOf<number>()
+    expectTypeOf<MidRunSnapshot>().toHaveProperty("bossesKilled").toEqualTypeOf<number>()
+    expectTypeOf<MidRunSnapshot>().toHaveProperty("nextMiniChestIndex").toEqualTypeOf<number>()
+    expectTypeOf<MidRunSnapshot>().not.toHaveProperty("currentWave")
     expectTypeOf<MidRunSnapshot>().toHaveProperty("enemies")
     expectTypeOf<MidRunSnapshot>().toHaveProperty("pendingLevelUpChoices").toBeNullable()
+  })
+
+  it("the stage-time run types are usable from the server project (feature 015)", () => {
+    expectTypeOf<RunClaim["kind"]>().toEqualTypeOf<
+      "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
+    >()
+    expectTypeOf<RunClaim>().toHaveProperty("stageTimeMs").toEqualTypeOf<number>()
+    expectTypeOf<EndRunRequest>().toHaveProperty("stageTimeMs").toEqualTypeOf<number>()
+    expectTypeOf<EndRunRequest>().toHaveProperty("bossesKilled").toEqualTypeOf<number>()
+    expectTypeOf<RunResultDto>().toHaveProperty("stageTimeMs").toEqualTypeOf<number>()
+    expectTypeOf<RunResultDto>().not.toHaveProperty("survivedWaves")
+    expectTypeOf<PlayerStateDto>().toHaveProperty("bestStageTimeMs").toEqualTypeOf<number>()
+    expectTypeOf<PlayerStateDto>().not.toHaveProperty("highestWave")
   })
 
   it("AccountDto is usable from the server project", () => {
@@ -51,7 +70,7 @@ describe("shared client types", () => {
       | "selectHero"
       | "selectStage"
       | "selectDifficulty"
-      | "unlockSkillNode"
+      | "rankUpSkillNode"
       | "upgradeItem"
       | "dismantleItem"
       // Feature 011 T007 added the enhance action and its result.

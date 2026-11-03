@@ -28,9 +28,10 @@ const HERO_POSITION_TOLERANCE_PX = 5
 const FAR_CHEST_OFFSET_PX = 250
 
 const CLAIM_WAIT_MS = 15000
-// A chest spills 2-3 items.
-const MIN_CHEST_ITEMS = 2
-const MAX_CHEST_ITEMS = 3
+// Feature 013: a chest holds at most one item (FR-008). The developer chest is a boss chest spawned at a
+// stage time before 05:00 in a dev run, where the test-only switch fills it (FR-022), so it holds exactly one.
+const MIN_CHEST_ITEMS = 1
+const MAX_CHEST_ITEMS = 1
 
 interface ItemKind {
   baseId: string
@@ -135,6 +136,7 @@ describe("Run loot — ledger and reload-safe grants", () => {
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
 
     // A gear drop at the hero is collected at once (inside the collect radius); wait for the
     // server to grant it (a debug item: matched by base and rarity).
@@ -193,6 +195,7 @@ describe("Run loot — ledger and reload-safe grants", () => {
     })
 
     cy.reloadAndResume()
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
     cy.answerLevelUpIfOpen()
 
     // Surrender after the reload: the result carries the whole run, including pre-reload loot.
@@ -235,15 +238,15 @@ describe("Run loot — ledger and reload-safe grants", () => {
 
     // A new run starts with an empty ledger.
     cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
     cy.get("@startSnapshot").then((snapshotRaw) => {
       const snapshot = snapshotRaw as unknown as { collectedLoot?: unknown } | null
-      // Feature 011 (T023): the ledger also counts stones, so an empty one carries two zeros.
+      // Feature 012 (T016): the ledger counts scrolls and stones by material id, empty at the start.
       expect(snapshot?.collectedLoot, "new run's collectedLoot").to.deep.equal({
         items: [],
         gold: 0,
         diamonds: 0,
-        enhancementStones: 0,
-        purityStones: 0,
+        materials: {},
       })
     })
   })
@@ -258,6 +261,7 @@ describe("Run loot — chest persistence", () => {
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
 
     cy.spawnLoot("chest", FAR_CHEST_OFFSET_PX, 0)
     cy.waitForHeartbeat()
@@ -273,6 +277,7 @@ describe("Run loot — chest persistence", () => {
     })
 
     cy.reloadAndResume()
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
     cy.get("@startSnapshot").then((snapshotRaw) => {
       const snapshot = snapshotRaw as unknown as {
         loot: ReadonlyArray<{ type: string; x: number; y: number }>
@@ -403,8 +408,9 @@ describe("Run loot — pickup magnet", () => {
   const PICKUP_RADIUS_PX = 80
   const NEAR_OFFSET_PX = 60
   const FAR_OFFSET_PX = 200
-  const MIN_SPILLED_ITEMS = 2
-  const MAX_SPILLED_ITEMS = 3
+  // feature 013: one item per chest, the developer chest filled by the test-only switch (FR-008, FR-022)
+  const MIN_SPILLED_ITEMS = 1
+  const MAX_SPILLED_ITEMS = 1
   const SPILL_POSITION_TOLERANCE_PX = 1
 
   type LootCollectedPayload = BridgeEventMap["run:loot-collected"]
@@ -432,6 +438,7 @@ describe("Run loot — pickup magnet", () => {
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
   })
 
   it("pulls gear inside the pickup radius to the hero and stores it", () => {
@@ -562,6 +569,7 @@ describe("Run loot — victory auto-collect", () => {
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
   })
 
   it("opens every chest and pulls every drop, then ends within 3 s with the whole haul", () => {
@@ -770,6 +778,7 @@ describe("Run loot — lists and whole-run result", () => {
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
   })
 
   it("lists the collected items on pause and resume, and reports the whole run on surrender", () => {
@@ -792,6 +801,7 @@ describe("Run loot — lists and whole-run result", () => {
     })
 
     cy.reloadAndResume()
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
     cy.get<MidRunSnapshot>("@startSnapshot").then((snapshot) => {
       const groundIds = snapshot.loot.flatMap((entry) =>
         entry.type === "gear" ? [entry.item.id as string] : []
@@ -889,8 +899,11 @@ describe("Run loot — lists and whole-run result", () => {
 })
 
 describe("Run loot — result with many items", () => {
-  // Enough chests for well over 15 items (a chest spills 2-3).
-  const CHEST_COUNT = 8
+  // Enough chests for 16 items (more than 15) (feature 013: a developer chest holds exactly one item).
+  // The run's chest pool holds 10 chests at once, so they are opened in two rounds of 8.
+  const CHEST_ROUND_SIZE = 8
+  const CHEST_ROUNDS = 2
+  const CHEST_COUNT = CHEST_ROUND_SIZE * CHEST_ROUNDS
   const MANY_ITEMS = 15
   const CHEST_SPACING_PX = 4
 
@@ -908,21 +921,24 @@ describe("Run loot — result with many items", () => {
       cy.visit("/")
       cy.get('[data-testid="home-root"]').should("be.visible")
       cy.startRun({ heroId: "warrior" })
+      cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
 
       // The result screen shows what the server granted for the run's claims, so the items come
-      // from chests (claimed normally): all of them are opened at once next to the hero.
+      // from chests (claimed normally): they are opened in two rounds next to the hero.
       cy.answerLevelUpIfOpen()
-      cy.window().then((win) => {
-        for (let chestIndex = 0; chestIndex < CHEST_COUNT; chestIndex++) {
-          getBridge(win).emit("cmd:debug-spawn-loot", {
-            kind: "chest",
-            dx: chestIndex * CHEST_SPACING_PX,
-            dy: 0,
-          })
-        }
-      })
-      // A spawn that a pause swallowed would leave a chest claim missing and fail here, loudly.
-      waitForChestClaims(claimSpy, CHEST_COUNT)
+      for (let round = 1; round <= CHEST_ROUNDS; round++) {
+        cy.window().then((win) => {
+          for (let chestIndex = 0; chestIndex < CHEST_ROUND_SIZE; chestIndex++) {
+            getBridge(win).emit("cmd:debug-spawn-loot", {
+              kind: "chest",
+              dx: chestIndex * CHEST_SPACING_PX,
+              dy: 0,
+            })
+          }
+        })
+        // A spawn that a pause swallowed would leave a chest claim missing and fail here, loudly.
+        waitForChestClaims(claimSpy, CHEST_ROUND_SIZE * round)
+      }
       cy.then(() => {
         const granted = chestClaims(claimSpy).flatMap((claim) => claim.response.items)
         expect(granted.length, "items the chest claims granted").to.be.greaterThan(MANY_ITEMS)
@@ -951,5 +967,50 @@ describe("Run loot — result with many items", () => {
       })
       cy.get('[data-testid="run-result-return"]').scrollIntoView().should("be.visible")
     })
+  })
+})
+
+// Feature 012 T019 (US3 AC4): a scroll on the ground is claimed once, its rank comes from the seed,
+// and the result lists it under that rank.
+describe("Run loot — scroll drop", () => {
+  beforeEach(() => {
+    cy.newGuestSession()
+  })
+
+  it("collects a spawned scroll once and lists it by rank in the run result", () => {
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
+
+    cy.spawnLoot("scroll", 0, 0)
+    // The rank is the seed's, so wait for exactly one scroll of any rank.
+    waitForPlayerState(
+      (state) =>
+        Object.entries(state.materials).reduce(
+          (total, [material, count]) =>
+            material.startsWith("scroll_") ? total + (count ?? 0) : total,
+          0
+        ) === 1,
+      "one scroll of some rank"
+    )
+
+    cy.get('[data-testid="hud-pause"]').click()
+    let ended: Promise<BridgeEventMap["run:ended"]>
+    cy.window().then((win) => {
+      ended = new Promise((resolve) => {
+        getBridge(win).once("run:ended", resolve)
+      })
+    })
+    cy.get('[data-testid="pause-surrender"]').click()
+    cy.then(() =>
+      cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
+        timeout: RUN_ENDED_TIMEOUT_MS,
+      })
+    )
+
+    cy.get('[data-testid^="result-scroll-"]').should("have.length", 1).and("contain.text", "scroll ×1")
+    cy.get('[data-testid="run-result-return"]').click()
+    cy.get('[data-testid="home-root"]').should("be.visible")
   })
 })

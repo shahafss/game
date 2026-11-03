@@ -2,7 +2,7 @@
  * Upgrades to +15 E2E (feature 010, T016; SC-001, FR-005, FR-009, FR-015).
  * Against the real server (DEV_TOOLS=1), proves the seams unit tests cannot:
  *  - the Blacksmith anvil shows the +11 attempt of a +10 item as the spec table says (1,750 gold,
- *    14 diamonds, 1 rare scroll, "Success 40%", 30% chance of level -1), and one attempt charges
+ *    14 diamonds, 3 scrolls of the item's rank, "Success 40%", 30% chance of level -1), and one attempt charges
  *    exactly that whatever the outcome, with the item ending at +9, +10 or +11;
  *  - without any material the Upgrade button is disabled and the anvil names what is missing;
  *  - five +11 class pieces make the Warrior's paper doll show the +11 aura, and taking one away
@@ -17,10 +17,12 @@
  */
 
 import type { ItemId } from "../../src/types/ids"
+import { waitForPlayerState } from "../support/server"
 
 const PLUS_ELEVEN_GOLD = 1750
 const PLUS_ELEVEN_DIAMONDS = 14
-const PLUS_ELEVEN_SCROLLS = 1
+// Feature 012 FR-003: the +10 -> +11 step costs 3 scrolls of the item's rank.
+const PLUS_ELEVEN_SCROLLS = 3
 
 const START_GOLD = 20000
 const START_DIAMONDS = 200
@@ -58,7 +60,7 @@ describe("Upgrades to +15", () => {
     cy.devGrant({
       gold: START_GOLD,
       diamonds: START_DIAMONDS,
-      rareScrolls: START_SCROLLS,
+      materials: { scroll_low: START_SCROLLS },
       items: [{ baseId: "dex_sword", rarity: "common", level: 10 }],
     })
     openAnvilWithOnlyItem()
@@ -78,14 +80,18 @@ describe("Upgrades to +15", () => {
 
     cy.get('[data-testid="upgrade-button"]').should("not.be.disabled").click()
 
-    // The scroll pill drops by one whatever the outcome; then the server state is exact.
-    cy.get('[data-testid="currency-rare-scrolls"]')
-      .first()
-      .should("contain.text", String(START_SCROLLS - PLUS_ELEVEN_SCROLLS))
+    // Feature 012 T006: the scroll pill is gone, so wait for the server state to show the spend
+    // (whatever the outcome); then the state is exact.
+    waitForPlayerState(
+      (state) => (state.materials.scroll_low ?? 0) === START_SCROLLS - PLUS_ELEVEN_SCROLLS,
+      "three Low scrolls spent"
+    )
     cy.playerState().then((state) => {
       expect(state.gold, "gold").to.equal(START_GOLD - PLUS_ELEVEN_GOLD)
       expect(state.diamonds, "diamonds").to.equal(START_DIAMONDS - PLUS_ELEVEN_DIAMONDS)
-      expect(state.rareScrolls, "rare scrolls").to.equal(START_SCROLLS - PLUS_ELEVEN_SCROLLS)
+      expect(state.materials.scroll_low, "Low scrolls").to.equal(
+        START_SCROLLS - PLUS_ELEVEN_SCROLLS
+      )
       expect(state.inventory).to.have.length(1)
       expect(state.inventory[0].level, "item level").to.be.oneOf([9, 10, 11])
     })
@@ -100,7 +106,7 @@ describe("Upgrades to +15", () => {
     cy.get('[data-testid="anvil-missing"]')
       .should("contain.text", "more gold")
       .and("contain.text", "more diamonds")
-      .and("contain.text", "more rare scroll")
+      .and("contain.text", "more Low scroll")
   })
 
   it("shows the +11 hero aura only while all five class pieces are +11", () => {
@@ -149,6 +155,9 @@ interface FilterHostProbe {
 
 interface HeroProbe {
   weaponSprite: FilterHostProbe
+  // Feature 017 (R17): the weapon's base scale (the weapon type's heightPx / 256, a getter on
+  // Player) replaces the old fixed WEAPON_SPRITE_SCALE; the weapon Glow undoes it.
+  weaponBaseScale: number
   armorContainer: FilterHostProbe
 }
 
@@ -162,7 +171,6 @@ interface GameProbe {
 }
 
 const GLOW_DISTANCE_PX = 10
-const WEAPON_SPRITE_SCALE = 0.3
 const GLOW_PADDING_FUDGE = 1.5
 // The filter area may be at most this share of the canvas width: far from a full-screen pass.
 const MAX_CANVAS_SHARE = 1 / 3
@@ -237,7 +245,7 @@ describe("Hero item outline in a run", () => {
 
       // The area is the object plus padding: the glow reaches `distance` pixels (times the
       // Glow scale) past the edge on each side. The weapon's scale undoes its sprite scale.
-      const weaponPadding = GLOW_DISTANCE_PX / WEAPON_SPRITE_SCALE
+      const weaponPadding = GLOW_DISTANCE_PX / hero.weaponBaseScale
       const armorPadding = GLOW_DISTANCE_PX
       expect(weaponArea.width, "weapon area width").to.be.at.most(
         (hero.weaponSprite.width + 2 * weaponPadding) * GLOW_PADDING_FUDGE
@@ -251,13 +259,11 @@ describe("Hero item outline in a run", () => {
       expect(armorArea.height, "armor area height").to.be.at.most(
         (hero.armorContainer.height + 2 * armorPadding) * GLOW_PADDING_FUDGE
       )
-      // The weapon filter works in the PNG's own pixels (256 px frame, drawn at 0.3), so compare
-      // what it covers on screen.
+      // The weapon filter works in the weapon PNG's own pixels (drawn at weaponBaseScale), so
+      // compare what it covers on screen.
       expect(weaponArea.width, "weapon area is below the canvas").to.be.below(canvasWidth)
-      expect(weaponArea.width * WEAPON_SPRITE_SCALE, "weapon area on screen").to.be.below(maxArea)
-      expect(weaponArea.height * WEAPON_SPRITE_SCALE, "weapon area on screen").to.be.below(
-        maxArea
-      )
+      expect(weaponArea.width * hero.weaponBaseScale, "weapon area on screen").to.be.below(maxArea)
+      expect(weaponArea.height * hero.weaponBaseScale, "weapon area on screen").to.be.below(maxArea)
       expect(armorArea.width, "armor area is far below the canvas").to.be.below(maxArea)
       expect(armorArea.height, "armor area is far below the canvas").to.be.below(maxArea)
     })

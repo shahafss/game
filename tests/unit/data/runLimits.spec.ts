@@ -1,395 +1,731 @@
 import { describe, expect, it } from "vitest"
 import {
-  bossesInWave,
-  isEliteClaimWave,
-  maxEliteDrops,
+  maxBossChests,
   maxGearDrops,
-  maxPurityDrops,
-  maxStoneDrops,
   maxKillGold,
-  minMsForVictory,
-  minMsToReachWave,
-  spawnTimeMs,
+  maxMiniChests,
+  maxPurityDrops,
+  maxRegularKillsBy,
+  maxScrollDrops,
+  maxStageTimeFor,
+  maxStoneDrops,
 } from "@/data/runLimits"
-import { GEAR_DROP_CHANCE_ELITE, GEAR_DROP_CHANCE_REGULAR, goldForKill } from "@/data/loot.rules"
+import { gearDropChance, goldForKill } from "@/data/loot.rules"
 import { createRunRandom } from "@/data/runRandom"
-import { STAGES } from "@/data/stages.config"
 import {
-  BREAK_DURATION_MS,
-  ENEMY_ARCHETYPE_STATS,
-  MAX_BATCH,
-  effectiveWaveDefinition,
-} from "@/data/waves.config"
-import type { EnemyArchetype, WaveComposition } from "@/data/waves.config"
+  chestMaterialChance,
+  materialBudget,
+  materialDropChance,
+  materialDropScales,
+  miniChestMaterialChance,
+} from "@/data/materialDrops.rules"
+import { bossTimesMs, stageLengthMs, stageNumberOf } from "@/data/stages.config"
+import { ENEMY_ARCHETYPE_STATS, goldTimeScale } from "@/data/enemies.config"
+import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
+import {
+  compositionAt,
+  pickArchetype,
+  scheduledSpawnsBy,
+  slotsPerDraw,
+  spawnRateAt,
+  swarmerGroupSize,
+} from "@/data/spawnSchedule.rules"
+import { gearChanceShare } from "@/data/enemyBehaviour.rules"
+import { SPLITTER_COPIES } from "@/data/enemyTypes.config"
+import type { CompositionEntry } from "@/data/spawnSchedule.rules"
+import { eventEnemiesBy, miniBossesBy, stageTimeline } from "@/data/timeline.rules"
+import { bossesReachedBy } from "@/data/stages.config"
 import { toStageId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
+import type { DropMaterialKind } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
-// Feature 007 T010 (research R5): the plausibility limits the server checks claims and end reports
-// against. The exact values below were derived by hand from the wave rules (a separate script
-// re-deriving the formulas, not this module).
+// Feature 015 T011 (research R7; FR-035-FR-038): "feature 015: waves replaced by stage time". This
+// file replaces the wave-based run limits tests (reason, FR-049): spawnTimeMs, minMsToReachWave,
+// minMsForVictory, maxEliteDrops, isEliteClaimWave, bossesInWave and bossesUpToWave are removed
+// with their subjects. Their successors: maxStageTimeFor (the duration rule), maxRegularKillsBy
+// (spawnTimeMs / minMsToReachWave), maxMiniChests (maxEliteDrops / isEliteClaimWave) and
+// maxBossChests (bossesInWave / bossesUpToWave). The maxKillGold, gear and material limit cases
+// are rewritten on stage time, and the SC-003 property test plays timed runs.
 
 const STAGE_1 = toStageId("stage_1")
-const STAGE_3 = toStageId("stage_3")
+const STAGE_20 = toStageId("stage_20")
+const STAGE_50 = toStageId("stage_50")
+const KINDS: DropMaterialKind[] = ["scroll", "stone", "purity"]
+const DIFFICULTIES: Difficulty[] = ["normal", "hard"]
+const FULL_RUN_CONFIGS: [StageId, Difficulty][] = [STAGE_1, STAGE_20, STAGE_50].flatMap((stageId) =>
+  DIFFICULTIES.map((difficulty): [StageId, Difficulty] => [stageId, difficulty])
+)
+const LENGTH = stageLengthMs(1)
 
-describe("spawnTimeMs", () => {
-  it.each<[number, Difficulty, number]>([
-    // wave 1: 26 enemies in batches of 5 = 6 ticks at 775 ms
-    [1, "normal", 4650],
-    [5, "normal", 6075],
-    // a boss wave has no spawn interval
-    [10, "normal", 0],
-    // hard wave 1: 130 enemies = 26 ticks at 310 ms
-    [1, "hard", 8060],
-    [5, "hard", 11070],
-    // hard boss wave: 5 bosses in one tick at the 60 ms minimum
-    [10, "hard", 60],
-  ])("wave %i on %s takes %i ms", (wave, difficulty, expected) => {
-    expect(spawnTimeMs(wave, difficulty)).toBe(expected)
+const materialLimit = {
+  scroll: maxScrollDrops,
+  stone: maxStoneDrops,
+  purity: maxPurityDrops,
+} as const
+
+describe("maxStageTimeFor", () => {
+  it("is elapsed x 1.02 + 3 s", () => {
+    expect(maxStageTimeFor(60_000)).toBe(64_200)
+    expect(maxStageTimeFor(0)).toBe(3_000)
+    expect(maxStageTimeFor(900_000)).toBeCloseTo(921_000, 6)
   })
 
-  it("is ceil(quantity / batch) times the interval, from the effective definition", () => {
-    for (const difficulty of ["normal", "hard"] as const) {
-      for (let wave = 1; wave <= 30; wave++) {
-        const definition = effectiveWaveDefinition(wave, difficulty)
-        expect(spawnTimeMs(wave, difficulty)).toBe(
-          Math.ceil(definition.quantity / MAX_BATCH) * definition.spawnIntervalMs
+  it("is strictly increasing in the elapsed time", () => {
+    expect(maxStageTimeFor(1_001)).toBeGreaterThan(maxStageTimeFor(1_000))
+  })
+})
+
+describe("maxRegularKillsBy", () => {
+  it("is the scheduled spawns plus the events' enemies", () => {
+    expect(maxRegularKillsBy(1, "normal", 75_000)).toBe(scheduledSpawnsBy(1, "normal", 75_000) + 24)
+    for (const difficulty of DIFFICULTIES) {
+      for (const t of [0, 60_000, 450_000, LENGTH]) {
+        expect(maxRegularKillsBy(20, difficulty, t)).toBe(
+          scheduledSpawnsBy(20, difficulty, t) + eventEnemiesBy(20, difficulty, t)
         )
       }
     }
   })
-})
 
-describe("minMsToReachWave", () => {
-  it("is 0 on wave 1", () => {
-    expect(minMsToReachWave(STAGE_1, "normal", 1)).toBe(0)
-    expect(minMsToReachWave(STAGE_1, "hard", 1)).toBe(0)
-  })
-
-  it.each<[StageId, Difficulty, number, number]>([
-    // 0.8 * (spawn time of every earlier wave + a 3 s break each)
-    [STAGE_1, "normal", 2, 6120],
-    [STAGE_1, "normal", 5, 27200],
-    [STAGE_1, "normal", 10, 70420],
-    [STAGE_1, "hard", 2, 8848],
-    [STAGE_1, "hard", 10, 113976],
-    [STAGE_3, "normal", 20, 160340],
-    [STAGE_3, "hard", 20, 266928],
-  ])("%s %s wave %i: %i ms", (stageId, difficulty, wave, expected) => {
-    expect(minMsToReachWave(stageId, difficulty, wave)).toBeCloseTo(expected, 6)
-  })
-
-  it("equals 0.8 times the sum of earlier waves' spawn time and break", () => {
-    let sum = 0
-    for (let wave = 1; wave < 12; wave++) sum += spawnTimeMs(wave, "normal") + BREAK_DURATION_MS
-    expect(minMsToReachWave(STAGE_3, "normal", 12)).toBeCloseTo(0.8 * sum, 6)
+  it("never falls with time and is 0 at the start", () => {
+    expect(maxRegularKillsBy(1, "normal", 0)).toBe(0)
+    let previous = 0
+    for (let t = 0; t <= LENGTH; t += 1_000) {
+      const kills = maxRegularKillsBy(50, "hard", t)
+      expect(kills).toBeGreaterThanOrEqual(previous)
+      previous = kills
+    }
   })
 })
 
-describe("minMsForVictory", () => {
-  it.each<[StageId, Difficulty, number]>([
-    [STAGE_1, "normal", 70420], // the last wave is a boss wave with no spawn time
-    [STAGE_1, "hard", 114024], // + 0.8 * 60
-    [STAGE_3, "normal", 160340],
-    [STAGE_3, "hard", 266976],
-  ])("%s %s: %i ms", (stageId, difficulty, expected) => {
-    expect(minMsForVictory(stageId, difficulty)).toBeCloseTo(expected, 6)
-  })
+/**
+ * Feature 016 T014 (research R9, R11): the gold one slot can give at stage time `t`, at best. A
+ * splitter slot is a family: the parent gives nothing and its copies give 6 in all (2 each), so the
+ * family is worth the sum of its copies' kills. A swarmer slot is a kill of 0 gold.
+ */
+const goldOfSlot = (archetype: RegularArchetype, stageNumber: number, t: number): number =>
+  archetype === "splitter"
+    ? SPLITTER_COPIES * goldForKill(ENEMY_ARCHETYPE_STATS.splitterCopy.goldValue, stageNumber, t)
+    : goldForKill(ENEMY_ARCHETYPE_STATS[archetype].goldValue, stageNumber, t)
 
-  it("is the time to reach the last wave plus 0.8 of its spawn time", () => {
-    for (const stage of STAGES) {
-      for (const difficulty of ["normal", "hard"] as const) {
-        expect(minMsForVictory(stage.id, difficulty)).toBeCloseTo(
-          minMsToReachWave(stage.id, difficulty, stage.waveCount) +
-            0.8 * spawnTimeMs(stage.waveCount, difficulty),
-          6
+const bestGoldPerSlot = (stageNumber: number, t: number): number =>
+  Math.max(
+    ...compositionAt(stageNumber, t).map((entry) => goldOfSlot(entry.archetype, stageNumber, t))
+  )
+
+describe("maxKillGold", () => {
+  /** The gold of a run that kills every scheduled enemy at its spawn time, with the best value. */
+  const honestGold = (stageId: StageId, difficulty: Difficulty, upTo: number): number => {
+    const stageNumber = stageNumberOf(stageId)
+    let gold = 0
+    for (let second = 0; second * 1_000 < upTo; second++) {
+      const from = second * 1_000
+      const to = Math.min(from + 1_000, upTo)
+      const spawned =
+        scheduledSpawnsBy(stageNumber, difficulty, to) -
+        scheduledSpawnsBy(stageNumber, difficulty, from)
+      gold += spawned * bestGoldPerSlot(stageNumber, to)
+    }
+    for (const event of stageTimeline(stageNumber, difficulty)) {
+      if (event.startMs > upTo) break
+      gold +=
+        event.kind === "miniBoss"
+          ? goldForKill(ENEMY_ARCHETYPE_STATS.elite.goldValue, stageNumber, event.startMs)
+          : event.count * bestGoldPerSlot(stageNumber, event.startMs)
+    }
+    for (const bossTime of bossTimesMs(stageNumber)) {
+      if (bossTime <= upTo) {
+        gold += goldForKill(ENEMY_ARCHETYPE_STATS.boss.goldValue, stageNumber, bossTime)
+      }
+    }
+    return gold
+  }
+
+  it.each(FULL_RUN_CONFIGS)(
+    "%s on %s is at least the honest gold at every minute",
+    (stageId, difficulty) => {
+      for (let minute = 1; minute <= 15; minute++) {
+        expect(maxKillGold(stageId, difficulty, minute * 60_000)).toBeGreaterThanOrEqual(
+          honestGold(stageId, difficulty, minute * 60_000)
         )
       }
+    }
+  )
+
+  it("is monotone in t", () => {
+    for (const [stageId, difficulty] of FULL_RUN_CONFIGS) {
+      let previous = 0
+      for (let t = 0; t <= LENGTH; t += 5_000) {
+        const gold = maxKillGold(stageId, difficulty, t)
+        expect(gold).toBeGreaterThanOrEqual(previous)
+        previous = gold
+      }
+    }
+  })
+
+  it("counts a boss's gold from its boss time and grows with the stage's count multiplier", () => {
+    const justBefore = maxKillGold(STAGE_1, "normal", 299_999)
+    const atBoss = maxKillGold(STAGE_1, "normal", 300_000)
+    expect(atBoss - justBefore).toBeGreaterThan(ENEMY_ARCHETYPE_STATS.boss.goldValue)
+    expect(maxKillGold(STAGE_50, "normal", LENGTH)).toBeGreaterThan(
+      maxKillGold(STAGE_1, "normal", LENGTH)
+    )
+    expect(maxKillGold(STAGE_1, "hard", LENGTH)).toBeGreaterThan(
+      maxKillGold(STAGE_1, "normal", LENGTH)
+    )
+  })
+
+  it("throws for an unknown stage", () => {
+    expect(() => maxKillGold(toStageId("stage_99"), "normal", 1_000)).toThrow()
+  })
+})
+
+describe("maxBossChests and maxMiniChests", () => {
+  it("opens a boss chest at each boss time", () => {
+    expect(maxBossChests(STAGE_1, 0)).toBe(0)
+    expect(maxBossChests(STAGE_1, 299_999)).toBe(0)
+    expect(maxBossChests(STAGE_1, 300_000)).toBe(1)
+    expect(maxBossChests(STAGE_1, 599_999)).toBe(1)
+    expect(maxBossChests(STAGE_1, 600_000)).toBe(2)
+    expect(maxBossChests(STAGE_1, 900_000)).toBe(3)
+    expect(maxBossChests(STAGE_50, 900_000)).toBe(3)
+  })
+
+  it("opens a small chest at each mini-boss start", () => {
+    expect(maxMiniChests(STAGE_1, "normal", 0)).toBe(0)
+    expect(maxMiniChests(STAGE_1, "normal", 59_999)).toBe(0)
+    expect(maxMiniChests(STAGE_1, "normal", 60_000)).toBe(1)
+    for (const [stageId, difficulty] of FULL_RUN_CONFIGS) {
+      const stageNumber = stageNumberOf(stageId)
+      expect(maxMiniChests(stageId, difficulty, LENGTH)).toBe(
+        miniBossesBy(stageNumber, difficulty, LENGTH)
+      )
     }
   })
 
   it("throws for an unknown stage", () => {
-    expect(() => minMsForVictory(toStageId("stage_99"), "normal")).toThrow()
+    expect(() => maxBossChests(toStageId("stage_99"), 1_000)).toThrow()
+    expect(() => maxMiniChests(toStageId("stage_99"), "normal", 1_000)).toThrow()
   })
 })
 
-describe("maxKillGold", () => {
-  it.each<[StageId, Difficulty, number, number]>([
-    [STAGE_1, "normal", 1, 32.5], // 26 * 1 * 1.25
-    [STAGE_1, "normal", 5, 1594.889344],
-    [STAGE_1, "normal", 10, 4265.5278315820815],
-    [STAGE_1, "hard", 1, 162.5],
-    [STAGE_1, "hard", 10, 21327.639157910413],
-    [STAGE_3, "normal", 20, 25503.736010849843],
-    [STAGE_3, "hard", 20, 127518.68005424924],
-  ])("%s %s wave %i: %f", (stageId, difficulty, wave, expected) => {
-    expect(maxKillGold(stageId, difficulty, wave)).toBeCloseTo(expected, 6)
+/**
+ * The mean and variance of the drops of an honest full run, from the model itself: every scheduled
+ * enemy and event enemy, each at its own spawn second and type.
+ */
+const honestMoments = (
+  stageId: StageId,
+  difficulty: Difficulty,
+  chanceOf: (archetype: EnemyArchetype, t: number) => number
+): { mean: number; variance: number } => {
+  const stageNumber = stageNumberOf(stageId)
+  let mean = 0
+  let variance = 0
+  // `isStream`: a stream draw fills `slotsPerDraw` slots, so the slots split by weight x slots;
+  // an event draws one enemy at a time. A splitter slot is a family: the parent rolls nothing and
+  // its 3 copies roll as splitterCopy (research R9, R10).
+  const add = (
+    count: number,
+    composition: readonly { archetype: EnemyArchetype; weight: number }[],
+    t: number,
+    isStream: boolean
+  ) => {
+    const slotWeightOf = (entry: { archetype: EnemyArchetype; weight: number }): number =>
+      isStream ? entry.weight * slotsPerDraw(entry.archetype as RegularArchetype) : entry.weight
+    const totalWeight = composition.reduce((sum, entry) => sum + slotWeightOf(entry), 0)
+    for (const entry of composition) {
+      const isFamily = entry.archetype === "splitter"
+      const rollingArchetype: EnemyArchetype = isFamily ? "splitterCopy" : entry.archetype
+      const chance = chanceOf(rollingArchetype, t)
+      const kills = ((count * slotWeightOf(entry)) / totalWeight) * (isFamily ? SPLITTER_COPIES : 1)
+      mean += kills * chance
+      variance += kills * chance * (1 - chance)
+    }
+  }
+  for (let second = 0; second * 1_000 < LENGTH; second++) {
+    const from = second * 1_000
+    const to = from + 1_000
+    add(
+      scheduledSpawnsBy(stageNumber, difficulty, to) -
+        scheduledSpawnsBy(stageNumber, difficulty, from),
+      compositionAt(stageNumber, from + 500),
+      from + 500,
+      true
+    )
+  }
+  for (const event of stageTimeline(stageNumber, difficulty)) {
+    if (event.kind === "miniBoss") continue
+    add(
+      event.count,
+      event.archetype === "mix"
+        ? compositionAt(stageNumber, event.startMs)
+        : [{ archetype: event.archetype as EnemyArchetype, weight: 1 }],
+      event.startMs,
+      false
+    )
+  }
+  return { mean, variance }
+}
+
+describe("maxGearDrops", () => {
+  it.each(FULL_RUN_CONFIGS)(
+    "%s on %s is at least the honest mean + 4 deviations",
+    (stageId, difficulty) => {
+      const stageNumber = stageNumberOf(stageId)
+      const chance = gearDropChance(false, difficulty, stageNumber)
+      const { mean, variance } = honestMoments(
+        stageId,
+        difficulty,
+        (archetype) => chance * gearChanceShare(archetype)
+      )
+      expect(maxGearDrops(stageId, difficulty, LENGTH)).toBeGreaterThanOrEqual(
+        mean + 4 * Math.sqrt(variance)
+      )
+    }
+  )
+
+  it("uses the hard gear chance factor of the stage and counts the kills of the schedule", () => {
+    const kills = maxRegularKillsBy(20, "hard", LENGTH)
+    const chance = gearDropChance(false, "hard", 20)
+    const expected = kills * chance + 4 * Math.sqrt(kills * chance * (1 - chance)) + 3
+    expect(maxGearDrops(STAGE_20, "hard", LENGTH)).toBeCloseTo(expected, 9)
   })
 
-  it("grows with the wave", () => {
-    expect(maxKillGold(STAGE_3, "normal", 11)).toBeGreaterThan(maxKillGold(STAGE_3, "normal", 10))
+  it("has a flat allowance at the start and never falls with time", () => {
+    expect(maxGearDrops(STAGE_1, "normal", 0)).toBe(3)
+    let previous = 0
+    for (let t = 0; t <= LENGTH; t += 30_000) {
+      const value = maxGearDrops(STAGE_50, "normal", t)
+      expect(value).toBeGreaterThanOrEqual(previous)
+      previous = value
+    }
   })
 })
 
-describe("maxGearDrops and maxEliteDrops", () => {
-  it.each<[StageId, Difficulty, number, number]>([
-    [STAGE_1, "normal", 1, 5.289384143034532],
-    [STAGE_1, "normal", 10, 15.767894471695607],
-    [STAGE_1, "hard", 1, 8.837840896285368],
-    [STAGE_1, "hard", 10, 43.73882018748107],
-    [STAGE_3, "normal", 20, 32.04469805650151],
-    [STAGE_3, "hard", 20, 106.91736075754636],
-  ])("gear %s %s wave %i: %f", (stageId, difficulty, wave, expected) => {
-    expect(maxGearDrops(stageId, difficulty, wave)).toBeCloseTo(expected, 6)
+describe("maxScrollDrops, maxStoneDrops and maxPurityDrops", () => {
+  for (const kind of KINDS) {
+    it.each(FULL_RUN_CONFIGS)(
+      `${kind}, %s on %s: at least the honest mean + 4 deviations`,
+      (stageId, difficulty) => {
+        const stageNumber = stageNumberOf(stageId)
+        const scales = materialDropScales(stageNumber, difficulty, 1)
+        const { mean, variance } = honestMoments(stageId, difficulty, (archetype, t) =>
+          materialDropChance(scales, kind, archetype, t, stageNumber)
+        )
+        expect(materialLimit[kind](stageId, difficulty, LENGTH, 1)).toBeGreaterThanOrEqual(
+          mean + 4 * Math.sqrt(variance)
+        )
+      }
+    )
+
+    it(`${kind}: factor 0.1 lowers the mean part tenfold`, () => {
+      const full = materialLimit[kind](STAGE_20, "normal", LENGTH, 1)
+      const tenth = materialLimit[kind](STAGE_20, "normal", LENGTH, 0.1)
+      expect(tenth).toBeLessThan(full)
+      // The deviation part falls with the square root, so the part above the allowance falls by
+      // at most 1 / sqrt(10).
+      expect(tenth - 3).toBeLessThanOrEqual((full - 3) * 0.32)
+    })
+  }
+
+  it("has a Purity limit lower than the stone limit, and a stone limit lower than the scroll limit", () => {
+    for (const t of [60_000, 450_000, LENGTH]) {
+      expect(maxPurityDrops(STAGE_20, "normal", t, 1)).toBeLessThan(
+        maxStoneDrops(STAGE_20, "normal", t, 1)
+      )
+      expect(maxStoneDrops(STAGE_20, "normal", t, 1)).toBeLessThan(
+        maxScrollDrops(STAGE_20, "normal", t, 1)
+      )
+    }
   })
 
-  it.each<[StageId, Difficulty, number, number]>([
-    // no elite wave yet: only the +3 allowance
-    [STAGE_1, "normal", 4, 3],
-    [STAGE_1, "normal", 5, 10.632114294781145],
-    [STAGE_1, "hard", 5, 25.731987021303937],
-    [STAGE_3, "normal", 20, 19.439818911831342],
-    [STAGE_3, "hard", 20, 57.72611077089287],
-  ])("elite %s %s wave %i: %f", (stageId, difficulty, wave, expected) => {
-    expect(maxEliteDrops(stageId, difficulty, wave)).toBeCloseTo(expected, 6)
-  })
-
-  it("never counts boss waves as kills for regular drops", () => {
-    // wave 10 is a boss wave: no extra non-boss kills over wave 9
-    expect(maxGearDrops(STAGE_1, "normal", 10)).toBe(maxGearDrops(STAGE_1, "normal", 9))
+  it("grows with time and has a flat allowance at the start", () => {
+    for (const kind of KINDS) {
+      let previous = 0
+      for (let t = 0; t <= LENGTH; t += 30_000) {
+        const value = materialLimit[kind](STAGE_20, "normal", t, 1)
+        expect(value).toBeGreaterThanOrEqual(previous)
+        previous = value
+      }
+      expect(materialLimit[kind](STAGE_1, "normal", 0, 1)).toBe(3)
+    }
   })
 })
 
-describe("isEliteClaimWave", () => {
-  it.each<[number, boolean]>([
-    [1, false],
-    [4, false],
-    [5, true],
-    [10, false], // a boss wave
-    [15, true],
-    [20, false],
-    [25, true],
-  ])("wave %i: %s", (wave, expected) => {
-    expect(isEliteClaimWave(wave)).toBe(expected)
-  })
-})
+// ─── Worst-case run (feature 016 T018; research R11; FR-018; US3 AS5, AS6; SC-005) ────────────
 
-describe("bossesInWave", () => {
-  it.each<[number, Difficulty, number]>([
-    [10, "normal", 1],
-    [10, "hard", 5],
-    [20, "normal", 1],
-    [9, "normal", 0],
-    [9, "hard", 0],
-    [5, "hard", 0],
-  ])("wave %i on %s has %i bosses", (wave, difficulty, expected) => {
-    expect(bossesInWave(wave, difficulty)).toBe(expected)
+const WORST_CASE_STAGES = [1, 9, 16, 17, 18, 19, 30, 50]
+const RUN_AHEAD_SLOTS = 11
+const MS_PER_MINUTE = 60_000
+const SIGMA = 4
+
+/**
+ * The highest-gold type of the mix at `slotTime`; a splitter family wins a tie with a single type.
+ * Returns the type and the gold one slot of it gives, with per-copy rounding.
+ */
+const bestSlot = (
+  stageNumber: number,
+  slotTime: number
+): { archetype: RegularArchetype; gold: number; hasSplitter: boolean } => {
+  const composition = compositionAt(stageNumber, slotTime)
+  let best = composition[0].archetype
+  let bestGold = goldOfSlot(best, stageNumber, slotTime)
+  for (const entry of composition) {
+    const gold = goldOfSlot(entry.archetype, stageNumber, slotTime)
+    if (gold > bestGold || (gold === bestGold && entry.archetype === "splitter")) {
+      best = entry.archetype
+      bestGold = gold
+    }
+  }
+  return {
+    archetype: best,
+    gold: bestGold,
+    hasSplitter: composition.some((entry) => entry.archetype === "splitter"),
+  }
+}
+
+describe("worst-case run: the highest-gold mix stays within the limits (feature 016 T018)", () => {
+  const configs = WORST_CASE_STAGES.flatMap((stageNumber) =>
+    DIFFICULTIES.map((difficulty): [number, Difficulty] => [stageNumber, difficulty])
+  )
+
+  // Two worst cases: every slot is the mix's highest-gold type (rounding can put a shieldbearer
+  // above a splitter family, e.g. 7 against 6 on stages 17 and 18), or every slot is a splitter
+  // family wherever the splitter is in the mix (US3 AS5: the most drop rolls per slot).
+  const scenarios = ["highest-gold", "splitter wherever featured"] as const
+  const runs = scenarios.flatMap((scenario) =>
+    configs.map(([stageNumber, difficulty]): [string, number, Difficulty] => [
+      scenario,
+      stageNumber,
+      difficulty,
+    ])
+  )
+
+  it.each(runs)(
+    "%s: stage %i on %s, at every whole minute",
+    (scenario, stageNumber, difficulty) => {
+      const slotArchetype = (slot: ReturnType<typeof bestSlot>): RegularArchetype =>
+        scenario === "splitter wherever featured" && slot.hasSplitter ? "splitter" : slot.archetype
+      const stageId = toStageId(`stage_${stageNumber}`)
+      const scales = materialDropScales(stageNumber, difficulty, 1)
+      const gearChance = gearDropChance(false, difficulty, stageNumber)
+      const timeline = stageTimeline(stageNumber, difficulty)
+      let gold = 0
+      const moments: Record<"gear" | DropMaterialKind, { mean: number; variance: number }> = {
+        gear: { mean: 0, variance: 0 },
+        scroll: { mean: 0, variance: 0 },
+        stone: { mean: 0, variance: 0 },
+        purity: { mean: 0, variance: 0 },
+      }
+      const addKills = (
+        kills: number,
+        archetype: EnemyArchetype,
+        stageTimeMs: number,
+        into: typeof moments
+      ): void => {
+        const chances: Record<"gear" | DropMaterialKind, number> = {
+          gear: gearChance * gearChanceShare(archetype),
+          scroll: materialDropChance(scales, "scroll", archetype, stageTimeMs, stageNumber),
+          stone: materialDropChance(scales, "stone", archetype, stageTimeMs, stageNumber),
+          purity: materialDropChance(scales, "purity", archetype, stageTimeMs, stageNumber),
+        }
+        for (const kind of ["gear", ...KINDS] as const) {
+          into[kind].mean += kills * chances[kind]
+          into[kind].variance += kills * chances[kind] * (1 - chances[kind])
+        }
+      }
+      // A slot of the best type: a splitter slot is a family of 3 copies that all die.
+      const addSlots = (slots: number, archetype: RegularArchetype, stageTimeMs: number): void => {
+        if (archetype === "splitter") {
+          gold += slots * goldOfSlot(archetype, stageNumber, stageTimeMs)
+          addKills(slots * SPLITTER_COPIES, "splitterCopy", stageTimeMs, moments)
+        } else {
+          gold += slots * goldOfSlot(archetype, stageNumber, stageTimeMs)
+          addKills(slots, archetype, stageTimeMs, moments)
+        }
+      }
+      let eventIndex = 0
+      for (let second = 0; second * 1_000 < LENGTH; second++) {
+        const from = second * 1_000
+        const to = from + 1_000
+        const slotTime = from + 500
+        const best = bestSlot(stageNumber, slotTime)
+        addSlots(
+          scheduledSpawnsBy(stageNumber, difficulty, to) -
+            scheduledSpawnsBy(stageNumber, difficulty, from),
+          slotArchetype(best),
+          slotTime
+        )
+        while (eventIndex < timeline.length && timeline[eventIndex].startMs < to) {
+          const event = timeline[eventIndex++]
+          if (event.kind === "miniBoss") {
+            gold += goldForKill(ENEMY_ARCHETYPE_STATS.elite.goldValue, stageNumber, event.startMs)
+            continue
+          }
+          const eventBest = bestSlot(stageNumber, event.startMs)
+          addSlots(event.count, slotArchetype(eventBest), event.startMs)
+        }
+        for (const bossTime of bossTimesMs(stageNumber)) {
+          if (bossTime > from && bossTime <= to) {
+            gold += goldForKill(ENEMY_ARCHETYPE_STATS.boss.goldValue, stageNumber, bossTime)
+          }
+        }
+
+        if (to % MS_PER_MINUTE !== 0) continue
+        // Swarmer run-ahead: up to 11 more kills than the schedule (research R5).
+        const withRunAhead = {
+          gear: { ...moments.gear },
+          scroll: { ...moments.scroll },
+          stone: { ...moments.stone },
+          purity: { ...moments.purity },
+        }
+        addKills(RUN_AHEAD_SLOTS, "swarmer", to, withRunAhead)
+        expect(gold).toBeLessThanOrEqual(maxKillGold(stageId, difficulty, to))
+        expect(
+          withRunAhead.gear.mean + SIGMA * Math.sqrt(withRunAhead.gear.variance)
+        ).toBeLessThanOrEqual(maxGearDrops(stageId, difficulty, to))
+        for (const kind of KINDS) {
+          expect(
+            withRunAhead[kind].mean + SIGMA * Math.sqrt(withRunAhead[kind].variance)
+          ).toBeLessThanOrEqual(materialLimit[kind](stageId, difficulty, to, 1))
+        }
+      }
+    }
+  )
+
+  it("the splitter is in the mix on 16 from 06:00, on 17-19, and never on 30 or 50", () => {
+    const hasSplitterAt = (stageNumber: number, minute: number): boolean =>
+      compositionAt(stageNumber, minute * MS_PER_MINUTE).some(
+        (entry) => entry.archetype === "splitter"
+      )
+    expect(hasSplitterAt(16, 5)).toBe(false)
+    expect(hasSplitterAt(16, 6)).toBe(true)
+    for (const stageNumber of [17, 18, 19]) {
+      expect(hasSplitterAt(stageNumber, 6)).toBe(true)
+      // Earlier entry on the later stages: max(2, 6 - (s - 16)) minutes.
+      const entryMinute = Math.max(2, 6 - (stageNumber - 16))
+      expect(
+        compositionAt(stageNumber, entryMinute * MS_PER_MINUTE - 1).some(
+          (entry) => entry.archetype === "splitter"
+        )
+      ).toBe(false)
+      expect(hasSplitterAt(stageNumber, entryMinute)).toBe(true)
+    }
+    for (const stageNumber of [30, 50]) {
+      for (let minute = 1; minute <= 15; minute++) {
+        expect(hasSplitterAt(stageNumber, minute)).toBe(false)
+      }
+    }
   })
+
+  // US3 AS6: the only input this feature changes in maxKillGold is the mix's best gold value.
+  it.each(configs)(
+    "maxKillGold on stage %i, %s is rebuilt from its parts",
+    (stageNumber, difficulty) => {
+      const stageId = toStageId(`stage_${stageNumber}`)
+      for (let minute = 1; minute <= 15; minute++) {
+        const t = minute * MS_PER_MINUTE
+        const bestGoldValue = Math.max(
+          ...compositionAt(stageNumber, t).map(
+            (entry) => ENEMY_ARCHETYPE_STATS[entry.archetype].goldValue
+          )
+        )
+        const expected =
+          (maxRegularKillsBy(stageNumber, difficulty, t) *
+            bestGoldValue *
+            goldTimeScale(stageNumber, t) +
+            miniBossesBy(stageNumber, difficulty, t) *
+              ENEMY_ARCHETYPE_STATS.elite.goldValue *
+              goldTimeScale(stageNumber, t) +
+            bossesReachedBy(stageNumber, t) *
+              ENEMY_ARCHETYPE_STATS.boss.goldValue *
+              goldTimeScale(stageNumber, stageLengthMs(stageNumber))) *
+          1.25
+        expect(maxKillGold(stageId, difficulty, t)).toBeCloseTo(expected, 6)
+      }
+    }
+  )
+
+  // The material limits move only by normalization (research R11): a full run's expected drops
+  // (stream, events, small chests, boss chests) equal the stage's budget.
+  it.each([1, 9, 16, 30, 50])(
+    "stage %i: the expected full-run drops equal the budget",
+    (stageNumber) => {
+      for (const difficulty of DIFFICULTIES) {
+        const scales = materialDropScales(stageNumber, difficulty, 1)
+        for (const kind of KINDS) {
+          const chanceOf = (archetype: EnemyArchetype, t: number): number =>
+            materialDropChance(scales, kind, archetype, t, stageNumber)
+          const meanChance = (
+            composition: readonly CompositionEntry[],
+            t: number,
+            isStream: boolean
+          ): number => {
+            let totalWeight = 0
+            let weighted = 0
+            for (const entry of composition) {
+              const slotWeight = isStream
+                ? entry.weight * slotsPerDraw(entry.archetype)
+                : entry.weight
+              totalWeight += slotWeight
+              weighted += slotWeight * chanceOf(entry.archetype, t)
+            }
+            return weighted / totalWeight
+          }
+          const rate = (t: number, composition: readonly CompositionEntry[]): number =>
+            spawnRateAt(stageNumber, difficulty, t) * meanChance(composition, t, true)
+          let expected = 0
+          for (let from = 0; from < LENGTH; from += 1_000) {
+            const middle = from + 500
+            const composition = compositionAt(stageNumber, middle)
+            expected +=
+              (rate(from, composition) +
+                4 * rate(middle, composition) +
+                rate(from + 1_000, composition)) /
+              6
+          }
+          for (const event of stageTimeline(stageNumber, difficulty)) {
+            if (event.kind === "miniBoss") {
+              expected += miniChestMaterialChance(scales, kind, event.startMs, stageNumber)
+            } else {
+              expected +=
+                event.count *
+                (event.archetype === "mix"
+                  ? meanChance(compositionAt(stageNumber, event.startMs), event.startMs, false)
+                  : chanceOf(event.archetype, event.startMs))
+            }
+          }
+          for (const bossTime of bossTimesMs(stageNumber)) {
+            expected += chestMaterialChance(scales, kind, bossTime, stageNumber)
+          }
+          expect(expected).toBeCloseTo(materialBudget(kind, stageNumber, difficulty), 6)
+        }
+      }
+    }
+  )
 })
 
 // ─── Property test (SC-003) ──────────────────────────────────────────────────────────────────
 
-const RUNS_PER_CONFIG = 1_000
-const MAX_EXTRA_KILL_MS = 30_000
-const MAX_FRAME_MS = 16
+const RUNS_PER_CONFIG = 300
+const CHECK_EVERY_MS = 15_000
 
 const seedForRun = (runIndex: number): string => (runIndex + 1).toString(16).padStart(32, "0")
 
-/** Picks an archetype by the wave composition's real weights. */
-const pickArchetype = (
-  composition: WaveComposition[],
-  totalWeight: number,
-  draw: number
-): EnemyArchetype => {
-  let roll = draw * totalWeight
-  for (const entry of composition) {
-    roll -= entry.weight
-    if (roll <= 0) return entry.archetype
-  }
-  return composition[composition.length - 1].archetype
-}
-
-interface RunTotals {
-  killGold: number
-  gearDrops: number
-  eliteDrops: number
-}
-
-interface Configuration {
-  stageId: StageId
-  waveCount: number
-  difficulty: Difficulty
-}
-
-/** Everything the limits say about one stage and difficulty, computed once for all its runs. */
-const buildWaveLimits = ({ stageId, waveCount, difficulty }: Configuration) => ({
-  definitions: Array.from({ length: waveCount }, (_, index) =>
-    effectiveWaveDefinition(index + 1, difficulty)
-  ),
-  reachMs: Array.from({ length: waveCount }, (_, index) =>
-    minMsToReachWave(stageId, difficulty, index + 1)
-  ),
-  killGold: Array.from({ length: waveCount }, (_, index) =>
-    maxKillGold(stageId, difficulty, index + 1)
-  ),
-  gearDrops: Array.from({ length: waveCount }, (_, index) =>
-    maxGearDrops(stageId, difficulty, index + 1)
-  ),
-  eliteDrops: Array.from({ length: waveCount }, (_, index) =>
-    maxEliteDrops(stageId, difficulty, index + 1)
-  ),
-  totalWeights: Array.from({ length: waveCount }, (_, index) =>
-    effectiveWaveDefinition(index + 1, difficulty).composition.reduce(
-      (sum, entry) => sum + entry.weight,
-      0
-    )
-  ),
-  // The gold one kill of each archetype adds on each wave (rounded per kill, as in the game).
-  goldPerKill: Array.from(
-    { length: waveCount },
-    (_, index) =>
-      Object.fromEntries(
-        Object.entries(ENEMY_ARCHETYPE_STATS).map(([archetype, stats]) => [
-          archetype,
-          goldForKill(stats.goldValue, index + 1),
-        ])
-      ) as Record<EnemyArchetype, number>
-  ),
-  bosses: Array.from({ length: waveCount }, (_, index) => bossesInWave(index + 1, difficulty)),
-  spawnMs: Array.from({ length: waveCount }, (_, index) => spawnTimeMs(index + 1, difficulty)),
-  victoryMs: minMsForVictory(stageId, difficulty),
-})
-
 /**
- * Plays one normal run to victory with the real spawn timing, composition and drop chances, and
- * returns the first limit it broke (or null). `dropChanceScale` only exists to prove the check can
- * fail.
+ * Plays one honest run with the real schedule, mix and chances (every scheduled enemy dies at its
+ * spawn second) and returns the first limit it broke at a checkpoint (or null).
+ * `dropChanceScale` only exists to prove the check can fail.
  */
 const findLimitBreach = (
-  limits: ReturnType<typeof buildWaveLimits>,
+  stageId: StageId,
+  difficulty: Difficulty,
   runIndex: number,
   dropChanceScale = 1
 ): string | null => {
+  const stageNumber = stageNumberOf(stageId)
   const { streams } = createRunRandom(seedForRun(runIndex))
-  const totals: RunTotals = { killGold: 0, gearDrops: 0, eliteDrops: 0 }
-  let elapsedMs = 0
-  const waveCount = limits.definitions.length
+  const scales = materialDropScales(stageNumber, difficulty, 1)
+  const gearChance = gearDropChance(false, difficulty, stageNumber) * dropChanceScale
+  const timeline = stageTimeline(stageNumber, difficulty)
+  let eventIndex = 0
+  let killGold = 0
+  let gearDrops = 0
+  const materials: Record<DropMaterialKind, number> = { scroll: 0, stone: 0, purity: 0 }
 
-  for (let wave = 1; wave <= waveCount; wave++) {
-    const index = wave - 1
-    if (elapsedMs < limits.reachMs[index]) {
-      return `reached wave ${wave} in ${elapsedMs} ms, under ${limits.reachMs[index]}`
+  const killOne = (archetype: EnemyArchetype, t: number): void => {
+    // The parent of a splitter family gives nothing (its copies do, research R9, R10).
+    if (archetype === "splitter") return
+    killGold += goldForKill(ENEMY_ARCHETYPE_STATS[archetype].goldValue, stageNumber, t)
+    if (streams.dropChance() < gearChance * gearChanceShare(archetype)) gearDrops++
+    for (const kind of KINDS) {
+      if (
+        streams.dropChance() <
+        materialDropChance(scales, kind, archetype, t, stageNumber) * dropChanceScale
+      ) {
+        materials[kind]++
+      }
     }
+  }
 
-    const definition = limits.definitions[index]
-    let bossKills = 0
-    for (let kill = 0; kill < definition.quantity; kill++) {
-      const archetype = pickArchetype(
-        definition.composition,
-        limits.totalWeights[index],
-        streams.spawn()
-      )
-      totals.killGold += limits.goldPerKill[index][archetype]
-      if (archetype === "boss") {
-        bossKills++
-      } else if (archetype === "elite") {
-        if (streams.dropChance() < GEAR_DROP_CHANCE_ELITE * dropChanceScale) totals.eliteDrops++
-      } else if (streams.dropChance() < GEAR_DROP_CHANCE_REGULAR * dropChanceScale) {
-        totals.gearDrops++
+  // A splitter slot is a family of 3 copies that all die; any other draw is one kill.
+  const kill = (archetype: EnemyArchetype, t: number): void => {
+    if (archetype !== "splitter") {
+      killOne(archetype, t)
+      return
+    }
+    for (let copy = 0; copy < SPLITTER_COPIES; copy++) killOne("splitterCopy", t)
+  }
+
+  // The stream spends slots like the director: a swarmer draw fills a whole group and may run
+  // ahead of the schedule (research R5).
+  let slotsUsed = 0
+  for (let second = 0; second * 1_000 < LENGTH; second++) {
+    const from = second * 1_000
+    const to = from + 1_000
+    const middle = from + 500
+    const dueSlots = scheduledSpawnsBy(stageNumber, difficulty, to)
+    const composition = compositionAt(stageNumber, middle)
+    while (slotsUsed < dueSlots) {
+      const archetype = pickArchetype(composition, streams.spawn)
+      const members = archetype === "swarmer" ? swarmerGroupSize(streams.spawn) : 1
+      for (let member = 0; member < members; member++) kill(archetype, middle)
+      slotsUsed += members
+    }
+    while (eventIndex < timeline.length && timeline[eventIndex].startMs < to) {
+      const event = timeline[eventIndex++]
+      if (event.kind === "miniBoss") {
+        killGold += goldForKill(ENEMY_ARCHETYPE_STATS.elite.goldValue, stageNumber, event.startMs)
+        continue
+      }
+      const eventMix: readonly CompositionEntry[] =
+        event.archetype === "mix"
+          ? compositionAt(stageNumber, event.startMs)
+          : [{ archetype: event.archetype as RegularArchetype, weight: 1 }]
+      for (let enemy = 0; enemy < event.count; enemy++) {
+        kill(pickArchetype(eventMix, streams.spawn), event.startMs)
+      }
+    }
+    for (const bossTime of bossTimesMs(stageNumber)) {
+      if (bossTime > from && bossTime <= to) {
+        killGold += goldForKill(ENEMY_ARCHETYPE_STATS.boss.goldValue, stageNumber, bossTime)
       }
     }
 
-    if (bossKills > limits.bosses[index]) return `wave ${wave}: ${bossKills} chests`
-    if (totals.killGold > limits.killGold[index]) {
-      return `wave ${wave}: kill gold ${totals.killGold} over ${limits.killGold[index]}`
+    if (to % CHECK_EVERY_MS !== 0) continue
+    if (killGold > maxKillGold(stageId, difficulty, to)) {
+      return `t=${to}: kill gold ${killGold} over ${maxKillGold(stageId, difficulty, to)}`
     }
-    if (totals.gearDrops > limits.gearDrops[index]) {
-      return `wave ${wave}: ${totals.gearDrops} gear drops over ${limits.gearDrops[index]}`
+    if (gearDrops > maxGearDrops(stageId, difficulty, to)) {
+      return `t=${to}: ${gearDrops} gear drops over ${maxGearDrops(stageId, difficulty, to)}`
     }
-    if (totals.eliteDrops > limits.eliteDrops[index]) {
-      return `wave ${wave}: ${totals.eliteDrops} elite drops over ${limits.eliteDrops[index]}`
+    for (const kind of KINDS) {
+      const limit = materialLimit[kind](stageId, difficulty, to, 1)
+      if (materials[kind] > limit) return `t=${to}: ${materials[kind]} ${kind} drops over ${limit}`
     }
-
-    // The wave lasts its spawn time (plus a frame of rounding per batch) plus the time the player
-    // needs to finish the enemies, then the break. The extra time is never negative.
-    const batches = Math.ceil(definition.quantity / MAX_BATCH)
-    elapsedMs += limits.spawnMs[index] + streams.combat() * MAX_FRAME_MS * batches
-    if (wave === waveCount && elapsedMs < limits.victoryMs) {
-      return `won in ${elapsedMs} ms, under ${limits.victoryMs}`
-    }
-    elapsedMs += streams.combat() * MAX_EXTRA_KILL_MS + BREAK_DURATION_MS
   }
   return null
 }
 
-describe("run limits hold for simulated normal runs (SC-003)", () => {
-  const configurations: Configuration[] = STAGES.flatMap((stage) =>
-    (["normal", "hard"] as const).map((difficulty) => ({
-      stageId: stage.id,
-      waveCount: stage.waveCount,
-      difficulty,
-    }))
-  )
-
-  it.each(configurations)(
-    "$stageId on $difficulty: $waveCount waves, 1,000 fixed-seed runs stay within every limit",
-    (configuration) => {
-      const limits = buildWaveLimits(configuration)
+describe("run limits hold for simulated honest runs (SC-003)", () => {
+  it.each(FULL_RUN_CONFIGS)(
+    "%s on %s: 300 fixed-seed runs stay within every limit",
+    (stageId, difficulty) => {
       const breaches: string[] = []
       for (let runIndex = 0; runIndex < RUNS_PER_CONFIG; runIndex++) {
-        const breach = findLimitBreach(limits, runIndex)
+        const breach = findLimitBreach(stageId, difficulty, runIndex)
         if (breach !== null) breaches.push(`run ${runIndex}: ${breach}`)
       }
       expect(breaches).toEqual([])
     },
-    60_000
+    120_000
   )
 
   it("is sensitive: drops ten times as likely as the game's would break the limits", () => {
-    const limits = buildWaveLimits({ stageId: STAGE_3, waveCount: 20, difficulty: "normal" })
-    const breaches = Array.from({ length: 50 }, (_, runIndex) =>
-      findLimitBreach(limits, runIndex, 10)
+    const breaches = Array.from({ length: 20 }, (_, runIndex) =>
+      findLimitBreach(STAGE_20, "normal", runIndex, 10)
     ).filter((breach) => breach !== null)
-
     expect(breaches.length).toBeGreaterThan(0)
-  })
-})
-
-// Feature 011 T015 (research R6): the stone limits use the gear limit's formula (mean + 4
-// deviations + 3), with each non-boss wave's enemies counted at its highest stone multiplier.
-describe("maxStoneDrops and maxPurityDrops", () => {
-  const STAGE_5 = toStageId("stage_5")
-
-  it.each<[string, StageId, Difficulty, number, number]>([
-    ["stage 1 normal, wave 10", STAGE_1, "normal", 10, 4.3],
-    ["stage 5 normal, wave 30", STAGE_5, "normal", 30, 8.2],
-    ["stage 5 hard, wave 30", STAGE_5, "hard", 30, 17.4],
-  ])("%s: about %s", (_label, stageId, difficulty, wave, expected) => {
-    expect(Math.abs(maxStoneDrops(stageId, difficulty, wave) - expected)).toBeLessThan(0.1)
-  })
-
-  it("has a Purity limit lower than the stone limit", () => {
-    for (const wave of [1, 10, 30]) {
-      expect(maxPurityDrops(STAGE_5, "normal", wave)).toBeLessThan(
-        maxStoneDrops(STAGE_5, "normal", wave)
-      )
-    }
-  })
-
-  it("grows with the wave", () => {
-    for (const limit of [maxStoneDrops, maxPurityDrops]) {
-      let previous = 0
-      for (let wave = 1; wave <= 30; wave++) {
-        const value = limit(STAGE_5, "normal", wave)
-        expect(value).toBeGreaterThanOrEqual(previous)
-        previous = value
-      }
-      expect(limit(STAGE_5, "normal", 30)).toBeGreaterThan(limit(STAGE_5, "normal", 1))
-    }
-  })
-
-  it("has a flat allowance even for wave 1", () => {
-    expect(maxStoneDrops(STAGE_1, "normal", 1)).toBeGreaterThan(3)
-    expect(maxPurityDrops(STAGE_1, "normal", 1)).toBeGreaterThan(3)
   })
 })

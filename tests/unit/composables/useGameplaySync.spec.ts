@@ -37,7 +37,14 @@ const makeSnapshot = (): MidRunSnapshot => ({
   currentLevel: 2,
   collectedGold: 15,
   activeUpgrades: [],
-  currentWave: 2,
+  stageTimeMs: 432_000,
+  phase: { kind: "playing" },
+  bossIndex: 1,
+  bossesKilled: 1,
+  kills: 120,
+  firedEventCount: 0,
+  spawnedRegular: 300,
+  forcedEntryCount: 0,
   enemies: [],
   loot: [],
   pendingLevelUpChoices: null,
@@ -47,11 +54,15 @@ const makeSnapshot = (): MidRunSnapshot => ({
 type RunEndedPayload = BridgeEventMap["run:ended"]
 
 const makeRunEnded = (overrides: Partial<RunEndedPayload> = {}): RunEndedPayload => ({
-  survivedWaves: 3,
+  stageTimeMs: 180_000,
+  bossesKilled: 0,
+  kills: 0,
   victory: false,
   stageId: null,
   killGold: 0,
   rewards: { currency: {}, items: [], xp: 0 },
+  // feature 017: US5 death (T027): the payload carries the delay before the result screen
+  deathAnimMs: 0,
   ...overrides,
 })
 

@@ -57,10 +57,10 @@ const CASES: EndpointCase[] = [
   },
   {
     name: "claimLoot",
-    call: () => runsApi.claimLoot(RUN_ID, { kind: "chest", index: 2, wave: 5 }),
+    call: () => runsApi.claimLoot(RUN_ID, { kind: "chest", index: 2, stageTimeMs: 300_000 }),
     method: "post",
     path: `/runs/${RUN_ID}/claims`,
-    body: { kind: "chest", index: 2, wave: 5 },
+    body: { kind: "chest", index: 2, stageTimeMs: 300_000 },
   },
   {
     name: "pingRun",
@@ -82,12 +82,19 @@ const CASES: EndpointCase[] = [
       runsApi.endRun(RUN_ID, {
         requestId: "r-2",
         outcome: "victory",
-        survivedWaves: 10,
+        stageTimeMs: 900_000,
+        bossesKilled: 3,
         killGold: 480,
       }),
     method: "post",
     path: `/runs/${RUN_ID}/end`,
-    body: { requestId: "r-2", outcome: "victory", survivedWaves: 10, killGold: 480 },
+    body: {
+      requestId: "r-2",
+      outcome: "victory",
+      stageTimeMs: 900_000,
+      bossesKilled: 3,
+      killGold: 480,
+    },
   },
   {
     name: "abandonRun",

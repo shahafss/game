@@ -2,9 +2,15 @@ import { defineComponent, ref, computed, nextTick, watch } from "vue"
 import { css, cx, keyframes } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
+import { HeroPortrait } from "@/components/meta/HeroPortrait"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { HERO_CONFIGS, heroLevelProgress } from "@/data/heroes.config"
+import type { EquipSlot } from "@/types/item"
+import type { ItemId } from "@/types/ids"
 import { colors, radius, spacing, transition } from "@/styles/tokens"
+
+// A hero without any equipment entry yet
+const EMPTY_EQUIPMENT: Partial<Record<EquipSlot, ItemId>> = {}
 
 const N = HERO_CONFIGS.length
 const TOTAL = N * 3
@@ -12,7 +18,6 @@ const TOTAL = N * 3
 // ─── Per-hero theme data ──────────────────────────────────────────────────────
 
 interface HeroTheme {
-  portrait: string
   gradient: string
   borderIdle: string
   borderActive: string
@@ -21,21 +26,18 @@ interface HeroTheme {
 
 const HERO_THEMES: Record<string, HeroTheme> = {
   warrior: {
-    portrait: "⚔",
     gradient: "linear-gradient(160deg, #2e1505 0%, #5c2c0e 60%, #7a3d15 100%)",
     borderIdle: "rgba(160, 90, 25, 0.3)",
     borderActive: "rgba(210, 130, 40, 0.85)",
     accentColor: "#d4842a",
   },
   mage: {
-    portrait: "◆",
     gradient: "linear-gradient(160deg, #150830 0%, #321268 60%, #4a1a8c 100%)",
     borderIdle: "rgba(120, 60, 210, 0.3)",
     borderActive: "rgba(160, 90, 255, 0.85)",
     accentColor: "#a560ff",
   },
   archer: {
-    portrait: "⟹",
     gradient: "linear-gradient(160deg, #051e06 0%, #0f4a14 60%, #18671d 100%)",
     borderIdle: "rgba(50, 160, 50, 0.3)",
     borderActive: "rgba(80, 200, 80, 0.85)",
@@ -277,9 +279,11 @@ export const HeroSelectCarousel = defineComponent({
                     data-testid={`hero-card-${hero.id}`}
                   >
                     <div class={portraitStyle(theme.gradient)}>
-                      <span class={portraitIconStyle(isCenter, theme.accentColor, freeze)}>
-                        {theme.portrait}
-                      </span>
+                      <HeroPortrait
+                        heroId={hero.id}
+                        inventory={game.state.inventory}
+                        equipped={game.state.heroEquipment[hero.id] ?? EMPTY_EQUIPMENT}
+                      />
                       {isCenter && <div class={shineStyle} />}
                     </div>
 
@@ -395,18 +399,6 @@ const portraitStyle = (gradient: string) =>
     justifyContent: "center",
     overflow: "hidden",
     borderBottom: "0.125rem solid rgba(255,255,255,0.05)",
-  })
-
-const portraitIconStyle = (isCenter: boolean, accentColor: string, freeze: boolean) =>
-  css({
-    fontSize: "2rem",
-    lineHeight: 1,
-    userSelect: "none",
-    color: isCenter ? accentColor : "rgba(255,255,255,0.7)",
-    textShadow: isCenter ? `0 0 1.25rem ${accentColor}` : "none",
-    transition: freeze ? "none" : `color ${transition.fast}, text-shadow ${transition.fast}`,
-    position: "relative",
-    zIndex: 1,
   })
 
 const shineStyle = css({

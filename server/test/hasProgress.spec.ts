@@ -10,7 +10,6 @@ import { createMovableClock } from "./helpers/fixtures"
 import { grantForTest } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
-import { minMsToReachWave } from "@/data/runLimits"
 import type {
   AccountResponse,
   PlayerStateDto,
@@ -123,10 +122,10 @@ describe("hasProgress on the account", () => {
   it("becomes true after a run claim", async () => {
     const session = await testApp.createSession("guest")
     const run = await startRun(session)
-    time.set(new Date(START.getTime() + minMsToReachWave(STAGE_1, "normal", 10)))
+    time.set(new Date(START.getTime() + 120_000))
 
     const claim = await authorized(
-      testApp.http.post(`/runs/${run.runId}/claims`).send({ kind: "gear", index: 0, wave: 3 }),
+      testApp.http.post(`/runs/${run.runId}/claims`).send({ kind: "gear", index: 0, stageTimeMs: 120_000 }),
       session
     )
     expect(claim.status, JSON.stringify(claim.body)).toBe(200)
@@ -137,13 +136,14 @@ describe("hasProgress on the account", () => {
   it("becomes true after a run ends", async () => {
     const session = await testApp.createSession("guest")
     const run = await startRun(session)
-    time.set(new Date(START.getTime() + minMsToReachWave(STAGE_1, "normal", 6)))
+    time.set(new Date(START.getTime() + 300_000))
 
     const end = await authorized(
       testApp.http.post(`/runs/${run.runId}/end`).send({
         requestId: randomUUID(),
         outcome: "death",
-        survivedWaves: 6,
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
         killGold: 0,
       }),
       session

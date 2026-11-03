@@ -1,41 +1,19 @@
 import { describe, expect, it } from "vitest"
 // Moved from useGameplaySync.ts (feature 007 T009). The expectations were written against the old
 // code and kept unchanged.
-import { computePassivePointsReward, heroXpForRun } from "@/data/rewards.rules"
+import { heroXpForRun } from "@/data/rewards.rules"
 import { heroXpForRun as heroXpForRunInHeroes } from "@/data/heroes.config"
 
-// Balance lock (SC-006): the run-end reward numbers.
-describe("computePassivePointsReward", () => {
-  it.each<[number, number]>([
-    [0, 0],
-    [1, 1],
-    [4, 1],
-    [5, 2],
-    [9, 2],
-    [10, 3],
-    [19, 3],
-    [20, 4],
-    [30, 4],
-  ])("normal, %i waves survived gives %i points", (survivedWaves, expected) => {
-    expect(computePassivePointsReward(survivedWaves, "normal")).toBe(expected)
-  })
-
-  it.each<[number, number]>([
-    [0, 1],
-    [1, 2],
-    [5, 3],
-    [10, 4],
-    [20, 5],
-  ])("hard adds one point: %i waves survived gives %i points", (survivedWaves, expected) => {
-    expect(computePassivePointsReward(survivedWaves, "hard")).toBe(expected)
-  })
-})
-
+// feature 014: points come only from hero levels (FR-011), so computePassivePointsReward is gone.
+// Feature 015 T012 ("feature 015: waves replaced by stage time", FR-043): the per-wave cases are
+// rewritten on stage time; the XP is per stage minute and the stage does not matter.
 describe("heroXpForRun", () => {
-  it("is 50 XP per wave, plus 500 for a victory", () => {
+  it("is 0 for no stage time and proportional to the stage time, doubled for a victory", () => {
+    const perMinute = heroXpForRun(60_000, false)
     expect(heroXpForRun(0, false)).toBe(0)
-    expect(heroXpForRun(4, false)).toBe(200)
-    expect(heroXpForRun(10, true)).toBe(1000)
+    expect(heroXpForRun(240_000, false)).toBeGreaterThanOrEqual(4 * perMinute - 2)
+    expect(heroXpForRun(240_000, false)).toBeLessThanOrEqual(4 * perMinute + 2)
+    expect(heroXpForRun(900_000, true)).toBe(2 * heroXpForRun(900_000, false))
   })
 })
 

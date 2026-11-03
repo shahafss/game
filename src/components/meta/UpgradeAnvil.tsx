@@ -22,7 +22,8 @@ import { useUpgrade } from "@/composables/useUpgrade"
 import type { UpgradeResult } from "@/composables/useUpgrade"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { formatItemOption } from "@/data/itemOptions.config"
-import { hasOptions } from "@/data/itemOptions.rules"
+import { hasDropOptions, hasOptions } from "@/data/itemOptions.rules"
+import { scrollRankLabel, scrollRankRarity } from "@/data/materials.rules"
 
 export type UpgradeBannerFlavor = "success" | "failure-demoted" | "failure-held" | "error"
 
@@ -92,24 +93,6 @@ export const UpgradeAnvil = defineComponent({
       return heroEquipped[item.slot] === item.id
     })
 
-    // What the player lacks for the next attempt, for example "Need 3 more diamonds" (FR-009).
-    const missingText = computed<string>(() => {
-      const previewValue = preview.value
-      if (!previewValue || previewValue.missing.length === 0) return ""
-      const parts = previewValue.missing.map((material) => {
-        if (material === "gold") {
-          return `${formatAmount(previewValue.gold - gameState.state.gold)} more gold`
-        }
-        if (material === "diamonds") {
-          const short = previewValue.diamonds - gameState.state.diamonds
-          return `${formatAmount(short)} more ${short === 1 ? "diamond" : "diamonds"}`
-        }
-        const short = previewValue.rareScrolls - gameState.state.rareScrolls
-        return `${formatAmount(short)} more rare ${short === 1 ? "scroll" : "scrolls"}`
-      })
-      return `Need ${parts.join(", ")}`
-    })
-
     const describeResult = (result: UpgradeResult, item: Item): void => {
       if (result.kind === "error") {
         emit("banner", { flavor: "error", title: "Cannot Upgrade", subtitle: result.message })
@@ -165,11 +148,11 @@ export const UpgradeAnvil = defineComponent({
       }
     )
 
-    // An enhanced item asks first (its options are lost); any other dismantles in one tap.
+    // An item with options asks first (they are lost); any other dismantles in one tap.
     const handleDismantleTap = (): void => {
       const item = currentItem.value
       if (!item) return
-      if (hasOptions(item)) confirmingDismantle.value = true
+      if (hasOptions(item) || hasDropOptions(item)) confirmingDismantle.value = true
       else void handleDismantle()
     }
 
@@ -222,7 +205,13 @@ export const UpgradeAnvil = defineComponent({
                   class={portraitStyle(burstKey > 0, burstLevel)}
                   data-burst-color={burstKey > 0 ? getAnvilFlashColor(burstLevel) : undefined}
                 >
-                  <ItemCard item={item} selected compact={false} staticGlow equipped={isEquipped.value} />
+                  <ItemCard
+                    item={item}
+                    selected
+                    compact={false}
+                    staticGlow
+                    equipped={isEquipped.value}
+                  />
                 </div>
               ) : (
                 <div class={emptySlotStyle}>Select an item to upgrade</div>
@@ -260,14 +249,14 @@ export const UpgradeAnvil = defineComponent({
                       </strong>
                     </span>
                   )}
-                  {previewValue.rareScrolls > 0 && (
-                    <span class={chipStyle} data-testid="anvil-cost-scrolls">
-                      <span class={chipLabelStyle}>Rare scrolls</span>
-                      <strong class={scrollCostStyle}>
-                        {formatAmount(previewValue.rareScrolls)}
-                      </strong>
-                    </span>
-                  )}
+                  <span class={chipStyle} data-testid="anvil-cost-scrolls">
+                    <strong class={scrollCostStyle(scrollRankRarity(previewValue.scrollMaterial))}>
+                      {`${scrollRankLabel(previewValue.scrollMaterial)} scroll × ${formatAmount(previewValue.scrolls)}`}
+                    </strong>
+                  </span>
+                </div>
+                <div class={ownedStyle} data-testid="anvil-scroll-owned">
+                  {`You have ${formatAmount(previewValue.ownedScrolls)}`}
                 </div>
                 <div class={oddsRowStyle}>
                   <strong
@@ -282,9 +271,9 @@ export const UpgradeAnvil = defineComponent({
                       : "On failure: level kept"}
                   </strong>
                 </div>
-                {missingText.value !== "" && (
+                {previewValue.missingText !== "" && (
                   <div class={missingStyle} data-testid="anvil-missing">
-                    {missingText.value}
+                    {previewValue.missingText}
                   </div>
                 )}
               </div>
@@ -324,13 +313,24 @@ export const UpgradeAnvil = defineComponent({
               }}
               onAccept={handleDismantleConfirmed}
             >
-              <ul class={confirmListStyle}>
-                {(item.options ?? []).map((option) => (
-                  <li key={option.kind} class={confirmLineStyle}>
-                    <span class={confirmMarkStyle}>✧</span> {formatItemOption(option)}
-                  </li>
-                ))}
-              </ul>
+              {hasDropOptions(item) && (
+                <ul class={confirmListStyle} data-testid="dismantle-confirm-drop-options">
+                  {(item.dropOptions ?? []).map((option) => (
+                    <li key={option.kind} class={confirmLineStyle}>
+                      <span class={confirmMarkStyle}>◆</span> {formatItemOption(option)}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {hasOptions(item) && (
+                <ul class={confirmListStyle} data-testid="dismantle-confirm-options">
+                  {(item.options ?? []).map((option) => (
+                    <li key={option.kind} class={confirmLineStyle}>
+                      <span class={confirmMarkStyle}>✧</span> {formatItemOption(option)}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </ConfirmDialog>
           )}
         </>
@@ -517,9 +517,16 @@ const goldCostStyle = css({
   fontWeight: 600,
 })
 
-const scrollCostStyle = css({
-  color: colors.text,
-  fontWeight: 600,
+const scrollCostStyle = (rarity: Rarity) =>
+  css({
+    color: rarityPalette[rarity].fg,
+    fontWeight: 600,
+  })
+
+const ownedStyle = css({
+  color: colors.textMuted,
+  fontSize: fontSize.xs,
+  fontVariantNumeric: "tabular-nums",
 })
 
 const diamondCostStyle = css({

@@ -69,7 +69,9 @@ describe("Run End Flow — surrender to lobby", () => {
     // would re-save it: the "no heartbeat after run end" edge case, research R7).
     // The XP and gold equal the payload exactly: the outcome was applied once, not twice.
     waitForPlayerState((state) => state.activeRunRef === null, "no active run").then((state) => {
-      expect(state.heroProgression.warrior?.xp, "warrior XP").to.equal(payload.rewards.xp)
+      // A surrender within the first seconds earns no hero XP (XP follows stage minutes), and a
+      // hero with no XP has no progression entry.
+      expect(state.heroProgression.warrior?.xp ?? 0, "warrior XP").to.equal(payload.rewards.xp)
       expect(state.gold, "gold").to.equal(payload.rewards.currency.gold ?? 0)
     })
     cy.window().should((win) => {
@@ -115,7 +117,7 @@ describe("Run End Flow — surrender to lobby", () => {
     waitForPlayerState((state) => state.activeRunRef === null, "no active run").then((state) => {
       expect(state.gold, "gold").to.equal(payload.rewards.currency.gold ?? 0)
       expect(state.gold, "gold includes the resumed gold").to.be.at.least(100)
-      expect(state.heroProgression.warrior?.xp, "warrior XP").to.equal(payload.rewards.xp)
+      expect(state.heroProgression.warrior?.xp ?? 0, "warrior XP").to.equal(payload.rewards.xp)
     })
     cy.window().should((win) => {
       expect(readActiveRunRecord(win), "active run record").to.equal(null)

@@ -1,4 +1,6 @@
 import type { ItemId } from "@/types/ids"
+import type { MaterialId } from "@/types/material"
+import { scrollMaterialFor, scrollRankLabel } from "@/data/materials.rules"
 import type { CurrencyDelta } from "@/types/currency"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import { getUpgradeStep } from "@/data/upgrade.config"
@@ -59,7 +61,7 @@ export interface DismantleError {
 export type DismantleResult = DismantleSuccess | DismantleError
 
 /** A material the player is short of for the next attempt. */
-export type UpgradeMaterial = "gold" | "diamonds" | "rareScrolls"
+export type UpgradeMaterial = "gold" | "diamonds" | "scrolls"
 
 export interface UpgradePreview {
   canAttempt: boolean
@@ -68,17 +70,34 @@ export interface UpgradePreview {
   nextLevel: number
   gold: number
   diamonds: number
-  rareScrolls: number
+  /** How many scrolls of `scrollMaterial` the step costs (feature 012). */
+  scrolls: number
+  /** The scroll rank the item's rarity needs. */
+  scrollMaterial: MaterialId
+  /** How many of that rank the player owns. */
+  ownedScrolls: number
   successChance: number
   levelDropChance: number
-  /** Gold, diamonds and rare scrolls the player lacks; scrolls only when the step needs them. */
+  /** Gold, diamonds and scrolls the player lacks. */
   missing: UpgradeMaterial[]
+  /** What the player lacks as one sentence, for example "Needs a Highest scroll"; "" if nothing. */
+  missingText: string
 }
 
 const MISSING_REASONS: Record<UpgradeMaterial, UpgradeErrorReason> = {
   gold: "insufficient-gold",
   diamonds: "insufficient-diamonds",
-  rareScrolls: "insufficient-scrolls",
+  scrolls: "insufficient-scrolls",
+}
+
+const formatAmount = (amount: number): string => amount.toLocaleString("en-US")
+
+// "a Highest scroll" when the player has none and one is needed, otherwise "2 more High scrolls".
+const scrollShortText = (material: MaterialId, needed: number, owned: number): string => {
+  const rank = scrollRankLabel(material)
+  const short = needed - owned
+  if (owned === 0 && short === 1) return `a ${rank} scroll`
+  return `${formatAmount(short)} more ${rank} ${short === 1 ? "scroll" : "scrolls"}`
 }
 
 const upgradeErrorReason = (failure: ActionFailure): UpgradeErrorReason => {
@@ -120,16 +139,32 @@ export const useUpgrade = () => {
         nextLevel: item.level,
         gold: 0,
         diamonds: 0,
-        rareScrolls: 0,
+        scrolls: 0,
+        scrollMaterial: scrollMaterialFor(item.rarity),
+        ownedScrolls: state.state.materials[scrollMaterialFor(item.rarity)] ?? 0,
         successChance: 0,
         levelDropChance: 0,
         missing: [],
+        missingText: "",
       }
     }
     const missing: UpgradeMaterial[] = []
-    if (!state.canAfford({ gold: step.gold })) missing.push("gold")
-    if (!state.canAfford({ diamonds: step.diamonds })) missing.push("diamonds")
-    if (!state.canAfford({ rareScrolls: step.rareScrolls })) missing.push("rareScrolls")
+    const missingParts: string[] = []
+    if (!state.canAfford({ gold: step.gold })) {
+      missing.push("gold")
+      missingParts.push(`${formatAmount(step.gold - state.state.gold)} more gold`)
+    }
+    if (!state.canAfford({ diamonds: step.diamonds })) {
+      missing.push("diamonds")
+      const short = step.diamonds - state.state.diamonds
+      missingParts.push(`${formatAmount(short)} more ${short === 1 ? "diamond" : "diamonds"}`)
+    }
+    const scrollMaterial = scrollMaterialFor(item.rarity)
+    const ownedScrolls = state.state.materials[scrollMaterial] ?? 0
+    if (!state.canAfford({}, { [scrollMaterial]: step.scrolls })) {
+      missing.push("scrolls")
+      missingParts.push(scrollShortText(scrollMaterial, step.scrolls, ownedScrolls))
+    }
     return {
       canAttempt: missing.length === 0,
       reason: missing.length === 0 ? undefined : MISSING_REASONS[missing[0]],
@@ -137,10 +172,13 @@ export const useUpgrade = () => {
       nextLevel: step.targetLevel,
       gold: step.gold,
       diamonds: step.diamonds,
-      rareScrolls: step.rareScrolls,
+      scrolls: step.scrolls,
+      scrollMaterial,
+      ownedScrolls,
       successChance: step.successChance,
       levelDropChance: step.levelDropChance,
       missing,
+      missingText: missingParts.length === 0 ? "" : `Needs ${missingParts.join(", ")}`,
     }
   }
 

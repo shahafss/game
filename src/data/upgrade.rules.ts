@@ -1,14 +1,19 @@
 // Upgrade and dismantle rules (feature 007, research R2; two rolls and the per-level table in
 // feature 010). Pure: the rolls come in as parameters (the game and the tests pass them, the server
 // draws them), and the caller stores the result and charges the cost.
+import { scrollMaterialFor } from "@/data/materials.rules"
 import { computeDismantleRefund, getUpgradeStep } from "@/data/upgrade.config"
 import type { Item } from "@/types/item"
+import type { MaterialId } from "@/types/material"
 
 /** What one attempt costs, whether it succeeds or fails. */
 export interface UpgradeCost {
   gold: number
   diamonds: number
-  rareScrolls: number
+  /** How many scrolls of `scrollMaterial` the attempt costs. */
+  scrolls: number
+  /** The scroll rank the item's rarity needs (feature 012, research R5). */
+  scrollMaterial: MaterialId
 }
 
 export interface UpgradeRollResult {
@@ -37,7 +42,8 @@ export const applyUpgradeRoll = (
   const spent: UpgradeCost = {
     gold: step.gold,
     diamonds: step.diamonds,
-    rareScrolls: step.rareScrolls,
+    scrolls: step.scrolls,
+    scrollMaterial: scrollMaterialFor(item.rarity),
   }
   const investedDiamonds = item.investedDiamonds + step.diamonds
   if (successRoll < step.successChance) {

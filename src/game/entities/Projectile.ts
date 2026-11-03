@@ -1,5 +1,7 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
+import { ARROW_FRAME, EFFECTS_ATLAS_KEY } from "@/game/effects/effectAssets"
+import { ARROW_LENGTH_PX } from "@/data/effectArt.config"
 
 export const PROJECTILE_TEXTURE_KEY = "proj_bolt"
 const PROJECTILE_SIZE = 10
@@ -23,6 +25,20 @@ export const ensureProjectileTexture = (scene: Phaser.Scene): void => {
   g.destroy()
 }
 
+/** How a projectile is drawn: the golden bolt (skill cards) or the bow's arrow (feature 019). */
+export type ProjectileLook = "dot" | "arrow"
+
+/**
+ * Sizes of the arrow's atlas frame, in texture px (read once from the atlas by ProjectilePool).
+ * The opaque size is the trimmed frame; the hit rectangle of an arrow is that part of the picture.
+ */
+export interface ArrowFrameSize {
+  sourceWidth: number
+  sourceHeight: number
+  opaqueWidth: number
+  opaqueHeight: number
+}
+
 export interface ProjectileFireOptions {
   x: number
   y: number
@@ -32,9 +48,14 @@ export interface ProjectileFireOptions {
   damage: number
   crit: boolean
   rangeMs: number
-  /** Visual scale override. Defaults to crit ? 1.35 : 1 when omitted. */
+  /**
+   * "arrow": the effects atlas arrow, untinted, sized by ARROW_LENGTH_PX whether it crits or not
+   * (feature 019); `scale` and `tint` are ignored. "dot" (default): the golden bolt.
+   */
+  look?: ProjectileLook
+  /** Visual scale override (dot only). Defaults to crit ? 1.35 : 1 when omitted. */
   scale?: number
-  /** Phaser tint colour (0xRRGGBB). Omit for the default golden bolt. */
+  /** Phaser tint colour (0xRRGGBB, dot only). Omit for the default golden bolt. */
   tint?: number
   /**
    * How many additional enemies this projectile can pierce after the first hit.
@@ -71,10 +92,20 @@ export class Projectile implements Poolable {
    * Cleared on reset().
    */
   readonly hitSprites = new Set<Phaser.Physics.Arcade.Sprite>()
+  /** The current look; the texture and body are switched only when a fire asks for another. */
+  look: ProjectileLook = "dot"
+  /** Unit flight direction of the last fire (the arrow's hit rule and its hit spark read it). */
+  dirX = 0
+  dirY = 0
+  /** The arrow's hit rectangle in world px (0 for the dot). */
+  hitHalfLength = 0
+  hitHalfWidth = 0
 
   private remainingMs = 0
+  private readonly arrowFrame: ArrowFrameSize
 
-  constructor(scene: Phaser.Scene) {
+  constructor(scene: Phaser.Scene, arrowFrame: ArrowFrameSize) {
+    this.arrowFrame = arrowFrame
     ensureProjectileTexture(scene)
     const sprite = scene.physics.add.sprite(0, 0, PROJECTILE_TEXTURE_KEY)
     sprite.setDepth(8)
@@ -106,17 +137,69 @@ export class Projectile implements Poolable {
     sprite.setActive(true)
     sprite.setVisible(true)
     sprite.setRotation(Math.atan2(opts.dirY, opts.dirX))
-    sprite.setScale(opts.scale ?? (opts.crit ? 1.35 : 1))
+    this.dirX = opts.dirX
+    this.dirY = opts.dirY
 
+    const body = sprite.body as Phaser.Physics.Arcade.Body
+    if (opts.look === "arrow") {
+      this.applyArrowLook(sprite, body)
+    } else {
+      this.applyDotLook(sprite, body, opts)
+    }
+
+    body.enable = true
+    body.setVelocity(opts.dirX * opts.speed, opts.dirY * opts.speed)
+  }
+
+  /**
+   * Arrow: the atlas frame, centred, untinted, one size for every arrow (crit too). Arcade bodies
+   * cannot rotate, so the body is a circle that encloses the drawn arrow at every angle (broad
+   * phase) and RunScene tests the exact rectangle (arrowTouchesCircle) before a hit counts. Arcade
+   * scales a body by the sprite scale, so the radius is given in texture px, centred on the frame.
+   * The world radius is rounded up to whole px: Arcade floors half the body width and would
+   * otherwise shift the centre by about 1 px.
+   */
+  private applyArrowLook(
+    sprite: Phaser.Physics.Arcade.Sprite,
+    body: Phaser.Physics.Arcade.Body
+  ): void {
+    if (this.look !== "arrow") {
+      sprite.setTexture(EFFECTS_ATLAS_KEY, ARROW_FRAME)
+      sprite.setOrigin(0.5, 0.5)
+      this.look = "arrow"
+    }
+    const { sourceWidth, sourceHeight, opaqueWidth, opaqueHeight } = this.arrowFrame
+    const scale = ARROW_LENGTH_PX / sourceWidth
+    sprite.setScale(scale)
+    sprite.clearTint()
+    this.hitHalfLength = (opaqueWidth * scale) / 2
+    this.hitHalfWidth = (opaqueHeight * scale) / 2
+    const bodyRadius =
+      Math.ceil(
+        Math.sqrt(this.hitHalfLength * this.hitHalfLength + this.hitHalfWidth * this.hitHalfWidth)
+      ) / scale
+    body.setCircle(bodyRadius, sourceWidth / 2 - bodyRadius, sourceHeight / 2 - bodyRadius)
+  }
+
+  /** Dot: today's golden bolt, scale and tint as the caller asks. */
+  private applyDotLook(
+    sprite: Phaser.Physics.Arcade.Sprite,
+    body: Phaser.Physics.Arcade.Body,
+    opts: ProjectileFireOptions
+  ): void {
+    if (this.look !== "dot") {
+      sprite.setTexture(PROJECTILE_TEXTURE_KEY)
+      body.setCircle(PROJECTILE_RADIUS, 0, 0)
+      this.look = "dot"
+    }
+    this.hitHalfLength = 0
+    this.hitHalfWidth = 0
+    sprite.setScale(opts.scale ?? (opts.crit ? 1.35 : 1))
     if (opts.tint !== undefined) {
       sprite.setTint(opts.tint)
     } else {
       sprite.clearTint()
     }
-
-    const body = sprite.body as Phaser.Physics.Arcade.Body
-    body.enable = true
-    body.setVelocity(opts.dirX * opts.speed, opts.dirY * opts.speed)
   }
 
   /**

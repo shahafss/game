@@ -14,8 +14,10 @@ import type { Item, EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
 import { ItemTile } from "@/components/meta/ItemTile"
+import { MaterialTile } from "@/components/meta/MaterialTile"
+import type { MaterialStack } from "@/types/material"
 import { ItemTooltip, TOOLTIP_WIDTH_PX } from "@/components/meta/ItemTooltip"
-import { useInventory, type InventoryFilter, type InventorySort } from "@/composables/useInventory"
+import { useInventory, type InventorySort, type InventoryTab } from "@/composables/useInventory"
 import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
@@ -36,11 +38,9 @@ const LOCKED_BUBBLE_MS = 4000
 // Estimated height of the message (two or three lines of small text plus padding).
 const LOCKED_BUBBLE_HEIGHT_PX = 64
 
-const FILTER_OPTIONS: { value: InventoryFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "weapon", label: "⚔ Weapon" },
-  { value: "armor", label: "🛡 Armor" },
-  { value: "jewelry", label: "💍 Jewelry" },
+const TAB_OPTIONS: { value: InventoryTab; label: string; testId: string }[] = [
+  { value: "gear", label: "Gear", testId: "inventory-tab-gear" },
+  { value: "materials", label: "Materials", testId: "inventory-tab-materials" },
 ]
 
 const SORT_OPTIONS: { value: InventorySort; label: string }[] = [
@@ -111,6 +111,8 @@ export const InventoryGrid = defineComponent({
   emits: {
     select: (_item: Item) => true,
     equipToggle: (_item: Item) => true,
+    /** A tap on a material tile (feature 012): the screen shows the material tooltip. */
+    openMaterial: (_stack: MaterialStack) => true,
   },
   setup(props, { emit }) {
     const inventory = useInventory()
@@ -237,6 +239,13 @@ export const InventoryGrid = defineComponent({
       closeTooltip()
     }
 
+    const handleTabChange = (next: InventoryTab) => {
+      if (inventory.tab.value === next) return
+      closeTooltip()
+      closeLockedBubble()
+      inventory.setTab(next)
+    }
+
     const handleDocMouseDown = (e: Event) => {
       closeLockedBubble()
       const target = e.target as Node
@@ -264,6 +273,8 @@ export const InventoryGrid = defineComponent({
       const equipmentPending = actions.isPending("equipment")
       let changedTileCount = 0
 
+      const showMaterials = props.showControls && inventory.tab.value === "materials"
+      const stacks = inventory.materialStacks.value
       const items = displayItems.value
       const active = activeItem.value
       const rect = activeAnchorRect.value
@@ -280,36 +291,60 @@ export const InventoryGrid = defineComponent({
         >
           {props.showControls && (
             <div class={controlsStyle}>
-              <div class={filterRowStyle}>
-                {FILTER_OPTIONS.map((opt) => (
+              <div class={filterRowStyle} role="group" aria-label="Inventory tabs">
+                {TAB_OPTIONS.map((opt) => (
                   <button
                     key={opt.value}
                     type="button"
-                    class={filterBtnStyle(inventory.filter.value === opt.value)}
-                    onClick={() => inventory.setFilter(opt.value)}
+                    class={filterBtnStyle(inventory.tab.value === opt.value)}
+                    data-testid={opt.testId}
+                    aria-pressed={inventory.tab.value === opt.value}
+                    onClick={() => handleTabChange(opt.value)}
                   >
                     {opt.label}
                   </button>
                 ))}
               </div>
 
-              <select
-                class={sortSelectStyle}
-                value={inventory.sort.value}
-                onChange={(e) =>
-                  inventory.setSort((e.target as HTMLSelectElement).value as InventorySort)
-                }
-              >
-                {SORT_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              {!showMaterials && (
+                <select
+                  class={sortSelectStyle}
+                  value={inventory.sort.value}
+                  onChange={(e) =>
+                    inventory.setSort((e.target as HTMLSelectElement).value as InventorySort)
+                  }
+                >
+                  {SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           )}
 
-          {items.length === 0 ? (
+          {showMaterials ? (
+            stacks.length === 0 ? (
+              <div class={emptyStyle} data-testid="inventory-materials-empty">
+                No materials yet. Scrolls and stones drop in runs.
+              </div>
+            ) : (
+              <div class={gridScrollContainerStyle} data-testid="inventory-materials">
+                <div class={gridStyle}>
+                  {stacks.map((stack) => (
+                    <MaterialTile
+                      key={stack.key}
+                      stack={stack}
+                      onOpen={() => emit("openMaterial", stack)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )
+          ) : null}
+
+          {showMaterials ? null : items.length === 0 ? (
             <div class={emptyStyle}>{props.emptyLabel}</div>
           ) : (
             <div
@@ -468,7 +503,9 @@ const filterRowStyle = css({
 
 const filterBtnStyle = (active: boolean) =>
   css({
-    padding: `${spacing.xs} ${spacing.sm}`,
+    padding: `${spacing.xs} ${spacing.md}`,
+    minHeight: "2.75rem",
+    flex: 1,
     fontSize: fontSize.xs,
     fontWeight: active ? 700 : 500,
     color: active ? colors.accent : colors.textMuted,

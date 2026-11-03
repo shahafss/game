@@ -32,7 +32,7 @@ const ACTIONS: PlayerAction[] = [
   { type: "selectHero", heroId: "mage" },
   { type: "selectStage", stageId: toStageId("stage_2") },
   { type: "selectDifficulty", difficulty: "hard" },
-  { type: "unlockSkillNode", heroId: "warrior", nodeId: "vitality_1" },
+  { type: "rankUpSkillNode", heroId: "warrior", nodeId: "vitality" },
   { type: "upgradeItem", itemId: toItemId("item-1") },
   { type: "dismantleItem", itemId: toItemId("item-1") },
 ]

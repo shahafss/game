@@ -1,5 +1,6 @@
 import { applyServerState, clearState } from "@/composables/useGameState"
 import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
+import { availablePassivePoints } from "@/data/passiveSkills.rules"
 import { DEFAULT_DIFFICULTY, DEFAULT_STAGE_ID } from "@/types/save"
 import type { PlayerStateDto } from "@/types/api"
 
@@ -8,7 +9,10 @@ import type { PlayerStateDto } from "@/types/api"
 // way the game does after any response.
 
 export interface PlayerStateOverrides extends Partial<Omit<PlayerStateDto, "heroProgression">> {
-  /** XP per hero. The level is derived, as the server derives it. */
+  /**
+   * XP per hero. The level and the unspent passive points (level - 1 - ranks in `skillTree`) are
+   * derived, as the server derives them; no stage is cleared (feature 014).
+   */
   heroXp?: Record<string, number>
   /** Full progression entries, for a spec that needs a level that doesn't match the XP. */
   heroProgression?: PlayerStateDto["heroProgression"]
@@ -24,17 +28,20 @@ export const buildPlayerStateDto = (overrides: PlayerStateOverrides = {}): Playe
   const { heroXp, heroProgression, ...rest } = overrides
   const derivedProgression: PlayerStateDto["heroProgression"] = {}
   for (const [heroId, xp] of Object.entries(heroXp ?? {})) {
-    derivedProgression[heroId] = { xp, level: heroLevelFromXp(xp) }
+    const level = heroLevelFromXp(xp)
+    derivedProgression[heroId] = {
+      xp,
+      level,
+      passivePoints: availablePassivePoints(level, rest.skillTree?.[heroId] ?? {}),
+      highestClearedStage: 0,
+    }
   }
   return {
     gold: 0,
     diamonds: 0,
-    rareScrolls: 0,
-    // Feature 011 T005: PlayerStateDto gained the two stone balances.
-    enhancementStones: 0,
-    purityStones: 0,
-    passivePoints: 0,
-    highestWave: 0,
+    // Feature 012 T006: scrolls and stones are one materials map.
+    materials: {},
+    bestStageTimeMs: 0,
     selectedHeroId: DEFAULT_HERO_ID,
     selectedStageId: DEFAULT_STAGE_ID,
     selectedDifficulty: DEFAULT_DIFFICULTY,

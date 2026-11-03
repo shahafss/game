@@ -9,7 +9,13 @@ import type { WeaponType } from "@/types/item"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 import { cloneBasicAttackStats } from "@/data/basicAttack.config"
-import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
+import type {
+  AttackContext,
+  AttackStrategy,
+  HitSplashEffects,
+  LightningEffects,
+  SwordSlashEffects,
+} from "@/game/systems/attacks/AttackStrategy"
 import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
 import type { Rng } from "@/data/rng"
 import { MeleeCleave } from "@/game/systems/attacks/MeleeCleave"
@@ -28,6 +34,12 @@ export interface BasicAttackContext {
   random: Rng
   /** Forwarded to strategies that resolve damage directly (melee, hitscan). */
   onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
+  /** Forwarded to the staff strategy: the lightning beams and halos (feature 018). */
+  lightning?: LightningEffects
+  /** Forwarded to the sword strategy: its fire slash (feature 023). */
+  slashes?: SwordSlashEffects
+  /** Forwarded to the sword strategy: the blood splash on a hit (feature 023). */
+  hitSparks?: HitSplashEffects
 }
 
 /**
@@ -50,6 +62,8 @@ export class BasicAttackSystem {
   private readonly stats: BasicAttackStats
   private readonly weaponType: WeaponType
   private cooldownAccMs = 0
+  private disabled = false
+  private readonly isDisabledFn = (): boolean => this.disabled
 
   constructor(weaponInfo: EquippedWeaponInfo, ctx: BasicAttackContext) {
     this.ctx = ctx
@@ -69,6 +83,7 @@ export class BasicAttackSystem {
   }
 
   update(deltaMs: number): void {
+    if (this.disabled) return
     const { player } = this.ctx
     this.cooldownAccMs += deltaMs
     const effective = this.stats.cooldownMs / Math.max(0.1, player.attackSpeed)
@@ -91,8 +106,26 @@ export class BasicAttackSystem {
       onEnemyKilled: this.ctx.onEnemyKilled,
       onBossKilled: this.ctx.onBossKilled,
       onDamageDealt: this.ctx.onDamageDealt,
+      lightning: this.ctx.lightning,
+      slashes: this.ctx.slashes,
+      hitSparks: this.ctx.hitSparks,
+      isDisabled: this.isDisabledFn,
     }
     this.strategy.execute(attackCtx)
+  }
+
+  /**
+   * Removes the strategy's deferred releases (the bow's queued arrows). Combat ended: a queued
+   * shot must not fire in a scene that no longer updates projectiles.
+   */
+  cancelPending(): void {
+    this.strategy.cancelPending?.()
+  }
+
+  /** Combat is over (victory, death): cancels what is queued and starts no further attack. */
+  disable(): void {
+    this.disabled = true
+    this.cancelPending()
   }
 
   reset(): void {

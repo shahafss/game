@@ -15,10 +15,10 @@ Every pull request into `dev` or `master` runs the quality checks on GitHub Acti
 | `unit-tests`        | Vitest, including the CI contract test                                                               | `npm test`                          |
 | `typecheck-tests`   | TypeScript check of `tests/`                                                                         | `npm run typecheck:tests`           |
 | `typecheck-cypress` | TypeScript check of `cypress/`                                                                       | `npm run typecheck:cypress`         |
-| `e2e`               | Cypress end-to-end suite, headless (needs `npx cypress install` once)                                | `npm run test:e2e:ci`               |
+| `e2e`               | Cypress end-to-end suite, headless (needs `npx cypress install` once); 4 shards `e2e (1/4)` … `(4/4)` in CI | `npm run test:e2e:ci`               |
 | `server-lint`       | ESLint on `server/src`, `server/test` and `server/test-pg` (job `server-checks`)                     | `npm --prefix server run lint`      |
 | `server-build`      | Nest build with SWC in `server/` (job `server-checks`)                                               | `npm --prefix server run build`     |
-| `server-test`       | Vitest in `server/` (job `server-checks`)                                                            | `npm --prefix server test`          |
+| `server-test`       | Vitest in `server/` (job `server-checks`), split into 3 shards `server-test (1/3)` … `(3/3)` in CI   | `npm --prefix server test`          |
 | `server-typecheck`  | `tsc --noEmit` in `server/` (job `server-checks`)                                                    | `npm --prefix server run typecheck` |
 | `server-test-pg`    | Row-lock tests against a real Postgres started by Testcontainers (job `server-checks`; needs Docker) | `npm --prefix server run test:pg`   |
 | `ci-ok`             | Fails unless every check above succeeded                                                             | none                                |
@@ -33,7 +33,7 @@ The check names are a contract. Changing one means updating `.github/workflows/c
 
 - Open the failed check on the pull request and read its log. The failing command is shown in the failed step.
 - Re-run: on the workflow run page, use "Re-run failed jobs" (or "Re-run all jobs").
-- When `e2e` fails, download the screenshots: open the workflow run summary and look under "Artifacts" for `cypress-screenshots`. It is kept for 7 days.
+- When `e2e` fails, download the screenshots: open the workflow run summary and look under "Artifacts" for `cypress-screenshots-<shard>` (one per failed `e2e` shard). It is kept for 7 days.
 
 ### Why merging is not enforced
 
@@ -65,6 +65,8 @@ The accounts backend lives in `server/`. It is an independent npm project (its o
 3. `npm --prefix server install`, then `npm --prefix server run start:dev`. Migrations run on startup. `GET http://localhost:3000/health` answers `{ "status": "ok" }`.
 4. `npm run dev` for the client. `.env.development` points `VITE_API_BASE_URL` at `http://localhost:3000`. Without `VITE_API_BASE_URL` the client works offline: the welcome screen says accounts are not available and the game stays fully playable.
 
+To play the dev build on a phone on the same Wi-Fi, stop both dev servers and run `npm run dev:phone` instead of steps 3 and 4. It looks up the Mac's current network address, starts the server and Vite with that address (the environment wins over the env files, so none needs editing) and prints the URL to open on the phone. Ctrl+C stops both.
+
 To check the production path, run `npm --prefix server run build`, then `node dist/main.js` from `server/`.
 
 ### Shared rules (`sync-shared`)
@@ -73,7 +75,7 @@ The server runs the same game rules as the client. `src/types` and `src/data` ar
 
 ### Railway root directory and watch paths
 
-The Railway service uses the repository root as its root directory, because the server build copies `src/types` and `src/data` (a root directory of `server` cannot see `../src`, so `prebuild` fails). Settings: install `npm --prefix server ci`, variable `CYPRESS_INSTALL_BINARY=0`, build `npm --prefix server run build`, start `npm --prefix server run start:prod`, watch paths `server/**`, `src/types/**` and `src/data/**` (a change to a shared rule redeploys the server).
+The Railway service uses the repository root as its root directory (leave Root Directory unset, or `/`), because the server build copies `src/types` and `src/data`. With a root directory of `server`, the build cannot see `../src` and `prebuild` fails with `sync-shared: missing /src/types`. When that happens Railway keeps the previous deployment running, so check the deployment status rather than relying on `/health`. Service settings: build command `npm --prefix server ci && npm --prefix server run build` (Railway has no separate install command), start command `npm --prefix server run start:prod`, watch paths `server/**`, `src/types/**` and `src/data/**` (a change to a shared rule redeploys the server). In the service's Variables tab, set `CYPRESS_INSTALL_BINARY=0` so Railway's own root install skips the Cypress download.
 
 ### Environment variables
 
@@ -119,14 +121,14 @@ The Cypress suite runs against a real server (the client needs `VITE_API_BASE_UR
 1. Build and start the server with `NODE_ENV=development DEV_TOOLS=1 RATE_LIMIT_PROFILE=test` and a Postgres `DATABASE_URL` (for example `npm --prefix server run build`, then `node dist/main.js` from `server/`).
 2. `npm run test:e2e:ci` starts the Vite dev server and runs Cypress headless. The tests only create new accounts; they never reuse one.
 
-CI does the same in the `e2e` job with a Postgres service container.
+CI does the same in the `e2e` job with a Postgres service container. The job runs as 4 parallel shards (`e2e (1/4)` … `e2e (4/4)`), each with its own server and database; [cypress-split](https://github.com/bahmutov/cypress-split) gives each shard its share of the spec files through `SPLIT` / `SPLIT_INDEX`. Locally, without those variables, every spec runs. To run one shard locally: `SPLIT=4 SPLIT_INDEX=0 npm run test:e2e:ci`.
 
 ### Deploy (once, by hand)
 
 1. **Railway:**
-   - A new service from this repository with the repository root as root directory, install command `npm --prefix server ci`, variable `CYPRESS_INSTALL_BINARY=0`, and watch paths `server/**`, `src/types/**`, `src/data/**`.
-   - Add the Postgres plugin and set the server's `DATABASE_URL` to `${{Postgres.DATABASE_URL}}` (the private URL, not `DATABASE_PUBLIC_URL`). Railway does not inject it into other services by itself.
-   - Build command `npm --prefix server run build`, start command `npm --prefix server run start:prod` (there is no `start` script). Check that the build log shows Node 22.
+   - A new service from this repository with no root directory (the repository root), the variable `CYPRESS_INSTALL_BINARY=0`, and watch paths `server/**`, `src/types/**`, `src/data/**`.
+   - Add a Postgres database and set the server's `DATABASE_URL` to `${{Postgres.DATABASE_URL}}` (the private URL, not `DATABASE_PUBLIC_URL`). Railway does not inject it into other services by itself. The reference uses the database service's name: if Railway names it differently (for example `Postgres-AbCd` while a deleted one is still staged), reference that name. The server creates the tables on startup.
+   - Build command `npm --prefix server ci && npm --prefix server run build`, start command `npm --prefix server run start:prod` (there is no `start` script). Check that the build log shows Node 22.
    - Generate a public domain for the service and use it as `PUBLIC_BASE_URL`.
    - Set `PUBLIC_BASE_URL`, `ALLOWED_ORIGINS=https://gem-survivor.netlify.app,http://localhost:5173`, `JWT_ACCESS_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM` and `NODE_ENV=production`. `ALLOWED_ORIGINS` entries must be exact origins (scheme, host, port, no trailing slash), so Netlify deploy previews will not match.
    - Health check path: `/health`.

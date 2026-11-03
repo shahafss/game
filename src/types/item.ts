@@ -93,10 +93,15 @@ export interface Item {
   /** Mirrored from the item's catalog entry on creation. Undefined for non-weapons. */
   weaponType?: WeaponType
   /**
-   * Options rolled by an enhancement stone (1-3 entries, distinct kinds). Absent or empty means
-   * the item is not enhanced.
+   * Stone options: rolled by an enhancement stone (1-3 entries, distinct kinds). Absent or empty
+   * means the item is not enhanced.
    */
   options?: readonly ItemOption[]
+  /**
+   * Rolled when a boss chest drops the item (feature 014); never changed. 1-3 entries, distinct
+   * kinds, never a kind the item's stone options have. Absent or empty means none.
+   */
+  dropOptions?: readonly ItemOption[]
 }
 
 export const isItemMaxLevel = (item: Item): boolean => item.level >= MAX_ITEM_LEVEL

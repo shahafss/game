@@ -1,9 +1,12 @@
 import { computed, ref } from "vue"
 import type { Item, EquipSlot } from "@/types/item"
 import type { Rarity } from "@/types/item"
+import type { MaterialStack } from "@/types/material"
 import { useGameState } from "@/composables/useGameState"
+import { toMaterialStacks } from "@/data/materials.rules"
 
-export type InventoryFilter = "all" | "weapon" | "armor" | "jewelry"
+/** The two inventory tabs (feature 012 FR-010; they replace the slot filter). */
+export type InventoryTab = "gear" | "materials"
 export type InventorySort = "power" | "level"
 
 const RARITY_RANK: Record<Rarity, number> = {
@@ -23,35 +26,17 @@ export const computeItemPower = (item: Item): number => {
   return statSum * (1 + item.level * 0.1)
 }
 
-const slotMatchesFilter = (slot: EquipSlot, filter: InventoryFilter): boolean => {
-  switch (filter) {
-    case "weapon":
-      return slot === "weapon"
-    case "armor":
-      // Armor-like gear (feature 008): helmets, gloves and boots sit under "Armor" with the armor slot
-      return slot === "armor" || slot === "helmet" || slot === "gloves" || slot === "boots"
-    case "jewelry":
-      return slot === "amulet" || slot === "ring"
-    default:
-      return true
-  }
-}
-
 /**
- * Local-scoped composable: each call creates independent filter/sort state.
+ * Local-scoped composable: each call creates independent tab/sort state.
  * Reads items from the global useGameState singleton.
  */
 export const useInventory = () => {
   const { state } = useGameState()
 
-  const filter = ref<InventoryFilter>("all")
+  const tab = ref<InventoryTab>("gear")
   const sort = ref<InventorySort>("power")
 
-  const filteredItems = computed<Item[]>(() =>
-    (state.inventory as Item[]).filter((item) => slotMatchesFilter(item.slot, filter.value))
-  )
-
-  // Depends only on filteredItems and sort — NOT on heroEquipment.
+  // Depends only on the inventory and sort — NOT on heroEquipment.
   // Removing the "equipped items float to top" sort criterion was intentional:
   // that criterion read state.heroEquipment[selectedHeroId] on every evaluation,
   // which invalidated sortedItems on every equip/unequip action and produced a
@@ -59,7 +44,7 @@ export const useInventory = () => {
   // reference on every equip, causing all 64 tiles to be considered "new" by
   // Vue's VDOM differ. Equipped status is already visible via the ✓ badge.
   const sortedItems = computed<Item[]>(() => {
-    return filteredItems.value.slice().sort((a, b) => {
+    return (state.inventory as Item[]).slice().sort((a, b) => {
       const scoreA = sort.value === "power" ? computeItemPower(a) : a.level
       const scoreB = sort.value === "power" ? computeItemPower(b) : b.level
       const scoreDiff = scoreB - scoreA
@@ -76,15 +61,18 @@ export const useInventory = () => {
       .filter((item) => item.slot === slot)
       .sort((a, b) => computeItemPower(b) - computeItemPower(a))
 
-  const setFilter = (f: InventoryFilter): void => {
-    filter.value = f
+  const setTab = (next: InventoryTab): void => {
+    tab.value = next
   }
+
+  // Recomputes only when a material count changes: the stacks are tiles of the Materials tab.
+  const materialStacks = computed<MaterialStack[]>(() => toMaterialStacks(state.materials))
 
   const setSort = (s: InventorySort): void => {
     sort.value = s
   }
 
-  return { filter, sort, filteredItems, sortedItems, itemsForSlot, setFilter, setSort }
+  return { tab, sort, sortedItems, materialStacks, itemsForSlot, setTab, setSort }
 }
 
 export type UseInventoryApi = ReturnType<typeof useInventory>

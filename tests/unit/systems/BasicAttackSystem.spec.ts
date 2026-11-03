@@ -14,19 +14,28 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
+import type {
+  AttackStrategy,
+  HitSplashEffects,
+  LightningEffects,
+  SwordSlashEffects,
+} from "@/game/systems/attacks/AttackStrategy"
 import { makeTestRng } from "../../helpers/runRandomFixture"
+import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const makeSystem = (
   weaponType: WeaponType = "bow",
   playerOverrides = {},
-  enemies = [createEnemyStub(200, 0)]
+  enemies = [createEnemyStub(200, 0)],
+  lightning?: LightningEffects,
+  slashes?: SwordSlashEffects,
+  hitSparks?: HitSplashEffects
 ) => {
   const scene = createSceneStub()
   const player = {
     ...createPlayerStub(playerOverrides),
-    container: { scaleX: 1 }, // MeleeCleave reads this for facing direction
     addRunBonus: vi.fn(),
     def: 0,
     moveSpeed: 200,
@@ -48,45 +57,60 @@ const makeSystem = (
     onEnemyKilled,
     onBossKilled,
     onDamageDealt,
+    lightning,
+    slashes,
+    hitSparks,
   })
 
   return { system, scene, player, enemyPool, projectilePool, onEnemyKilled, onBossKilled }
+}
+
+// feature 017: T056 re-check, R19.11 (T059): the bow's arrows leave when its kick peaks
+// (BOW_KICK_TIMING.releaseMs after the attack), so the cooldown tests let the release timer run
+// before they count projectiles. The cooldown itself (the fire rate) is unchanged.
+const releaseArrows = (scene: ReturnType<typeof createSceneStub>): void => {
+  scene.time.__tick(BOW_KICK_TIMING.releaseMs)
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe("BasicAttackSystem — cooldown", () => {
   it("does not fire before the cooldown elapses", () => {
-    const { system, projectilePool } = makeSystem("bow")
+    const { system, scene, projectilePool } = makeSystem("bow")
     system.update(500) // half of 1000ms cooldown
+    releaseArrows(scene)
     expect(projectilePool.acquire).not.toHaveBeenCalled()
   })
 
   it("fires exactly when the cooldown elapses", () => {
-    const { system, projectilePool } = makeSystem("bow")
+    const { system, scene, projectilePool } = makeSystem("bow")
     system.update(1000) // exactly one cooldown window
+    releaseArrows(scene)
     expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
   })
 
   it("scales effective cooldown by player.attackSpeed", () => {
     // attackSpeed = 2 means effective cooldown = 1000 / 2 = 500ms
-    const { system, projectilePool } = makeSystem("bow", { attackSpeed: 2 })
+    const { system, scene, projectilePool } = makeSystem("bow", { attackSpeed: 2 })
     system.update(500) // only 500ms but should fire because effective = 500ms
+    releaseArrows(scene)
     expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
   })
 
   it("fires multiple times when delta exceeds two cooldown windows", () => {
-    const { system, projectilePool } = makeSystem("bow")
+    const { system, scene, projectilePool } = makeSystem("bow")
     system.update(2000) // two full windows, but carry-over is capped to one effective
+    releaseArrows(scene)
     // Fires once, then carry-over is capped — so exactly 1, not 2
     expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
   })
 
   it("reset() clears the accumulated cooldown", () => {
-    const { system, projectilePool } = makeSystem("bow")
+    const { system, scene, projectilePool } = makeSystem("bow")
     system.update(900) // nearly charged
     system.reset()
     system.update(200) // would have fired if not reset
+    releaseArrows(scene)
     expect(projectilePool.acquire).not.toHaveBeenCalled()
   })
 })
@@ -100,6 +124,68 @@ describe("BasicAttackSystem — strategy selection", () => {
   ])("weaponType %s is reported correctly by getWeaponType()", (input: WeaponType, expected: WeaponType) => {
     const { system } = makeSystem(input)
     expect(system.getWeaponType()).toBe(expected)
+  })
+})
+
+// Feature 018 T009: the staff's lightning visuals reach the strategy through the attack context.
+describe("BasicAttackSystem — lightning effects", () => {
+  const executedContext = (lightning: LightningEffects | undefined) => {
+    const { system } = makeSystem("staff", {}, [createEnemyStub(100, 0)], lightning)
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => {})
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it("hands the same lightning object to the strategy", () => {
+    const lightning: LightningEffects = {
+      playBeam: vi.fn(() => true),
+      playHalo: vi.fn(() => true),
+    }
+
+    expect(executedContext(lightning).lightning).toBe(lightning)
+  })
+
+  it("leaves it absent when none was given", () => {
+    expect(executedContext(undefined).lightning).toBeUndefined()
+  })
+})
+
+// Feature 023 T009: the sword's fire slash and the blood splash reach the strategy through the
+// attack context, as the lightning does.
+describe("BasicAttackSystem — sword slash and hit splash effects", () => {
+  const executedContext = (slashes?: SwordSlashEffects, hitSparks?: HitSplashEffects) => {
+    const { system } = makeSystem(
+      "sword",
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      slashes,
+      hitSparks
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => {})
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it("hands the same slash and splash objects to the strategy", () => {
+    const slashes: SwordSlashEffects = { play: vi.fn(() => true) }
+    const hitSparks: HitSplashEffects = { play: vi.fn(() => true) }
+
+    const context = executedContext(slashes, hitSparks)
+
+    expect(context.slashes).toBe(slashes)
+    expect(context.hitSparks).toBe(hitSparks)
+  })
+
+  it("leaves them absent when none were given", () => {
+    const context = executedContext(undefined, undefined)
+
+    expect(context.slashes).toBeUndefined()
+    expect(context.hitSparks).toBeUndefined()
   })
 })
 
@@ -122,4 +208,67 @@ describe("BasicAttackSystem — all WeaponTypes have strategies", () => {
   it.each(WEAPON_TYPES)("weaponType '%s' constructs without throwing", (wt: WeaponType) => {
     expect(() => makeSystem(wt)).not.toThrow()
   })
+})
+
+// feature 017: T056 re-check, R19.11 (T059 review C1): when combat ends (victory, death) a queued
+// bow release must not fire, and the system must not start new attacks.
+describe("BasicAttackSystem — cancelPending and disable (T059 review C1)", () => {
+  it("cancelPending drops a bow shot that was queued and leaves the cooldown alone", () => {
+    const { system, scene, projectilePool } = makeSystem("bow")
+    system.update(1000) // the attack: the release is queued
+
+    system.cancelPending()
+    releaseArrows(scene)
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
+  it("disable cancels the queued shot and stops all later attacks", () => {
+    const { system, scene, player, projectilePool } = makeSystem("bow")
+    system.update(1000)
+    // feature 017: death review (W2): count what the first attack did, to see nothing follows it
+    const attacksBefore = player.playAttack.mock.calls.length
+    const timersBefore = scene.time.addEvent.mock.calls.length + scene.time.delayedCall.mock.calls.length
+
+    system.disable()
+    releaseArrows(scene)
+    system.update(5000)
+    releaseArrows(scene)
+
+    expect(attacksBefore).toBe(1)
+    expect(player.playAttack).toHaveBeenCalledTimes(attacksBefore)
+    expect(scene.time.addEvent.mock.calls.length + scene.time.delayedCall.mock.calls.length).toBe(
+      timersBefore
+    )
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
+  it("disable also stops a release that the strategy could not cancel (the second guard)", () => {
+    const { system, scene, projectilePool } = makeSystem("bow")
+    // Capture the context the strategy gets: the release callback reads `isDisabled` from it
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute")
+    system.update(1000)
+    const attackCtx = execute.mock.calls[0][0]
+    // forget the timer, as if it were not in the strategy's places
+    scene.time.__timers.forEach((timer) => timer.remove.mockImplementation(() => undefined))
+
+    expect(attackCtx.isDisabled?.()).toBe(false)
+    system.disable()
+    expect(attackCtx.isDisabled?.()).toBe(true)
+    releaseArrows(scene)
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
+  it.each(["sword", "staff", "none"] as const)(
+    "cancelPending and disable are safe on a %s (no deferred shot)",
+    (weaponType) => {
+      const { system } = makeSystem(weaponType)
+      expect(() => {
+        system.cancelPending()
+        system.disable()
+      }).not.toThrow()
+    }
+  )
 })

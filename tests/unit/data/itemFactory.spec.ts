@@ -64,4 +64,25 @@ describe("createItem", () => {
       "Unknown item baseId: nope"
     )
   })
+
+  it("copies a non-empty dropOptions list onto the item (feature 014)", () => {
+    const dropOptions = [{ kind: "atkPct" as const, value: 7 }]
+    const item = createItem({ id: ITEM_ID, baseId: "dex_sword", rarity: "common", dropOptions })
+
+    expect(item.dropOptions).toEqual(dropOptions)
+  })
+
+  it("leaves dropOptions undefined for an empty or missing list (feature 014)", () => {
+    const empty = createItem({
+      id: ITEM_ID,
+      baseId: "dex_sword",
+      rarity: "common",
+      dropOptions: [],
+    })
+    const missing = createItem({ id: ITEM_ID, baseId: "dex_sword", rarity: "common" })
+
+    expect(empty.dropOptions).toBeUndefined()
+    expect(missing.dropOptions).toBeUndefined()
+    expect("dropOptions" in missing).toBe(false)
+  })
 })

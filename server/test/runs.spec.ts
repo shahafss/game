@@ -466,6 +466,17 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(errorOf(response).code).toBe("INVALID_ACTION")
     })
 
+    // feature 013: there are 50 stages; stage 51 does not exist and stage 12 is locked.
+    it("refuses stage_51 with INVALID_ACTION and a locked stage_12 with STAGE_LOCKED", async () => {
+      const beyond = await startRun({ stageId: "stage_51" })
+      expect(beyond.status).toBe(400)
+      expect(errorOf(beyond).code).toBe("INVALID_ACTION")
+
+      const locked = await startRun({ stageId: "stage_12" })
+      expect(locked.status).toBe(409)
+      expect(errorOf(locked).code).toBe("STAGE_LOCKED")
+    })
+
     it("refuses an unknown difficulty and unknown fields with VALIDATION_FAILED", async () => {
       expect(errorOf(await startRun({ difficulty: "nightmare" })).code).toBe("VALIDATION_FAILED")
       expect(errorOf(await startRun({ heroId: "mage" })).code).toBe("VALIDATION_FAILED")
@@ -572,6 +583,125 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
     })
   })
 
+  // Feature 014 T013 (research R6): the hero's replay XP factor is decided at the start.
+  describe("xp factor", () => {
+    const setHeroes = async (
+      heroProgression: Record<string, { xp: number; highestClearedStage?: number }>,
+      selectedHeroId: string
+    ): Promise<void> => {
+      await testApp.db
+        .update(playerStates)
+        .set({
+          heroProgression,
+          selectedHeroId,
+          unlockedStages: ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5", "stage_6", "stage_7", "stage_8", "stage_9"].map(toStageId),
+        })
+        .where(eq(playerStates.accountId, session.accountId))
+    }
+
+    it("stores and returns the selected hero's factor (Warrior cleared 12, stage 8: 0.5625)", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 12 } }, "warrior")
+
+      const body = await started({ stageId: "stage_8" })
+
+      expect(body.xpFactor).toBeCloseTo(0.5625, 12)
+      expect((await runRow(body.runId)).xpFactor).toBeCloseTo(0.5625, 12)
+    })
+
+    it("gives a hero that cleared nothing the factor 1, whatever the others cleared", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 12 } }, "archer")
+
+      const body = await started({ stageId: "stage_8" })
+
+      expect(body.xpFactor).toBe(1)
+      expect((await runRow(body.runId)).xpFactor).toBe(1)
+    })
+
+    it("leaves the material factor as it was, following the player's unlocks", async () => {
+      await setHeroes({ warrior: { xp: 0, highestClearedStage: 12 } }, "warrior")
+
+      const body = await started({ stageId: "stage_8" })
+
+      // Stages 1-9 are unlocked: stage 8 is within the free window of the material factor.
+      expect(body.materialFactor).toBe(1)
+    })
+  })
+
+  // Feature 012 T013 (research R17, FR-005c): the below-frontier factor is decided at the start.
+  describe("material factor", () => {
+    const FIVE_STAGES = ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5"].map(toStageId)
+
+    const unlock = async (stages = FIVE_STAGES, who: TestSession = session): Promise<void> => {
+      await testApp.db
+        .update(playerStates)
+        .set({ unlockedStages: stages })
+        .where(eq(playerStates.accountId, who.accountId))
+    }
+
+    it("gives stages 5, 3, 2 and 1 the factors 1, 1, 0.75 and 0.5625 with stages 1-5 unlocked", async () => {
+      await unlock()
+      const expected: [string, number][] = [
+        ["stage_5", 1],
+        ["stage_3", 1],
+        ["stage_2", 0.75],
+        ["stage_1", 0.5625],
+      ]
+      for (const [stageId, factor] of expected) {
+        const body = await started({ stageId })
+        expect(body.materialFactor).toBeCloseTo(factor, 12)
+        expect((await runRow(body.runId)).materialFactor).toBeCloseTo(factor, 12)
+        await abandon(body.runId)
+      }
+    })
+
+    it("gives a new player on stage 1 the factor 1", async () => {
+      const body = await started()
+
+      expect(body.materialFactor).toBe(1)
+      expect((await runRow(body.runId)).materialFactor).toBe(1)
+    })
+
+    it("resumes with the stored factor, even after a further stage was unlocked", async () => {
+      await unlock(FIVE_STAGES.slice(0, 4))
+      const body = await started({ stageId: "stage_1" })
+      expect(body.materialFactor).toBeCloseTo(0.75, 12)
+      await unlock(FIVE_STAGES)
+
+      const response = await resume(body.runId)
+
+      expect(response.status).toBe(200)
+      expect((response.body as ResumeRunResponse).materialFactor).toBeCloseTo(0.75, 12)
+      expect((await runRow(body.runId)).materialFactor).toBeCloseTo(0.75, 12)
+    })
+
+    it("stores the factor of a dev run too", async () => {
+      await testApp.close()
+      await open(true)
+      await unlock()
+
+      const body = await started({ dev: true, stageId: "stage_2" })
+
+      expect(body.materialFactor).toBeCloseTo(0.75, 12)
+      expect((await runRow(body.runId)).materialFactor).toBeCloseTo(0.75, 12)
+    })
+
+    it("refuses a factor below 0.1 in the database (runs_material_factor_check)", async () => {
+      const body = await started()
+
+      let caught: unknown
+      try {
+        await testApp.db.update(runs).set({ materialFactor: 0.05 }).where(eq(runs.id, body.runId))
+      } catch (error) {
+        caught = error
+      }
+
+      const cause = (caught as { cause?: { code?: string; constraint?: string } } | undefined)
+        ?.cause
+      expect(cause?.code).toBe("23514")
+      expect(cause?.constraint).toBe("runs_material_factor_check")
+    })
+  })
+
   describe("POST /runs/:runId/ping", () => {
     it("answers 204 and updates last_activity_at, without touching the player state version", async () => {
       const { runId } = await started()
@@ -659,7 +789,11 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       const response = await resume(body.runId)
 
       expect(response.status).toBe(200)
-      expect(response.body as ResumeRunResponse).toEqual({ runId: body.runId, seed: body.seed })
+      expect(response.body as ResumeRunResponse).toEqual({
+        runId: body.runId,
+        seed: body.seed,
+        materialFactor: 1,
+      })
       expect((await runRow(body.runId)).lastActivityAt).toEqual(time.clock())
       expect((await stateOf()).version).toBe(before.version)
     })
@@ -796,8 +930,7 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(after).toMatchObject({
         gold: before.gold,
         diamonds: before.diamonds,
-        passivePoints: before.passivePoints,
-        highestWave: before.highestWave,
+        bestStageTimeMs: before.bestStageTimeMs,
       })
       expect(after.inventory).toEqual(before.inventory)
       expect(await ledgerOf()).toHaveLength(ledgerBefore.length)

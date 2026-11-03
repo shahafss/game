@@ -8,12 +8,69 @@ import type { Boss } from "@/game/entities/Boss"
 import type { WeaponType } from "@/types/item"
 import type { Rng } from "@/data/rng"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
+import type { Facing } from "@/types/heroArt"
+
+/**
+ * Where a beam starts, read again every frame so the beam follows a moving source (feature 018
+ * T020). `Player` satisfies it.
+ */
+export interface BeamAnchor {
+  /** Writes the current start point into `out`. False when unavailable (`out` is left alone). */
+  writeBeamStart(out: { x: number; y: number }): boolean
+}
+
+/**
+ * The visuals of the staff's lightning (feature 018, contracts/lightning-effects.md). A narrow
+ * seam so the attack can be tested with a stub; the scene passes its LightningEffectSystem. Both
+ * calls return false when the visual was skipped (pool full, beam too short); the caller ignores
+ * that, because damage is already applied.
+ */
+export interface LightningEffects {
+  /**
+   * Shows one beam from (x1, y1) to (x2, y2). With an anchor, the start follows it on every update
+   * while the beam plays; the end stays fixed.
+   */
+  playBeam(x1: number, y1: number, x2: number, y2: number, anchor?: BeamAnchor): boolean
+  /** Shows one impact halo at (x, y). */
+  playHalo(x: number, y: number): boolean
+}
+
+/**
+ * The visual of the sword's attack (feature 023, contracts/sword-slash.md): one fire slash, turned
+ * to the aim, mirrored with the hero's facing and fitted to the attack's reach and arc. A narrow
+ * seam so the attack can be tested with a stub; the scene passes its SwordSlashSystem. Returns
+ * false when the slash was skipped (pool full); the caller ignores that, because damage is already
+ * applied.
+ */
+export interface SwordSlashEffects {
+  /** Shows one slash that follows `anchor` (the hero) while it plays. */
+  play(
+    anchor: { readonly x: number; readonly y: number },
+    aimX: number,
+    aimY: number,
+    facing: Facing,
+    range: number,
+    arcDeg: number
+  ): boolean
+}
+
+/**
+ * The blood splash on a melee hit (feature 023, reusing feature 019's HitSparkSystem). Same
+ * contract as {@link SwordSlashEffects}: false when skipped, ignored by the caller.
+ */
+export interface HitSplashEffects {
+  /** Shows one splash at (x, y), spraying along the unit vector (dirX, dirY). */
+  play(x: number, y: number, dirX: number, dirY: number): boolean
+}
 
 /**
  * Per-frame execution context handed to every {@link AttackStrategy}.
  *
- * The context is owned by {@link BasicAttackSystem} and reused across ticks —
- * strategies must not retain references between calls. Mutating `stats` is
+ * The context is owned by {@link BasicAttackSystem}. Strategies must not retain references to it
+ * between calls, with one exception: a deferred release (the bow's arrows leave after the kick's
+ * delay) may keep the context in its timer callback, provided the strategy implements
+ * {@link AttackStrategy.cancelPending} so the owner can remove the timer when combat ends, and the
+ * callback checks {@link AttackContext.isDisabled} before it acts. Mutating `stats` is
  * allowed only via `applySynergy()` on the owning system; per-frame logic
  * should treat the block as read-only.
  */
@@ -37,6 +94,17 @@ export interface AttackContext {
    * hits) handle the spawn there instead.
    */
   readonly onDamageDealt?: (x: number, y: number, amount: number, isCrit: boolean) => void
+  /**
+   * True once the owning system was disabled (combat ended). A deferred release that finds it set
+   * must do nothing, even if its timer could not be removed.
+   */
+  readonly isDisabled?: () => boolean
+  /** The staff's lightning visuals (feature 018). Absent: no visuals, damage unaffected. */
+  readonly lightning?: LightningEffects
+  /** The sword's fire slash (feature 023). Absent: no slash, damage unaffected. */
+  readonly slashes?: SwordSlashEffects
+  /** The blood splash on a sword hit (feature 023). Absent: no splash, damage unaffected. */
+  readonly hitSparks?: HitSplashEffects
 }
 
 /**
@@ -51,4 +119,9 @@ export interface AttackStrategy {
   readonly weaponType: WeaponType
   /** Fired by BasicAttackSystem when the cooldown timer expires. */
   execute(ctx: AttackContext): void
+  /**
+   * Removes any deferred release this strategy queued (a timer on the scene clock). Called when
+   * combat ends: victory, or the hero's death.
+   */
+  cancelPending?(): void
 }

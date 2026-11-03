@@ -1,21 +1,4 @@
 // Run-end reward rules (feature 007, research R2). Pure, so the server grants exactly what the
-// game used to grant itself.
-import type { Difficulty } from "@/types/stages"
-
+// game used to grant itself. Passive points are no longer granted per run (feature 014): they come
+// only from hero levels.
 export { heroXpForRun } from "@/data/heroes.config"
-
-/**
- * Passive points awarded at the end of a run, scaled by waves survived
- * and a hard-mode bonus. Min: 1 point for any completion.
- */
-export const computePassivePointsReward = (
-  survivedWaves: number,
-  difficulty: Difficulty
-): number => {
-  let points = survivedWaves >= 1 ? 1 : 0
-  if (survivedWaves >= 5) points += 1
-  if (survivedWaves >= 10) points += 1
-  if (survivedWaves >= 20) points += 1
-  if (difficulty === "hard") points += 1
-  return points
-}
