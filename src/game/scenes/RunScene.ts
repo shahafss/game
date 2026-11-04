@@ -31,6 +31,9 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { HitEffects } from "@/game/systems/HitEffects"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
+import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
+import { LOOT_ATLAS_KEY } from "@/game/entities/GearDrop"
+import { LOOT_ATLAS_URLS } from "@/assets/items"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
@@ -203,6 +206,8 @@ export class RunScene extends Phaser.Scene {
   // The loadout's more-gold bonus for kill gold (feature 011 T013).
   private goldBonus = 0
   private gearDrops!: GearDropSystem
+  /** The mouse-only ground tooltip (feature 025); absent before `create` builds it. */
+  private groundTooltip?: GroundTooltipSystem
   private specialSkills!: SpecialSkillSystem
   private victoryCollector!: VictoryCollector
   private basicAttack: BasicAttackSystem | null = null
@@ -306,6 +311,11 @@ export class RunScene extends Phaser.Scene {
     // Effects art: the staff's lightning frames (feature 018)
     if (!this.textures.exists(EFFECTS_ATLAS_KEY)) {
       this.load.atlas(EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS.image, EFFECTS_ATLAS_URLS.json)
+    }
+
+    // Loot art: the item, stone and scroll pictures of the ground drops (feature 025)
+    if (!this.textures.exists(LOOT_ATLAS_KEY)) {
+      this.load.atlas(LOOT_ATLAS_KEY, LOOT_ATLAS_URLS.image, LOOT_ATLAS_URLS.json)
     }
 
     // Stage look art (feature 020): the ground, the edge and the props atlas of the starting
@@ -482,6 +492,7 @@ export class RunScene extends Phaser.Scene {
       player: this.player,
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
+      view: this.cameras.main,
       onLootCollected,
       runSeed,
       dropChance: streams.dropChance,
@@ -491,6 +502,13 @@ export class RunScene extends Phaser.Scene {
       stageNumber: this.stageNumber,
       difficulty: this.currentDifficulty,
       initialDropIndices: wiring.dropIndices,
+    })
+    this.groundTooltip = new GroundTooltipSystem(this, {
+      drops: this.gearDrops.drops,
+      view: this.cameras.main,
+      isInteractive: () => this.canClickGroundDrop(),
+      isAimingBlink: () => this.specialSkills.isAimingBlink,
+      getBlinkAimDownTime: () => this.specialSkills.blinkAimDownTime,
     })
     this.bossDir = new BossDirector(this, this.player, {
       onLootCollected,
@@ -502,6 +520,8 @@ export class RunScene extends Phaser.Scene {
       initialChestIndex: wiring.chestIndex,
       initialMiniChestIndex: wiring.miniChestIndex,
       spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
+      spawnSpilledMaterial: (x, y, material, identity) =>
+        this.gearDrops.spawnSpilledMaterial(x, y, material, identity),
     })
 
     // Lifesteal and freeze. The enemy pool was built before the streams existed, so it gets its
@@ -538,7 +558,7 @@ export class RunScene extends Phaser.Scene {
         }
       : undefined
 
-    this.pauseReasons = new PauseReasons(this, { onTransition: () => this.resetAllInputs() })
+    this.pauseReasons = this.createPauseReasons()
     this.levelUpDir = new LevelUpDirector(
       this,
       this.player,
@@ -987,7 +1007,15 @@ export class RunScene extends Phaser.Scene {
           this.bossDir.spawnChest(spawnX, spawnY)
           return
         }
-        spawnDebugGearDrop(this.gearDrops, spawnX, spawnY, stageTimeMs, event.item, event.kind)
+        spawnDebugGearDrop(
+          this.gearDrops,
+          spawnX,
+          spawnY,
+          stageTimeMs,
+          event.item,
+          event.kind,
+          event.material
+        )
       })
       this.unsubs.push(unsubDebugSpawnLoot)
 
@@ -1196,6 +1224,7 @@ export class RunScene extends Phaser.Scene {
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
     this.gearDrops.update(effectiveDelta)
+    this.groundTooltip?.update()
     this.bossDir.update(effectiveDelta)
     this.arena.constrain(this.player, this.bossDir.allBosses)
     this.stageDir.update(effectiveDelta)
@@ -1263,6 +1292,7 @@ export class RunScene extends Phaser.Scene {
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
 
     this.gearDrops.update(delta)
+    this.groundTooltip?.update()
     this.bossDir.update(delta)
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
@@ -1695,6 +1725,8 @@ export class RunScene extends Phaser.Scene {
     // the Vue gameplay sync applies it, together with the kill gold, on run:ended.
     const heroXp = heroXpForRun(stageTimeMs, victory)
 
+    // Close the ground tooltip first: no tooltip event may follow `run:ended` (contract T4).
+    this.groundTooltip?.close()
     phaserBridge.emit("run:ended", {
       stageTimeMs,
       bossesKilled: this.stageDir.bossesKilled,
@@ -1851,6 +1883,28 @@ export class RunScene extends Phaser.Scene {
   }
 
   // ─── Input reset ──────────────────────────────────────────────────────────
+
+  /** The pause reasons of this scene; every pause or resume goes through `onPauseTransition`. */
+  createPauseReasons(): PauseReasons {
+    return new PauseReasons(this, { onTransition: () => this.onPauseTransition() })
+  }
+
+  /** Not before the start, not paused, not once the run has ended or the hero is dying. */
+  canClickGroundDrop(): boolean {
+    return (
+      this.isActive &&
+      !this.waitingForStart &&
+      !this.runEnded &&
+      this.dyingRemainingMs === 0 &&
+      !this.pauseReasons.paused
+    )
+  }
+
+  /** Every pause or resume of the scene: held inputs reset and an open ground tooltip closes. */
+  onPauseTransition(): void {
+    this.groundTooltip?.close()
+    this.resetAllInputs()
+  }
 
   /**
    * Clears all stuck input state that Phaser misses while the scene is paused.
@@ -2080,6 +2134,9 @@ export class RunScene extends Phaser.Scene {
     // commands while the scene is tearing down.
     for (const unsub of this.unsubs) unsub()
     this.unsubs.length = 0
+
+    this.groundTooltip?.destroy()
+    this.groundTooltip = undefined
 
     // A death pauses the global animation manager and runs a dying phase: end both.
     this.dyingRemainingMs = 0

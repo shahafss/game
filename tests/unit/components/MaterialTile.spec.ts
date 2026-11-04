@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from "vitest"
 import { mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { MaterialTile } from "@/components/meta/MaterialTile"
-import { MATERIALS } from "@/data/materials.config"
+import { MATERIAL_IDS } from "@/data/materials.config"
+import { itemIconUrl } from "@/assets/items"
+import { materialArtKey } from "@/itemArt/art"
 import { rarityPalette } from "@/styles/tokens"
 import type { MaterialStack } from "@/types/material"
 
@@ -44,9 +46,45 @@ describe("MaterialTile", () => {
 
     expect(tile.attributes("data-material")).toBe("scroll_medium")
     expect(tile.attributes("data-count")).toBe("3")
-    expect(tile.text()).toContain(MATERIALS.find((m) => m.id === "scroll_medium")?.icon)
+    expect(tile.get("img").attributes("src")).toBe(itemIconUrl(materialArtKey("scroll_medium")))
     expect(tile.text()).toContain("Medium")
     expect(tile.text()).toContain("×3")
+  })
+
+  // Feature 025 T012 (FR-007): a picture per material, no emoji, four scrolls told apart.
+  it("shows a picture for each of the six materials and no emoji", () => {
+    MATERIAL_IDS.forEach((material) => {
+      const wrapper = mountTile(stackOf(material, 1))
+      const tile = wrapper.get('[data-testid="material-tile"]')
+      expect(tile.get("img").attributes("src")).toBe(itemIconUrl(materialArtKey(material)))
+      expect(tile.text()).not.toMatch(/\p{Extended_Pictographic}/u)
+      wrapper.unmount()
+    })
+  })
+
+  it("shows four different pictures for the four scroll ranks", () => {
+    const sources = (["scroll_low", "scroll_medium", "scroll_high", "scroll_highest"] as const).map(
+      (material) => {
+        const wrapper = mountTile(stackOf(material, 1))
+        const source = wrapper.get("img").attributes("src")
+        wrapper.unmount()
+        return source
+      }
+    )
+    expect(new Set(sources).size).toBe(4)
+  })
+
+  it("falls back to the fallback picture when the picture fails, and again after a change of material", async () => {
+    const wrapper = mountTile(stackOf("scroll_low", 1))
+    await wrapper.get("img").trigger("error")
+    expect(wrapper.get("img").attributes("src")).toBe(itemIconUrl("fallback"))
+
+    // The same element is reused for another material: it loads, then fails again
+    await wrapper.get("img").trigger("load")
+    await wrapper.setProps({ stack: stackOf("scroll_high", 1) })
+    expect(wrapper.get("img").attributes("src")).toBe(itemIconUrl("scroll_high"))
+    await wrapper.get("img").trigger("error")
+    expect(wrapper.get("img").attributes("src")).toBe(itemIconUrl("fallback"))
   })
 
   it("uses the short names Low, Medium, High, Highest, Stone and Purity", () => {

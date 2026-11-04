@@ -4,7 +4,7 @@ import type { GearDropIdentity } from "@/types/save"
 import type { BossDirector as BossDirectorType } from "@/game/systems/BossDirector"
 import type * as LootRules from "@/data/loot.rules"
 import { chestMaterials, rollMiniChestLoot } from "@/data/loot.rules"
-import type { ScrollRank } from "@/types/material"
+import type { MaterialId, ScrollRank } from "@/types/material"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
@@ -55,6 +55,7 @@ const createDirector = () => {
   const options = {
     onLootCollected: vi.fn(),
     spawnSpilled: vi.fn(() => true),
+    spawnSpilledMaterial: vi.fn(() => true),
     runSeed: TEST_RUN_SEED,
     stageNumber: STAGE_NUMBER,
     difficulty: "normal" as const,
@@ -106,6 +107,7 @@ const createDirectorFor = (difficulty: "normal" | "hard", stageNumber = STAGE_NU
     {
       onLootCollected: vi.fn(),
       spawnSpilled: vi.fn(() => true),
+      spawnSpilledMaterial: vi.fn(() => true),
       runSeed: TEST_RUN_SEED,
       stageNumber,
       difficulty,
@@ -185,7 +187,13 @@ const createHeldDirector = (
   spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean,
   initialChestIndex?: number,
   devRun?: boolean,
-  stageNumber: number = STAGE_NUMBER
+  stageNumber: number = STAGE_NUMBER,
+  spawnSpilledMaterial: (
+    x: number,
+    y: number,
+    material: MaterialId,
+    identity: GearDropIdentity
+  ) => boolean = () => true
 ) => {
   vi.mocked(rollChestLoot).mockReturnValue({
     items: [ROLL_A, ROLL_B],
@@ -200,6 +208,7 @@ const createHeldDirector = (
   const options = {
     onLootCollected: vi.fn(),
     spawnSpilled: vi.fn(spawnSpilled),
+    spawnSpilledMaterial: vi.fn(spawnSpilledMaterial),
     runSeed: TEST_RUN_SEED,
     stageNumber,
     difficulty: "normal" as const,
@@ -586,6 +595,7 @@ describe("BossDirector chest items", () => {
       spawnSpilled: vi.fn(
         (_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true
       ),
+      spawnSpilledMaterial: vi.fn(() => true),
       runSeed: TEST_RUN_SEED,
       stageNumber: STAGE_NUMBER,
       difficulty: "normal" as const,
@@ -796,6 +806,91 @@ describe("BossDirector chest materials", () => {
   })
 })
 
+// Feature 025 T018 (FR-015, FR-016, SC-009; research R9): a chest's stones and scroll also spill as
+// visual-only drops, while the chest report stays what it was.
+describe("BossDirector chest material spill (feature 025)", () => {
+  const rollWith = (
+    scrollRank: ScrollRank | null,
+    enhancementStones: number,
+    purityStones: number
+  ) => ({
+    items: [ROLL_A],
+    gold: CHEST_GOLD,
+    diamonds: CHEST_DIAMONDS,
+    scrollRank,
+    enhancementStones,
+    purityStones,
+  })
+  const open = (
+    roll: ReturnType<typeof rollWith>,
+    spawnSpilledMaterial?: (
+      x: number,
+      y: number,
+      material: MaterialId,
+      identity: GearDropIdentity
+    ) => boolean
+  ) => {
+    const created = createHeldDirector(() => true, undefined, undefined, undefined, spawnSpilledMaterial)
+    vi.mocked(rollChestLoot).mockReturnValue(roll)
+    created.director.setStageTime(BOSS_1_MS)
+    created.director.spawnChest(60, 0)
+    created.director.update(FRAME_MS)
+    created.scene.tweens.__completeHeld()
+    return created.options
+  }
+  const identity = { dropKind: "chestSpill", dropIndex: 0, stageTimeMs: BOSS_1_MS }
+
+  it("spills the scroll and each stone once per unit, after the item and before the report", () => {
+    const options = open(rollWith("high", 2, 1))
+
+    expect(options.spawnSpilledMaterial.mock.calls).toEqual([
+      [60, 0, "scroll_high", identity],
+      [60, 0, "enhancement_stone", identity],
+      [60, 0, "enhancement_stone", identity],
+      [60, 0, "purity_stone", identity],
+    ])
+    expect(options.spawnSpilled.mock.invocationCallOrder[0]).toBeLessThan(
+      options.spawnSpilledMaterial.mock.invocationCallOrder[0]
+    )
+    expect(options.spawnSpilledMaterial.mock.invocationCallOrder[3]).toBeLessThan(
+      options.onLootCollected.mock.invocationCallOrder[0]
+    )
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves the report as it was", () => {
+    const options = open(rollWith("medium", 2, 1))
+
+    expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: 0, stageTimeMs: BOSS_1_MS }],
+      items: [],
+      gold: CHEST_GOLD,
+      diamonds: CHEST_DIAMONDS,
+      materials: { scroll_medium: 1, enhancement_stone: 2, purity_stone: 1 },
+    })
+  })
+
+  it("changes nothing in the report when a spill is refused", () => {
+    const options = open(rollWith("medium", 2, 1), () => false)
+
+    expect(options.spawnSpilledMaterial).toHaveBeenCalledTimes(4)
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
+    expect(options.onLootCollected).toHaveBeenCalledWith({
+      claims: [{ kind: "chest", index: 0, stageTimeMs: BOSS_1_MS }],
+      items: [],
+      gold: CHEST_GOLD,
+      diamonds: CHEST_DIAMONDS,
+      materials: { scroll_medium: 1, enhancement_stone: 2, purity_stone: 1 },
+    })
+  })
+
+  it("spills nothing for a chest without materials", () => {
+    const options = open(rollWith(null, 0, 0))
+
+    expect(options.spawnSpilledMaterial).not.toHaveBeenCalled()
+  })
+})
+
 // Feature 015 T023 (research R6; FR-022): the small chest of a mini-boss.
 describe("BossDirector mini-boss chests", () => {
   const MINI_STAGE_TIME_MS = 130_000
@@ -808,6 +903,7 @@ describe("BossDirector mini-boss chests", () => {
       spawnSpilled: vi.fn(
         (_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true
       ),
+      spawnSpilledMaterial: vi.fn(() => true),
       runSeed: TEST_RUN_SEED,
       stageNumber: STAGE_NUMBER,
       difficulty: "normal" as const,
@@ -876,6 +972,37 @@ describe("BossDirector mini-boss chests", () => {
       dropIndex: indexWithGear,
       stageTimeMs: MINI_STAGE_TIME_MS,
     })
+  })
+
+  it("spills a mini-boss chest's materials as visual drops, once per unit, before its report (feature 025, FR-015)", () => {
+    const indexWithMaterials = (() => {
+      for (let index = 0; index < 5_000; index++) {
+        if (Object.keys(chestMaterials(rollFor(index))).length > 0) return index
+      }
+      throw new Error("no mini chest with materials found")
+    })()
+    const { director, options } = createMiniDirector(indexWithMaterials)
+    director.setStageTime(MINI_STAGE_TIME_MS)
+    director.dropMiniChest(7, 9)
+
+    director.completeOpeningNow()
+
+    const materials = chestMaterials(rollFor(indexWithMaterials))
+    const expectedCalls = Object.entries(materials).flatMap(([materialId, count]) =>
+      Array.from({ length: count }, () => [
+        7,
+        9,
+        materialId,
+        { dropKind: "chestSpill", dropIndex: indexWithMaterials, stageTimeMs: MINI_STAGE_TIME_MS },
+      ])
+    )
+    expect(expectedCalls.length).toBeGreaterThan(0)
+    expect(options.spawnSpilledMaterial.mock.calls).toEqual(expectedCalls)
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
+    expect(options.onLootCollected.mock.calls[0][0].materials).toEqual(materials)
+    expect(
+      options.spawnSpilledMaterial.mock.invocationCallOrder[expectedCalls.length - 1]
+    ).toBeLessThan(options.onLootCollected.mock.invocationCallOrder[0])
   })
 
   it("saves and restores the mini chest counter and a saved mini chest's identity", () => {

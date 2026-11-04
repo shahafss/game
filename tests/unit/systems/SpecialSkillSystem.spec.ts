@@ -501,6 +501,41 @@ describe("Void Blink time limit", () => {
   })
 })
 
+// Feature 025 T021 (research R10): the ground tooltip must ignore the press that aims the Blink.
+describe("Void Blink aim state for the ground tooltip (feature 025)", () => {
+  const getPointerHandler = (scene: ReturnType<typeof makeSystem>["scene"]) =>
+    scene.input.once.mock.calls[0][1] as (pointer: {
+      worldX: number
+      worldY: number
+      downTime: number
+    }) => void
+
+  it("isAimingBlink is true only while the Blink is aiming", () => {
+    const { system, useSkill } = makeSystem("mage")
+    expect(system.isAimingBlink).toBe(false)
+    useSkill()
+    expect(system.isAimingBlink).toBe(true)
+    system.update(2000)
+    expect(system.isAimingBlink).toBe(false)
+  })
+
+  it("blinkAimDownTime is the downTime of the press that aimed the last Blink", () => {
+    const { system, scene, useSkill } = makeSystem("mage")
+    expect(system.blinkAimDownTime).toBe(-1)
+    useSkill()
+    getPointerHandler(scene)({ worldX: 10, worldY: 20, downTime: 4321 })
+    expect(system.isAimingBlink).toBe(false)
+    expect(system.blinkAimDownTime).toBe(4321)
+  })
+
+  it("keeps blinkAimDownTime unchanged by an auto-blink", () => {
+    const { system, useSkill } = makeSystem("mage")
+    useSkill()
+    system.update(2000)
+    expect(system.blinkAimDownTime).toBe(-1)
+  })
+})
+
 // feature 017: death review (C1). The Mage can die while Void Blink targeting is open. The scene
 // then keeps running for the Died clip, so a tap in that window must not teleport the falling hero
 // or run the blast (FR-029: the world stops, damage included): no kills, no loot after run:ended.

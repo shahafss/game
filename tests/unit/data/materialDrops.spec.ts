@@ -23,9 +23,10 @@ import {
   materialFactor,
   miniChestMaterialChance,
   rollScrollRank,
+  scrollRankOfDrop,
   scrollRankOdds,
 } from "@/data/materialDrops.rules"
-import { createRng } from "@/data/rng"
+import { createRng, deriveSeed } from "@/data/rng"
 import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { REGULAR_ARCHETYPES } from "@/data/enemies.config"
 import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
@@ -610,5 +611,32 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
 
   it("has the same number of mini-bosses on both difficulties (a chest per mini-boss)", () => {
     expect(miniBossesBy(1, "hard", 900_000)).toBe(miniBossesBy(1, "normal", 900_000))
+  })
+})
+
+describe("scrollRankOfDrop (feature 025, R8)", () => {
+  const seeds = [
+    "00000000000000000000000000000001",
+    "0123456789abcdef0123456789abcdef",
+    "ffffffffffffffffffffffffffffffff",
+  ]
+  const stages = [1, 10, 25, 50]
+
+  it("equals the roll the pickup used to make", () => {
+    for (const seed of seeds) {
+      for (let index = 0; index < 200; index++) {
+        for (const stage of stages) {
+          expect(scrollRankOfDrop(seed, index, stage)).toBe(
+            rollScrollRank(createRng(deriveSeed(seed, "scroll:" + index)).next, stage)
+          )
+        }
+      }
+    }
+  })
+
+  it("is pure: the same inputs give the same rank", () => {
+    for (let index = 0; index < 50; index++) {
+      expect(scrollRankOfDrop(seeds[1], index, 25)).toBe(scrollRankOfDrop(seeds[1], index, 25))
+    }
   })
 })

@@ -59,6 +59,8 @@ export interface SceneStub {
     getFrame: ReturnType<typeof vi.fn>
     /** Feature 020: a canvas texture with a 2D context stub and refresh. */
     createCanvas: ReturnType<typeof vi.fn>
+    /** Feature 025: a texture that has every frame name (the loot atlas lookup of GearDrop). */
+    get: ReturnType<typeof vi.fn>
   }
   make: {
     graphics: ReturnType<typeof vi.fn>
@@ -271,6 +273,7 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
           : { realWidth: 77, realHeight: 429 }
       ),
       createCanvas: vi.fn(() => createCanvasTextureStub()),
+      get: vi.fn(() => ({ has: vi.fn(() => true) })),
     },
     make: {
       graphics: vi.fn(() => createGraphicsStub()),
@@ -400,6 +403,23 @@ export const createGroupStub = (): GroupStub => {
 }
 
 // ─── Sprite stub ─────────────────────────────────────────────────────────────
+/** Feature 025: a Glow filter with the members GearDrop touches. */
+export interface GlowFilterStub {
+  color: number
+  active: boolean
+  setPaddingOverride: ReturnType<typeof vi.fn>
+}
+
+export interface SpriteFiltersStub {
+  internal: { addGlow: ReturnType<typeof vi.fn> }
+}
+
+const createGlowFilterStub = (): GlowFilterStub => ({
+  color: 0xffffff,
+  active: true,
+  setPaddingOverride: vi.fn().mockReturnThis(),
+})
+
 export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
   x,
   y,
@@ -456,6 +476,12 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
     return this
   }),
   setTexture: vi.fn().mockReturnThis(),
+  // Feature 025: filters exist after enableFilters; addGlow returns one filter stub per call.
+  filters: null as SpriteFiltersStub | null,
+  enableFilters: vi.fn(function (this: { filters: SpriteFiltersStub | null }) {
+    this.filters = { internal: { addGlow: vi.fn(() => createGlowFilterStub()) } }
+    return this
+  }),
   clearTint: vi.fn(function (this: { tint: number }) {
     this.tint = 0xffffff
     return this

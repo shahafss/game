@@ -3,8 +3,7 @@ import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
 import { useRunSync } from "@/composables/useRunSync"
-import { MATERIALS } from "@/data/materials.config"
-import { scrollRankLabel, scrollRankRarity } from "@/data/materials.rules"
+import { materialChipLinesOf } from "@/components/game/materialChip"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { getStageById } from "@/data/stages.config"
 import {
@@ -121,18 +120,13 @@ export const RunResultModal = defineComponent({
       const diamonds = dto.loot.diamonds
       // A result stored before feature 012 has no materials map (a repeated end request returns it).
       const materials = dto.loot.materials ?? {}
-      // One line per scroll rank earned, in rank order (MATERIALS order), before the stones.
-      const scrollLines = MATERIALS.filter(
-        (material) => material.kind === "scroll" && (materials[material.id] ?? 0) > 0
-      ).map((material) => ({
-        id: material.id,
-        testId: `result-${material.id.replace("_", "-")}`,
-        label: `${scrollRankLabel(material.id)} scroll`,
-        count: materials[material.id] ?? 0,
-        color: rarityPalette[scrollRankRarity(material.id)].fg,
-      }))
-      const enhancementStones = materials.enhancement_stone ?? 0
-      const purityStones = materials.purity_stone ?? 0
+      // One chip per scroll rank earned, in rank order, then the stones (shared with the pause overlay).
+      const materialLines = materialChipLinesOf(materials)
+      const scrollLines = materialLines
+        .filter((line) => line.kind === "scroll")
+        .map((line) => ({ ...line, testId: `result-${line.id.replace("_", "-")}` }))
+      const enhancementStoneLine = materialLines.find((line) => line.id === "enhancement_stone")
+      const purityStoneLine = materialLines.find((line) => line.id === "purity_stone")
       // One passive point per level gained, for that hero (feature 014).
       const passivePointsEarned = dto.passivePointsEarned
       const levelUpTo = dto.levelAfter > dto.levelBefore ? dto.levelAfter : null
@@ -196,7 +190,7 @@ export const RunResultModal = defineComponent({
               <h3 class={sectionTitleStyle}>Loot Collected</h3>
 
               {/* Currency row */}
-              <div class={currencyRowStyle}>
+              <div class={currencyRowStyle} data-testid="run-result-currency-row">
                 <div class={currencyChipStyle(colors.gold)}>
                   <span class={currencyIconStyle}>⚙</span>
                   <span class={currencyValueStyle}>{gold}</span>
@@ -213,22 +207,32 @@ export const RunResultModal = defineComponent({
                     class={currencyChipStyle(line.color)}
                     data-testid={line.testId}
                   >
-                    <span class={currencyIconStyle}>📜</span>
+                    <span class={currencyIconStyle}>{line.icon}</span>
                     <span class={currencyLabelStyle}>
                       {line.label} ×{line.count}
                     </span>
                   </div>
                 ))}
-                {enhancementStones > 0 && (
-                  <div class={currencyChipStyle(STONE_CHIP_COLOR)} data-testid="run-result-stones">
-                    <span class={currencyIconStyle}>⬢</span>
-                    <span class={currencyLabelStyle}>Enhancement Stone ×{enhancementStones}</span>
+                {enhancementStoneLine && (
+                  <div
+                    class={currencyChipStyle(enhancementStoneLine.color)}
+                    data-testid="run-result-stones"
+                  >
+                    <span class={currencyIconStyle}>{enhancementStoneLine.icon}</span>
+                    <span class={currencyLabelStyle}>
+                      {enhancementStoneLine.label} ×{enhancementStoneLine.count}
+                    </span>
                   </div>
                 )}
-                {purityStones > 0 && (
-                  <div class={currencyChipStyle(PURITY_CHIP_COLOR)} data-testid="run-result-purity">
-                    <span class={currencyIconStyle}>⬢</span>
-                    <span class={currencyLabelStyle}>Purity Stone ×{purityStones}</span>
+                {purityStoneLine && (
+                  <div
+                    class={currencyChipStyle(purityStoneLine.color)}
+                    data-testid="run-result-purity"
+                  >
+                    <span class={currencyIconStyle}>{purityStoneLine.icon}</span>
+                    <span class={currencyLabelStyle}>
+                      {purityStoneLine.label} ×{purityStoneLine.count}
+                    </span>
                   </div>
                 )}
               </div>
@@ -473,13 +477,12 @@ const sectionTitleStyle = css({
 
 const currencyRowStyle = css({
   display: "flex",
+  // Gold, diamonds, the scroll ranks and the stones are up to eight chips: they wrap on a phone
+  // instead of being clipped on both sides (feature 025 T028).
+  flexWrap: "wrap",
   gap: spacing.md,
   justifyContent: "center",
 })
-
-/** Chip colours of the stones, matching the blue and white gems on the ground (feature 011). */
-const STONE_CHIP_COLOR = "#3d8bff"
-const PURITY_CHIP_COLOR = "#e8eef7"
 
 const currencyChipStyle = (color: string) =>
   css({

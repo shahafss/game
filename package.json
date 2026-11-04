@@ -19,6 +19,7 @@
     "typecheck:tests": "tsc -p tests/tsconfig.json --noEmit",
     "typecheck:cypress": "tsc -p cypress/tsconfig.json --noEmit",
     "hero-art:build": "node scripts/hero-art/build.ts",
+    "item-art:build": "node scripts/item-art/build.ts",
     "effect-art:build": "node scripts/effect-art/build.ts",
     "stage-art:build": "node scripts/stage-art/build.ts",
     "verify:server": "npm --prefix server run verify",

@@ -155,6 +155,7 @@ describe("BossDirector.setHitListener", () => {
       {
         onLootCollected: vi.fn(),
         spawnSpilled: vi.fn(() => true),
+        spawnSpilledMaterial: vi.fn(() => true),
         runSeed: TEST_RUN_SEED,
         stageNumber: 1,
         difficulty: "normal",

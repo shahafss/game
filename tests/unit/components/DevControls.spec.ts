@@ -6,6 +6,9 @@ import { DevControls } from "@/components/game/DevControls"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { ENEMY_CAP } from "@/data/crowd.config"
+import { LOOT_SHOWCASE_RADIUS_PX } from "@/data/lootShowcase.rules"
+import { RARITIES } from "@/types/item"
+import type { BridgeEventMap } from "@/types/events"
 import { minuteJumpTarget, nextBossJumpTarget } from "@/data/stageClock.rules"
 
 // Feature 015 T032 (research R14; contracts/bridge-ui.md "Dev controls panel"; FR-047a).
@@ -337,5 +340,52 @@ describe("DevControls", () => {
     } finally {
       onSpy.mockRestore()
     }
+  })
+})
+
+// Feature 025 T029: one button drops one of every drop look around the hero (client-only).
+describe("DevControls loot showcase", () => {
+  const readCommands = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.map(([payload]) => payload as BridgeEventMap["cmd:debug-spawn-loot"])
+
+  it("emits one gear drop per rarity (plate_helm) and one drop per stone and scroll rank, on the ring", async () => {
+    const panel = await mountPanel()
+    const lootSpy = spyOnBridge("cmd:debug-spawn-loot")
+
+    await panel.get('[data-testid="dev-spawn-showcase"]').trigger("click")
+
+    const commands = readCommands(lootSpy)
+    expect(commands).toHaveLength(11)
+    const gear = commands.filter((command) => command.kind === "gear")
+    expect(gear.map((command) => [command.item?.baseId, command.item?.rarity])).toEqual(
+      RARITIES.map((rarity) => ["plate_helm", rarity])
+    )
+    expect(new Set(gear.map((command) => command.item?.id)).size).toBe(5)
+    expect(
+      commands.filter((command) => command.kind === "material").map((command) => command.material)
+    ).toEqual([
+      "enhancement_stone",
+      "purity_stone",
+      "scroll_low",
+      "scroll_medium",
+      "scroll_high",
+      "scroll_highest",
+    ])
+    for (const command of commands) {
+      expect(Math.hypot(command.dx, command.dy)).toBeCloseTo(LOOT_SHOWCASE_RADIUS_PX, 5)
+    }
+  })
+
+  it("is disabled while paused and sends nothing", async () => {
+    const panel = await mountPanel()
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+    const button = panel.get('[data-testid="dev-spawn-showcase"]')
+    expect(button.attributes("disabled")).toBeDefined()
+    const lootSpy = spyOnBridge("cmd:debug-spawn-loot")
+
+    await button.trigger("click")
+
+    expect(lootSpy).not.toHaveBeenCalled()
   })
 })

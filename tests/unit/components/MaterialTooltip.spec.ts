@@ -3,6 +3,8 @@ import { mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { MaterialTooltip, formatOddsPercent } from "@/components/meta/MaterialTooltip"
 import { MATERIALS } from "@/data/materials.config"
+import { itemIconUrl } from "@/assets/items"
+import { materialArtKey } from "@/itemArt/art"
 import { STAGES } from "@/data/stages.config"
 import { toStageId } from "@/types/ids"
 import type { MaterialId } from "@/types/material"
@@ -43,6 +45,23 @@ describe("MaterialTooltip", () => {
     expect(text).toContain("rare items")
     expect(text).toContain("1 per attempt at +1–5, 2 at +6–10, 3 at +11–15")
     expect(text).toContain(MATERIALS.find((m) => m.id === "scroll_medium")?.sources ?? "missing")
+  })
+
+  it("shows the material's picture before the name in the title (feature 025)", () => {
+    mountTooltip("scroll_high", 1, 1)
+
+    const title = document.body.querySelector('[data-testid="material-tooltip"] img')
+    expect(title?.getAttribute("src")).toBe(itemIconUrl(materialArtKey("scroll_high")))
+    expect(title?.nextSibling?.textContent ?? "").toContain("High Upgrade Scroll")
+    expect(tooltipText()).not.toMatch(/\p{Extended_Pictographic}/u)
+  })
+
+  it("falls back to the fallback picture when the title picture fails", () => {
+    mountTooltip("scroll_low", 1, 1)
+
+    const title = document.body.querySelector('[data-testid="material-tooltip"] img')
+    title?.dispatchEvent(new Event("error"))
+    expect(title?.getAttribute("src")).toBe(itemIconUrl("fallback"))
   })
 
   it("shows the Purity Stone texts of feature 011", () => {

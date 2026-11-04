@@ -1,4 +1,4 @@
-import { computed, defineComponent, h, ref, Teleport } from "vue"
+import { computed, defineComponent, ref, Teleport } from "vue"
 import { css, keyframes } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
 import { EQUIP_SLOTS } from "@/types/item"
@@ -9,10 +9,11 @@ import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
 import { useClassSetCount, useHeroAuraStep } from "@/composables/useCharacterStats"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
-import { ItemTile, SlotIcon, ClassMatchBadge, matchLabelFor } from "@/components/meta/ItemTile"
+import { ItemTile, ClassMatchBadge, matchLabelFor } from "@/components/meta/ItemTile"
+import { clearFallbackFlag, swapToFallbackOnce } from "@/components/meta/itemImage"
 import { ClassSetLine } from "@/components/meta/ClassSetLineRow"
-import { ITEM_ICONS } from "@/components/icons/items"
-import { ITEM_IMAGES } from "@/assets/items"
+import { itemIconUrl } from "@/assets/items"
+import { itemArtKey } from "@/itemArt/art"
 import { getItemBase, getItemClassHero } from "@/data/items.catalog"
 import { HeroRigCanvas } from "@/components/meta/HeroRigCanvas"
 import {
@@ -236,6 +237,15 @@ const SlotPickerModal = defineComponent({
       ring: "Ring",
     }
 
+    // Item id -> picture URL, the same picture the inventory tile shows (feature 025)
+    const iconUrls = computed(() => {
+      const urls = new Map<string, string>()
+      for (const item of props.slotItems) {
+        urls.set(item.id, itemIconUrl(itemArtKey(item.baseId, item.rarity)))
+      }
+      return urls
+    })
+
     // Item id -> badge label, only for the items that match the shown hero's class.
     const matchLabels = computed(() => {
       const labels = new Map<string, string>()
@@ -286,13 +296,13 @@ const SlotPickerModal = defineComponent({
                         class={modalItemIconStyle(pal.bg, pal.glow, pal.fg, isEquipped)}
                         data-testid="picker-item-icon"
                       >
-                        {ITEM_IMAGES[item.baseId] !== undefined ? (
-                          <img src={ITEM_IMAGES[item.baseId]} class={modalItemImageStyle} alt="" />
-                        ) : ITEM_ICONS[item.baseId] ? (
-                          <span class={modalItemSvgStyle}>{h(ITEM_ICONS[item.baseId])}</span>
-                        ) : (
-                          <SlotIcon slotType={item.slot} />
-                        )}
+                        <img
+                          src={iconUrls.value.get(item.id) ?? itemIconUrl("fallback")}
+                          class={modalItemImageStyle}
+                          alt=""
+                          onLoad={clearFallbackFlag}
+                          onError={swapToFallbackOnce}
+                        />
                       </div>
                       <div class={modalItemInfoStyle}>
                         <span class={modalItemNameStyle}>
@@ -746,12 +756,6 @@ const modalItemImageStyle = css({
   height: "85%",
   objectFit: "contain",
   display: "block",
-})
-
-const modalItemSvgStyle = css({
-  display: "flex",
-  width: "1.5rem",
-  height: "1.5rem",
 })
 
 const modalItemInfoStyle = css({

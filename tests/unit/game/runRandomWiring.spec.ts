@@ -209,6 +209,7 @@ describe("buildRunRandomWiring stone counters", () => {
         player: { container: { x: 0, y: 0 }, pickupRadius: 80 },
         worldMin: -2000,
         worldMax: 2000,
+        view: { worldView: { x: -3000, y: -3000, width: 6000, height: 6000 } },
         onLootCollected: vi.fn(),
         runSeed: wiring.runSeed,
         dropChance: () => 0.9,

@@ -4,6 +4,8 @@ import type { VueWrapper } from "@vue/test-utils"
 import { HERO_NAME_BANNER_HEIGHT, PaperDollView } from "@/components/meta/PaperDollView"
 import { useGameState } from "@/composables/useGameState"
 import { createItem } from "@/data/itemFactory"
+import { itemIconUrl } from "@/assets/items"
+import { itemArtKey } from "@/itemArt/art"
 import { toItemId } from "@/types/ids"
 import type { ItemId } from "@/types/ids"
 import type { EquipSlot, Item } from "@/types/item"
@@ -268,17 +270,52 @@ describe("PaperDollView with seven slots", () => {
     expect(pickerRowNamed("mystery_helm")).toBeDefined()
   })
 
-  it("shows the slot icon for an item without its own art, and no generic gear glyph", async () => {
+  // Feature 025 T011: every base has a picture; the picker shows the same one as the tile.
+  const pickerImageSrc = (): string | null =>
+    document.body.querySelector('[data-testid="picker-item-icon"] img')?.getAttribute("src") ?? null
+
+  it("shows the tile's picture for a helmet in the picker, and no slot outline", async () => {
     seedPlayerState({ inventory: [helmet] })
     const wrapper = mountAttached()
 
     await wrapper.get('button[title="Equip Helmet"]').trigger("click")
 
-    expect(document.body.querySelector('[data-slot-icon="helmet"]')).not.toBeNull()
+    expect(pickerImageSrc()).toBe(itemIconUrl(itemArtKey(helmet.baseId, helmet.rarity)))
+    expect(document.body.querySelector('[data-slot-icon="helmet"]')).toBeNull()
+    expect(document.body.querySelector('[data-testid="picker-item-icon"] svg')).toBeNull()
     expect(pickerText()).not.toContain("⚙")
   })
 
-  it("shows the item's own icon for an item with catalog art", async () => {
+  it("shows the rarity's picture on each picker row, as the tile does", async () => {
+    const rare: Item = { ...helmet, id: toItemId("helm-rare"), rarity: "rare" }
+    const epic: Item = { ...helmet, id: toItemId("helm-epic"), rarity: "epic" }
+    seedPlayerState({ inventory: [rare, epic] })
+    const wrapper = mountAttached()
+
+    await wrapper.get('button[title="Equip Helmet"]').trigger("click")
+
+    const sources = Array.from(
+      document.body.querySelectorAll('[data-testid="picker-item-icon"] img')
+    ).map((image) => image.getAttribute("src"))
+    expect(sources).toEqual([
+      itemIconUrl(itemArtKey("plate_helm", "rare")),
+      itemIconUrl(itemArtKey("plate_helm", "epic")),
+    ])
+    expect(sources[0]).not.toBe(sources[1])
+  })
+
+  it("falls back to the fallback picture when a picker picture fails", async () => {
+    seedPlayerState({ inventory: [helmet] })
+    const wrapper = mountAttached()
+
+    await wrapper.get('button[title="Equip Helmet"]').trigger("click")
+    const image = document.body.querySelector('[data-testid="picker-item-icon"] img')
+    image?.dispatchEvent(new Event("error"))
+
+    expect(image?.getAttribute("src")).toBe(itemIconUrl("fallback"))
+  })
+
+  it("shows the weapon picture for a catalog weapon in the picker", async () => {
     const dexSword = createItem({
       id: toItemId("dex-sword-1"),
       baseId: "dex_sword",
@@ -290,12 +327,17 @@ describe("PaperDollView with seven slots", () => {
     await wrapper.get('button[title="Equip Weapon"]').trigger("click")
 
     expect(pickerRowNamed("Sword of Dexterity")).toBeDefined()
-    expect(
-      document.body.querySelector(
-        '[data-testid="picker-item-icon"] img, [data-testid="picker-item-icon"] svg'
-      )
-    ).not.toBeNull()
-    expect(document.body.querySelector('[data-slot-icon="weapon"]')).toBeNull()
+    expect(pickerImageSrc()).toBe(itemIconUrl("dex_sword"))
+  })
+
+  it("shows the fallback picture for an unknown base in the picker", async () => {
+    const unknown: Item = { ...helmet, id: toItemId("mystery-2"), baseId: "mystery_helm" }
+    seedPlayerState({ inventory: [unknown] })
+    const wrapper = mountAttached()
+
+    await wrapper.get('button[title="Equip Helmet"]').trigger("click")
+
+    expect(pickerImageSrc()).toBe(itemIconUrl("fallback"))
   })
 
   it("equips the helmet that is tapped in the picker", async () => {

@@ -131,6 +131,75 @@ describe("PauseOverlay items collected", () => {
   })
 })
 
+// Feature 025 T028 (user's play-test): the pause overlay never listed the run's scrolls and stones,
+// although the ledger (`collectedLoot.materials`) holds them. They show by rank, like the result modal.
+describe("PauseOverlay materials collected", () => {
+  const withMaterials = (materials: Record<string, number> | undefined): MidRunSnapshot => ({
+    ...makeSnapshot([]),
+    collectedLoot: { items: [], gold: 0, diamonds: 0, ...(materials ? { materials } : {}) },
+  })
+
+  it("lists the scrolls by rank in rank order, then the stones, from the active run's ledger", async () => {
+    setActiveRun(
+      withMaterials({
+        purity_stone: 3,
+        enhancement_stone: 2,
+        scroll_highest: 1,
+        scroll_low: 4,
+      })
+    )
+    const wrapper = await mountPaused()
+
+    expect(wrapper.text()).toContain("Materials Collected")
+    const rows = wrapper.findAll('[data-testid^="run-material-"]').map((row) => ({
+      id: row.attributes("data-testid"),
+      text: row.text(),
+    }))
+    expect(rows).toEqual([
+      { id: "run-material-scroll_low", text: expect.stringContaining("Low scroll ×4") },
+      { id: "run-material-scroll_highest", text: expect.stringContaining("Highest scroll ×1") },
+      { id: "run-material-enhancement_stone", text: expect.stringContaining("Enhancement Stone ×2") },
+      { id: "run-material-purity_stone", text: expect.stringContaining("Purity Stone ×3") },
+    ])
+  })
+
+  it("shows no material line for a ledger without materials", async () => {
+    setActiveRun(withMaterials(undefined))
+    const wrapper = await mountPaused()
+
+    expect(wrapper.findAll('[data-testid^="run-material-"]')).toHaveLength(0)
+    expect(wrapper.find('[data-testid="run-materials-list"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("Materials Collected")
+  })
+
+  it("shows no heading or list when every count is 0", async () => {
+    setActiveRun(withMaterials({ scroll_low: 0, purity_stone: 0 }))
+    const wrapper = await mountPaused()
+
+    expect(wrapper.find('[data-testid="run-materials-list"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain("Materials Collected")
+  })
+
+  it("shows no heading for a count of an unknown material id", async () => {
+    setActiveRun(withMaterials({ not_a_material: 2 }))
+    const wrapper = await mountPaused()
+
+    expect(wrapper.text()).not.toContain("Materials Collected")
+  })
+
+  it("updates when a later pickup rewrites the active run", async () => {
+    setActiveRun(withMaterials({ scroll_low: 1 }))
+    const wrapper = await mountPaused()
+    expect(wrapper.get('[data-testid="run-material-scroll_low"]').text()).toContain("×1")
+
+    setActiveRun(withMaterials({ scroll_low: 2, enhancement_stone: 1 }))
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-material-scroll_low"]').text()).toContain("×2")
+    expect(wrapper.find('[data-testid="run-material-enhancement_stone"]').exists()).toBe(true)
+  })
+})
+
 describe("PauseOverlay skills acquired", () => {
   const skillKeys = SKILL_CATALOG.map((card) => card.cardKey)
 
