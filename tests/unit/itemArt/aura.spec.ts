@@ -14,10 +14,11 @@ import type { MaterialId } from "@/types/material"
 // Feature 025 (T014; FR-013, FR-017; contracts/item-art-module.md "aura.ts"): the aura colour and
 // the label colour and name of a ground drop.
 
-const item = (rarity: (typeof RARITIES)[number]): GroundDropArt => ({
+const item = (rarity: (typeof RARITIES)[number], level = 0): GroundDropArt => ({
   kind: "item",
   baseId: "plate_helm",
   rarity,
+  level,
 })
 const material = (id: MaterialId): GroundDropArt => ({ kind: "material", material: id })
 
@@ -79,12 +80,22 @@ describe("groundLabelName", () => {
     expect(groundLabelName(item("rare"))).toBe("Plate Helm")
   })
 
+  // feature 026 (FR-016): the +N lives here so the tooltip and any other caller agree.
+  it("appends ' +N' for an upgraded item and nothing for level 0", () => {
+    expect(groundLabelName(item("rare", 0))).toBe("Plate Helm")
+    expect(groundLabelName(item("rare", 3))).toBe("Plate Helm +3")
+    expect(groundLabelName(item("epic", 5))).toBe("Plate Helm +5")
+    expect(groundLabelName({ kind: "item", baseId: "nope", rarity: "common", level: 2 })).toBe(
+      "nope +2"
+    )
+  })
+
   it("is the material's name", () => {
     expect(groundLabelName(material("scroll_medium"))).toBe("Medium Upgrade Scroll")
   })
 
   it("falls back to the base id for an unknown base", () => {
-    expect(groundLabelName({ kind: "item", baseId: "nope", rarity: "common" })).toBe("nope")
+    expect(groundLabelName({ kind: "item", baseId: "nope", rarity: "common", level: 0 })).toBe("nope")
   })
 })
 

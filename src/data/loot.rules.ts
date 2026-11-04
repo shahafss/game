@@ -8,52 +8,58 @@
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import { DROP_OPTION_CHANCE, ENHANCEABLE_SLOTS } from "@/data/itemOptions.config"
 import { rollItemOptions } from "@/data/itemOptions.rules"
-import { chestGearChance, gearRarityOdds, rollRarityFromOdds } from "@/data/gearRarity.rules"
+import { CHEST_DROP_COUNT_ODDS } from "@/data/loot.config"
+import { gearRarityOdds, rollDropLevel, rollRarityFromOdds } from "@/data/gearRarity.rules"
+import type { GearDropSource } from "@/data/gearRarity.rules"
 import {
-  chestMaterialChance,
-  miniChestMaterialChance,
+  chestSlotMaterialChances,
+  expectedExtraSlots,
   rollScrollRank,
 } from "@/data/materialDrops.rules"
+import type { ChestKey } from "@/data/materialDrops.rules"
 import type { Rng } from "@/data/rng"
 import { scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
 import { BOSS_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { goldTimeScale } from "@/data/enemies.config"
-import { eventEnemiesBy, miniBossesBy } from "@/data/timeline.rules"
+import { eventEnemiesBy, stageTimeline } from "@/data/timeline.rules"
 import type { ItemOption, Rarity } from "@/types/item"
-import type { MaterialCounts, MaterialDropScales, ScrollRank } from "@/types/material"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 
 /** What a drop is, before anyone gave it an id. */
 export interface ItemRoll {
   baseId: string
   rarity: Rarity
-  /** Permanent options of a boss chest's item (feature 014); never on a kill drop. */
+  /** Upgrade level 0-5 of the piece (feature 026, FR-009). */
+  level: number
+  /** Permanent options of a chest's gear piece (feature 014); never on a kill drop. */
   dropOptions?: ItemOption[]
 }
 
+/** One drop of a chest: a gear piece, or a material (a scroll's id carries its rank). */
+export type ChestDrop =
+  | { kind: "gear"; item: ItemRoll }
+  | { kind: "material"; material: MaterialId }
+
+/**
+ * What a chest holds (feature 026, research R8). `drops` has 1-3 entries and the first is always
+ * gear; a slot the material factor cut is left out.
+ */
 export interface ChestRoll {
-  items: ItemRoll[]
+  drops: ChestDrop[]
   gold: number
   diamonds: number
-  /** The rank of the chest's scroll, or null; only boss chests can hold one (feature 012). */
-  scrollRank: ScrollRank | null
-  /** 0 or 1; only boss chests can hold one (feature 011). */
-  enhancementStones: number
-  /** 0 or 1; only boss chests can hold one (feature 011). */
-  purityStones: number
 }
 
-/** 1% drop chance for regular enemies. */
+/** 1% drop chance for regular enemies (a mini-boss's chest has its own rolls since feature 026). */
 export const GEAR_DROP_CHANCE_REGULAR = 0.01
-/** 5% gear chance of a mini-boss's small chest (feature 015: elites no longer drop per kill). */
-export const GEAR_DROP_CHANCE_ELITE = 0.05
 
 /** Boss k's chest scales like the old chest of boss minute 10k: tier 10, 20, 30 (research R6). */
 export const BOSS_CHEST_TIER_STEP = 10
 
 /**
  * A full hard run's expected gear items divided by a full normal run's (feature 013, research R5;
- * FR-011, SC-006). `hardGearChanceFactor` is derived from it.
+ * FR-011, SC-005). `hardGearChanceFactor` is derived from it.
  */
 export const HARD_GEAR_RUN_MULTIPLIER = 1.5
 
@@ -70,119 +76,174 @@ const fullRunKills = (stageNumber: number, difficulty: Difficulty): number => {
   )
 }
 
-/** Expected gear items from the kills of a full run of the stage, at the normal chance. */
-const expectedKillItems = (stageNumber: number, difficulty: Difficulty): number =>
-  fullRunKills(stageNumber, difficulty) * GEAR_DROP_CHANCE_REGULAR
+/** The boss time of the chest of boss `bossIndex`; a boss above the last uses the last time. */
+const bossTimeOf = (stageNumber: number, bossIndex: number): number =>
+  bossTimesMs(stageNumber)[Math.min(Math.max(bossIndex, 1), BOSS_COUNT) - 1]
 
-/** Expected gear items from the small chests of a full run, at the normal chance. */
-const expectedMiniChestItems = (stageNumber: number, difficulty: Difficulty): number =>
-  miniBossesBy(stageNumber, difficulty, stageLengthMs(stageNumber)) * GEAR_DROP_CHANCE_ELITE
+/**
+ * Expected gear pieces of one chest opened at stage time `stageTimeMs` (feature 026, research
+ * R6): drop 1 plus the extra slots that are not materials, `1 + E x (1 - q_total)`. It does not
+ * depend on the run's material factor: the factor never turns a material slot into gear.
+ */
+export const expectedChestGear = (
+  chest: ChestKey,
+  stageNumber: number,
+  stageTimeMs: number
+): number => {
+  const slot = chestSlotMaterialChances(chest.kind, stageNumber, stageTimeMs)
+  return 1 + expectedExtraSlots(chest) * (1 - (slot.scroll + slot.stone + slot.purity))
+}
 
-/** Expected gear items from the boss chests of a full run: every boss drops its own chest. */
-const expectedChestItems = (): number => {
-  let items = 0
-  for (let bossIndex = 1; bossIndex <= BOSS_COUNT; bossIndex++) items += chestGearChance(bossIndex)
-  return items
+/** Expected gear pieces from all the chests of a full run of the stage (mini-boss and boss). */
+const expectedRunChestGear = (stageNumber: number, difficulty: Difficulty): number => {
+  let total = 0
+  for (const event of stageTimeline(stageNumber, difficulty)) {
+    if (event.kind === "miniBoss") {
+      total += expectedChestGear({ kind: "mini" }, stageNumber, event.startMs)
+    }
+  }
+  bossTimesMs(stageNumber).forEach((bossTime, index) => {
+    total += expectedChestGear({ kind: "boss", bossIndex: index + 1 }, stageNumber, bossTime)
+  })
+  return total
 }
 
 const hardFactorByStage = new Map<number, number>()
 
 /**
- * The factor on hard's gear chances (research R5, feature 015 R9): a full hard run (kills and
- * small chests at the factor, plus the boss chests) gives `HARD_GEAR_RUN_MULTIPLIER` times a full
- * normal run's items. `(1.5 x (Nk + Nm + Nc) - Hc) / (Hk + Hm)` from the schedule, the timeline
- * and the 3 boss chests (kills k, small chests m, boss chests c); in (0, 1) on stages 1-50.
- * Memoized.
+ * The factor on hard's per-kill gear chance (feature 026, research R6): a full hard run (kills at
+ * the factor, plus the same chests as on normal) gives `HARD_GEAR_RUN_MULTIPLIER` times a full
+ * normal run's gear. `(1.5 x (Nk + Nc(normal)) - Nc(hard)) / Hk` from the schedule, the timeline
+ * and the chest rules (kills k, chests c); in (0, 1) on stages 1-50. Memoized.
  */
 export const hardGearChanceFactor = (stageNumber: number): number => {
   let factor = hardFactorByStage.get(stageNumber)
   if (factor === undefined) {
-    const bossChestItems = expectedChestItems()
     const normalItems =
-      expectedKillItems(stageNumber, "normal") +
-      expectedMiniChestItems(stageNumber, "normal") +
-      bossChestItems
+      fullRunKills(stageNumber, "normal") * GEAR_DROP_CHANCE_REGULAR +
+      expectedRunChestGear(stageNumber, "normal")
     factor =
-      (HARD_GEAR_RUN_MULTIPLIER * normalItems - bossChestItems) /
-      (expectedKillItems(stageNumber, "hard") + expectedMiniChestItems(stageNumber, "hard"))
+      (HARD_GEAR_RUN_MULTIPLIER * normalItems - expectedRunChestGear(stageNumber, "hard")) /
+      (fullRunKills(stageNumber, "hard") * GEAR_DROP_CHANCE_REGULAR)
     hardFactorByStage.set(stageNumber, factor)
   }
   return factor
 }
 
-/** The chance of a gear drop: 1% per regular kill, 5% per small chest; on hard times the stage's factor. */
-export const gearDropChance = (
-  isElite: boolean,
-  difficulty: Difficulty,
-  stageNumber: number
-): number => {
-  const normalChance = isElite ? GEAR_DROP_CHANCE_ELITE : GEAR_DROP_CHANCE_REGULAR
-  return difficulty === "hard" ? normalChance * hardGearChanceFactor(stageNumber) : normalChance
+/** The chance of a kill's gear drop: 1% on normal; on hard times the stage's factor. */
+export const gearDropChance = (difficulty: Difficulty, stageNumber: number): number =>
+  difficulty === "hard"
+    ? GEAR_DROP_CHANCE_REGULAR * hardGearChanceFactor(stageNumber)
+    : GEAR_DROP_CHANCE_REGULAR
+
+/** Drop count 1, 2 or 3: one draw against the cumulative odds of the chest's row. */
+const rollDropCount = (rng: Rng, odds: readonly [number, number, number]): number => {
+  const draw = rng()
+  if (draw < odds[0]) return 1
+  if (draw < odds[0] + odds[1]) return 2
+  return 3
 }
 
 /**
- * Roll loot for a boss chest (chests come only from bosses; a developer chest beyond the stage's
- * bosses is rolled the same way, with `forceGear`).
+ * One gear piece of a chest. Draws: base, rarity (the source's odds), level (the source's upgrade
+ * chances), the drop-option chance (always), and only on a hit on an enhanceable slot
+ * `rollItemOptions` (`1 + 2 x count` more numbers).
+ */
+const rollChestGearPiece = (rng: Rng, source: GearDropSource, stageNumber: number): ItemRoll => {
+  const baseId = rollBaseId(rng)
+  const rarity = rollRarityFromOdds(rng, gearRarityOdds(source, stageNumber))
+  const level = rollDropLevel(rng, source)
+  const piece: ItemRoll = { baseId, rarity, level }
+  const dropOptionDraw = rng()
+  if (
+    ENHANCEABLE_SLOTS.includes(ITEM_CATALOG[baseId].slot) &&
+    dropOptionDraw < DROP_OPTION_CHANCE
+  ) {
+    piece.dropOptions = rollItemOptions(rng).options
+  }
+  return piece
+}
+
+/**
+ * The drops of a chest after its count, gold and diamonds (research R4, R7). Drop 1 is a gear
+ * piece. Drops 2-3 draw one slot number `u` against the chest slot's material chances at the
+ * run's `materialFactor` `f`: below `q_scroll x f` a scroll, then a stone, then a Purity Stone,
+ * then up to `q_total x f` nothing more; from `q_total x f` to `q_total` the slot is empty (the
+ * factor cut it), from `q_total` a gear piece. Every non-gear slot (scroll, stone, purity or
+ * empty) then draws the scroll rank, used only for a scroll, so the factor never shifts a later
+ * draw and the chest's gear is the same at every factor (FR-010, FR-012).
+ */
+const rollChestDrops = (
+  rng: Rng,
+  chest: "mini" | "boss",
+  dropCount: number,
+  stageTimeMs: number,
+  materialFactor: number,
+  stageNumber: number
+): ChestDrop[] => {
+  const source: GearDropSource = chest
+  const drops: ChestDrop[] = [{ kind: "gear", item: rollChestGearPiece(rng, source, stageNumber) }]
+  if (dropCount < 2) return drops
+  const slot = chestSlotMaterialChances(chest, stageNumber, stageTimeMs)
+  const totalChance = slot.scroll + slot.stone + slot.purity
+  const scrollEdge = slot.scroll * materialFactor
+  const stoneEdge = scrollEdge + slot.stone * materialFactor
+  const purityEdge = stoneEdge + slot.purity * materialFactor
+  for (let drop = 2; drop <= dropCount; drop++) {
+    const slotDraw = rng()
+    if (slotDraw >= totalChance) {
+      drops.push({ kind: "gear", item: rollChestGearPiece(rng, source, stageNumber) })
+      continue
+    }
+    const rank = rollScrollRank(rng, stageNumber)
+    if (slotDraw < scrollEdge) drops.push({ kind: "material", material: `scroll_${rank}` })
+    else if (slotDraw < stoneEdge) drops.push({ kind: "material", material: "enhancement_stone" })
+    else if (slotDraw < purityEdge) drops.push({ kind: "material", material: "purity_stone" })
+  }
+  return drops
+}
+
+/**
+ * Roll loot for the chest of boss `bossIndex` (feature 026, research R4, R7; FR-006, FR-007,
+ * FR-013, FR-015). `bossIndex` is 1..3; a developer chest beyond the stage's bosses is rolled the
+ * same way and a boss above the third uses boss 3's drop-count row and stage time (`bossTimesMs`).
+ * It scales gold and diamonds like the old tiers 10 / 20 / 30 (`chestTier = BOSS_CHEST_TIER_STEP
+ * x bossIndex`).
  *
- * `bossIndex` is the chest's boss, 1..3 (feature 015, research R6): it scales gold and diamonds
- * like the old tiers 10 / 20 / 30 (`chestTier = BOSS_CHEST_TIER_STEP x bossIndex`) and fixes the
- * stage time of the material chances (`bossTimesMs`, the third time for index 3 and beyond).
+ * Boss chests are generous: 3x gold multiplier, at least 1 diamond, more for later bosses.
  *
- * Boss chests are generous:
- *   - 3x gold multiplier
- *   - at least 1 diamond, more for later bosses
- *
- * Draw order (feature 013, research R4): the gear chance (a hit when it is below
- * `chestGearChance(bossIndex)`, or whatever it is when `forceGear`), then the base, then the
- * rarity (against the chest odds of the stage), then gold, then diamonds, then the scroll hit, the
- * Enhancement Stone draw and the Purity Stone draw, then (only on a scroll hit) the rank, then
- * (feature 014) the drop option chance, drawn on every chest, and only when the chest holds an
- * item on an enhanceable slot and the chance hits, `rollItemOptions` (`1 + 2 x count` more
- * numbers). The base and the rarity are always drawn and used only on a hit, so a chest draws 9
- * numbers, 10 on a scroll hit, whatever it holds, plus the options. `items` has 0 or 1 entry.
- * The chances come from the run's `scales` (research R10).
- *
- * `forceGear` is the test-only chest switch (FR-022, research R13): the caller passes it only for
- * a dev run's chest beyond the stage's bosses.
+ * Draw order: the drop count (against `CHEST_DROP_COUNT_ODDS.boss`), the gold, the diamonds, then
+ * for each drop in order: for drops 2-3 the slot draw and, for a slot that is not gear, the rank
+ * draw (see `rollChestDrops`); for a gear piece the base, the rarity (boss odds), the level (boss
+ * upgrade chances), the drop-option chance and, on a hit on an enhanceable slot, the options.
+ * `materialFactor` is the run's below-frontier factor; it only cuts materials.
  */
 export const rollChestLoot = (
   bossIndex: number,
   rng: Rng,
-  scales: MaterialDropScales,
-  stageNumber: number,
-  forceGear = false
+  materialFactor: number,
+  stageNumber: number
 ): ChestRoll => {
   const chestTier = BOSS_CHEST_TIER_STEP * bossIndex
-  const bossTimeMs = bossTimesMs(stageNumber)[Math.min(Math.max(bossIndex, 1), BOSS_COUNT) - 1]
-
-  const gearDraw = rng()
-  const baseId = rollBaseId(rng)
-  const rarity = rollRarityFromOdds(rng, gearRarityOdds("chest", stageNumber))
-  const items: ItemRoll[] =
-    forceGear || gearDraw < chestGearChance(bossIndex) ? [{ baseId, rarity }] : []
+  const dropCount = rollDropCount(
+    rng,
+    CHEST_DROP_COUNT_ODDS.boss[Math.min(Math.max(bossIndex, 1), BOSS_COUNT) - 1]
+  )
 
   const baseGold = 20 + chestTier * 8 + rng() * 20
   const gold = Math.round(baseGold * 3)
 
   const diamonds = Math.max(1, Math.floor(chestTier * 0.5 + rng() * 3))
 
-  const scrollHit = rng() < chestMaterialChance(scales, "scroll", bossTimeMs, stageNumber)
-  const enhancementStones =
-    rng() < chestMaterialChance(scales, "stone", bossTimeMs, stageNumber) ? 1 : 0
-  const purityStones =
-    rng() < chestMaterialChance(scales, "purity", bossTimeMs, stageNumber) ? 1 : 0
-  const scrollRank = scrollHit ? rollScrollRank(rng, stageNumber) : null
-
-  const dropOptionDraw = rng()
-  if (
-    items.length === 1 &&
-    ENHANCEABLE_SLOTS.includes(ITEM_CATALOG[items[0].baseId].slot) &&
-    dropOptionDraw < DROP_OPTION_CHANCE
-  ) {
-    items[0].dropOptions = rollItemOptions(rng).options
-  }
-
-  return { items, gold, diamonds, scrollRank, enhancementStones, purityStones }
+  const drops = rollChestDrops(
+    rng,
+    "boss",
+    dropCount,
+    bossTimeOf(stageNumber, bossIndex),
+    materialFactor,
+    stageNumber
+  )
+  return { drops, gold, diamonds }
 }
 
 /** A mini-boss chest's gold is this share of a base roll (a small share of a boss chest). */
@@ -194,25 +255,18 @@ const MINI_CHEST_DIAMOND_CHANCE = 0.25
 
 /**
  * Roll loot for the small chest of a mini-boss that starts at stage time `stageTimeMs` (feature
- * 015, research R6, FR-022). Draw order: the gear chance (a hit when below
- * `gearDropChance(true, difficulty, stage)`), the base, the rarity (the stage's elite odds; both
- * always drawn), the gold, the diamonds, the material hit (one draw against the summed chance of
- * scroll, stone and purity at the elite weight); only on a hit the kind (by the ratio of the
- * three chances) and, on a scroll, the rank. It never rolls drop options. At most one diamond and
- * one material.
+ * 026, research R4, R7). Draw order: the drop count (against `CHEST_DROP_COUNT_ODDS.mini`), the
+ * gold, the diamond chance, then the drops exactly as `rollChestLoot` draws them, with the mini
+ * odds, mini upgrade chances and mini slot chances. At most one diamond. The difficulty does not
+ * matter: a hard run opens the same chest.
  */
 export const rollMiniChestLoot = (
   stageTimeMs: number,
   rng: Rng,
-  scales: MaterialDropScales,
-  stageNumber: number,
-  difficulty: Difficulty
+  materialFactor: number,
+  stageNumber: number
 ): ChestRoll => {
-  const gearDraw = rng()
-  const baseId = rollBaseId(rng)
-  const rarity = rollRarityFromOdds(rng, gearRarityOdds("elite", stageNumber))
-  const items: ItemRoll[] =
-    gearDraw < gearDropChance(true, difficulty, stageNumber) ? [{ baseId, rarity }] : []
+  const dropCount = rollDropCount(rng, CHEST_DROP_COUNT_ODDS.mini)
 
   const gold = Math.round(
     (MINI_CHEST_GOLD_BASE + rng() * MINI_CHEST_GOLD_SPREAD) *
@@ -221,42 +275,38 @@ export const rollMiniChestLoot = (
   )
   const diamonds = rng() < MINI_CHEST_DIAMOND_CHANCE ? 1 : 0
 
-  const scrollChance = miniChestMaterialChance(scales, "scroll", stageTimeMs, stageNumber)
-  const stoneChance = miniChestMaterialChance(scales, "stone", stageTimeMs, stageNumber)
-  const purityChance = miniChestMaterialChance(scales, "purity", stageTimeMs, stageNumber)
-  const summedChance = scrollChance + stoneChance + purityChance
-
-  let scrollRank: ScrollRank | null = null
-  let enhancementStones = 0
-  let purityStones = 0
-  if (rng() < summedChance) {
-    const kindDraw = rng() * summedChance
-    if (kindDraw < scrollChance) scrollRank = rollScrollRank(rng, stageNumber)
-    else if (kindDraw < scrollChance + stoneChance) enhancementStones = 1
-    else purityStones = 1
-  }
-
-  return { items, gold, diamonds, scrollRank, enhancementStones, purityStones }
+  const drops = rollChestDrops(rng, "mini", dropCount, stageTimeMs, materialFactor, stageNumber)
+  return { drops, gold, diamonds }
 }
 
-/** The materials of a chest roll as counts: its scroll by rank and its stones; zeros left out. */
+/** The gear pieces of a chest roll, in drop order. */
+export const chestItems = (roll: ChestRoll): ItemRoll[] => {
+  const items: ItemRoll[] = []
+  for (const drop of roll.drops) if (drop.kind === "gear") items.push(drop.item)
+  return items
+}
+
+/** The materials of a chest roll as counts (two scrolls of one rank are 2); zeros left out. */
 export const chestMaterials = (roll: ChestRoll): MaterialCounts => {
   const counts: MaterialCounts = {}
-  if (roll.scrollRank !== null) counts[`scroll_${roll.scrollRank}`] = 1
-  if (roll.enhancementStones > 0) counts.enhancement_stone = roll.enhancementStones
-  if (roll.purityStones > 0) counts.purity_stone = roll.purityStones
+  for (const drop of roll.drops) {
+    if (drop.kind === "material") counts[drop.material] = (counts[drop.material] ?? 0) + 1
+  }
   return counts
 }
 
 /**
  * What a regular kill's gear drop contains, once the chance roll (`gearDropChance`) said it
- * drops. The base is random; the rarity follows the stage's regular bands (feature 013, research
- * R3). Draw order: the base, then the rarity. Elites no longer drop gear per kill (feature 015,
+ * drops. The base is random; the rarity follows the stage's kill odds and the level the kill
+ * upgrade chances (feature 026, research R1, R3). Draw order: base, rarity, level (3 draws).
+ * Elites no longer drop gear per kill (feature 015,
  * FR-022): a mini-boss's small chest rolls its own gear (`rollMiniChestLoot`).
  */
 export const rollGearDrop = (rng: Rng, stageNumber: number): ItemRoll => {
   const baseId = rollBaseId(rng)
-  return { baseId, rarity: rollRarityFromOdds(rng, gearRarityOdds("regular", stageNumber)) }
+  const rarity = rollRarityFromOdds(rng, gearRarityOdds("kill", stageNumber))
+  const level = rollDropLevel(rng, "kill")
+  return { baseId, rarity, level }
 }
 
 /**

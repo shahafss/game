@@ -16,11 +16,16 @@ import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
 import { createItem } from "@/data/itemFactory"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
-import { chestMaterials, rollChestLoot, rollGearDrop, rollMiniChestLoot } from "@/data/loot.rules"
-import type { ChestRoll } from "@/data/loot.rules"
-import type { ItemRoll } from "@/data/loot.rules"
+import {
+  chestItems,
+  chestMaterials,
+  rollChestLoot,
+  rollGearDrop,
+  rollMiniChestLoot,
+} from "@/data/loot.rules"
+import type { ChestRoll, ItemRoll } from "@/data/loot.rules"
 import { addMaterials } from "@/data/materials.rules"
-import { materialDropScales, rollScrollRank } from "@/data/materialDrops.rules"
+import { rollScrollRank } from "@/data/materialDrops.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import {
   maxBossChests,
@@ -35,23 +40,28 @@ import { getStageById, stageNumberOf } from "@/data/stages.config"
 import type { RunClaimResponse, RunResultDto } from "@/types/api"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
-import type { MaterialCounts, MaterialDropScales } from "@/types/material"
+import type { MaterialCounts } from "@/types/material"
 
 type RunRow = typeof runs.$inferSelect
 
 const DAY_MS = 24 * 3_600_000
 
-// The scales of a run depend only on the stage, the difficulty and the run's stored material
-// factor, so they are built once per combination (feature 012, research R7).
-const scalesCache = new Map<string, MaterialDropScales>()
-const scalesOf = (run: RunRow): MaterialDropScales => {
-  const key = `${run.stageId}|${run.difficulty}|${run.materialFactor}`
-  let scales = scalesCache.get(key)
-  if (!scales) {
-    scales = materialDropScales(stageNumberOf(run.stageId), run.difficulty, run.materialFactor)
-    scalesCache.set(key, scales)
-  }
-  return scales
+/**
+ * The roll of a chest claim (feature 026, FR-013, SC-006): the shared rule with the run's seed,
+ * the claim's kind and index as the stream key, boss `index + 1` (or the mini-boss's start time),
+ * the run's stage and its stored material factor. The game calls the same rule with the same
+ * arguments. A dev run's chest beyond the bosses reached is rolled like any chest (FR-015).
+ */
+export const rollChestClaim = (
+  run: Pick<RunRow, "seed" | "stageId" | "materialFactor">,
+  claim: { kind: "chest" | "miniChest"; index: number; stageTimeMs: number }
+): ChestRoll => {
+  const rng = createRng(deriveSeed(run.seed, `${claim.kind}:${claim.index}`)).next
+  const stageNumber = stageNumberOf(run.stageId)
+  // Chest index k is boss k + 1's chest (research R6).
+  return claim.kind === "chest"
+    ? rollChestLoot(claim.index + 1, rng, run.materialFactor, stageNumber)
+    : rollMiniChestLoot(claim.stageTimeMs, rng, run.materialFactor, stageNumber)
 }
 
 /** What a claim decided: a grant (maybe a repeat), or a refusal that was written to the flags. */
@@ -245,35 +255,14 @@ export class ClaimsService {
     claim: RunClaimDto,
     now: Date
   ): Promise<RunClaimResponse> {
-    const rng = createRng(deriveSeed(run.seed, `${claim.kind}:${claim.index}`)).next
     let rolls: ItemRoll[]
     let gold = 0
     let diamonds = 0
     let materials: MaterialCounts = {}
     let source: ItemSource = "gear_drop"
     if (claim.kind === "chest" || claim.kind === "miniChest") {
-      let chest: ChestRoll
-      if (claim.kind === "chest") {
-        // Chest index k is boss k + 1's chest (research R6). The test-only chest switch (FR-022,
-        // research R13) forces an item only for a dev run's chest beyond the bosses reached; a
-        // normal run never reaches that index (guard `chest_index_over_bosses`).
-        chest = rollChestLoot(
-          claim.index + 1,
-          rng,
-          scalesOf(run),
-          stageNumberOf(run.stageId),
-          run.dev && claim.index >= maxBossChests(run.stageId, claim.stageTimeMs)
-        )
-      } else {
-        chest = rollMiniChestLoot(
-          claim.stageTimeMs,
-          rng,
-          scalesOf(run),
-          stageNumberOf(run.stageId),
-          run.difficulty
-        )
-      }
-      rolls = chest.items
+      const chest = rollChestClaim(run, { ...claim, kind: claim.kind })
+      rolls = chestItems(chest)
       // The bonus comes after the roll, so the roll itself is unchanged (research R4).
       gold = applyGoldBonus(chest.gold, loadoutEffects(run).goldBonus)
       diamonds = chest.diamonds
@@ -282,6 +271,7 @@ export class ClaimsService {
     } else if (claim.kind === "scroll") {
       // A scroll claim grants exactly one scroll; its rank is the server's draw (research R9).
       rolls = []
+      const rng = createRng(deriveSeed(run.seed, `${claim.kind}:${claim.index}`)).next
       const rank = rollScrollRank(rng, stageNumberOf(run.stageId))
       materials = { [`scroll_${rank}`]: 1 }
     } else if (claim.kind === "stone" || claim.kind === "purity") {
@@ -289,6 +279,7 @@ export class ClaimsService {
       rolls = []
       materials = claim.kind === "stone" ? { enhancement_stone: 1 } : { purity_stone: 1 }
     } else {
+      const rng = createRng(deriveSeed(run.seed, `${claim.kind}:${claim.index}`)).next
       rolls = [rollGearDrop(rng, stageNumberOf(run.stageId))]
     }
 
@@ -328,6 +319,7 @@ export class ClaimsService {
             ...claimDetails,
             baseId: item.baseId,
             rarity: item.rarity,
+            level: item.level,
             ...(item.dropOptions ? { dropOptions: item.dropOptions } : {}),
           },
           ...refs,

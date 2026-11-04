@@ -12,9 +12,8 @@ import { HERO_GEAR_THEME, listItemBasesBySlot, WEAPON_TYPE_HERO } from "@/data/i
 import { BASIC_ATTACK_CONFIG } from "@/data/basicAttack.config"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { computeHeroLevelBonus, getHeroConfig, MAX_HERO_LEVEL } from "@/data/heroes.config"
-import { REGULAR_ARCHETYPES, scaleEnemyStats } from "@/data/enemies.config"
+import { REGULAR_ARCHETYPES, balanceTier, scaleEnemyStats } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
-import { newestTier } from "@/data/gearRarity.rules"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { bossTimesMs } from "@/data/stages.config"
 import type { EquipSlot } from "@/types/item"
@@ -121,7 +120,8 @@ const spendAlongOrder = (heroId: BalanceHeroId, points: number): Record<string, 
 }
 
 /**
- * The band-geared hero of a stage (FR-024): a full set of the band's newest rarity at +0, the
+ * The band-geared hero of a stage (FR-024): a full set of the stage's balance tier
+ * (`balanceTier`, not the drop bands of feature 026) at +0, the
  * given hero level, and level - 1 points spent along each class's damage order. The skill tree
  * holds the ranks of every class's fork; `heroCombatStats` counts only the hero's own.
  */
@@ -136,7 +136,7 @@ export const bandGearedPower = (stageNumber: number, level: number): HeroPower =
   return {
     level: safeLevel,
     skillTree,
-    gear: { rarity: newestTier(stageNumber), level: 0 },
+    gear: { rarity: balanceTier(stageNumber), level: 0 },
     cards: {},
   }
 }

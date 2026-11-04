@@ -45,6 +45,13 @@ describe("MaterialTooltip", () => {
     expect(text).toContain("rare items")
     expect(text).toContain("1 per attempt at +1–5, 2 at +6–10, 3 at +11–15")
     expect(text).toContain(MATERIALS.find((m) => m.id === "scroll_medium")?.sources ?? "missing")
+    // feature 026 (user's answer at the Phase B gate): just "any enemy", nothing about chests
+    expect(text).toContain("Drops from: any enemy")
+    expect(text).not.toContain("boss chests")
+  })
+
+  it("reads 'Drops from: any enemy' for every material (feature 026)", () => {
+    for (const material of MATERIALS) expect(material.sources).toBe("Drops from: any enemy")
   })
 
   it("shows the material's picture before the name in the title (feature 025)", () => {
@@ -109,16 +116,15 @@ describe("MaterialTooltip", () => {
 // feature 020: theme arc (stage 1 is now named Sunlit Meadow; the odds are unchanged).
 describe("MaterialTooltip rank odds", () => {
   const ODDS_SELECTOR = '[data-testid="material-tooltip"] [data-testid="material-rank-odds"]'
-  const oddsText = (): string | null => document.body.querySelector(ODDS_SELECTOR)?.textContent ?? null
+  const oddsText = (): string | null =>
+    document.body.querySelector(ODDS_SELECTOR)?.textContent ?? null
 
   it.each(["scroll_low", "scroll_medium", "scroll_high", "scroll_highest"] as const)(
     "shows the stage-1 odds on %s for the selected stage",
     (material) => {
       mountTooltip(material, 1, 1)
 
-      expect(oddsText()).toBe(
-        "On Sunlit Meadow: Low 85% · Medium 11% · High 3.5% · Highest 0.5%"
-      )
+      expect(oddsText()).toBe("On Sunlit Meadow: Low 85% · Medium 11% · High 3.5% · Highest 0.5%")
     }
   )
 

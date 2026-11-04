@@ -1,92 +1,93 @@
-// Gear rarity bands by stage (feature 013, research R3; FR-008, FR-009, FR-010). Pure: the odds
-// depend on the stage only, never on the player's items. Every cumulative threshold of the odds
-// is non-decreasing in the stage, so one draw never gives a lower rarity on a higher stage.
+// Gear rarity unlock bands by stage (feature 026, research R1; FR-001-FR-005). Pure: the odds
+// depend on the source and the stage only, never on the player's items.
 import {
-  BAND_LAST_STAGE,
-  BAND_SHARE_END,
-  BAND_SHARE_START,
-  CHEST_GEAR_CHANCE_FIRST,
-  CHEST_GEAR_CHANCE_STEP,
-  ELITE_SHARE_BONUS,
+  DROP_BANDS,
+  DROP_LEVEL_WEIGHTS,
+  DROP_UPGRADE_CHANCE,
+  EARLY_SHARE_START,
+  EARLY_SHARE_STEP,
+  EARLY_TIERS,
   LEGENDARY_ENTRY_STAGE,
+  LEGENDARY_LAST_STAGE,
   LEGENDARY_SHARE,
-  RARITY_ENTRY_STAGE,
+  NEWEST_SHARE_END,
+  NEWEST_SHARE_START,
+  OLDER_TIER_RATIO,
+  SOURCE_SHARE_BONUS,
 } from "@/data/gearRarity.config"
+import type { DropBand } from "@/data/gearRarity.config"
 import type { Rng } from "@/data/rng"
 import type { Rarity } from "@/types/item"
 
-export type GearSource = "regular" | "elite" | "chest"
+export type GearDropSource = "kill" | "mini" | "boss"
 
-export type BandTier = Exclude<Rarity, "legendary">
+const TIERS_BY_RANK: readonly Rarity[] = ["common", "uncommon", "rare", "epic"]
 
-const BAND_TIERS: readonly BandTier[] = ["common", "uncommon", "rare", "epic"]
+/** The band of a stage: the first one whose last stage is not below it, else the last band. */
+const bandOf = (stageNumber: number): DropBand =>
+  DROP_BANDS.find((band) => stageNumber <= band.last) ?? DROP_BANDS[DROP_BANDS.length - 1]
 
-/** The highest tier (common to epic) whose entry stage is at or below the stage. */
-export const newestTier = (stageNumber: number): BandTier => {
-  let newest: BandTier = "common"
-  for (const tier of BAND_TIERS) {
-    if (stageNumber >= RARITY_ENTRY_STAGE[tier]) newest = tier
-  }
-  return newest
-}
+/** The band's newest tier on the stage: uncommon 1-14, rare 15-29, epic 30+. */
+export const dropNewestTier = (stageNumber: number): DropBand["newest"] =>
+  bandOf(stageNumber).newest
 
-/** The last stage of the newest tier's band: the next tier's entry stage - 1, or the ramp's end. */
-const bandLastStage = (tier: BandTier): number => {
-  const next = BAND_TIERS[BAND_TIERS.indexOf(tier) + 1]
-  return next === undefined ? BAND_LAST_STAGE : RARITY_ENTRY_STAGE[next] - 1
-}
-
-/** The newest tier's share of a regular kill: 0 on stages 1-7, then 0.1 to 0.9 inside each band. */
-export const newestTierShare = (stageNumber: number): number => {
-  const tier = newestTier(stageNumber)
-  if (tier === "common") return 0
-  const first = RARITY_ENTRY_STAGE[tier]
-  const last = bandLastStage(tier)
-  const progress = Math.min(1, (stageNumber - first) / (last - first))
-  return BAND_SHARE_START + (BAND_SHARE_END - BAND_SHARE_START) * progress
-}
-
-const legendaryShare = (source: GearSource, stageNumber: number): number => {
-  if (source === "regular" || stageNumber < LEGENDARY_ENTRY_STAGE) return 0
+const legendaryShare = (source: GearDropSource, stageNumber: number): number => {
+  if (source === "kill" || stageNumber < LEGENDARY_ENTRY_STAGE) return 0
   const [atEntry, atLast] = LEGENDARY_SHARE[source]
   const progress = Math.min(
     1,
-    (stageNumber - LEGENDARY_ENTRY_STAGE) / (BAND_LAST_STAGE - LEGENDARY_ENTRY_STAGE)
+    (stageNumber - LEGENDARY_ENTRY_STAGE) / (LEGENDARY_LAST_STAGE - LEGENDARY_ENTRY_STAGE)
   )
   return atEntry + (atLast - atEntry) * progress
 }
 
-const buildOdds = (source: GearSource, stageNumber: number): Readonly<Record<Rarity, number>> => {
+const buildOdds = (
+  source: GearDropSource,
+  stageNumber: number
+): Readonly<Record<Rarity, number>> => {
   const odds: Record<Rarity, number> = { common: 0, uncommon: 0, rare: 0, epic: 0, legendary: 0 }
+  // 1. Legendary.
   const legendary = legendaryShare(source, stageNumber)
-  const newest = newestTier(stageNumber)
-  const remainder = 1 - legendary
   odds.legendary = legendary
-  if (newest === "common") {
-    odds.common = remainder
-    return Object.freeze(odds)
+  // 2. The boss chest's early tier.
+  let remainder = 1 - legendary
+  if (source === "boss") {
+    const early = EARLY_TIERS.find(
+      (entry) => stageNumber >= entry.first && stageNumber <= entry.last
+    )
+    if (early !== undefined) {
+      const earlyShare = EARLY_SHARE_START + EARLY_SHARE_STEP * (stageNumber - early.first)
+      odds[early.tier] = earlyShare
+      remainder -= earlyShare
+    }
   }
+  // 3. The newest tier takes its share of the remainder.
+  const band = bandOf(stageNumber)
+  const progress = Math.min(1, (stageNumber - band.first) / (band.last - band.first))
   const share =
-    source === "chest"
-      ? 1
-      : source === "elite"
-        ? Math.min(1, newestTierShare(stageNumber) + ELITE_SHARE_BONUS)
-        : newestTierShare(stageNumber)
-  const below = BAND_TIERS[BAND_TIERS.indexOf(newest) - 1]
-  odds[newest] = share * remainder
-  odds[below] = (1 - share) * remainder
+    NEWEST_SHARE_START +
+    (NEWEST_SHARE_END - NEWEST_SHARE_START) * progress +
+    SOURCE_SHARE_BONUS[source]
+  odds[band.newest] = share * remainder
+  // 4. The older tiers split the rest, each half the tier above it.
+  const olderTiers = TIERS_BY_RANK.slice(0, TIERS_BY_RANK.indexOf(band.newest)).reverse()
+  let weightSum = 0
+  for (let rank = 0; rank < olderTiers.length; rank++) weightSum += OLDER_TIER_RATIO ** rank
+  for (let rank = 0; rank < olderTiers.length; rank++) {
+    odds[olderTiers[rank]] = ((1 - share) * remainder * OLDER_TIER_RATIO ** rank) / weightSum
+  }
   return Object.freeze(odds)
 }
 
 const oddsCache = new Map<string, Readonly<Record<Rarity, number>>>()
 
 /**
- * The rarity odds of a gear source on a stage: sums to 1, all non-negative, no tier below its
- * entry stage, at most two non-legendary tiers. Memoized per (source, stage) and frozen, so a
- * drop allocates nothing.
+ * The rarity odds of a gear source on a stage: sums to 1, all non-negative. Build order:
+ * legendary, the boss early tier, the newest tier's share of the remainder, the older tiers
+ * halving. Memoized per (source, stage) and frozen, so a drop allocates nothing.
  */
 export const gearRarityOdds = (
-  source: GearSource,
+  source: GearDropSource,
   stageNumber: number
 ): Readonly<Record<Rarity, number>> => {
   const key = `${source}:${stageNumber}`
@@ -97,10 +98,6 @@ export const gearRarityOdds = (
   }
   return odds
 }
-
-/** A boss chest's chance to hold an item: 25% for boss 1, +25 points per later boss, max 1. */
-export const chestGearChance = (bossIndex: number): number =>
-  Math.min(1, CHEST_GEAR_CHANCE_FIRST + CHEST_GEAR_CHANCE_STEP * Math.max(0, bossIndex - 1))
 
 /** Roll a rarity from the odds with exactly one draw; legendary is checked first. */
 export const rollRarityFromOdds = (rng: Rng, odds: Readonly<Record<Rarity, number>>): Rarity => {
@@ -114,4 +111,24 @@ export const rollRarityFromOdds = (rng: Rng, odds: Readonly<Record<Rarity, numbe
   threshold += odds.uncommon
   if (draw < threshold) return "uncommon"
   return "common"
+}
+
+const LEVEL_WEIGHT_TOTAL = DROP_LEVEL_WEIGHTS.reduce((sum, weight) => sum + weight, 0)
+
+/**
+ * The upgrade level of a dropped gear piece (feature 026, research R3): exactly one draw. Below
+ * `1 - upgradeChance` the piece is +0; above it the rest of the range is split by
+ * `DROP_LEVEL_WEIGHTS` (+1 first).
+ */
+export const rollDropLevel = (rng: Rng, source: GearDropSource): number => {
+  const upgradeChance = DROP_UPGRADE_CHANCE[source]
+  const draw = rng()
+  if (draw < 1 - upgradeChance) return 0
+  const position = ((draw - (1 - upgradeChance)) / upgradeChance) * LEVEL_WEIGHT_TOTAL
+  let cumulative = 0
+  for (let index = 0; index < DROP_LEVEL_WEIGHTS.length; index++) {
+    cumulative += DROP_LEVEL_WEIGHTS[index]
+    if (position < cumulative) return index + 1
+  }
+  return DROP_LEVEL_WEIGHTS.length
 }

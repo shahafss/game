@@ -30,10 +30,10 @@ import {
   stageFraction,
   stageHpScale,
   stageSpeedMultiplier,
+  BALANCE_TIER_ENTRY_STAGE,
+  balanceTier,
 } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
-import { RARITY_ENTRY_STAGE } from "@/data/gearRarity.config"
-import { newestTier } from "@/data/gearRarity.rules"
 import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 
 // Feature 015 T008 (research R2; FR-007, FR-009, FR-015, FR-016): feature 015: waves replaced by
@@ -248,18 +248,28 @@ describe("scaleEnemyStats", () => {
     }
   })
 
-  it("follows BAND_HP_STEP x BAND_HP_GROWTH^(stage - entry) of the newest tier (research R2)", () => {
+  // Feature 026 T002 (FR-019, research R2): the balance tier table is split from the drop bands.
+  it("pins the balance tier table and balanceTier by stage", () => {
+    expect(BALANCE_TIER_ENTRY_STAGE).toEqual({ common: 1, uncommon: 8, rare: 15, epic: 30 })
     for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
-      const tier = newestTier(stageNumber)
+      const expected =
+        stageNumber < 8 ? "common" : stageNumber < 15 ? "uncommon" : stageNumber < 30 ? "rare" : "epic"
+      expect(balanceTier(stageNumber)).toBe(expected)
+    }
+  })
+
+  it("follows BAND_HP_STEP x BAND_HP_GROWTH^(stage - entry) of the balance tier (research R2)", () => {
+    for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
+      const tier = balanceTier(stageNumber)
       expect(stageHpScale(stageNumber)).toBeCloseTo(
-        BAND_HP_STEP[tier] * Math.pow(BAND_HP_GROWTH[tier], stageNumber - RARITY_ENTRY_STAGE[tier]),
+        BAND_HP_STEP[tier] * Math.pow(BAND_HP_GROWTH[tier], stageNumber - BALANCE_TIER_ENTRY_STAGE[tier]),
         10
       )
     }
     expect(BAND_HP_STEP.common).toBe(1)
     // HP never falls at a band entry.
     for (const tier of ["uncommon", "rare", "epic"] as const) {
-      const entry = RARITY_ENTRY_STAGE[tier]
+      const entry = BALANCE_TIER_ENTRY_STAGE[tier]
       expect(stageHpScale(entry)).toBeGreaterThanOrEqual(stageHpScale(entry - 1))
     }
   })

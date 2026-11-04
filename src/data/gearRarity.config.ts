@@ -1,38 +1,63 @@
-// Gear rarity bands by stage (feature 013, research R3; FR-008, FR-009, FR-010). Values are
-// exactly those of data-model.md "Gear rarity bands".
+// Gear rarity unlock bands by stage (feature 026, research R1; FR-001-FR-005). Values are those of
+// data-model.md "Rarity band". The enemy-HP / reference-hero tier table lives in enemies.config.
 import type { Rarity } from "@/types/item"
 
-/** The first stage whose gear can be of a tier (legendary has its own constant below). */
-export const RARITY_ENTRY_STAGE: Readonly<Record<Exclude<Rarity, "legendary">, number>> = {
-  common: 1,
-  uncommon: 8,
-  rare: 15,
-  epic: 30,
+/** A band: from stage `first` the tier is the newest unlocked one; its share ramps up to `last`. */
+export interface DropBand {
+  readonly newest: Exclude<Rarity, "common" | "legendary">
+  readonly first: number
+  readonly last: number
 }
 
-/** The first stage with a legendary chance (elites and chests; regular kills never drop one). */
+/** The unlock bands; a stage above the last band's `last` uses it at full progress. */
+export const DROP_BANDS: readonly DropBand[] = [
+  { newest: "uncommon", first: 1, last: 14 },
+  { newest: "rare", first: 15, last: 29 },
+  { newest: "epic", first: 30, last: 50 },
+]
+
+/** The newest tier's share of the remainder on the first stage of its band (a kill). */
+export const NEWEST_SHARE_START = 0.1
+
+/** The newest tier's share of the remainder on the last stage of its band (a kill). */
+export const NEWEST_SHARE_END = 0.6
+
+/** Added to the newest tier's share by source. */
+export const SOURCE_SHARE_BONUS = { kill: 0, mini: 0.15, boss: 0.3 } as const
+
+/** A boss chest's early tier: the next tier up, on the last five stages of a band. */
+export const EARLY_TIERS: readonly {
+  readonly tier: Exclude<Rarity, "common" | "uncommon" | "legendary">
+  readonly first: number
+  readonly last: number
+}[] = [
+  { tier: "rare", first: 10, last: 14 },
+  { tier: "epic", first: 25, last: 29 },
+]
+
+/** The early tier's share on its first stage. */
+export const EARLY_SHARE_START = 0.02
+
+/** The early tier's share grows by this much per stage (2 to 10%). */
+export const EARLY_SHARE_STEP = 0.02
+
+/** The first stage with a legendary chance (chests only; kills never drop one). */
 export const LEGENDARY_ENTRY_STAGE = 41
 
-/** The last stage of the epic band's ramp; the newest tier's share is held above it. */
-export const BAND_LAST_STAGE = 50
+/** The last stage of the legendary ramp; the share is held above it. */
+export const LEGENDARY_LAST_STAGE = 50
 
-/** The newest tier's share of a regular kill on the first stage of its band. */
-export const BAND_SHARE_START = 0.1
-
-/** The newest tier's share of a regular kill on the last stage of its band. */
-export const BAND_SHARE_END = 0.9
-
-/** Elites add this to the newest tier's share (capped at 1). */
-export const ELITE_SHARE_BONUS = 0.3
-
-/** The legendary share from stage 41 to stage 50 (linear), held beyond; regular kills have none. */
+/** The legendary share from stage 41 to stage 50 (linear), held beyond; kills have none. */
 export const LEGENDARY_SHARE = {
-  elite: [0.0005, 0.002],
-  chest: [0.005, 0.02],
+  mini: [0.0005, 0.002],
+  boss: [0.005, 0.02],
 } as const
 
-/** A boss chest's chance to hold an item for boss 1 (boss k is the k-th boss of the stage). */
-export const CHEST_GEAR_CHANCE_FIRST = 0.25
+/** Each older tier is this fraction of the tier above it. */
+export const OLDER_TIER_RATIO = 0.5
 
-/** Added to the chest gear chance for each boss after the first (boss 2, 3, ...). */
-export const CHEST_GEAR_CHANCE_STEP = 0.25
+/** The chance that a dropped gear piece comes upgraded (+1 to +5), by source (research R3). */
+export const DROP_UPGRADE_CHANCE = { kill: 0.3, mini: 0.5, boss: 0.8 } as const
+
+/** Weights of +1, +2, +3, +4, +5 among the upgraded drops (16/8/4/2/1 over 31). */
+export const DROP_LEVEL_WEIGHTS: readonly number[] = [16, 8, 4, 2, 1]

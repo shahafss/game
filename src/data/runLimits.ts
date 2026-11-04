@@ -91,7 +91,7 @@ export const maxGearDrops = (
   const stageNumber = stageNumberOf(stageId)
   return dropLimit(
     maxRegularKillsBy(stageNumber, difficulty, stageTimeMs),
-    gearDropChance(false, difficulty, stageNumber)
+    gearDropChance(difficulty, stageNumber)
   )
 }
 

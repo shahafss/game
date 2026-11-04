@@ -26,6 +26,8 @@ interface ItemArt {
   kind: "item"
   baseId: string
   rarity: Item["rarity"]
+  /** The item's upgrade level (feature 026, FR-016); 0 when there is no item. */
+  level: number
 }
 
 interface MaterialArt {
@@ -75,7 +77,12 @@ export class GearDrop implements Poolable {
   /** Display scale of the picture on the ground; the collect flash scales from it. */
   readonly baseScale = LOOT_DISPLAY_PX / LOOT_TEXTURE_PX
 
-  private readonly itemArt: ItemArt = { kind: "item", baseId: "", rarity: "common" }
+  private readonly itemArt: ItemArt = {
+    kind: "item",
+    baseId: "",
+    rarity: "common",
+    level: 0,
+  }
   private readonly materialArt: MaterialArt = { kind: "material", material: "scroll_low" }
   private readonly atlas: Phaser.Textures.Texture
   private readonly glow: Phaser.Filters.Glow | null
@@ -155,6 +162,7 @@ export class GearDrop implements Poolable {
     if (item !== null) {
       this.itemArt.baseId = item.baseId
       this.itemArt.rarity = item.rarity
+      this.itemArt.level = item.level
       this.art = this.itemArt
     } else if (material !== null) {
       this.materialArt.material = material
@@ -163,6 +171,7 @@ export class GearDrop implements Poolable {
       // Nothing to show (should not happen): never keep the previous spawn's picture or art.
       this.itemArt.baseId = ""
       this.itemArt.rarity = "common"
+      this.itemArt.level = 0
       this.art = this.itemArt
       sprite.setFrame(FALLBACK_FRAME)
       if (this.glow) this.glow.active = false
@@ -255,6 +264,7 @@ export class GearDrop implements Poolable {
     this.state = "grounded"
     this.item = null
     this.material = null
+    this.itemArt.level = 0
     this.pullSpeed = LOOT_MAGNET_SPEED
     this.restRemainingMs = 0
 

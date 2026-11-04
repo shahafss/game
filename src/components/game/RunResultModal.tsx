@@ -3,6 +3,7 @@ import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useRunSession } from "@/composables/useRunSession"
 import { useRunSync } from "@/composables/useRunSync"
+import { itemNameWithLevel } from "@/components/game/itemNameWithLevel"
 import { materialChipLinesOf } from "@/components/game/materialChip"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { getStageById } from "@/data/stages.config"
@@ -245,7 +246,9 @@ export const RunResultModal = defineComponent({
                     return (
                       <div key={`${item.id}-${i}`} class={itemCardStyle(pal.bg, pal.glow)}>
                         <span class={itemRarityStyle(pal.fg)}>{rarityLabel[item.rarity]}</span>
-                        <span class={itemNameStyle}>{item.baseId.replace(/_/g, " ")}</span>
+                        <span class={itemNameStyle} data-testid="run-result-item-name">
+                          {itemNameWithLevel(item)}
+                        </span>
                         <span class={itemSlotStyle}>{item.slot}</span>
                         <ItemOptionsList options={item.dropOptions} variant="drop" />
                       </div>

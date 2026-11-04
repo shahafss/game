@@ -15,9 +15,8 @@ import {
   timeToKillSeconds,
 } from "@/data/combatBalance.rules"
 import type { HeroPower } from "@/data/combatBalance.rules"
-import { scaleEnemyStats } from "@/data/enemies.config"
+import { balanceTier, scaleEnemyStats } from "@/data/enemies.config"
 import { bossTimesMs } from "@/data/stages.config"
-import { newestTier } from "@/data/gearRarity.rules"
 import { getItemClassHero } from "@/data/items.catalog"
 import { RARITY_CONFIG } from "@/data/rarity.config"
 import { SKILL_CATALOG } from "@/data/skills.catalog"
@@ -109,17 +108,17 @@ describe("timeToKillSeconds and hitsToKill", () => {
   })
 })
 
-describe("bandGearedPower (FR-024, spec clarification: a full set of the newest rarity at +0)", () => {
-  it.each([1, 8, 16, 30])("stage %i: 7 items of the newest tier at +0, one per slot", (stage) => {
+describe("bandGearedPower (FR-024, spec clarification: a full set of the balance tier's gear at +0)", () => {
+  it.each([1, 8, 16, 30])("stage %i: 7 items of the balance tier at +0, one per slot", (stage) => {
     const power = bandGearedPower(stage, 10)
-    expect(power.gear).toEqual({ rarity: newestTier(stage), level: 0 })
+    expect(power.gear).toEqual({ rarity: balanceTier(stage), level: 0 })
     for (const hero of BALANCE_HEROES) {
       const items = buildGear(hero, power.gear)
       expect(items.map((item) => item.slot).sort()).toEqual(
         ["amulet", "armor", "boots", "gloves", "helmet", "ring", "weapon"].sort()
       )
       for (const item of items) {
-        expect(item.rarity).toBe(newestTier(stage))
+        expect(item.rarity).toBe(balanceTier(stage))
         expect(item.level).toBe(0)
         // Weapon and the four armor-like slots are the hero's own class; amulet and ring have none.
         if (item.slot !== "amulet" && item.slot !== "ring") {

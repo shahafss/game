@@ -70,8 +70,7 @@ interface SystemOptions {
 }
 
 /** The scales of a normal stage-1 run at the given factor, built the way the wiring builds them. */
-const scalesAt = (factor: number): MaterialDropScales =>
-  materialDropScales(1, "normal", factor)
+const scalesAt = (factor: number): MaterialDropScales => materialDropScales(1, "normal", factor)
 
 const createSystem = (systemOptions: SystemOptions = {}) => {
   const scene = createSceneStub({ holdTweens: true })
@@ -423,7 +422,7 @@ describe("GearDropSystem drop rules", () => {
     return { system, drops: readDrops(system), onLootCollected }
   }
 
-  // Feature 013: the rule takes the stage (rarity bands); on stage 1 every rarity is common.
+  // Feature 013: the rule takes the stage (rarity bands); on stage 1 (feature 026) only common and uncommon drop.
   // Feature 015: the "elite" source is removed; a mini-boss kill rolls no per-kill gear.
   const expectedRoll = (label: string, stageNumber = 1) =>
     rollGearDrop(createRng(deriveSeed(TEST_RUN_SEED, label)).next, stageNumber)
@@ -433,8 +432,12 @@ describe("GearDropSystem drop rules", () => {
 
     expect(drops).toHaveLength(1)
     const roll = expectedRoll("gear:0")
-    expect(drops[0].item.rarity).toBe("common")
+    // feature 026: unlock bands - the rarity is the shared roll's, not a fixed 013 tier.
+    expect(drops[0].item.rarity).toBe(roll.rarity)
     expect(drops[0].item.baseId).toBe(roll.baseId)
+    // feature 026: gear drops carry the rolled level (research R3); the item is createItem of the roll.
+    expect(drops[0].item.level).toBe(roll.level)
+    expect(drops[0].item.investedDiamonds).toBe(0)
     expect(drops[0].x).toBe(10)
     expect(drops[0].y).toBe(20)
   })
@@ -464,8 +467,34 @@ describe("GearDropSystem drop rules", () => {
       const roll = expectedRoll("gear:0", stageNumber)
       expect(drops[0].item.rarity, `stage ${stageNumber}`).toBe(roll.rarity)
       expect(drops[0].item.baseId).toBe(roll.baseId)
+      expect(drops[0].item.level, `stage ${stageNumber}`).toBe(roll.level)
     }
-    expect(killWithChance(0, { stageNumber: 3 }).drops[0].item.rarity).toBe("common")
+    // feature 026: stage 3 unlocks uncommon next to common; nothing above.
+    expect(["common", "uncommon"]).toContain(
+      killWithChance(0, { stageNumber: 3 }).drops[0].item.rarity
+    )
+  })
+
+  // feature 026 (FR-009): a drop whose shared roll is +N becomes a +N item.
+  it("creates an upgraded item for a drop index whose roll has a level above 0", () => {
+    let upgradedIndex = -1
+    for (let index = 0; index < 200 && upgradedIndex < 0; index++) {
+      if (expectedRoll("gear:" + index).level > 0) upgradedIndex = index
+    }
+    expect(upgradedIndex).toBeGreaterThanOrEqual(0)
+    const { drops } = killWithChance(0, {
+      initialDropIndices: {
+        nextGearDropIndex: upgradedIndex,
+        nextStoneDropIndex: 0,
+        nextPurityDropIndex: 0,
+        nextScrollDropIndex: 0,
+      },
+    })
+    const roll = expectedRoll("gear:" + upgradedIndex)
+    expect(drops[0].item.level).toBe(roll.level)
+    expect(drops[0].item.level).toBeGreaterThan(0)
+    expect(drops[0].item.baseId).toBe(roll.baseId)
+    expect(drops[0].item.rarity).toBe(roll.rarity)
   })
 
   it("draws exactly once from the drop-chance stream per non-boss kill", () => {
@@ -504,6 +533,35 @@ describe("GearDropSystem drop rules", () => {
       nextPurityDropIndex: 0,
       nextScrollDropIndex: 0,
     })
+  })
+
+  // Feature 026 (FR-010): a boss chest rolls per slot, so a boss kill rolls nothing here either
+  it("rolls no per-kill drop for a boss kill: no stream is advanced", () => {
+    let draws = 0
+    const counting: Rng = () => {
+      draws++
+      return 0
+    }
+    const { system } = createSystem({
+      dropChance: counting,
+      stoneDrops: counting,
+      scrollDrops: counting,
+    })
+
+    system.tryDropFromEnemy(0, 0, "boss", DROP_TIME_MS)
+
+    expect(draws).toBe(0)
+    expect(system.countAlive()).toBe(0)
+  })
+
+  it("rolls a splitter copy's materials at weight 1, like a grunt (the archetype table keeps it)", () => {
+    const scales = scalesAt(1)
+    for (const kind of ["scroll", "stone", "purity"] as const) {
+      expect(materialDropChance(scales, kind, "splitterCopy", DROP_TIME_MS, 1)).toBeCloseTo(
+        materialDropChance(scales, kind, "grunt", DROP_TIME_MS, 1),
+        14
+      )
+    }
   })
 
   it('no longer has an "elite" drop kind or counter', () => {
@@ -554,7 +612,10 @@ describe("GearDropSystem drop rules", () => {
       const slot = getItemBase(expectedRoll("gear:" + index).baseId)?.slot
       if (slot !== undefined && newSlots.includes(slot)) dropIndex = index
     }
-    expect(dropIndex, "a new-slot roll among the first " + SEARCH_LIMIT + " indices").toBeGreaterThanOrEqual(0)
+    expect(
+      dropIndex,
+      "a new-slot roll among the first " + SEARCH_LIMIT + " indices"
+    ).toBeGreaterThanOrEqual(0)
     const roll = expectedRoll("gear:" + dropIndex)
     const base = getItemBase(roll.baseId)
 
@@ -618,7 +679,9 @@ describe("GearDropSystem drop identity and claims", () => {
       dropIndex: 9,
       stageTimeMs: 12,
     })
-    expect(readDropIdentities(system)).toEqual([{ dropKind: "gear", dropIndex: 9, stageTimeMs: 12 }])
+    expect(readDropIdentities(system)).toEqual([
+      { dropKind: "gear", dropIndex: 9, stageTimeMs: 12 },
+    ])
 
     system.update(FRAME_MS)
 
@@ -663,7 +726,12 @@ describe("GearDropSystem drop identity and claims", () => {
     runUntilCollected(system, onLootCollected)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
-    expect(onLootCollected).toHaveBeenCalledWith({ claims: [], items: [item], gold: 0, diamonds: 0 })
+    expect(onLootCollected).toHaveBeenCalledWith({
+      claims: [],
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+    })
   })
 
   it("leaves a landed chest spill grounded outside the pickup radius, then pulls it when the hero comes in range (feature 025 play-test)", () => {
@@ -683,7 +751,12 @@ describe("GearDropSystem drop identity and claims", () => {
     runUntilCollected(system, onLootCollected)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
-    expect(onLootCollected).toHaveBeenCalledWith({ claims: [], items: [item], gold: 0, diamonds: 0 })
+    expect(onLootCollected).toHaveBeenCalledWith({
+      claims: [],
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+    })
   })
 
   it("takes a grounded chest spill with the end-of-round pull and reports nothing for it twice", () => {
@@ -728,7 +801,9 @@ describe("GearDropSystem drop identity and claims", () => {
 
     system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
 
-    expect(readDropIdentities(system)).toEqual([{ dropKind: "chestSpill", dropIndex: 4, stageTimeMs: 10 }])
+    expect(readDropIdentities(system)).toEqual([
+      { dropKind: "chestSpill", dropIndex: 4, stageTimeMs: 10 },
+    ])
   })
 
   it("collectAllNow claims every remaining gear drop but not a spill", () => {
@@ -803,7 +878,9 @@ describe("GearDropSystem debug drops (T053)", () => {
     system.spawnNextRegularDropAt(500, 500, 2)
 
     const [drop] = readDrops(system)
-    expect({ baseId: drop.item.baseId, rarity: drop.item.rarity }).toEqual(expected)
+    expect({ baseId: drop.item.baseId, rarity: drop.item.rarity, level: drop.item.level }).toEqual(
+      expected
+    )
   })
 })
 
@@ -931,7 +1008,9 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     ])
 
     system.tryDropFromEnemy(10, 20, "grunt", 7)
-    expect(readStoneDrops(system).map((drop) => [drop.dropKind, drop.dropIndex, drop.stageTimeMs])).toEqual([
+    expect(
+      readStoneDrops(system).map((drop) => [drop.dropKind, drop.dropIndex, drop.stageTimeMs])
+    ).toEqual([
       ["purity", 0, DROP_TIME_MS],
       ["stone", 0, 7],
       ["purity", 1, 7],
@@ -1052,7 +1131,12 @@ describe("GearDropSystem stone drops (feature 011)", () => {
       stageTimeMs: 9,
     })
     expect(readStoneDrops(system)).toEqual([
-      expect.objectContaining({ material: "purityStone", dropKind: "purity", dropIndex: 5, stageTimeMs: 9 }),
+      expect.objectContaining({
+        material: "purityStone",
+        dropKind: "purity",
+        dropIndex: 5,
+        stageTimeMs: 9,
+      }),
     ])
     // A restore does not move the counters: they come from the snapshot.
     expect(system.getDropIndices().nextPurityDropIndex).toBe(0)
@@ -1122,7 +1206,9 @@ describe("GearDropSystem stone drops (feature 011)", () => {
     runFrames(system, MAX_FRAMES)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
-    expect(onLootCollected.mock.calls[0][0].claims).toEqual([{ kind: "stone", index: 0, stageTimeMs: 2 }])
+    expect(onLootCollected.mock.calls[0][0].claims).toEqual([
+      { kind: "stone", index: 0, stageTimeMs: 2 },
+    ])
   })
 })
 
@@ -1228,7 +1314,9 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     system.tryDropFromEnemy(10, 20, "grunt", DROP_TIME_MS)
 
     expect(readDrops(system)).toHaveLength(0)
-    expect(readScrollDrops(system)).toEqual([{ x: 10, y: 20, dropIndex: 0, stageTimeMs: DROP_TIME_MS }])
+    expect(readScrollDrops(system)).toEqual([
+      { x: 10, y: 20, dropIndex: 0, stageTimeMs: DROP_TIME_MS },
+    ])
     expect(system.countAlive()).toBe(1)
     expect(system.getDropIndices().nextScrollDropIndex).toBe(1)
   })
@@ -1470,7 +1558,9 @@ describe("GearDropSystem scroll drops (feature 012)", () => {
     runFrames(system, MAX_FRAMES)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
-    expect(onLootCollected.mock.calls[0][0].claims).toEqual([{ kind: "scroll", index: 0, stageTimeMs: 2 }])
+    expect(onLootCollected.mock.calls[0][0].claims).toEqual([
+      { kind: "scroll", index: 0, stageTimeMs: 2 },
+    ])
   })
 
   it("with factor 0.1 the same seed gives no more scroll drops than with factor 1", () => {
@@ -1501,7 +1591,9 @@ describe("GearDropSystem spawnNextScrollDropAt (DEV)", () => {
     system.spawnNextScrollDropAt(41, -30, 4)
 
     const found: Array<[number, number, number, number]> = []
-    system.forEachAliveScrollDrop((x, y, dropIndex, stageTimeMs) => found.push([dropIndex, x, y, stageTimeMs]))
+    system.forEachAliveScrollDrop((x, y, dropIndex, stageTimeMs) =>
+      found.push([dropIndex, x, y, stageTimeMs])
+    )
     expect(found).toEqual([
       [0, 40, -30, 4],
       [1, 41, -30, 4],
@@ -1558,7 +1650,7 @@ describe("GearDropSystem splitter family drops", () => {
   })
 
   it("draws all four numbers for a copy and compares gear against a third of the chance", () => {
-    const chance = gearDropChance(false, "normal", 1)
+    const chance = gearDropChance("normal", 1)
     const justBelowThird = (chance / SPLITTER_COPIES) * 0.99
     const justAboveThird = (chance / SPLITTER_COPIES) * 1.01
     const gear = countingStream(justBelowThird)
@@ -1625,7 +1717,7 @@ describe("GearDropSystem splitter family drops", () => {
       const sigma = Math.sqrt(FAMILY_COUNT * SPLITTER_COPIES * copyChance * (1 - copyChance))
       expect(Math.abs(observed - expected)).toBeLessThanOrEqual(SIGMA_BOUND * sigma)
     }
-    const gearChance = gearDropChance(false, "normal", 1)
+    const gearChance = gearDropChance("normal", 1)
     withinBound(counts.nextGearDropIndex, gearChance, gearChance / SPLITTER_COPIES)
     for (const [kind, observed] of [
       ["stone", counts.nextStoneDropIndex],

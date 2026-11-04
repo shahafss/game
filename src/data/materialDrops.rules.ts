@@ -1,4 +1,5 @@
 import {
+  BOSS_CHEST_SLOT_WEIGHT,
   HARD_MATERIAL_MULTIPLIER,
   MATERIAL_ARCHETYPE_WEIGHT,
   MATERIAL_BUDGET_PER_MINUTE_STAGE_1,
@@ -8,17 +9,25 @@ import {
   MATERIAL_FACTOR_FULL_STAGES,
   MATERIAL_FACTOR_STEP,
   MATERIAL_TIME_RISE,
+  MINI_CHEST_SLOT_WEIGHT,
   SCROLL_RANK_LEVELLING,
   SCROLL_RANK_ODDS_LIMIT,
   SCROLL_RANK_ODDS_STAGE_1,
 } from "@/data/materialDrops.config"
 import { stageFraction } from "@/data/enemies.config"
-import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
+import type { KillMaterialArchetype } from "@/data/enemies.config"
+import { CHEST_DROP_COUNT_ODDS } from "@/data/loot.config"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
 import { compositionAt, slotsPerDraw, spawnRateAt } from "@/data/spawnSchedule.rules"
 import type { CompositionEntry } from "@/data/spawnSchedule.rules"
-import { bossTimesMs, getStageById, stageLengthMs, stageNumberOf } from "@/data/stages.config"
+import {
+  BOSS_COUNT,
+  bossTimesMs,
+  getStageById,
+  stageLengthMs,
+  stageNumberOf,
+} from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
 import type { DropMaterialKind, MaterialDropScales, ScrollRank } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
@@ -54,62 +63,69 @@ export const materialBudget = (
   (stageLengthMs(stageNumber) / MS_PER_MINUTE) *
   (difficulty === "hard" ? HARD_MATERIAL_MULTIPLIER : 1)
 
-/** Weight of one kill (or chest) of the archetype at stage time `stageTimeMs`. */
-const killWeight = (archetype: EnemyArchetype, stageTimeMs: number, stageNumber: number): number =>
-  MATERIAL_ARCHETYPE_WEIGHT[archetype] *
-  Math.pow(MATERIAL_TIME_RISE, stageFraction(stageNumber, stageTimeMs))
+/** A chest of a full run: a mini-boss's small chest or the chest of boss `bossIndex` (1-based). */
+export type ChestKey = { kind: "mini" } | { kind: "boss"; bossIndex: number }
 
 /**
- * The mean kill weight of one scheduled enemy drawn from `composition`. A stream draw fills
+ * The expected number of extra slots (drops 2 and 3) of a chest, `p2 + 2 x p3` of its drop-count
+ * odds (feature 026, research R4): 0.38 for a mini chest, 0.65 / 0.95 / 1.25 for boss 1 / 2 / 3.
+ * A boss above the third uses the third row.
+ */
+export const expectedExtraSlots = (chest: ChestKey): number => {
+  const row =
+    chest.kind === "mini"
+      ? CHEST_DROP_COUNT_ODDS.mini
+      : CHEST_DROP_COUNT_ODDS.boss[Math.min(Math.max(chest.bossIndex, 1), BOSS_COUNT) - 1]
+  return row[1] + 2 * row[2]
+}
+
+/** The time rise of a weight at stage time `stageTimeMs`: `MATERIAL_TIME_RISE ^ stageFraction`. */
+const timeRise = (stageNumber: number, stageTimeMs: number): number =>
+  Math.pow(MATERIAL_TIME_RISE, stageFraction(stageNumber, stageTimeMs))
+
+/** Weight of one kill of the archetype at stage time `stageTimeMs`. */
+const killWeight = (
+  archetype: KillMaterialArchetype,
+  stageTimeMs: number,
+  stageNumber: number
+): number => MATERIAL_ARCHETYPE_WEIGHT[archetype] * timeRise(stageNumber, stageTimeMs)
+
+/**
+ * The mean of `valueOf` over one scheduled enemy drawn from `composition`. A stream draw fills
  * `slotsPerDraw` scheduled slots (a swarmer group is 10), so the stream weighs each entry by
  * `weight x slotsPerDraw` to get its share of the slots; an event places one enemy per draw, so its
  * slot factor is 1 (feature 016, research R5).
  */
-const meanKillWeight = (
+const meanKillValue = (
   composition: readonly CompositionEntry[],
   stageTimeMs: number,
-  stageNumber: number,
-  isStream: boolean
+  isStream: boolean,
+  valueOf: (archetype: KillMaterialArchetype, stageTimeMs: number) => number
 ): number => {
   let totalWeight = 0
   let weighted = 0
   for (const entry of composition) {
     const slotWeight = isStream ? entry.weight * slotsPerDraw(entry.archetype) : entry.weight
     totalWeight += slotWeight
-    weighted += slotWeight * killWeight(entry.archetype, stageTimeMs, stageNumber)
+    weighted += slotWeight * valueOf(entry.archetype, stageTimeMs)
   }
   return weighted / totalWeight
 }
 
-/** The kill weight the timeline puts on an event of `count` enemies that start at `startMs`. */
-const eventWeight = (
-  archetype: RegularArchetype | "elite" | "mix",
-  count: number,
-  startMs: number,
-  stageNumber: number
-): number =>
-  archetype === "mix"
-    ? count * meanKillWeight(compositionAt(stageNumber, startMs), startMs, stageNumber, false)
-    : count * killWeight(archetype, startMs, stageNumber)
-
-const expectedWeightCache = new Map<number, number>()
-
 /**
- * The expected total kill weight of a full run (feature 015, research R9): the regular stream
- * (a Simpson sum over 1-s cells of `spawnRateAt` x the mix's weights; a cell never straddles a
- * change of the mix, which falls on a whole second), the timeline's events, one elite weight for
- * each mini-boss's small chest and one boss weight for each of the 3 boss chests. Computed once
- * per (stage, difficulty).
+ * The sum of `valueOf` over every scheduled kill of a full run: the regular stream (a Simpson sum
+ * over 1-s cells of `spawnRateAt` x the mix's mean value; a cell never straddles a change of the
+ * mix, which falls on a whole second) and the timeline's events. Mini-bosses and bosses are not
+ * kills here: their chests roll per slot (feature 026).
  */
-const expectedWeight = (stageNumber: number, difficulty: Difficulty): number => {
-  const key = stageNumber * 2 + (difficulty === "hard" ? 1 : 0)
-  const cached = expectedWeightCache.get(key)
-  if (cached !== undefined) return cached
-
+const sumOverKills = (
+  stageNumber: number,
+  difficulty: Difficulty,
+  valueOf: (archetype: KillMaterialArchetype, stageTimeMs: number) => number
+): number => {
   const length = stageLengthMs(stageNumber)
   const density = (timeMs: number, composition: readonly CompositionEntry[]): number =>
-    spawnRateAt(stageNumber, difficulty, timeMs) *
-    meanKillWeight(composition, timeMs, stageNumber, true)
+    spawnRateAt(stageNumber, difficulty, timeMs) * meanKillValue(composition, timeMs, true, valueOf)
   let total = 0
   for (let from = 0; from < length; from += MS_PER_SECOND) {
     const to = Math.min(from + MS_PER_SECOND, length)
@@ -122,62 +138,170 @@ const expectedWeight = (stageNumber: number, difficulty: Difficulty): number => 
       cellSeconds
   }
   for (const event of stageTimeline(stageNumber, difficulty)) {
+    if (event.kind === "miniBoss" || event.archetype === "elite") continue
     total +=
-      event.kind === "miniBoss"
-        ? killWeight("elite", event.startMs, stageNumber)
-        : eventWeight(event.archetype, event.count, event.startMs, stageNumber)
+      event.count *
+      (event.archetype === "mix"
+        ? meanKillValue(compositionAt(stageNumber, event.startMs), event.startMs, false, valueOf)
+        : valueOf(event.archetype, event.startMs))
   }
-  for (const bossTime of bossTimesMs(stageNumber))
-    total += killWeight("boss", bossTime, stageNumber)
-
-  expectedWeightCache.set(key, total)
   return total
 }
 
+const killWeightCache = new Map<number, number>()
+
 /**
- * Chance scales of one run: budget x factor / expected weight of the run, so the expected drops
- * of a full run equal the budget whatever the schedule (SC-002). Build once per run.
+ * The expected total kill weight of a full run (feature 015, research R9; feature 026: without
+ * the elite and boss terms, which became chest slots). Computed once per (stage, difficulty).
+ */
+const expectedKillWeight = (stageNumber: number, difficulty: Difficulty): number => {
+  const key = stageNumber * 2 + (difficulty === "hard" ? 1 : 0)
+  const cached = killWeightCache.get(key)
+  if (cached !== undefined) return cached
+  const total = sumOverKills(stageNumber, difficulty, (archetype, stageTimeMs) =>
+    killWeight(archetype, stageTimeMs, stageNumber)
+  )
+  killWeightCache.set(key, total)
+  return total
+}
+
+/** The start times of the mini-bosses of a full run (one small chest each). */
+const miniChestTimes = (stageNumber: number, difficulty: Difficulty): number[] =>
+  stageTimeline(stageNumber, difficulty)
+    .filter((event) => event.kind === "miniBoss")
+    .map((event) => event.startMs)
+
+/** The slot weight of a chest kind (research R5). */
+const slotWeightOf = (chest: "mini" | "boss"): number =>
+  chest === "mini" ? MINI_CHEST_SLOT_WEIGHT : BOSS_CHEST_SLOT_WEIGHT
+
+/**
+ * The expected slot weight of all chests of a full run: each chest's expected extra slots times
+ * its slot weight and the time rise at its stage time.
+ */
+const expectedChestWeight = (stageNumber: number, difficulty: Difficulty): number => {
+  let total = 0
+  for (const startMs of miniChestTimes(stageNumber, difficulty)) {
+    total +=
+      expectedExtraSlots({ kind: "mini" }) * MINI_CHEST_SLOT_WEIGHT * timeRise(stageNumber, startMs)
+  }
+  bossTimesMs(stageNumber).forEach((bossTime, index) => {
+    total +=
+      expectedExtraSlots({ kind: "boss", bossIndex: index + 1 }) *
+      BOSS_CHEST_SLOT_WEIGHT *
+      timeRise(stageNumber, bossTime)
+  })
+  return total
+}
+
+const chestScaleCache = new Map<number, MaterialDropScales>()
+
+/**
+ * The chest scale of the stage, per kind (feature 026, research R5): the normal budget divided
+ * by the expected kill weight plus the expected chest slot weight of a full normal run, so the
+ * chests of a stage are the same on every difficulty and every factor. Computed once per stage.
+ */
+const chestScales = (stageNumber: number): MaterialDropScales => {
+  const cached = chestScaleCache.get(stageNumber)
+  if (cached !== undefined) return cached
+  const weight =
+    expectedKillWeight(stageNumber, "normal") + expectedChestWeight(stageNumber, "normal")
+  const scales = { scroll: 0, stone: 0, purity: 0 }
+  for (const kind of DROP_KINDS) scales[kind] = materialBudget(kind, stageNumber, "normal") / weight
+  chestScaleCache.set(stageNumber, scales)
+  return scales
+}
+
+/**
+ * Chances of one chest slot (drop 2 or 3) of a mini or boss chest opened at stage time
+ * `stageTimeMs`, at full factor and the normal chest scale, so a hard run and a replay open the
+ * same chests (feature 026, research R4, R5). The run's material factor only cuts the slot (see
+ * `rollChestLoot`). Scroll, stone and purity chances are exclusive segments of one draw.
+ */
+export const chestSlotMaterialChances = (
+  chest: "mini" | "boss",
+  stageNumber: number,
+  stageTimeMs: number
+): Readonly<Record<DropMaterialKind, number>> => {
+  const scales = chestScales(stageNumber)
+  const weight = slotWeightOf(chest) * timeRise(stageNumber, stageTimeMs)
+  return {
+    scroll: scales.scroll * weight,
+    stone: scales.stone * weight,
+    purity: scales.purity * weight,
+  }
+}
+
+const chestExpectedCache = new Map<number, MaterialDropScales>()
+
+/** The expected materials of the chests of a full run on `difficulty`, at full factor, per kind. */
+const expectedChestMaterials = (
+  stageNumber: number,
+  difficulty: Difficulty
+): MaterialDropScales => {
+  const key = stageNumber * 2 + (difficulty === "hard" ? 1 : 0)
+  const cached = chestExpectedCache.get(key)
+  if (cached !== undefined) return cached
+  const expected = { scroll: 0, stone: 0, purity: 0 }
+  const add = (chest: ChestKey, stageTimeMs: number): void => {
+    const slot = chestSlotMaterialChances(chest.kind, stageNumber, stageTimeMs)
+    const extraSlots = expectedExtraSlots(chest)
+    for (const kind of DROP_KINDS) expected[kind] += extraSlots * slot[kind]
+  }
+  for (const startMs of miniChestTimes(stageNumber, difficulty)) add({ kind: "mini" }, startMs)
+  bossTimesMs(stageNumber).forEach((bossTime, index) =>
+    add({ kind: "boss", bossIndex: index + 1 }, bossTime)
+  )
+  chestExpectedCache.set(key, expected)
+  return expected
+}
+
+/**
+ * Kill chance scales of one run: the budget the chests do not give, times the factor, divided by
+ * the expected kill weight of the run, so the expected drops of a full run (kills and chest slots)
+ * equal the budget whatever the schedule (SC-002, SC-004). On normal this is the factor times the
+ * chest scale. Build once per run.
  */
 export const materialDropScales = (
   stageNumber: number,
   difficulty: Difficulty,
   factor: number
 ): MaterialDropScales => {
-  const weight = expectedWeight(stageNumber, difficulty)
+  const weight = expectedKillWeight(stageNumber, difficulty)
+  const chestExpected = expectedChestMaterials(stageNumber, difficulty)
   const scales = { scroll: 0, stone: 0, purity: 0 }
   for (const kind of DROP_KINDS) {
-    scales[kind] = (materialBudget(kind, stageNumber, difficulty) * factor) / weight
+    scales[kind] =
+      (factor * (materialBudget(kind, stageNumber, difficulty) - chestExpected[kind])) / weight
   }
   return scales
 }
 
-/** Chance of a drop per regular kill at stage time `stageTimeMs` (chests have their own rules). */
+/**
+ * The expected drops of a kind in a full run, kills and chest slots together, at the run's
+ * factor; equals `factor x materialBudget(...)` (SC-004).
+ */
+export const expectedRunMaterials = (
+  kind: DropMaterialKind,
+  stageNumber: number,
+  difficulty: Difficulty,
+  factor: number
+): number => {
+  const scales = materialDropScales(stageNumber, difficulty, factor)
+  const kills = sumOverKills(stageNumber, difficulty, (archetype, stageTimeMs) =>
+    materialDropChance(scales, kind, archetype, stageTimeMs, stageNumber)
+  )
+  return kills + factor * expectedChestMaterials(stageNumber, difficulty)[kind]
+}
+
+/** Chance of a drop per kill at stage time `stageTimeMs` (chests have their own rules). */
 export const materialDropChance = (
   scales: MaterialDropScales,
   kind: DropMaterialKind,
-  archetype: EnemyArchetype,
+  archetype: KillMaterialArchetype,
   stageTimeMs: number,
   stageNumber: number
 ): number => Math.min(1, scales[kind] * killWeight(archetype, stageTimeMs, stageNumber))
-
-/**
- * Chance of a material in one boss chest, read at the time of its boss (feature 015, research R6):
- * one boss per boss minute, so the weight is not shared.
- */
-export const chestMaterialChance = (
-  scales: MaterialDropScales,
-  kind: DropMaterialKind,
-  stageTimeMs: number,
-  stageNumber: number
-): number => Math.min(1, scales[kind] * killWeight("boss", stageTimeMs, stageNumber))
-
-/** Chance of a material (of one kind) in the small chest of a mini-boss that starts at `stageTimeMs`. */
-export const miniChestMaterialChance = (
-  scales: MaterialDropScales,
-  kind: DropMaterialKind,
-  stageTimeMs: number,
-  stageNumber: number
-): number => Math.min(1, scales[kind] * killWeight("elite", stageTimeMs, stageNumber))
 
 /** Rank odds of the stage: from the stage-1 odds towards the limit odds; sums to 1 (R8). */
 export const scrollRankOdds = (stageNumber: number): Record<ScrollRank, number> => {

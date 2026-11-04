@@ -35,7 +35,13 @@ const makeDrop = (x: number, y: number, art: GroundDropArt): StubDrop => ({
   sprite: { x, y, visible: true },
 })
 
-const RARE_HELM: GroundDropArt = { kind: "item", baseId: "plate_helm", rarity: "rare" }
+const RARE_HELM: GroundDropArt = { kind: "item", baseId: "plate_helm", rarity: "rare", level: 0 }
+const UPGRADED_HELM: GroundDropArt = {
+  kind: "item",
+  baseId: "plate_helm",
+  rarity: "rare",
+  level: 3,
+}
 const PURITY: GroundDropArt = { kind: "material", material: "purity_stone" }
 
 const mousePointer = (worldX: number, worldY: number, downTime = 100): PointerStub => ({
@@ -105,6 +111,16 @@ describe("GroundTooltipSystem opening", () => {
     const payload = opened.mock.calls[0][0]
     expect(payload).toEqual({ art: RARE_HELM, x: 300, y: 250 })
     expect(payload.art).not.toBe(drop.art)
+  })
+
+  // feature 026 (FR-016): the payload's item art carries the drop's level.
+  it("opens with the level of an upgraded drop's art", () => {
+    const { opened, press } = setup([makeDrop(400, 300, UPGRADED_HELM)])
+
+    press(mousePointer(402, 301))
+
+    expect(opened.mock.calls[0][0].art).toEqual(UPGRADED_HELM)
+    expect(opened.mock.calls[0][0].art).toMatchObject({ kind: "item", level: 3 })
   })
 
   it("never opens for a touch, whatever its position", () => {

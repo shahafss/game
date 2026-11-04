@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  BOSS_CHEST_SLOT_WEIGHT,
   HARD_MATERIAL_MULTIPLIER,
   MATERIAL_ARCHETYPE_WEIGHT,
   MATERIAL_BUDGET_PER_MINUTE_STAGE_1,
@@ -9,27 +10,31 @@ import {
   MATERIAL_FACTOR_FULL_STAGES,
   MATERIAL_FACTOR_STEP,
   MATERIAL_TIME_RISE,
+  MINI_CHEST_SLOT_WEIGHT,
   SCROLL_RANK_LEVELLING,
   SCROLL_RANK_ODDS_LIMIT,
   SCROLL_RANK_ODDS_STAGE_1,
 } from "@/data/materialDrops.config"
 import {
-  chestMaterialChance,
+  chestSlotMaterialChances,
+  expectedExtraSlots,
+  expectedRunMaterials,
   highestUnlockedStageNumber,
   materialBudget,
   materialBudgetCurve,
   materialDropChance,
   materialDropScales,
   materialFactor,
-  miniChestMaterialChance,
   rollScrollRank,
   scrollRankOfDrop,
   scrollRankOdds,
 } from "@/data/materialDrops.rules"
+import { CHEST_DROP_COUNT_ODDS } from "@/data/loot.config"
+import { rollChestLoot } from "@/data/loot.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { REGULAR_ARCHETYPES } from "@/data/enemies.config"
-import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
+import type { KillMaterialArchetype, RegularArchetype } from "@/data/enemies.config"
 import {
   compositionAt,
   pickArchetype,
@@ -54,12 +59,16 @@ const KINDS: DropMaterialKind[] = ["scroll", "stone", "purity"]
 const RANKS: ScrollRank[] = ["low", "medium", "high", "highest"]
 const DIFFICULTIES: Difficulty[] = ["normal", "hard"]
 
+// feature 026: expected extra slots (drops 2-3) of a chest = p2 + 2 x p3 of CHEST_DROP_COUNT_ODDS
+const MINI_EXTRA_SLOTS = 0.22 + 2 * 0.08
+const BOSS_EXTRA_SLOTS = [0.35 + 2 * 0.15, 0.45 + 2 * 0.25, 0.45 + 2 * 0.4]
+
 /**
  * The expected drops of a full run of the stage, integrated independently of the rules (0.1-s
  * midpoint steps): the regular stream, the timeline's events, the mini-bosses' small chests and
  * the 3 boss chests.
  */
-const expectedDropsOfRun = (
+const expectedKillDropsOfRun = (
   scales: MaterialDropScales,
   kind: DropMaterialKind,
   stageNumber: number,
@@ -86,14 +95,11 @@ const expectedDropsOfRun = (
     expected += spawnRateAt(stageNumber, difficulty, t) * (step / 1000) * perEnemy
   }
   for (const event of stageTimeline(stageNumber, difficulty)) {
-    if (event.kind === "miniBoss") {
-      expected += miniChestMaterialChance(scales, kind, event.startMs, stageNumber)
-      continue
-    }
+    if (event.kind === "miniBoss") continue
     const mix =
       event.archetype === "mix"
         ? compositionAt(stageNumber, event.startMs)
-        : [{ archetype: event.archetype as EnemyArchetype, weight: 1 }]
+        : [{ archetype: event.archetype as KillMaterialArchetype, weight: 1 }]
     const totalWeight = mix.reduce((sum, entry) => sum + entry.weight, 0)
     for (const entry of mix) {
       expected +=
@@ -102,20 +108,53 @@ const expectedDropsOfRun = (
         materialDropChance(scales, kind, entry.archetype, event.startMs, stageNumber)
     }
   }
-  for (const bossTime of bossTimesMs(stageNumber)) {
-    expected += chestMaterialChance(scales, kind, bossTime, stageNumber)
-  }
   return expected
 }
+
+/** Feature 026: the extra slots of the full run's chests, each at its slot chance and the factor. */
+const expectedChestDropsOfRun = (
+  kind: DropMaterialKind,
+  stageNumber: number,
+  difficulty: Difficulty,
+  factor: number
+): number => {
+  let expected = 0
+  for (const event of stageTimeline(stageNumber, difficulty)) {
+    if (event.kind !== "miniBoss") continue
+    expected +=
+      MINI_EXTRA_SLOTS * factor * chestSlotMaterialChances("mini", stageNumber, event.startMs)[kind]
+  }
+  bossTimesMs(stageNumber).forEach((bossTime, index) => {
+    expected +=
+      BOSS_EXTRA_SLOTS[index] *
+      factor *
+      chestSlotMaterialChances("boss", stageNumber, bossTime)[kind]
+  })
+  return expected
+}
+
+const expectedDropsOfRun = (
+  scales: MaterialDropScales,
+  kind: DropMaterialKind,
+  stageNumber: number,
+  difficulty: Difficulty,
+  factor = 1,
+  slotsOf: (archetype: RegularArchetype) => number = slotsPerDraw
+): number =>
+  expectedKillDropsOfRun(scales, kind, stageNumber, difficulty, slotsOf) +
+  expectedChestDropsOfRun(kind, stageNumber, difficulty, factor)
 
 describe("constants (data-model.md)", () => {
   it("match the approved model", () => {
     // feature 015: budget per stage minute, fitted in T013 (the start values were the per-wave values x 60 / 22)
+    // feature 026: stones halved, purity a fifth of stones (research R5)
     expect(MATERIAL_BUDGET_PER_MINUTE_STAGE_1).toEqual({
       scroll: 0.03226,
-      stone: 0.01971,
-      purity: 0.003943,
+      stone: 0.009855,
+      purity: 0.001971,
     })
+    expect(MINI_CHEST_SLOT_WEIGHT).toBe(1200)
+    expect(BOSS_CHEST_SLOT_WEIGHT).toBe(1500)
     expect(MATERIAL_CURVE_GAIN).toBe(15)
     expect(MATERIAL_CURVE_LEVELLING).toBe(38.75)
     expect(HARD_MATERIAL_MULTIPLIER).toBe(1.5)
@@ -130,8 +169,6 @@ describe("constants (data-model.md)", () => {
       shieldbearer: 3,
       splitter: 3,
       splitterCopy: 1,
-      elite: 20,
-      boss: 2000,
     })
     expect(MATERIAL_TIME_RISE).toBe(1.02 ** 9)
     expect(SCROLL_RANK_ODDS_STAGE_1).toEqual({
@@ -192,12 +229,13 @@ describe("materialBudget", () => {
 
   // The per-minute constants are rounded to 3-4 significant digits (research R6, T010 start values;
   // T013 refits them), so the ratios hold to a relative 2e-3, not to floating point.
-  it("makes a stone 0.11 / 0.18 of a scroll and a Purity Stone a fifth of a stone on every stage", () => {
+  // feature 026: stones halved, so a stone is 0.11 / 0.18 / 2 of a scroll (was 0.11 / 0.18)
+  it("makes a stone 0.11 / 0.18 / 2 of a scroll and a Purity Stone a fifth of a stone on every stage", () => {
     for (let stage = 1; stage <= 50; stage++) {
       const scroll = materialBudget("scroll", stage, "normal")
       const stone = materialBudget("stone", stage, "normal")
       const purity = materialBudget("purity", stage, "normal")
-      expect(Math.abs(stone / ((scroll * 0.11) / 0.18) - 1)).toBeLessThan(2e-3)
+      expect(Math.abs(stone / ((scroll * 0.11) / 0.18 / 2) - 1)).toBeLessThan(2e-3)
       expect(Math.abs(purity / (stone / 5) - 1)).toBeLessThan(2e-3)
     }
   })
@@ -226,7 +264,7 @@ describe("materialDropScales and materialDropChance", () => {
     const scales = materialDropScales(3, "normal", 1)
     const budget = materialBudget("scroll", 3, "normal")
     const withSlots = expectedDropsOfRun(scales, "scroll", 3, "normal")
-    const oneSlot = expectedDropsOfRun(scales, "scroll", 3, "normal", () => 1)
+    const oneSlot = expectedDropsOfRun(scales, "scroll", 3, "normal", 1, () => 1)
     expect(Math.abs(withSlots / budget - 1)).toBeLessThan(1e-6)
     expect(Math.abs(oneSlot / budget - 1)).toBeGreaterThan(0.005)
     // 1.5 x 10 = 15 swarmer slot weight against 90 for the others at 06:00.
@@ -244,7 +282,7 @@ describe("materialDropScales and materialDropChance", () => {
         for (const factor of [1, 0.5625]) {
           const scales = materialDropScales(stage, difficulty, factor)
           for (const kind of KINDS) {
-            const expected = expectedDropsOfRun(scales, kind, stage, difficulty)
+            const expected = expectedDropsOfRun(scales, kind, stage, difficulty, factor)
             const budget = materialBudget(kind, stage, difficulty) * factor
             expect(Math.abs(expected / budget - 1), `${kind} s${stage} ${difficulty}`).toBeLessThan(
               1e-6
@@ -282,29 +320,158 @@ describe("materialDropScales and materialDropChance", () => {
       3 * materialDropChance(scales, "scroll", "grunt", 1_000, 2),
       12
     )
-    expect(materialDropChance(scales, "stone", "elite", 1_000, 2)).toBeCloseTo(
-      20 * materialDropChance(scales, "stone", "grunt", 1_000, 2),
+    expect(materialDropChance(scales, "stone", "splitterCopy", 1_000, 2)).toBeCloseTo(
+      materialDropChance(scales, "stone", "grunt", 1_000, 2),
       12
     )
   })
 
-  it("reads the boss chest at the boss weight and the small chest at the elite weight", () => {
-    const scales = materialDropScales(7, "normal", 1)
-    for (const kind of KINDS) {
-      for (const bossTime of bossTimesMs(7)) {
-        expect(chestMaterialChance(scales, kind, bossTime, 7)).toBeCloseTo(
-          materialDropChance(scales, kind, "boss", bossTime, 7),
-          14
-        )
-        expect(miniChestMaterialChance(scales, kind, bossTime, 7)).toBeCloseTo(
-          materialDropChance(scales, kind, "elite", bossTime, 7),
-          14
-        )
+  // feature 026: chests roll per slot (research R5); the slot chance is chestScale x W x rise(t)
+  it("reads a chest slot at its slot weight, at the chest's stage time, from the normal chest scale", () => {
+    for (const stage of [1, 7, 30]) {
+      const normalScales = materialDropScales(stage, "normal", 1)
+      for (const kind of KINDS) {
+        // on normal the kill scale at full factor is the chest scale
+        const chestScale = normalScales[kind]
+        for (const time of [0, 300_000, 900_000]) {
+          const rise = MATERIAL_TIME_RISE ** (time / 900_000)
+          expect(chestSlotMaterialChances("mini", stage, time)[kind]).toBeCloseTo(
+            chestScale * MINI_CHEST_SLOT_WEIGHT * rise,
+            12
+          )
+          expect(chestSlotMaterialChances("boss", stage, time)[kind]).toBeCloseTo(
+            chestScale * BOSS_CHEST_SLOT_WEIGHT * rise,
+            12
+          )
+        }
       }
-      expect(chestMaterialChance(scales, kind, 300_000, 7)).toBeCloseTo(
-        100 * miniChestMaterialChance(scales, kind, 300_000, 7),
-        10
-      )
+    }
+  })
+
+  it("expects 0.38 extra slots in a mini chest and 0.65 / 0.95 / 1.25 in boss chests 1 / 2 / 3", () => {
+    expect(expectedExtraSlots({ kind: "mini" })).toBeCloseTo(0.38, 12)
+    expect(expectedExtraSlots({ kind: "boss", bossIndex: 1 })).toBeCloseTo(0.65, 12)
+    expect(expectedExtraSlots({ kind: "boss", bossIndex: 2 })).toBeCloseTo(0.95, 12)
+    expect(expectedExtraSlots({ kind: "boss", bossIndex: 3 })).toBeCloseTo(1.25, 12)
+    expect(expectedExtraSlots({ kind: "boss", bossIndex: 7 })).toBeCloseTo(1.25, 12)
+  })
+
+  it("gives the same chest slot chances whatever the difficulty or factor of the run (chests are identical on hard)", () => {
+    const stageTimeMs = 600_000
+    const rise = MATERIAL_TIME_RISE ** (stageTimeMs / 900_000)
+    const normalKills = materialDropScales(12, "normal", 1)
+    const hardKills = materialDropScales(12, "hard", 1)
+    const lowFactorKills = materialDropScales(12, "normal", 0.3)
+    const hardLowFactorKills = materialDropScales(12, "hard", 0.3)
+    // the scale the slot chance implies is the normal full-factor kill scale, not a hard or reduced one
+    const impliedScale =
+      chestSlotMaterialChances("boss", 12, stageTimeMs).scroll / (BOSS_CHEST_SLOT_WEIGHT * rise)
+    expect(impliedScale).toBeCloseTo(normalKills.scroll, 12)
+    expect(Math.abs(impliedScale / hardKills.scroll - 1)).toBeGreaterThan(0.01)
+    expect(Math.abs(impliedScale / lowFactorKills.scroll - 1)).toBeGreaterThan(0.01)
+    expect(Math.abs(impliedScale / hardLowFactorKills.scroll - 1)).toBeGreaterThan(0.01)
+  })
+
+  it("fits the research R5 spot values (within 2%)", () => {
+    const near = (actual: number, expected: number): void => {
+      expect(Math.abs(actual / expected - 1)).toBeLessThan(0.02)
+    }
+    // the scroll chance per mini chest = 0.38 x the slot chance
+    const stage1Minis = stageTimeline(1, "normal").filter((event) => event.kind === "miniBoss")
+    near(0.38 * chestSlotMaterialChances("mini", 1, stage1Minis[0].startMs).scroll, 0.0165)
+    near(
+      0.38 *
+        chestSlotMaterialChances("mini", 1, stage1Minis[stage1Minis.length - 1].startMs).scroll,
+      0.0193
+    )
+    const stage50Minis = stageTimeline(50, "normal").filter((event) => event.kind === "miniBoss")
+    near(0.38 * chestSlotMaterialChances("mini", 50, stage50Minis[0].startMs).scroll, 0.116)
+    near(
+      0.38 *
+        chestSlotMaterialChances("mini", 50, stage50Minis[stage50Minis.length - 1].startMs).scroll,
+      0.135
+    )
+    const slot = chestSlotMaterialChances("boss", 50, bossTimesMs(50)[2])
+    near(slot.scroll + slot.stone + slot.purity, 0.616)
+  })
+
+  it("orders scroll > stone > purity in every slot", () => {
+    for (let stage = 1; stage <= STAGE_COUNT; stage++) {
+      for (const chest of ["mini", "boss"] as const) {
+        for (const time of [0, 450_000, 900_000]) {
+          const slot = chestSlotMaterialChances(chest, stage, time)
+          expect(slot.scroll).toBeGreaterThan(slot.stone)
+          expect(slot.stone).toBeGreaterThan(slot.purity)
+        }
+      }
+    }
+  })
+
+  it("keeps the summed slot chance of every mini and boss chest of a full run at or below 0.7 on stages 1-50", () => {
+    for (let stage = 1; stage <= STAGE_COUNT; stage++) {
+      const totalAt = (chest: "mini" | "boss", time: number): number => {
+        const slot = chestSlotMaterialChances(chest, stage, time)
+        return slot.scroll + slot.stone + slot.purity
+      }
+      for (const event of stageTimeline(stage, "normal")) {
+        if (event.kind === "miniBoss")
+          expect(totalAt("mini", event.startMs)).toBeLessThanOrEqual(0.7)
+      }
+      for (const bossTime of bossTimesMs(stage)) {
+        expect(totalAt("boss", bossTime), `stage ${stage}`).toBeLessThanOrEqual(0.7)
+      }
+    }
+  })
+
+  // SC-004: the budget per full run holds on both difficulties, kills and chest slots together
+  it("expectedRunMaterials equals factor x budget on stages 1-50 samples, both difficulties, factors 1 and 0.3", () => {
+    for (const stage of [1, 5, 10, 15, 20, 30, 40, 50]) {
+      for (const difficulty of DIFFICULTIES) {
+        for (const factor of [1, 0.3]) {
+          for (const kind of KINDS) {
+            const expected = expectedRunMaterials(kind, stage, difficulty, factor)
+            const budget = factor * materialBudget(kind, stage, difficulty)
+            expect(
+              Math.abs(expected / budget - 1),
+              `${kind} s${stage} ${difficulty} f${factor}`
+            ).toBeLessThan(0.001)
+          }
+        }
+      }
+    }
+  })
+
+  it("kill scales are positive on hard on stages 1-50 and equal factor x the chest scale on normal", () => {
+    for (let stage = 1; stage <= STAGE_COUNT; stage++) {
+      const hard = materialDropScales(stage, "hard", 1)
+      for (const kind of KINDS) expect(hard[kind]).toBeGreaterThan(0)
+    }
+    const normal = materialDropScales(20, "normal", 0.5)
+    const full = materialDropScales(20, "normal", 1)
+    for (const kind of KINDS) expect(normal[kind]).toBeCloseTo(full[kind] * 0.5, 14)
+    // the normal kill scale is the chest scale: the chest slot chance divides back to it
+    const slot = chestSlotMaterialChances("boss", 20, 0)
+    expect(slot.scroll / (BOSS_CHEST_SLOT_WEIGHT * 1)).toBeCloseTo(full.scroll, 12)
+  })
+
+  it("the kills' share of the scroll budget on normal is below the 015 share on stages 1-50 samples", () => {
+    // today's (before feature 026) shares as a fixed table
+    const before: Record<number, number> = {
+      1: 0.345,
+      5: 0.357,
+      10: 0.439,
+      15: 0.47,
+      20: 0.505,
+      30: 0.56,
+      40: 0.605,
+      50: 0.604,
+    }
+    for (const [stage, share] of Object.entries(before)) {
+      const stageNumber = Number(stage)
+      const scales = materialDropScales(stageNumber, "normal", 1)
+      const kills = expectedKillDropsOfRun(scales, "scroll", stageNumber, "normal")
+      const killShare = kills / materialBudget("scroll", stageNumber, "normal")
+      expect(killShare, `stage ${stage}`).toBeLessThan(share)
     }
   })
 
@@ -314,8 +481,6 @@ describe("materialDropScales and materialDropChance", () => {
   it("gives zero chances for zero scales", () => {
     const none = { scroll: 0, stone: 0, purity: 0 }
     for (const kind of KINDS) {
-      expect(chestMaterialChance(none, kind, 300_000, 1)).toBe(0)
-      expect(miniChestMaterialChance(none, kind, 300_000, 1)).toBe(0)
       expect(materialDropChance(none, kind, "grunt", 300_000, 1)).toBe(0)
     }
   })
@@ -327,8 +492,8 @@ describe("materialDropScales and materialDropChance", () => {
     for (const kind of KINDS) expect(half[kind]).toBeCloseTo(full[kind] * 0.5, 14)
   })
 
-  it("keeps every chance at or below 1 up to stage 50 on hard, boss chests and small chests included", () => {
-    const archetypes = Object.keys(MATERIAL_ARCHETYPE_WEIGHT) as EnemyArchetype[]
+  it("keeps every chance at or below 1 up to stage 50 on hard (kills; chest slots have their own q_total check)", () => {
+    const archetypes = Object.keys(MATERIAL_ARCHETYPE_WEIGHT) as KillMaterialArchetype[]
     for (let stage = 1; stage <= STAGE_COUNT; stage++) {
       const scales = materialDropScales(stage, "hard", 1)
       for (const kind of KINDS) {
@@ -341,13 +506,6 @@ describe("materialDropScales and materialDropChance", () => {
             expect(raw).toBeLessThanOrEqual(1)
           }
         }
-      }
-      for (const t of [300_000, 600_000, 900_000]) {
-        const miniSum = KINDS.reduce(
-          (sum, kind) => sum + miniChestMaterialChance(scales, kind, t, stage),
-          0
-        )
-        expect(miniSum).toBeLessThanOrEqual(1)
       }
     }
   })
@@ -466,7 +624,8 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
       stage,
       // Small purity budgets (about 0.07 per run on stage 1) need many runs for a sample mean
       // inside the tolerance.
-      runs: stage === 1 ? 5000 : 6000,
+      // feature 026: the purity budget is halved (0.03 per run on stage 1), so stage 1 needs 4x the runs
+      runs: stage === 1 ? 20000 : 6000,
       seed: seedFor(stage),
     })),
     { stage: 50, runs: 1000, seed: seedFor(50) },
@@ -487,7 +646,7 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
       // The chance of each regular type in each second, looked up in the run loop.
       // feature 016: every regular type (featured types join the mix); the old fixed list threw
       // for a drawn swarmer, bomber, shieldbearer or splitter
-      const REGULAR: readonly EnemyArchetype[] = REGULAR_ARCHETYPES
+      const REGULAR: readonly KillMaterialArchetype[] = REGULAR_ARCHETYPES
       const seconds = Math.ceil(length / 1000)
       const streamChance = KINDS.map((kind) =>
         REGULAR.map((archetype) =>
@@ -504,30 +663,34 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
           rankDraws++
         }
       }
-      const killInStream = (archetype: EnemyArchetype, second: number): void => {
+      const killInStream = (archetype: KillMaterialArchetype, second: number): void => {
         const archetypeIndex = REGULAR.indexOf(archetype)
         for (let kindIndex = 0; kindIndex < KINDS.length; kindIndex++) {
           if (rng() < streamChance[kindIndex][archetypeIndex][second]) record(kindIndex)
         }
       }
-      const killAt = (archetype: EnemyArchetype, t: number): void => {
+      const killAt = (archetype: KillMaterialArchetype, t: number): void => {
         for (let kindIndex = 0; kindIndex < KINDS.length; kindIndex++) {
           if (rng() < materialDropChance(scales, KINDS[kindIndex], archetype, t, stage)) {
             record(kindIndex)
           }
         }
       }
-      const chestAt = (t: number, mini: boolean): void => {
-        for (const kind of KINDS) {
-          const chance = mini
-            ? miniChestMaterialChance(scales, kind, t, stage)
-            : chestMaterialChance(scales, kind, t, stage)
-          if (rng() < chance) {
-            totals[kind]++
-            if (kind === "scroll") {
-              rankCounts[rollScrollRank(rng, stage)]++
-              rankDraws++
-            }
+      // feature 026: a chest draws its drop count, then one slot draw for each of drops 2-3
+      const chestAt = (t: number, oddsRow: readonly number[], chest: "mini" | "boss"): void => {
+        const countDraw = rng()
+        const dropCount = countDraw < oddsRow[0] ? 1 : countDraw < oddsRow[0] + oddsRow[1] ? 2 : 3
+        const slot = chestSlotMaterialChances(chest, stage, t)
+        for (let drop = 2; drop <= dropCount; drop++) {
+          const slotDraw = rng()
+          if (slotDraw < slot.scroll) {
+            totals.scroll++
+            rankCounts[rollScrollRank(rng, stage)]++
+            rankDraws++
+          } else if (slotDraw < slot.scroll + slot.stone) {
+            totals.stone++
+          } else if (slotDraw < slot.scroll + slot.stone + slot.purity) {
+            totals.purity++
           }
         }
       }
@@ -549,7 +712,7 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
         }
         for (const event of timeline) {
           if (event.kind === "miniBoss") {
-            chestAt(event.startMs, true)
+            chestAt(event.startMs, CHEST_DROP_COUNT_ODDS.mini, "mini")
             continue
           }
           const composition: readonly CompositionEntry[] =
@@ -560,7 +723,9 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
             killAt(pickArchetype(composition, rng), event.startMs)
           }
         }
-        for (const bossTime of bossTimesMs(stage)) chestAt(bossTime, false)
+        bossTimesMs(stage).forEach((bossTime, index) =>
+          chestAt(bossTime, CHEST_DROP_COUNT_ODDS.boss[index], "boss")
+        )
       }
       while (rankDraws < MIN_RANK_DRAWS) {
         rankCounts[rollScrollRank(rng, stage)]++
@@ -580,16 +745,22 @@ describe("SC-002 simulation (one fixed seed per stage, not tuned)", () => {
   }
 
   for (const stage of [1, 5]) {
-    it(`stage ${stage}: boss-chest scroll hits are within 2 points of the derived chance`, () => {
-      const scales = materialDropScales(stage, "normal", 1)
-      const chance = chestMaterialChance(scales, "scroll", bossTimesMs(stage)[0], stage)
+    it(`stage ${stage}: boss-chest slot scroll hits (drops 2-3, rolled through rollChestLoot) are within 2 points of the derived chance`, () => {
+      const chance = chestSlotMaterialChances("boss", stage, bossTimesMs(stage)[0]).scroll
       const rng = createRng(seedFor(stage + 1000)).next
       const chests = 20_000
+      let slots = 0
       let hits = 0
       for (let chest = 0; chest < chests; chest++) {
-        if (rng() < chance) hits++
+        const { drops } = rollChestLoot(1, rng, 1, stage)
+        // drop 1 is gear; drops 2-3 are the slots
+        for (const drop of drops.slice(1)) {
+          slots++
+          if (drop.kind === "material" && drop.material.startsWith("scroll_")) hits++
+        }
       }
-      expect(Math.abs(hits / chests - chance)).toBeLessThan(0.02)
+      expect(slots).toBeGreaterThan(5_000)
+      expect(Math.abs(hits / slots - chance)).toBeLessThan(0.02)
     })
   }
 

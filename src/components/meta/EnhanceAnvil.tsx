@@ -47,7 +47,7 @@ const NOTHING_TO_ENHANCE =
 const DROP_OPTIONS_STAY_NOTE =
   "Drop options stay; a stone never rolls an option the item already has."
 
-const DROP_OPTION_CHANCE_NOTE = `Boss chest gear has a ${Math.round(DROP_OPTION_CHANCE * 100)}% chance to come with 1–3 drop options.`
+const DROP_OPTION_CHANCE_NOTE = `Chest gear has a ${Math.round(DROP_OPTION_CHANCE * 100)}% chance to come with 1–3 drop options.`
 
 const EQUAL_CHANCE_NOTE =
   "Each option is equally likely (1 in 12, never twice on one item); values are random within the range."

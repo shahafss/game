@@ -79,6 +79,8 @@ export const GroundTooltip = defineComponent({
       art.value === null ? "" : css({ color: groundLabelColor(art.value) })
     )
 
+    const labelText = computed(() => (art.value === null ? "" : groundLabelName(art.value)))
+
     return () => (
       <div class={rootStyle}>
         {art.value ? (
@@ -87,7 +89,7 @@ export const GroundTooltip = defineComponent({
             class={[labelStyle, labelColorStyle.value]}
             data-testid="ground-tooltip"
           >
-            {groundLabelName(art.value)}
+            {labelText.value}
           </div>
         ) : null}
       </div>

@@ -697,7 +697,12 @@ describe("RunScene ground tooltip wiring (feature 025)", () => {
       state: "grounded" as const,
       hasArt: true,
       spawnSerial: 1,
-      art: { kind: "item" as const, baseId: "plate_helm", rarity: "rare" as const },
+      art: {
+        kind: "item" as const,
+        baseId: "plate_helm",
+        rarity: "rare" as const,
+        level: 0,
+      },
       sprite: { x: 400, y: 300, visible: true },
     }
     new GroundTooltipSystem(stage as unknown as Phaser.Scene, {

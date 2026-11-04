@@ -71,6 +71,10 @@ export function groundLabelColor(art: GroundDropArt): string {
 }
 
 export function groundLabelName(art: GroundDropArt): string {
-  if (art.kind === "item") return getItemBase(art.baseId)?.displayName ?? art.baseId
+  if (art.kind === "item") {
+    const name = getItemBase(art.baseId)?.displayName ?? art.baseId
+    // Feature 026 (FR-016): an upgraded drop reads "<name> +N".
+    return art.level > 0 ? `${name} +${art.level}` : name
+  }
   return MATERIAL_NAMES.get(art.material) ?? art.material
 }

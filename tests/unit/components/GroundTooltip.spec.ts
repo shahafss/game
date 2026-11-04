@@ -10,7 +10,7 @@ import type { GroundDropArt } from "@/types/itemArt"
 // Feature 025 T022 (FR-017, FR-020-FR-022; contracts/bridge-events.md "Vue side"): the name label.
 
 const LABEL = '[data-testid="ground-tooltip"]'
-const RARE_HELM: GroundDropArt = { kind: "item", baseId: "plate_helm", rarity: "rare" }
+const RARE_HELM: GroundDropArt = { kind: "item", baseId: "plate_helm", rarity: "rare", level: 0 }
 
 let wrapper: VueWrapper | null = null
 
@@ -68,6 +68,20 @@ describe("GroundTooltip content", () => {
     expect(rarityPalette.rare.fg).toBe("#5b92c4")
   })
 
+  // feature 026 (FR-016): an upgraded drop reads "<name> +N" in the same aura colour.
+  it("shows an upgraded rare plate helm as 'Plate Helm +3' in the rare colour", async () => {
+    mountTooltip()
+    await open({ ...RARE_HELM, level: 3 }, 100, 100)
+    expect(label()?.text()).toBe("Plate Helm +3")
+    expect(colorOfLabel()).toBe("#5b92c4")
+  })
+
+  it("shows a +0 item with no level text", async () => {
+    mountTooltip()
+    await open(RARE_HELM, 100, 100)
+    expect(label()?.text()).toBe("Plate Helm")
+  })
+
   it("shows a medium scroll as 'Medium Upgrade Scroll' in the rare colour", async () => {
     mountTooltip()
     await open({ kind: "material", material: "scroll_medium" }, 100, 100)
@@ -77,7 +91,7 @@ describe("GroundTooltip content", () => {
 
   it("shows a common item in the common colour (#b5a992)", async () => {
     mountTooltip()
-    await open({ kind: "item", baseId: "plate_helm", rarity: "common" }, 100, 100)
+    await open({ kind: "item", baseId: "plate_helm", rarity: "common", level: 0 }, 100, 100)
     expect(colorOfLabel()).toBe("#b5a992")
   })
 
