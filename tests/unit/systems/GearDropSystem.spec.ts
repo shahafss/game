@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
+import { GearDrop } from "@/game/entities/GearDrop"
 import {
   CHEST_SPILL_MAX_DISTANCE,
   CHEST_SPILL_MIN_DISTANCE,
@@ -8,6 +9,7 @@ import {
   VICTORY_PULL_TARGET_MS,
 } from "@/data/loot.config"
 import { createSceneStub } from "../../helpers/phaserStub"
+import { CHEST_SPILL_REST_MS, LOOT_CULL_MARGIN_PX } from "@/data/groundLoot.config"
 import { createObstacleField, setArenaState } from "@/data/obstacleCollision.rules"
 import { DROP_CLEARANCE_PX } from "@/data/stageLooks.config"
 import type { ObstaclePiece } from "@/types/stageLooks"
@@ -26,6 +28,7 @@ import {
   materialDropChance,
   materialDropScales,
   rollScrollRank,
+  scrollRankOfDrop,
 } from "@/data/materialDrops.rules"
 import type { MaterialDropScales } from "@/types/material"
 import { TEST_RUN_SEED, makeTestRng } from "../../helpers/runRandomFixture"
@@ -72,12 +75,15 @@ const scalesAt = (factor: number): MaterialDropScales =>
 
 const createSystem = (systemOptions: SystemOptions = {}) => {
   const scene = createSceneStub({ holdTweens: true })
+  // The camera view (feature 025, T017): wide enough that no test drop is culled by default.
+  const view = { worldView: { x: -3000, y: -3000, width: 6000, height: 6000 } }
   const player: MutablePlayer = { container: { x: 0, y: 0 }, pickupRadius: 80 }
   const onLootCollected = vi.fn()
   const system = new GearDropSystem(scene as unknown as Phaser.Scene, {
     player,
     worldMin: WORLD_MIN,
     worldMax: WORLD_MAX,
+    view,
     onLootCollected,
     runSeed: TEST_RUN_SEED,
     dropChance: systemOptions.dropChance ?? makeTestRng("dropChance"),
@@ -88,7 +94,7 @@ const createSystem = (systemOptions: SystemOptions = {}) => {
     materialDropScales: systemOptions.scales ?? scalesAt(systemOptions.materialFactor ?? 1),
     initialDropIndices: systemOptions.initialDropIndices,
   })
-  return { scene, player, onLootCollected, system }
+  return { scene, player, onLootCollected, system, view }
 }
 
 const readDrops = (system: GearDropSystem): Array<{ item: Item; x: number; y: number }> => {
@@ -624,35 +630,96 @@ describe("GearDropSystem drop identity and claims", () => {
     })
   })
 
-  it("pulls a restored chest spill to the hero without the pickup radius, and emits no claim", () => {
+  // Feature 025 play-test (T027): chest spills rest on the ground; before, a chest spill was pulled
+  // to the hero without the pickup radius as soon as it landed (feature 007).
+  const runUntilCollected = (
+    system: GearDropSystem,
+    onLootCollected: ReturnType<typeof vi.fn>,
+    frames = MAX_FRAMES * 20
+  ): void => {
+    for (let frame = 0; frame < frames && onLootCollected.mock.calls.length === 0; frame++) {
+      system.update(FRAME_MS)
+    }
+  }
+
+  it("keeps a restored chest spill on the ground outside the pickup radius (feature 025 play-test: chest spills rest on the ground)", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system, onLootCollected } = createSystem()
+    system.spawnDropFromSave(1000, 0, buildItem(), SPILL_IDENTITY)
+
+    runFrames(system, 200)
+
+    expect(onLootCollected).not.toHaveBeenCalled()
+    expect(readDrops(system)).toHaveLength(1)
+  })
+
+  it("pulls a restored chest spill when the hero comes within the pickup radius, and emits no claim", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { system, player, onLootCollected } = createSystem()
     const item = buildItem()
-    player.pickupRadius = 0
     system.spawnDropFromSave(1000, 0, item, SPILL_IDENTITY)
+    player.container.x = 1000 - 60
 
-    for (let frame = 0; frame < MAX_FRAMES * 20 && onLootCollected.mock.calls.length === 0; frame++) {
-      system.update(FRAME_MS)
-    }
+    runUntilCollected(system, onLootCollected)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({ claims: [], items: [item], gold: 0, diamonds: 0 })
   })
 
-  it("pulls a landed chest spill to the hero without the pickup radius, and emits no claim", () => {
+  it("leaves a landed chest spill grounded outside the pickup radius, then pulls it when the hero comes in range (feature 025 play-test)", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { scene, system, player, onLootCollected } = createSystem()
     const item = buildItem()
-    player.pickupRadius = 0
     system.spawnSpilled(1000, 0, item, SPILL_IDENTITY)
     scene.tweens.__completeHeld()
+    const [drop] = system.drops.filter((candidate) => candidate.alive)
 
-    for (let frame = 0; frame < MAX_FRAMES * 20 && onLootCollected.mock.calls.length === 0; frame++) {
-      system.update(FRAME_MS)
-    }
+    runFrames(system, 200)
+    expect(drop.state).toBe("grounded")
+    expect(onLootCollected).not.toHaveBeenCalled()
+
+    player.container.x = drop.sprite.x - 50
+    player.container.y = drop.sprite.y
+    runUntilCollected(system, onLootCollected)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({ claims: [], items: [item], gold: 0, diamonds: 0 })
+  })
+
+  it("takes a grounded chest spill with the end-of-round pull and reports nothing for it twice", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, onLootCollected } = createSystem()
+    const item = buildItem()
+    system.spawnSpilled(1000, 0, item, SPILL_IDENTITY)
+    scene.tweens.__completeHeld()
+    runFrames(system, 20)
+    expect(onLootCollected).not.toHaveBeenCalled()
+
+    system.startVictoryPull()
+    runUntilCollected(system, onLootCollected)
+
+    expect(onLootCollected).toHaveBeenCalledTimes(1)
+    expect(onLootCollected).toHaveBeenCalledWith({
+      claims: [],
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+    })
+  })
+
+  it("hides a grounded chest spill far outside the view like any grounded drop, and shows it again", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, view } = createSystem()
+    system.spawnSpilled(1000, 0, buildItem(), SPILL_IDENTITY)
+    scene.tweens.__completeHeld()
+    const [drop] = system.drops.filter((candidate) => candidate.alive)
+    view.worldView = { x: -500, y: -500, width: 200, height: 200 }
+    system.update(FRAME_MS)
+    expect(drop.sprite.visible).toBe(false)
+
+    view.worldView = { x: drop.sprite.x - 100, y: drop.sprite.y - 100, width: 200, height: 200 }
+    system.update(FRAME_MS)
+    expect(drop.sprite.visible).toBe(true)
   })
 
   it("keeps the spill identity for the snapshot", () => {
@@ -1704,5 +1771,665 @@ describe("GearDropSystem and obstacles", () => {
     system.setObstacles(field)
     system.resolveObstacles()
     expect(readDrops(system)[0]).toMatchObject({ x: 1004, y: 1003 })
+  })
+})
+
+// Feature 025 T016 (FR-010, FR-012; research R8): every drop is spawned holding its material, a
+// scroll's rank known from the start.
+describe("GearDropSystem spawns drops holding their material (feature 025)", () => {
+  const HIT = 0
+  const scatterNone = () => vi.spyOn(Math, "random").mockReturnValue(0.5)
+  const spawnSpy = () => vi.spyOn(GearDrop.prototype, "spawn")
+  const scriptedStream = (values: number[]): Rng => {
+    let drawn = 0
+    return (() => values[drawn++]) as Rng
+  }
+  const materialsSpawned = (spy: ReturnType<typeof spawnSpy>) =>
+    spy.mock.calls.map((call) => call[4])
+
+  it("passes null for an item drop", () => {
+    scatterNone()
+    const spy = spawnSpy()
+    const { system } = createSystem()
+    system.spawnNextRegularDropAt(100, 100, 1)
+    system.spawnDebugItemAt(100, 100, buildItem())
+    system.spawnDropFromSave(100, 100, buildItem(), {
+      dropKind: "gear",
+      dropIndex: 7,
+      stageTimeMs: 1,
+    })
+    system.spawnSpilled(100, 100, buildItem(), SPILL_IDENTITY)
+    expect(materialsSpawned(spy)).toEqual([null, null, null, null])
+  })
+
+  it("gives a kill's stone, Purity Stone and scroll their materials", () => {
+    scatterNone()
+    const spy = spawnSpy()
+    const { system } = createSystem({
+      dropChance: scriptedStream([0.99]),
+      stoneDrops: scriptedStream([HIT, HIT]),
+      scrollDrops: scriptedStream([HIT]),
+      stageNumber: 10,
+    })
+    system.tryDropFromEnemy(0, 0, "grunt", 60_000)
+    expect(materialsSpawned(spy)).toEqual([
+      "enhancement_stone",
+      "purity_stone",
+      `scroll_${scrollRankOfDrop(TEST_RUN_SEED, 0, 10)}`,
+    ])
+  })
+
+  it("gives restored drops their materials, a scroll's rank from its index", () => {
+    scatterNone()
+    const spy = spawnSpy()
+    const { system } = createSystem({ stageNumber: 25 })
+    system.spawnStoneDropFromSave(0, 0, { dropKind: "stone", dropIndex: 1, stageTimeMs: 1 })
+    system.spawnStoneDropFromSave(0, 0, { dropKind: "purity", dropIndex: 2, stageTimeMs: 1 })
+    system.spawnScrollDropFromSave(0, 0, { dropKind: "scroll", dropIndex: 9, stageTimeMs: 1 })
+    expect(materialsSpawned(spy)).toEqual([
+      "enhancement_stone",
+      "purity_stone",
+      `scroll_${scrollRankOfDrop(TEST_RUN_SEED, 9, 25)}`,
+    ])
+  })
+
+  it("gives the dev hooks' stone, Purity Stone and scroll their materials", () => {
+    scatterNone()
+    const spy = spawnSpy()
+    const { system } = createSystem({ stageNumber: 50 })
+    system.spawnNextStoneDropAt(0, 0, "stone", 1)
+    system.spawnNextStoneDropAt(0, 0, "purity", 1)
+    system.spawnNextScrollDropAt(0, 0, 1)
+    expect(materialsSpawned(spy)).toEqual([
+      "enhancement_stone",
+      "purity_stone",
+      `scroll_${scrollRankOfDrop(TEST_RUN_SEED, 0, 50)}`,
+    ])
+  })
+})
+
+describe("GearDropSystem pickup of a drop holding its material (feature 025, T017)", () => {
+  const HIT = 0
+  const MISS = 0.99
+  const scripted = (values: number[]): Rng => {
+    let drawn = 0
+    return (() => values[drawn++]) as Rng
+  }
+
+  it("reports the stored material of a pickup, not a freshly drawn one", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system, onLootCollected } = createSystem({
+      dropChance: scripted([MISS]),
+      stoneDrops: scripted([MISS, MISS]),
+      scrollDrops: scripted([HIT]),
+    })
+    system.tryDropFromEnemy(500, 0, "grunt", 7)
+    const scrollDrop = system.drops.find((drop) => drop.alive)
+    if (scrollDrop === undefined) throw new Error("expected a scroll drop")
+    scrollDrop.material = "scroll_highest"
+
+    system.startVictoryPull()
+    runFrames(system, MAX_FRAMES)
+
+    expect(onLootCollected.mock.calls[0][0].materials).toEqual({ scroll_highest: 1 })
+    expect(onLootCollected.mock.calls[0][0].claims).toEqual([
+      { kind: "scroll", index: 0, stageTimeMs: 7 },
+    ])
+  })
+
+  it("shows the rank it later reports, for 50 scroll drops", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    for (let dropIndex = 0; dropIndex < 50; dropIndex++) {
+      const { system, onLootCollected } = createSystem({
+        dropChance: scripted([MISS]),
+        stoneDrops: scripted([MISS, MISS]),
+        scrollDrops: scripted([HIT]),
+        stageNumber: 25,
+        initialDropIndices: { nextGearDropIndex: 0, nextScrollDropIndex: dropIndex },
+      })
+      system.tryDropFromEnemy(10, 0, "grunt", 3)
+      const shown = system.drops.find((drop) => drop.alive)?.material
+      system.update(FRAME_MS)
+      expect(onLootCollected.mock.calls[0][0].materials).toEqual({ [shown as string]: 1 })
+      expect(onLootCollected.mock.calls[0][0].claims).toEqual([
+        { kind: "scroll", index: dropIndex, stageTimeMs: 3 },
+      ])
+    }
+  })
+
+  it("restores a scroll and spawns the dev scroll with the rank of their index", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system } = createSystem({ stageNumber: 40 })
+    system.spawnScrollDropFromSave(0, 0, { dropKind: "scroll", dropIndex: 12, stageTimeMs: 1 })
+    system.spawnNextScrollDropAt(5, 5, 1)
+    const materials = system.drops.filter((drop) => drop.alive).map((drop) => drop.material)
+    expect(materials).toEqual([
+      `scroll_${scrollRankOfDrop(TEST_RUN_SEED, 12, 40)}`,
+      `scroll_${scrollRankOfDrop(TEST_RUN_SEED, 0, 40)}`,
+    ])
+  })
+})
+
+describe("GearDropSystem off-screen culling (feature 025, T017; R7)", () => {
+  // The view is 800 x 600 at the origin; the hero stays at the origin, far from the test drops.
+  const placeView = (view: {
+    worldView: { x: number; y: number; width: number; height: number }
+  }) => {
+    view.worldView.x = 0
+    view.worldView.y = 0
+    view.worldView.width = 800
+    view.worldView.height = 600
+  }
+  const setup = () => {
+    const created = createSystem()
+    placeView(created.view)
+    created.player.container.x = 400
+    created.player.container.y = 300
+    created.player.pickupRadius = 10
+    return created
+  }
+  const spawnAt = (system: GearDropSystem, x: number, y: number) => {
+    system.spawnDebugItemAt(x, y, buildItem())
+    const drop = system.drops.filter((candidate) => candidate.alive).at(-1)
+    if (drop === undefined) throw new Error("expected a spawned drop")
+    return drop
+  }
+
+  it("hides a grounded drop further than the margin outside the view, on each side", () => {
+    const { system } = setup()
+    const far = LOOT_CULL_MARGIN_PX + 1
+    const drops = [
+      spawnAt(system, -far, 300),
+      spawnAt(system, 800 + far, 300),
+      spawnAt(system, 400, -far),
+      spawnAt(system, 400, 600 + far),
+    ]
+    system.update(FRAME_MS)
+    for (const drop of drops) expect(drop.sprite.visible).toBe(false)
+  })
+
+  it("keeps a drop within the margin visible", () => {
+    const { system } = setup()
+    const near = spawnAt(system, -LOOT_CULL_MARGIN_PX, 300)
+    const inside = spawnAt(system, 100, 100)
+    system.update(FRAME_MS)
+    expect(near.sprite.visible).toBe(true)
+    expect(inside.sprite.visible).toBe(true)
+  })
+
+  it("shows a hidden drop again when the view comes back to it", () => {
+    const { system, view } = setup()
+    const drop = spawnAt(system, 2000, 300)
+    system.update(FRAME_MS)
+    expect(drop.sprite.visible).toBe(false)
+    view.worldView.x = 1500
+    system.update(FRAME_MS)
+    expect(drop.sprite.visible).toBe(true)
+  })
+
+  it("never hides a pulled drop", () => {
+    const { system, player } = setup()
+    player.pickupRadius = 5000
+    const drop = spawnAt(system, 2000, 300)
+    system.update(FRAME_MS)
+    expect(drop.state).toBe("pulled")
+    expect(drop.sprite.visible).toBe(true)
+  })
+
+  it("shows a hidden drop on the next update after it enters the magnet", () => {
+    const { system, player } = setup()
+    const drop = spawnAt(system, 2000, 300)
+    system.update(FRAME_MS)
+    expect(drop.sprite.visible).toBe(false)
+    player.pickupRadius = 5000
+    system.update(FRAME_MS)
+    expect(drop.state).toBe("pulled")
+    expect(drop.sprite.visible).toBe(true)
+  })
+
+  it("shows a hidden drop on the next update after the victory pull started", () => {
+    const { system } = setup()
+    const drop = spawnAt(system, 2000, 300)
+    system.update(FRAME_MS)
+    expect(drop.sprite.visible).toBe(false)
+    system.startVictoryPull()
+    system.update(FRAME_MS)
+    expect(drop.state).toBe("victoryPulled")
+    expect(drop.sprite.visible).toBe(true)
+  })
+
+  it("allocates nothing and calls setVisible only when the visibility changes", () => {
+    const { scene, system, view } = setup()
+    // Three drops on screen, three far away to the right (hidden until the view moves over them).
+    const nearDrops = [
+      spawnAt(system, 100, 100),
+      spawnAt(system, 200, 200),
+      spawnAt(system, 300, 300),
+    ]
+    const farDrops = [
+      spawnAt(system, 3000, 100),
+      spawnAt(system, 3100, 200),
+      spawnAt(system, 3200, 300),
+    ]
+    const dropSprites = [...nearDrops, ...farDrops].map((drop) => drop.sprite)
+
+    const surfaces = { add: scene.add, make: scene.make }
+    const countCreations = () => {
+      const counts: Record<string, number> = {}
+      for (const [surfaceName, surface] of Object.entries(surfaces)) {
+        for (const [methodName, method] of Object.entries(surface)) {
+          counts[`${surfaceName}.${methodName}`] = (
+            method as ReturnType<typeof vi.fn>
+          ).mock.calls.length
+        }
+      }
+      counts["tweens.add"] = scene.tweens.add.mock.calls.length
+      return counts
+    }
+    const setVisibleCalls = () =>
+      dropSprites.reduce(
+        (total, sprite) =>
+          total + (sprite.setVisible as ReturnType<typeof vi.fn>).mock.calls.length,
+        0
+      )
+
+    system.update(FRAME_MS)
+    const creationsBefore = countCreations()
+    expect(Object.keys(creationsBefore).length).toBeGreaterThan(2)
+    const visibleCallsBefore = setVisibleCalls()
+
+    // 200 updates; the view sits over the near drops, then over the far ones, then back (3 flips).
+    let visibilityChanges = 0
+    for (let step = 0; step < 200; step++) {
+      const nextViewX = step < 50 ? 0 : step < 100 ? 2900 : step < 150 ? 0 : 2900
+      if (nextViewX !== view.worldView.x) visibilityChanges += 6
+      view.worldView.x = nextViewX
+      system.update(FRAME_MS)
+    }
+
+    expect(countCreations()).toEqual(creationsBefore)
+    expect(visibilityChanges).toBe(18)
+    expect(setVisibleCalls() - visibleCallsBefore).toBe(visibilityChanges)
+  })
+
+  it("exposes the pool's drops as a read-only list", () => {
+    const { system } = setup()
+    expect(system.drops).toHaveLength(DROP_POOL_CAPACITY)
+    const drop = spawnAt(system, 10, 10)
+    expect(system.drops).toContain(drop)
+  })
+})
+
+describe("GearDropSystem chest material spill (feature 025, T018; research R9)", () => {
+  const MATERIAL_SPILL_IDENTITY = { dropKind: "chestSpill", dropIndex: 6, stageTimeMs: 77 } as const
+  const aliveDrops = (system: GearDropSystem) => system.drops.filter((drop) => drop.alive)
+  const readSpilledMaterials = (system: GearDropSystem) => {
+    const found: Array<{
+      material: string
+      chestIndex: number
+      stageTimeMs: number
+      x: number
+      y: number
+    }> = []
+    system.forEachAliveSpilledMaterial((material, chestIndex, stageTimeMs, x, y) =>
+      found.push({ material, chestIndex, stageTimeMs, x, y })
+    )
+    return found
+  }
+
+  it("flies a material drop like a spilled item, within the spill distance of the chest", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system } = createSystem()
+
+    const spawned = system.spawnSpilledMaterial(100, 100, "scroll_high", MATERIAL_SPILL_IDENTITY)
+
+    expect(spawned).toBe(true)
+    const [drop] = aliveDrops(system)
+    expect(drop.state).toBe("spilling")
+    expect(drop.material).toBe("scroll_high")
+    expect(drop.item).toBeNull()
+    expect(drop.dropKind).toBe("chestSpill")
+    const distance = Math.hypot(drop.landingX - 100, drop.landingY - 100)
+    expect(distance).toBeGreaterThanOrEqual(CHEST_SPILL_MIN_DISTANCE - 0.001)
+    expect(distance).toBeLessThanOrEqual(CHEST_SPILL_MAX_DISTANCE + 0.001)
+    expect(scene.tweens.__held.length).toBeGreaterThan(0)
+  })
+
+  it("returns false when the pool is full", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system } = createSystem()
+    for (let filled = 0; filled < DROP_POOL_CAPACITY; filled++) {
+      system.spawnSpilledMaterial(0, 0, "purity_stone", MATERIAL_SPILL_IDENTITY)
+    }
+    expect(system.spawnSpilledMaterial(0, 0, "purity_stone", MATERIAL_SPILL_IDENTITY)).toBe(false)
+  })
+
+  it("rests on the ground after landing outside the pickup radius (feature 025 play-test: chest spills rest on the ground)", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, onLootCollected } = createSystem()
+    system.spawnSpilledMaterial(1000, 0, "enhancement_stone", MATERIAL_SPILL_IDENTITY)
+    scene.tweens.__completeHeld()
+    const [drop] = aliveDrops(system)
+
+    runFrames(system, 200)
+
+    expect(drop.state).toBe("grounded")
+    expect(onLootCollected).not.toHaveBeenCalled()
+  })
+
+  it("is pulled when the hero comes within the pickup radius and reports nothing on pickup", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, player, onLootCollected } = createSystem()
+    system.spawnSpilledMaterial(1000, 0, "enhancement_stone", MATERIAL_SPILL_IDENTITY)
+    scene.tweens.__completeHeld()
+    const [drop] = aliveDrops(system)
+    player.container.x = drop.sprite.x - 50
+    player.container.y = drop.sprite.y
+
+    for (let frame = 0; frame < MAX_FRAMES * 20 && drop.state !== "collected"; frame++) {
+      system.update(FRAME_MS)
+    }
+
+    expect(drop.state).toBe("collected")
+    expect(onLootCollected).not.toHaveBeenCalled()
+    // The pickup flash plays (scale up to 1.8 x the base scale), then the drop is released.
+    const flash = scene.tweens.__held.find((tween) => tween.alpha === 0)
+    expect(flash?.scaleX).toBeCloseTo(drop.baseScale * 1.8)
+    expect(flash?.scaleY).toBeCloseTo(drop.baseScale * 1.8)
+    scene.tweens.__completeHeld()
+    expect(aliveDrops(system)).toHaveLength(0)
+  })
+
+  it("is taken by the end-of-round pull without a report", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, onLootCollected } = createSystem()
+    system.spawnSpilledMaterial(1000, 0, "scroll_high", MATERIAL_SPILL_IDENTITY)
+    scene.tweens.__completeHeld()
+    const [drop] = aliveDrops(system)
+    runFrames(system, 20)
+    expect(drop.state).toBe("grounded")
+
+    system.startVictoryPull()
+    for (let frame = 0; frame < MAX_FRAMES * 20 && drop.state !== "collected"; frame++) {
+      system.update(FRAME_MS)
+    }
+
+    expect(drop.state).toBe("collected")
+    expect(onLootCollected).not.toHaveBeenCalled()
+  })
+
+  it("collectAllNow releases it without counting it, so countAlive reaches 0", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system, onLootCollected } = createSystem()
+    system.spawnSpilledMaterial(0, 0, "scroll_medium", MATERIAL_SPILL_IDENTITY)
+    system.spawnSpilledMaterial(0, 0, "purity_stone", MATERIAL_SPILL_IDENTITY)
+
+    system.collectAllNow()
+
+    expect(onLootCollected).not.toHaveBeenCalled()
+    expect(system.countAlive()).toBe(0)
+  })
+
+  it("collectAllNow counts the other drops once and leaves the spilled material out", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system, onLootCollected } = createSystem()
+    system.spawnNextStoneDropAt(500, 500, "stone", 3)
+    system.spawnSpilledMaterial(0, 0, "enhancement_stone", MATERIAL_SPILL_IDENTITY)
+
+    system.collectAllNow()
+
+    expect(onLootCollected).toHaveBeenCalledTimes(1)
+    expect(onLootCollected.mock.calls[0][0].materials).toEqual({ enhancement_stone: 1 })
+    expect(system.countAlive()).toBe(0)
+  })
+
+  it("is skipped by the stone and scroll iterators", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system } = createSystem()
+    system.spawnSpilledMaterial(0, 0, "enhancement_stone", MATERIAL_SPILL_IDENTITY)
+    system.spawnSpilledMaterial(0, 0, "scroll_low", MATERIAL_SPILL_IDENTITY)
+    const seen: string[] = []
+    system.forEachAliveStoneDrop((material) => seen.push(material))
+    system.forEachAliveScrollDrop(() => seen.push("scroll"))
+    system.forEachAliveDrop(() => seen.push("item"))
+    expect(seen).toEqual([])
+  })
+
+  it("is yielded by forEachAliveSpilledMaterial at its landing point while flying", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system } = createSystem()
+    system.spawnSpilledMaterial(100, 100, "scroll_high", MATERIAL_SPILL_IDENTITY)
+    const [drop] = aliveDrops(system)
+
+    expect(readSpilledMaterials(system)).toEqual([
+      {
+        material: "scroll_high",
+        chestIndex: 6,
+        stageTimeMs: 77,
+        x: drop.landingX,
+        y: drop.landingY,
+      },
+    ])
+    // Not the spilled item iterator's business, and a spilled item is not a material.
+    system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
+    expect(readSpilledMaterials(system)).toHaveLength(1)
+    scene.tweens.__completeHeld()
+    expect(readSpilledMaterials(system)[0]).toMatchObject({ x: drop.sprite.x, y: drop.sprite.y })
+  })
+
+  it("restores a saved spilled material grounded, pulled only within the pickup radius, reporting nothing", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system, player, onLootCollected } = createSystem()
+    system.spawnSpilledMaterialFromSave(1000, 0, "purity_stone", MATERIAL_SPILL_IDENTITY)
+    const [drop] = aliveDrops(system)
+    expect(drop.dropKind).toBe("chestSpill")
+    expect(drop.material).toBe("purity_stone")
+
+    runFrames(system, 200)
+    expect(drop.state).toBe("grounded")
+
+    player.container.x = drop.sprite.x - 50
+    player.container.y = drop.sprite.y
+    system.update(FRAME_MS)
+    expect(drop.state).toBe("pulled")
+    for (let frame = 0; frame < MAX_FRAMES * 20 && drop.state !== "collected"; frame++) {
+      system.update(FRAME_MS)
+    }
+    expect(onLootCollected).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 025 T029: the dev showcase's stones and scrolls are display-only drops.
+describe("GearDropSystem display-only material drop (dev showcase)", () => {
+  it("rests exactly at the point (no scatter) holding the material, as a chest-spill drop", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.9)
+    const { system } = createSystem()
+
+    system.spawnDisplayMaterialAt(300, -200, "scroll_highest", 55)
+
+    const [drop] = system.drops.filter((candidate) => candidate.alive)
+    expect(drop.sprite.x).toBe(300)
+    expect(drop.sprite.y).toBe(-200)
+    expect(drop.state).toBe("grounded")
+    expect(drop.material).toBe("scroll_highest")
+    expect(drop.dropKind).toBe("chestSpill")
+    expect(drop.stageTimeMs).toBe(55)
+  })
+
+  it("is picked up with the flash, reports nothing and moves no drop counter", () => {
+    const { system, player, onLootCollected } = createSystem()
+    system.spawnDisplayMaterialAt(300, 0, "purity_stone", 0)
+    player.container.x = 260
+    for (let frame = 0; frame < MAX_FRAMES * 20 && system.countAlive() > 0; frame++) {
+      system.update(FRAME_MS)
+      for (const drop of system.drops) if (drop.state === "collected") drop.reset()
+    }
+
+    expect(onLootCollected).not.toHaveBeenCalled()
+    expect(system.countAlive()).toBe(0)
+    // The next real scroll drop still has index 0 (a display drop does not advance the counters).
+    system.spawnNextScrollDropAt(0, 0, 1)
+    const [scroll] = system.drops.filter((candidate) => candidate.alive)
+    expect(scroll.dropIndex).toBe(0)
+  })
+
+  it("collectAllNow releases it without counting it", () => {
+    const { system, onLootCollected } = createSystem()
+    system.spawnDisplayMaterialAt(300, 0, "scroll_low", 0)
+
+    system.collectAllNow()
+
+    expect(onLootCollected).not.toHaveBeenCalled()
+    expect(system.countAlive()).toBe(0)
+  })
+
+  it("does nothing when the pool is full", () => {
+    const { system } = createSystem()
+    for (let count = 0; count < DROP_POOL_CAPACITY; count++) {
+      system.spawnDebugItemAt(500 + count, 500, buildItem())
+    }
+
+    system.spawnDisplayMaterialAt(0, 0, "scroll_low", 0)
+
+    expect(system.countAlive()).toBe(DROP_POOL_CAPACITY)
+  })
+})
+
+// Feature 025 T031 (user's second play-test 2026-11-04; FR-015): a chest spill rests on the ground
+// for CHEST_SPILL_REST_MS after landing, even inside the pickup radius, so it is always seen. The
+// rest runs on the game time `update` is given (it stops with the run).
+describe("GearDropSystem chest spill rest (feature 025 T031, FR-015)", () => {
+  const IDENTITY = { dropKind: "chestSpill", dropIndex: 2, stageTimeMs: 5 } as const
+  const aliveDrops = (system: GearDropSystem) => system.drops.filter((drop) => drop.alive)
+
+  /** A spill that has landed with the hero standing on it (well inside the pickup radius). */
+  const landedSpill = (kind: "item" | "material") => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const setup = createSystem()
+    if (kind === "item") setup.system.spawnSpilled(0, 0, buildItem(), IDENTITY)
+    else setup.system.spawnSpilledMaterial(0, 0, "enhancement_stone", IDENTITY)
+    const [drop] = aliveDrops(setup.system)
+    setup.player.container.x = drop.landingX
+    setup.player.container.y = drop.landingY
+    setup.scene.tweens.__completeHeld()
+    return { ...setup, drop }
+  }
+
+  it("pins the rest at about 1 s", () => {
+    expect(CHEST_SPILL_REST_MS).toBe(1000)
+  })
+
+  for (const kind of ["item", "material"] as const) {
+    it(`keeps a landed ${kind} spill grounded inside the pickup radius until the rest has passed, then pulls it`, () => {
+      const { system, drop, onLootCollected } = landedSpill(kind)
+
+      system.update(CHEST_SPILL_REST_MS / 2)
+      system.update(CHEST_SPILL_REST_MS / 2 - 1)
+      expect(drop.state).toBe("grounded")
+      expect(drop.sprite.visible).toBe(true)
+
+      system.update(2)
+      system.update(FRAME_MS)
+      expect(drop.state).not.toBe("grounded")
+      expect(onLootCollected).not.toHaveBeenCalled() // still on its way to the hero
+      runFrames(system, 20)
+      // A spilled item is reported (no claim); a spilled material only plays the flash.
+      expect(onLootCollected).toHaveBeenCalledTimes(kind === "item" ? 1 : 0)
+    })
+
+    it(`counts the rest from the landing, not from the spawn (${kind})`, () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.5)
+      const { scene, system, player } = createSystem()
+      if (kind === "item") system.spawnSpilled(0, 0, buildItem(), IDENTITY)
+      else system.spawnSpilledMaterial(0, 0, "enhancement_stone", IDENTITY)
+      const [drop] = aliveDrops(system)
+      player.container.x = drop.landingX
+      player.container.y = drop.landingY
+
+      runFrames(system, 200) // still flying: the stub tween has not completed
+      expect(drop.state).toBe("spilling")
+      scene.tweens.__completeHeld()
+      system.update(FRAME_MS)
+      expect(drop.state).toBe("grounded")
+    })
+
+    it(`is taken at once by the end-of-round pull during the rest (${kind})`, () => {
+      const { system, drop } = landedSpill(kind)
+      system.startVictoryPull()
+      expect(drop.state).toBe("victoryPulled")
+    })
+
+    it(`is released by collectAllNow during the rest, without counting a material (${kind})`, () => {
+      const { system, drop, onLootCollected } = landedSpill(kind)
+      system.collectAllNow()
+      expect(drop.alive).toBe(false)
+      if (kind === "material") expect(onLootCollected).not.toHaveBeenCalled()
+    })
+  }
+
+  it("takes a drop that lands during the end-of-round pull at once", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, player } = createSystem()
+    system.spawnSpilledMaterial(0, 0, "enhancement_stone", IDENTITY)
+    const [drop] = aliveDrops(system)
+    player.container.x = drop.landingX
+    player.container.y = drop.landingY
+    system.startVictoryPull()
+    scene.tweens.__completeHeld()
+    system.update(FRAME_MS)
+    expect(drop.state).toBe("victoryPulled")
+  })
+
+  it("does not rest a kill drop: it is pulled as soon as the hero is in range", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5) // visual-only scatter
+    const { system, player } = createSystem({ dropChance: () => 0 })
+    player.container.x = 60
+    system.tryDropFromEnemy(0, 0, "grunt", 1000)
+    expect(aliveDrops(system).length).toBeGreaterThan(0)
+    system.update(FRAME_MS)
+    for (const drop of aliveDrops(system)) expect(drop.state).toBe("pulled")
+  })
+
+  it("lets a restored spill be picked up at once (it starts without a rest)", () => {
+    const { system } = createSystem()
+    system.spawnSpilledMaterialFromSave(60, 0, "enhancement_stone", IDENTITY)
+    system.update(FRAME_MS)
+    expect(aliveDrops(system)[0].state).toBe("pulled")
+  })
+
+  it("does not take a resting spill by the magnet (hero in range of the pickup radius, away from the drop), then pulls it", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, player } = createSystem()
+    system.spawnSpilledMaterial(0, 0, "enhancement_stone", IDENTITY)
+    const [drop] = aliveDrops(system)
+    player.pickupRadius = 5000
+    player.container.x = 1500
+    player.container.y = 0
+    scene.tweens.__completeHeld()
+
+    system.update(FRAME_MS)
+    system.update(CHEST_SPILL_REST_MS / 2)
+    expect(Math.hypot(drop.sprite.x - 1500, drop.sprite.y)).toBeGreaterThan(300)
+    expect(drop.state).toBe("grounded")
+
+    system.update(CHEST_SPILL_REST_MS)
+    system.update(FRAME_MS)
+    expect(drop.state).toBe("pulled")
+  })
+
+  it("still culls a resting spill off-screen like a grounded drop", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, view, player } = createSystem()
+    system.spawnSpilledMaterial(0, 0, "enhancement_stone", IDENTITY)
+    const [drop] = aliveDrops(system)
+    player.container.x = 1500
+    scene.tweens.__completeHeld()
+    view.worldView.x = 1000
+    view.worldView.y = 1000
+    view.worldView.width = 100
+    view.worldView.height = 100
+    system.update(FRAME_MS)
+    expect(drop.state).toBe("grounded")
+    expect(drop.sprite.visible).toBe(false)
   })
 })

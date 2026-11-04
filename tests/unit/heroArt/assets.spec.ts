@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest"
 import { HERO_ART_URLS, PARTS_JSON_KEY, rigJsonKey, weaponTextureKey } from "@/heroArt/assets"
-import { ITEM_IMAGES } from "@/assets/items"
+import { WEAPON_IMAGES } from "@/assets/items"
 
 // Feature 017 T034 (research R17): the held weapon images are the game's own item PNGs.
 describe("HERO_ART_URLS.weapons", () => {
-  it("defines a URL for each of the three weapon types, from the item images", () => {
+  it("defines a URL for each of the three weapon types, from WEAPON_IMAGES (same files as before, FR-006)", () => {
     for (const id of ["sword", "bow", "staff"] as const) {
       expect(HERO_ART_URLS.weapons[id]).toBeTruthy()
-      expect(HERO_ART_URLS.weapons[id]).toBe(ITEM_IMAGES[`dex_${id}`])
+      expect(HERO_ART_URLS.weapons[id]).toBe(WEAPON_IMAGES[`dex_${id}`])
     }
   })
 })

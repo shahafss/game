@@ -15,7 +15,7 @@ import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import type { Player } from "@/game/entities/Player"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
-import type { MaterialDropScales } from "@/types/material"
+import type { MaterialDropScales, MaterialId } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 import type {
   ChestIdentity,
@@ -32,6 +32,16 @@ export interface BossDirectorOptions {
   onLootCollected: LootCollectedCallback
   /** Spawns a chest item as a ground drop at (x, y); false when the drop pool is full. */
   spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean
+  /**
+   * Spawns a chest material as a visual-only ground drop at (x, y); false when the drop pool is
+   * full. Picking it up reports nothing: the chest report already granted it (feature 025).
+   */
+  spawnSpilledMaterial: (
+    x: number,
+    y: number,
+    material: MaterialId,
+    identity: GearDropIdentity
+  ) => boolean
   /** The run's seed: the k-th chest is rolled from it and k (research R3). */
   runSeed: string
   /** The run's stage number (1-based); a chest scroll's rank odds depend on it (feature 012). */
@@ -404,7 +414,8 @@ export class BossDirector {
 
   /**
    * Rolls loot, releases the chest, spills each item and reports the loot through
-   * `onLootCollected` (items that `spawnSpilled` refused are granted at once). Runs at most once
+   * `onLootCollected` (items that `spawnSpilled` refused are granted at once; the chest's materials
+   * are always in the report and also spill as visual-only drops). Runs at most once
    * per chest: a chest that was already finished is no longer alive.
    */
   private grantChestRewards(chest: Chest): void {
@@ -457,6 +468,18 @@ export class BossDirector {
     // The chest's materials (feature 012): its scroll as scroll_<rank> and its stones. The server
     // grants them with the chest claim; the report lists them for the run ledger and the bridge.
     const materials = chestMaterials(rewards)
+    // Feature 025 (FR-015): each unit also spills as a visual-only drop, before the report so the
+    // report's snapshot holds it. A refused spill is simply not shown; the report grants it anyway.
+    const materialSpillIdentity: GearDropIdentity = {
+      dropKind: "chestSpill",
+      dropIndex: chestIndex,
+      stageTimeMs,
+    }
+    for (const [materialId, count] of Object.entries(materials) as Array<[MaterialId, number]>) {
+      for (let unit = 0; unit < count; unit++) {
+        this.options.spawnSpilledMaterial(chestX, chestY, materialId, materialSpillIdentity)
+      }
+    }
     this.options.onLootCollected({
       claims: [{ kind: isMini ? "miniChest" : "chest", index: chestIndex, stageTimeMs }],
       items: refusedItems,

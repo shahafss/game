@@ -1,23 +1,19 @@
 import { computed, defineComponent, type PropType } from "vue"
 import { css } from "@emotion/css"
-import { colors, fontSize, radius, rarityPalette, spacing, transition } from "@/styles/tokens"
-import { MATERIALS } from "@/data/materials.config"
+import {
+  colors,
+  fontSize,
+  materialPalette,
+  radius,
+  rarityPalette,
+  spacing,
+  transition,
+} from "@/styles/tokens"
+import { itemIconUrl } from "@/assets/items"
+import { materialArtKey } from "@/itemArt/art"
+import { clearFallbackFlag, swapToFallbackOnce } from "@/components/meta/itemImage"
 import { scrollRankLabel, scrollRankRarity } from "@/data/materials.rules"
 import type { MaterialStack } from "@/types/material"
-
-// Stones keep the colours of feature 011's stone UI.
-const STONE_COLORS = {
-  enhancement_stone: {
-    fg: "#7dd3fc",
-    bg: "rgba(125, 211, 252, 0.14)",
-    glow: "rgba(125, 211, 252, 0.35)",
-  },
-  purity_stone: {
-    fg: "#c4b5fd",
-    bg: "rgba(196, 181, 253, 0.14)",
-    glow: "rgba(196, 181, 253, 0.35)",
-  },
-} as const
 
 const STONE_SHORT_NAMES = { enhancement_stone: "Stone", purity_stone: "Purity" } as const
 
@@ -31,11 +27,11 @@ export const MaterialTile = defineComponent({
     open: (_stack: MaterialStack, _rect: DOMRect) => true,
   },
   setup(props, { emit }) {
-    const definition = computed(() => MATERIALS.find((entry) => entry.id === props.stack.material))
+    const iconUrl = computed(() => itemIconUrl(materialArtKey(props.stack.material)))
     const palette = computed(() => {
       const material = props.stack.material
       if (material === "enhancement_stone" || material === "purity_stone") {
-        return STONE_COLORS[material]
+        return materialPalette[material]
       }
       return rarityPalette[scrollRankRarity(material)]
     })
@@ -69,9 +65,14 @@ export const MaterialTile = defineComponent({
           }}
         >
           <span class={countBadgeStyle}>×{props.stack.count}</span>
-          <span class={iconStyle(pal.fg)} aria-hidden="true">
-            {definition.value?.icon}
-          </span>
+          <img
+            src={iconUrl.value}
+            class={iconStyle}
+            alt=""
+            data-testid="material-tile-icon"
+            onLoad={clearFallbackFlag}
+            onError={swapToFallbackOnce}
+          />
           <span class={nameStyle(pal.fg)}>{shortName.value}</span>
         </div>
       )
@@ -108,12 +109,12 @@ const tileStyle = (fg: string, bg: string, glow: string) =>
     },
   })
 
-const iconStyle = (fg: string) =>
-  css({
-    fontSize: "1.75rem",
-    lineHeight: 1,
-    color: fg,
-  })
+const iconStyle = css({
+  width: "2.25rem",
+  height: "2.25rem",
+  objectFit: "contain",
+  display: "block",
+})
 
 const nameStyle = (fg: string) =>
   css({

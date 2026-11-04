@@ -456,6 +456,34 @@ describe("RunResultModal shows the upgrade scrolls by rank", () => {
     expect([...positions].sort((first, second) => first - second)).toEqual(positions)
   })
 
+  // Feature 025 T028 (user's play-test): gold, diamonds, up to four scroll ranks and two stones are
+  // up to eight chips of 6.9 rem; on a phone a row that does not wrap is centred and clipped on both
+  // sides, so the scrolls and stones were cut off. The row must wrap.
+  it("lets the currency and material chips wrap instead of clipping them", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({
+      loot: {
+        items: [],
+        gold: 5,
+        diamonds: 1,
+        materials: { scroll_low: 1, enhancement_stone: 1, purity_stone: 1 },
+      },
+    })
+    await nextTick()
+
+    const row = wrapper.get('[data-testid="run-result-currency-row"]')
+    expect(row.find('[data-testid="result-scroll-low"]').exists()).toBe(true)
+    // jsdom does not compute emotion's rules, so the class's own rule is read from the style sheets.
+    const className = row.classes().find((name) => name.startsWith("css-")) ?? ""
+    const ruleText = Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .map((rule) => rule.cssText)
+      .filter((text) => text.includes(`.${className}`))
+      .join(" ")
+    expect(ruleText).toContain("flex-wrap: wrap")
+  })
+
   it("shows no scroll line when none was earned", async () => {
     const wrapper = await mountModal()
 

@@ -87,6 +87,7 @@ export class SpecialSkillSystem {
   private blinkAura: Phaser.GameObjects.Graphics | null = null
   private blinkAuraTween: Phaser.Tweens.Tween | null = null
   private blinkPointerHandler: ((ptr: Phaser.Input.Pointer) => void) | null = null
+  private lastBlinkAimDownTime = -1
 
   constructor(
     scene: Phaser.Scene,
@@ -104,6 +105,19 @@ export class SpecialSkillSystem {
     this.callbacks = callbacks
     this.random = random
     this.cooldown = this.buildCooldown(skillCooldownReduction)
+  }
+
+  /** True while the Void Blink is aiming (the next press picks its target). */
+  get isAimingBlink(): boolean {
+    return this.blinkActive
+  }
+
+  /**
+   * The `downTime` of the press that aimed the last Blink (-1 before any). The ground tooltip
+   * ignores that press whichever `pointerdown` handler runs first.
+   */
+  get blinkAimDownTime(): number {
+    return this.lastBlinkAimDownTime
   }
 
   /** Takes the stage's obstacle field (RunScene; null on shutdown and for looks without obstacles). */
@@ -371,6 +385,7 @@ export class SpecialSkillSystem {
     })
 
     this.blinkPointerHandler = (pointer: Phaser.Input.Pointer) => {
+      this.lastBlinkAimDownTime = pointer.downTime
       this.executeVoidBlink(pointer.worldX, pointer.worldY)
     }
     this.scene.input.once("pointerdown", this.blinkPointerHandler)

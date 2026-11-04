@@ -1,92 +1,36 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
-import type { Item, Rarity } from "@/types/item"
+import type { Item } from "@/types/item"
+import type { GroundDropArt, ItemArtKey } from "@/types/itemArt"
+import type { MaterialId } from "@/types/material"
 import type { GearDropIdentity, GearDropKind } from "@/types/save"
 import { LOOT_MAGNET_SPEED } from "@/data/loot.config"
+import {
+  AURA_DISTANCE,
+  AURA_QUALITY,
+  AURA_SCALE,
+  AURA_STRENGTH,
+  CHEST_SPILL_REST_MS,
+  LOOT_DISPLAY_PX,
+  LOOT_TEXTURE_PX,
+} from "@/data/groundLoot.config"
+import { auraColorNumberOf, groundArtKey } from "@/itemArt/aura"
 
-export const GEAR_DROP_TEXTURE = "gear_drop_gem"
-/** The cut stone of an Enhancement or Purity Stone drop (feature 011), drawn in code. */
-export const STONE_DROP_TEXTURE = "stone_drop_gem"
-const GEM_SIZE = 14
-const STONE_SIZE = 12
+/** Phaser texture key of the run's loot atlas (one frame per art key). */
+export const LOOT_ATLAS_KEY = "item_loot"
+const FALLBACK_FRAME: ItemArtKey = "fallback"
+const AURA_INITIAL_COLOR = 0xffffff
+const COLLECT_SCALE_FACTOR = 1.8
 
-/**
- * Tint of the stone textures: a small blue gem for the Enhancement Stone, a white one for Purity,
- * and a warm parchment colour for a scroll (feature 012; the rank is not known until pickup).
- */
-export const STONE_TINT = { stone: 0x3d8bff, purity: 0xffffff, scroll: 0xe6c86e } as const
-
-/**
- * Hexagonal cut stone, light grey with a bright facet, baked once and tinted per drop kind. It is
- * rounder and smaller than the diamond gear gem, so a stone is never mistaken for an item.
- */
-export const ensureStoneDropTexture = (scene: Phaser.Scene): void => {
-  if (scene.textures.exists(STONE_DROP_TEXTURE)) return
-  const g = scene.make.graphics({ x: 0, y: 0 }, false)
-  const mid = STONE_SIZE / 2
-
-  g.fillStyle(0xdddddd, 1)
-  const corners = [
-    { x: mid, y: 0.5 },
-    { x: STONE_SIZE - 0.5, y: 3.5 },
-    { x: STONE_SIZE - 0.5, y: STONE_SIZE - 3.5 },
-    { x: mid, y: STONE_SIZE - 0.5 },
-    { x: 0.5, y: STONE_SIZE - 3.5 },
-    { x: 0.5, y: 3.5 },
-  ]
-  for (let corner = 0; corner < corners.length; corner++) {
-    const next = corners[(corner + 1) % corners.length]
-    g.fillTriangle(mid, mid, corners[corner].x, corners[corner].y, next.x, next.y)
-  }
-
-  // Upper facet
-  g.fillStyle(0xffffff, 0.9)
-  g.fillTriangle(mid, 2, STONE_SIZE - 2.5, 4.5, 2.5, 4.5)
-
-  g.generateTexture(STONE_DROP_TEXTURE, STONE_SIZE, STONE_SIZE)
-  g.destroy()
+interface ItemArt {
+  kind: "item"
+  baseId: string
+  rarity: Item["rarity"]
 }
 
-/**
- * White diamond gem texture — baked once and tinted per-instance with the
- * item's rarity colour so a single draw call serves all rarity tiers.
- */
-export const ensureGearDropTexture = (scene: Phaser.Scene): void => {
-  if (scene.textures.exists(GEAR_DROP_TEXTURE)) return
-  const g = scene.make.graphics({ x: 0, y: 0 }, false)
-  const cx = GEM_SIZE / 2
-  const cy = GEM_SIZE / 2
-
-  // Outer diamond — mid-grey so tint colour reads clearly
-  g.fillStyle(0xcccccc, 1)
-  g.fillTriangle(cx, 1, GEM_SIZE - 1, cy, cx, GEM_SIZE - 1) // right
-  g.fillTriangle(1, cy, cx, 1, cx, GEM_SIZE - 1) // left
-
-  // Inner bright highlight
-  g.fillStyle(0xffffff, 0.85)
-  g.fillTriangle(cx, 3, GEM_SIZE - 3, cy, cx, cy + 1)
-
-  // Subtle outline
-  g.lineStyle(1, 0x888888, 0.4)
-  g.beginPath()
-  g.moveTo(cx, 1)
-  g.lineTo(GEM_SIZE - 1, cy)
-  g.lineTo(cx, GEM_SIZE - 1)
-  g.lineTo(1, cy)
-  g.closePath()
-  g.strokePath()
-
-  g.generateTexture(GEAR_DROP_TEXTURE, GEM_SIZE, GEM_SIZE)
-  g.destroy()
-}
-
-/** Tint colour applied to the drop sprite based on the item's rarity. */
-export const RARITY_TINT: Record<Rarity, number> = {
-  common: 0xb5a992,
-  uncommon: 0x6ea74a,
-  rare: 0x5b92c4,
-  epic: 0xa876d8,
-  legendary: 0xe8a23a,
+interface MaterialArt {
+  kind: "material"
+  material: MaterialId
 }
 
 /** Lifecycle state of a ground drop (data-model "GearDrop state"). */
@@ -97,7 +41,7 @@ export type GearDropState = "spilling" | "grounded" | "pulled" | "victoryPulled"
  * by distance to the hero when it is pulled and collected.
  *
  * Lifecycle:
- *   spawn(x, y, item, identity)  →  hero within pickup radius  →  startPull()  →  collect(onComplete)  →  pool.release()
+ *   spawn(x, y, item, identity, material)  →  hero within pickup radius  →  startPull()  →  collect(onComplete)  →  pool.release()
  *   spawn + startSpill(...)  →  lands  →  grounded (same as above)
  */
 export class GearDrop implements Poolable {
@@ -111,23 +55,66 @@ export class GearDrop implements Poolable {
   stageTimeMs = 0
   /** Homing speed in px/s while pulled. */
   pullSpeed = LOOT_MAGNET_SPEED
+  /**
+   * Game time a landed chest spill still has to rest before it can be picked up (feature 025
+   * T031). 0 for every other drop; counted down by `GearDropSystem.update`.
+   */
+  restRemainingMs = 0
   /** Where a spilling drop will land; read by the snapshot iterator while it flies. */
   landingX = 0
   landingY = 0
+  /**
+   * The material of a stone, Purity Stone or scroll drop (a scroll's rank is known from spawn), or
+   * of a chest-spilled material; null for an item drop.
+   */
+  material: MaterialId | null = null
+  /** What the drop shows; one of the two objects below, written at spawn (no allocation). */
+  art: GroundDropArt
+  /** Increases on every `spawn`, so a tooltip can tell a re-used drop from the one it opened on. */
+  spawnSerial = 0
+  /** Display scale of the picture on the ground; the collect flash scales from it. */
+  readonly baseScale = LOOT_DISPLAY_PX / LOOT_TEXTURE_PX
+
+  private readonly itemArt: ItemArt = { kind: "item", baseId: "", rarity: "common" }
+  private readonly materialArt: MaterialArt = { kind: "material", material: "scroll_low" }
+  private readonly atlas: Phaser.Textures.Texture
+  private readonly glow: Phaser.Filters.Glow | null
 
   constructor(scene: Phaser.Scene) {
-    ensureGearDropTexture(scene)
-    ensureStoneDropTexture(scene)
-
-    const sprite = scene.add.sprite(0, 0, GEAR_DROP_TEXTURE)
+    const sprite = scene.add.sprite(0, 0, LOOT_ATLAS_KEY, FALLBACK_FRAME)
     sprite.setDepth(4)
     sprite.setActive(false)
     sprite.setVisible(false)
+    sprite.setScale(this.baseScale)
     this.sprite = sprite
+    this.art = this.itemArt
+    this.atlas = scene.textures.get(LOOT_ATLAS_KEY)
+
+    // One Glow filter per pooled drop, created once (quality and distance cannot change later).
+    // Without the padding override the glow would be clipped at the frame's bounds.
+    sprite.enableFilters()
+    const filters = sprite.filters
+    this.glow = filters
+      ? filters.internal.addGlow(
+          AURA_INITIAL_COLOR,
+          AURA_STRENGTH,
+          0,
+          AURA_SCALE,
+          false,
+          AURA_QUALITY,
+          AURA_DISTANCE
+        )
+      : null
+    this.glow?.setPaddingOverride(null)
   }
 
   get isCollected(): boolean {
     return this.state === "collected"
+  }
+
+  /** False for a drop spawned with neither an item nor a material: it has nothing to name. */
+  get hasArt(): boolean {
+    return this.item !== null || this.material !== null
   }
 
   /** A stone or Purity Stone drop holds no item (feature 011). */
@@ -135,15 +122,26 @@ export class GearDrop implements Poolable {
     return this.dropKind === "stone" || this.dropKind === "purity"
   }
 
-  /** `item` is null for a `stone`, `purity` or `scroll` drop. */
-  spawn(x: number, y: number, item: Item | null, identity: GearDropIdentity): void {
+  /**
+   * `item` is null for a `stone`, `purity` or `scroll` drop; `material` is null for an item drop.
+   */
+  spawn(
+    x: number,
+    y: number,
+    item: Item | null,
+    identity: GearDropIdentity,
+    material: MaterialId | null
+  ): void {
     this.alive = true
+    this.spawnSerial++
+    this.material = material
     this.state = "grounded"
     this.item = item
     this.dropKind = identity.dropKind
     this.dropIndex = identity.dropIndex
     this.stageTimeMs = identity.stageTimeMs
     this.pullSpeed = LOOT_MAGNET_SPEED
+    this.restRemainingMs = 0
     this.landingX = x
     this.landingY = y
 
@@ -152,19 +150,31 @@ export class GearDrop implements Poolable {
     sprite.setActive(true)
     sprite.setVisible(true)
     sprite.setAlpha(1)
-    sprite.setScale(1)
-    if (item === null) {
-      sprite.setTexture(STONE_DROP_TEXTURE)
-      sprite.setTint(
-        identity.dropKind === "purity"
-          ? STONE_TINT.purity
-          : identity.dropKind === "scroll"
-            ? STONE_TINT.scroll
-            : STONE_TINT.stone
-      )
+    sprite.setScale(this.baseScale)
+
+    if (item !== null) {
+      this.itemArt.baseId = item.baseId
+      this.itemArt.rarity = item.rarity
+      this.art = this.itemArt
+    } else if (material !== null) {
+      this.materialArt.material = material
+      this.art = this.materialArt
     } else {
-      sprite.setTexture(GEAR_DROP_TEXTURE)
-      sprite.setTint(RARITY_TINT[item.rarity])
+      // Nothing to show (should not happen): never keep the previous spawn's picture or art.
+      this.itemArt.baseId = ""
+      this.itemArt.rarity = "common"
+      this.art = this.itemArt
+      sprite.setFrame(FALLBACK_FRAME)
+      if (this.glow) this.glow.active = false
+      this.startBob()
+      return
+    }
+    const artKey = groundArtKey(this.art)
+    sprite.setFrame(this.atlas.has(artKey) ? artKey : FALLBACK_FRAME)
+    const auraColor = auraColorNumberOf(this.art)
+    if (this.glow) {
+      this.glow.active = auraColor !== null
+      if (auraColor !== null) this.glow.color = auraColor
     }
 
     this.startBob()
@@ -190,6 +200,7 @@ export class GearDrop implements Poolable {
       ease: "Quad.Out",
       onComplete: () => {
         this.state = "grounded"
+        this.restRemainingMs = CHEST_SPILL_REST_MS
         this.startBob()
       },
     })
@@ -230,8 +241,8 @@ export class GearDrop implements Poolable {
     this.sprite.scene.tweens.killTweensOf(this.sprite)
     this.sprite.scene.tweens.add({
       targets: this.sprite,
-      scaleX: 1.8,
-      scaleY: 1.8,
+      scaleX: this.baseScale * COLLECT_SCALE_FACTOR,
+      scaleY: this.baseScale * COLLECT_SCALE_FACTOR,
       alpha: 0,
       duration: 220,
       ease: "Cubic.Out",
@@ -243,15 +254,16 @@ export class GearDrop implements Poolable {
     this.alive = false
     this.state = "grounded"
     this.item = null
+    this.material = null
     this.pullSpeed = LOOT_MAGNET_SPEED
+    this.restRemainingMs = 0
 
     const sprite = this.sprite
     sprite.scene?.tweens?.killTweensOf(sprite)
     sprite.setActive(false)
     sprite.setVisible(false)
     sprite.setAlpha(1)
-    sprite.setScale(1)
-    sprite.clearTint()
+    sprite.setScale(this.baseScale)
   }
 
   // Float/bob tween loop around the current position

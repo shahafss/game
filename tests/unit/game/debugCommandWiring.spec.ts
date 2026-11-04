@@ -15,13 +15,15 @@ type WiringProbe = {
   pauseReasons: { wireCommands: () => () => void }
   victoryCollector: { isCollecting: boolean }
   applyDebugSpeed: ReturnType<typeof vi.fn>
-  player: { hp: number }
+  player: { hp: number; getWorldPosition: () => { x: number; y: number } }
+  gearDrops: { spawnDisplayMaterialAt: ReturnType<typeof vi.fn> }
   emitHpNow: ReturnType<typeof vi.fn>
   stageDir: {
     spawnDebugType: ReturnType<typeof vi.fn>
     setOverride: ReturnType<typeof vi.fn>
     jumpTo: ReturnType<typeof vi.fn>
     phase: string
+    stageTimeMs: number
   }
   stageLook: { setShapeOutlines: ReturnType<typeof vi.fn> } | null
   wireCommands: () => void
@@ -39,13 +41,15 @@ const createProbe = (): WiringProbe => {
   scene.pauseReasons = { wireCommands: () => () => undefined }
   scene.victoryCollector = { isCollecting: false }
   scene.applyDebugSpeed = vi.fn()
-  scene.player = { hp: 100 }
+  scene.player = { hp: 100, getWorldPosition: () => ({ x: 500, y: 400 }) }
+  scene.gearDrops = { spawnDisplayMaterialAt: vi.fn() }
   scene.emitHpNow = vi.fn()
   scene.stageDir = {
     spawnDebugType: vi.fn(),
     setOverride: vi.fn(),
     jumpTo: vi.fn(),
     phase: "playing",
+    stageTimeMs: 123_456,
   }
   scene.stageLook = { setShapeOutlines: vi.fn() }
   return scene
@@ -379,6 +383,34 @@ describe("RunScene cmd:debug-obstacle-outlines wiring", () => {
     scene.wireCommands()
 
     expect(() => phaserBridge.emit("cmd:debug-obstacle-outlines", { visible: true })).not.toThrow()
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 025 T029 review follow-up: the loot showcase sends `kind: "material"` with the material,
+// and the hook must hand that material to the display-only spawn (a dropped argument would still
+// compile and spawn nothing useful).
+describe("RunScene cmd:debug-spawn-loot material wiring", () => {
+  it("passes the material and the offset position to the display-only spawn", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-spawn-loot", {
+      kind: "material",
+      dx: 120,
+      dy: -30,
+      material: "scroll_high",
+    })
+
+    expect(scene.gearDrops.spawnDisplayMaterialAt).toHaveBeenCalledTimes(1)
+    const [x, y, material, stageTimeMs] = scene.gearDrops.spawnDisplayMaterialAt.mock.calls[0]
+    expect({ x, y, material, stageTimeMs }).toEqual({
+      x: 620,
+      y: 370,
+      material: "scroll_high",
+      stageTimeMs: scene.stageDir.stageTimeMs,
+    })
     scene.unsubs.forEach((unsubscribe) => unsubscribe())
   })
 })

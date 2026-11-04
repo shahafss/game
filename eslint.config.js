@@ -34,6 +34,12 @@ const SHARED_GLOBAL_NAMES = [
 const HERO_ART_MESSAGE =
   "Constitution I: the shared hero art module (src/heroArt) must not import Vue, Phaser, composables, components, src/game/, src/api or App. Phaser and Vue both use it, so it stays pure; allowed: @/types, @/data, relative files and asset URLs."
 
+const ITEM_ART_MESSAGE =
+  "Constitution I: the shared item art module (src/itemArt) must not import Vue, Phaser, composables, components, src/game/, src/api or App. Phaser and Vue both use it, so it stays pure; allowed: @/types, @/data, @/heroArt/looks, @/styles/tokens, relative files and asset URLs."
+
+const ITEM_ART_GLOBALS_MESSAGE =
+  "Constitution I: the shared item art module (src/itemArt) must not use browser globals. Phaser and Vue both use it; DOM access belongs to the caller."
+
 const SCRIPTS_ALIAS_MESSAGE =
   "scripts/ run under Node's type stripping, which cannot resolve the @/ alias: use relative imports with the .ts extension (feature 017, research R2)."
 
@@ -319,6 +325,48 @@ export default tseslint.config(
             {
               regex: "^(\\.\\./)+(composables|components|game|api)(/|$)|^(\\.\\./)+App(\\.tsx)?$",
               message: HERO_ART_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+
+  // Shared item art module (feature 025): used by Phaser (the ground drops) and Vue (the
+  // inventory tiles), so it stays free of both and of the browser globals.
+  {
+    files: ["src/itemArt/**/*.ts"],
+    rules: {
+      "no-restricted-globals": [
+        "error",
+        ...SHARED_GLOBAL_NAMES.map((name) => ({ name, message: ITEM_ART_GLOBALS_MESSAGE })),
+      ],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "vue", message: ITEM_ART_MESSAGE },
+            { name: "phaser", message: ITEM_ART_MESSAGE },
+          ],
+          patterns: [
+            {
+              group: [
+                "@/composables",
+                "@/composables/*",
+                "@/components",
+                "@/components/*",
+                "@/game",
+                "@/game/*",
+                "@/App",
+                "@/api",
+                "@/api/*",
+                "@vue/*",
+              ],
+              message: ITEM_ART_MESSAGE,
+            },
+            {
+              regex: "^(\\.\\./)+(composables|components|game|api)(/|$)|^(\\.\\./)+App(\\.tsx)?$",
+              message: ITEM_ART_MESSAGE,
             },
           ],
         },

@@ -20,6 +20,7 @@ const buildGearDrops = () => ({
   spawnNextRegularDropAt: vi.fn(),
   spawnNextStoneDropAt: vi.fn(),
   spawnNextScrollDropAt: vi.fn(),
+  spawnDisplayMaterialAt: vi.fn(),
 })
 
 describe("spawnDebugGearDrop", () => {
@@ -81,5 +82,28 @@ describe("spawnDebugGearDrop scroll kind", () => {
   it("is accepted by the cmd:debug-spawn-loot payload type", () => {
     const payload: BridgeEventMap["cmd:debug-spawn-loot"] = { kind: "scroll", dx: 1, dy: 2 }
     expect(payload.kind).toBe("scroll")
+  })
+})
+
+// Feature 025 T029: the showcase's stones and scrolls are display-only drops (no claim, no counter).
+describe("spawnDebugGearDrop material kind", () => {
+  it("spawns a display-only drop of the given material and nothing else", () => {
+    const gearDrops = buildGearDrops()
+
+    spawnDebugGearDrop(gearDrops, 10, 20, 4, undefined, "material", "scroll_high")
+
+    expect(gearDrops.spawnDisplayMaterialAt).toHaveBeenCalledWith(10, 20, "scroll_high", 4)
+    expect(gearDrops.spawnNextScrollDropAt).not.toHaveBeenCalled()
+    expect(gearDrops.spawnNextStoneDropAt).not.toHaveBeenCalled()
+    expect(gearDrops.spawnNextRegularDropAt).not.toHaveBeenCalled()
+    expect(gearDrops.spawnDebugItemAt).not.toHaveBeenCalled()
+  })
+
+  it("spawns nothing for the material kind without a material", () => {
+    const gearDrops = buildGearDrops()
+
+    spawnDebugGearDrop(gearDrops, 10, 20, 4, undefined, "material")
+
+    expect(gearDrops.spawnDisplayMaterialAt).not.toHaveBeenCalled()
   })
 })

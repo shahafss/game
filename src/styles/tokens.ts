@@ -60,6 +60,33 @@ export const rarityPalette: Record<Rarity, { fg: string; bg: string; glow: strin
   },
 }
 
+/**
+ * Border colours of the two stones' chips in the run result and the pause overlay (feature 011):
+ * a strong blue and a near-white. They differ from `materialPalette` on purpose: those soft tints
+ * read well on tiles, these must stand out on the dark chip background.
+ */
+export const stoneChipColor = {
+  enhancement_stone: "#3d8bff",
+  purity_stone: "#e8eef7",
+} as const
+
+/** Colours of the two stones (feature 011's stone UI), shared by tiles, tooltip and ground aura. */
+export const materialPalette = {
+  enhancement_stone: {
+    fg: "#7dd3fc",
+    bg: "rgba(125, 211, 252, 0.14)",
+    glow: "rgba(125, 211, 252, 0.35)",
+  },
+  purity_stone: {
+    fg: "#c4b5fd",
+    bg: "rgba(196, 181, 253, 0.14)",
+    glow: "rgba(196, 181, 253, 0.35)",
+  },
+} as const satisfies Record<
+  "enhancement_stone" | "purity_stone",
+  { fg: string; bg: string; glow: string }
+>
+
 export const spacing = {
   xxs: "0.125rem",
   xs: "0.25rem",

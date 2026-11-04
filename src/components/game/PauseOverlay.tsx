@@ -4,6 +4,8 @@ import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
 import { restartRun } from "@/composables/useRunSync"
 import { RunItemsList } from "@/components/game/RunItemsList"
+import { RunMaterialsList } from "@/components/game/RunMaterialsList"
+import { materialChipLinesOf } from "@/components/game/materialChip"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { rarityPalette } from "@/styles/tokens"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
@@ -32,6 +34,11 @@ export const PauseOverlay = defineComponent({
     const bridge = useBridge()
     const gameState = useGameState()
     const collectedItems = computed(() => gameState.state.activeRun?.collectedLoot?.items ?? [])
+    const collectedMaterials = computed(
+      () => gameState.state.activeRun?.collectedLoot?.materials ?? {}
+    )
+    // The same check the list uses, so the heading never shows above an empty list.
+    const hasMaterials = computed(() => materialChipLinesOf(collectedMaterials.value).length > 0)
     const visible = ref(false)
     const acquiredSkills = ref<AcquiredSkill[]>([])
     const restarting = ref(false)
@@ -172,6 +179,14 @@ export const PauseOverlay = defineComponent({
                 emptyText="No items yet — keep exploring!"
               />
             </div>
+
+            {/* ── Collected Materials (scrolls by rank, stones) ── */}
+            {hasMaterials.value && (
+              <div class={sectionStyle}>
+                <h3 class={sectionTitleStyle}>Materials Collected</h3>
+                <RunMaterialsList materials={collectedMaterials.value} />
+              </div>
+            )}
 
             {/* ── Actions ── */}
             <div class={actionsStyle}>

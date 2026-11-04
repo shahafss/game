@@ -26,7 +26,8 @@ describe("MATERIALS", () => {
   it("gives every row its texts; scrolls have a rank and stones do not", () => {
     for (const material of MATERIALS) {
       expect(material.name.length, material.id).toBeGreaterThan(0)
-      expect(material.icon.length, material.id).toBeGreaterThan(0)
+      // Feature 025: drawn art replaces the emoji, so a definition has no icon field
+      expect("icon" in material, material.id).toBe(false)
       expect(material.description.length, material.id).toBeGreaterThan(0)
       expect(material.uses.length, material.id).toBeGreaterThan(0)
       expect(material.sources.length, material.id).toBeGreaterThan(0)

@@ -7,6 +7,7 @@ import {
 import { SNAPSHOT_MAX_GEMS, SNAPSHOT_MAX_REGULAR_ENEMIES } from "@/data/crowd.config"
 import { toStageId } from "@/types/ids"
 import type { Item } from "@/types/item"
+import type { MaterialId } from "@/types/material"
 import type { ItemId } from "@/types/ids"
 import type { GearDropKind } from "@/types/save"
 import { createRunRandom } from "@/data/runRandom"
@@ -83,6 +84,7 @@ const makeContext = (
     })),
     forEachAliveStoneDrop: vi.fn(),
     forEachAliveScrollDrop: vi.fn(),
+    forEachAliveSpilledMaterial: vi.fn(),
     forEachAliveDrop: vi.fn(
       (
         cb: (
@@ -351,6 +353,7 @@ describe("buildHeartbeatSnapshot", () => {
           forEachAliveDrop: vi.fn(),
           forEachAliveStoneDrop: vi.fn(),
           forEachAliveScrollDrop: vi.fn(),
+          forEachAliveSpilledMaterial: vi.fn(),
         },
         bossDir: {
           getNextChestIndex: vi.fn(() => 0),
@@ -481,6 +484,62 @@ describe("buildHeartbeatSnapshot scrolls", () => {
   it("round-trips a scroll loot entry through JSON", () => {
     const snap = buildHeartbeatSnapshot(scrollContext())
 
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
+  })
+})
+
+// Feature 025 T019 (research R9): a chest-spilled stone or scroll on the ground is saved, so a
+// resume shows it again; it is written next to the stones and scrolls, which stay as they were.
+describe("buildHeartbeatSnapshot spilled materials", () => {
+  const spilledContext = (): HeartbeatSnapshotContext => {
+    const base = makeContext()
+    return {
+      ...base,
+      gearDrops: {
+        ...base.gearDrops,
+        forEachAliveScrollDrop: vi.fn(
+          (cb: (x: number, y: number, dropIndex: number, stageTimeMs: number) => void) => {
+            cb(10, 20, 3, 5_000)
+          }
+        ),
+        forEachAliveSpilledMaterial: vi.fn(
+          (
+            cb: (
+              material: MaterialId,
+              chestIndex: number,
+              stageTimeMs: number,
+              x: number,
+              y: number
+            ) => void
+          ) => {
+            cb("scroll_high", 2, 9_000, 40, 50)
+            cb("enhancement_stone", 2, 9_000, -7, 8)
+          }
+        ),
+      },
+    }
+  }
+
+  it("writes one spilledMaterial entry per alive spilled material, at its landing point", () => {
+    const snap = buildHeartbeatSnapshot(spilledContext())
+
+    expect(snap.loot.filter((entry) => entry.type === "spilledMaterial")).toEqual([
+      { type: "spilledMaterial", material: "scroll_high", chestIndex: 2, stageTimeMs: 9_000, x: 40, y: 50 },
+      { type: "spilledMaterial", material: "enhancement_stone", chestIndex: 2, stageTimeMs: 9_000, x: -7, y: 8 },
+    ])
+  })
+
+  it("still writes the scrolls as before", () => {
+    const snap = buildHeartbeatSnapshot(spilledContext())
+
+    expect(snap.loot.filter((entry) => entry.type === "scroll")).toEqual([
+      { type: "scroll", dropIndex: 3, stageTimeMs: 5_000, x: 10, y: 20 },
+    ])
+  })
+
+  it("writes none when nothing was spilled, and round-trips through JSON", () => {
+    expect(buildHeartbeatSnapshot(makeContext()).loot.some((entry) => entry.type === "spilledMaterial")).toBe(false)
+    const snap = buildHeartbeatSnapshot(spilledContext())
     expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
   })
 })

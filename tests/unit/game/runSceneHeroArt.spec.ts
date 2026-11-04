@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest"
 import { RunScene } from "@/game/scenes/RunScene"
 import { EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS } from "@/game/effects/effectAssets"
+import { LOOT_ATLAS_KEY } from "@/game/entities/GearDrop"
+import { LOOT_ATLAS_URLS } from "@/assets/items"
 import {
   HERO_ART_URLS,
   PARTS_JSON_KEY,
@@ -30,6 +32,7 @@ const createProbe = (
   options: {
     atlasCached?: boolean
     effectsCached?: boolean
+    lootCached?: boolean
     cachedRigs?: string[]
     cachedTextures?: string[]
   } = {}
@@ -42,6 +45,7 @@ const createProbe = (
       (key: string) =>
         (!!options.atlasCached && key === RUN_ATLAS_KEY) ||
         (!!options.effectsCached && key === EFFECTS_ATLAS_KEY) ||
+        (!!options.lootCached && key === LOOT_ATLAS_KEY) ||
         cachedTextures.includes(key)
     ),
   }
@@ -76,6 +80,7 @@ describe("RunScene.preload hero art", () => {
     const scene = createProbe({
       atlasCached: true,
       effectsCached: true,
+      lootCached: true,
       cachedRigs: [rigJsonKey("warrior"), rigJsonKey("mage"), PARTS_JSON_KEY],
     })
 
@@ -145,5 +150,30 @@ describe("RunScene.preload effects atlas", () => {
     const keys = scene.load.atlas.mock.calls.map((call) => call[0])
     expect(keys).not.toContain(EFFECTS_ATLAS_KEY)
     expect(keys).toContain(RUN_ATLAS_KEY)
+  })
+})
+
+// Feature 025 (T016; research R4): the loot atlas of the ground drops.
+describe("RunScene.preload loot atlas", () => {
+  it("loads the loot atlas once", () => {
+    const scene = createProbe()
+
+    scene.preload()
+
+    const lootCalls = scene.load.atlas.mock.calls.filter((call) => call[0] === LOOT_ATLAS_KEY)
+    expect(lootCalls).toHaveLength(1)
+    expect(scene.load.atlas).toHaveBeenCalledWith(
+      LOOT_ATLAS_KEY,
+      LOOT_ATLAS_URLS.image,
+      LOOT_ATLAS_URLS.json
+    )
+  })
+
+  it("does not load the loot atlas when its texture is cached", () => {
+    const scene = createProbe({ lootCached: true })
+
+    scene.preload()
+
+    expect(scene.load.atlas.mock.calls.map((call) => call[0])).not.toContain(LOOT_ATLAS_KEY)
   })
 })

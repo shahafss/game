@@ -4,7 +4,7 @@ import type { Difficulty } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import type { RunStreamStates } from "@/data/runRandom"
-import type { MaterialCounts } from "@/types/material"
+import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { DevClaimDebugItemRequest, EndRunRequest, RunClaim } from "@/types/api"
 import { toStageId } from "@/types/ids"
 
@@ -30,9 +30,9 @@ export interface XpLootSnapshot {
 /**
  * What kind of drop a ground item is. `gear`, `stone`, `purity` and `scroll` drops are
  * claimed on pickup (a `stone`, `purity` or `scroll` drop carries no item: it is an Enhancement
- * Stone, a Purity Stone (feature 011) or an upgrade scroll whose rank is derived on pickup from
- * the run seed and the drop's index (feature 012)); a
- * `chestSpill` is visual only (its chest claim already granted it) and is pulled to the hero. A
+ * Stone, a Purity Stone (feature 011) or an upgrade scroll whose rank is derived at spawn from
+ * the run seed and the drop's index (feature 012), so the picture shows it before the pickup); a
+ * `chestSpill` is visual only (its chest claim already granted it) and rests on the ground like any drop. A
  * `debug` drop (DEV only, an explicit item) sends no run claim and has no index in the run's
  * sequence: picking it up reports it in `debugItems` instead.
  */
@@ -94,12 +94,28 @@ export interface StoneLootSnapshot {
   y: number
 }
 
-/** A scroll on the ground (feature 012): no item and no rank, which comes from the index on pickup. */
+/** A scroll on the ground (feature 012): no item; its rank comes from the index at spawn (feature 025: the picture shows it). */
 export interface ScrollLootSnapshot {
   type: "scroll"
   /** Index within the run's scroll drops. */
   dropIndex: number
   stageTimeMs: number
+  x: number
+  y: number
+}
+
+/**
+ * A chest's stone or scroll lying on the ground as a visual-only drop (feature 025): the chest
+ * report already granted it, so restoring it grants nothing. The dev loot showcase drops ride this
+ * list too (chest index 0).
+ */
+export interface SpilledMaterialLootSnapshot {
+  type: "spilledMaterial"
+  material: MaterialId
+  /** The chest the material came from (the drop's dropIndex). */
+  chestIndex: number
+  stageTimeMs: number
+  /** The landing point while it is still flying. */
   x: number
   y: number
 }
@@ -110,6 +126,7 @@ export type LootSnapshot =
   | ChestLootSnapshot
   | StoneLootSnapshot
   | ScrollLootSnapshot
+  | SpilledMaterialLootSnapshot
 
 /** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
 export interface RunLootSnapshot {

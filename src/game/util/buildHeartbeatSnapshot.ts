@@ -14,6 +14,7 @@ import type { StageId } from "@/types/ids"
 import type { Difficulty, StagePhase } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { Item } from "@/types/item"
+import type { MaterialId } from "@/types/material"
 
 /**
  * Context object passed to buildHeartbeatSnapshot.
@@ -106,6 +107,15 @@ export interface HeartbeatSnapshotContext {
     ): void
     forEachAliveScrollDrop(
       cb: (x: number, y: number, dropIndex: number, stageTimeMs: number) => void
+    ): void
+    forEachAliveSpilledMaterial(
+      cb: (
+        material: MaterialId,
+        chestIndex: number,
+        stageTimeMs: number,
+        x: number,
+        y: number
+      ) => void
     ): void
   }
 
@@ -292,6 +302,9 @@ export const buildHeartbeatSnapshot = (
   })
   ctx.gearDrops.forEachAliveScrollDrop((x, y, dropIndex, stageTimeMs) => {
     loot.push({ type: "scroll", dropIndex, stageTimeMs, x, y })
+  })
+  ctx.gearDrops.forEachAliveSpilledMaterial((material, chestIndex, stageTimeMs, x, y) => {
+    loot.push({ type: "spilledMaterial", material, chestIndex, stageTimeMs, x, y })
   })
   ctx.bossDir.forEachAliveChest((x, y, chestIndex, stageTimeMs, chestKind) => {
     loot.push({ type: "chest", x, y, chestIndex, stageTimeMs, chestKind })

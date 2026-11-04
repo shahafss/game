@@ -14,6 +14,7 @@ import {
 } from "@/data/materialDrops.config"
 import { stageFraction } from "@/data/enemies.config"
 import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
+import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
 import { compositionAt, slotsPerDraw, spawnRateAt } from "@/data/spawnSchedule.rules"
 import type { CompositionEntry } from "@/data/spawnSchedule.rules"
@@ -201,6 +202,18 @@ export const rollScrollRank = (rng: Rng, stageNumber: number): ScrollRank => {
   }
   return "highest"
 }
+
+/**
+ * The rank of the scroll drop with index `dropIndex` of the run: the same roll the claim makes on
+ * the server, from the run seed, the index and the stage number alone, so a drop shows its rank
+ * from the moment it spawns (feature 025, research R8).
+ */
+export const scrollRankOfDrop = (
+  runSeed: string,
+  dropIndex: number,
+  stageNumber: number
+): ScrollRank =>
+  rollScrollRank(createRng(deriveSeed(runSeed, "scroll:" + dropIndex)).next, stageNumber)
 
 /** Share of the drops kept on a stage below the best unlocked one (R17, FR-005c). */
 export const materialFactor = (stageNumber: number, highestUnlockedStage: number): number =>

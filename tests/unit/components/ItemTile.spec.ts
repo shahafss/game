@@ -1,20 +1,30 @@
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { ItemTile } from "@/components/meta/ItemTile"
 import { toItemId } from "@/types/ids"
-import type { EquipSlot, Item } from "@/types/item"
+import type { EquipSlot, Item, Rarity } from "@/types/item"
+import { listItemBases } from "@/data/items.catalog"
+import { itemIconUrl } from "@/assets/items"
+import { itemArtKey } from "@/itemArt/art"
+import type * as ArtModule from "@/itemArt/art"
+
+// Records the calls and keeps the real behaviour (the key must not be looked up per render).
+vi.mock("@/itemArt/art", async (importOriginal) => {
+  const original = await importOriginal<typeof ArtModule>()
+  return { ...original, itemArtKey: vi.fn(original.itemArtKey) }
+})
 import { cache } from "@emotion/css"
 import { getGlowStep } from "@/styles/tokens"
 
-// Feature 008 T006: items of the new slots have no per-item icon, so the tile falls back to the
-// icon of their slot. An item with its own icon keeps it.
+// Feature 025 T011 (FR-001-FR-006, SC-001; research R13): every base has a picture. The slot
+// outline and the SVG icons are gone; the fallback is a picture too.
 
-const buildItem = (baseId: string, slot: EquipSlot): Item => ({
+const buildItem = (baseId: string, slot: EquipSlot, rarity: Rarity = "common"): Item => ({
   id: toItemId(`${baseId}-1`),
   baseId,
   slot,
-  rarity: "common",
+  rarity,
   level: 0,
   baseStats: {},
   investedDiamonds: 0,
@@ -27,38 +37,99 @@ afterEach(() => {
   mountedWrapper = null
 })
 
-describe("ItemTile slot icon fallback", () => {
-  it.each<[string, EquipSlot]>([
-    ["plate_helm", "helmet"],
-    ["leather_gloves", "gloves"],
-    ["cloth_sandals", "boots"],
-  ])("renders the %s slot icon for an item without its own icon (%s)", (baseId, slot) => {
-    mountedWrapper = mount(ItemTile, { props: { item: buildItem(baseId, slot) } })
+const imgOf = (wrapper: VueWrapper) => wrapper.get("img")
 
-    const slotIcon = mountedWrapper.find("svg[data-slot-icon]")
-    expect(slotIcon.exists()).toBe(true)
-    expect(slotIcon.attributes("data-slot-icon")).toBe(slot)
-    expect(slotIcon.element.children.length).toBeGreaterThan(0)
-  })
-
-  it("draws a different shape for each new slot", () => {
-    const shapes = (["helmet", "gloves", "boots"] as const).map((slot) => {
-      const wrapper = mount(ItemTile, { props: { item: buildItem(`some_${slot}`, slot) } })
-      // Compare only the shape markup: the outer html also holds data-slot-icon, which differs by slot
-      const shape = wrapper.get("svg[data-slot-icon]").element.innerHTML
+describe("ItemTile picture", () => {
+  it("shows the picture of every one of the 21 bases, and never a slot outline or an SVG", () => {
+    const bases = listItemBases()
+    expect(bases).toHaveLength(21)
+    bases.forEach((base) => {
+      const wrapper = mount(ItemTile, { props: { item: buildItem(base.baseId, base.slot) } })
+      expect(imgOf(wrapper).attributes("src")).toBe(itemIconUrl(itemArtKey(base.baseId, "common")))
+      expect(wrapper.find("[data-slot-icon]").exists()).toBe(false)
+      expect(wrapper.find("svg").exists()).toBe(false)
       wrapper.unmount()
-      return shape
     })
-
-    expect(new Set(shapes).size).toBe(3)
   })
 
-  // Relies on dex_amulet having an ITEM_ICONS entry and no ITEM_IMAGES entry
-  it("still renders the item's own icon when ITEM_ICONS has an entry", () => {
-    mountedWrapper = mount(ItemTile, { props: { item: buildItem("dex_amulet", "amulet") } })
+  it("shows different pictures for a rare and an epic plate helm", () => {
+    const rare = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet", "rare") } })
+    const epic = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet", "epic") } })
+    expect(imgOf(rare).attributes("src")).not.toBe(imgOf(epic).attributes("src"))
+    rare.unmount()
+    epic.unmount()
+  })
 
-    expect(mountedWrapper.find("svg").exists()).toBe(true)
-    expect(mountedWrapper.find("svg[data-slot-icon]").exists()).toBe(false)
+  it("shows the archer1 armor picture for the dex vest", () => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem("dex_vest", "armor") } })
+    expect(imgOf(mountedWrapper).attributes("src")).toBe(itemIconUrl("archer1-armor"))
+  })
+
+  it("shows six different pictures for the rings and amulets, the same at every rarity", () => {
+    const jewelry: Array<[string, EquipSlot]> = [
+      ["dex_ring", "ring"],
+      ["might_ring", "ring"],
+      ["reach_ring", "ring"],
+      ["dex_amulet", "amulet"],
+      ["vitality_amulet", "amulet"],
+      ["fury_amulet", "amulet"],
+    ]
+    const sources = jewelry.map(([baseId, slot]) => {
+      const perRarity = (["common", "rare", "legendary"] as const).map((rarity) => {
+        const wrapper = mount(ItemTile, { props: { item: buildItem(baseId, slot, rarity) } })
+        const source = imgOf(wrapper).attributes("src")
+        wrapper.unmount()
+        return source
+      })
+      expect(new Set(perRarity).size).toBe(1)
+      return perRarity[0]
+    })
+    expect(new Set(sources).size).toBe(6)
+  })
+
+  it("shows the fallback picture for an unknown base", () => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem("mystery_helm", "helmet") } })
+    expect(imgOf(mountedWrapper).attributes("src")).toBe(itemIconUrl("fallback"))
+  })
+
+  it("switches to the fallback picture once when the image fails, with no loop", async () => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet") } })
+    await imgOf(mountedWrapper).trigger("error")
+    expect(imgOf(mountedWrapper).attributes("src")).toBe(itemIconUrl("fallback"))
+    await imgOf(mountedWrapper).trigger("error")
+    expect(imgOf(mountedWrapper).attributes("src")).toBe(itemIconUrl("fallback"))
+  })
+
+  it("clears an earlier fallback when the rarity of the mounted tile changes", async () => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet", "rare") } })
+    await imgOf(mountedWrapper).trigger("error")
+    expect(imgOf(mountedWrapper).attributes("src")).toBe(itemIconUrl("fallback"))
+
+    await mountedWrapper.setProps({ item: buildItem("plate_helm", "helmet", "epic") })
+    expect(imgOf(mountedWrapper).attributes("src")).toBe(
+      itemIconUrl(itemArtKey("plate_helm", "epic"))
+    )
+  })
+
+  it("looks the key up in a computed: an unrelated prop change does not repeat it", async () => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet", "rare") } })
+    const callsAfterMount = vi.mocked(itemArtKey).mock.calls.length
+    expect(callsAfterMount).toBeGreaterThan(0)
+
+    await mountedWrapper.setProps({ selected: true })
+    expect(vi.mocked(itemArtKey).mock.calls.length).toBe(callsAfterMount)
+
+    await mountedWrapper.setProps({ item: buildItem("plate_helm", "helmet", "epic") })
+    expect(vi.mocked(itemArtKey).mock.calls.length).toBe(callsAfterMount + 1)
+  })
+
+  it("clears an earlier fallback when the base changes", async () => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet") } })
+    await imgOf(mountedWrapper).trigger("error")
+    await mountedWrapper.setProps({ item: buildItem("cloth_hood", "helmet") })
+    expect(imgOf(mountedWrapper).attributes("src")).toBe(
+      itemIconUrl(itemArtKey("cloth_hood", "common"))
+    )
   })
 })
 

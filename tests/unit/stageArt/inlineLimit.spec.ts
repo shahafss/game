@@ -15,6 +15,19 @@ describe("stageArtInlineLimit", () => {
     ).toBe(false)
   })
 
+  it("returns false for the lobby item icons under src/assets/items/icons/ (feature 025)", () => {
+    expect(stageArtInlineLimit("/Users/x/survivor-game/src/assets/items/icons/dex_ring.webp")).toBe(
+      false
+    )
+    expect(
+      stageArtInlineLimit("C:\\x\\survivor-game\\src\\assets\\items\\icons\\fallback.webp")
+    ).toBe(false)
+    // The loot atlas and the weapon files outside the folder keep the default rule
+    expect(
+      stageArtInlineLimit("/Users/x/survivor-game/src/assets/items/dex_sword.png")
+    ).toBeUndefined()
+  })
+
   it("returns undefined for other files, so Vite's default rule applies", () => {
     expect(
       stageArtInlineLimit("/Users/x/survivor-game/src/assets/effects/effects-atlas.json")
