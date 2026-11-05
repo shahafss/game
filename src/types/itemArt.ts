@@ -26,5 +26,5 @@ export type ItemArtKey =
 
 // What a ground drop shows; sent to Vue with the tooltip.
 export type GroundDropArt =
-  | { kind: "item"; baseId: string; rarity: Rarity }
+  | { kind: "item"; baseId: string; rarity: Rarity; level: number }
   | { kind: "material"; material: MaterialId }

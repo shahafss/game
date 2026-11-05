@@ -194,7 +194,7 @@ describe("Blacksmith: items with drop options", () => {
     )
     cy.get('[data-testid="drop-option-chance"]').should(
       "have.text",
-      "Boss chest gear has a 3% chance to come with 1–3 drop options."
+      "Chest gear has a 3% chance to come with 1–3 drop options."
     )
     cy.get('[data-testid="enhance-option-list"] [data-excluded="true"]').should("have.length", 2)
     cy.get('[data-testid="tile-drop-options"]').should("have.length", 1)

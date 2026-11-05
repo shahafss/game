@@ -10,18 +10,17 @@ import {
   maxStageTimeFor,
   maxStoneDrops,
 } from "@/data/runLimits"
-import { gearDropChance, goldForKill } from "@/data/loot.rules"
+import { gearDropChance, goldForKill, hardGearChanceFactor } from "@/data/loot.rules"
 import { createRunRandom } from "@/data/runRandom"
 import {
-  chestMaterialChance,
+  chestSlotMaterialChances,
   materialBudget,
   materialDropChance,
   materialDropScales,
-  miniChestMaterialChance,
 } from "@/data/materialDrops.rules"
 import { bossTimesMs, stageLengthMs, stageNumberOf } from "@/data/stages.config"
 import { ENEMY_ARCHETYPE_STATS, goldTimeScale } from "@/data/enemies.config"
-import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
+import type { KillMaterialArchetype, RegularArchetype } from "@/data/enemies.config"
 import {
   compositionAt,
   pickArchetype,
@@ -49,12 +48,14 @@ import type { Difficulty } from "@/types/stages"
 // are rewritten on stage time, and the SC-003 property test plays timed runs.
 
 const STAGE_1 = toStageId("stage_1")
+const STAGE_15 = toStageId("stage_15")
 const STAGE_20 = toStageId("stage_20")
 const STAGE_50 = toStageId("stage_50")
 const KINDS: DropMaterialKind[] = ["scroll", "stone", "purity"]
 const DIFFICULTIES: Difficulty[] = ["normal", "hard"]
-const FULL_RUN_CONFIGS: [StageId, Difficulty][] = [STAGE_1, STAGE_20, STAGE_50].flatMap((stageId) =>
-  DIFFICULTIES.map((difficulty): [StageId, Difficulty] => [stageId, difficulty])
+// feature 026 T013: stage 15 joins the full-run configs (honest kill drops stay under every limit)
+const FULL_RUN_CONFIGS: [StageId, Difficulty][] = [STAGE_1, STAGE_15, STAGE_20, STAGE_50].flatMap(
+  (stageId) => DIFFICULTIES.map((difficulty): [StageId, Difficulty] => [stageId, difficulty])
 )
 const LENGTH = stageLengthMs(1)
 
@@ -217,7 +218,7 @@ describe("maxBossChests and maxMiniChests", () => {
 const honestMoments = (
   stageId: StageId,
   difficulty: Difficulty,
-  chanceOf: (archetype: EnemyArchetype, t: number) => number
+  chanceOf: (archetype: KillMaterialArchetype, t: number) => number
 ): { mean: number; variance: number } => {
   const stageNumber = stageNumberOf(stageId)
   let mean = 0
@@ -227,16 +228,16 @@ const honestMoments = (
   // its 3 copies roll as splitterCopy (research R9, R10).
   const add = (
     count: number,
-    composition: readonly { archetype: EnemyArchetype; weight: number }[],
+    composition: readonly { archetype: KillMaterialArchetype; weight: number }[],
     t: number,
     isStream: boolean
   ) => {
-    const slotWeightOf = (entry: { archetype: EnemyArchetype; weight: number }): number =>
+    const slotWeightOf = (entry: { archetype: KillMaterialArchetype; weight: number }): number =>
       isStream ? entry.weight * slotsPerDraw(entry.archetype as RegularArchetype) : entry.weight
     const totalWeight = composition.reduce((sum, entry) => sum + slotWeightOf(entry), 0)
     for (const entry of composition) {
       const isFamily = entry.archetype === "splitter"
-      const rollingArchetype: EnemyArchetype = isFamily ? "splitterCopy" : entry.archetype
+      const rollingArchetype: KillMaterialArchetype = isFamily ? "splitterCopy" : entry.archetype
       const chance = chanceOf(rollingArchetype, t)
       const kills = ((count * slotWeightOf(entry)) / totalWeight) * (isFamily ? SPLITTER_COPIES : 1)
       mean += kills * chance
@@ -260,7 +261,7 @@ const honestMoments = (
       event.count,
       event.archetype === "mix"
         ? compositionAt(stageNumber, event.startMs)
-        : [{ archetype: event.archetype as EnemyArchetype, weight: 1 }],
+        : [{ archetype: event.archetype as KillMaterialArchetype, weight: 1 }],
       event.startMs,
       false
     )
@@ -273,7 +274,7 @@ describe("maxGearDrops", () => {
     "%s on %s is at least the honest mean + 4 deviations",
     (stageId, difficulty) => {
       const stageNumber = stageNumberOf(stageId)
-      const chance = gearDropChance(false, difficulty, stageNumber)
+      const chance = gearDropChance(difficulty, stageNumber)
       const { mean, variance } = honestMoments(
         stageId,
         difficulty,
@@ -285,12 +286,22 @@ describe("maxGearDrops", () => {
     }
   )
 
-  it("uses the hard gear chance factor of the stage and counts the kills of the schedule", () => {
-    const kills = maxRegularKillsBy(20, "hard", LENGTH)
-    const chance = gearDropChance(false, "hard", 20)
-    const expected = kills * chance + 4 * Math.sqrt(kills * chance * (1 - chance)) + 3
-    expect(maxGearDrops(STAGE_20, "hard", LENGTH)).toBeCloseTo(expected, 9)
-  })
+  // feature 026 T009 (reason: "the hard factor is derived from the new chest gear"): the limit
+  // follows the new factor (0.758 on stage 1 to 0.663 on stage 50, was 0.620 to 0.608), so the
+  // hard limits rose; the chance has no elite parameter any more.
+  it.each([1, 20, 50])(
+    "uses the hard gear chance factor of stage %i and counts the kills of the schedule",
+    (stageNumber) => {
+      const kills = maxRegularKillsBy(stageNumber, "hard", LENGTH)
+      const chance = 0.01 * hardGearChanceFactor(stageNumber)
+      expect(gearDropChance("hard", stageNumber)).toBe(chance)
+      const expected = kills * chance + 4 * Math.sqrt(kills * chance * (1 - chance)) + 3
+      expect(maxGearDrops(toStageId(`stage_${stageNumber}`), "hard", LENGTH)).toBeCloseTo(
+        expected,
+        9
+      )
+    }
+  )
 
   it("has a flat allowance at the start and never falls with time", () => {
     expect(maxGearDrops(STAGE_1, "normal", 0)).toBe(3)
@@ -304,6 +315,21 @@ describe("maxGearDrops", () => {
 })
 
 describe("maxScrollDrops, maxStoneDrops and maxPurityDrops", () => {
+  // feature 026 T013 (reason: "stones halved, kills give less than before, chests per slot"): the
+  // limits read the kill scales of the new model, so the stone limit is lower than before: a stone
+  // kill scale is the stone budget over the scroll budget (0.009855 / 0.03226 = 0.3055, was 0.611)
+  // of the scroll kill scale on normal.
+  it("reads the new kill scales: the stone limit follows half of 015's stone budget", () => {
+    for (const stageNumber of [1, 15, 50]) {
+      const scales = materialDropScales(stageNumber, "normal", 1)
+      expect(scales.stone / scales.scroll).toBeCloseTo(0.009855 / 0.03226, 9)
+      expect(scales.purity / scales.stone).toBeCloseTo(0.2, 9)
+    }
+    const stone = maxStoneDrops(STAGE_50, "normal", LENGTH, 1)
+    const scroll = maxScrollDrops(STAGE_50, "normal", LENGTH, 1)
+    expect(stone).toBeLessThan(scroll)
+  })
+
   for (const kind of KINDS) {
     it.each(FULL_RUN_CONFIGS)(
       `${kind}, %s on %s: at least the honest mean + 4 deviations`,
@@ -409,7 +435,7 @@ describe("worst-case run: the highest-gold mix stays within the limits (feature 
         scenario === "splitter wherever featured" && slot.hasSplitter ? "splitter" : slot.archetype
       const stageId = toStageId(`stage_${stageNumber}`)
       const scales = materialDropScales(stageNumber, difficulty, 1)
-      const gearChance = gearDropChance(false, difficulty, stageNumber)
+      const gearChance = gearDropChance(difficulty, stageNumber)
       const timeline = stageTimeline(stageNumber, difficulty)
       let gold = 0
       const moments: Record<"gear" | DropMaterialKind, { mean: number; variance: number }> = {
@@ -420,7 +446,7 @@ describe("worst-case run: the highest-gold mix stays within the limits (feature 
       }
       const addKills = (
         kills: number,
-        archetype: EnemyArchetype,
+        archetype: KillMaterialArchetype,
         stageTimeMs: number,
         into: typeof moments
       ): void => {
@@ -548,14 +574,14 @@ describe("worst-case run: the highest-gold mix stays within the limits (feature 
   )
 
   // The material limits move only by normalization (research R11): a full run's expected drops
-  // (stream, events, small chests, boss chests) equal the stage's budget.
+  // (stream, events, chest slots) equal the stage's budget. Feature 026: "chests roll per slot".
   it.each([1, 9, 16, 30, 50])(
     "stage %i: the expected full-run drops equal the budget",
     (stageNumber) => {
       for (const difficulty of DIFFICULTIES) {
         const scales = materialDropScales(stageNumber, difficulty, 1)
         for (const kind of KINDS) {
-          const chanceOf = (archetype: EnemyArchetype, t: number): number =>
+          const chanceOf = (archetype: KillMaterialArchetype, t: number): number =>
             materialDropChance(scales, kind, archetype, t, stageNumber)
           const meanChance = (
             composition: readonly CompositionEntry[],
@@ -587,18 +613,21 @@ describe("worst-case run: the highest-gold mix stays within the limits (feature 
           }
           for (const event of stageTimeline(stageNumber, difficulty)) {
             if (event.kind === "miniBoss") {
-              expected += miniChestMaterialChance(scales, kind, event.startMs, stageNumber)
+              // feature 026: chests roll per slot (0.38 extra slots in a mini chest)
+              expected += 0.38 * chestSlotMaterialChances("mini", stageNumber, event.startMs)[kind]
             } else {
               expected +=
                 event.count *
                 (event.archetype === "mix"
                   ? meanChance(compositionAt(stageNumber, event.startMs), event.startMs, false)
-                  : chanceOf(event.archetype, event.startMs))
+                  : chanceOf(event.archetype as KillMaterialArchetype, event.startMs))
             }
           }
-          for (const bossTime of bossTimesMs(stageNumber)) {
-            expected += chestMaterialChance(scales, kind, bossTime, stageNumber)
-          }
+          bossTimesMs(stageNumber).forEach((bossTime, index) => {
+            expected +=
+              [0.65, 0.95, 1.25][index] *
+              chestSlotMaterialChances("boss", stageNumber, bossTime)[kind]
+          })
           expect(expected).toBeCloseTo(materialBudget(kind, stageNumber, difficulty), 6)
         }
       }
@@ -627,14 +656,14 @@ const findLimitBreach = (
   const stageNumber = stageNumberOf(stageId)
   const { streams } = createRunRandom(seedForRun(runIndex))
   const scales = materialDropScales(stageNumber, difficulty, 1)
-  const gearChance = gearDropChance(false, difficulty, stageNumber) * dropChanceScale
+  const gearChance = gearDropChance(difficulty, stageNumber) * dropChanceScale
   const timeline = stageTimeline(stageNumber, difficulty)
   let eventIndex = 0
   let killGold = 0
   let gearDrops = 0
   const materials: Record<DropMaterialKind, number> = { scroll: 0, stone: 0, purity: 0 }
 
-  const killOne = (archetype: EnemyArchetype, t: number): void => {
+  const killOne = (archetype: KillMaterialArchetype, t: number): void => {
     // The parent of a splitter family gives nothing (its copies do, research R9, R10).
     if (archetype === "splitter") return
     killGold += goldForKill(ENEMY_ARCHETYPE_STATS[archetype].goldValue, stageNumber, t)
@@ -650,7 +679,7 @@ const findLimitBreach = (
   }
 
   // A splitter slot is a family of 3 copies that all die; any other draw is one kill.
-  const kill = (archetype: EnemyArchetype, t: number): void => {
+  const kill = (archetype: KillMaterialArchetype, t: number): void => {
     if (archetype !== "splitter") {
       killOne(archetype, t)
       return

@@ -381,6 +381,27 @@ describe("RunResultModal lists the run's loot", () => {
     expect(groups[0].text()).toContain("Max HP")
   })
 
+  // feature 026 (FR-016): the same +N after the name as the pause list.
+  it("shows +2 after the name of a level-2 item tile and nothing for level 0", async () => {
+    const plain = makeItems(1)[0]
+    const upgraded = createItem({
+      id: toItemId(nanoid(10)),
+      baseId: Object.keys(ITEM_CATALOG)[1],
+      rarity: "rare",
+      level: 2,
+    })
+    const wrapper = await mountModal()
+
+    publishSaved({ loot: { items: [plain, upgraded], gold: 0, diamonds: 0, materials: {} } })
+    await nextTick()
+
+    const names = wrapper.findAll('[data-testid="run-result-item-name"]').map((name) => name.text())
+    expect(names).toEqual([
+      plain.baseId.replace(/_/g, " "),
+      `${upgraded.baseId.replace(/_/g, " ")} +2`,
+    ])
+  })
+
   it("shows no item grid when the run collected no items", async () => {
     const wrapper = await mountModal()
 

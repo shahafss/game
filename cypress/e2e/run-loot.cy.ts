@@ -28,10 +28,11 @@ const HERO_POSITION_TOLERANCE_PX = 5
 const FAR_CHEST_OFFSET_PX = 250
 
 const CLAIM_WAIT_MS = 15000
-// Feature 013: a chest holds at most one item (FR-008). The developer chest is a boss chest spawned at a
-// stage time before 05:00 in a dev run, where the test-only switch fills it (FR-022), so it holds exactly one.
+// Feature 026 (reason: "chests hold 1-3 gear pieces"): a chest holds 1 to 3 drops and the first is
+// always gear (FR-006, FR-007), so a boss chest has at least 1 and at most 3 gear pieces. The
+// developer chest is rolled like any boss chest of its index (FR-015; no test-only switch).
 const MIN_CHEST_ITEMS = 1
-const MAX_CHEST_ITEMS = 1
+const MAX_CHEST_ITEMS = 3
 
 interface ItemKind {
   baseId: string
@@ -408,9 +409,10 @@ describe("Run loot — pickup magnet", () => {
   const PICKUP_RADIUS_PX = 80
   const NEAR_OFFSET_PX = 60
   const FAR_OFFSET_PX = 200
-  // feature 013: one item per chest, the developer chest filled by the test-only switch (FR-008, FR-022)
+  // feature 026 (reason: "chests hold 1-3 gear pieces"): every gear piece of the developer chest
+  // spills (FR-007), 1 to 3 of them
   const MIN_SPILLED_ITEMS = 1
-  const MAX_SPILLED_ITEMS = 1
+  const MAX_SPILLED_ITEMS = 3
   const SPILL_POSITION_TOLERANCE_PX = 1
 
   type LootCollectedPayload = BridgeEventMap["run:loot-collected"]
@@ -899,7 +901,7 @@ describe("Run loot — lists and whole-run result", () => {
 })
 
 describe("Run loot — result with many items", () => {
-  // Enough chests for 16 items (more than 15) (feature 013: a developer chest holds exactly one item).
+  // Enough chests for 16 items (more than 15) (feature 026: a developer chest holds 1-3 gear pieces, so 16 chests give more than 15).
   // The run's chest pool holds 10 chests at once, so they are opened in two rounds of 8.
   const CHEST_ROUND_SIZE = 8
   const CHEST_ROUNDS = 2

@@ -3,6 +3,7 @@ import type { PropType } from "vue"
 import { css } from "@emotion/css"
 import { colors, fontSize, radius, rarityPalette, spacing } from "@/styles/tokens"
 import type { Item, Rarity } from "@/types/item"
+import { itemNameWithLevel } from "@/components/game/itemNameWithLevel"
 import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
 
 const rarityLabel: Record<Rarity, string> = {
@@ -43,7 +44,9 @@ export const RunItemsList = defineComponent({
                 >
                   <div class={rowHeadStyle}>
                     <span class={dotStyle(palette.fg)} />
-                    <span class={nameStyle}>{item.baseId.replace(/_/g, " ")}</span>
+                    <span class={nameStyle} data-testid="run-item-name">
+                      {itemNameWithLevel(item)}
+                    </span>
                     <span data-testid="run-item-rarity" class={rarityStyle(palette.fg)}>{rarityLabel[item.rarity]}</span>
                   </div>
                   <ItemOptionsList options={item.dropOptions} variant="drop" />

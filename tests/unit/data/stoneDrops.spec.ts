@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest"
 import {
+  BOSS_CHEST_SLOT_WEIGHT,
+  MINI_CHEST_SLOT_WEIGHT,
   PURITY_CHANCE_DIVISOR,
   MATERIAL_BUDGET_PER_MINUTE_STAGE_1,
 } from "@/data/materialDrops.config"
 import {
-  chestMaterialChance,
+  chestSlotMaterialChances,
   materialBudget,
   materialDropChance,
   materialDropScales,
-  miniChestMaterialChance,
 } from "@/data/materialDrops.rules"
 import { bossTimesMs } from "@/data/stages.config"
-import type { EnemyArchetype } from "@/data/enemies.config"
+import type { KillMaterialArchetype } from "@/data/enemies.config"
 import type { Difficulty } from "@/types/stages"
 
 // Feature 012 T016: stones on the stage budget (research R7). This file guarded 011's own stone
@@ -22,7 +23,8 @@ import type { Difficulty } from "@/types/stages"
 // time `t` instead of the wave, and a boss chest is read at the boss's time.
 
 // feature 016: the caster is replaced by the Shaman
-const ARCHETYPES: EnemyArchetype[] = ["grunt", "runner", "brute", "shaman", "elite", "boss"]
+// feature 026: elites and bosses are no kill archetypes any more (their chests roll per slot)
+const ARCHETYPES: KillMaterialArchetype[] = ["grunt", "runner", "brute", "shaman", "splitterCopy"]
 const TIMES = [0, 60_000, 300_000, 600_000, 900_000]
 
 const scalesOf = (stageNumber: number, difficulty: Difficulty = "normal", factor = 1) =>
@@ -52,7 +54,7 @@ describe("stone chances on the stage budget", () => {
   })
 
   // feature 015: budget per stage minute, FR-044
-  it("keeps the budget ratio: the Purity budget is the stone budget divided by 5", () => {
+  it("budgets half of 015's stones (0.01971 per stage-1 minute) and keeps the ratio: the Purity budget is the stone budget divided by 5", () => {
     const { stone, purity } = MATERIAL_BUDGET_PER_MINUTE_STAGE_1
     expect(Math.abs(purity / (stone / PURITY_CHANCE_DIVISOR) - 1)).toBeLessThan(5e-4)
     for (const stageNumber of [1, 5]) {
@@ -60,6 +62,12 @@ describe("stone chances on the stage budget", () => {
       const stone = materialBudget("stone", stageNumber, "normal")
       expect(Math.abs(purity / (stone / PURITY_CHANCE_DIVISOR) - 1)).toBeLessThan(5e-4)
     }
+  })
+
+  // feature 026: "stones halved" (research R5): 015's budget was 0.01971 per stage-1 minute
+  it("budgets half of 015's stones and a fifth of that in purity", () => {
+    expect(MATERIAL_BUDGET_PER_MINUTE_STAGE_1.stone).toBeCloseTo(0.01971 / 2, 12)
+    expect(MATERIAL_BUDGET_PER_MINUTE_STAGE_1.purity).toBeCloseTo(0.009855 / 5, 12)
   })
 
   it("budgets more stones per run on stage 5 than on stage 1, and scales a chance with the run's factor", () => {
@@ -74,7 +82,9 @@ describe("stone chances on the stage budget", () => {
     expect(stage5Tenth).toBeCloseTo(stage5 * 0.1, 12)
   })
 
-  it("weights archetypes 1 / 1 / 3 / 3 / 20 and a boss chest weighs 2000 grunts", () => {
+  // feature 026: stones halved, chests per slot (research R5). The archetype table has no elite or
+  // boss entry; a mini chest slot weighs 1200 grunts and a boss chest slot 1500.
+  it("weights archetypes 1 / 1 / 3 / 3 and a chest slot weighs 1200 (mini) or 1500 (boss) grunts", () => {
     const scales = scalesOf(1)
     const t = bossTimesMs(1)[0]
     const grunt = materialDropChance(scales, "stone", "grunt", t, 1)
@@ -91,9 +101,14 @@ describe("stone chances on the stage budget", () => {
       )
     }
     expect(materialDropChance(scales, "stone", "splitterCopy", t, 1)).toBeCloseTo(grunt, 12)
-    expect(materialDropChance(scales, "stone", "elite", t, 1)).toBeCloseTo(grunt * 20, 12)
-    // feature 015: one boss per boss minute, so the chest has no divisor (it was shared by a wave's bosses)
-    expect(chestMaterialChance(scales, "stone", t, 1)).toBeCloseTo(grunt * 2000, 12)
-    expect(miniChestMaterialChance(scales, "stone", t, 1)).toBeCloseTo(grunt * 20, 12)
+    // the slot chance reads the normal chest scale (= the kill scale on normal at full factor)
+    expect(chestSlotMaterialChances("boss", 1, t).stone).toBeCloseTo(
+      grunt * BOSS_CHEST_SLOT_WEIGHT,
+      12
+    )
+    expect(chestSlotMaterialChances("mini", 1, t).stone).toBeCloseTo(
+      grunt * MINI_CHEST_SLOT_WEIGHT,
+      12
+    )
   })
 })

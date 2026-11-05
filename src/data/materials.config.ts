@@ -18,10 +18,10 @@ export interface MaterialDefinition {
 }
 
 const SCROLL_USES = "upgrading items of this rank (1 per attempt at +1–5, 2 at +6–10, 3 at +11–15)"
-const SCROLL_SOURCES =
-  "any enemy (rare) and boss chests; more on later stages, less far below your best stage"
-const STONE_SOURCES =
-  "any enemy (rare) and boss chests; more on later stages, less far below your best stage"
+// Feature 026 (user's answer at the Phase B gate): scrolls and stones drop from any enemy, no further
+// explanation.
+const SCROLL_SOURCES = "any enemy"
+const STONE_SOURCES = "any enemy"
 
 /** Display order (FR-010): Low, Medium, High, Highest, Enhancement Stone, Purity Stone. */
 export const MATERIALS: readonly MaterialDefinition[] = [

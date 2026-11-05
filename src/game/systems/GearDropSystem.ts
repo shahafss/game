@@ -99,7 +99,8 @@ export interface DropIndices {
  *
  * Drop chances (`gearDropChance`, computed once per run):
  *   Regular enemies → 1 % chance (hard: times the stage's factor)
- *   The rarity of a drop follows the stage's bands (`gearRarityOdds`, feature 013).
+ *   The rarity of a drop follows the stage's unlock bands (`gearRarityOdds`, feature 026) and its
+ *   level is rolled with it (`rollDropLevel`).
  *   Every regular kill also draws twice from the `stoneDrops` stream (feature 011): an
  *   Enhancement Stone, then a Purity Stone, and once from the `scrollDrops` stream (feature 012):
  *   an upgrade scroll. The chances are `materialDropChance(scales, kind, archetype, t, s)` on the
@@ -165,7 +166,7 @@ export class GearDropSystem {
     this.scrollDrops = options.scrollDrops
     this.scales = options.materialDropScales
     this.stageNumber = options.stageNumber
-    this.regularDropChance = gearDropChance(false, options.difficulty, options.stageNumber)
+    this.regularDropChance = gearDropChance(options.difficulty, options.stageNumber)
     // A snapshot saved before feature 011 has no stone counters.
     this.nextStoneDropIndex = options.initialDropIndices?.nextStoneDropIndex ?? 0
     this.nextPurityDropIndex = options.initialDropIndices?.nextPurityDropIndex ?? 0
@@ -274,11 +275,17 @@ export class GearDropSystem {
    * weight of the materials (feature 016, FR-017, research R10).
    */
   tryDropFromEnemy(x: number, y: number, archetype: EnemyArchetype, stageTimeMs: number): void {
-    if (archetype === "elite" || archetype === "splitter") return
+    // Feature 026: a boss never rolls here either; its chest rolls per slot. After this return the
+    // archetype is a KillMaterialArchetype (the splitter copy included).
+    if (archetype === "elite" || archetype === "boss" || archetype === "splitter") return
     if (this.dropChance() < this.regularDropChance * gearChanceShare(archetype)) {
       // The contents depend only on the seed and the index.
       const dropIndex = this.nextGearDropIndex++
-      this.spawnDrop(x, y, this.rollDropItem(dropIndex), { dropKind: "gear", dropIndex, stageTimeMs })
+      this.spawnDrop(x, y, this.rollDropItem(dropIndex), {
+        dropKind: "gear",
+        dropIndex,
+        stageTimeMs,
+      })
     }
 
     const stage = this.stageNumber
@@ -724,11 +731,11 @@ export class GearDropSystem {
 
   /** The item of the k-th `gear` drop: it depends only on the seed and the index. */
   private rollDropItem(dropIndex: number): Item {
-    const { baseId, rarity } = rollGearDrop(
+    const { baseId, rarity, level } = rollGearDrop(
       createRng(deriveSeed(this.runSeed, "gear:" + dropIndex)).next,
       this.stageNumber
     )
-    return createItem({ id: toItemId(nanoid(10)), baseId, rarity })
+    return createItem({ id: toItemId(nanoid(10)), baseId, rarity, level })
   }
 
   private spawnDrop(

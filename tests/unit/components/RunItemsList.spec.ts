@@ -45,6 +45,26 @@ describe("RunItemsList", () => {
     expect(mountedWrapper.text()).not.toContain("Nothing yet")
   })
 
+  // feature 026 (FR-016): a dropped +N piece shows its level after the name.
+  it("shows +2 after the name of a level-2 item and nothing for level 0", () => {
+    const plain = buildItem(0, "rare")
+    const upgraded = createItem({
+      id: toItemId(nanoid(10)),
+      baseId: Object.keys(ITEM_CATALOG)[1],
+      rarity: "rare",
+      level: 2,
+    })
+    mountedWrapper = mount(RunItemsList, {
+      props: { items: [plain, upgraded], emptyText: "Nothing yet" },
+    })
+
+    const rows = mountedWrapper.findAll('[data-testid="run-item"]')
+    const nameOf = (row: (typeof rows)[number]): string =>
+      row.get('[data-testid="run-item-name"]').text()
+    expect(nameOf(rows[0])).toBe(plain.baseId.replace(/_/g, " "))
+    expect(nameOf(rows[1])).toBe(`${upgraded.baseId.replace(/_/g, " ")} +2`)
+  })
+
   it("renders the empty text and no rows for an empty list", () => {
     mountedWrapper = mount(RunItemsList, {
       props: { items: [], emptyText: "Nothing yet" },

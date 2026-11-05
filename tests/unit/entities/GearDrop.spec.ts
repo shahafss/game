@@ -28,8 +28,8 @@ import type { GlowFilterStub, SceneStub, createSpriteStub } from "../../helpers/
 const BASE_SCALE = LOOT_DISPLAY_PX / LOOT_TEXTURE_PX
 const GEAR_IDENTITY: GearDropIdentity = { dropKind: "gear", dropIndex: 3, stageTimeMs: 100 }
 
-const makeItem = (baseId: string, rarity: Rarity): Item =>
-  createItem({ id: toItemId(nanoid(10)), baseId, rarity })
+const makeItem = (baseId: string, rarity: Rarity, level = 0): Item =>
+  createItem({ id: toItemId(nanoid(10)), baseId, rarity, level })
 
 const makeDrop = (scene: SceneStub = createSceneStub()) => {
   const drop = new GearDrop(scene as unknown as Phaser.Scene)
@@ -140,8 +140,40 @@ describe("GearDrop spawn", () => {
     drop.spawn(0, 0, makeItem("plate_helm", "legendary"), GEAR_IDENTITY, null)
     drop.reset()
     drop.spawn(0, 0, null, { dropKind: "chestSpill", dropIndex: 1, stageTimeMs: 1 }, null)
-    expect(drop.art).toEqual({ kind: "item", baseId: "", rarity: "common" })
+    expect(drop.art).toEqual({ kind: "item", baseId: "", rarity: "common", level: 0 })
     expect(drop.hasArt).toBe(false)
+  })
+
+  // feature 026 (FR-016): the item art carries the item's level, on one reused object.
+  it("sets the item art on spawn: kind, base, rarity and level", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, makeItem("plate_helm", "epic", 4), GEAR_IDENTITY, null)
+    expect(drop.art).toEqual({ kind: "item", baseId: "plate_helm", rarity: "epic", level: 4 })
+  })
+
+  it("reuses the same item art object across spawns and resets the level", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, makeItem("plate_helm", "epic", 4), GEAR_IDENTITY, null)
+    const firstArt = drop.art
+    drop.reset()
+    // feature 026 T014: releasing the drop clears the level at once, not only the next spawn
+    expect(drop.art).toMatchObject({ level: 0 })
+    drop.spawn(0, 0, makeItem("plate_helm", "rare", 1), GEAR_IDENTITY, null)
+    expect(drop.art).toBe(firstArt)
+    expect(drop.art).toMatchObject({ rarity: "rare", level: 1 })
+    drop.reset()
+    drop.spawn(0, 0, null, { dropKind: "chestSpill", dropIndex: 1, stageTimeMs: 1 }, null)
+    expect(drop.art).toBe(firstArt)
+    expect(drop.art).toMatchObject({ baseId: "", level: 0 })
+  })
+
+  it("gives a material drop's art no level", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, makeItem("plate_helm", "epic", 4), GEAR_IDENTITY, null)
+    drop.reset()
+    drop.spawn(0, 0, null, identityOf("purity_stone"), "purity_stone")
+    expect(drop.art).toEqual({ kind: "material", material: "purity_stone" })
+    expect("level" in drop.art).toBe(false)
   })
 
   it("reports hasArt for item and material drops", () => {
@@ -207,7 +239,7 @@ describe("GearDrop spawn", () => {
       for (const rarity of RARITIES) {
         drop.reset()
         drop.spawn(0, 0, makeItem(base.baseId, rarity), GEAR_IDENTITY, null)
-        check({ kind: "item", baseId: base.baseId, rarity })
+        check({ kind: "item", baseId: base.baseId, rarity, level: 0 })
       }
     }
     for (const material of MATERIAL_IDS) {

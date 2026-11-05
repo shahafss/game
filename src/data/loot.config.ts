@@ -18,3 +18,23 @@ export const VICTORY_PULL_TARGET_MS = 900
 
 /** Hard cap on the victory collection phase, in ms, before loot is force-credited. */
 export const VICTORY_COLLECT_MAX_MS = 2500
+
+/**
+ * Odds of a chest holding 1, 2 or 3 drops (feature 026, research R4, FR-006). A boss chest's row
+ * is by its boss (index 0 = boss 1); a boss above the third uses the third row. Each row sums to 1.
+ */
+export const CHEST_DROP_COUNT_ODDS: {
+  readonly mini: readonly [number, number, number]
+  readonly boss: readonly [
+    readonly [number, number, number],
+    readonly [number, number, number],
+    readonly [number, number, number],
+  ]
+} = {
+  mini: [0.7, 0.22, 0.08],
+  boss: [
+    [0.5, 0.35, 0.15],
+    [0.3, 0.45, 0.25],
+    [0.15, 0.45, 0.4],
+  ],
+}
