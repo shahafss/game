@@ -7,7 +7,13 @@
 export type Facing = 1 | -1
 
 // IdleBlinking exists for every character but knight3.
-export type HeroClip = "Idle" | "Walk" | "Run" | "Died" | "IdleBlinking"
+export type BaseClip = "Idle" | "Walk" | "Run" | "Died" | "IdleBlinking"
+
+// Feature 027: the clips the special skills play. The Warrior carries JumpStart and JumpLoop (Titan's
+// Cleave), the Archer Throwing (Arrow Storm), the Mage none.
+export type SkillClip = "Throwing" | "JumpStart" | "JumpLoop"
+
+export type HeroClip = BaseClip | SkillClip
 
 // The CraftPix chibi pack: Armored Knight, Archer, Shaman.
 export type PackId = "knight" | "archer" | "shaman"
@@ -64,7 +70,7 @@ export interface BoneFrame {
 export interface ClipData {
   frames: number
   durationMs: number
-  // false only for Died
+  // false for Died, JumpStart and Throwing
   loop: boolean
   // The slot's bone frame (the parent bone's world transform; the part is placed on it with
   // composePart and the character's placement). Position: rig units, 2 decimals.
@@ -105,7 +111,8 @@ export interface HeroRigFile {
   runPxPerUnit: number
   // Slot order used by every clip's arrays
   slots: RigSlot[]
-  clips: Record<HeroClip, ClipData>
+  // The five base clips always; the skill clips only in the rig of the hero that owns them
+  clips: Record<BaseClip, ClipData> & Partial<Record<SkillClip, ClipData>>
 }
 
 // Where a character's image sits in its parent bone (read from that character's own rig at Idle

@@ -686,3 +686,37 @@ export const createWeaponInfo = (
   range: 300,
   ...overrides,
 })
+
+// Feature 027 T021: counts the calls that create something (game objects, timers, tweens, textures)
+// on a scene stub, so a test can prove that nothing is created after construction (SC-007).
+
+type MockCounter = { mock?: { calls: unknown[] } }
+
+const sumMockCalls = (holder: object | undefined, skipNames: readonly string[] = []): number => {
+  if (!holder) return 0
+  let total = 0
+  for (const [name, member] of Object.entries(holder)) {
+    if (skipNames.includes(name)) continue
+    total += (member as MockCounter)?.mock?.calls.length ?? 0
+  }
+  return total
+}
+
+/** Texture lookups that create nothing. */
+const TEXTURE_LOOKUPS = ["exists", "getFrame", "get"] as const
+
+/**
+ * The number of creating calls made on the scene so far: `add.*`, `make.*`, `tweens.add`,
+ * `time.delayedCall` / `time.addEvent` and every texture call that is not a lookup.
+ */
+export const countSceneCreations = (scene: object): number => {
+  const stub = scene as Partial<SceneStub>
+  return (
+    sumMockCalls(stub.add) +
+    sumMockCalls(stub.make) +
+    (stub.tweens?.add.mock.calls.length ?? 0) +
+    (stub.time?.delayedCall.mock.calls.length ?? 0) +
+    (stub.time?.addEvent.mock.calls.length ?? 0) +
+    sumMockCalls(stub.textures, TEXTURE_LOOKUPS)
+  )
+}

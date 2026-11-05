@@ -10,6 +10,7 @@ import type {
   HeroId,
   PackId,
   RigSlot,
+  SkillClip,
 } from "../../src/types/heroArt.ts"
 
 // The three CraftPix chibi packs (folder names inside HERO_PACKS_DIR).
@@ -103,6 +104,29 @@ export const CLIP_ANIMATIONS: Record<HeroClip, { animation: string; loop: boolea
   Run: { animation: "Running", loop: true },
   Died: { animation: "Dying", loop: false },
   IdleBlinking: { animation: "Idle Blinking", loop: true },
+  // feature 027: the skill clips
+  Throwing: { animation: "Throwing", loop: false },
+  JumpStart: { animation: "Jump Start", loop: false },
+  JumpLoop: { animation: "Jump Loop", loop: true },
+}
+
+// The skill clips each hero's rig carries (feature 027).
+export const SKILL_CLIPS_OF_HERO: Record<HeroId, readonly SkillClip[]> = {
+  warrior: ["JumpStart", "JumpLoop"],
+  archer: ["Throwing"],
+  mage: [],
+}
+
+// The hero a character belongs to: its look can be worn by that hero, and the bare characters
+// (barbarian, archerGuy, magician2) are that hero's bare parts.
+export function heroOfCharacter(character: CharacterId): HeroId {
+  if (character === "barbarian") return "warrior"
+  if (character === "archerGuy") return "archer"
+  if (character === "magician2") return "mage"
+  const pack = packOfCharacter(character)
+  const hero = HERO_IDS.find((candidate) => HERO_PACK[candidate] === pack)
+  if (!hero) throw new Error(`No hero for character ${character}`)
+  return hero
 }
 
 // Slot order used by every clip's arrays.
@@ -149,11 +173,14 @@ export function slotsOf(character: CharacterId): readonly RigSlot[] {
   return SLOTS
 }
 
+// Today's five clips (without IdleBlinking for knight3) and then the skill clips of the
+// character's hero.
 export function clipsOf(character: CharacterId): HeroClip[] {
   const clips: HeroClip[] = ["Idle", "IdleBlinking", "Walk", "Run", "Died"]
-  return CHARACTERS_WITHOUT_BLINK.includes(character)
+  const base = CHARACTERS_WITHOUT_BLINK.includes(character)
     ? clips.filter((clip) => clip !== "IdleBlinking")
     : clips
+  return [...base, ...SKILL_CLIPS_OF_HERO[heroOfCharacter(character)]]
 }
 
 const BODY_IMAGES = [

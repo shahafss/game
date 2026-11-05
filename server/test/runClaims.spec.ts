@@ -2278,22 +2278,28 @@ describe("POST /runs/:runId/claims", () => {
       gearMatches(mini, miniChestRoll(run.seed, 200_000, 0, STAGE_1, 1))
     })
 
+    // The factor shrinks the slot's material bands together, so a slot that is a scroll at factor 1
+    // can be a stone at 0.3 (research R4): only the material count is capped, not each kind.
     it("grants a run at factor 0.3 the same gear as at factor 1, and no more materials", async () => {
+      const materialCount = (materials: RunClaimResponse["materials"]): number =>
+        Object.values(materials).reduce((total, count) => total + (count ?? 0), 0)
+      // Chest 0 of this seed holds a scroll_low at factor 1 and an Enhancement Stone at 0.3.
+      const seed = "4132a1ad4e5bc5274c0f208e3695b72a"
       const run = await startRun()
-      await setRun(run.runId, { materialFactor: 0.3 })
+      await setRun(run.runId, { seed, materialFactor: 0.3 })
       advanceTo(STAGE_LENGTH_MS)
       for (const index of [0, 1, 2]) {
         const stageTimeMs = bossTimesMs(1)[index]
-        const full = chestRoll(run.seed, STAGE_1, 1, index)
+        const full = chestRoll(seed, STAGE_1, 1, index)
+        const cut = chestRoll(seed, STAGE_1, 0.3, index)
 
         const body = await granted(run.runId, { kind: "chest", index, stageTimeMs })
 
         gearMatches(body, full)
-        for (const [material, count] of Object.entries(body.materials)) {
-          expect(count ?? 0).toBeLessThanOrEqual(
-            chestMaterials(full)[material as keyof typeof body.materials] ?? 0
-          )
-        }
+        expect(body.materials).toEqual(chestMaterials(cut))
+        expect(materialCount(body.materials)).toBeLessThanOrEqual(
+          materialCount(chestMaterials(full))
+        )
       }
     })
 

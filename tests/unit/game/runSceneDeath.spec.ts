@@ -20,6 +20,8 @@ import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { makeTestRng } from "../../helpers/runRandomFixture"
+import { makeSystem as makeSkillSystem } from "tests/helpers/specialSkillHarness"
+import type { SpyFn } from "tests/helpers/specialSkillHarness"
 
 // feature 017: US5 death (T028, research R13 and R19.11; FR-029-FR-031). When the hero's HP reaches 0
 // the result is fixed and reported at once (as before), the world stops, and the hero plays the
@@ -68,7 +70,8 @@ type DeathProbe = {
   bolts: { update: Stub }
   abilities: { update: Stub }
   projectiles: { update: Stub }
-  specialSkills: { timeScale: number; update: Stub; disable: Stub; destroy: Stub }
+  specialSkills: { timeScale: number; update: Stub; disable: Stub; clear: Stub; destroy: Stub }
+  damageNumbers: { update: Stub }
   basicAttack: { update: Stub; disable: Stub } | null
   lightning: { update: Stub; clear: Stub } | null
   hitSparks: { update: Stub; clear: Stub } | null
@@ -134,7 +137,14 @@ const buildProbe = (hp = 100): DeathProbe => {
     bolts: { update: vi.fn() },
     abilities: { update: vi.fn() },
     projectiles: { update: vi.fn() },
-    specialSkills: { timeScale: 1, update: vi.fn(), disable: vi.fn(), destroy: vi.fn() },
+    specialSkills: {
+      timeScale: 1,
+      update: vi.fn(),
+      disable: vi.fn(),
+      clear: vi.fn(),
+      destroy: vi.fn(),
+    },
+    damageNumbers: { update: vi.fn() }, // feature 027: the labels step in the frame
     basicAttack: { update: vi.fn(), disable: vi.fn() },
     lightning: { update: vi.fn(), clear: vi.fn() },
     hitSparks: { update: vi.fn(), clear: vi.fn() },
@@ -223,16 +233,34 @@ describe("RunScene death: the frame HP reaches 0", () => {
   // feature 017: death review (C1): an open Void Blink targeting must end with the hero's death:
   // its pointer handler would otherwise teleport the falling hero and blast enemies while the scene
   // keeps running for the Died clip, and its aura and slow motion would stay.
-  it("tears down a Void Blink that was open (destroy after disable), as the victory does", () => {
+  // feature 027: this is now clear() (not destroy()) and it runs before playDied; shutdown() still destroys.
+  it("clears the active skill after disable and before the Died clip, as the victory does", () => {
     const scene = buildProbe(0)
     const order: string[] = []
     scene.specialSkills.disable.mockImplementation(() => order.push("disable"))
-    scene.specialSkills.destroy.mockImplementation(() => order.push("destroy"))
+    scene.specialSkills.clear.mockImplementation(() => order.push("clear"))
+    scene.player.playDied.mockImplementation(() => {
+      order.push("playDied")
+      return DIED_CLIP_MS
+    })
 
     scene.update(0, FRAME_MS)
 
-    expect(scene.specialSkills.destroy).toHaveBeenCalledTimes(1)
-    expect(order).toEqual(["disable", "destroy"])
+    expect(scene.specialSkills.clear).toHaveBeenCalledTimes(1)
+    expect(scene.specialSkills.destroy).not.toHaveBeenCalled()
+    expect(order).toEqual(["disable", "clear", "playDied"])
+  })
+
+  // feature 027 (FR-026): every ending clears the skill, not only the death.
+  it("a quit and a victory clear the active skill too", () => {
+    const quit = buildProbe(100)
+    quit.endRun(false)
+    expect(quit.specialSkills.clear).toHaveBeenCalledTimes(1)
+    expect(quit.specialSkills.destroy).not.toHaveBeenCalled()
+
+    const victory = buildProbe(100)
+    victory.endRun(true)
+    expect(victory.specialSkills.clear).toHaveBeenCalledTimes(1)
   })
 
   it("pauses the enemies' sprite animations", () => {
@@ -262,6 +290,80 @@ describe("RunScene death: the frame HP reaches 0", () => {
   })
 })
 
+// feature 027 T017 (FR-026; US3 AS7): an ending in the middle of the Arrow Storm's orbit leaves no
+// thrown bow and fires no arrow after run:ended. These use the real skill system on the probe.
+describe("RunScene endings mid Arrow Storm", () => {
+  const ORBIT_MID_MS = 200 + 150 + 1000
+
+  const stormInOrbit = () => {
+    const storm = makeSkillSystem("archer")
+    storm.useSkill()
+    storm.system.update(ORBIT_MID_MS)
+    const projectile = (storm.projectilePool.acquire as () => { fire: SpyFn })()
+    const firedBefore = projectile.fire.mock.calls.length
+    expect(firedBefore).toBeGreaterThan(0)
+    expect(storm.system.isWeaponOut).toBe(true)
+    return { storm, projectile, firedBefore }
+  }
+
+  it.each([
+    ["victory", (probe: DeathProbe) => probe.endRun(true)],
+    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
+  ])("a %s mid-orbit hides the thrown bow and fires nothing after run:ended", (name, end) => {
+    const { storm, projectile, firedBefore } = stormInOrbit()
+    const probe = buildProbe(name === "death" ? 0 : 100)
+    Object.assign(probe, { specialSkills: storm.system })
+
+    end(probe)
+    storm.system.update(5000)
+
+    expect(storm.player.thrownWeapon.visible).toBe(false)
+    expect(storm.player.setWeaponHidden).toHaveBeenLastCalledWith(false)
+    expect(storm.player.endSkillClip).toHaveBeenCalled()
+    expect(storm.system.isWeaponOut).toBe(false)
+    expect(projectile.fire.mock.calls.length).toBe(firedBefore)
+  })
+})
+
+// feature 027 T020 (FR-026; US4 AS5): an ending in the middle of the Titan's Cleave jump deals no
+// damage after run:ended, and the death still plays the Died clip.
+describe("RunScene endings mid Titan's Cleave jump", () => {
+  const JUMP_MID_MS = 300
+
+  const cleaveInJump = () => {
+    const enemy = {
+      alive: true,
+      hp: 1000,
+      takeDamage: vi.fn(() => false),
+      sprite: { x: 10, y: 0, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
+      applyDamage: vi.fn(() => false),
+    }
+    const cleave = makeSkillSystem("warrior", [enemy as never])
+    cleave.useSkill()
+    cleave.system.update(JUMP_MID_MS)
+    return { cleave, enemy }
+  }
+
+  it.each([
+    ["victory", (probe: DeathProbe) => probe.endRun(true)],
+    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
+  ])("a %s mid-jump lands no hit and ends the lift and the clip", (name, end) => {
+    const { cleave, enemy } = cleaveInJump()
+    const probe = buildProbe(name === "death" ? 0 : 100)
+    Object.assign(probe, { specialSkills: cleave.system })
+
+    end(probe)
+    cleave.system.update(5000)
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(cleave.player.setLift).toHaveBeenLastCalledWith(0)
+    expect(cleave.player.endSkillClip).toHaveBeenCalled()
+    if (name === "death") expect(probe.player.playDied).toHaveBeenCalled()
+  })
+})
+
 describe("RunScene death: the dying phase", () => {
   let scene: DeathProbe
 
@@ -286,6 +388,16 @@ describe("RunScene death: the dying phase", () => {
     expect(scene.basicAttack?.update).not.toHaveBeenCalled()
     expect(scene.tickRunCounters).not.toHaveBeenCalled()
     expect(scene.emitHpNow).not.toHaveBeenCalled()
+  })
+
+  // Feature 027 T003: the damage numbers have no tweens; they step with the raw delta in this phase too.
+  it("steps the damage numbers with the raw frame delta", () => {
+    scene.damageNumbers.update.mockClear()
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.damageNumbers.update).toHaveBeenCalledTimes(1)
+    expect(scene.damageNumbers.update).toHaveBeenCalledWith(FRAME_MS)
   })
 
   it("moves the hero by nothing (a zero vector), so the rig plays the clip in place", () => {

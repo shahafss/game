@@ -37,7 +37,9 @@ The raw packs are kept outside the repository (the build reads them from `HERO_P
 example `~/Downloads`) and are never copied into it. Only this build output is committed:
 
 - `warrior.rig.json`, `archer.rig.json`, `mage.rig.json` (animation tables baked from the
-  packs' Spriter rigs: the bone frames of each hero's base character)
+  packs' Spriter rigs: the bone frames of each hero's base character). Feature 027 adds three
+  pack animations: Throwing (in `archer.rig.json`, for Arrow Storm) and Jump Start and Jump Loop
+  (in `warrior.rig.json`, for Titan's Cleave). `mage.rig.json` keeps its five clips.
 - `parts.json` (where each character's part images sit in their bones)
 - `run-atlas.webp|json` and `lobby-atlas.webp|json` (the packs' part images, resized and packed)
 

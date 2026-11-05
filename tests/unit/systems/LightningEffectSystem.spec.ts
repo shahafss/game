@@ -46,6 +46,45 @@ const build = (options: { haloTextureExists?: boolean } = {}) => {
 const visibleCount = (objects: SpriteStub[]): number =>
   objects.filter((object) => object.visible).length
 
+// Feature 027 T012 (research R4): the Void Blink builds its own small instance for the charge
+// bolts: 6 beams, no halos.
+describe("LightningEffectSystem pool sizes (feature 027)", () => {
+  it("builds the pool sizes it is given: 6 beams and 0 halos", () => {
+    const scene = createSceneStub()
+    const system = new LightningEffectSystem(scene as unknown as Phaser.Scene, {
+      beams: 6,
+      halos: 0,
+    })
+
+    expect(scene.add.sprite).toHaveBeenCalledTimes(6)
+    expect(scene.add.image).toHaveBeenCalledTimes(0)
+    expect(system.playHalo(10, 10)).toBe(false)
+    expect(system.playBeam(0, 0, 100, 0)).toBe(true)
+  })
+
+  it("a small beam pool is full after its size", () => {
+    const scene = createSceneStub()
+    const system = new LightningEffectSystem(scene as unknown as Phaser.Scene, {
+      beams: 2,
+      halos: 1,
+    })
+
+    expect(system.playBeam(0, 0, 100, 0)).toBe(true)
+    expect(system.playBeam(0, 0, 100, 0)).toBe(true)
+    expect(system.playBeam(0, 0, 100, 0)).toBe(false)
+    expect(system.playHalo(0, 0)).toBe(true)
+    expect(system.playHalo(0, 0)).toBe(false)
+  })
+
+  it("the default constructor still builds BEAM_POOL_SIZE beams and HALO_POOL_SIZE halos", () => {
+    const scene = createSceneStub()
+    new LightningEffectSystem(scene as unknown as Phaser.Scene)
+
+    expect(scene.add.sprite).toHaveBeenCalledTimes(BEAM_POOL_SIZE)
+    expect(scene.add.image).toHaveBeenCalledTimes(HALO_POOL_SIZE)
+  })
+})
+
 describe("LightningEffectSystem construction", () => {
   it("creates the pools once, hidden, at their depths", () => {
     const { scene, beams, halos } = build()
@@ -203,7 +242,10 @@ describe("LightningEffectSystem.update", () => {
     for (let step = 0; step < 16; step++) {
       system.update(10)
       elapsedMs += 10
-      const expectedIndex = Math.min(Math.floor((elapsedMs * BEAM_FPS) / 1000), BEAM_FRAME_COUNT - 1)
+      const expectedIndex = Math.min(
+        Math.floor((elapsedMs * BEAM_FPS) / 1000),
+        BEAM_FRAME_COUNT - 1
+      )
       expect(beam.frameName).toBe(LIGHTNING_FRAMES[expectedIndex])
     }
     // 160 ms is frame 4: the frame was set for 1, 2, 3 and 4 only.

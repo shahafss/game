@@ -269,6 +269,20 @@ export const heroCombatStats = (heroId: BalanceHeroId, power: HeroPower): HeroCo
   }
 }
 
+/**
+ * Mean damage of one special-skill hit (feature 027, SC-001): the hero's attack times the skill's
+ * multiplier times the mean crit factor. The multiplier replaces the weapon's, it does not stack.
+ */
+export const expectedSkillHit = (
+  heroId: BalanceHeroId,
+  power: HeroPower,
+  multiplier: number
+): number => {
+  const stats = heroStats(heroId, power)
+  const critChance = Math.min(1, Math.max(0, stats.critChance))
+  return stats.atk * multiplier * (1 + critChance * (stats.critDmg - 1))
+}
+
 /** Seconds the hero needs to kill one enemy: hp / (expected hit x attacks per second). */
 export const timeToKillSeconds = (
   heroId: BalanceHeroId,
