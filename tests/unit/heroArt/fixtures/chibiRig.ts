@@ -1,5 +1,6 @@
 // A small chibi-like Spriter rig for the bake tests (feature 017 T046; research R19.1): 8 bones,
-// the 9 part objects, weapon objects at alpha 0, five animations. Values are in Spriter space
+// the 9 part objects, weapon objects at alpha 0, five animations plus the feature 027 skill animations (Jump Start,
+// Jump Loop, Throwing). Values are in Spriter space
 // (degrees, y up); the bake tests state their expectations in screen convention.
 
 import { parseScml } from "../../../../scripts/hero-art/scml.ts"
@@ -25,6 +26,8 @@ export interface RigOptions {
   dyingBodyX?: number
   // The Body object moves relative to its bone in the second key of Walking (a bake error)
   moveBodyInWalk?: boolean
+  // feature 027: Body bone x at the end of the skill animations (default 200, as the other clips)
+  skillBodyEndX?: number
   // Extra timelines that are not parts and must be ignored
   extraTimelines?: string[]
 }
@@ -291,6 +294,15 @@ export function chibiRigXml(options: RigOptions = {}): string {
       ["Face 03.png", "Face 03.png"]
     ),
   ]
+  // The skill animations end at the same Body x as the others unless a test asks for more
+  const skillEnd = String(options.skillBodyEndX ?? 200)
+  // feature 027: the skill animations every hero look is checked against (bakePlacements) and the
+  // hero rigs bake (Jump Start, Jump Loop for the Warrior, Throwing for the Archer)
+  definitions.push(
+    animationDef(options, "Jump Start", 400, [0, 200], ["100", skillEnd]),
+    animationDef(options, "Jump Loop", 300, [0, 150], ["100", skillEnd]),
+    animationDef(options, "Throwing", 500, [0, 250], ["100", skillEnd])
+  )
   if (options.withBlinking !== false) {
     // The face switches to the blink expression at 300 ms
     definitions.push(

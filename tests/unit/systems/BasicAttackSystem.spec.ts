@@ -31,7 +31,8 @@ const makeSystem = (
   enemies = [createEnemyStub(200, 0)],
   lightning?: LightningEffects,
   slashes?: SwordSlashEffects,
-  hitSparks?: HitSplashEffects
+  hitSparks?: HitSplashEffects,
+  isSuppressed?: () => boolean
 ) => {
   const scene = createSceneStub()
   const player = {
@@ -60,6 +61,7 @@ const makeSystem = (
     lightning,
     slashes,
     hitSparks,
+    isSuppressed,
   })
 
   return { system, scene, player, enemyPool, projectilePool, onEnemyKilled, onBossKilled }
@@ -115,16 +117,102 @@ describe("BasicAttackSystem — cooldown", () => {
   })
 })
 
+// Feature 027 T015 (FR-021; research R12): while the Arrow Storm's bow is out, the seam
+// `isSuppressed` stops every basic attack and lets the cooldown fill to one attack's worth.
+describe("BasicAttackSystem — suppression (feature 027)", () => {
+  const withSuppression = (initial: boolean) => {
+    const state = { suppressed: initial }
+    const subject = makeSystem(
+      "bow",
+      {},
+      [createEnemyStub(200, 0)],
+      undefined,
+      undefined,
+      undefined,
+      () => state.suppressed
+    )
+    return { ...subject, state }
+  }
+
+  it("starts no attack while suppressed, however long it lasts", () => {
+    const { system, scene, projectilePool, player } = withSuppression(true)
+    system.update(1000)
+    system.update(5000)
+    releaseArrows(scene)
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+    expect(player.playAttack).not.toHaveBeenCalled()
+  })
+
+  it("fills the cooldown only up to one attack's worth, so one attack follows at once, not a burst", () => {
+    const { system, scene, projectilePool, state } = withSuppression(true)
+    system.update(10_000)
+    state.suppressed = false
+    system.update(16)
+    releaseArrows(scene)
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
+
+    system.update(16)
+    releaseArrows(scene)
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
+  })
+
+  it("attacks on the first update after the suppression ends when the cooldown is full", () => {
+    const { system, scene, projectilePool, state } = withSuppression(true)
+    system.update(1000)
+    state.suppressed = false
+    system.update(0)
+    releaseArrows(scene)
+
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not charge more than the suppressed time when it is short", () => {
+    const { system, scene, projectilePool, state } = withSuppression(true)
+    system.update(300)
+    state.suppressed = false
+    system.update(300)
+    releaseArrows(scene)
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
+  // Plan review W3: a shot queued by the bow strategy (its ~80 ms release) just before the
+  // suppression starts must not fire while the bow is out.
+  it("cancels a bow shot queued just before the suppression starts", () => {
+    const { system, scene, projectilePool, player, state } = withSuppression(false)
+    system.update(1000)
+    // The attack started and its shot waits for the release: only then is the test worth anything.
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+    state.suppressed = true
+    system.update(16)
+    releaseArrows(scene)
+
+    expect(projectilePool.acquire).not.toHaveBeenCalled()
+  })
+
+  it("changes nothing without the seam", () => {
+    const { system, scene, projectilePool } = makeSystem("bow")
+    system.update(1000)
+    releaseArrows(scene)
+
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe("BasicAttackSystem — strategy selection", () => {
   it.each([
     ["bow", "bow"] as const,
     ["staff", "staff"] as const,
     ["sword", "sword"] as const,
     ["none", "none"] as const,
-  ])("weaponType %s is reported correctly by getWeaponType()", (input: WeaponType, expected: WeaponType) => {
-    const { system } = makeSystem(input)
-    expect(system.getWeaponType()).toBe(expected)
-  })
+  ])(
+    "weaponType %s is reported correctly by getWeaponType()",
+    (input: WeaponType, expected: WeaponType) => {
+      const { system } = makeSystem(input)
+      expect(system.getWeaponType()).toBe(expected)
+    }
+  )
 })
 
 // Feature 018 T009: the staff's lightning visuals reach the strategy through the attack context.
@@ -228,7 +316,8 @@ describe("BasicAttackSystem — cancelPending and disable (T059 review C1)", () 
     system.update(1000)
     // feature 017: death review (W2): count what the first attack did, to see nothing follows it
     const attacksBefore = player.playAttack.mock.calls.length
-    const timersBefore = scene.time.addEvent.mock.calls.length + scene.time.delayedCall.mock.calls.length
+    const timersBefore =
+      scene.time.addEvent.mock.calls.length + scene.time.delayedCall.mock.calls.length
 
     system.disable()
     releaseArrows(scene)

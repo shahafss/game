@@ -8,6 +8,7 @@ import {
   REFERENCE_CARD_BUILDS,
   bandGearedPower,
   cardBuildPower,
+  expectedSkillHit,
   buildGear,
   heroCombatStats,
   hitsToKill,
@@ -17,6 +18,12 @@ import {
 import type { HeroPower } from "@/data/combatBalance.rules"
 import { balanceTier, scaleEnemyStats } from "@/data/enemies.config"
 import { bossTimesMs } from "@/data/stages.config"
+import {
+  BLINK_DAMAGE_MULT,
+  CLEAVE_DAMAGE_MULT,
+  STORM_BOW_DAMAGE_MULT,
+  STORM_DAMAGE_MULT,
+} from "@/data/specialSkills.config"
 import { getItemClassHero } from "@/data/items.catalog"
 import { RARITY_CONFIG } from "@/data/rarity.config"
 import { SKILL_CATALOG } from "@/data/skills.catalog"
@@ -295,5 +302,47 @@ describe("play-test report (T024)", () => {
     )
     // The printout goes to the test log so the task report can quote it.
     console.log(report)
+  })
+})
+
+// Feature 027 T007 (SC-001, research R7): the expected damage of one special-skill hit, crits
+// included, at the band-geared hero of stage 10, level 15.
+describe("expectedSkillHit (feature 027, SC-001)", () => {
+  const power = bandGearedPower(10, 15)
+  const within5Percent = (actual: number, expected: number) =>
+    expect(Math.abs(actual - expected) / expected).toBeLessThan(0.05)
+
+  it("gives about 571 for the warrior's Cleave at 12x", () => {
+    within5Percent(expectedSkillHit("warrior", power, CLEAVE_DAMAGE_MULT), 571)
+  })
+
+  it("gives about 2,037 for the mage's Blink at 10x", () => {
+    within5Percent(expectedSkillHit("mage", power, BLINK_DAMAGE_MULT), 2037)
+  })
+
+  it("gives about 178 for one archer arrow at 4x", () => {
+    within5Percent(expectedSkillHit("archer", power, STORM_DAMAGE_MULT), 178)
+  })
+
+  it("gives about 8 times one arrow for the thrown bow at 8x (play-test 2026-11-05)", () => {
+    within5Percent(expectedSkillHit("archer", power, STORM_BOW_DAMAGE_MULT), 2 * 178)
+  })
+
+  it("gives about 149, 325 and 22 with the old multipliers (3.5, 4.0, 0.55) and no crit", () => {
+    // The old model had no crit: atk x multiplier. expectedSkillHit includes the mean crit factor,
+    // so divide it out. The factor comes from the model (expectedHit / nonCritHit of the same
+    // hero), not from hand-tuned numbers.
+    const withoutCrit = (heroId: "warrior" | "mage" | "archer", multiplier: number): number => {
+      const { expectedHit, nonCritHit } = heroCombatStats(heroId, power)
+      return expectedSkillHit(heroId, power, multiplier) / (expectedHit / nonCritHit)
+    }
+    within5Percent(withoutCrit("warrior", 3.5), 149)
+    within5Percent(withoutCrit("mage", 4.0), 325)
+    within5Percent(withoutCrit("archer", 0.55), 22)
+  })
+
+  it("scales linearly with the multiplier", () => {
+    const single = expectedSkillHit("warrior", power, 1)
+    expect(expectedSkillHit("warrior", power, 12)).toBeCloseTo(single * 12, 6)
   })
 })

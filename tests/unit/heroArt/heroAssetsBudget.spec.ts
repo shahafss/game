@@ -48,4 +48,26 @@ describe("hero assets budget", () => {
     console.log(`${lines.join("\n")}\ntotal: ${total} of ${BUDGET_BYTES} bytes`)
     expect(total).toBeLessThanOrEqual(BUDGET_BYTES)
   })
+
+  // feature 027: the skill clips are in the right heroes' rigs only
+  it("ships JumpStart and JumpLoop in the warrior rig, Throwing in the archer rig, none in the mage rig", () => {
+    const clipsOfFile = (fileName: string): Record<string, { loop: boolean }> =>
+      (
+        JSON.parse(readFileSync(join(ASSET_DIR, fileName), "utf8")) as {
+          clips: Record<string, { loop: boolean }>
+        }
+      ).clips
+    const warrior = clipsOfFile("warrior.rig.json")
+    expect(warrior.JumpStart?.loop).toBe(false)
+    expect(warrior.JumpLoop?.loop).toBe(true)
+    expect(warrior.Throwing).toBeUndefined()
+    const archer = clipsOfFile("archer.rig.json")
+    expect(archer.Throwing?.loop).toBe(false)
+    expect(archer.JumpStart).toBeUndefined()
+    expect(archer.JumpLoop).toBeUndefined()
+    const mage = clipsOfFile("mage.rig.json")
+    expect(mage.Throwing).toBeUndefined()
+    expect(mage.JumpStart).toBeUndefined()
+    expect(mage.JumpLoop).toBeUndefined()
+  })
 })

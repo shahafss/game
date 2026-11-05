@@ -23,6 +23,7 @@ import {
   HERO_SCREEN_HEIGHT_PX,
   PART_TIMELINES,
   SLOTS,
+  SKILL_CLIPS_OF_HERO,
   clipsOf,
   slotsOf,
 } from "./config.ts"
@@ -451,11 +452,18 @@ function validateRig(rig: Omit<HeroRigFile, "runPxPerUnit">): void {
       }
     }
   }
+  // Died, and the hero's own non-looping skill clips (feature 027), may play once; no other clip
+  const allowedOnce = new Set<string>([
+    "Died",
+    ...SKILL_CLIPS_OF_HERO[rig.heroId].filter((clip) => !CLIP_ANIMATIONS[clip].loop),
+  ])
   const nonLooping = Object.entries(rig.clips)
     .filter(([, clip]) => !clip.loop)
     .map(([name]) => name)
-  if (nonLooping.length !== 1 || nonLooping[0] !== "Died") {
-    throw new Error(`Only Died may be non-looping, found: ${nonLooping.join(", ")}`)
+  if (!nonLooping.includes("Died") || nonLooping.some((name) => !allowedOnce.has(name))) {
+    throw new Error(
+      `Only Died and the hero's own skill clips may be non-looping, found: ${nonLooping.join(", ")}`
+    )
   }
 }
 
@@ -469,7 +477,7 @@ function bakeHeroTable(
   const stored = parts[input.baseLook]
   if (!stored) throw new Error(`parts has no placements for the base look ${input.baseLook}`)
   const own = extractPlacements(input.entity, input.baseLook)
-  const clipNames: HeroClip[] = ["Idle", "IdleBlinking", "Walk", "Run", "Died"]
+  const clipNames = clipsOf(input.baseLook)
   const clips = {} as Record<HeroClip, ClipData>
   for (const clip of clipNames) clips[clip] = bakeClip(input, clip, own, stored)
 

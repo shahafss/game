@@ -100,3 +100,12 @@ export const SLASH_POOL_SIZE = 4
 
 // Above the enemies (6) and the hero (10), below the damage numbers (22).
 export const SLASH_DEPTH = 12
+
+// Feature 027 frame counts: the Void Blink blast and the Titan's Cleave crack and spikes in the
+// effects atlas (`voidBlast/0-9`, `groundHit/0-7`, `earthSpike/0-11`).
+export const VOID_BLAST_FRAME_COUNT = 10
+export const GROUND_HIT_FRAME_COUNT = 8
+export const EARTH_SPIKE_FRAME_COUNT = 12
+
+// The blink landing shield (`manaShield/0-11`, play-test round 2).
+export const MANA_SHIELD_FRAME_COUNT = 12

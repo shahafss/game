@@ -406,6 +406,7 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     vectorScratch: { x: 0, y: 0 },
     victoryCollector: { isCollecting: false, update: vi.fn() },
     specialSkills: { timeScale: 1, update: vi.fn() },
+    damageNumbers: { update: vi.fn() }, // feature 027: the labels step in the frame
     player: { hp: 10, move, getWorldPosition: () => ({ x: 0, y: 0 }) },
     arena: { constrain: vi.fn() },
     bossDir: { allBosses: [], update: vi.fn() },

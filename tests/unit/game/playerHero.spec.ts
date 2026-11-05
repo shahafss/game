@@ -31,6 +31,7 @@ const createSubject = () => {
     container: { x: 0, y: 0, scaleX: 1, alpha: 1, destroy: vi.fn() },
     auraSprite: null,
     auraTween: null,
+    thrownWeapon: null as { destroy: ReturnType<typeof vi.fn> } | null,
     rig: {
       destroy: vi.fn(),
       setMovement: vi.fn(),
@@ -41,6 +42,11 @@ const createSubject = () => {
       writeBeamStart: vi.fn((_out: { x: number; y: number }) => false),
       writeArrowStart: vi.fn((_out: { x: number; y: number }) => false),
       getFacing: vi.fn((): 1 | -1 => 1),
+      playSkillClip: vi.fn(),
+      endSkillClip: vi.fn(),
+      setWeaponHidden: vi.fn(),
+      setLift: vi.fn(),
+      writeWeaponPoint: vi.fn((_u: number, _v: number, _out: { x: number; y: number }) => false),
     },
     swing: { trigger: vi.fn(), destroy: vi.fn() },
     scene: {
@@ -158,6 +164,55 @@ describe("Player.writeArrowStart", () => {
     const written = Player.prototype.writeArrowStart.call(asPlayer(subject), out)
 
     expect(written).toBe(false)
+    expect(out).toEqual({ x: 1, y: 2 })
+  })
+})
+
+// Feature 027 T010 (contracts/hero-rig.md "Player"): the skill controls go straight to the rig.
+describe("Player skill clip, weapon hide and lift (feature 027)", () => {
+  it("forwards playSkillClip, endSkillClip, setWeaponHidden and setLift to the rig", () => {
+    const { subject } = createSubject()
+    const player = asPlayer(subject)
+
+    Player.prototype.playSkillClip.call(player, "JumpStart", "JumpLoop")
+    Player.prototype.playSkillClip.call(player, "Throwing", null)
+    Player.prototype.endSkillClip.call(player)
+    Player.prototype.setWeaponHidden.call(player, true)
+    Player.prototype.setLift.call(player, 30)
+
+    expect(subject.rig.playSkillClip).toHaveBeenNthCalledWith(1, "JumpStart", "JumpLoop")
+    expect(subject.rig.playSkillClip).toHaveBeenNthCalledWith(2, "Throwing", null)
+    expect(subject.rig.endSkillClip).toHaveBeenCalledTimes(1)
+    expect(subject.rig.setWeaponHidden).toHaveBeenCalledWith(true)
+    expect(subject.rig.setLift).toHaveBeenCalledWith(30)
+  })
+
+  it("writeWeaponLocalPoint forwards the rig's point as it is, relative to the container", () => {
+    const { subject } = createSubject()
+    subject.container.x = 300
+    subject.container.y = -40
+    subject.rig.writeWeaponPoint.mockImplementation((_u, _v, out) => {
+      out.x = 5
+      out.y = -30
+      return true
+    })
+    const out = { x: 0, y: 0 }
+
+    const written = Player.prototype.writeWeaponLocalPoint.call(asPlayer(subject), 0.4, 0.6, out)
+
+    expect(written).toBe(true)
+    expect(subject.rig.writeWeaponPoint).toHaveBeenCalledWith(0.4, 0.6, out)
+    // no container offset is added
+    expect(out).toEqual({ x: 5, y: -30 })
+  })
+
+  it("writeWeaponLocalPoint returns false and leaves `out` alone when the rig has no weapon", () => {
+    const { subject } = createSubject()
+    const out = { x: 1, y: 2 }
+
+    expect(Player.prototype.writeWeaponLocalPoint.call(asPlayer(subject), 0.5, 0.5, out)).toBe(
+      false
+    )
     expect(out).toEqual({ x: 1, y: 2 })
   })
 })
@@ -391,6 +446,22 @@ describe("Player.destroy", () => {
       subject.rig.destroy.mock.invocationCallOrder[0]
     )
     expect(subject.rig.destroy.mock.invocationCallOrder[0]).toBeLessThan(
+      subject.container.destroy.mock.invocationCallOrder[0]
+    )
+  })
+
+  // Feature 027 T011: the Archer's thrown bow goes before the rig and the container
+  it("destroys the thrown bow once, after the item glow and before the container", () => {
+    const { subject } = createSubject()
+    subject.thrownWeapon = { destroy: vi.fn() }
+
+    Player.prototype.destroy.call(asPlayer(subject))
+
+    expect(subject.thrownWeapon.destroy).toHaveBeenCalledTimes(1)
+    expect(subject.itemGlow.destroy.mock.invocationCallOrder[0]).toBeLessThan(
+      subject.thrownWeapon.destroy.mock.invocationCallOrder[0]
+    )
+    expect(subject.thrownWeapon.destroy.mock.invocationCallOrder[0]).toBeLessThan(
       subject.container.destroy.mock.invocationCallOrder[0]
     )
   })

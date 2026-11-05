@@ -611,9 +611,12 @@ export class RunScene extends Phaser.Scene {
       this,
       this.player,
       this.enemies,
+      this.bossDir,
       this.projectiles,
       {
         onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+        onBossKilled: (boss) => this.onBossKilled(boss),
+        onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
       },
       streams.skills
     )
@@ -759,6 +762,7 @@ export class RunScene extends Phaser.Scene {
       lightning: this.lightning ?? undefined,
       slashes: this.swordSlashes ?? undefined,
       hitSparks: this.hitSparks ?? undefined,
+      isSuppressed: () => this.specialSkills.isWeaponOut,
     })
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
@@ -1215,6 +1219,8 @@ export class RunScene extends Phaser.Scene {
     this.abilities.update(effectiveDelta, this.stageDir.stageTimeMs, this.stageNumber)
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update(simDelta)
+    // Feature 027: the numbers step on the raw frame delta, the clock the label tweens used.
+    this.damageNumbers.update(delta)
     // Before the attack, so a beam played this frame is first drawn at frame 0 (feature 018)
     this.lightning?.update(effectiveDelta)
     this.hitSparks?.update(effectiveDelta)
@@ -1267,7 +1273,7 @@ export class RunScene extends Phaser.Scene {
    * hero moves on, playing the Died clip in place (a zero vector; the rig ignores movement from
    * then on and holds the end pose). The raw frame `delta` drives it: the dev speed must not
    * stretch it. A Blink that was still targeting at death is torn down by `endRun` (it calls
-   * `specialSkills.destroy()`, which restores `timeScale` to 1 and removes the tap handler), and
+   * `specialSkills.clear()`, which restores `timeScale` to 1 and removes the tap handler), and
    * the dying phase uses the raw delta anyway. The scene pauses once the clip has ended.
    */
   private updateDying(delta: number): void {
@@ -1276,6 +1282,7 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
+    this.damageNumbers.update(delta)
     this.dyingRemainingMs -= delta
     if (this.dyingRemainingMs > 0) return
     this.dyingRemainingMs = 0
@@ -1296,6 +1303,7 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
+    this.damageNumbers.update(delta)
     this.stageLook?.update(delta)
     // The final boss's kills and gold still reach the HUD (FR-032).
     this.tickRunCounters(delta)
@@ -1369,19 +1377,8 @@ export class RunScene extends Phaser.Scene {
         const boss = (bossSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
           | Boss
           | undefined
-        if (!boss || !boss.alive) return
-        if (this.debugInvulnerable) return
-        const touchDamage = tryTouchHit(
-          this.touchWindow,
-          boss.damage,
-          boss.alive,
-          false,
-          this.victoryCollector.isCollecting
-        )
-        if (touchDamage <= 0) return
-
-        this.hurtHero(touchDamage)
-        this.emitHpNow()
+        if (!boss) return
+        this.onBossContact(boss)
       }
     )
   }
@@ -1508,6 +1505,7 @@ export class RunScene extends Phaser.Scene {
    */
   private damageHeroRaw(damage: number): void {
     if (this.debugInvulnerable) return
+    if (this.specialSkills.isHeroShielded) return
     if (this.victoryCollector.isCollecting) return
     this.hurtHero(damage)
     this.emitHpNow()
@@ -1535,6 +1533,25 @@ export class RunScene extends Phaser.Scene {
     )
   }
 
+  /** Touch damage of a boss on the hero; see wireOverlaps. */
+  private onBossContact(boss: Boss): void {
+    if (!boss.alive) return
+    if (this.debugInvulnerable) return
+    // The blink landing shield (FR-015a): no damage, and the touch window is not spent
+    if (this.specialSkills.isHeroShielded) return
+    const touchDamage = tryTouchHit(
+      this.touchWindow,
+      boss.damage,
+      boss.alive,
+      false,
+      this.victoryCollector.isCollecting
+    )
+    if (touchDamage <= 0) return
+
+    this.hurtHero(touchDamage)
+    this.emitHpNow()
+  }
+
   /** Touch and axe damage of one enemy on the hero; see wireOverlaps. */
   private onEnemyContact(enemy: Enemy): void {
     if (!enemy.alive) return
@@ -1542,6 +1559,7 @@ export class RunScene extends Phaser.Scene {
     if (!enemy.traits.melee) return
     if (this.victoryCollector.isCollecting) return
     if (this.debugInvulnerable) return
+    if (this.specialSkills.isHeroShielded) return
 
     const touchDamage = tryTouchHit(
       this.touchWindow,
@@ -1682,10 +1700,11 @@ export class RunScene extends Phaser.Scene {
     // A bow shot queued in the last 80 ms would fire after the victory and its arrows would never
     // expire (the collect frames do not update projectiles): cancel it before the clear below.
     this.basicAttack?.disable()
-    // Arrow Storm's delayed volleys would otherwise freeze on screen.
+    // Arrow Storm's arrows in flight would otherwise freeze on screen.
     this.projectiles.releaseAll()
-    // Tears down an active blink so timeScale returns to 1 (safe to call again in shutdown()).
-    this.specialSkills.destroy()
+    // Clears the active skill: tears down an open blink so timeScale returns to 1, and stops a Storm in flight
+    // (feature 027; safe to call again, shutdown() destroys it).
+    this.specialSkills.clear()
     this.victoryCollector.begin()
     // The final boss's kill and gold reach the HUD at once (FR-032): update() stops ticking the
     // throttled counters of the fight, and the collection may be over in a moment.
@@ -1741,12 +1760,13 @@ export class RunScene extends Phaser.Scene {
     this.specialSkills.disable()
     // A queued bow release must not spawn arrows in a scene that no longer updates projectiles.
     this.basicAttack?.disable()
+    // Every ending clears the active skill (feature 027, FR-026): an open Void Blink targeting would
+    // still take a tap while the scene runs for the Died clip (teleport, blast, kills after
+    // run:ended), so its handler and aura go and the time scale returns to 1, as at the victory.
+    // This comes before playDied, which ends any skill clip. Safe to call again in shutdown().
+    this.specialSkills.clear()
 
     if (died) {
-      // An open Void Blink targeting would still take a tap while the scene runs for the Died clip
-      // (teleport, blast, kills after run:ended): remove its handler and aura and restore the time
-      // scale, as the victory does (safe to call again in shutdown()).
-      this.specialSkills.destroy()
       // The scene stays running for the Died clip; update() advances only the hero and pauses the
       // scene when the clip has ended. The enemies hold their current frame meanwhile.
       this.dyingRemainingMs = this.player.playDied()

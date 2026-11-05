@@ -2,11 +2,11 @@ import * as Phaser from "phaser"
 import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import type { CharacterStats, StatBlock } from "@/types/character"
 import type { WeaponType } from "@/types/item"
-import type { Facing, HeroId, HeroRigFile, PartsFile } from "@/types/heroArt"
+import type { Facing, HeroId, HeroRigFile, PartsFile, SkillClip } from "@/types/heroArt"
 import { HeroRig, readAtlasScale } from "@/game/entities/player/HeroRig"
 import { WeaponSwing } from "@/game/entities/player/WeaponSwing"
 import { HeroItemGlow } from "@/game/entities/player/HeroItemGlow"
-import { PARTS_JSON_KEY, RUN_ATLAS_KEY, rigJsonKey } from "@/heroArt/assets"
+import { PARTS_JSON_KEY, RUN_ATLAS_KEY, rigJsonKey, weaponTextureKey } from "@/heroArt/assets"
 import { EMPTY_LOOKS, heroLooks, lookKey } from "@/heroArt/looks"
 import {
   heroItemGlowKey,
@@ -15,6 +15,8 @@ import {
   type EquippedSnapshot,
 } from "@/game/entities/playerAppearance"
 import { getAuraStep } from "@/styles/tokens"
+import { WEAPON_IMAGE_PX } from "@/data/heroArt.config"
+import { THROWN_BOW_HEIGHT_PX } from "@/data/specialSkills.config"
 import { heroAuraStepFor } from "@/data/heroAura.rules"
 import { resolveMove } from "@/data/obstacleCollision.rules"
 import type { ObstacleField } from "@/data/obstacleCollision.rules"
@@ -93,6 +95,13 @@ export class Player {
   // ── Hit flash ────────────────────────────────────────────────────────────
   private hitFlashTimer: Phaser.Time.TimerEvent | null = null
 
+  /**
+   * The Archer's thrown bow (feature 027): built once, hidden, the last child of the container,
+   * outside the mirrored parts, so its x/y are offsets from the hero and it draws above him.
+   * `null` for the other heroes.
+   */
+  readonly thrownWeapon: Phaser.GameObjects.Sprite | null
+
   /** The weapon sprite of the rig; hidden without a weapon look. */
   readonly weaponSprite: Phaser.GameObjects.Sprite
   /** The held weapon type's base scale (heightPx / PNG height); the weapon glow undoes it. */
@@ -159,11 +168,24 @@ export class Player {
     scene.physics.add.existing(this.container)
     configureHeroBody(this.container.body as Phaser.Physics.Arcade.Body)
 
+    const thrownScale = THROWN_BOW_HEIGHT_PX / WEAPON_IMAGE_PX
+    if (heroId === "archer") {
+      const thrown = scene.add.sprite(0, 0, weaponTextureKey("bow"))
+      thrown.setOrigin(0.5, 0.5)
+      thrown.setScale(thrownScale)
+      thrown.setVisible(false)
+      this.container.add(thrown)
+      this.thrownWeapon = thrown
+    } else {
+      this.thrownWeapon = null
+    }
+
     this.itemGlow = new HeroItemGlow(
       scene,
       this.weaponSprite,
       this.armorContainer,
-      () => this.rig.weaponBaseScale
+      () => this.rig.weaponBaseScale,
+      this.thrownWeapon ? { sprite: this.thrownWeapon, scale: thrownScale } : undefined
     )
 
     this.rig.update(0)
@@ -255,6 +277,36 @@ export class Player {
     out.x += this.container.x
     out.y += this.container.y
     return true
+  }
+
+  /**
+   * Writes the held weapon's image point (u, v) (0-1, y from the top) into `out`, relative to the
+   * Player container (feature 027: the Arrow Storm's release point). "Local" because its siblings
+   * `writeBeamStart` and `writeArrowStart` return world positions. Returns false, leaving `out`
+   * alone, when no weapon is shown. Allocates nothing.
+   */
+  writeWeaponLocalPoint(u: number, v: number, out: { x: number; y: number }): boolean {
+    return this.rig.writeWeaponPoint(u, v, out)
+  }
+
+  /** Plays a skill clip over the locomotion clip (feature 027); see HeroRig.playSkillClip. */
+  playSkillClip(first: SkillClip, then: SkillClip | null): void {
+    this.rig.playSkillClip(first, then)
+  }
+
+  /** Ends the running skill clip; back to the locomotion clip. */
+  endSkillClip(): void {
+    this.rig.endSkillClip()
+  }
+
+  /** Hides or shows the held weapon (the Arrow Storm throws the bow). */
+  setWeaponHidden(hidden: boolean): void {
+    this.rig.setWeaponHidden(hidden)
+  }
+
+  /** Lifts the drawn hero by `px` game px; the container and its physics body stay (Cleave jump). */
+  setLift(px: number): void {
+    this.rig.setLift(px)
   }
 
   /** The hero's facing: 1 = facing right as drawn, -1 = mirrored (the rig's). Feature 023. */
@@ -479,6 +531,7 @@ export class Player {
     // container teardown to prevent dangling tween updates against released GameObjects.
     this.itemGlow.destroy()
     this.tearDownHeroAura()
+    this.thrownWeapon?.destroy()
 
     // The rig destroys its own glow copy and parts; the container then holds only what is left
     // (the aura is already gone), so nothing is destroyed twice.

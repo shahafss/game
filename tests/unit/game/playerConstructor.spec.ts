@@ -2,10 +2,11 @@ import { describe, expect, it, vi } from "vitest"
 import type * as Phaser from "phaser"
 import type { CharacterStats } from "@/types/character"
 import type { HeroRigFile, PartsFile } from "@/types/heroArt"
-import { RUN_DRAW_SCALE, WEAPON_ART } from "@/data/heroArt.config"
+import { RUN_DRAW_SCALE, WEAPON_ART, WEAPON_IMAGE_PX } from "@/data/heroArt.config"
+import { THROWN_BOW_HEIGHT_PX } from "@/data/specialSkills.config"
 import { HERO_BODY_RADIUS } from "@/data/crowd.config"
 import { ITEM_GLOW_DISTANCE } from "@/game/entities/player/HeroItemGlow"
-import { PARTS_JSON_KEY, RUN_ATLAS_KEY, rigJsonKey } from "@/heroArt/assets"
+import { PARTS_JSON_KEY, RUN_ATLAS_KEY, rigJsonKey, weaponTextureKey } from "@/heroArt/assets"
 import { Player } from "@/game/entities/Player"
 import { createItem } from "@/data/itemFactory"
 import { getGlowStep } from "@/styles/tokens"
@@ -60,6 +61,7 @@ const fakeGameObject = () => {
     "setTint",
     "setTintMode",
     "clearTint",
+    "destroy",
   ]) {
     object[method] = vi.fn(() => object)
   }
@@ -71,6 +73,7 @@ type Cached = Record<string, HeroRigFile | PartsFile | undefined>
 const createScene = (loaded: Cached) => {
   const body = { setCircle: vi.fn(), setAllowGravity: vi.fn(), setImmovable: vi.fn(), offset: {} }
   const containers: Record<string, unknown>[] = []
+  const sprites: Array<{ key: string; object: Record<string, unknown> }> = []
   const scene = {
     tweens: { add: vi.fn(() => ({ stop: vi.fn(), remove: vi.fn() })) },
     cache: { json: { get: vi.fn((key: string) => loaded[key]) } },
@@ -83,7 +86,11 @@ const createScene = (loaded: Cached) => {
         containers.push(container)
         return container
       }),
-      sprite: vi.fn(() => fakeGameObject()),
+      sprite: vi.fn((_x: number, _y: number, key: string) => {
+        const object = fakeGameObject()
+        sprites.push({ key, object })
+        return object
+      }),
     },
     physics: {
       add: {
@@ -93,7 +100,7 @@ const createScene = (loaded: Cached) => {
       },
     },
   }
-  return { scene, body, containers }
+  return { scene, body, containers, sprites }
 }
 
 const allFiles = (): Cached => ({
@@ -243,5 +250,80 @@ describe("new Player(scene, ...)", () => {
     const { scene } = createScene(files)
 
     expect(() => new Player(scene as unknown as Phaser.Scene, 0, 0, STATS)).toThrow(/parts/)
+  })
+
+  // Feature 027 T011 (FR-020; research R3): the Archer's thrown bow
+  describe("the thrown bow (feature 027)", () => {
+    const bowItem = (level: number): Item => ({
+      ...createItem({ id: toItemId("bow"), baseId: "dex_bow", rarity: "common" }),
+      level,
+    })
+
+    it("builds one hidden thrown bow for the Archer: bow texture, origin 0.5, its own scale, last child of the container", () => {
+      const { scene, sprites } = createScene(allFiles())
+
+      const player = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, "archer")
+
+      const thrownEntries = sprites.filter((entry) => entry.key === weaponTextureKey("bow"))
+      expect(thrownEntries).toHaveLength(1)
+      const thrown = player.thrownWeapon as unknown as Record<string, ReturnType<typeof vi.fn>>
+      expect(thrown).toBe(thrownEntries[0].object)
+      expect(thrown.setOrigin).toHaveBeenCalledWith(0.5, 0.5)
+      expect(thrown.setScale).toHaveBeenCalledWith(THROWN_BOW_HEIGHT_PX / WEAPON_IMAGE_PX)
+      expect(thrown.setVisible).toHaveBeenCalledWith(false)
+      const container = player.container as unknown as { add: ReturnType<typeof vi.fn> }
+      expect(container.add.mock.calls.at(-1)?.[0]).toBe(thrown)
+      // outside the mirrored parts: the rig's parts container does not hold it
+      const partsContainer = container.add.mock.calls[0][0] as { add: ReturnType<typeof vi.fn> }
+      for (const call of partsContainer.add.mock.calls) expect(call[0]).not.toBe(thrown)
+    })
+
+    it("builds none for the Warrior and the Mage", () => {
+      for (const heroId of ["warrior", "mage"]) {
+        const { scene, sprites } = createScene(allFiles())
+
+        const player = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, heroId)
+
+        expect(player.thrownWeapon).toBeNull()
+        expect(sprites.filter((entry) => entry.key === weaponTextureKey("bow"))).toHaveLength(0)
+      }
+    })
+
+    it("outlines the held and the thrown bow from +6, the thrown one at 1 / its scale", () => {
+      const { scene } = createScene(allFiles())
+      addGlowCalls.length = 0
+      const player = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, "archer")
+      const item = bowItem(6)
+
+      player.updateAppearance({ inventory: [item], equipped: { weapon: item.id } })
+
+      const step = getGlowStep(6)
+      expect(addGlowCalls).toHaveLength(2)
+      expect(addGlowCalls[0][0]).toBe(step?.phaserColor)
+      expect(addGlowCalls[0][3]).toBeCloseTo(1 / (WEAPON_ART.bow.heightPx / WEAPON_IMAGE_PX), 9)
+      expect(addGlowCalls[1][0]).toBe(step?.phaserColor)
+      expect(addGlowCalls[1][3]).toBeCloseTo(WEAPON_IMAGE_PX / THROWN_BOW_HEIGHT_PX, 9)
+    })
+
+    it("outlines neither bow below +6", () => {
+      const { scene } = createScene(allFiles())
+      addGlowCalls.length = 0
+      const player = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, "archer")
+      const item = bowItem(5)
+
+      player.updateAppearance({ inventory: [item], equipped: { weapon: item.id } })
+
+      expect(addGlowCalls).toHaveLength(0)
+    })
+
+    it("destroys the thrown bow once on destroy", () => {
+      const { scene } = createScene(allFiles())
+      const player = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, "archer")
+      const thrown = player.thrownWeapon as unknown as { destroy: ReturnType<typeof vi.fn> }
+
+      player.destroy()
+
+      expect(thrown.destroy).toHaveBeenCalledTimes(1)
+    })
   })
 })

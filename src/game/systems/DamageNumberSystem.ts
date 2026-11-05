@@ -1,10 +1,14 @@
 import type * as Phaser from "phaser"
 
-const POOL_SIZE = 40
+// Feature 027 (FR-008): a Cleave in a crowd shows up to 100 numbers at once.
+const POOL_SIZE = 100
 const FLOAT_RISE_PX = 44
 const FLOAT_DURATION_NORMAL_MS = 720
 const FLOAT_DURATION_CRIT_MS = 800
 const DEPTH = 22
+const NORMAL_END_SCALE = 0.85
+const CRIT_START_SCALE = 2
+const CRIT_END_SCALE = 1.2
 
 const NORMAL_SIZE = "13px"
 const CRIT_SIZE = "20px"
@@ -17,15 +21,22 @@ const SPAWN_JITTER_X = 14
 interface DamageLabel {
   text: Phaser.GameObjects.Text
   inUse: boolean
+  /** Time since the spawn, ms. */
+  elapsedMs: number
+  durationMs: number
+  /** The label's y at the spawn; the rise is measured from it. */
+  startY: number
+  crit: boolean
 }
 
 /**
  * Pooled floating damage numbers.
  *
  * All Text objects are pre-allocated in the constructor and re-used via a
- * simple free-list scan. The tween `onComplete` callback marks the slot free
- * so it can be reacquired immediately by the next hit. No GC pressure on
- * the hot path.
+ * simple free-list scan. `update(deltaMs)` steps every label in use (no tweens,
+ * feature 027) and marks the slot free when its duration is over, so the next
+ * hit can reacquire it at once. No GC pressure on the hot path; with every label
+ * busy, a new number is skipped (the damage still lands).
  *
  * Visual language:
  *   Normal  — yellow #ffe566, 13 px, floats upward and fades.
@@ -34,10 +45,8 @@ interface DamageLabel {
  */
 export class DamageNumberSystem {
   private readonly pool: DamageLabel[]
-  private readonly scene: Phaser.Scene
 
   constructor(scene: Phaser.Scene) {
-    this.scene = scene
     this.pool = []
 
     for (let i = 0; i < POOL_SIZE; i++) {
@@ -52,7 +61,7 @@ export class DamageNumberSystem {
       text.setOrigin(0.5, 1)
       text.setActive(false)
       text.setVisible(false)
-      this.pool.push({ text, inUse: false })
+      this.pool.push({ text, inUse: false, elapsedMs: 0, durationMs: 0, startY: 0, crit: false })
     }
   }
 
@@ -72,32 +81,49 @@ export class DamageNumberSystem {
     text.setColor(isCrit ? CRIT_COLOR : NORMAL_COLOR)
     text.setFontSize(isCrit ? CRIT_SIZE : NORMAL_SIZE)
     // Crits burst in large and shrink while floating — produces a "punch" read.
-    text.setScale(isCrit ? 2.0 : 1.0)
+    text.setScale(isCrit ? CRIT_START_SCALE : 1.0)
     text.setAlpha(1)
     text.setPosition(x + jitter, y - 8)
     text.setActive(true)
     text.setVisible(true)
 
-    this.scene.tweens.add({
-      targets: text,
-      y: text.y - FLOAT_RISE_PX,
-      alpha: 0,
-      scale: isCrit ? 1.2 : 0.85,
-      duration: isCrit ? FLOAT_DURATION_CRIT_MS : FLOAT_DURATION_NORMAL_MS,
-      ease: "Power2.Out",
-      onComplete: () => {
+    slot.elapsedMs = 0
+    slot.durationMs = isCrit ? FLOAT_DURATION_CRIT_MS : FLOAT_DURATION_NORMAL_MS
+    slot.startY = text.y
+    slot.crit = isCrit
+  }
+
+  /**
+   * Steps every label in use: y rises FLOAT_RISE_PX, alpha goes to 0 and the scale settles, all on
+   * the ease-out cubic (the curve of the former `Power2.Out` tween). Called with the raw frame delta.
+   */
+  update(deltaMs: number): void {
+    for (let i = 0; i < this.pool.length; i++) {
+      const slot = this.pool[i]
+      if (!slot.inUse) continue
+
+      slot.elapsedMs += deltaMs
+      const { text } = slot
+      if (slot.elapsedMs >= slot.durationMs) {
         text.setActive(false)
         text.setVisible(false)
         slot.inUse = false
-      },
-    })
+        continue
+      }
+      const remaining = 1 - slot.elapsedMs / slot.durationMs
+      const ease = 1 - remaining * remaining * remaining
+      const startScale = slot.crit ? CRIT_START_SCALE : 1
+      const endScale = slot.crit ? CRIT_END_SCALE : NORMAL_END_SCALE
+      text.setPosition(text.x, slot.startY - FLOAT_RISE_PX * ease)
+      text.setAlpha(1 - ease)
+      text.setScale(startScale + (endScale - startScale) * ease)
+    }
   }
 
   /** Free all slots without destroying the underlying Text objects. */
   reset(): void {
     for (const slot of this.pool) {
       if (slot.inUse) {
-        this.scene.tweens.killTweensOf(slot.text)
         slot.text.setActive(false)
         slot.text.setVisible(false)
         slot.inUse = false
@@ -107,7 +133,6 @@ export class DamageNumberSystem {
 
   destroy(): void {
     for (const slot of this.pool) {
-      this.scene.tweens.killTweensOf(slot.text)
       slot.text.destroy()
     }
     this.pool.length = 0

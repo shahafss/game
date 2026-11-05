@@ -113,3 +113,17 @@ describe("fire slash tuning values", () => {
     expect(effectArt.SLASH_DEPTH).toBeLessThan(22)
   })
 })
+
+// Feature 027 T008: the frame counts of the three new effects match what the effects build produces.
+describe("feature 027 effect frame counts", () => {
+  it.each([
+    ["voidBlast", effectArt.VOID_BLAST_FRAME_COUNT],
+    ["groundHit", effectArt.GROUND_HIT_FRAME_COUNT],
+    ["earthSpike", effectArt.EARTH_SPIKE_FRAME_COUNT],
+    ["manaShield", effectArt.MANA_SHIELD_FRAME_COUNT],
+  ])("counts the %s frames the effects build produces", (key, count) => {
+    const effect = EFFECTS.find((entry) => entry.key === key)
+    expect(effect).toBeDefined()
+    expect(count).toBe(effect?.frames.length)
+  })
+})

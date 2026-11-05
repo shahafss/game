@@ -14,7 +14,9 @@ import type { RigOptions } from "./fixtures/chibiRig.ts"
 import type {
   CharacterId,
   ClipData,
+  GearCharacterId,
   HeroClip,
+  HeroId,
   PartPlacement,
   RigSlot,
 } from "../../../src/types/heroArt.ts"
@@ -75,8 +77,11 @@ function bakeOne(
 describe("clips (R19.4)", () => {
   const { rig } = bakeOne()
 
-  it("bakes the five clips with the pack's lengths at 15 fps", () => {
+  // feature 027: the Warrior's rig also holds JumpStart and JumpLoop
+  it("bakes the five clips and the Warrior's two skill clips with the pack's lengths at 15 fps", () => {
     const expected: Array<[HeroClip, number, number, boolean]> = [
+      ["JumpStart", 7, 400, false],
+      ["JumpLoop", 5, 300, true],
       ["Idle", 9, 600, true],
       ["IdleBlinking", 9, 600, true],
       ["Walk", 12, 800, true],
@@ -87,6 +92,60 @@ describe("clips (R19.4)", () => {
     for (const [clip, frames, durationMs, loop] of expected) {
       expect(rig.clips[clip]).toMatchObject({ frames, durationMs, loop })
     }
+  })
+
+  // feature 027: each hero bakes today's five clips plus its own skill clips (the mage none)
+  it("bakes the skill clips of each hero, JumpStart and Throwing once, JumpLoop looping", () => {
+    const bakeHeroOf = (heroId: HeroId, baseLook: GearCharacterId) => {
+      const input = inputOf({}, { heroId, baseLook })
+      const parts = bakeParts({ [baseLook]: input.entity })
+      return bakeHero(input, parts, trimsFor({ [baseLook]: { Body: BODY_TRIM } }), 260)
+    }
+    const warrior = bakeHeroOf("warrior", "knight1")
+    expect(Object.keys(warrior.clips).sort()).toEqual(
+      ["Idle", "IdleBlinking", "Walk", "Run", "Died", "JumpStart", "JumpLoop"].sort()
+    )
+    expect(warrior.clips.JumpStart).toMatchObject({ frames: 7, durationMs: 400, loop: false })
+    expect(warrior.clips.JumpLoop).toMatchObject({ frames: 5, durationMs: 300, loop: true })
+    const archer = bakeHeroOf("archer", "archer1")
+    expect(Object.keys(archer.clips).sort()).toEqual(
+      ["Idle", "IdleBlinking", "Walk", "Run", "Died", "Throwing"].sort()
+    )
+    expect(archer.clips.Throwing).toMatchObject({ frames: 9, durationMs: 500, loop: false })
+    const mage = bakeHeroOf("mage", "shaman1")
+    expect(Object.keys(mage.clips).sort()).toEqual(
+      ["Idle", "IdleBlinking", "Walk", "Run", "Died"].sort()
+    )
+  })
+
+  it("counts the skill clips' frames in bounds and armorBounds but not idleBounds", () => {
+    const warrior = bakeOne({ skillBodyEndX: 400 }, trimsFor({ knight1: { Body: BODY_TRIM } })).rig
+    const input = inputOf(
+      { skillBodyEndX: 400 },
+      { heroId: "mage", pack: "shaman", baseLook: "shaman1" }
+    )
+    const mage = bakeHero(
+      input,
+      bakeParts({ shaman1: input.entity }),
+      trimsFor({ shaman1: { Body: BODY_TRIM } }),
+      260
+    )
+    expect(warrior.idleBounds).toEqual(mage.idleBounds)
+    expect(warrior.bounds.maxX).toBeGreaterThan(mage.bounds.maxX)
+    expect(warrior.armorBounds.maxX).toBeGreaterThan(mage.armorBounds.maxX)
+  })
+
+  it("refuses a rig with a non-looping clip its hero does not own", () => {
+    // The archer look carries Throwing (non-looping); the mage may not
+    const input = inputOf({}, { heroId: "mage", pack: "shaman", baseLook: "archer1" })
+    expect(() =>
+      bakeHero(
+        input,
+        bakeParts({ archer1: input.entity }),
+        trimsFor({ archer1: { Body: BODY_TRIM } }),
+        260
+      )
+    ).toThrow(/Only Died/)
   })
 
   it("samples looping clips at i x durationMs / frames", () => {
@@ -516,7 +575,7 @@ describe("the rig file (data-model.md)", () => {
       Object.entries(rig.clips)
         .filter(([, clip]) => !clip.loop)
         .map(([name]) => name)
-    ).toEqual(["Died"])
+    ).toEqual(["Died", "JumpStart"]) // feature 027: the Warrior's JumpStart plays once too
   })
 
   it("bakes a hero whose rig has no Idle Blinking only when the clip is not required", () => {

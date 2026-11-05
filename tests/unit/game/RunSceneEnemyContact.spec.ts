@@ -21,6 +21,7 @@ interface ContactProbe {
   touchWindow: ReturnType<typeof createTouchWindowState>
   victoryCollector: { isCollecting: boolean }
   debugInvulnerable: boolean
+  specialSkills: { isHeroShielded: boolean }
   playerHurtCooldownMs: number
   player: { takeDamage: ReturnType<typeof vi.fn>; container: { x: number; y: number } }
   emitHpNow: ReturnType<typeof vi.fn>
@@ -38,6 +39,7 @@ const makeProbe = (): ContactProbe => ({
   touchWindow: createTouchWindowState(),
   victoryCollector: { isCollecting: false },
   debugInvulnerable: false,
+  specialSkills: { isHeroShielded: false },
   playerHurtCooldownMs: 0,
   player: { takeDamage: vi.fn(), container: { x: 0, y: 0 } },
   emitHpNow: vi.fn(),
@@ -195,6 +197,7 @@ describe("non-melee types do no touch or swing damage (feature 016, FR-006)", ()
 
 interface RangedDamageProbe {
   debugInvulnerable: boolean
+  specialSkills: { isHeroShielded: boolean }
   victoryCollector: { isCollecting: boolean }
   player: { takeDamage: ReturnType<typeof vi.fn> }
   emitHpNow: ReturnType<typeof vi.fn>
@@ -204,6 +207,7 @@ interface RangedDamageProbe {
 describe("bolt and blast damage on the hero (feature 016, plan review W4)", () => {
   const makeRangedProbe = (): RangedDamageProbe => ({
     debugInvulnerable: false,
+    specialSkills: { isHeroShielded: false },
     victoryCollector: { isCollecting: false },
     player: { takeDamage: vi.fn() },
     emitHpNow: vi.fn(),
@@ -327,5 +331,63 @@ describe("ability routing (feature 016)", () => {
       player: { container: { x: 0, y: 0 } },
     }
     expect(() => route(probe, { sprite: { x: 0, y: 0 }, damage: 1 }, "shot")).not.toThrow()
+  })
+})
+
+// Feature 027 play-test round 2 (FR-015a): while the blink landing shield is up, no path that
+// reaches hurtHero deals damage: enemy contact (touch and axe), boss contact, bolts and blasts.
+describe("blink landing shield (FR-015a)", () => {
+  const withShield = (probe: ContactProbe, shielded: boolean): ContactProbe => {
+    probe.specialSkills.isHeroShielded = shielded
+    return probe
+  }
+
+  it("enemy touch and axe deal no damage while shielded, and the hit windows are not spent", () => {
+    const probe = withShield(makeProbe(), true)
+    const { enemy, swingAxe } = makeEnemy(STOP_DISTANCE)
+    enemy.trackTarget(0, 0, 0, 0, 1 / 60)
+    swingAxe()
+
+    contact(probe, enemy)
+    expect(probe.player.takeDamage).not.toHaveBeenCalled()
+    expect(probe.playerHurtCooldownMs).toBe(0)
+    expect(enemy.hasDealtDamageThisCycle).toBe(false)
+
+    probe.specialSkills.isHeroShielded = false
+    contact(probe, enemy)
+    expect(probe.player.takeDamage).toHaveBeenCalledTimes(2)
+  })
+
+  it("bolts and blasts (damageHeroRaw) deal no damage while shielded, and do once it is down", () => {
+    const probe = withShield(makeProbe(), true)
+    const raw = (
+      RunScene.prototype as unknown as {
+        damageHeroRaw: (this: ContactProbe, damage: number) => void
+      }
+    ).damageHeroRaw
+    raw.call(probe, 7)
+    expect(probe.player.takeDamage).not.toHaveBeenCalled()
+    expect(probe.emitHpNow).not.toHaveBeenCalled()
+
+    probe.specialSkills.isHeroShielded = false
+    raw.call(probe, 7)
+    expect(probe.player.takeDamage).toHaveBeenCalledWith(7)
+  })
+
+  it("boss contact deals no damage while shielded, and does once it is down", () => {
+    const probe = withShield(makeProbe(), true)
+    const boss = { alive: true, damage: 12 }
+    const bossContact = (
+      RunScene.prototype as unknown as {
+        onBossContact: (this: ContactProbe, boss: unknown) => void
+      }
+    ).onBossContact
+    bossContact.call(probe, boss)
+    expect(probe.player.takeDamage).not.toHaveBeenCalled()
+    expect(probe.emitHpNow).not.toHaveBeenCalled()
+
+    probe.specialSkills.isHeroShielded = false
+    bossContact.call(probe, boss)
+    expect(probe.player.takeDamage).toHaveBeenCalledWith(12)
   })
 })

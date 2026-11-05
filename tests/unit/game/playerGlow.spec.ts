@@ -38,6 +38,8 @@ interface Rig {
   tweens: MockTween[]
   weapon: MockTarget
   armor: MockTarget
+  /** The thrown bow's sprite (feature 027), used only when a test passes it as `extraWeapon`. */
+  thrown: MockTarget
   scene: Phaser.Scene
 }
 
@@ -85,6 +87,7 @@ const createRig = (options: { filtersAvailable?: boolean } = {}): Rig => {
 
   const weapon = createTarget("weapon")
   const armor = createTarget("armor")
+  const thrown = createTarget("thrown")
 
   const scene = {
     tweens: {
@@ -105,7 +108,7 @@ const createRig = (options: { filtersAvailable?: boolean } = {}): Rig => {
     },
   } as unknown as Phaser.Scene
 
-  return { calls, addedFilters, tweens, weapon, armor, scene }
+  return { calls, addedFilters, tweens, weapon, armor, thrown, scene }
 }
 
 // Feature 017 T037 (research R17): the weapon's base scale (heightPx / 256) undoes in the Glow
@@ -389,5 +392,114 @@ describe("armor glow copy visibility (feature 017, research R11)", () => {
     createGlow(rig).apply(0, 12)
 
     expect(rig.armor.setVisible).toHaveBeenLastCalledWith(false)
+  })
+})
+
+// Feature 027 T011 (FR-020; research R3; contracts/hero-rig.md "HeroItemGlow"): the Archer's thrown
+// bow carries the same outline as the held one, at its own scale.
+describe("thrown bow glow (feature 027)", () => {
+  const THROWN_SCALE = 0.2
+
+  const createGlowWithThrown = (rig: Rig): HeroItemGlow =>
+    new HeroItemGlow(
+      rig.scene,
+      rig.weapon as unknown as Phaser.GameObjects.Sprite,
+      rig.armor as unknown as Phaser.GameObjects.Container,
+      () => WEAPON_BASE_SCALE,
+      { sprite: rig.thrown as unknown as Phaser.GameObjects.Sprite, scale: THROWN_SCALE }
+    )
+
+  it("adds the same Glow to the thrown bow as to the held one, with glowScale 1 / its scale", () => {
+    const rig = createRig()
+
+    createGlowWithThrown(rig).apply(6, 0)
+
+    const step = getGlowStep(6)
+    expect(addGlowArgsOf(rig.weapon)).toEqual([
+      step?.phaserColor,
+      step?.outlineStrengthMin,
+      0,
+      1 / WEAPON_BASE_SCALE,
+      false,
+      ITEM_GLOW_QUALITY,
+      ITEM_GLOW_DISTANCE,
+    ])
+    expect(addGlowArgsOf(rig.thrown)).toEqual([
+      step?.phaserColor,
+      step?.outlineStrengthMin,
+      0,
+      1 / THROWN_SCALE,
+      false,
+      ITEM_GLOW_QUALITY,
+      ITEM_GLOW_DISTANCE,
+    ])
+    expect(rig.tweens).toHaveLength(2)
+    for (const tween of rig.tweens) {
+      expect(tween.config.outerStrength).toBe(step?.outlineStrengthMax)
+      expect(tween.config.yoyo).toBe(true)
+    }
+    for (const filter of rig.addedFilters) {
+      expect(filter.setPaddingOverride).toHaveBeenCalledWith(null)
+    }
+  })
+
+  it("adds a filter to neither bow below +6", () => {
+    const rig = createRig()
+
+    createGlowWithThrown(rig).apply(5, 0)
+
+    expect(rig.weapon.enableFilters).not.toHaveBeenCalled()
+    expect(rig.thrown.enableFilters).not.toHaveBeenCalled()
+    expect(rig.tweens).toHaveLength(0)
+  })
+
+  it("gives the thrown bow nothing when the armor alone is +6 or higher", () => {
+    const rig = createRig()
+
+    createGlowWithThrown(rig).apply(0, 9)
+
+    expect(rig.thrown.enableFilters).not.toHaveBeenCalled()
+  })
+
+  it("removes the old filters and tweens of both bows before adding new ones", () => {
+    const rig = createRig()
+    const glow = createGlowWithThrown(rig)
+    glow.apply(6, 0)
+    const firstFilters = [...rig.addedFilters]
+    const firstTweens = [...rig.tweens]
+
+    glow.apply(9, 0)
+
+    expect(rig.weapon.filters?.internal.remove).toHaveBeenCalledWith(firstFilters[0])
+    expect(rig.thrown.filters?.internal.remove).toHaveBeenCalledWith(firstFilters[1])
+    for (const tween of firstTweens) {
+      expect(tween.stop).toHaveBeenCalledTimes(1)
+      expect(tween.remove).toHaveBeenCalledTimes(1)
+    }
+    expect(rig.addedFilters).toHaveLength(4)
+  })
+
+  it("removes the thrown bow's filter when the level drops below +6", () => {
+    const rig = createRig()
+    const glow = createGlowWithThrown(rig)
+    glow.apply(12, 0)
+
+    glow.apply(2, 0)
+
+    expect(rig.thrown.filters?.internal.remove).toHaveBeenCalledTimes(1)
+    expect(rig.addedFilters).toHaveLength(2)
+  })
+
+  it("destroy removes the thrown bow's filter and tween too, and is safe to repeat", () => {
+    const rig = createRig()
+    const glow = createGlowWithThrown(rig)
+    glow.apply(9, 0)
+
+    glow.destroy()
+    glow.destroy()
+
+    expect(rig.thrown.filters?.internal.remove).toHaveBeenCalledTimes(1)
+    expect(rig.weapon.filters?.internal.remove).toHaveBeenCalledTimes(1)
+    for (const tween of rig.tweens) expect(tween.stop).toHaveBeenCalledTimes(1)
   })
 })

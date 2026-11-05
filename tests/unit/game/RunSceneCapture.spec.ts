@@ -370,6 +370,7 @@ describe("RunScene counters at victory", () => {
     vectorScratch: { x: number; y: number }
     player: { move: ReturnType<typeof vi.fn> }
     gearDrops: { update: ReturnType<typeof vi.fn> }
+    damageNumbers: { update: ReturnType<typeof vi.fn> } // feature 027
     bolts: { clearAll: ReturnType<typeof vi.fn> }
     bossDir: { update: ReturnType<typeof vi.fn> }
     victoryCollector: {
@@ -379,7 +380,11 @@ describe("RunScene counters at victory", () => {
     }
     stageDir: { stop: ReturnType<typeof vi.fn> }
     arena: { open: ReturnType<typeof vi.fn> }
-    specialSkills: { disable: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }
+    specialSkills: {
+      disable: ReturnType<typeof vi.fn>
+      clear: ReturnType<typeof vi.fn>
+      destroy: ReturnType<typeof vi.fn>
+    }
     projectiles: { releaseAll: ReturnType<typeof vi.fn> }
     handleVictory: () => void
     updateVictoryCollect: (delta: number) => void
@@ -396,13 +401,14 @@ describe("RunScene counters at victory", () => {
     scene.vectorScratch = { x: 0, y: 0 }
     scene.player = { move: vi.fn() }
     scene.gearDrops = { update: vi.fn() }
+    scene.damageNumbers = { update: vi.fn() }
     scene.bossDir = { update: vi.fn() }
     scene.victoryCollector = { update: vi.fn(), begin: vi.fn(), isCollecting: false }
     scene.stageDir = { stop: vi.fn() }
     // Feature 016: the victory clears the bolts in flight.
     scene.bolts = { clearAll: vi.fn() }
     scene.arena = { open: vi.fn() }
-    scene.specialSkills = { disable: vi.fn(), destroy: vi.fn() }
+    scene.specialSkills = { disable: vi.fn(), clear: vi.fn(), destroy: vi.fn() } // feature 027
     scene.projectiles = { releaseAll: vi.fn() }
     return scene
   }
@@ -415,6 +421,16 @@ describe("RunScene counters at victory", () => {
 
     expect(scene.victoryCollector.begin).toHaveBeenCalledTimes(1)
     expect(countersSpy).toHaveBeenLastCalledWith({ kills: 120, killGold: 900 })
+  })
+
+  // Feature 027 T004: the victory clears the active skill (it does not destroy it; shutdown does).
+  it("clears the active skill when the victory collection starts", () => {
+    const scene = createVictoryProbe()
+
+    scene.handleVictory()
+
+    expect(scene.specialSkills.clear).toHaveBeenCalledTimes(1)
+    expect(scene.specialSkills.destroy).not.toHaveBeenCalled()
   })
 
   it("keeps the throttled counters ticking during the collection", () => {
@@ -457,6 +473,8 @@ describe("RunScene debug speed", () => {
     vectorScratch: { x: number; y: number }
     victoryCollector: { isCollecting: boolean }
     specialSkills: { timeScale: number; update: ReturnType<typeof vi.fn> }
+    // feature 027: the labels step in every frame branch
+    damageNumbers: { update: ReturnType<typeof vi.fn> }
     player: {
       hp: number
       move: ReturnType<typeof vi.fn>
@@ -503,6 +521,7 @@ describe("RunScene debug speed", () => {
     scene.vectorScratch = { x: 0, y: 0 }
     scene.victoryCollector = { isCollecting: false }
     scene.specialSkills = { timeScale: 1, update: vi.fn() }
+    scene.damageNumbers = { update: vi.fn() }
     scene.player = { hp: 10, move: vi.fn(), getWorldPosition: () => ({ x: 0, y: 0 }) }
     scene.arena = { constrain: vi.fn() }
     scene.bossDir = { allBosses: [], update: vi.fn() }
@@ -573,6 +592,19 @@ describe("RunScene debug speed", () => {
     expect(scene.player.move.mock.invocationCallOrder[0]).toBeLessThan(
       scene.lightning.update.mock.invocationCallOrder[0]
     )
+  })
+
+  // Feature 027 T003: the damage numbers step with the raw frame delta (not the dev speed, not the
+  // Blink time scale), the clock their tweens ran on.
+  it("steps the damage numbers with the raw delta in the main update", () => {
+    const scene = createSpeedProbe()
+    scene.applyDebugSpeed(4)
+    scene.specialSkills.timeScale = 0.5
+
+    scene.update(0, 16)
+
+    expect(scene.damageNumbers.update).toHaveBeenCalledTimes(1)
+    expect(scene.damageNumbers.update).toHaveBeenCalledWith(16)
   })
 
   it("does not tick the lightning effects when the scene does not run the frame", () => {
@@ -940,7 +972,7 @@ type EndProbe = {
   currentStageId: string
   stageDir: { stageTimeMs: number; bossesKilled: number; stop: ReturnType<typeof vi.fn> }
   physics: { world: { pause: ReturnType<typeof vi.fn> } }
-  specialSkills: { disable: ReturnType<typeof vi.fn> }
+  specialSkills: { disable: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
   basicAttack: { disable: ReturnType<typeof vi.fn> }
   scene: { pause: ReturnType<typeof vi.fn> }
   endRun: (victory: boolean) => void
@@ -959,7 +991,7 @@ describe("RunScene run end (feature 015)", () => {
     scene.currentStageId = "stage_1"
     scene.stageDir = { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn() }
     scene.physics = { world: { pause: vi.fn() } }
-    scene.specialSkills = { disable: vi.fn() }
+    scene.specialSkills = { disable: vi.fn(), clear: vi.fn() } // feature 027: every ending clears
     scene.basicAttack = { disable: vi.fn() }
     scene.scene = { pause: vi.fn() }
     return scene
@@ -1020,6 +1052,7 @@ type OverlapProbe = {
   playerHurtCooldownMs: number
   touchWindow: { windowMs: number }
   debugInvulnerable?: boolean
+  specialSkills: { isHeroShielded: boolean }
   emitHpNow: ReturnType<typeof vi.fn>
   wireOverlaps: () => void
 }
@@ -1038,6 +1071,7 @@ describe("RunScene enemy overlap", () => {
     scene.projectiles = { group: { name: "projectile group" } }
     scene.bossDir = { bossGroup: { name: "boss group" } }
     scene.victoryCollector = { isCollecting: false }
+    scene.specialSkills = { isHeroShielded: false }
     scene.playerHurtCooldownMs = 0
     scene.touchWindow = { windowMs: 0 }
     scene.emitHpNow = vi.fn()
@@ -1051,10 +1085,15 @@ describe("RunScene enemy overlap", () => {
     const attackerListener = scene.enemies.setAttackerListener.mock.calls[0][0] as (
       enemy: object
     ) => void
+    const bossCall = scene.physics.add.overlap.mock.calls.find(
+      ([first, second]) => first === scene.player.container && second === scene.bossDir.bossGroup
+    )
+    if (!bossCall) throw new Error("the player-to-boss overlap was not registered")
     return {
       scene,
       attackerListener,
       overlap: call[2] as (playerObject: object, enemySprite: object) => void,
+      bossOverlap: bossCall[2] as (playerObject: object, bossSprite: object) => void,
     }
   }
 
@@ -1212,6 +1251,20 @@ describe("RunScene enemy overlap", () => {
     overlap(scene.player.container, sprite)
 
     expect(scene.player.takeDamage).toHaveBeenCalledWith(ENEMY_DAMAGE)
+  })
+
+  // Feature 027 play-test round 2 (FR-015a): the boss contact overlap and the landing shield.
+  it("hurts the hero on boss contact, and not while the blink landing shield is up", () => {
+    const { scene, bossOverlap } = wire()
+    const bossSprite = { getData: vi.fn(() => ({ alive: true, damage: 12 })) }
+
+    scene.specialSkills.isHeroShielded = true
+    bossOverlap(scene.player.container, bossSprite)
+    expect(scene.player.takeDamage).not.toHaveBeenCalled()
+
+    scene.specialSkills.isHeroShielded = false
+    bossOverlap(scene.player.container, bossSprite)
+    expect(scene.player.takeDamage).toHaveBeenCalledWith(12)
   })
 })
 
@@ -1403,7 +1456,7 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
     stageDir: { stop: ReturnType<typeof vi.fn> }
     bolts: { clearAll: ReturnType<typeof vi.fn> }
     arena: { open: ReturnType<typeof vi.fn> }
-    specialSkills: { disable: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }
+    specialSkills: { disable: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
     projectiles: { releaseAll: ReturnType<typeof vi.fn> }
     basicAttack: BasicAttackSystem
     handleVictory: () => void
@@ -1432,7 +1485,7 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
     scene.stageDir = { stop: vi.fn() }
     scene.bolts = { clearAll: vi.fn() }
     scene.arena = { open: vi.fn() }
-    scene.specialSkills = { disable: vi.fn(), destroy: vi.fn() }
+    scene.specialSkills = { disable: vi.fn(), clear: vi.fn() } // feature 027: clear, not destroy
     scene.projectiles = { releaseAll: vi.fn() }
     scene.basicAttack = basicAttack
     return { scene, stageScene, projectilePool, basicAttack }
@@ -1479,6 +1532,7 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     lightning: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     hitSparks: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     swordSlashes: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
+    damageNumbers: { update: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> }
     isActive: boolean
     waitingForStart: boolean
     runEnded: boolean
@@ -1501,6 +1555,7 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.lightning = { update: vi.fn(), clear: vi.fn() }
     scene.hitSparks = { update: vi.fn(), clear: vi.fn() }
     scene.swordSlashes = { update: vi.fn(), clear: vi.fn() }
+    scene.damageNumbers = { update: vi.fn(), destroy: vi.fn() }
     scene.isActive = true
     scene.waitingForStart = false
     scene.runEnded = false
@@ -1605,6 +1660,39 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
 
     expect(scene.swordSlashes?.update).toHaveBeenCalledTimes(1)
     expect(scene.swordSlashes?.update).toHaveBeenCalledWith(16)
+  })
+
+  // Feature 027 T003 (FR-008, R6): the damage numbers have no tweens, so every frame branch steps
+  // them with the raw frame delta (labels in flight finish while the hero dies or the victory is collected).
+  it("steps the damage numbers with the raw delta while the hero dies", () => {
+    const scene = createEffectsProbe()
+    scene.dyingRemainingMs = 500
+
+    scene.update(0, 16)
+
+    expect(scene.damageNumbers.update).toHaveBeenCalledTimes(1)
+    expect(scene.damageNumbers.update).toHaveBeenCalledWith(16)
+  })
+
+  it("steps the damage numbers with the raw delta while the victory is collected", () => {
+    const scene = createEffectsProbe()
+    scene.victoryCollector.isCollecting = true
+
+    scene.update(0, 16)
+
+    expect(scene.damageNumbers.update).toHaveBeenCalledTimes(1)
+    expect(scene.damageNumbers.update).toHaveBeenCalledWith(16)
+  })
+
+  // Feature 027 T004: the endings clear() the skill; shutdown still destroys it (frees its pools).
+  it("destroys the special skills on shutdown", () => {
+    const scene = createEffectsProbe()
+    const specialSkills = { destroy: vi.fn() }
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined, specialSkills })
+
+    scene.shutdown()
+
+    expect(specialSkills.destroy).toHaveBeenCalledTimes(1)
   })
 
   it("clears the sword slashes on shutdown", () => {

@@ -15,7 +15,18 @@ import { ATLAS_MAX_SIZE, WEBP_OPTIONS } from "../../../scripts/hero-art/config.t
 const PACK_FOLDER = "craftpix-net-840730-free-animated-explosion-sprite-pack"
 const ARCHER_PACK_FOLDER = "craftpix-341176-archer-chibi-2d-game-sprites"
 const BLOOD_PACK_FOLDER = "craftpix-net-538115-blood-splash-sprite-effects-asset-pack"
+const BUFF_PACK_FOLDER = "craftpix-net-207889-magic-buff-effects-pack-for-top-down-games"
 const SLASH_PACK_FOLDER = "craftpix-net-837255-free-magic-slash-effects-asset-pack"
+// feature 027: the earth magic pack (ground hit, earth spike)
+const EARTH_PACK_FOLDER = "craftpix-net-153715-fire-and-earth-magic-sprites-for-top-down-games"
+
+const numbered = (prefix: string, count: number, suffix = ".png"): string[] =>
+  Array.from({ length: count }, (_unused, index) => `${prefix}${index + 1}${suffix}`)
+const padded = (prefix: string, count: number): string[] =>
+  Array.from(
+    { length: count },
+    (_unused, index) => `${prefix}${String(index + 1).padStart(2, "0")}.png`
+  )
 
 function everyPath(packsDir: string): Set<string> {
   const paths = new Set<string>()
@@ -29,8 +40,8 @@ function everyPath(packsDir: string): Set<string> {
 }
 
 describe("EFFECTS", () => {
-  // feature 023: slash effect
-  it("has exactly the lightning, arrow, blood and slash entries", () => {
+  // feature 023: slash effect; feature 027: voidBlast, groundHit, earthSpike
+  it("has exactly the lightning, arrow, blood, slash and feature 027 entries", () => {
     expect(EFFECTS).toEqual([
       {
         key: "lightning",
@@ -80,8 +91,36 @@ describe("EFFECTS", () => {
         ],
         scale: 0.5,
       },
+      {
+        key: "voidBlast",
+        packFolder: PACK_FOLDER,
+        frameDir: "PNG/Explosion_5",
+        frames: numbered("Explosion_", 10),
+        scale: 0.5,
+      },
+      {
+        key: "groundHit",
+        packFolder: EARTH_PACK_FOLDER,
+        frameDir: "Ground Hit/PNG",
+        frames: padded("Ground Hit_Frame_", 8),
+        scale: 0.35,
+      },
+      {
+        key: "earthSpike",
+        packFolder: EARTH_PACK_FOLDER,
+        frameDir: "Earth Spike/PNG",
+        frames: padded("Earth Spike_Frame_", 12),
+        scale: 0.16,
+      },
+      {
+        key: "manaShield",
+        packFolder: BUFF_PACK_FOLDER,
+        frameDir: "Mana Recovery/PNG",
+        frames: padded("Mana Recovery_Frame_", 12),
+        scale: 0.2,
+      },
     ])
-    expect(EFFECTS).toHaveLength(4)
+    expect(EFFECTS).toHaveLength(8)
   })
 
   it("has unique keys, at least one frame and a positive scale per effect", () => {
@@ -95,7 +134,8 @@ describe("EFFECTS", () => {
 
   it("exposes the output folder, the budget and the shared atlas options", () => {
     expect(EFFECTS_OUTPUT_DIR).toBe("src/assets/effects")
-    expect(EFFECTS_BUDGET_BYTES).toBe(262_144)
+    // feature 027: the budget doubles for the three new effects
+    expect(EFFECTS_BUDGET_BYTES).toBe(524_288)
     expect(ATLAS_MAX_SIZE).toBe(2048)
     expect(WEBP_OPTIONS.quality).toBe(90)
   })
@@ -108,6 +148,7 @@ describe("effectFrameName", () => {
     expect(effectFrameName("arrow", 0)).toBe("arrow/0")
     expect(effectFrameName("blood", 7)).toBe("blood/7")
     expect(effectFrameName("slash", 11)).toBe("slash/11")
+    expect(effectFrameName("earthSpike", 11)).toBe("earthSpike/11")
   })
 })
 
@@ -169,7 +210,50 @@ describe("checkEffectInputs", () => {
       `Missing pack folder: /packs/${ARCHER_PACK_FOLDER}`,
       `Missing pack folder: /packs/${BLOOD_PACK_FOLDER}`,
       `Missing pack folder: /packs/${SLASH_PACK_FOLDER}`,
+      `Missing pack folder: /packs/${EARTH_PACK_FOLDER}`,
+      `Missing pack folder: /packs/${BUFF_PACK_FOLDER}`,
     ])
+  })
+
+  it("reports the missing 153715 pack folder once, although two effects read it", () => {
+    const paths = everyPath("/packs")
+    for (const path of [...paths]) {
+      if (path.includes(EARTH_PACK_FOLDER)) paths.delete(path)
+    }
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.split("\n")).toEqual([`Missing pack folder: /packs/${EARTH_PACK_FOLDER}`])
+  })
+
+  it("lists the frame paths of the three feature 027 effects in numeric order", () => {
+    const paths = everyPath("/packs")
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.framePaths.voidBlast).toHaveLength(10)
+    expect(result.framePaths.voidBlast[1]).toBe(
+      `/packs/${PACK_FOLDER}/PNG/Explosion_5/Explosion_2.png`
+    )
+    expect(result.framePaths.voidBlast[9]).toBe(
+      `/packs/${PACK_FOLDER}/PNG/Explosion_5/Explosion_10.png`
+    )
+    expect(result.framePaths.groundHit).toHaveLength(8)
+    expect(result.framePaths.earthSpike).toHaveLength(12)
+    expect(result.framePaths.earthSpike[11]).toBe(
+      `/packs/${EARTH_PACK_FOLDER}/Earth Spike/PNG/Earth Spike_Frame_12.png`
+    )
+  })
+
+  it("lists the 12 manaShield frame paths in order", () => {
+    const paths = everyPath("/packs")
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => paths.has(p))
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.framePaths.manaShield).toHaveLength(12)
+    expect(result.framePaths.manaShield[11]).toBe(
+      `/packs/${BUFF_PACK_FOLDER}/Mana Recovery/PNG/Mana Recovery_Frame_12.png`
+    )
   })
 
   it("reports only the slash pack folder, once, when just that pack is missing", () => {
