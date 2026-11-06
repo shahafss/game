@@ -12,11 +12,13 @@ import { useRunSession } from "@/composables/useRunSession"
 import { installGameplaySync } from "@/composables/useGameplaySync"
 import { installRunSync } from "@/composables/useRunSync"
 import { installAuth, useAuth } from "@/composables/useAuth"
+import { useAdmin } from "@/composables/useAdmin"
 import { useGameState } from "@/composables/useGameState"
 import { installLobbyRefresh } from "@/composables/useLobbyRefresh"
 import { installConnection } from "@/composables/useConnection"
 import { ConnectionRequiredScreen } from "@/components/meta/ConnectionRequiredScreen"
 import { AccountView } from "@/components/meta/AccountView"
+import { AdminView } from "@/components/meta/AdminView"
 import { SessionEndedScreen } from "@/components/meta/SessionEndedScreen"
 import { GuestReminder } from "@/components/meta/GuestReminder"
 import { RunElsewhereNotice } from "@/components/meta/RunElsewhereNotice"
@@ -45,6 +47,7 @@ const App = defineComponent({
 
     const { inRun, sessionEnded } = useRunSession()
     const { ready, status, available, endedReason, accountViewOpen, closeAccountView } = useAuth()
+    const { adminViewOpen, closeAdminView } = useAdmin()
     const game = useGameState()
 
     // The gate (FR-016) stands in for the lobby until auth is ready and the player's state has
@@ -78,9 +81,12 @@ const App = defineComponent({
     )
     onUnmounted(stopWatchingAuthReady)
 
-    // Starting a run closes the account view (FR-026)
+    // Starting a run closes the account view (FR-026) and the admin panel (feature 024)
     const stopWatchingRun = watch(inRun, (running) => {
-      if (running) closeAccountView()
+      if (running) {
+        closeAccountView()
+        closeAdminView()
+      }
     })
     onUnmounted(stopWatchingRun)
 
@@ -113,6 +119,9 @@ const App = defineComponent({
 
         {/* Account screen — a full-screen layer above the lobby, never inside NavigationShell */}
         {!inRun.value && accountViewOpen.value && <AccountView />}
+
+        {/* Admin panel (feature 024) — a full-screen layer of its own; opening it closes the account view */}
+        {!inRun.value && adminViewOpen.value && <AdminView />}
 
         {/* View-only banner while a run is on another device — above every lobby view, account screen included */}
         {!inRun.value && !gateShown.value && <RunElsewhereNotice />}

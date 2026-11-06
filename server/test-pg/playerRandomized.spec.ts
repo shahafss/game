@@ -91,6 +91,11 @@ const HIGH_LIMITS: AccountLimits = {
   runEnd: lifted(ACCOUNT_RATE_LIMITS.runEnd),
   runAbandon: lifted(ACCOUNT_RATE_LIMITS.runAbandon),
   runResume: lifted(ACCOUNT_RATE_LIMITS.runResume),
+  // feature 024 admin limits
+  adminStatus: lifted(ACCOUNT_RATE_LIMITS.adminStatus),
+  adminFind: lifted(ACCOUNT_RATE_LIMITS.adminFind),
+  adminChange: lifted(ACCOUNT_RATE_LIMITS.adminChange),
+  adminHistory: lifted(ACCOUNT_RATE_LIMITS.adminHistory),
 }
 
 // The wire shape of an action, with the free-text fields typed as strings so a test can send

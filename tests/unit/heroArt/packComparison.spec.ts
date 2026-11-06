@@ -6,7 +6,8 @@ import sharp from "sharp"
 import type {
   CharacterId,
   GearCharacterId,
-  HeroClip,
+  BaseClip,
+  ClipData,
   HeroId,
   HeroRigFile,
   PackId,
@@ -67,7 +68,7 @@ const MIN_IOU = 0.95
 const MAX_COLOUR_DIFFERENCE = 12
 const SAMPLE_FRACTIONS = [0, 1 / 3, 2 / 3, 0.9]
 const PACK_FRAME_MS = 1000 / 30
-const CLIPS: readonly HeroClip[] = ["Idle", "IdleBlinking", "Walk", "Run", "Died"]
+const CLIPS: readonly BaseClip[] = ["Idle", "IdleBlinking", "Walk", "Run", "Died"]
 const ASSET_DIR = join(import.meta.dirname, "../../../src/assets/heroes")
 
 // The characters swapped onto each hero's table: the same pack's other characters that share
@@ -281,7 +282,7 @@ function packFiles(character: CharacterId, animation: string): string[] {
 // baked frame (just before or just after it) whose time is closest to a pack frame, so the two
 // frames compared are as near in time as possible. Returns the pack frame index too.
 function pickFrames(
-  clip: HeroRigFile["clips"][HeroClip],
+  clip: ClipData,
   fraction: number,
   packCount: number
 ): { frame: number; packIndex: number } {
@@ -309,7 +310,7 @@ async function tablePlacements(
   rig: HeroRigFile,
   parts: PartsFile,
   look: CharacterId,
-  clip: HeroClip,
+  clip: BaseClip,
   frame: number
 ): Promise<Placed[]> {
   const data = rig.clips[clip]
@@ -442,9 +443,8 @@ describe.skipIf(!PACKS_DIR)("hero art vs the packs' own frames (local, HERO_PACK
       it(`${hero} table with ${look}: ${kind} match the pack's renders`, async () => {
         const rig = readJson<HeroRigFile>(`${hero}.rig.json`)
         // The hero's own Spriter rig, for the Died samples
-        const entity = parseScml(
-          readFileSync(scmlPath(PACKS_DIR, BASE_LOOK_OF_HERO[hero]), "utf8")
-        ).entities[0]
+        const entity = parseScml(readFileSync(scmlPath(PACKS_DIR, BASE_LOOK_OF_HERO[hero]), "utf8"))
+          .entities[0]
         expect(rig.baseLook).toBe(BASE_LOOK_OF_HERO[hero])
         expect(rig.pack).toBe(packOfCharacter(look))
         const worst = { iou: 1, colourDifference: 0 }

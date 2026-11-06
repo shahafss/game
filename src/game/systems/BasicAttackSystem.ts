@@ -40,6 +40,11 @@ export interface BasicAttackContext {
   slashes?: SwordSlashEffects
   /** Forwarded to the sword strategy: the blood splash on a hit (feature 023). */
   hitSparks?: HitSplashEffects
+  /**
+   * True while basic attacks must not start (feature 027: the Arrow Storm's bow is out of the
+   * Archer's hands). The cooldown still fills, up to one attack's worth.
+   */
+  isSuppressed?: () => boolean
 }
 
 /**
@@ -63,6 +68,8 @@ export class BasicAttackSystem {
   private readonly weaponType: WeaponType
   private cooldownAccMs = 0
   private disabled = false
+  /** Whether the last update was suppressed: the first suppressed one cancels queued shots. */
+  private wasSuppressed = false
   private readonly isDisabledFn = (): boolean => this.disabled
 
   constructor(weaponInfo: EquippedWeaponInfo, ctx: BasicAttackContext) {
@@ -87,6 +94,17 @@ export class BasicAttackSystem {
     const { player } = this.ctx
     this.cooldownAccMs += deltaMs
     const effective = this.stats.cooldownMs / Math.max(0.1, player.attackSpeed)
+
+    const suppressed = this.ctx.isSuppressed?.() ?? false
+    if (suppressed) {
+      // A bow shot queued just before the suppression would otherwise fire while the bow is out.
+      if (!this.wasSuppressed) this.cancelPending()
+      this.wasSuppressed = true
+      if (this.cooldownAccMs > effective) this.cooldownAccMs = effective
+      return
+    }
+    this.wasSuppressed = false
+
     if (this.cooldownAccMs < effective) return
 
     this.cooldownAccMs -= effective

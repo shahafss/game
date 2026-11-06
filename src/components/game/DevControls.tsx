@@ -2,7 +2,11 @@ import { computed, defineComponent, ref } from "vue"
 import type { PropType } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
+import { nanoid } from "nanoid"
 import { ENEMY_CAP } from "@/data/crowd.config"
+import { createItem } from "@/data/itemFactory"
+import { LOOT_SHOWCASE_GEAR_BASE_ID, lootShowcaseSlots } from "@/data/lootShowcase.rules"
+import { toItemId } from "@/types/ids"
 import { REGULAR_ARCHETYPES } from "@/data/enemies.config"
 import type { RegularArchetype } from "@/data/enemies.config"
 import { DEBUG_SPEEDS, minuteJumpTarget, nextBossJumpTarget } from "@/data/stageClock.rules"
@@ -110,6 +114,28 @@ export const DevControls = defineComponent({
       bridge.emit("cmd:debug-feature-override", { archetype: null })
     }
 
+    // Feature 025 T029: one drop of every look around the hero, to judge the ground art and aura.
+    const spawnShowcase = (): void => {
+      if (paused.value) return
+      for (const slot of lootShowcaseSlots()) {
+        if (slot.kind === "gear") {
+          const item = createItem({
+            id: toItemId(nanoid(10)),
+            baseId: LOOT_SHOWCASE_GEAR_BASE_ID,
+            rarity: slot.rarity,
+          })
+          bridge.emit("cmd:debug-spawn-loot", { kind: "gear", dx: slot.dx, dy: slot.dy, item })
+        } else {
+          bridge.emit("cmd:debug-spawn-loot", {
+            kind: "material",
+            dx: slot.dx,
+            dy: slot.dy,
+            material: slot.material,
+          })
+        }
+      }
+    }
+
     const makeInvulnerable = (): void => {
       invulnerable.value = true
       bridge.emit("cmd:debug-invulnerable", {})
@@ -172,6 +198,15 @@ export const DevControls = defineComponent({
               onClick={spawnCrowd}
             >
               Spawn crowd
+            </button>
+            <button
+              type="button"
+              class={buttonStyle}
+              data-testid="dev-spawn-showcase"
+              disabled={paused.value}
+              onClick={spawnShowcase}
+            >
+              Loot showcase
             </button>
             <button
               type="button"

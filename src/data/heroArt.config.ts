@@ -1,8 +1,23 @@
 // Hero art tuning values (feature 017, research R15). Prototype defaults, decided by eye.
-import type { HeroClip, RigSlot, WeaponArmPose, WeaponArt, WeaponArtId } from "@/types/heroArt"
+import type {
+  HeroClip,
+  RigSlot,
+  SkillClip,
+  WeaponArmPose,
+  WeaponArt,
+  WeaponArtId,
+} from "@/types/heroArt"
 
 // The clip played while the hero moves (Walk or Run).
 export const LOCOMOTION_CLIP: HeroClip = "Walk"
+
+// Whether the weapon arm and hand keep their Idle pose during a skill clip (feature 027). The jumps
+// hold the weapon like any locomotion clip; Throwing swings the arm itself, so it is not held.
+export const SKILL_CLIP_HOLDS_WEAPON_ARM: Record<SkillClip, boolean> = {
+  Throwing: false,
+  JumpStart: true,
+  JumpLoop: true,
+}
 
 // Side of the square weapon PNGs (dex_sword, dex_bow, dex_staff).
 export const WEAPON_IMAGE_PX = 256

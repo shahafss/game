@@ -8,7 +8,16 @@ vi.mock("@/composables/useAuth", async () =>
   (await import("../../helpers/authStateMock")).authModuleMock()
 )
 
+// Feature 024 T008: the Account screen asks the server whether the account is an admin.
+vi.mock("@/api/admin", () => ({
+  getAdminStatus: vi.fn(),
+  findPlayer: vi.fn(),
+  getAdminHistory: vi.fn(),
+}))
+
+import * as adminApi from "@/api/admin"
 import { AccountView } from "@/components/meta/AccountView"
+import { resetAdmin, useAdmin } from "@/composables/useAdmin"
 
 const GUEST_NOTICE =
   "Your progress is saved to your account. Until you add an email, it can only be used on this device."
@@ -38,6 +47,9 @@ const mountView = (): VueWrapper => {
 
 beforeEach(() => {
   resetAuthMock()
+  vi.mocked(adminApi.getAdminStatus).mockReset()
+  vi.mocked(adminApi.getAdminStatus).mockResolvedValue({ ok: true, data: { isAdmin: false } })
+  resetAdmin()
 })
 
 afterEach(() => {
@@ -1286,5 +1298,85 @@ describe("AccountView delete account (US9)", () => {
     await openDialog(wrapper)
 
     expect(wrapper.get('[data-testid="delete-password"]').attributes("maxlength")).toBe("128")
+  })
+})
+
+// Feature 024 T008 (contracts/admin-ui.md "Entry"): the "Admin panel" button.
+describe("AccountView admin entry", () => {
+  const signInAs = (account: AccountDto): void => {
+    authMock.status.value = account.kind
+    authMock.account.value = account
+  }
+
+  it("asks the server for the admin status on mount when a session exists", async () => {
+    signInAs(emailAccount)
+    mountView()
+    await flushPromises()
+
+    expect(adminApi.getAdminStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks nothing without a session", async () => {
+    authMock.status.value = "none"
+    mountView()
+    await flushPromises()
+
+    expect(adminApi.getAdminStatus).not.toHaveBeenCalled()
+  })
+
+  it("asks nothing while the device is offline", async () => {
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false)
+    try {
+      signInAs(emailAccount)
+      mountView()
+      await flushPromises()
+
+      expect(adminApi.getAdminStatus).not.toHaveBeenCalled()
+    } finally {
+      onLine.mockRestore()
+    }
+  })
+
+  it("shows no admin entry for a normal account", async () => {
+    signInAs(emailAccount)
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="admin-entry"]').exists()).toBe(false)
+  })
+
+  it("shows no admin entry when the status call fails", async () => {
+    vi.mocked(adminApi.getAdminStatus).mockResolvedValue({
+      ok: false,
+      error: { kind: "unreachable" },
+    })
+    signInAs(emailAccount)
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="admin-entry"]').exists()).toBe(false)
+  })
+
+  it("shows the 'Admin panel' button to an admin", async () => {
+    vi.mocked(adminApi.getAdminStatus).mockResolvedValue({ ok: true, data: { isAdmin: true } })
+    signInAs(emailAccount)
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="admin-entry"]').text()).toBe("Admin panel")
+  })
+
+  it("closes the Account screen and opens the panel when the button is tapped", async () => {
+    vi.mocked(adminApi.getAdminStatus).mockResolvedValue({ ok: true, data: { isAdmin: true } })
+    signInAs(emailAccount)
+    authMock.accountViewOpen.value = true
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="admin-entry"]').trigger("click")
+
+    expect(authMock.closeAccountView).toHaveBeenCalledTimes(1)
+    expect(authMock.accountViewOpen.value).toBe(false)
+    expect(useAdmin().adminViewOpen.value).toBe(true)
   })
 })

@@ -10,6 +10,13 @@ import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
 const getPlayerStateMock = vi.hoisted(() => vi.fn())
 vi.mock("@/api/player", () => ({ getPlayerState: getPlayerStateMock, sendAction: vi.fn() }))
 
+// Feature 024 T008: the Account screen and the admin panel call the admin API.
+vi.mock("@/api/admin", () => ({
+  getAdminStatus: vi.fn(async () => ({ ok: true, data: { isAdmin: true } })),
+  findPlayer: vi.fn(),
+  getAdminHistory: vi.fn(),
+}))
+
 vi.mock("@/composables/useAuth", async () =>
   (await import("../../helpers/authStateMock")).authModuleMock()
 )
@@ -31,6 +38,7 @@ vi.mock("@/components/meta/GuestReminder", () => ({
 }))
 
 import App from "@/App"
+import { resetAdmin, useAdmin } from "@/composables/useAdmin"
 import { useRunSession } from "@/composables/useRunSession"
 
 let mountedWrapper: VueWrapper | null = null
@@ -38,6 +46,7 @@ let mountedWrapper: VueWrapper | null = null
 beforeEach(() => {
   resetAuthMock()
   useRunSession().endRun()
+  resetAdmin()
   useConnection().reportResult({ ok: true, data: {} })
   getPlayerStateMock.mockReset()
   getPlayerStateMock.mockResolvedValue({ ok: true, data: buildPlayerStateDto({ gold: 12 }) })
@@ -191,6 +200,47 @@ describe("App auth layers", () => {
     expect(authMock.closeAccountView).toHaveBeenCalledTimes(1)
     expect(authMock.accountViewOpen.value).toBe(false)
     expect(mountedWrapper.find('[data-testid="account-view"]').exists()).toBe(false)
+  })
+})
+
+// Feature 024 T008 (contracts/admin-ui.md "Entry"): the admin panel is a layer of its own.
+describe("App admin panel layer", () => {
+  const openPanel = async (): Promise<void> => {
+    await useAdmin().refreshStatus()
+    useAdmin().openAdminView()
+    await nextTick()
+  }
+
+  it("renders no admin panel until it is opened", async () => {
+    mountedWrapper = mount(App)
+    await flushPromises()
+
+    expect(mountedWrapper.find('[data-testid="admin-view"]').exists()).toBe(false)
+  })
+
+  it("renders the admin panel at the App level, outside the NavigationShell", async () => {
+    authMock.status.value = "email"
+    mountedWrapper = mount(App)
+    await flushPromises()
+
+    await openPanel()
+
+    const panel = mountedWrapper.get('[data-testid="admin-view"]')
+    expect(panel.element.closest('[data-testid="navigation-shell"]')).toBeNull()
+  })
+
+  it("renders no admin panel during a run, and starting a run closes it", async () => {
+    authMock.status.value = "email"
+    mountedWrapper = mount(App)
+    await flushPromises()
+    await openPanel()
+    expect(mountedWrapper.find('[data-testid="admin-view"]').exists()).toBe(true)
+
+    useRunSession().startRun()
+    await nextTick()
+
+    expect(mountedWrapper.find('[data-testid="admin-view"]').exists()).toBe(false)
+    expect(useAdmin().adminViewOpen.value).toBe(false)
   })
 })
 

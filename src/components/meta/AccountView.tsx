@@ -3,8 +3,10 @@ import { css } from "@emotion/css"
 import { AccountCredentialsForm } from "@/components/meta/AccountCredentialsForm"
 import { AuthError } from "@/components/meta/AuthError"
 import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
+import { ADMIN_TEXTS } from "@/data/adminMessages"
 import { GUEST_LEAVE_WARNING, GUEST_NOTICE } from "@/data/authMessages"
 import { PASSWORD_MAX_LENGTH } from "@/data/authValidation"
+import { useAdmin } from "@/composables/useAdmin"
 import { useAuth } from "@/composables/useAuth"
 import { inputStyle, labelStyle } from "@/components/meta/authFormStyles"
 import {
@@ -53,6 +55,14 @@ export const AccountView = defineComponent({
       clearError,
     } = useAuth()
 
+    // The "Admin panel" button shows only for an admin (feature 024, FR-003). A failed check leaves
+    // the button hidden. The tap closes this screen first, so one full-screen layer is open.
+    const { isAdmin, refreshStatus, openAdminView } = useAdmin()
+    const openAdminPanel = (): void => {
+      closeAccountView()
+      openAdminView()
+    }
+
     // The verification state may have changed (the player opened the link on another device).
     // Checks run in the background: a failure is ignored and never overlaps a running check.
     let checkInFlight = false
@@ -67,6 +77,7 @@ export const AccountView = defineComponent({
     }
     onMounted(() => {
       if (status.value !== "none") checkAccount()
+      if (status.value !== "none" && isOnline()) void refreshStatus()
     })
 
     // FR-015a: while the email is unverified, the screen re-checks every few seconds.
@@ -476,6 +487,16 @@ export const AccountView = defineComponent({
               data-testid="account-delete"
             >
               Delete account
+            </button>
+          )}
+          {isAdmin.value && (
+            <button
+              type="button"
+              class={primaryButtonStyle}
+              onClick={openAdminPanel}
+              data-testid="admin-entry"
+            >
+              {ADMIN_TEXTS.entry}
             </button>
           )}
           <button

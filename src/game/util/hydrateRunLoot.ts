@@ -1,5 +1,6 @@
 import type { ChestIdentity, GearDropIdentity, LootSnapshot } from "@/types/save"
 import type { Item } from "@/types/item"
+import type { MaterialId } from "@/types/material"
 
 /** The systems that re-create saved loot; narrow so tests can pass plain stubs. */
 export interface RunLootTargets {
@@ -8,6 +9,12 @@ export interface RunLootTargets {
     spawnDropFromSave(x: number, y: number, item: Item, identity: GearDropIdentity): void
     spawnStoneDropFromSave(x: number, y: number, identity: GearDropIdentity): void
     spawnScrollDropFromSave(x: number, y: number, identity: GearDropIdentity): void
+    spawnSpilledMaterialFromSave(
+      x: number,
+      y: number,
+      material: MaterialId,
+      identity: GearDropIdentity
+    ): void
   }
   bossDir: { spawnChest(x: number, y: number, identity: ChestIdentity): void }
 }
@@ -40,10 +47,18 @@ export const hydrateRunLoot = (
         stageTimeMs: loot.stageTimeMs,
       })
     } else if (loot.type === "scroll") {
-      // A scroll drop has no item and no rank: the rank comes from the index when it is picked up.
+      // A scroll drop has no item and no saved rank: it is recomputed from the index at spawn.
       gearDrops.spawnScrollDropFromSave(loot.x, loot.y, {
         dropKind: "scroll",
         dropIndex: loot.dropIndex,
+        stageTimeMs: loot.stageTimeMs,
+      })
+    } else if (loot.type === "spilledMaterial") {
+      // A chest's stone or scroll: shown again on the ground (pulled when the hero is in range),
+      // granting nothing (the chest report already did).
+      gearDrops.spawnSpilledMaterialFromSave(loot.x, loot.y, loot.material, {
+        dropKind: "chestSpill",
+        dropIndex: loot.chestIndex,
         stageTimeMs: loot.stageTimeMs,
       })
     } else if (loot.type === "chest") {

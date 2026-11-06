@@ -41,6 +41,10 @@ const API_ERROR_CODES: Record<ApiErrorCode, true> = {
   STAGE_LOCKED: true,
   MAX_LEVEL: true,
   INVALID_ACTION: true,
+  ADMIN_ONLY: true,
+  PLAYER_NOT_FOUND: true,
+  BALANCE_TOO_LOW: true,
+  BALANCE_TOO_HIGH: true,
 }
 
 function isApiErrorBody(value: unknown): value is ApiErrorBody {

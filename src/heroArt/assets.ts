@@ -11,7 +11,7 @@ import archerRig from "../assets/heroes/archer.rig.json?url"
 import mageRig from "../assets/heroes/mage.rig.json?url"
 import partsJson from "../assets/heroes/parts.json?url"
 // The held weapons are the game's own item art (research R17)
-import { ITEM_IMAGES } from "../assets/items"
+import { WEAPON_IMAGES } from "../assets/items"
 import type { HeroId, WeaponArtId } from "@/types/heroArt"
 
 export const HERO_ART_URLS = {
@@ -23,9 +23,9 @@ export const HERO_ART_URLS = {
   // Every character's part placements (research R19.2)
   parts: partsJson,
   weapons: {
-    sword: ITEM_IMAGES.dex_sword,
-    bow: ITEM_IMAGES.dex_bow,
-    staff: ITEM_IMAGES.dex_staff,
+    sword: WEAPON_IMAGES.dex_sword,
+    bow: WEAPON_IMAGES.dex_bow,
+    staff: WEAPON_IMAGES.dex_staff,
   },
 } as const satisfies {
   runAtlasImage: string

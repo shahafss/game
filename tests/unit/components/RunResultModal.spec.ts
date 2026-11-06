@@ -381,6 +381,27 @@ describe("RunResultModal lists the run's loot", () => {
     expect(groups[0].text()).toContain("Max HP")
   })
 
+  // feature 026 (FR-016): the same +N after the name as the pause list.
+  it("shows +2 after the name of a level-2 item tile and nothing for level 0", async () => {
+    const plain = makeItems(1)[0]
+    const upgraded = createItem({
+      id: toItemId(nanoid(10)),
+      baseId: Object.keys(ITEM_CATALOG)[1],
+      rarity: "rare",
+      level: 2,
+    })
+    const wrapper = await mountModal()
+
+    publishSaved({ loot: { items: [plain, upgraded], gold: 0, diamonds: 0, materials: {} } })
+    await nextTick()
+
+    const names = wrapper.findAll('[data-testid="run-result-item-name"]').map((name) => name.text())
+    expect(names).toEqual([
+      plain.baseId.replace(/_/g, " "),
+      `${upgraded.baseId.replace(/_/g, " ")} +2`,
+    ])
+  })
+
   it("shows no item grid when the run collected no items", async () => {
     const wrapper = await mountModal()
 
@@ -454,6 +475,34 @@ describe("RunResultModal shows the upgrade scrolls by rank", () => {
     const html = wrapper.html()
     const positions = SCROLL_TESTIDS.map((testId) => html.indexOf(`data-testid="${testId}"`))
     expect([...positions].sort((first, second) => first - second)).toEqual(positions)
+  })
+
+  // Feature 025 T028 (user's play-test): gold, diamonds, up to four scroll ranks and two stones are
+  // up to eight chips of 6.9 rem; on a phone a row that does not wrap is centred and clipped on both
+  // sides, so the scrolls and stones were cut off. The row must wrap.
+  it("lets the currency and material chips wrap instead of clipping them", async () => {
+    const wrapper = await mountModal()
+
+    publishSaved({
+      loot: {
+        items: [],
+        gold: 5,
+        diamonds: 1,
+        materials: { scroll_low: 1, enhancement_stone: 1, purity_stone: 1 },
+      },
+    })
+    await nextTick()
+
+    const row = wrapper.get('[data-testid="run-result-currency-row"]')
+    expect(row.find('[data-testid="result-scroll-low"]').exists()).toBe(true)
+    // jsdom does not compute emotion's rules, so the class's own rule is read from the style sheets.
+    const className = row.classes().find((name) => name.startsWith("css-")) ?? ""
+    const ruleText = Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .map((rule) => rule.cssText)
+      .filter((text) => text.includes(`.${className}`))
+      .join(" ")
+    expect(ruleText).toContain("flex-wrap: wrap")
   })
 
   it("shows no scroll line when none was earned", async () => {

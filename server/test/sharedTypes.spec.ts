@@ -88,8 +88,9 @@ describe("shared client types", () => {
     expectTypeOf<ApiErrorDetails>().toEqualTypeOf<
       ApiErrorDetailsByCode[keyof ApiErrorDetailsByCode]
     >()
+    // Feature 024 adds BALANCE_TOO_LOW/HIGH details.
     expectTypeOf<keyof ApiErrorDetailsByCode>().toEqualTypeOf<
-      "RUN_ACTIVE" | "RUN_NOT_RESUMABLE" | "RUN_NOT_ACTIVE"
+      "RUN_ACTIVE" | "RUN_NOT_RESUMABLE" | "RUN_NOT_ACTIVE" | "BALANCE_TOO_LOW" | "BALANCE_TOO_HIGH"
     >()
     expectTypeOf<ApiErrorDetailsByCode["RUN_ACTIVE"]>().toEqualTypeOf<{
       runId: string

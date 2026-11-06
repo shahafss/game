@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { Inject, Injectable } from "@nestjs/common"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { apiError } from "../common/api-error"
@@ -6,8 +7,10 @@ import type { Clock } from "../common/clock"
 import { DB } from "../db/db.module"
 import type { Database } from "../db/db.module"
 import { items, playerMaterials, playerStates, runClaims, runs } from "../db/schema"
+import type { LedgerReason } from "../db/schema"
 import { LedgerService } from "./ledger.service"
 import { DEFAULT_HERO_ID, heroLevelFromXp } from "@/data/heroes.config"
+import { createItem } from "@/data/itemFactory"
 import { availablePassivePoints } from "@/data/passiveSkills.rules"
 import type { PlayerStateDto } from "@/types/api"
 import type { ItemId } from "@/types/ids"
@@ -17,6 +20,15 @@ import type { MaterialCounts, MaterialId } from "@/types/material"
 import { DEFAULT_DIFFICULTY, DEFAULT_STAGE_ID } from "@/types/save"
 
 type ItemRow = typeof items.$inferSelect
+
+/** The common weapon base each hero of a new account starts with, already equipped. */
+export const STARTER_WEAPONS = Symbol("STARTER_WEAPONS")
+export type StarterWeapons = Readonly<Record<string, string>>
+export const DEFAULT_STARTER_WEAPONS: StarterWeapons = Object.freeze({
+  warrior: "dex_sword",
+  mage: "dex_staff",
+  archer: "dex_bow",
+})
 export type PlayerStateRow = typeof playerStates.$inferSelect
 
 export const itemRowToDto = (row: ItemRow): Item => ({
@@ -41,7 +53,8 @@ export class PlayerStateService {
   constructor(
     @Inject(DB) private readonly db: Database,
     @Inject(CLOCK) private readonly clock: Clock,
-    @Inject(LedgerService) private readonly ledger: LedgerService
+    @Inject(LedgerService) private readonly ledger: LedgerService,
+    @Inject(STARTER_WEAPONS) private readonly starterWeapons: StarterWeapons
   ) {}
 
   /**
@@ -54,6 +67,40 @@ export class PlayerStateService {
       ...this.startingValues(),
     })
     await this.ledger.record(tx, [{ accountId, reason: "account_created" }])
+    await this.grantStarterWeapons(tx, accountId, "account_created")
+  }
+
+  /**
+   * Creates each hero's common starter weapon (`DEFAULT_STARTER_WEAPONS`), equipped on that hero. New
+   * accounts pass `account_created`, so the weapons don't count as progress.
+   */
+  async grantStarterWeapons(tx: Database, accountId: string, reason: LedgerReason): Promise<void> {
+    for (const [heroId, baseId] of Object.entries(this.starterWeapons)) {
+      const item = createItem({ id: toItemId(randomUUID()), baseId, rarity: "common" })
+      await tx.insert(items).values({
+        id: item.id,
+        accountId,
+        baseId: item.baseId,
+        slot: item.slot,
+        rarity: item.rarity,
+        level: item.level,
+        investedDiamonds: item.investedDiamonds,
+        baseStats: item.baseStats,
+        weaponType: item.weaponType ?? null,
+        equippedHeroId: heroId,
+        createdAt: this.clock(),
+        source: "starter",
+      })
+      await this.ledger.record(tx, [
+        {
+          accountId,
+          reason,
+          itemId: item.id,
+          itemChange: "created",
+          details: { baseId: item.baseId, rarity: item.rarity, equippedHeroId: heroId },
+        },
+      ])
+    }
   }
 
   /**

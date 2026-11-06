@@ -16,6 +16,7 @@ import {
   LOCOMOTION_CLIP,
   NO_ARM_POSE,
   RUN_DRAW_SCALE,
+  SKILL_CLIP_HOLDS_WEAPON_ARM,
   WEAPON_ARM,
   WEAPON_ARM_POSE,
   WEAPON_ART,
@@ -34,6 +35,7 @@ import type {
   PartsFile,
   PartTransform,
   RigSlot,
+  SkillClip,
   SwingOffset,
   WeaponArt,
   WeaponArtId,
@@ -56,6 +58,9 @@ const NO_SWING: SwingOffset = { x: 0, y: 0, rotation: 0, scaleMul: 1 }
 
 // The armor glow copy mirrors these slots of the armor look: the body and both arms (R19.7).
 const ARMOR_COPY_SLOTS: readonly RigSlot[] = ["Body", "Left_Arm", "Right_Arm"]
+
+/** Skill clips already reported missing from a rig file (a stale build), so each warns once. */
+const reportedMissingClips = new Set<string>()
 
 /** Reads the atlas source scale (`meta.scale`) Phaser keeps in the texture's `customData`. */
 export const readAtlasScale = (texture: { customData: object }): number => {
@@ -113,7 +118,16 @@ export class HeroRig {
   private weaponArt: WeaponArt | null = null
 
   private facing: Facing = 1
+  /** The clip playing now: a skill clip while one runs, else the locomotion choice. */
   private clipName: HeroClip = "Idle"
+  /** The locomotion clip `setMovement` last chose (Idle or the locomotion clip). */
+  private locomotionName: HeroClip = "Idle"
+  /** The running skill clip (feature 027), or null. */
+  private skillClip: SkillClip | null = null
+  /** The skill clip that follows `skillClip` when it ends, or null for the locomotion clip. */
+  private skillThen: SkillClip | null = null
+  /** The weapon sprite is kept invisible while the Arrow Storm has thrown the bow. */
+  private weaponHidden = false
   private clipTimeMs = 0
   private dying = false
   private looksVersion = 0
@@ -272,10 +286,50 @@ export class HeroRig {
       this.parts.scaleX = nextFacing
     }
     const next: HeroClip = vx !== 0 || vy !== 0 ? LOCOMOTION_CLIP : "Idle"
-    if (next !== this.clipName) {
+    this.locomotionName = next
+    // A skill clip is not replaced; the choice is used when it ends
+    if (this.skillClip === null && next !== this.clipName) {
       this.clipName = next
       this.clipTimeMs = 0
     }
+  }
+
+  /**
+   * Plays the skill clip `first` from frame 0 over the locomotion clip (feature 027). When a
+   * non-looping `first` ends it switches to `then` (from frame 0), or back to the locomotion clip
+   * when `then` is null; a looping clip plays until `endSkillClip()`. Ignored once dying. A rig
+   * file without the clip (a stale build) does nothing and warns once in development.
+   */
+  playSkillClip(first: SkillClip, then: SkillClip | null): void {
+    if (this.dying) return
+    if (!this.hasClip(first)) return
+    this.skillClip = first
+    this.skillThen = then
+    this.clipName = first
+    this.clipTimeMs = 0
+  }
+
+  /** Back to the locomotion clip `setMovement` last chose. No-op without a skill clip. */
+  endSkillClip(): void {
+    if (this.skillClip === null) return
+    this.skillClip = null
+    this.skillThen = null
+    this.clipName = this.locomotionName
+    this.clipTimeMs = 0
+  }
+
+  /**
+   * Hides the weapon sprite (and with it its glow filter) while true, and makes the weapon point
+   * getters return false. Used while the Arrow Storm's bow is in flight.
+   */
+  setWeaponHidden(hidden: boolean): void {
+    this.weaponHidden = hidden
+    if (hidden) this.weaponSprite.setVisible(false)
+  }
+
+  /** Lifts the drawn parts by `px` game px; the Player container and its body stay. */
+  setLift(px: number): void {
+    this.parts.y = -px
   }
 
   /** The hero's current facing (1 = as drawn, facing right; -1 = mirrored). Feature 023. */
@@ -287,6 +341,8 @@ export class HeroRig {
   playDied(): number {
     if (!this.dying) {
       this.dying = true
+      this.skillClip = null
+      this.skillThen = null
       this.clipName = "Died"
       this.clipTimeMs = 0
     }
@@ -294,8 +350,9 @@ export class HeroRig {
   }
 
   update(deltaMs: number): void {
-    const clip = this.clipOf(this.clipName)
     this.clipTimeMs += deltaMs
+    if (this.skillClip !== null) this.advanceSkillClip()
+    const clip = this.clipOf(this.clipName)
     const frame = frameAt(clip, this.clipTimeMs)
     if (!clip.loop) {
       // Died holds its last frame; keep the clock from growing without bound
@@ -325,7 +382,7 @@ export class HeroRig {
    */
   writeWeaponPoint(u: number, v: number, out: { x: number; y: number }): boolean {
     const art = this.weaponArt
-    if (art === null || !this.weaponSprite.visible) return false
+    if (art === null || this.weaponHidden || !this.weaponSprite.visible) return false
     const transform = this.weaponTransform
     const sprite = this.weaponSprite
     transform.x = sprite.x
@@ -450,7 +507,7 @@ export class HeroRig {
 
   private writeWeapon(clip: ClipData, frame: number): void {
     const art = this.weaponArt
-    if (art === null) {
+    if (art === null || this.weaponHidden) {
       this.weaponSprite.setVisible(false)
       return
     }
@@ -475,11 +532,38 @@ export class HeroRig {
   }
 
   /**
-   * The weapon arm is held still in Idle, Walk and Run (research R19.11, R19.12); Died keeps the
-   * clip's own motion.
+   * The weapon arm is held still in Idle, Walk, Run and the jumps (research R19.11, R19.12);
+   * Died and Throwing keep the clip's own motion.
    */
   private holdsArmStill(): boolean {
+    if (this.skillClip !== null) return SKILL_CLIP_HOLDS_WEAPON_ARM[this.skillClip]
     return this.clipName !== "Died"
+  }
+
+  /** Moves a finished non-looping skill clip on to its follow-up, or back to locomotion. */
+  private advanceSkillClip(): void {
+    const clip = this.clipOf(this.clipName)
+    if (clip.loop || this.clipTimeMs < clip.durationMs) return
+    const next = this.skillThen
+    if (next !== null && this.rigFile.clips[next] !== undefined) {
+      this.skillClip = next
+      this.skillThen = null
+      this.clipName = next
+      this.clipTimeMs = 0
+    } else {
+      this.endSkillClip()
+    }
+  }
+
+  /** Whether the rig file has the clip; a missing one is reported once in development. */
+  private hasClip(clipName: SkillClip): boolean {
+    if (this.rigFile.clips[clipName] !== undefined) return true
+    const key = `${this.heroId}/${clipName}`
+    if (import.meta.env.DEV && !reportedMissingClips.has(key)) {
+      reportedMissingClips.add(key)
+      console.warn(`The ${this.heroId} rig has no ${clipName} clip (stale hero-art build?)`)
+    }
+    return false
   }
 
   /** The still pose of a slot: the holding hand and its arm (with the arm pose), else none. */

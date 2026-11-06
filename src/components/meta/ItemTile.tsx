@@ -1,6 +1,6 @@
-import { computed, defineComponent, h, ref, watch, type PropType } from "vue"
+import { computed, defineComponent, ref, watch, type PropType } from "vue"
 import { css, cx } from "@emotion/css"
-import type { Item, EquipSlot } from "@/types/item"
+import type { Item } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import {
   colors,
@@ -11,74 +11,10 @@ import {
   spacing,
   transition,
 } from "@/styles/tokens"
-import { ITEM_ICONS } from "@/components/icons/items"
-import { ITEM_IMAGES } from "@/assets/items"
+import { itemIconUrl } from "@/assets/items"
+import { itemArtKey } from "@/itemArt/art"
 import { getItemClassHero } from "@/data/items.catalog"
 import { getHeroConfig } from "@/data/heroes.config"
-
-export const SlotIcon = ({ slotType }: { slotType: EquipSlot }) => {
-  const attrs = {
-    "data-slot-icon": slotType,
-    width: "22",
-    height: "22",
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": "1.5",
-    "stroke-linecap": "round" as const,
-    "stroke-linejoin": "round" as const,
-  }
-  switch (slotType) {
-    case "weapon":
-      return (
-        <svg {...attrs}>
-          <line x1="4" y1="20" x2="20" y2="4" />
-          <line x1="14" y1="10" x2="10" y2="14" />
-          <circle cx="5" cy="19" r="2" fill="currentColor" stroke="none" />
-        </svg>
-      )
-    case "armor":
-      return (
-        <svg {...attrs}>
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-        </svg>
-      )
-    case "helmet":
-      return (
-        <svg {...attrs}>
-          <path d="M4 14a8 8 0 0 1 16 0v3H4z" />
-          <line x1="4" y1="17" x2="20" y2="17" />
-          <line x1="12" y1="6" x2="12" y2="12" />
-        </svg>
-      )
-    case "gloves":
-      return (
-        <svg {...attrs}>
-          <path d="M7 21v-6l-2-3V7a1.5 1.5 0 0 1 3 0v3V4.5a1.5 1.5 0 0 1 3 0V10V4a1.5 1.5 0 0 1 3 0v6V6a1.5 1.5 0 0 1 3 0v8l-2 3v4z" />
-        </svg>
-      )
-    case "boots":
-      return (
-        <svg {...attrs}>
-          <path d="M8 3h6v9l6 3a2 2 0 0 1 1 2v3H5V3z" />
-          <line x1="8" y1="8" x2="14" y2="8" />
-        </svg>
-      )
-    case "amulet":
-      return (
-        <svg {...attrs}>
-          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-        </svg>
-      )
-    case "ring":
-      return (
-        <svg {...attrs}>
-          <circle cx="12" cy="12" r="9" />
-          <circle cx="12" cy="12" r="4" />
-        </svg>
-      )
-  }
-}
 
 /** The hero name an item of the given base matches, or undefined for an item without a class. */
 export const matchLabelFor = (baseId: string): string | undefined => {
@@ -129,13 +65,15 @@ export const ItemTile = defineComponent({
     const imgError = ref(false)
     const imgLoaded = ref(false)
 
-    watch(
-      () => props.item.baseId,
-      () => {
-        imgError.value = false
-        imgLoaded.value = false
-      }
-    )
+    // The picture of this item: base and rarity decide the look (feature 025)
+    const artKey = computed(() => itemArtKey(props.item.baseId, props.item.rarity))
+    const imgSrc = computed(() => itemIconUrl(imgError.value ? "fallback" : artKey.value))
+
+    // A changed base or rarity clears an earlier fallback
+    watch(artKey, () => {
+      imgError.value = false
+      imgLoaded.value = false
+    })
 
     const matchLabel = computed(() => matchLabelFor(props.item.baseId))
 
@@ -155,13 +93,14 @@ export const ItemTile = defineComponent({
       imgLoaded.value = true
     }
     const handleImgError = () => {
+      // The fallback is tried once; when it fails too the tile keeps it
+      if (imgError.value) return
       imgError.value = true
     }
 
     return () => {
       const pal = rarityPalette[props.item.rarity]
       const isMax = props.item.level >= MAX_ITEM_LEVEL
-      const imgSrc = ITEM_IMAGES[props.item.baseId]
       const glowActive = !props.equippedByOther && !props.locked
       const glowStep = glowActive ? getGlowStep(props.item.level)?.level : undefined
       const hasDrop = (props.item.dropOptions?.length ?? 0) > 0
@@ -201,31 +140,17 @@ export const ItemTile = defineComponent({
 
           {props.equippedByOther && <div class={otherOverlayStyle} />}
 
-          {imgSrc !== undefined && !imgError.value ? (
-            <img
-              src={imgSrc}
-              class={cx(
-                tileImgStyle(imgLoaded.value),
-                props.equippedByOther ? imgGrayscaleStyle : undefined
-              )}
-              alt=""
-              onLoad={handleImgLoad}
-              onError={handleImgError}
-            />
-          ) : (
-            <div
-              class={cx(
-                iconWrapStyle(pal.fg),
-                props.equippedByOther ? iconGrayscaleStyle : undefined
-              )}
-            >
-              {ITEM_ICONS[props.item.baseId] ? (
-                h(ITEM_ICONS[props.item.baseId])
-              ) : (
-                <SlotIcon slotType={props.item.slot} />
-              )}
-            </div>
-          )}
+          <img
+            src={imgSrc.value}
+            class={cx(
+              tileImgStyle(imgLoaded.value),
+              props.equippedByOther ? imgGrayscaleStyle : undefined
+            )}
+            alt=""
+            data-art-key={artKey.value}
+            onLoad={handleImgLoad}
+            onError={handleImgError}
+          />
         </div>
       )
     }
@@ -352,15 +277,6 @@ const classMatchInlineStyle = css({
   color: colors.gold,
 })
 
-const iconWrapStyle = (fg: string) =>
-  css({
-    color: fg,
-    opacity: 0.85,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-  })
-
 const tileOtherStyle = css({
   opacity: 0.72,
   cursor: "pointer",
@@ -387,10 +303,6 @@ const otherOverlayStyle = css({
 
 const imgGrayscaleStyle = css({
   filter: "grayscale(0.75) drop-shadow(0 4px 4px rgba(0,0,0,0.5))",
-})
-
-const iconGrayscaleStyle = css({
-  filter: "grayscale(0.75)",
 })
 
 const otherBadgeStyle = (rarityFg: string) =>

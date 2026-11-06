@@ -1,4 +1,5 @@
 // Shared with server/ (type-only, research R3). No runtime code here.
+import type { AdminCurrency } from "@/types/admin"
 import type { HeroLoadout } from "@/types/events"
 import type { StageId, ItemId } from "@/types/ids"
 import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
@@ -108,15 +109,27 @@ export type ApiErrorCode =
   | "MAX_LEVEL"
   /** well-formed, but names something that does not exist in the game data */
   | "INVALID_ACTION"
+  /** a signed-in account that is not on the admin list called an admin route (feature 024) */
+  | "ADMIN_ONLY"
+  /** the admin's target account does not exist (feature 024) */
+  | "PLAYER_NOT_FOUND"
+  /** an admin removal is larger than the player's balance (feature 024) */
+  | "BALANCE_TOO_LOW"
+  /** an admin grant would take a balance above the largest stored number (feature 024) */
+  | "BALANCE_TOO_HIGH"
 
 /** Why a run cannot be resumed (contracts/player-api.md, `RUN_NOT_RESUMABLE`). */
 export type RunNotResumableReason = "ended" | "abandoned" | "expired" | "other_device"
 
-/** The data the three codes that carry any (`details` of `ApiErrorBody`). */
+/** The data the five codes that carry any (`details` of `ApiErrorBody`). */
 export interface ApiErrorDetailsByCode {
   RUN_ACTIVE: { runId: string; sameDevice: boolean }
   RUN_NOT_RESUMABLE: { reason: RunNotResumableReason }
   RUN_NOT_ACTIVE: { reason?: RunEndReason }
+  /** feature 024 */
+  BALANCE_TOO_LOW: { currency: AdminCurrency; owned: number; requested: number }
+  /** feature 024 */
+  BALANCE_TOO_HIGH: { currency: AdminCurrency; owned: number; max: number }
 }
 
 export type ApiErrorDetails = ApiErrorDetailsByCode[keyof ApiErrorDetailsByCode]
@@ -125,7 +138,10 @@ export interface ApiErrorBody {
   code: ApiErrorCode
   message: string
   fields?: Record<string, string>
-  /** Only for `RUN_ACTIVE`, `RUN_NOT_RESUMABLE` and `RUN_NOT_ACTIVE`; see `ApiErrorDetailsByCode`. */
+  /**
+   * Only for `RUN_ACTIVE`, `RUN_NOT_RESUMABLE`, `RUN_NOT_ACTIVE`, `BALANCE_TOO_LOW` and
+   * `BALANCE_TOO_HIGH`; see `ApiErrorDetailsByCode`.
+   */
   details?: ApiErrorDetails
 }
 

@@ -68,12 +68,90 @@ export const EFFECTS: EffectDefinition[] = [
     ],
     scale: 0.5,
   },
+  // feature 027: the Void Blink blast (pack 840730) and the Titan's Cleave crack and
+  // spikes (CraftPix pack 153715)
+  {
+    key: "voidBlast",
+    packFolder: "craftpix-net-840730-free-animated-explosion-sprite-pack",
+    frameDir: "PNG/Explosion_5",
+    frames: [
+      "Explosion_1.png",
+      "Explosion_2.png",
+      "Explosion_3.png",
+      "Explosion_4.png",
+      "Explosion_5.png",
+      "Explosion_6.png",
+      "Explosion_7.png",
+      "Explosion_8.png",
+      "Explosion_9.png",
+      "Explosion_10.png",
+    ],
+    scale: 0.5,
+  },
+  {
+    key: "groundHit",
+    packFolder: "craftpix-net-153715-fire-and-earth-magic-sprites-for-top-down-games",
+    frameDir: "Ground Hit/PNG",
+    frames: [
+      "Ground Hit_Frame_01.png",
+      "Ground Hit_Frame_02.png",
+      "Ground Hit_Frame_03.png",
+      "Ground Hit_Frame_04.png",
+      "Ground Hit_Frame_05.png",
+      "Ground Hit_Frame_06.png",
+      "Ground Hit_Frame_07.png",
+      "Ground Hit_Frame_08.png",
+    ],
+    scale: 0.35,
+  },
+  {
+    key: "earthSpike",
+    packFolder: "craftpix-net-153715-fire-and-earth-magic-sprites-for-top-down-games",
+    frameDir: "Earth Spike/PNG",
+    frames: [
+      "Earth Spike_Frame_01.png",
+      "Earth Spike_Frame_02.png",
+      "Earth Spike_Frame_03.png",
+      "Earth Spike_Frame_04.png",
+      "Earth Spike_Frame_05.png",
+      "Earth Spike_Frame_06.png",
+      "Earth Spike_Frame_07.png",
+      "Earth Spike_Frame_08.png",
+      "Earth Spike_Frame_09.png",
+      "Earth Spike_Frame_10.png",
+      "Earth Spike_Frame_11.png",
+      "Earth Spike_Frame_12.png",
+    ],
+    scale: 0.16,
+  },
+  // feature 027 play-test round 2: the blink landing shield (CraftPix pack 207889, Mana Recovery)
+  {
+    key: "manaShield",
+    packFolder: "craftpix-net-207889-magic-buff-effects-pack-for-top-down-games",
+    frameDir: "Mana Recovery/PNG",
+    frames: [
+      "Mana Recovery_Frame_01.png",
+      "Mana Recovery_Frame_02.png",
+      "Mana Recovery_Frame_03.png",
+      "Mana Recovery_Frame_04.png",
+      "Mana Recovery_Frame_05.png",
+      "Mana Recovery_Frame_06.png",
+      "Mana Recovery_Frame_07.png",
+      "Mana Recovery_Frame_08.png",
+      "Mana Recovery_Frame_09.png",
+      "Mana Recovery_Frame_10.png",
+      "Mana Recovery_Frame_11.png",
+      "Mana Recovery_Frame_12.png",
+    ],
+    scale: 0.2,
+  },
 ]
 
 export const EFFECTS_OUTPUT_DIR = "src/assets/effects"
 
-// WebP bytes + gzipped JSON bytes, counted as the hero budget counts them
-export const EFFECTS_BUDGET_BYTES = 262_144
+// WebP bytes + gzipped JSON bytes, counted as the hero budget counts them. Feature 027 doubled it
+// (256 KB to 512 KB) for the three new effects; never raise it again without the user.
+export const EFFECTS_BUDGET_BYTES = 524_288
 
 // Frame `index` (0-based) of effect `key` is named `${key}/${index}` in the atlas.
 export function effectFrameName(key: string, index: number): string {

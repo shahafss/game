@@ -1,7 +1,4 @@
 import type { Difficulty } from "@/types/stages"
-import { RARITY_ENTRY_STAGE } from "@/data/gearRarity.config"
-import { newestTier } from "@/data/gearRarity.rules"
-import type { BandTier } from "@/data/gearRarity.rules"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 
 // Feature 015 T008 (research R2): enemy types and their strength. Renamed from the old
@@ -21,6 +18,12 @@ export type RegularArchetype = "grunt" | "runner" | "brute" | SpecialArchetype
  * stream never draws, so it is here and not in `RegularArchetype`.
  */
 export type EnemyArchetype = RegularArchetype | "splitterCopy" | "elite" | "boss"
+
+/**
+ * The enemies whose kill rolls materials (feature 026, FR-010): every type but the mini-boss
+ * (`elite`) and the boss, whose chests roll per slot. The splitter copy is included.
+ */
+export type KillMaterialArchetype = Exclude<EnemyArchetype, "elite" | "boss">
 
 /** Special types in start-stage order. */
 export const SPECIAL_ARCHETYPES: readonly SpecialArchetype[] = [
@@ -52,13 +55,40 @@ export const STAGE_COUNT_GROWTH = 0.04
 /** ...up to x2.5 (reached at stage 39). */
 export const STAGE_COUNT_CAP = 2.5
 /**
+ * Feature 026 T002 (FR-019, research R2): the balance tier is the gear tier the enemy HP and the
+ * combat reference hero are fitted to. It is separate from the drop bands, which can change
+ * without moving enemy toughness.
+ */
+export type BalanceTier = "common" | "uncommon" | "rare" | "epic"
+
+/** The first stage of each balance tier. */
+export const BALANCE_TIER_ENTRY_STAGE: Readonly<Record<BalanceTier, number>> = {
+  common: 1,
+  uncommon: 8,
+  rare: 15,
+  epic: 30,
+}
+
+const BALANCE_TIERS: readonly BalanceTier[] = ["common", "uncommon", "rare", "epic"]
+
+/** The highest balance tier whose entry stage is at or below the stage. */
+export const balanceTier = (stageNumber: number): BalanceTier => {
+  let newest: BalanceTier = "common"
+  for (const tier of BALANCE_TIERS) {
+    if (stageNumber >= BALANCE_TIER_ENTRY_STAGE[tier]) newest = tier
+  }
+  return newest
+}
+
+/**
  * Feature 016 T022 (research R2; FR-024, FR-026): enemy HP follows the gear. The band-geared hero
- * (a full set of the band's newest rarity at +0) jumps in power at each rarity band entry, so HP
- * grows per band and steps up at each band entry. Fitted by a search over the time-to-kill model
+ * (a full set of the balance tier's gear at +0; the balance tier table, not the drop bands of
+ * feature 026) jumps in power at each balance-tier entry, so HP grows per tier and steps up at
+ * each tier entry. Fitted by a search over the time-to-kill model
  * (`combatBalance.rules.ts`) so that hero kills the stage's grunt at 00:00 in 2.5 s +- 20% on every
  * stage. Feature 014's single 1.0372 per stage is gone.
  */
-export const BAND_HP_GROWTH: Readonly<Record<BandTier, number>> = {
+export const BAND_HP_GROWTH: Readonly<Record<BalanceTier, number>> = {
   common: 1.0835,
   uncommon: 1.011,
   rare: 1.008,
@@ -66,7 +96,7 @@ export const BAND_HP_GROWTH: Readonly<Record<BandTier, number>> = {
 }
 
 /** The HP factor on a band's entry stage, against the common band's stage 1; HP never falls at an entry. */
-export const BAND_HP_STEP: Readonly<Record<BandTier, number>> = {
+export const BAND_HP_STEP: Readonly<Record<BalanceTier, number>> = {
   common: 1,
   uncommon: 1.851,
   rare: 2.565,
@@ -133,10 +163,13 @@ export const ENEMY_TRAITS: Readonly<Record<EnemyArchetype, EnemyTraits>> = {
 export const stageCountMultiplier = (stageNumber: number): number =>
   Math.min(STAGE_COUNT_CAP, 1 + STAGE_COUNT_GROWTH * (stageNumber - 1))
 
-/** HP multiplier of the stage, unrounded: BAND_HP_STEP x BAND_HP_GROWTH^(stages into the newest tier's band). */
+/** HP multiplier of the stage, unrounded: BAND_HP_STEP x BAND_HP_GROWTH^(stages into the balance tier). */
 export const stageHpScale = (stageNumber: number): number => {
-  const tier = newestTier(stageNumber)
-  return BAND_HP_STEP[tier] * Math.pow(BAND_HP_GROWTH[tier], stageNumber - RARITY_ENTRY_STAGE[tier])
+  const tier = balanceTier(stageNumber)
+  return (
+    BAND_HP_STEP[tier] *
+    Math.pow(BAND_HP_GROWTH[tier], stageNumber - BALANCE_TIER_ENTRY_STAGE[tier])
+  )
 }
 
 /** Damage multiplier of the stage, unrounded. */

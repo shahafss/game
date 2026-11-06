@@ -10,7 +10,6 @@ export interface MaterialDefinition {
   /** Scrolls only. */
   rank?: ScrollRank
   name: string
-  icon: string
   description: string
   /** The "Used for" line of the tooltip. */
   uses: string
@@ -19,10 +18,10 @@ export interface MaterialDefinition {
 }
 
 const SCROLL_USES = "upgrading items of this rank (1 per attempt at +1–5, 2 at +6–10, 3 at +11–15)"
-const SCROLL_SOURCES =
-  "any enemy (rare) and boss chests; more on later stages, less far below your best stage"
-const STONE_SOURCES =
-  "any enemy (rare) and boss chests; more on later stages, less far below your best stage"
+// Feature 026 (user's answer at the Phase B gate): scrolls and stones drop from any enemy, no further
+// explanation.
+const SCROLL_SOURCES = "any enemy"
+const STONE_SOURCES = "any enemy"
 
 /** Display order (FR-010): Low, Medium, High, Highest, Enhancement Stone, Purity Stone. */
 export const MATERIALS: readonly MaterialDefinition[] = [
@@ -31,7 +30,6 @@ export const MATERIALS: readonly MaterialDefinition[] = [
     kind: "scroll",
     rank: "low",
     name: "Low Upgrade Scroll",
-    icon: "📜",
     description: "A plain scroll that strengthens common and uncommon items.",
     uses: `Used for: ${SCROLL_USES.replace("this rank", "common and uncommon items")}`,
     sources: `Drops from: ${SCROLL_SOURCES}`,
@@ -41,7 +39,6 @@ export const MATERIALS: readonly MaterialDefinition[] = [
     kind: "scroll",
     rank: "medium",
     name: "Medium Upgrade Scroll",
-    icon: "📜",
     description: "A fine scroll that strengthens rare items.",
     uses: `Used for: ${SCROLL_USES.replace("this rank", "rare items")}`,
     sources: `Drops from: ${SCROLL_SOURCES}`,
@@ -51,7 +48,6 @@ export const MATERIALS: readonly MaterialDefinition[] = [
     kind: "scroll",
     rank: "high",
     name: "High Upgrade Scroll",
-    icon: "📜",
     description: "A powerful scroll that strengthens epic items.",
     uses: `Used for: ${SCROLL_USES.replace("this rank", "epic items")}`,
     sources: `Drops from: ${SCROLL_SOURCES}`,
@@ -61,7 +57,6 @@ export const MATERIALS: readonly MaterialDefinition[] = [
     kind: "scroll",
     rank: "highest",
     name: "Highest Upgrade Scroll",
-    icon: "📜",
     description: "A legendary scroll that strengthens legendary items.",
     uses: `Used for: ${SCROLL_USES.replace("this rank", "legendary items")}`,
     sources: `Drops from: ${SCROLL_SOURCES}`,
@@ -70,7 +65,6 @@ export const MATERIALS: readonly MaterialDefinition[] = [
     id: "enhancement_stone",
     kind: "stone",
     name: "Enhancement Stone",
-    icon: "💎",
     description: "A stone that awakens hidden power in gear.",
     uses: "Used for: giving gear 1–3 random options",
     sources: `Drops from: ${STONE_SOURCES}`,
@@ -79,7 +73,6 @@ export const MATERIALS: readonly MaterialDefinition[] = [
     id: "purity_stone",
     kind: "stone",
     name: "Purity Stone",
-    icon: "🔮",
     description: "A clear stone that wipes an item clean.",
     uses: "Used for: removing an item's options",
     sources: `Drops from: ${STONE_SOURCES}`,

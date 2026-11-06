@@ -63,6 +63,14 @@ const ensureHaloTexture = (scene: Phaser.Scene): void => {
   graphics.destroy()
 }
 
+/** How many beams and halos an instance builds (feature 027: the Void Blink's charge bolts). */
+export interface LightningPoolSizes {
+  readonly beams: number
+  readonly halos: number
+}
+
+const DEFAULT_POOL_SIZES: LightningPoolSizes = { beams: BEAM_POOL_SIZE, halos: HALO_POOL_SIZE }
+
 export class LightningEffectSystem implements LightningEffects {
   // Each array holds every entry of its pool: slots [0, count) are playing, the rest are free.
   // Releasing swaps the entry with the last playing one (no extra lists, no allocation).
@@ -76,15 +84,15 @@ export class LightningEffectSystem implements LightningEffects {
   // Scratch point the anchors write into.
   private readonly anchorPoint = { x: 0, y: 0 }
 
-  constructor(scene: Phaser.Scene) {
+  constructor(scene: Phaser.Scene, pools: LightningPoolSizes = DEFAULT_POOL_SIZES) {
     ensureHaloTexture(scene)
 
     const firstFrame = scene.textures.getFrame(EFFECTS_ATLAS_KEY, LIGHTNING_FRAMES[0])
     this.sourceWidth = firstFrame.realWidth
     this.sourceHeight = firstFrame.realHeight
 
-    this.beams = new Array<BeamEntry>(BEAM_POOL_SIZE)
-    for (let index = 0; index < BEAM_POOL_SIZE; index++) {
+    this.beams = new Array<BeamEntry>(pools.beams)
+    for (let index = 0; index < pools.beams; index++) {
       const sprite = scene.add.sprite(0, 0, EFFECTS_ATLAS_KEY, LIGHTNING_FRAMES[0])
       sprite.setOrigin(0.5, 0)
       sprite.setDepth(BEAM_DEPTH)
@@ -103,8 +111,8 @@ export class LightningEffectSystem implements LightningEffects {
       }
     }
 
-    this.halos = new Array<HaloEntry>(HALO_POOL_SIZE)
-    for (let index = 0; index < HALO_POOL_SIZE; index++) {
+    this.halos = new Array<HaloEntry>(pools.halos)
+    for (let index = 0; index < pools.halos; index++) {
       const image = scene.add.image(0, 0, HALO_TEXTURE_KEY)
       image.setDepth(HALO_DEPTH)
       image.setActive(false)

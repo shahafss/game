@@ -12,9 +12,8 @@ import { HERO_GEAR_THEME, listItemBasesBySlot, WEAPON_TYPE_HERO } from "@/data/i
 import { BASIC_ATTACK_CONFIG } from "@/data/basicAttack.config"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { computeHeroLevelBonus, getHeroConfig, MAX_HERO_LEVEL } from "@/data/heroes.config"
-import { REGULAR_ARCHETYPES, scaleEnemyStats } from "@/data/enemies.config"
+import { REGULAR_ARCHETYPES, balanceTier, scaleEnemyStats } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
-import { newestTier } from "@/data/gearRarity.rules"
 import { getSkillDefinition } from "@/data/skills.catalog"
 import { bossTimesMs } from "@/data/stages.config"
 import type { EquipSlot } from "@/types/item"
@@ -121,7 +120,8 @@ const spendAlongOrder = (heroId: BalanceHeroId, points: number): Record<string, 
 }
 
 /**
- * The band-geared hero of a stage (FR-024): a full set of the band's newest rarity at +0, the
+ * The band-geared hero of a stage (FR-024): a full set of the stage's balance tier
+ * (`balanceTier`, not the drop bands of feature 026) at +0, the
  * given hero level, and level - 1 points spent along each class's damage order. The skill tree
  * holds the ranks of every class's fork; `heroCombatStats` counts only the hero's own.
  */
@@ -136,7 +136,7 @@ export const bandGearedPower = (stageNumber: number, level: number): HeroPower =
   return {
     level: safeLevel,
     skillTree,
-    gear: { rarity: newestTier(stageNumber), level: 0 },
+    gear: { rarity: balanceTier(stageNumber), level: 0 },
     cards: {},
   }
 }
@@ -267,6 +267,20 @@ export const heroCombatStats = (heroId: BalanceHeroId, power: HeroPower): HeroCo
     expectedHit: nonCritHit * (1 + critChance * (stats.critDmg - 1)),
     attacksPerSecond: (stats.attackSpeed * MS_PER_SECOND) / attack.cooldownMs,
   }
+}
+
+/**
+ * Mean damage of one special-skill hit (feature 027, SC-001): the hero's attack times the skill's
+ * multiplier times the mean crit factor. The multiplier replaces the weapon's, it does not stack.
+ */
+export const expectedSkillHit = (
+  heroId: BalanceHeroId,
+  power: HeroPower,
+  multiplier: number
+): number => {
+  const stats = heroStats(heroId, power)
+  const critChance = Math.min(1, Math.max(0, stats.critChance))
+  return stats.atk * multiplier * (1 + critChance * (stats.critDmg - 1))
 }
 
 /** Seconds the hero needs to kill one enemy: hp / (expected hit x attacks per second). */

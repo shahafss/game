@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type * as Phaser from "phaser"
 import { RunScene } from "@/game/scenes/RunScene"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
+import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
+import type { PauseReasons } from "@/game/systems/PauseReasons"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { createTouchWindowState } from "@/game/util/touchDamage"
 import { BOW_KICK_TIMING, DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
@@ -18,6 +20,8 @@ import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { makeTestRng } from "../../helpers/runRandomFixture"
+import { makeSystem as makeSkillSystem } from "tests/helpers/specialSkillHarness"
+import type { SpyFn } from "tests/helpers/specialSkillHarness"
 
 // feature 017: US5 death (T028, research R13 and R19.11; FR-029-FR-031). When the hero's HP reaches 0
 // the result is fixed and reported at once (as before), the world stops, and the hero plays the
@@ -66,7 +70,8 @@ type DeathProbe = {
   bolts: { update: Stub }
   abilities: { update: Stub }
   projectiles: { update: Stub }
-  specialSkills: { timeScale: number; update: Stub; disable: Stub; destroy: Stub }
+  specialSkills: { timeScale: number; update: Stub; disable: Stub; clear: Stub; destroy: Stub }
+  damageNumbers: { update: Stub }
   basicAttack: { update: Stub; disable: Stub } | null
   lightning: { update: Stub; clear: Stub } | null
   hitSparks: { update: Stub; clear: Stub } | null
@@ -76,7 +81,7 @@ type DeathProbe = {
   gearDrops: { update: Stub }
   stageDir: { stageTimeMs: number; bossesKilled: number; stop: Stub; update: Stub }
   physics: { world: { pause: Stub } }
-  scene: { pause: Stub }
+  scene: { pause: Stub; resume: Stub }
   anims: { pauseAll: Stub; resumeAll: Stub }
   tickRunCounters: Stub
   emitHpNow: Stub
@@ -85,6 +90,13 @@ type DeathProbe = {
   tickDevCombat: Stub
   update: (time: number, delta: number) => void
   endRun: (victory: boolean, died?: boolean) => void
+  groundTooltip?: { update: Stub; close: Stub }
+  onPauseTransition: () => void
+  resetAllInputs: Stub
+  createPauseReasons: () => PauseReasons
+  canClickGroundDrop: () => boolean
+  pauseReasons: PauseReasons
+  dyingRemainingMs: number
 }
 
 const buildProbe = (hp = 100): DeathProbe => {
@@ -125,7 +137,14 @@ const buildProbe = (hp = 100): DeathProbe => {
     bolts: { update: vi.fn() },
     abilities: { update: vi.fn() },
     projectiles: { update: vi.fn() },
-    specialSkills: { timeScale: 1, update: vi.fn(), disable: vi.fn(), destroy: vi.fn() },
+    specialSkills: {
+      timeScale: 1,
+      update: vi.fn(),
+      disable: vi.fn(),
+      clear: vi.fn(),
+      destroy: vi.fn(),
+    },
+    damageNumbers: { update: vi.fn() }, // feature 027: the labels step in the frame
     basicAttack: { update: vi.fn(), disable: vi.fn() },
     lightning: { update: vi.fn(), clear: vi.fn() },
     hitSparks: { update: vi.fn(), clear: vi.fn() },
@@ -135,7 +154,7 @@ const buildProbe = (hp = 100): DeathProbe => {
     gearDrops: { update: vi.fn() },
     stageDir: { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn(), update: vi.fn() },
     physics: { world: { pause: vi.fn() } },
-    scene: { pause: vi.fn() },
+    scene: { pause: vi.fn(), resume: vi.fn() },
     anims: { pauseAll: vi.fn(), resumeAll: vi.fn() },
     tickRunCounters: vi.fn(),
     emitHpNow: vi.fn(),
@@ -214,16 +233,34 @@ describe("RunScene death: the frame HP reaches 0", () => {
   // feature 017: death review (C1): an open Void Blink targeting must end with the hero's death:
   // its pointer handler would otherwise teleport the falling hero and blast enemies while the scene
   // keeps running for the Died clip, and its aura and slow motion would stay.
-  it("tears down a Void Blink that was open (destroy after disable), as the victory does", () => {
+  // feature 027: this is now clear() (not destroy()) and it runs before playDied; shutdown() still destroys.
+  it("clears the active skill after disable and before the Died clip, as the victory does", () => {
     const scene = buildProbe(0)
     const order: string[] = []
     scene.specialSkills.disable.mockImplementation(() => order.push("disable"))
-    scene.specialSkills.destroy.mockImplementation(() => order.push("destroy"))
+    scene.specialSkills.clear.mockImplementation(() => order.push("clear"))
+    scene.player.playDied.mockImplementation(() => {
+      order.push("playDied")
+      return DIED_CLIP_MS
+    })
 
     scene.update(0, FRAME_MS)
 
-    expect(scene.specialSkills.destroy).toHaveBeenCalledTimes(1)
-    expect(order).toEqual(["disable", "destroy"])
+    expect(scene.specialSkills.clear).toHaveBeenCalledTimes(1)
+    expect(scene.specialSkills.destroy).not.toHaveBeenCalled()
+    expect(order).toEqual(["disable", "clear", "playDied"])
+  })
+
+  // feature 027 (FR-026): every ending clears the skill, not only the death.
+  it("a quit and a victory clear the active skill too", () => {
+    const quit = buildProbe(100)
+    quit.endRun(false)
+    expect(quit.specialSkills.clear).toHaveBeenCalledTimes(1)
+    expect(quit.specialSkills.destroy).not.toHaveBeenCalled()
+
+    const victory = buildProbe(100)
+    victory.endRun(true)
+    expect(victory.specialSkills.clear).toHaveBeenCalledTimes(1)
   })
 
   it("pauses the enemies' sprite animations", () => {
@@ -253,6 +290,80 @@ describe("RunScene death: the frame HP reaches 0", () => {
   })
 })
 
+// feature 027 T017 (FR-026; US3 AS7): an ending in the middle of the Arrow Storm's orbit leaves no
+// thrown bow and fires no arrow after run:ended. These use the real skill system on the probe.
+describe("RunScene endings mid Arrow Storm", () => {
+  const ORBIT_MID_MS = 200 + 150 + 1000
+
+  const stormInOrbit = () => {
+    const storm = makeSkillSystem("archer")
+    storm.useSkill()
+    storm.system.update(ORBIT_MID_MS)
+    const projectile = (storm.projectilePool.acquire as () => { fire: SpyFn })()
+    const firedBefore = projectile.fire.mock.calls.length
+    expect(firedBefore).toBeGreaterThan(0)
+    expect(storm.system.isWeaponOut).toBe(true)
+    return { storm, projectile, firedBefore }
+  }
+
+  it.each([
+    ["victory", (probe: DeathProbe) => probe.endRun(true)],
+    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
+  ])("a %s mid-orbit hides the thrown bow and fires nothing after run:ended", (name, end) => {
+    const { storm, projectile, firedBefore } = stormInOrbit()
+    const probe = buildProbe(name === "death" ? 0 : 100)
+    Object.assign(probe, { specialSkills: storm.system })
+
+    end(probe)
+    storm.system.update(5000)
+
+    expect(storm.player.thrownWeapon.visible).toBe(false)
+    expect(storm.player.setWeaponHidden).toHaveBeenLastCalledWith(false)
+    expect(storm.player.endSkillClip).toHaveBeenCalled()
+    expect(storm.system.isWeaponOut).toBe(false)
+    expect(projectile.fire.mock.calls.length).toBe(firedBefore)
+  })
+})
+
+// feature 027 T020 (FR-026; US4 AS5): an ending in the middle of the Titan's Cleave jump deals no
+// damage after run:ended, and the death still plays the Died clip.
+describe("RunScene endings mid Titan's Cleave jump", () => {
+  const JUMP_MID_MS = 300
+
+  const cleaveInJump = () => {
+    const enemy = {
+      alive: true,
+      hp: 1000,
+      takeDamage: vi.fn(() => false),
+      sprite: { x: 10, y: 0, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
+      applyDamage: vi.fn(() => false),
+    }
+    const cleave = makeSkillSystem("warrior", [enemy as never])
+    cleave.useSkill()
+    cleave.system.update(JUMP_MID_MS)
+    return { cleave, enemy }
+  }
+
+  it.each([
+    ["victory", (probe: DeathProbe) => probe.endRun(true)],
+    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
+  ])("a %s mid-jump lands no hit and ends the lift and the clip", (name, end) => {
+    const { cleave, enemy } = cleaveInJump()
+    const probe = buildProbe(name === "death" ? 0 : 100)
+    Object.assign(probe, { specialSkills: cleave.system })
+
+    end(probe)
+    cleave.system.update(5000)
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(cleave.player.setLift).toHaveBeenLastCalledWith(0)
+    expect(cleave.player.endSkillClip).toHaveBeenCalled()
+    if (name === "death") expect(probe.player.playDied).toHaveBeenCalled()
+  })
+})
+
 describe("RunScene death: the dying phase", () => {
   let scene: DeathProbe
 
@@ -277,6 +388,16 @@ describe("RunScene death: the dying phase", () => {
     expect(scene.basicAttack?.update).not.toHaveBeenCalled()
     expect(scene.tickRunCounters).not.toHaveBeenCalled()
     expect(scene.emitHpNow).not.toHaveBeenCalled()
+  })
+
+  // Feature 027 T003: the damage numbers have no tweens; they step with the raw delta in this phase too.
+  it("steps the damage numbers with the raw frame delta", () => {
+    scene.damageNumbers.update.mockClear()
+
+    scene.update(0, FRAME_MS)
+
+    expect(scene.damageNumbers.update).toHaveBeenCalledTimes(1)
+    expect(scene.damageNumbers.update).toHaveBeenCalledWith(FRAME_MS)
   })
 
   it("moves the hero by nothing (a zero vector), so the rig plays the clip in place", () => {
@@ -578,5 +699,189 @@ describe("RunScene run end: the sword slashes", () => {
     scene.swordSlashes = null
 
     expect(() => scene.endRun(false)).not.toThrow()
+  })
+})
+
+// Feature 025 T021 (research R12): the ground tooltip is updated after the drops on both update
+// paths, and closed on any pause transition and at run end BEFORE `run:ended` is emitted.
+describe("RunScene ground tooltip wiring (feature 025)", () => {
+  const withTooltip = (scene: DeathProbe, order: string[] = []) => {
+    scene.groundTooltip = {
+      update: vi.fn(() => order.push("tooltip.update")),
+      close: vi.fn(() => order.push("tooltip.close")),
+    }
+    scene.gearDrops.update.mockImplementation(() => order.push("drops.update"))
+    return scene.groundTooltip
+  }
+
+  it("updates the tooltip after the drops in a normal frame", () => {
+    const order: string[] = []
+    const scene = buildProbe(1)
+    const tooltip = withTooltip(scene, order)
+
+    scene.update(0, FRAME_MS)
+
+    expect(tooltip.update).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(["drops.update", "tooltip.update"])
+  })
+
+  it("updates the tooltip after the drops in an end-of-round pull frame too", () => {
+    const order: string[] = []
+    const scene = buildProbe(1)
+    scene.victoryCollector = Object.assign(scene.victoryCollector, {
+      isCollecting: true,
+      update: vi.fn(),
+    })
+    const tooltip = withTooltip(scene, order)
+
+    scene.update(0, FRAME_MS)
+
+    expect(tooltip.update).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(["drops.update", "tooltip.update"])
+  })
+
+  it.each([
+    ["a death", true],
+    ["a quit or victory", false],
+  ])("closes the tooltip before run:ended on %s", (_name, died) => {
+    const order: string[] = []
+    const scene = buildProbe(1)
+    withTooltip(scene, order)
+    const endedSpy = spyOnBridge("run:ended")
+    endedSpy.mockImplementation(() => order.push("run:ended"))
+
+    scene.endRun(!died, died)
+
+    expect(order).toEqual(["tooltip.close", "run:ended"])
+  })
+
+  it("closes the tooltip on a pause transition and resets the inputs as before", () => {
+    const scene = buildProbe(1)
+    const tooltip = withTooltip(scene)
+    scene.resetAllInputs = vi.fn()
+
+    scene.onPauseTransition()
+
+    expect(tooltip.close).toHaveBeenCalledTimes(1)
+    expect(scene.resetAllInputs).toHaveBeenCalledTimes(1)
+  })
+
+  it("works without a tooltip (before create has built it)", () => {
+    const scene = buildProbe(1)
+    scene.resetAllInputs = vi.fn()
+
+    expect(() => scene.update(0, FRAME_MS)).not.toThrow()
+    expect(() => scene.onPauseTransition()).not.toThrow()
+  })
+
+  it("the scene's PauseReasons closes the tooltip and resets the inputs on pause and resume", () => {
+    const scene = buildProbe(1)
+    const tooltip = withTooltip(scene)
+    scene.resetAllInputs = vi.fn()
+    scene.pauseReasons = scene.createPauseReasons()
+
+    scene.pauseReasons.set("levelUp")
+    expect(tooltip.close).toHaveBeenCalledTimes(1)
+    expect(scene.resetAllInputs).toHaveBeenCalledTimes(1)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+
+    scene.pauseReasons.clear("levelUp")
+    expect(tooltip.close).toHaveBeenCalledTimes(2)
+    expect(scene.resetAllInputs).toHaveBeenCalledTimes(2)
+  })
+
+  /** A real GroundTooltipSystem on the probe, wired as `create` wires it, with one drop under the click. */
+  const buildClickable = (scene: DeathProbe) => {
+    scene.pauseReasons = scene.createPauseReasons()
+    scene.dyingRemainingMs = 0
+    scene.resetAllInputs = vi.fn()
+    const handlers: Array<(pointer: unknown) => void> = []
+    const stage = {
+      scene: scene.scene,
+      input: {
+        on: (_event: string, handler: (pointer: unknown) => void) => handlers.push(handler),
+        off: vi.fn(),
+      },
+      events: { on: vi.fn(), off: vi.fn() },
+    }
+    const drop = {
+      alive: true,
+      state: "grounded" as const,
+      hasArt: true,
+      spawnSerial: 1,
+      art: {
+        kind: "item" as const,
+        baseId: "plate_helm",
+        rarity: "rare" as const,
+        level: 0,
+      },
+      sprite: { x: 400, y: 300, visible: true },
+    }
+    new GroundTooltipSystem(stage as unknown as Phaser.Scene, {
+      drops: [drop],
+      view: { worldView: { x: 0, y: 0 } },
+      isInteractive: () => scene.canClickGroundDrop(),
+      isAimingBlink: () => false,
+      getBlinkAimDownTime: () => -1,
+    })
+    const click = (): void => {
+      const pointer = {
+        wasTouch: false,
+        worldX: 400,
+        worldY: 300,
+        downTime: 1,
+        leftButtonDown: () => true,
+      }
+      for (const handler of handlers) handler(pointer)
+    }
+    return { click }
+  }
+
+  it("a click on a drop of a live run opens the tooltip and neither pauses the run nor slows it (FR-020)", () => {
+    const opened = spyOnBridge("run:ground-tooltip-opened")
+    const scene = buildProbe(1)
+    const { click } = buildClickable(scene)
+
+    click()
+
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(scene.pauseReasons.paused).toBe(false)
+    expect(scene.scene.pause).not.toHaveBeenCalled()
+    expect(scene.specialSkills.timeScale).toBe(1)
+  })
+
+  it("a click while paused opens nothing", () => {
+    const opened = spyOnBridge("run:ground-tooltip-opened")
+    const scene = buildProbe(1)
+    const { click } = buildClickable(scene)
+    scene.pauseReasons.set("player")
+
+    click()
+
+    expect(opened).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ["inactive", { isActive: false }],
+    ["waiting for start", { waitingForStart: true }],
+    ["run ended", { runEnded: true }],
+    ["dying", { dyingRemainingMs: 300 }],
+  ])("a click does nothing while %s", (_name, override) => {
+    const scene = buildProbe(1)
+    scene.pauseReasons = scene.createPauseReasons()
+    scene.dyingRemainingMs = 0
+    Object.assign(scene, override)
+
+    expect(scene.canClickGroundDrop()).toBe(false)
+  })
+
+  it("a click does nothing while paused", () => {
+    const scene = buildProbe(1)
+    scene.pauseReasons = scene.createPauseReasons()
+    scene.dyingRemainingMs = 0
+    scene.resetAllInputs = vi.fn()
+    scene.pauseReasons.set("player")
+
+    expect(scene.canClickGroundDrop()).toBe(false)
   })
 })

@@ -5,17 +5,16 @@ import { Boss } from "@/game/entities/Boss"
 import type { HitListener } from "@/game/entities/HitListener"
 import { Chest } from "@/game/entities/Chest"
 import { createItem } from "@/data/itemFactory"
-import { chestMaterials, rollChestLoot, rollMiniChestLoot } from "@/data/loot.rules"
+import { chestItems, chestMaterials, rollChestLoot, rollMiniChestLoot } from "@/data/loot.rules"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import { bossStats } from "@/data/enemies.config"
-import { bossesReachedBy } from "@/data/stages.config"
 import { resolveDropPoint } from "@/data/obstacleCollision.rules"
 import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import type { Player } from "@/game/entities/Player"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
-import type { MaterialDropScales } from "@/types/material"
+import type { MaterialId } from "@/types/material"
 import type { Difficulty } from "@/types/stages"
 import type {
   ChestIdentity,
@@ -32,6 +31,16 @@ export interface BossDirectorOptions {
   onLootCollected: LootCollectedCallback
   /** Spawns a chest item as a ground drop at (x, y); false when the drop pool is full. */
   spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean
+  /**
+   * Spawns a chest material as a visual-only ground drop at (x, y); false when the drop pool is
+   * full. Picking it up reports nothing: the chest report already granted it (feature 025).
+   */
+  spawnSpilledMaterial: (
+    x: number,
+    y: number,
+    material: MaterialId,
+    identity: GearDropIdentity
+  ) => boolean
   /** The run's seed: the k-th chest is rolled from it and k (research R3). */
   runSeed: string
   /** The run's stage number (1-based); a chest scroll's rank odds depend on it (feature 012). */
@@ -39,13 +48,10 @@ export interface BossDirectorOptions {
   /** The run's difficulty (feature 013): the bosses' count and chests follow it. */
   difficulty: Difficulty
   /**
-   * True in a run started from a development build (`import.meta.env.DEV`, feature 013, research
-   * R13): the test-only chest switch fills a chest beyond the bosses reached at its stage time
-   * (feature 015). Omitted: false.
+   * The run's material factor (1 down to 0.1), from the wiring. A chest rolls with it (feature
+   * 026): the factor only cuts a chest's materials, never its gear.
    */
-  devRun?: boolean
-  /** The run's material chance scales (feature 012), built once per run by the wiring. */
-  materialDropScales: MaterialDropScales
+  materialFactor: number
   /** Where the chest counter continues on a resumed run. Omitted: it starts at 0. */
   initialChestIndex?: number
   /** Where the mini-boss chest counter continues on a resumed run (feature 015). Omitted: 0. */
@@ -404,14 +410,16 @@ export class BossDirector {
 
   /**
    * Rolls loot, releases the chest, spills each item and reports the loot through
-   * `onLootCollected` (items that `spawnSpilled` refused are granted at once). Runs at most once
+   * `onLootCollected` (every gear piece of the chest spills; items that `spawnSpilled` refused are
+   * granted at once; the chest's materials are always in the report and also spill, one drop per
+   * unit, as visual-only drops). Runs at most once
    * per chest: a chest that was already finished is no longer alive.
    */
   private grantChestRewards(chest: Chest): void {
     if (!chest.alive) return
     // The chest keeps the index and stage time it got when its boss died (research R3). Chest
-    // index k is boss k + 1's chest; the test-only chest switch (FR-022) forces an item only for a
-    // dev run's chest beyond the bosses reached at its time, the same rule the server applies.
+    // index k is boss k + 1's chest; a dev chest beyond the bosses reached is rolled like any
+    // chest of its index (feature 026, FR-015), the same rule the server applies.
     const { chestIndex, stageTimeMs } = chest
     const isMini = chest.chestKind === "mini"
     const chestRng = createRng(
@@ -421,17 +429,14 @@ export class BossDirector {
       ? rollMiniChestLoot(
           stageTimeMs,
           chestRng.next,
-          this.options.materialDropScales,
-          this.options.stageNumber,
-          this.options.difficulty
+          this.options.materialFactor,
+          this.options.stageNumber
         )
       : rollChestLoot(
           chestIndex + 1,
           chestRng.next,
-          this.options.materialDropScales,
-          this.options.stageNumber,
-          this.options.devRun === true &&
-            chestIndex >= bossesReachedBy(this.options.stageNumber, stageTimeMs)
+          this.options.materialFactor,
+          this.options.stageNumber
         )
     const chestX = chest.sprite.x
     const chestY = chest.sprite.y
@@ -440,11 +445,12 @@ export class BossDirector {
     this.chestPool.release(chest)
 
     const refusedItems: Item[] = []
-    for (const roll of rewards.items) {
+    for (const roll of chestItems(rewards)) {
       const item = createItem({
         id: toItemId(nanoid(10)),
         baseId: roll.baseId,
         rarity: roll.rarity,
+        level: roll.level,
         dropOptions: roll.dropOptions,
       })
       const spillIdentity: GearDropIdentity = {
@@ -454,9 +460,21 @@ export class BossDirector {
       }
       if (!this.options.spawnSpilled(chestX, chestY, item, spillIdentity)) refusedItems.push(item)
     }
-    // The chest's materials (feature 012): its scroll as scroll_<rank> and its stones. The server
+    // The chest's materials (feature 012, 026): its scrolls as scroll_<rank> and its stones. The server
     // grants them with the chest claim; the report lists them for the run ledger and the bridge.
     const materials = chestMaterials(rewards)
+    // Feature 025 (FR-015): each unit also spills as a visual-only drop, before the report so the
+    // report's snapshot holds it. A refused spill is simply not shown; the report grants it anyway.
+    const materialSpillIdentity: GearDropIdentity = {
+      dropKind: "chestSpill",
+      dropIndex: chestIndex,
+      stageTimeMs,
+    }
+    for (const [materialId, count] of Object.entries(materials) as Array<[MaterialId, number]>) {
+      for (let unit = 0; unit < count; unit++) {
+        this.options.spawnSpilledMaterial(chestX, chestY, materialId, materialSpillIdentity)
+      }
+    }
     this.options.onLootCollected({
       claims: [{ kind: isMini ? "miniChest" : "chest", index: chestIndex, stageTimeMs }],
       items: refusedItems,

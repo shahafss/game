@@ -452,7 +452,7 @@ describe("EnhanceAnvil drop options", () => {
     const wrapper = mountAnvil(helmet)
 
     expect(hook(wrapper, "drop-option-chance").text()).toBe(
-      "Boss chest gear has a 3% chance to come with 1–3 drop options."
+      "Chest gear has a 3% chance to come with 1–3 drop options."
     )
   })
 

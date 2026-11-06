@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { and, eq } from "drizzle-orm"
 import type { Test } from "supertest"
 import { loadoutEffects } from "../src/runs/loadout-effects"
+import { rollChestClaim } from "../src/runs/claims.service"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
 import { items, ledgerEntries, playerStates, reviewFlags, runClaims, runs } from "../src/db/schema"
@@ -12,8 +13,16 @@ import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { createItem } from "@/data/itemFactory"
 import { getItemBase } from "@/data/items.catalog"
-import { chestMaterials, rollChestLoot, rollGearDrop, rollMiniChestLoot } from "@/data/loot.rules"
-import { materialDropScales, rollScrollRank } from "@/data/materialDrops.rules"
+import {
+  chestItems,
+  chestMaterials,
+  rollChestLoot,
+  rollGearDrop,
+  rollMiniChestLoot,
+} from "@/data/loot.rules"
+import type { ChestRoll } from "@/data/loot.rules"
+import { gearRarityOdds } from "@/data/gearRarity.rules"
+import { rollScrollRank } from "@/data/materialDrops.rules"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
 import { createRng, deriveSeed } from "@/data/rng"
 import {
@@ -25,8 +34,8 @@ import {
   maxStageTimeFor,
   maxStoneDrops,
 } from "@/data/runLimits"
-import { STAGE_LENGTH_MS, bossesReachedBy, stageNumberOf } from "@/data/stages.config"
-import { miniBossesBy } from "@/data/timeline.rules"
+import { STAGE_LENGTH_MS, bossTimesMs, bossesReachedBy, stageNumberOf } from "@/data/stages.config"
+import { miniBossesBy, stageTimeline } from "@/data/timeline.rules"
 import type {
   ApiErrorBody,
   PlayerStateDto,
@@ -64,16 +73,16 @@ const scrollRankOf = (seed: string, index: number, stageId = STAGE_1) =>
   rollScrollRank(createRng(deriveSeed(seed, `scroll:${index}`)).next, stageNumberOf(stageId))
 
 /**
- * The chest the server rolls for a seed: the run's stage and stored material factor (T014). Chest
- * index k is boss k + 1's chest (feature 015, research R6).
+ * The chest the server rolls for a seed: the run's stage and stored material factor. Chest index k
+ * is boss k + 1's chest (feature 015, research R6). Feature 026: `rollChestLoot(boss, rng, factor,
+ * stage)` (reason: "chests hold 1-3 drops, rolled with the run's material factor").
  */
-const chestRoll = (seed: string, stageId = STAGE_1, factor = 1, index = 0, forceGear = false) =>
+const chestRoll = (seed: string, stageId = STAGE_1, factor = 1, index = 0) =>
   rollChestLoot(
     index + 1,
     createRng(deriveSeed(seed, `chest:${index}`)).next,
-    materialDropScales(stageNumberOf(stageId), "normal", factor),
-    stageNumberOf(stageId),
-    forceGear
+    factor,
+    stageNumberOf(stageId)
   )
 
 /** The small chest the server rolls for a mini-boss that started at `stageTimeMs`. */
@@ -82,40 +91,57 @@ const miniChestRoll = (
   stageTimeMs: number,
   index = 0,
   stageId = STAGE_1,
-  difficulty: Difficulty = "normal",
   factor = 1
 ) =>
   rollMiniChestLoot(
     stageTimeMs,
     createRng(deriveSeed(seed, `miniChest:${index}`)).next,
-    materialDropScales(stageNumberOf(stageId), difficulty, factor),
-    stageNumberOf(stageId),
-    difficulty
+    factor,
+    stageNumberOf(stageId)
   )
 
+/** The first scroll rank in a chest roll, or null (a chest can hold two scrolls, feature 026). */
+const chestScrollRank = (roll: ChestRoll): string | null => {
+  const key = Object.keys(chestMaterials(roll)).find((material) => material.startsWith("scroll_"))
+  return key === undefined ? null : key.slice("scroll_".length)
+}
+
+/** The first seed (from a counter) for which `accept` holds. */
+const findSeed = (accept: (seed: string) => boolean, limit = 400_000): string => {
+  for (let candidate = 1; candidate < limit; candidate++) {
+    const seed = candidate.toString(16).padStart(32, "0")
+    if (accept(seed)) return seed
+  }
+  throw new Error("no seed found")
+}
+
 /** A run seed whose first chest holds an item with drop options (feature 014). */
-const seedWithDropOptions = (stageId = STAGE_1): string => {
-  for (let candidate = 1; candidate < 500_000; candidate++) {
-    const seed = candidate.toString(16).padStart(32, "0")
-    if (chestRoll(seed, stageId).items[0]?.dropOptions) return seed
-  }
-  throw new Error("no seed found")
-}
+const seedWithDropOptions = (stageId = STAGE_1): string =>
+  findSeed((seed) => chestItems(chestRoll(seed, stageId)).some((item) => item.dropOptions))
 
-/** A run seed whose first chest holds an item (or none), found by search (feature 013). */
-const seedWithChestItem = (wantItem: boolean, stageId = STAGE_1): string => {
-  for (let candidate = 1; candidate < 100_000; candidate++) {
-    const seed = candidate.toString(16).padStart(32, "0")
-    if ((chestRoll(seed, stageId).items.length === 1) === wantItem) return seed
-  }
-  throw new Error("no seed found")
-}
+/** A run seed whose first chest (boss 1) holds exactly `gearPieces` gear pieces (feature 026). */
+const seedWithChestGear = (gearPieces: number, stageId = STAGE_1): string =>
+  findSeed((seed) => chestItems(chestRoll(seed, stageId)).length === gearPieces)
 
-/** A run seed whose first small chest, rolled at `stageTimeMs`, holds an item. */
-const seedWithMiniChestItem = (stageTimeMs: number, stageId = STAGE_1): string => {
+/**
+ * A run seed whose first small chest, rolled at `stageTimeMs`, holds a gear piece and at least one
+ * material (feature 026: every small chest holds gear; a second drop may be a material).
+ */
+const seedWithMiniChestMaterial = (stageTimeMs: number, stageId = STAGE_1): string =>
+  findSeed((seed) => {
+    const roll = miniChestRoll(seed, stageTimeMs, 0, stageId)
+    return Object.keys(chestMaterials(roll)).length > 0
+  })
+
+/**
+ * A run seed whose kill gear drop `gear:0` is Rare on stage 20 (feature 026: a stage-1 roll can never
+ * be Rare, so a claim that used the wrong stage would show) and carries a level above 0.
+ */
+const seedWithRareUpgradedKillGear = (stageNumber: number): string => {
   for (let candidate = 1; candidate < 200_000; candidate++) {
     const seed = candidate.toString(16).padStart(32, "0")
-    if (miniChestRoll(seed, stageTimeMs, 0, stageId).items.length === 1) return seed
+    const roll = rollGearDrop(createRng(deriveSeed(seed, "gear:0")).next, stageNumber)
+    if (roll.rarity === "rare" && roll.level > 0) return seed
   }
   throw new Error("no seed found")
 }
@@ -342,8 +368,8 @@ describe("POST /runs/:runId/claims", () => {
         id: item.id,
         accountId: session.accountId,
         baseId: expected.baseId,
-        rarity: "common",
-        level: 0,
+        rarity: expected.rarity, // feature 026: unlock bands, the shared roll's rarity
+        level: expected.level, // feature 026: the shared roll's level (0-5)
         equippedHeroId: null,
         source: "gear_drop",
       })
@@ -360,7 +386,12 @@ describe("POST /runs/:runId/claims", () => {
         goldDelta: 0,
         diamondsDelta: 0,
       })
-      expect(ledger[0].details).toMatchObject({ kind: "gear", index: 2, stageTimeMs: 0 })
+      expect(ledger[0].details).toMatchObject({
+        kind: "gear",
+        index: 2,
+        stageTimeMs: 0,
+        level: expected.level, // feature 026: the ledger row names the level
+      })
       expect(await claimRows(run.runId)).toMatchObject([
         {
           kind: "gear",
@@ -372,12 +403,13 @@ describe("POST /runs/:runId/claims", () => {
     })
 
     it("grants the small chest that the seed gives for its index, rolled at its stage time", async () => {
-      const seed = seedWithMiniChestItem(200_000)
+      const seed = seedWithMiniChestMaterial(200_000)
       const run = await startRun()
       await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
       advanceTo(200_000)
       const expected = miniChestRoll(seed, 200_000)
-      expect(expected.items).toHaveLength(1)
+      expect(chestItems(expected).length).toBeGreaterThanOrEqual(1)
+      expect(Object.keys(chestMaterials(expected)).length).toBeGreaterThan(0)
       const before = await stateOf()
 
       const body = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
@@ -386,11 +418,18 @@ describe("POST /runs/:runId/claims", () => {
       expect(body.gold).toBe(expected.gold)
       expect(body.diamonds).toBe(expected.diamonds)
       expect(body.materials).toEqual(chestMaterials(expected))
-      expect(body.items).toHaveLength(1)
-      expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected.items[0] }))
+      expect(body.items).toHaveLength(chestItems(expected).length)
+      body.items.forEach((item, position) => {
+        expect(item).toEqual(createItem({ id: item.id, ...chestItems(expected)[position] }))
+      })
       const after = await stateOf()
       expect(after.gold).toBe(before.gold + expected.gold)
       expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
+      for (const [material, count] of Object.entries(chestMaterials(expected))) {
+        expect(after.materials[material as keyof typeof after.materials]).toBe(
+          (before.materials[material as keyof typeof before.materials] ?? 0) + (count ?? 0)
+        )
+      }
       expect((await itemsOf()).every((row) => row.source === "chest")).toBe(true)
       const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
       expect(ledger.reduce((total, entry) => total + entry.goldDelta, 0)).toBe(expected.gold)
@@ -422,60 +461,75 @@ describe("POST /runs/:runId/claims", () => {
       const gear = await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 200_000 })
       const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
 
-      expect(gear.items[0].rarity).toBe("common")
+      // feature 026: unlock bands, the rarity is the shared roll's for the same seed and index
+      expect(gear.items[0].rarity).toBe(
+        rollGearDrop(createRng(deriveSeed(run.seed, "gear:0")).next, 1).rarity
+      )
       expect(gear.items[0].baseId).not.toBeUndefined()
       expect(mini.repeat).toBe(false)
       expect(await claimRows(run.runId)).toHaveLength(2)
     })
 
     // Feature 013 T008 (FR-008, FR-010, FR-011, research R3, R4): the rarity follows the run's stage.
-    describe("rarity bands and the chest gear chance (feature 013)", () => {
+    describe("rarity bands and chest gear (feature 013, 026)", () => {
       const setSeed = (runId: string, seed: string) =>
         testApp.db.update(runs).set({ seed }).where(eq(runs.id, runId))
 
-      it("grants the rarity rollGearDrop gives on a stage-20 run for a regular claim", async () => {
+      it("grants the rarity and level rollGearDrop gives on a stage-20 run for a regular claim", async () => {
         await unlockAllStages()
+        // feature 026: a fixed seed whose stage-20 roll is Rare (never possible on stage 1) and +N.
+        const seed = seedWithRareUpgradedKillGear(20)
         const run = await startRun({ stageId: STAGE_20 })
-        const expected = rollGearDrop(createRng(deriveSeed(run.seed, "gear:0")).next, 20)
+        await setSeed(run.runId, seed)
+        const expected = rollGearDrop(createRng(deriveSeed(seed, "gear:0")).next, 20)
+        expect(expected.rarity).toBe("rare")
+        expect(rollGearDrop(createRng(deriveSeed(seed, "gear:0")).next, 1).rarity).not.toBe("rare")
 
         const body = await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 0 })
 
-        expect(["uncommon", "rare"]).toContain(expected.rarity)
         expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected }))
+        expect(body.items[0].rarity).toBe("rare")
+        expect(body.items[0].level).toBe(expected.level)
+        expect(body.items[0].level).toBeGreaterThan(0)
       })
 
       it("grants the item the small chest roll gives on a stage-20 run", async () => {
         await unlockAllStages()
-        const seed = seedWithMiniChestItem(200_000, STAGE_20)
         const run = await startRun({ stageId: STAGE_20 })
-        await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
         advanceTo(200_000)
-        const expected = miniChestRoll(seed, 200_000, 0, STAGE_20)
+        // gear is the same at every material factor (replay rule), so the roll at factor 1 names it
+        const expected = miniChestRoll(run.seed, 200_000, 0, STAGE_20)
 
         const body = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
 
-        expect(body.items).toHaveLength(1)
-        expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected.items[0] }))
+        expect(body.items.length).toBeGreaterThanOrEqual(1)
+        expect(body.items).toHaveLength(chestItems(expected).length)
+        body.items.forEach((item, position) => {
+          expect(item).toEqual(createItem({ id: item.id, ...chestItems(expected)[position] }))
+        })
       })
 
-      it.each([true, false])(
-        "grants exactly the items of the chest roll (an item: %s)",
-        async (wantItem) => {
+      it.each([1, 2])(
+        "grants exactly the items of the chest roll (%i gear pieces)",
+        async (gearPieces) => {
           await unlockAllStages()
-          const seed = seedWithChestItem(wantItem, STAGE_20)
+          const seed = seedWithChestGear(gearPieces, STAGE_20)
           const run = await startRun({ stageId: STAGE_20 })
           await setSeed(run.runId, seed)
           advanceTo(300_000)
+          // gear is the same at every material factor (replay rule), so the roll at factor 1
+          // names the pieces even though this run has a low factor (it is far below the frontier)
           const expected = chestRoll(seed, STAGE_20)
-          expect(expected.items.length).toBe(wantItem ? 1 : 0)
+          expect(chestItems(expected)).toHaveLength(gearPieces)
           const before = await stateOf()
 
           const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
-          expect(body.items).toHaveLength(expected.items.length)
+          expect(body.items).toHaveLength(gearPieces)
           body.items.forEach((item, position) => {
-            expect(item).toEqual(createItem({ id: item.id, ...expected.items[position] }))
-            expect(item.rarity).toBe("rare") // the chest odds of stage 20
+            expect(item).toEqual(createItem({ id: item.id, ...chestItems(expected)[position] }))
+            // feature 026: unlock bands - the rarity is one the boss odds of stage 20 allow
+            expect(gearRarityOdds("boss", 20)[item.rarity]).toBeGreaterThan(0)
           })
           expect(body.gold).toBe(expected.gold)
           expect(body.diamonds).toBe(expected.diamonds)
@@ -486,43 +540,59 @@ describe("POST /runs/:runId/claims", () => {
       )
 
       // Feature 014 T003 (FR-001, FR-005): a chest item with drop options is stored and returned
-      // with exactly the rolled options, and the ledger's created entry lists them. A gear or small
-      // chest claim never has them.
+      // with exactly the rolled options, and the ledger's created entry lists them. A gear claim never
+      // has them.
       it("grants a chest item with the drop options of the roll and lists them in the ledger", async () => {
         await unlockAllStages()
         const seed = seedWithDropOptions(STAGE_20)
         const run = await startRun({ stageId: STAGE_20 })
-        // The seed search rolls at material factor 1, so the run uses it too (the factor decides
-        // whether a scroll rank is drawn, which moves the draws after it).
+        // The seed search rolls at material factor 1, so the run uses it too (the chest rolls
+        // the same gear at every factor; the factor only scales the material slots).
         await testApp.db.update(runs).set({ seed, materialFactor: 1 }).where(eq(runs.id, run.runId))
         advanceTo(300_000)
-        const expected = chestRoll(seed, STAGE_20).items[0].dropOptions
+        const expected = chestItems(chestRoll(seed, STAGE_20)).find(
+          (item) => item.dropOptions
+        )?.dropOptions
 
         const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
         expect(expected?.length).toBeGreaterThan(0)
-        expect(body.items[0].dropOptions).toEqual(expected)
-        const [row] = await itemsOf()
-        expect(row.dropOptions).toEqual(expected)
-        const created = (await ledgerOf()).find((entry) => entry.itemChange === "created")
+        const withOptions = body.items.find((item) => item.dropOptions)
+        expect(withOptions?.dropOptions).toEqual(expected)
+        const row = (await itemsOf()).find((candidate) => candidate.id === withOptions?.id)
+        expect(row?.dropOptions).toEqual(expected)
+        const created = (await ledgerOf()).find(
+          (entry) => entry.itemChange === "created" && entry.itemId === withOptions?.id
+        )
         expect(created?.details).toMatchObject({ dropOptions: expected })
       })
 
-      it("never gives a gear or a small chest claim drop options", async () => {
+      // Feature 026 (FR-008, reason: "mini chest pieces roll drop options too"): a kill's gear claim
+      // never has options; every gear piece of a small chest rolls them like a boss chest's.
+      it("never gives a gear claim drop options; a small chest's pieces carry the roll's", async () => {
         await unlockAllStages()
-        const seed = seedWithMiniChestItem(200_000, STAGE_20)
+        const seed = findSeed((candidate) =>
+          chestItems(miniChestRoll(candidate, 200_000, 0, STAGE_20)).some(
+            (item) => item.dropOptions
+          )
+        )
         const run = await startRun({ stageId: STAGE_20 })
         await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
         advanceTo(200_000)
+        const expected = chestItems(miniChestRoll(seed, 200_000, 0, STAGE_20))
 
         const gear = await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 120_000 })
         const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
 
-        expect(mini.items).toHaveLength(1)
-        for (const item of [...gear.items, ...mini.items]) {
-          expect("dropOptions" in item).toBe(false)
+        expect(mini.items).toHaveLength(expected.length)
+        mini.items.forEach((item, position) => {
+          expect(item.dropOptions).toEqual(expected[position].dropOptions)
+        })
+        expect(mini.items.some((item) => item.dropOptions !== undefined)).toBe(true)
+        for (const item of gear.items) expect("dropOptions" in item).toBe(false)
+        for (const row of await itemsOf()) {
+          if (gear.items.some((item) => item.id === row.id)) expect(row.dropOptions).toEqual([])
         }
-        for (const row of await itemsOf()) expect(row.dropOptions).toEqual([])
       })
 
       // Hard has 2.5x the kills but the stage's hard factor as the chance, so its limit is above
@@ -598,19 +668,19 @@ describe("POST /runs/:runId/claims", () => {
       expect(body.gold).toBe(expected.gold)
       expect(body.diamonds).toBe(expected.diamonds)
       expect(body.materials).toEqual(chestMaterials(expected)) // feature 012: the rank is the roll's
-      expect(body.items).toHaveLength(expected.items.length)
+      expect(body.items).toHaveLength(chestItems(expected).length)
       body.items.forEach((item, position) => {
-        expect(item).toEqual(createItem({ id: item.id, ...expected.items[position] }))
+        expect(item).toEqual(createItem({ id: item.id, ...chestItems(expected)[position] }))
       })
       const after = await stateOf()
       expect(after.gold).toBe(before.gold + expected.gold)
       expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
-      expect(after.inventory).toHaveLength(expected.items.length)
+      expect(after.inventory).toHaveLength(chestItems(expected).length)
       expect(after.version).toBe(before.version + 1)
       expect((await itemsOf()).every((row) => row.source === "chest")).toBe(true)
       const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
       expect(ledger.filter((entry) => entry.itemChange === "created")).toHaveLength(
-        expected.items.length
+        chestItems(expected).length
       )
       expect(ledger.reduce((total, entry) => total + entry.goldDelta, 0)).toBe(expected.gold)
       expect(ledger.reduce((total, entry) => total + entry.diamondsDelta, 0)).toBe(
@@ -624,19 +694,20 @@ describe("POST /runs/:runId/claims", () => {
     // as the chest's gold and diamonds. T005's temporary scroll_low mapping is gone.
     describe("chest scrolls", () => {
       // The run's seed is made by the server; the test replaces it with one whose chest roll is known.
-      const seedWithScroll = (wantScroll: boolean, rank?: string): string => {
-        for (let candidate = 1; candidate < 100_000; candidate++) {
-          const seed = candidate.toString(16).padStart(32, "0")
-          const roll = chestRoll(seed, STAGE_41)
-          if (
-            (roll.scrollRank !== null) === wantScroll &&
-            (rank === undefined || roll.scrollRank === rank)
-          ) {
-            return seed
-          }
-        }
-        throw new Error("no seed found")
-      }
+      // feature 026: a chest can hold two scrolls; the seeds below hold none, or exactly one
+      const seedWithScroll = (wantScroll: boolean, rank?: string): string =>
+        findSeed((seed) => {
+          const materials = chestMaterials(chestRoll(seed, STAGE_41))
+          const scrolls = Object.entries(materials).filter(([material]) =>
+            material.startsWith("scroll_")
+          )
+          if (!wantScroll) return scrolls.length === 0
+          return (
+            scrolls.length === 1 &&
+            scrolls[0][1] === 1 &&
+            (rank === undefined || scrolls[0][0] === `scroll_${rank}`)
+          )
+        }, 100_000)
 
       const startStage41Run = async (seed: string): Promise<StartRunResponse> => {
         await unlockAllStages()
@@ -652,7 +723,7 @@ describe("POST /runs/:runId/claims", () => {
           const seed = seedWithScroll(true, rank)
           const run = await startStage41Run(seed)
           const expected = chestRoll(seed, STAGE_41)
-          expect(expected.scrollRank).toBe(rank)
+          expect(chestScrollRank(expected)).toBe(rank)
           const material = `scroll_${rank}` as const
           const before = await stateOf()
 
@@ -679,12 +750,7 @@ describe("POST /runs/:runId/claims", () => {
       )
 
       it("rolls the first boss chest's scroll too (every boss chest is on the budget)", async () => {
-        let seed = ""
-        for (let candidate = 1; seed === "" && candidate < 100_000; candidate++) {
-          const probe = candidate.toString(16).padStart(32, "0")
-          if (chestRoll(probe).scrollRank !== null) seed = probe
-        }
-        expect(seed).not.toBe("")
+        const seed = findSeed((probe) => chestScrollRank(chestRoll(probe)) !== null, 100_000)
         const run = await startRun()
         await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
         advanceTo(300_000)
@@ -700,8 +766,8 @@ describe("POST /runs/:runId/claims", () => {
         let hitAtTenth = 0
         for (let candidate = 1; candidate < 20_000; candidate++) {
           const probe = candidate.toString(16).padStart(32, "0")
-          const atOne = chestRoll(probe, STAGE_1, 1).scrollRank
-          const atTenth = chestRoll(probe, STAGE_1, 0.1).scrollRank
+          const atOne = chestScrollRank(chestRoll(probe, STAGE_1, 1))
+          const atTenth = chestScrollRank(chestRoll(probe, STAGE_1, 0.1))
           if (atTenth !== null) {
             hitAtTenth++
             expect(atOne).not.toBeNull()
@@ -863,17 +929,12 @@ describe("POST /runs/:runId/claims", () => {
       })
 
       // A chest holds a stone only when the seeded roll says so; the tests pick a seed that does.
-      const seedWhere = (hasStone: "enhancementStones" | "purityStones"): string => {
-        for (let candidate = 1; candidate < 400_000; candidate++) {
-          const seed = candidate.toString(16).padStart(32, "0")
-          if (chestRoll(seed)[hasStone] === 1) return seed
-        }
-        throw new Error("no seed found")
-      }
+      const seedWhere = (material: "enhancement_stone" | "purity_stone"): string =>
+        findSeed((seed) => chestMaterials(chestRoll(seed))[material] === 1)
 
       it.each([
-        ["enhancementStones", "enhancement_stone"],
-        ["purityStones", "purity_stone"],
+        ["enhancement_stone", "enhancement_stone"],
+        ["purity_stone", "purity_stone"],
       ] as const)(
         "grants a chest's %s with its gold in the same ledger entry",
         async (field, material) => {
@@ -899,9 +960,11 @@ describe("POST /runs/:runId/claims", () => {
             diamondsDelta: expected.diamonds,
           })
           expect(currencyEntries[0].materialDeltas.enhancement_stone ?? 0).toBe(
-            expected.enhancementStones
+            chestMaterials(expected).enhancement_stone ?? 0
           )
-          expect(currencyEntries[0].materialDeltas.purity_stone ?? 0).toBe(expected.purityStones)
+          expect(currencyEntries[0].materialDeltas.purity_stone ?? 0).toBe(
+            chestMaterials(expected).purity_stone ?? 0
+          )
           const [stored] = await claimRows(run.runId)
           expect(stored.granted.materials?.[material]).toBe(1)
 
@@ -914,13 +977,10 @@ describe("POST /runs/:runId/claims", () => {
 
       it("grants no stone for a chest whose roll holds none", async () => {
         // The run's seed is random; pick one whose chest roll holds no stone.
-        let seed = ""
-        for (let candidate = 1; seed === "" && candidate < 1000; candidate++) {
-          const probe = candidate.toString(16).padStart(32, "0")
-          const roll = chestRoll(probe)
-          if (roll.enhancementStones + roll.purityStones === 0) seed = probe
-        }
-        expect(seed).not.toBe("")
+        const seed = findSeed((probe) => {
+          const materials = chestMaterials(chestRoll(probe))
+          return (materials.enhancement_stone ?? 0) + (materials.purity_stone ?? 0) === 0
+        }, 1000)
         const run = await startRun()
         await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
         advanceTo(300_000)
@@ -1088,7 +1148,9 @@ describe("POST /runs/:runId/claims", () => {
       const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
       expect(body.gold).toBe(expected.gold)
-      expect(body.items.map((item) => item.baseId)).toEqual(expected.items.map((i) => i.baseId))
+      expect(body.items.map((item) => item.baseId)).toEqual(
+        chestItems(expected).map((roll) => roll.baseId)
+      )
     })
 
     it("sets last_activity_at on a granted claim", async () => {
@@ -1132,11 +1194,11 @@ describe("POST /runs/:runId/claims", () => {
       const run = await startRun()
       await testApp.db
         .update(runs)
-        .set({ seed: seedWithChestItem(true) })
+        .set({ seed: seedWithChestGear(1) })
         .where(eq(runs.id, run.runId))
       advanceTo(300_000)
       const first = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
-      // feature 013: a chest holds at most one item; the seed is replaced by one whose chest has it
+      // feature 026: every chest holds gear; the seed is replaced by one whose chest has exactly one
       expect(first.items.length).toBe(1)
       const ended = await authorized(
         testApp.http.post(`/runs/${run.runId}/end`).send({
@@ -1740,26 +1802,26 @@ describe("POST /runs/:runId/claims", () => {
       expect(await flagsOf()).toHaveLength(0)
     })
 
-    // Feature 013 T008 (FR-022, research R13), feature 015 contracts/api.md: the test-only chest
-    // switch. A dev chest at an index the bosses so far do not reach (index >= bossesReachedBy)
-    // holds one item; a chest inside the reached bosses follows the normal gear chance. The normal
-    // run refuses the same claim ("refuses a chest at 04:00").
-    it("grants a chest beyond the bosses reached exactly one item (forceGear)", async () => {
+    // Feature 026 (FR-015, reason: "the test-only gear switch is gone"): a dev chest at any index,
+    // inside the bosses reached or beyond them, is rolled like any chest of its index (boss index
+    // above 3 uses boss 3's row). The normal run refuses the same claim ("refuses a chest at 04:00").
+    it("grants a chest beyond the bosses reached like any chest of its index (no forced gear)", async () => {
       const run = await startRun({ dev: true })
 
       for (let index = 0; index < 20; index++) {
         const body = await granted(run.runId, { kind: "chest", index, stageTimeMs: 0 })
-        const expected = chestRoll(run.seed, STAGE_1, 1, index, true)
-        expect(body.items).toHaveLength(1)
-        expect(body.items[0]).toEqual(createItem({ id: body.items[0].id, ...expected.items[0] }))
+        const expected = chestRoll(run.seed, STAGE_1, 1, index)
+        expect(body.items).toHaveLength(chestItems(expected).length)
+        expect(body.items.length).toBeGreaterThanOrEqual(1)
+        body.items.forEach((item, position) => {
+          expect(item).toEqual(createItem({ id: item.id, ...chestItems(expected)[position] }))
+        })
+        expect(body.materials).toEqual(chestMaterials(expected))
       }
     })
 
-    it("grants a chest within the bosses reached the normal gear chance, not the switch", async () => {
+    it("grants a chest within the bosses reached the same rolls, and always some gear", async () => {
       const run = await startRun({ dev: true })
-      const withoutItem = seedWithChestItem(false)
-      await testApp.db.update(runs).set({ seed: withoutItem }).where(eq(runs.id, run.runId))
-      expect(bossesReachedBy(1, STAGE_LENGTH_MS)).toBe(3)
 
       const body = await granted(run.runId, {
         kind: "chest",
@@ -1767,7 +1829,8 @@ describe("POST /runs/:runId/claims", () => {
         stageTimeMs: STAGE_LENGTH_MS,
       })
 
-      expect(body.items).toEqual([])
+      expect(body.items.length).toBeGreaterThanOrEqual(1)
+      expect(body.items).toHaveLength(chestItems(chestRoll(run.seed)).length)
     })
 
     it("still answer a repeat with the stored grant", async () => {
@@ -2036,10 +2099,10 @@ describe("POST /runs/:runId/claims", () => {
 
     it("lists every item of a chest, then the items of a later claim too", async () => {
       const run = await startRun()
-      // feature 013: a chest may hold no item, so the run gets a seed whose first chest has one
+      // feature 026: the run gets a seed whose first chest holds two gear pieces
       await testApp.db
         .update(runs)
-        .set({ seed: seedWithChestItem(true) })
+        .set({ seed: seedWithChestGear(2) })
         .where(eq(runs.id, run.runId))
       advanceTo(300_000)
       const chest = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
@@ -2105,6 +2168,263 @@ describe("POST /runs/:runId/claims", () => {
       const response = await dismantle(gear.items[0].id)
 
       expect(response.status, JSON.stringify(response.body)).toBe(200)
+    })
+  })
+
+  // Feature 026 T011 (FR-013, FR-014, FR-015, SC-006; research R8; contracts/claims-and-bridge.md):
+  // a chest claim grants every drop of `rollChestLoot` / `rollMiniChestLoot` for the run's seed,
+  // the claim's index and the run's stored material factor.
+  describe("chest claims (feature 026)", () => {
+    const setRun = (runId: string, fields: Partial<typeof runs.$inferInsert>) =>
+      testApp.db.update(runs).set(fields).where(eq(runs.id, runId))
+
+    const gearMatches = (granted: { items: RunClaimResponse["items"] }, expected: ChestRoll) => {
+      expect(granted.items).toHaveLength(chestItems(expected).length)
+      granted.items.forEach((item, position) => {
+        expect(item).toEqual(createItem({ id: item.id, ...chestItems(expected)[position] }))
+      })
+    }
+
+    it("grants every gear piece, the materials, the gold and the diamonds of boss k + 1's roll", async () => {
+      const run = await startRun()
+      await setRun(run.runId, { materialFactor: 0.5 })
+      advanceTo(STAGE_LENGTH_MS)
+
+      for (const index of [0, 1, 2]) {
+        const stageTimeMs = bossTimesMs(1)[index]
+        const expected = chestRoll(run.seed, STAGE_1, 0.5, index)
+        const before = await stateOf()
+
+        const body = await granted(run.runId, { kind: "chest", index, stageTimeMs })
+
+        gearMatches(body, expected)
+        expect(body.materials).toEqual(chestMaterials(expected))
+        expect(body.gold).toBe(expected.gold)
+        expect(body.diamonds).toBe(expected.diamonds)
+        const after = await stateOf()
+        expect(after.gold).toBe(before.gold + expected.gold)
+        expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
+        expect(after.inventory).toHaveLength(before.inventory.length + body.items.length)
+        // one ledger row per item (with its level and options), one for gold, diamonds, materials
+        const rows = (await ledgerOf()).filter(
+          (entry) =>
+            entry.reason === "run_loot" &&
+            (entry.details as { kind?: string; index?: number }).kind === "chest" &&
+            (entry.details as { index?: number }).index === index
+        )
+        const created = rows.filter((entry) => entry.itemChange === "created")
+        expect(created).toHaveLength(chestItems(expected).length)
+        created.forEach((entry, position) => {
+          const roll = chestItems(expected)[position]
+          expect(entry.details).toMatchObject({
+            baseId: roll.baseId,
+            rarity: roll.rarity,
+            level: roll.level,
+            ...(roll.dropOptions ? { dropOptions: roll.dropOptions } : {}),
+          })
+        })
+        const currency = rows.filter((entry) => entry.itemChange === null)
+        expect(currency).toHaveLength(1)
+        expect(currency[0]).toMatchObject({
+          goldDelta: expected.gold,
+          diamondsDelta: expected.diamonds,
+        })
+      }
+    })
+
+    it("grants the small chest of rollMiniChestLoot the same way, rolled at its stage time", async () => {
+      const run = await startRun()
+      await setRun(run.runId, { materialFactor: 0.5 })
+      advanceTo(300_000)
+      const stageTimeMs = 200_000
+      const expected = miniChestRoll(run.seed, stageTimeMs, 0, STAGE_1, 0.5)
+
+      const body = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs })
+
+      gearMatches(body, expected)
+      expect(body.materials).toEqual(chestMaterials(expected))
+      expect(body.gold).toBe(expected.gold)
+      expect(body.diamonds).toBe(expected.diamonds)
+      const created = (await ledgerOf()).filter((entry) => entry.itemChange === "created")
+      expect(created).toHaveLength(chestItems(expected).length)
+    })
+
+    it("answers a repeat of a chest claim with the stored grant, items and materials included", async () => {
+      const run = await startRun()
+      advanceTo(300_000)
+      const first = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+
+      const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+
+      expect(repeat.repeat).toBe(true)
+      expect(repeat.items).toEqual(first.items)
+      expect(repeat.materials).toEqual(first.materials)
+      expect(repeat.gold).toBe(first.gold)
+    })
+
+    it("opens the same chest on hard as on normal for the same seed, stage and factor", async () => {
+      const run = await startRun({ difficulty: "hard" })
+      advanceTo(STAGE_LENGTH_MS)
+      for (const index of [0, 1, 2]) {
+        const stageTimeMs = bossTimesMs(1)[index]
+        const expected = chestRoll(run.seed, STAGE_1, 1, index)
+
+        const body = await granted(run.runId, { kind: "chest", index, stageTimeMs })
+
+        gearMatches(body, expected)
+        expect(body.materials).toEqual(chestMaterials(expected))
+      }
+      const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
+      gearMatches(mini, miniChestRoll(run.seed, 200_000, 0, STAGE_1, 1))
+    })
+
+    // The factor shrinks the slot's material bands together, so a slot that is a scroll at factor 1
+    // can be a stone at 0.3 (research R4): only the material count is capped, not each kind.
+    it("grants a run at factor 0.3 the same gear as at factor 1, and no more materials", async () => {
+      const materialCount = (materials: RunClaimResponse["materials"]): number =>
+        Object.values(materials).reduce((total, count) => total + (count ?? 0), 0)
+      // Chest 0 of this seed holds a scroll_low at factor 1 and an Enhancement Stone at 0.3.
+      const seed = "4132a1ad4e5bc5274c0f208e3695b72a"
+      const run = await startRun()
+      await setRun(run.runId, { seed, materialFactor: 0.3 })
+      advanceTo(STAGE_LENGTH_MS)
+      for (const index of [0, 1, 2]) {
+        const stageTimeMs = bossTimesMs(1)[index]
+        const full = chestRoll(seed, STAGE_1, 1, index)
+        const cut = chestRoll(seed, STAGE_1, 0.3, index)
+
+        const body = await granted(run.runId, { kind: "chest", index, stageTimeMs })
+
+        gearMatches(body, full)
+        expect(body.materials).toEqual(chestMaterials(cut))
+        expect(materialCount(body.materials)).toBeLessThanOrEqual(
+          materialCount(chestMaterials(full))
+        )
+      }
+    })
+
+    it("still refuses a normal run's chest at or above the bosses reached", async () => {
+      const run = await startRun()
+      advanceTo(STAGE_LENGTH_MS)
+
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 3, stageTimeMs: STAGE_LENGTH_MS },
+        "claim_over_limit",
+        "chest_index_over_bosses",
+        { limit: 3 }
+      )
+    })
+
+    // SC-006: what the server grants equals what the game's rule returns for the same seed, index
+    // and factor. 64 real claims on PGlite: (small chest, boss 1, 2, 3) x stages 1, 15, 30, 50 x
+    // (normal, hard) x factors (1, 0.3). A dev run skips the limits; the claim rows are deleted
+    // between claims so one run can claim every combination.
+    it("grants on 64 real claims exactly what the shared rule returns (SC-006)", async () => {
+      await testApp.close()
+      await open(true)
+      const run = await startRun({ dev: true })
+      const [runRow] = await testApp.db.select().from(runs).where(eq(runs.id, run.runId))
+      const goldBonus = loadoutEffects(runRow).goldBonus
+      const stages = [1, 15, 30, 50]
+      const chests = [
+        { kind: "miniChest", index: 0 },
+        { kind: "chest", index: 0 },
+        { kind: "chest", index: 1 },
+        { kind: "chest", index: 2 },
+      ] as const
+      let combination = 0
+
+      for (const stage of stages) {
+        for (const difficulty of ["normal", "hard"] as const) {
+          for (const factor of [1, 0.3]) {
+            for (const chest of chests) {
+              combination++
+              const seed = (combination * 7919).toString(16).padStart(32, "0")
+              const stageNumber = stage
+              await setRun(run.runId, {
+                seed,
+                stageId: toStageId(`stage_${stage}`),
+                difficulty,
+                materialFactor: factor,
+              })
+              const stageTimeMs =
+                chest.kind === "chest"
+                  ? bossTimesMs(stageNumber)[chest.index]
+                  : (stageTimeline(stageNumber, difficulty).find(
+                      (event) => event.kind === "miniBoss"
+                    )?.startMs ?? 0)
+              const expected =
+                chest.kind === "chest"
+                  ? rollChestLoot(
+                      chest.index + 1,
+                      createRng(deriveSeed(seed, `chest:${chest.index}`)).next,
+                      factor,
+                      stageNumber
+                    )
+                  : rollMiniChestLoot(
+                      stageTimeMs,
+                      createRng(deriveSeed(seed, `miniChest:${chest.index}`)).next,
+                      factor,
+                      stageNumber
+                    )
+
+              const body = await granted(run.runId, {
+                kind: chest.kind,
+                index: chest.index,
+                stageTimeMs,
+              })
+
+              const label = `${chest.kind} ${chest.index} s${stage} ${difficulty} f${factor}`
+              expect(body.items, label).toHaveLength(chestItems(expected).length)
+              body.items.forEach((item, position) => {
+                expect(item, label).toEqual(
+                  createItem({ id: item.id, ...chestItems(expected)[position] })
+                )
+              })
+              expect(body.materials, label).toEqual(chestMaterials(expected))
+              expect(body.gold, label).toBe(applyGoldBonus(expected.gold, goldBonus))
+              expect(body.diamonds, label).toBe(expected.diamonds)
+              await testApp.db.delete(runClaims).where(eq(runClaims.runId, run.runId))
+            }
+          }
+        }
+      }
+      expect(combination).toBe(64)
+    }, 120_000)
+
+    // The claim calls the shared rule with the game's arguments: the stream key `<kind>:<index>`,
+    // boss `index + 1` (or the mini-boss's start time), the stage and the run's stored factor.
+    it("calls the shared rule with the game's arguments over 200 seeds of the same matrix", () => {
+      for (let candidate = 1; candidate <= 200; candidate++) {
+        const seed = (candidate * 104729).toString(16).padStart(32, "0")
+        for (const stage of [1, 15, 30, 50]) {
+          for (const factor of [1, 0.3]) {
+            const stageId = toStageId(`stage_${stage}`)
+            const run = { seed, stageId, materialFactor: factor }
+            for (const index of [0, 1, 2]) {
+              expect(rollChestClaim(run, { kind: "chest", index, stageTimeMs: 0 })).toEqual(
+                rollChestLoot(
+                  index + 1,
+                  createRng(deriveSeed(seed, "chest:" + index)).next,
+                  factor,
+                  stage
+                )
+              )
+            }
+            expect(
+              rollChestClaim(run, { kind: "miniChest", index: 3, stageTimeMs: 123_000 })
+            ).toEqual(
+              rollMiniChestLoot(
+                123_000,
+                createRng(deriveSeed(seed, "miniChest:3")).next,
+                factor,
+                stage
+              )
+            )
+          }
+        }
+      }
     })
   })
 

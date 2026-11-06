@@ -13,6 +13,7 @@ import {
   fakeClips,
   fakeParts,
   fakeRig,
+  fakeSkillClips,
 } from "../../helpers/heroArtStub"
 
 // Feature 017 T013 (research R10, R11), rewritten at T049 (feature 017: art source change, R19):
@@ -123,6 +124,8 @@ class FakeSprite {
 class FakeContainer {
   list: unknown[] = []
   visible = true
+  /** Written by setLift (feature 027). */
+  y = 0
   size: [number, number] | null = null
   destroyed = 0
   /** How often scaleX was assigned (the facing mirror writes it only on a change). */
@@ -882,6 +885,195 @@ describe("HeroRig Died", () => {
 
     // frame at 400 ms of 500: floor(400 / 500 x 2) = 1 -> x = anchor + 10 + 1
     expect(subject.spriteOf("Body").x).toBeCloseTo(11 * PX_PER_UNIT, 6)
+  })
+})
+
+// Feature 027 T010 (research R13; contracts/hero-rig.md "HeroRig"): skill clips, weapon hide, lift.
+describe("HeroRig skill clips (feature 027)", () => {
+  const skillRig = (heroId: "warrior" | "archer" | "mage" = "warrior"): HeroRigFile =>
+    fakeRig(heroId, { clips: { ...fakeClips(), ...fakeSkillClips() } })
+  // The Body x tells the clip and the frame apart: anchor + 10 + shift + frame (see fakeSkillClips)
+  const bodyX = (subject: Subject): number => subject.spriteOf("Body").x / PX_PER_UNIT
+  const rightHandStillArgs = (): unknown[] => {
+    const handSlot = FIXTURE_SLOTS.indexOf("Right_Hand")
+    const call = placeSlotMock.mock.calls.filter((args) => args[3] === handSlot).at(-1)
+    if (!call) throw new Error("placeSlot was not called for the Right_Hand")
+    return call
+  }
+
+  it("switches to JumpLoop when JumpStart ends and keeps looping until endSkillClip()", () => {
+    const subject = build({ rigFile: skillRig() })
+    subject.rig.update(0)
+    subject.rig.playSkillClip("JumpStart", "JumpLoop")
+    subject.rig.update(0)
+    expect(bodyX(subject)).toBeCloseTo(110, 6)
+    subject.rig.update(150)
+    // JumpStart frame 1 of 3 (non-looping: frame = floor(t x 2 / 300))
+    expect(bodyX(subject)).toBeCloseTo(111, 6)
+
+    // 300 ms in: JumpStart is over, JumpLoop starts from frame 0
+    subject.rig.update(150)
+    expect(bodyX(subject)).toBeCloseTo(210, 6)
+    // JumpLoop has 4 frames over 400 ms and loops: 1000 ms later it is still JumpLoop
+    subject.rig.update(1000)
+    expect(bodyX(subject)).toBeGreaterThanOrEqual(210)
+    expect(bodyX(subject)).toBeLessThan(214)
+
+    subject.rig.endSkillClip()
+    subject.rig.update(0)
+    // back to Idle frame 0
+    expect(bodyX(subject)).toBeCloseTo(10, 6)
+  })
+
+  it("returns to Idle by itself after a Throwing clip with no follow-up", () => {
+    const subject = build({ rigFile: skillRig("archer"), heroId: "archer" })
+    subject.rig.playSkillClip("Throwing", null)
+    subject.rig.update(0)
+    expect(bodyX(subject)).toBeCloseTo(310, 6)
+    subject.rig.update(299)
+    expect(bodyX(subject)).toBeGreaterThanOrEqual(310)
+    subject.rig.update(1)
+    expect(bodyX(subject)).toBeCloseTo(10, 6)
+  })
+
+  it("returns to the locomotion clip the hero moves with, not the one it had at the start", () => {
+    const subject = build({ rigFile: skillRig("archer"), heroId: "archer" })
+    subject.rig.playSkillClip("Throwing", null)
+    subject.rig.update(0)
+    // setMovement only records the locomotion choice; the skill clip keeps playing.
+    subject.rig.setMovement(1, 0)
+    subject.rig.update(0)
+    expect(bodyX(subject)).toBeCloseTo(310, 6)
+    subject.rig.update(300) // runs the clip out
+    subject.rig.update(250)
+    // Final frame: Walk frame 2, not Idle.
+    expect(bodyX(subject)).toBeCloseTo(12, 6)
+  })
+
+  it("keeps the facing rule while a skill clip plays", () => {
+    const subject = build({ rigFile: skillRig() })
+    subject.rig.playSkillClip("JumpStart", "JumpLoop")
+    subject.rig.setMovement(-1, 0)
+    expect(subject.rig.getFacing()).toBe(-1)
+    expect(subject.partsContainer.scaleX).toBe(-1)
+  })
+
+  it("ends a skill clip when the hero dies, and ignores skill clips after that", () => {
+    const subject = build({ rigFile: skillRig() })
+    subject.rig.playSkillClip("JumpStart", "JumpLoop")
+    subject.rig.update(0)
+    expect(subject.rig.playDied()).toBe(500)
+    subject.rig.update(0)
+    // Died frame 0
+    expect(bodyX(subject)).toBeCloseTo(10, 6)
+    subject.rig.playSkillClip("JumpStart", "JumpLoop")
+    subject.rig.update(100)
+    // still Died: 100 ms of 500 over 3 frames is frame 0
+    expect(bodyX(subject)).toBeCloseTo(10, 6)
+    subject.rig.update(5000)
+    expect(bodyX(subject)).toBeCloseTo(12, 6)
+  })
+
+  it("endSkillClip does nothing without a skill clip", () => {
+    const subject = build({ rigFile: skillRig() })
+    subject.rig.setMovement(1, 0)
+    subject.rig.update(250)
+    const before = bodyX(subject)
+    subject.rig.endSkillClip()
+    subject.rig.update(0)
+    expect(bodyX(subject)).toBe(before)
+  })
+
+  it("does not hold the weapon arm still during Throwing, and holds it during the jumps", () => {
+    const subject = build({ rigFile: skillRig() })
+    subject.rig.update(0)
+    placeSlotMock.mockClear()
+    subject.rig.playSkillClip("Throwing", null)
+    subject.rig.update(0)
+    // placeSlot(rig, clip, frame, slot, placement, pxPerUnit, drawScale, out, stillPose)
+    expect(rightHandStillArgs()[8]).toBeNull()
+
+    placeSlotMock.mockClear()
+    subject.rig.playSkillClip("JumpStart", "JumpLoop")
+    subject.rig.update(0)
+    expect(rightHandStillArgs()[8]).not.toBeNull()
+
+    subject.rig.update(300)
+    placeSlotMock.mockClear()
+    subject.rig.update(100)
+    // a frame change inside JumpLoop writes the slots again
+    expect(rightHandStillArgs()[8]).not.toBeNull()
+  })
+
+  it("does nothing when the rig file has no such clip, and warns once in development", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    const subject = build({ rigFile: fakeRig("mage") })
+    subject.rig.update(0)
+    expect(() => subject.rig.playSkillClip("Throwing", null)).not.toThrow()
+    subject.rig.playSkillClip("Throwing", null)
+    subject.rig.update(100)
+    // plain Idle: frame 1 of 2 at 100 ms
+    expect(bodyX(subject)).toBeCloseTo(11, 6)
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it("setWeaponHidden(true) keeps the weapon sprite hidden across updates and shows it again", () => {
+    const subject = build({ rigFile: skillRig() })
+    subject.rig.setLooks(looksWith({ weapon: "sword" }))
+    subject.rig.update(16)
+    expect(subject.weapon.visible).toBe(true)
+
+    subject.rig.setWeaponHidden(true)
+    expect(subject.weapon.visible).toBe(false)
+    subject.rig.update(16)
+    subject.rig.update(300)
+    expect(subject.weapon.visible).toBe(false)
+
+    subject.rig.setWeaponHidden(false)
+    subject.rig.update(16)
+    expect(subject.weapon.visible).toBe(true)
+  })
+
+  it("makes writeWeaponPoint, writeBeamStart and writeArrowStart return false while hidden", () => {
+    const original = WEAPON_ART.bow
+    WEAPON_ART.bow = {
+      ...original,
+      beamStart: { x: 0.5, y: 0.1 },
+      arrowStart: { x: 0.5, y: 0.2 },
+    }
+    try {
+      const subject = build({ rigFile: skillRig("archer"), heroId: "archer" })
+      subject.rig.setLooks(looksWith({ weapon: "bow" }))
+      subject.rig.update(16)
+      const out = { x: 7, y: 8 }
+      expect(subject.rig.writeWeaponPoint(0.5, 0.5, out)).toBe(true)
+
+      subject.rig.setWeaponHidden(true)
+      subject.rig.update(16)
+      out.x = 7
+      out.y = 8
+      expect(subject.rig.writeWeaponPoint(0.5, 0.5, out)).toBe(false)
+      expect(subject.rig.writeBeamStart(out)).toBe(false)
+      expect(subject.rig.writeArrowStart(out)).toBe(false)
+      expect(out).toEqual({ x: 7, y: 8 })
+    } finally {
+      WEAPON_ART.bow = original
+    }
+  })
+
+  it("setLift(30) sets the parts container's y to -30 and leaves the sprites and the Player container alone", () => {
+    const subject = build({ rigFile: skillRig() })
+    subject.rig.update(0)
+    const bodyYBefore = subject.spriteOf("Body").y
+
+    subject.rig.setLift(30)
+    expect(subject.partsContainer.y).toBe(-30)
+    expect(subject.spriteOf("Body").y).toBe(bodyYBefore)
+    expect(subject.container.y).toBe(0)
+
+    subject.rig.setLift(0)
+    expect(subject.partsContainer.y).toBeCloseTo(0)
   })
 })
 

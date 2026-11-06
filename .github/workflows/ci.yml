@@ -97,6 +97,8 @@ jobs:
           PUBLIC_BASE_URL: http://localhost:5173
           DEV_TOOLS: "1"
           RATE_LIMIT_PROFILE: test
+          # The specs start from an empty inventory; new accounts get no starter weapons.
+          STARTER_WEAPONS: "0"
           NODE_ENV: test
           PORT: "3000"
         run: |

@@ -29,6 +29,12 @@ interface ActiveGlow {
   tween: Phaser.Tweens.Tween
 }
 
+/** The Archer's thrown bow (feature 027): its sprite and its constant draw scale. */
+export interface ExtraWeapon {
+  sprite: Phaser.GameObjects.Sprite
+  scale: number
+}
+
 /**
  * Owns the weapon and armor Glow filters and their pulse tweens. `apply` is called only when the
  * glow key changes (`heroItemGlowKey`), never per frame; it tears the old filters down first.
@@ -38,19 +44,23 @@ export class HeroItemGlow {
   private readonly weaponSprite: Phaser.GameObjects.Sprite
   private readonly armorContainer: Phaser.GameObjects.Container
   private readonly weaponBaseScale: () => number
+  private readonly extraWeapon: ExtraWeapon | undefined
   private weaponGlow: ActiveGlow | null = null
+  private extraWeaponGlow: ActiveGlow | null = null
   private armorGlow: ActiveGlow | null = null
 
   constructor(
     scene: Phaser.Scene,
     weaponSprite: Phaser.GameObjects.Sprite,
     armorContainer: Phaser.GameObjects.Container,
-    weaponBaseScale: () => number
+    weaponBaseScale: () => number,
+    extraWeapon?: ExtraWeapon
   ) {
     this.scene = scene
     this.weaponSprite = weaponSprite
     this.armorContainer = armorContainer
     this.weaponBaseScale = weaponBaseScale
+    this.extraWeapon = extraWeapon
   }
 
   /** Rebuilds both outlines for the item levels (0 for an empty slot); below +6 there is none. */
@@ -58,13 +68,23 @@ export class HeroItemGlow {
     this.tearDown()
 
     const weaponStep = getGlowStep(weaponLevel)
-    if (weaponStep)
+    if (weaponStep) {
       this.weaponGlow = this.addGlow(
         this.weaponSprite,
         weaponStep,
         1 / this.weaponBaseScale(),
         false
       )
+      // The thrown bow shows the same outline in flight (feature 027, FR-020)
+      if (this.extraWeapon) {
+        this.extraWeaponGlow = this.addGlow(
+          this.extraWeapon.sprite,
+          weaponStep,
+          1 / this.extraWeapon.scale,
+          false
+        )
+      }
+    }
 
     const armorStep = getGlowStep(armorLevel)
     // Knockout: the copy itself is not drawn, only its outline around the armor shows (the copy sits
@@ -117,6 +137,8 @@ export class HeroItemGlow {
   private tearDown(): void {
     this.removeGlow(this.weaponGlow)
     this.weaponGlow = null
+    this.removeGlow(this.extraWeaponGlow)
+    this.extraWeaponGlow = null
     this.removeGlow(this.armorGlow)
     this.armorGlow = null
   }

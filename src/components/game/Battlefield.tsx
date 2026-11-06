@@ -1,6 +1,7 @@
 import { defineComponent } from "vue"
 import { css } from "@emotion/css"
 import { GameCanvas } from "@/components/game/GameCanvas"
+import { GroundTooltip } from "@/components/game/GroundTooltip"
 import { HudLayer } from "@/components/game/HudLayer"
 import { JoystickOverlay } from "@/components/game/JoystickOverlay"
 
@@ -16,6 +17,7 @@ export const Battlefield = defineComponent({
       <div class={rootStyle}>
         <GameCanvas />
         <HudLayer />
+        <GroundTooltip />
         <JoystickOverlay />
       </div>
     )

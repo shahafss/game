@@ -12,7 +12,9 @@ import {
   PART_TIMELINES,
   SLOTS,
   checkPackInputs,
+  SKILL_CLIPS_OF_HERO,
   clipsOf,
+  heroOfCharacter,
   imagesOf,
   scmlPath,
   slotsOf,
@@ -224,9 +226,61 @@ describe("clips", () => {
     }
   })
 
-  it("gives knight3 four clips (no Idle Blinking) and every other character five", () => {
-    expect(clipsOf("knight3")).toEqual(["Idle", "Walk", "Run", "Died"])
+  // feature 027: the skill clips (Jump Start / Jump Loop for the Warrior looks, Throwing for the
+  // Archer looks) on top of today's clips
+  it("maps the skill clips to the pack animations", () => {
+    expect(CLIP_ANIMATIONS.Throwing).toEqual({ animation: "Throwing", loop: false })
+    expect(CLIP_ANIMATIONS.JumpStart).toEqual({ animation: "Jump Start", loop: false })
+    expect(CLIP_ANIMATIONS.JumpLoop).toEqual({ animation: "Jump Loop", loop: true })
+  })
+
+  it("gives each hero its skill clips", () => {
+    expect(SKILL_CLIPS_OF_HERO).toEqual({
+      warrior: ["JumpStart", "JumpLoop"],
+      archer: ["Throwing"],
+      mage: [],
+    })
+  })
+
+  it("maps all 12 characters to a hero", () => {
+    expect(heroOfCharacter("knight1")).toBe("warrior")
+    expect(heroOfCharacter("knight2")).toBe("warrior")
+    expect(heroOfCharacter("knight3")).toBe("warrior")
+    expect(heroOfCharacter("barbarian")).toBe("warrior")
+    expect(heroOfCharacter("archer1")).toBe("archer")
+    expect(heroOfCharacter("archer2")).toBe("archer")
+    expect(heroOfCharacter("archer3")).toBe("archer")
+    expect(heroOfCharacter("archerGuy")).toBe("archer")
+    expect(heroOfCharacter("shaman1")).toBe("mage")
+    expect(heroOfCharacter("shaman2")).toBe("mage")
+    expect(heroOfCharacter("shaman3")).toBe("mage")
+    expect(heroOfCharacter("magician2")).toBe("mage")
+    expect(BAKED_CHARACTER_IDS).toHaveLength(12)
+  })
+
+  it("gives knight3 no Idle Blinking, and every other character today's five clips first", () => {
+    expect(clipsOf("knight3")).toEqual(["Idle", "Walk", "Run", "Died", "JumpStart", "JumpLoop"])
     for (const character of BAKED_CHARACTER_IDS.filter((id) => id !== "knight3")) {
+      expect(clipsOf(character).slice(0, 5)).toEqual([
+        "Idle",
+        "IdleBlinking",
+        "Walk",
+        "Run",
+        "Died",
+      ])
+    }
+  })
+
+  it("adds the jump clips to the knight and barbarian looks, Throwing to the archer looks and nothing to the mage looks", () => {
+    for (const character of ["knight1", "knight2", "knight3", "barbarian"] as const) {
+      expect(clipsOf(character).slice(-2)).toEqual(["JumpStart", "JumpLoop"])
+      expect(clipsOf(character)).not.toContain("Throwing")
+    }
+    for (const character of ["archer1", "archer2", "archer3", "archerGuy"] as const) {
+      expect(clipsOf(character).slice(-1)).toEqual(["Throwing"])
+      expect(clipsOf(character)).toHaveLength(6)
+    }
+    for (const character of ["shaman1", "shaman2", "shaman3", "magician2"] as const) {
       expect(clipsOf(character)).toEqual(["Idle", "IdleBlinking", "Walk", "Run", "Died"])
     }
   })

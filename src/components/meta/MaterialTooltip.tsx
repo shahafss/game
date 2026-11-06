@@ -1,6 +1,18 @@
 import { computed, defineComponent, Teleport, type PropType } from "vue"
 import { css } from "@emotion/css"
-import { colors, fontSize, radius, rarityPalette, shadow, spacing, zIndex } from "@/styles/tokens"
+import {
+  colors,
+  fontSize,
+  materialPalette,
+  radius,
+  rarityPalette,
+  shadow,
+  spacing,
+  zIndex,
+} from "@/styles/tokens"
+import { itemIconUrl } from "@/assets/items"
+import { materialArtKey } from "@/itemArt/art"
+import { clearFallbackFlag, swapToFallbackOnce } from "@/components/meta/itemImage"
 import { useGameState } from "@/composables/useGameState"
 import { scrollRankOdds } from "@/data/materialDrops.rules"
 import { MATERIALS } from "@/data/materials.config"
@@ -16,8 +28,6 @@ export const formatOddsPercent = (share: number): string => {
   const percent = Math.round(share * 1000) / 10
   return percent >= 10 ? `${Math.round(percent)}%` : `${percent.toFixed(1)}%`
 }
-
-const STONE_FG = { enhancement_stone: "#7dd3fc", purity_stone: "#c4b5fd" } as const
 
 /**
  * Details of one material stack (feature 012 FR-011): name, count, use and sources. Its only
@@ -36,9 +46,11 @@ export const MaterialTooltip = defineComponent({
   },
   setup(props, { emit }) {
     const definition = computed(() => MATERIALS.find((entry) => entry.id === props.stack.material))
+    const iconUrl = computed(() => itemIconUrl(materialArtKey(props.stack.material)))
     const accent = computed(() => {
       const material = props.stack.material
-      if (material === "enhancement_stone" || material === "purity_stone") return STONE_FG[material]
+      if (material === "enhancement_stone" || material === "purity_stone")
+        return materialPalette[material].fg
       return rarityPalette[scrollRankRarity(material)].fg
     })
 
@@ -74,7 +86,14 @@ export const MaterialTooltip = defineComponent({
               data-testid="material-tooltip"
             >
               <div class={nameStyle(accent.value)}>
-                <span aria-hidden="true">{material.icon}</span> {material.name}
+                <img
+                  src={iconUrl.value}
+                  class={titleIconStyle}
+                  alt=""
+                  onLoad={clearFallbackFlag}
+                  onError={swapToFallbackOnce}
+                />
+                {material.name}
               </div>
               <div class={countStyle} data-testid="material-tooltip-count">
                 ×{props.stack.count} in this stack · {props.owned} owned
@@ -135,6 +154,14 @@ const nameStyle = (accent: string) =>
     lineHeight: 1.2,
     color: accent,
   })
+
+const titleIconStyle = css({
+  width: "1.5rem",
+  height: "1.5rem",
+  objectFit: "contain",
+  verticalAlign: "middle",
+  marginRight: spacing.xs,
+})
 
 const countStyle = css({
   fontSize: fontSize.sm,

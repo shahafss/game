@@ -24,6 +24,8 @@ const SHARED_FOLDERS = ["src/data", "src/types"]
 // Feature 017: the shared hero art module (Vue and Phaser both use it). It may import npm-free
 // shared files and asset URLs, but no Vue, Phaser, game, component, composable or API code.
 const HERO_ART_FOLDER = "src/heroArt"
+// Feature 025: the shared item art module (Phaser and Vue both use it), under the same rule.
+const ITEM_ART_FOLDER = "src/itemArt"
 const IMPORT_SOURCE_PATTERN = /(?:from\s+|import\s+|import\(\s*)["']([^"']+)["']/g
 
 function sourceFilesIn(folder: string): string[] {
@@ -138,6 +140,24 @@ const FORBIDDEN_CASES: GuardCase[] = [
     "../api/client",
     "../App",
   ].map((importSource) => ({ filePath: "src/heroArt/foo.ts", importSource })),
+  // Feature 025: src/itemArt is shared by both sides and stays free of both
+  ...[
+    "vue",
+    "@vue/reactivity",
+    "phaser",
+    "@/game/PhaserBridge",
+    "@/game/systems/GearDropSystem",
+    "@/components/meta/HomeView",
+    "@/composables/useGameState",
+    "@/api",
+    "@/api/client",
+    "@/App",
+    "../game/PhaserBridge",
+    "../components/meta/HomeView",
+    "../composables/useGameState",
+    "../api/client",
+    "../App",
+  ].map((importSource) => ({ filePath: "src/itemArt/foo.ts", importSource })),
 ]
 
 const ALLOWED_CASES: GuardCase[] = [
@@ -174,6 +194,17 @@ const ALLOWED_CASES: GuardCase[] = [
   { filePath: "src/heroArt/foo.ts", importSource: "../assets/items" },
   { filePath: "src/game/systems/Foo.ts", importSource: "@/heroArt/frames" },
   { filePath: "src/components/meta/Foo.tsx", importSource: "@/heroArt/looks" },
+  // Feature 025: what src/itemArt may import, and who may import it
+  ...[
+    "@/types/itemArt",
+    "@/data/items.catalog",
+    "@/heroArt/looks",
+    "@/styles/tokens",
+    "./art",
+    "../assets/items/icons/knight1-helmet.webp?url",
+  ].map((importSource) => ({ filePath: "src/itemArt/foo.ts", importSource })),
+  { filePath: "src/game/systems/Foo.ts", importSource: "@/itemArt/art" },
+  { filePath: "src/components/meta/Foo.tsx", importSource: "@/itemArt/art" },
 ]
 
 describe("import boundary guard (Constitution I)", () => {
@@ -280,6 +311,75 @@ describe("import boundary guard (Constitution I)", () => {
         .map((importSource) => `${filePath} imports ${importSource}`)
     )
     expect(violations).toEqual([])
+  })
+
+  // Skipped while the folder is empty or missing (feature 025 builds it in T004 and later).
+  const itemArtFiles = existsSync(join(process.cwd(), ITEM_ART_FOLDER))
+    ? sourceFilesIn(ITEM_ART_FOLDER)
+    : []
+  it.skipIf(itemArtFiles.length === 0)(
+    "has no forbidden import in the real files of src/itemArt",
+    () => {
+      const violations = itemArtFiles.flatMap((filePath) =>
+        importSourcesOf(filePath)
+          .filter(
+            (importSource) =>
+              !(
+                importSource.startsWith("./") ||
+                importSource.startsWith("../assets/") ||
+                importSource.startsWith("@/types/") ||
+                importSource.startsWith("@/data/") ||
+                importSource === "@/heroArt/looks" ||
+                importSource === "@/styles/tokens"
+              )
+          )
+          .map((importSource) => `${filePath} imports ${importSource}`)
+      )
+      expect(violations).toEqual([])
+    }
+  )
+
+  describe("src/itemArt browser globals", () => {
+    const ITEM_ART_GLOBALS = [
+      "window",
+      "document",
+      "localStorage",
+      "sessionStorage",
+      "navigator",
+      "location",
+      "self",
+    ]
+
+    it.each(ITEM_ART_GLOBALS)(
+      "errors: src/itemArt/foo.ts using %s",
+      async (globalName) => {
+        const [result] = await eslint.lintText(`export const value = typeof ${globalName}\n`, {
+          filePath: "src/itemArt/foo.ts",
+        })
+        const messages = result.messages
+          .filter((message) => message.ruleId === "no-restricted-globals")
+          .map((message) => message.message)
+        expect(messages.length).toBeGreaterThan(0)
+        expect(
+          messages.some(
+            (message) => message.includes("Constitution I") && message.includes("item art")
+          )
+        ).toBe(true)
+      },
+      30_000
+    )
+  })
+
+  it("names the principle in the error message for src/itemArt", async () => {
+    for (const importSource of ["vue", "@/game/PhaserBridge"]) {
+      const messages = await guardMessages("src/itemArt/foo.ts", importSource)
+      expect(messages.length).toBeGreaterThan(0)
+      expect(
+        messages.some(
+          (message) => message.includes("Constitution I") && message.includes("item art")
+        )
+      ).toBe(true)
+    }
   })
 
   describe("src/heroArt browser globals", () => {

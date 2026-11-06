@@ -1,4 +1,4 @@
-import type { EnemyArchetype } from "@/data/enemies.config"
+import type { KillMaterialArchetype } from "@/data/enemies.config"
 import type { DropMaterialKind, ScrollRank } from "@/types/material"
 
 // Stage-based material drop model (feature 012, research R7, R8, R17; user's Phase B answer A:
@@ -14,11 +14,14 @@ import type { DropMaterialKind, ScrollRank } from "@/types/material"
  * of T002 on stages 1, 5, 10, 20, 30, 40 and 50 (first Low scroll in about 47 minutes). Stone:
  * scroll x 0.11 / 0.18 (012's ratio). Purity: the stone budget divided by 5 (a Purity Stone is
  * five times rarer, 011).
+ *
+ * Feature 026 (research R5, FR-010): the scroll budget is unchanged, the stone budget is halved
+ * (0.01971 -> 0.009855) and purity stays a fifth of the stones (0.001971).
  */
 export const MATERIAL_BUDGET_PER_MINUTE_STAGE_1: Record<DropMaterialKind, number> = {
   scroll: 0.03226,
-  stone: 0.01971,
-  purity: 0.003943,
+  stone: 0.009855,
+  purity: 0.001971,
 }
 
 /** A Purity Stone is this many times rarer than an Enhancement Stone (feature 011, FR-007). */
@@ -39,8 +42,11 @@ export const MATERIAL_CURVE_LEVELLING = 38.75
 /** Hard gives 1.5 times the budget per run (R7, FR-005a). */
 export const HARD_MATERIAL_MULTIPLIER = 1.5
 
-/** Share of the budget by archetype; the boss weight is its chest's share (answer A). */
-export const MATERIAL_ARCHETYPE_WEIGHT: Record<EnemyArchetype, number> = {
+/**
+ * Share of the kill budget by archetype. Feature 026: the mini-boss and boss entries are gone;
+ * their chests roll per slot (`MINI_CHEST_SLOT_WEIGHT`, `BOSS_CHEST_SLOT_WEIGHT`).
+ */
+export const MATERIAL_ARCHETYPE_WEIGHT: Record<KillMaterialArchetype, number> = {
   grunt: 1,
   runner: 1,
   brute: 3,
@@ -50,9 +56,16 @@ export const MATERIAL_ARCHETYPE_WEIGHT: Record<EnemyArchetype, number> = {
   shieldbearer: 3,
   splitter: 3,
   splitterCopy: 1,
-  elite: 20,
-  boss: 2000,
 }
+
+/**
+ * Weight of one extra slot (drop 2 or 3) of a mini-boss chest, in grunt kills (feature 026,
+ * research R5): the old per-chest elite weight (20) was too small for a slot.
+ */
+export const MINI_CHEST_SLOT_WEIGHT = 1200
+
+/** Weight of one extra slot (drop 2 or 3) of a boss chest, in grunt kills (feature 026, R5). */
+export const BOSS_CHEST_SLOT_WEIGHT = 1500
 
 /**
  * A kill's weight rises by this factor over the whole stage (research R9): 011's 1.02 per round,

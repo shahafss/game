@@ -15,11 +15,11 @@ import {
   MATERIAL_CURVE_GAIN,
   MATERIAL_CURVE_LEVELLING,
 } from "@/data/materialDrops.config"
-import { chestMaterialChance, materialDropScales, scrollRankOdds } from "@/data/materialDrops.rules"
-import { BOSS_COUNT, bossTimesMs } from "@/data/stages.config"
+import { chestSlotMaterialChances, scrollRankOdds } from "@/data/materialDrops.rules"
+import { bossTimesMs } from "@/data/stages.config"
+import { stageTimeline } from "@/data/timeline.rules"
 import { UPGRADE_STEPS } from "@/data/upgrade.config"
 import type { DropMaterialKind, ScrollRank } from "@/types/material"
-import type { Difficulty } from "@/types/stages"
 
 // Feature 013 T015 (research R6; FR-014, FR-015, SC-003, SC-004), rewritten by feature 015 T013
 // (research R9; FR-044, FR-046, SC-007; reason: "feature 015: waves replaced by stage time"): the
@@ -69,8 +69,9 @@ const within = (value: number, target: number, tolerance: number): boolean =>
 describe("the fitted constants (T013)", () => {
   it("are pinned within 5% (a retune must be deliberate)", () => {
     expect(within(MATERIAL_BUDGET_PER_MINUTE_STAGE_1.scroll, 0.03226, 0.05)).toBe(true)
-    expect(within(MATERIAL_BUDGET_PER_MINUTE_STAGE_1.stone, 0.01971, 0.05)).toBe(true)
-    expect(within(MATERIAL_BUDGET_PER_MINUTE_STAGE_1.purity, 0.003943, 0.05)).toBe(true)
+    // feature 026 (reason: "stone and purity budget halved", research R5): 0.01971 / 2 and 0.003943 / 2
+    expect(within(MATERIAL_BUDGET_PER_MINUTE_STAGE_1.stone, 0.009855, 0.05)).toBe(true)
+    expect(within(MATERIAL_BUDGET_PER_MINUTE_STAGE_1.purity, 0.001971, 0.05)).toBe(true)
     expect(within(MATERIAL_CURVE_GAIN, 15, 0.05)).toBe(true)
     expect(within(MATERIAL_CURVE_LEVELLING, 38.75, 0.05)).toBe(true)
   })
@@ -108,11 +109,20 @@ describe("pacing at the three reference frontiers against the baseline (FR-044, 
     expect(days).toBeGreaterThan(0)
   })
 
+  // feature 026 (reason: "stones and purity are halved on purpose"): scrolls stay within 10% of
+  // the baseline; stones and purity are compared with HALF the baseline (the fixture itself is not
+  // edited). The chests moved some of the budget from boss chests to mini chests, which the time
+  // spread of the frontier model reads within the same 10% band.
+  const KIND_SHARE_OF_BASELINE: Record<DropMaterialKind, number> = {
+    scroll: 1,
+    stone: 0.5,
+    purity: 0.5,
+  }
   it.each(BASELINE_STAGES)(
-    "stage %s: scrolls, stones and purity per hour are within 10% of the baseline",
+    "stage %s: scrolls are within 10% of the baseline, stones and purity of half of it",
     (stage) => {
       for (const kind of KINDS) {
-        const baseline = PACING_BASELINE[stage][PER_HOUR_KEYS[kind]]
+        const baseline = PACING_BASELINE[stage][PER_HOUR_KEYS[kind]] * KIND_SHARE_OF_BASELINE[kind]
         const modelled = materialsPerHour(kind, stage)
         expect(within(modelled, baseline, 0.1), `${kind}: ${modelled} vs ${baseline}`).toBe(true)
       }
@@ -142,21 +152,26 @@ describe("materials per hour never fall from one stage to the next (SC-004)", ()
   })
 })
 
-describe("boss chests keep below the chance limit (plan review suggestion)", () => {
-  it("never reach min(1, ...) on stages 1-50, normal and hard, for any kind", () => {
+// feature 026 (reason: "chests roll per slot", replaces the per-chest chance check built on
+// `chestMaterialChance`): a slot never becomes all material, so the summed slot chance stays at or
+// below 0.7 for every mini-boss and boss chest of the frontier stages.
+describe("chest slots keep below the chance limit", () => {
+  it("has q_total <= 0.7 for every mini and boss chest of a run on stages 1-50", () => {
     for (let stage = 1; stage <= 50; stage++) {
-      for (const difficulty of ["normal", "hard"] as Difficulty[]) {
-        const scales = materialDropScales(stage, difficulty, 1)
-        for (const kind of KINDS) {
-          for (let bossIndex = 0; bossIndex < BOSS_COUNT; bossIndex++) {
-            const chance = chestMaterialChance(scales, kind, bossTimesMs(stage)[bossIndex], stage)
-            expect(
-              chance,
-              `${kind} stage ${stage} ${difficulty} boss ${bossIndex + 1}`
-            ).toBeLessThan(1)
-          }
+      const totalAt = (chest: "mini" | "boss", time: number): number => {
+        const slot = chestSlotMaterialChances(chest, stage, time)
+        return slot.scroll + slot.stone + slot.purity
+      }
+      for (const event of stageTimeline(stage, "normal")) {
+        if (event.kind === "miniBoss") {
+          expect(totalAt("mini", event.startMs), `stage ${stage} mini`).toBeLessThanOrEqual(0.7)
         }
       }
+      bossTimesMs(stage).forEach((bossTime, index) => {
+        expect(totalAt("boss", bossTime), `stage ${stage} boss ${index + 1}`).toBeLessThanOrEqual(
+          0.7
+        )
+      })
     }
   })
 })

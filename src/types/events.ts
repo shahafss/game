@@ -4,7 +4,8 @@ import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
 import type { ClockDisplay, DebugSpeed, Difficulty } from "@/types/stages"
 import type { CharacterStats, RunEffects } from "@/types/character"
-import type { MaterialCounts } from "@/types/material"
+import type { MaterialCounts, MaterialId } from "@/types/material"
+import type { GroundDropArt } from "@/types/itemArt"
 import type { MidRunSnapshot } from "@/types/save"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
 import type { RegularArchetype } from "@/data/enemies.config"
@@ -89,6 +90,13 @@ export interface BridgeEventMap {
   "run:levelup-offer": { cards: SkillCard[] }
   "run:levelup-applied": { cardKey: string }
   "run:paused": Record<string, never>
+  /**
+   * Ground tooltip (feature 025, contracts/bridge-events.md). `x`, `y` are the drop's centre in CSS
+   * px from the game canvas's top-left. `moved` reuses one payload object: read it synchronously.
+   */
+  "run:ground-tooltip-opened": { art: GroundDropArt; x: number; y: number }
+  "run:ground-tooltip-moved": { x: number; y: number }
+  "run:ground-tooltip-closed": Record<string, never>
   "run:resumed": Record<string, never>
   /**
    * Emitted once when the run becomes active.
@@ -207,14 +215,18 @@ export interface BridgeEventMap {
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.
    * Spawns a gear drop (the given `item`, or the run's next regular drop), the run's next stone or
    * Purity drop (`kind` "stone" or "purity", feature 011) or a closed chest at the hero position plus
-   * (dx, dy), with no random scatter. Ignored while waiting for start, after the
-   * run ended, or while paused.
+   * (dx, dy), with no random scatter. The kind `material` (feature 025, the dev loot showcase)
+   * spawns a display-only drop of `material` (a stone or a scroll of a rank): picked up with the
+   * flash, never reported or granted, and it advances no drop counter. Ignored while waiting for
+   * start, after the run ended, or while paused.
    */
   "cmd:debug-spawn-loot": {
-    kind: "gear" | "chest" | "stone" | "purity" | "scroll"
+    kind: "gear" | "chest" | "stone" | "purity" | "scroll" | "material"
     dx: number
     dy: number
     item?: Item
+    /** Only for the kind `material`. */
+    material?: MaterialId
   }
   /**
    * Dev builds only: registered by RunScene.wireCommands() under import.meta.env.DEV.

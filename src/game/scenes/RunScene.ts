@@ -31,6 +31,9 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { HitEffects } from "@/game/systems/HitEffects"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
+import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
+import { LOOT_ATLAS_KEY } from "@/game/entities/GearDrop"
+import { LOOT_ATLAS_URLS } from "@/assets/items"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { SpecialSkillSystem } from "@/game/systems/SpecialSkillSystem"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
@@ -203,6 +206,8 @@ export class RunScene extends Phaser.Scene {
   // The loadout's more-gold bonus for kill gold (feature 011 T013).
   private goldBonus = 0
   private gearDrops!: GearDropSystem
+  /** The mouse-only ground tooltip (feature 025); absent before `create` builds it. */
+  private groundTooltip?: GroundTooltipSystem
   private specialSkills!: SpecialSkillSystem
   private victoryCollector!: VictoryCollector
   private basicAttack: BasicAttackSystem | null = null
@@ -306,6 +311,11 @@ export class RunScene extends Phaser.Scene {
     // Effects art: the staff's lightning frames (feature 018)
     if (!this.textures.exists(EFFECTS_ATLAS_KEY)) {
       this.load.atlas(EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS.image, EFFECTS_ATLAS_URLS.json)
+    }
+
+    // Loot art: the item, stone and scroll pictures of the ground drops (feature 025)
+    if (!this.textures.exists(LOOT_ATLAS_KEY)) {
+      this.load.atlas(LOOT_ATLAS_KEY, LOOT_ATLAS_URLS.image, LOOT_ATLAS_URLS.json)
     }
 
     // Stage look art (feature 020): the ground, the edge and the props atlas of the starting
@@ -482,6 +492,7 @@ export class RunScene extends Phaser.Scene {
       player: this.player,
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
+      view: this.cameras.main,
       onLootCollected,
       runSeed,
       dropChance: streams.dropChance,
@@ -492,16 +503,24 @@ export class RunScene extends Phaser.Scene {
       difficulty: this.currentDifficulty,
       initialDropIndices: wiring.dropIndices,
     })
+    this.groundTooltip = new GroundTooltipSystem(this, {
+      drops: this.gearDrops.drops,
+      view: this.cameras.main,
+      isInteractive: () => this.canClickGroundDrop(),
+      isAimingBlink: () => this.specialSkills.isAimingBlink,
+      getBlinkAimDownTime: () => this.specialSkills.blinkAimDownTime,
+    })
     this.bossDir = new BossDirector(this, this.player, {
       onLootCollected,
       runSeed,
       stageNumber: this.stageNumber,
       difficulty: this.currentDifficulty,
-      devRun: import.meta.env.DEV,
-      materialDropScales: wiring.materialDropScales,
+      materialFactor: wiring.materialFactor,
       initialChestIndex: wiring.chestIndex,
       initialMiniChestIndex: wiring.miniChestIndex,
       spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
+      spawnSpilledMaterial: (x, y, material, identity) =>
+        this.gearDrops.spawnSpilledMaterial(x, y, material, identity),
     })
 
     // Lifesteal and freeze. The enemy pool was built before the streams existed, so it gets its
@@ -538,7 +557,7 @@ export class RunScene extends Phaser.Scene {
         }
       : undefined
 
-    this.pauseReasons = new PauseReasons(this, { onTransition: () => this.resetAllInputs() })
+    this.pauseReasons = this.createPauseReasons()
     this.levelUpDir = new LevelUpDirector(
       this,
       this.player,
@@ -592,9 +611,12 @@ export class RunScene extends Phaser.Scene {
       this,
       this.player,
       this.enemies,
+      this.bossDir,
       this.projectiles,
       {
         onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+        onBossKilled: (boss) => this.onBossKilled(boss),
+        onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
       },
       streams.skills
     )
@@ -740,6 +762,7 @@ export class RunScene extends Phaser.Scene {
       lightning: this.lightning ?? undefined,
       slashes: this.swordSlashes ?? undefined,
       hitSparks: this.hitSparks ?? undefined,
+      isSuppressed: () => this.specialSkills.isWeaponOut,
     })
 
     // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
@@ -987,7 +1010,15 @@ export class RunScene extends Phaser.Scene {
           this.bossDir.spawnChest(spawnX, spawnY)
           return
         }
-        spawnDebugGearDrop(this.gearDrops, spawnX, spawnY, stageTimeMs, event.item, event.kind)
+        spawnDebugGearDrop(
+          this.gearDrops,
+          spawnX,
+          spawnY,
+          stageTimeMs,
+          event.item,
+          event.kind,
+          event.material
+        )
       })
       this.unsubs.push(unsubDebugSpawnLoot)
 
@@ -1188,6 +1219,8 @@ export class RunScene extends Phaser.Scene {
     this.abilities.update(effectiveDelta, this.stageDir.stageTimeMs, this.stageNumber)
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update(simDelta)
+    // Feature 027: the numbers step on the raw frame delta, the clock the label tweens used.
+    this.damageNumbers.update(delta)
     // Before the attack, so a beam played this frame is first drawn at frame 0 (feature 018)
     this.lightning?.update(effectiveDelta)
     this.hitSparks?.update(effectiveDelta)
@@ -1196,6 +1229,7 @@ export class RunScene extends Phaser.Scene {
     this.combat.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
     this.gearDrops.update(effectiveDelta)
+    this.groundTooltip?.update()
     this.bossDir.update(effectiveDelta)
     this.arena.constrain(this.player, this.bossDir.allBosses)
     this.stageDir.update(effectiveDelta)
@@ -1239,7 +1273,7 @@ export class RunScene extends Phaser.Scene {
    * hero moves on, playing the Died clip in place (a zero vector; the rig ignores movement from
    * then on and holds the end pose). The raw frame `delta` drives it: the dev speed must not
    * stretch it. A Blink that was still targeting at death is torn down by `endRun` (it calls
-   * `specialSkills.destroy()`, which restores `timeScale` to 1 and removes the tap handler), and
+   * `specialSkills.clear()`, which restores `timeScale` to 1 and removes the tap handler), and
    * the dying phase uses the raw delta anyway. The scene pauses once the clip has ended.
    */
   private updateDying(delta: number): void {
@@ -1248,6 +1282,7 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
+    this.damageNumbers.update(delta)
     this.dyingRemainingMs -= delta
     if (this.dyingRemainingMs > 0) return
     this.dyingRemainingMs = 0
@@ -1263,10 +1298,12 @@ export class RunScene extends Phaser.Scene {
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
 
     this.gearDrops.update(delta)
+    this.groundTooltip?.update()
     this.bossDir.update(delta)
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
+    this.damageNumbers.update(delta)
     this.stageLook?.update(delta)
     // The final boss's kills and gold still reach the HUD (FR-032).
     this.tickRunCounters(delta)
@@ -1340,19 +1377,8 @@ export class RunScene extends Phaser.Scene {
         const boss = (bossSprite as Phaser.Physics.Arcade.Sprite).getData("entity") as
           | Boss
           | undefined
-        if (!boss || !boss.alive) return
-        if (this.debugInvulnerable) return
-        const touchDamage = tryTouchHit(
-          this.touchWindow,
-          boss.damage,
-          boss.alive,
-          false,
-          this.victoryCollector.isCollecting
-        )
-        if (touchDamage <= 0) return
-
-        this.hurtHero(touchDamage)
-        this.emitHpNow()
+        if (!boss) return
+        this.onBossContact(boss)
       }
     )
   }
@@ -1479,6 +1505,7 @@ export class RunScene extends Phaser.Scene {
    */
   private damageHeroRaw(damage: number): void {
     if (this.debugInvulnerable) return
+    if (this.specialSkills.isHeroShielded) return
     if (this.victoryCollector.isCollecting) return
     this.hurtHero(damage)
     this.emitHpNow()
@@ -1506,6 +1533,25 @@ export class RunScene extends Phaser.Scene {
     )
   }
 
+  /** Touch damage of a boss on the hero; see wireOverlaps. */
+  private onBossContact(boss: Boss): void {
+    if (!boss.alive) return
+    if (this.debugInvulnerable) return
+    // The blink landing shield (FR-015a): no damage, and the touch window is not spent
+    if (this.specialSkills.isHeroShielded) return
+    const touchDamage = tryTouchHit(
+      this.touchWindow,
+      boss.damage,
+      boss.alive,
+      false,
+      this.victoryCollector.isCollecting
+    )
+    if (touchDamage <= 0) return
+
+    this.hurtHero(touchDamage)
+    this.emitHpNow()
+  }
+
   /** Touch and axe damage of one enemy on the hero; see wireOverlaps. */
   private onEnemyContact(enemy: Enemy): void {
     if (!enemy.alive) return
@@ -1513,6 +1559,7 @@ export class RunScene extends Phaser.Scene {
     if (!enemy.traits.melee) return
     if (this.victoryCollector.isCollecting) return
     if (this.debugInvulnerable) return
+    if (this.specialSkills.isHeroShielded) return
 
     const touchDamage = tryTouchHit(
       this.touchWindow,
@@ -1653,10 +1700,11 @@ export class RunScene extends Phaser.Scene {
     // A bow shot queued in the last 80 ms would fire after the victory and its arrows would never
     // expire (the collect frames do not update projectiles): cancel it before the clear below.
     this.basicAttack?.disable()
-    // Arrow Storm's delayed volleys would otherwise freeze on screen.
+    // Arrow Storm's arrows in flight would otherwise freeze on screen.
     this.projectiles.releaseAll()
-    // Tears down an active blink so timeScale returns to 1 (safe to call again in shutdown()).
-    this.specialSkills.destroy()
+    // Clears the active skill: tears down an open blink so timeScale returns to 1, and stops a Storm in flight
+    // (feature 027; safe to call again, shutdown() destroys it).
+    this.specialSkills.clear()
     this.victoryCollector.begin()
     // The final boss's kill and gold reach the HUD at once (FR-032): update() stops ticking the
     // throttled counters of the fight, and the collection may be over in a moment.
@@ -1695,6 +1743,8 @@ export class RunScene extends Phaser.Scene {
     // the Vue gameplay sync applies it, together with the kill gold, on run:ended.
     const heroXp = heroXpForRun(stageTimeMs, victory)
 
+    // Close the ground tooltip first: no tooltip event may follow `run:ended` (contract T4).
+    this.groundTooltip?.close()
     phaserBridge.emit("run:ended", {
       stageTimeMs,
       bossesKilled: this.stageDir.bossesKilled,
@@ -1710,12 +1760,13 @@ export class RunScene extends Phaser.Scene {
     this.specialSkills.disable()
     // A queued bow release must not spawn arrows in a scene that no longer updates projectiles.
     this.basicAttack?.disable()
+    // Every ending clears the active skill (feature 027, FR-026): an open Void Blink targeting would
+    // still take a tap while the scene runs for the Died clip (teleport, blast, kills after
+    // run:ended), so its handler and aura go and the time scale returns to 1, as at the victory.
+    // This comes before playDied, which ends any skill clip. Safe to call again in shutdown().
+    this.specialSkills.clear()
 
     if (died) {
-      // An open Void Blink targeting would still take a tap while the scene runs for the Died clip
-      // (teleport, blast, kills after run:ended): remove its handler and aura and restore the time
-      // scale, as the victory does (safe to call again in shutdown()).
-      this.specialSkills.destroy()
       // The scene stays running for the Died clip; update() advances only the hero and pauses the
       // scene when the clip has ended. The enemies hold their current frame meanwhile.
       this.dyingRemainingMs = this.player.playDied()
@@ -1851,6 +1902,28 @@ export class RunScene extends Phaser.Scene {
   }
 
   // ─── Input reset ──────────────────────────────────────────────────────────
+
+  /** The pause reasons of this scene; every pause or resume goes through `onPauseTransition`. */
+  createPauseReasons(): PauseReasons {
+    return new PauseReasons(this, { onTransition: () => this.onPauseTransition() })
+  }
+
+  /** Not before the start, not paused, not once the run has ended or the hero is dying. */
+  canClickGroundDrop(): boolean {
+    return (
+      this.isActive &&
+      !this.waitingForStart &&
+      !this.runEnded &&
+      this.dyingRemainingMs === 0 &&
+      !this.pauseReasons.paused
+    )
+  }
+
+  /** Every pause or resume of the scene: held inputs reset and an open ground tooltip closes. */
+  onPauseTransition(): void {
+    this.groundTooltip?.close()
+    this.resetAllInputs()
+  }
 
   /**
    * Clears all stuck input state that Phaser misses while the scene is paused.
@@ -2080,6 +2153,9 @@ export class RunScene extends Phaser.Scene {
     // commands while the scene is tearing down.
     for (const unsub of this.unsubs) unsub()
     this.unsubs.length = 0
+
+    this.groundTooltip?.destroy()
+    this.groundTooltip = undefined
 
     // A death pauses the global animation manager and runs a dying phase: end both.
     this.dyingRemainingMs = 0

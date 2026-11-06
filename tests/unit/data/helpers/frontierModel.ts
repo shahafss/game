@@ -11,21 +11,22 @@
 //   - chests: the boss chests of the bosses killed and the small chests of the mini-bosses whose
 //     start is before the death time - 30 s (a won run: all of them),
 //   - 1 hour of play a day, normal difficulty unless stated,
-//   - a boss chest holds `chestGearChance(bossIndex)` items on average, one chest per boss.
-import { chestGearChance, gearRarityOdds } from "@/data/gearRarity.rules"
-import { gearDropChance } from "@/data/loot.rules"
+//   - feature 026: a chest holds `expectedChestGear` gear pieces on average (1 + the gear slots),
+//     rolled by its source's rarity odds; its materials are the expected slot materials.
+import { gearRarityOdds } from "@/data/gearRarity.rules"
+import { expectedChestGear, gearDropChance } from "@/data/loot.rules"
 import { MAX_HERO_LEVEL, heroLevelFromXp, heroXpForRun } from "@/data/heroes.config"
 import { BOSS_FIGHT_MODEL_SECONDS, MODEL_KILL_SHARE } from "@/data/pacing.config"
 import { maxRegularKillsBy } from "@/data/runLimits"
 import { compositionAt, scheduledSpawnsBy, slotsPerDraw } from "@/data/spawnSchedule.rules"
 import { BOSS_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
-import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
+import type { KillMaterialArchetype, RegularArchetype } from "@/data/enemies.config"
 import {
-  chestMaterialChance,
+  chestSlotMaterialChances,
+  expectedExtraSlots,
   materialDropChance,
   materialDropScales,
-  miniChestMaterialChance,
 } from "@/data/materialDrops.rules"
 import type { DropMaterialKind } from "@/types/material"
 import { RARITIES } from "@/types/item"
@@ -145,23 +146,28 @@ const miniChestStarts = (stageNumber: number, difficulty: Difficulty, end: RunEn
 /** Expected gear of one run end, by tier. */
 const gearOfEnd = (stageNumber: number, difficulty: Difficulty, end: RunEnd): TierCounts => {
   const items = emptyTierCounts()
-  const regularOdds = gearRarityOdds("regular", stageNumber)
-  const eliteOdds = gearRarityOdds("elite", stageNumber)
-  const chestOdds = gearRarityOdds("chest", stageNumber)
+  const killOdds = gearRarityOdds("kill", stageNumber)
+  const miniOdds = gearRarityOdds("mini", stageNumber)
+  const bossOdds = gearRarityOdds("boss", stageNumber)
   const killItems =
-    killCredit(stageNumber, difficulty, end) * gearDropChance(false, difficulty, stageNumber)
-  const miniItems =
-    miniChestStarts(stageNumber, difficulty, end).length *
-    gearDropChance(true, difficulty, stageNumber)
+    killCredit(stageNumber, difficulty, end) * gearDropChance(difficulty, stageNumber)
+  // feature 026: the chests are the same on both difficulties (they read the normal scale)
+  let miniItems = 0
+  for (const startMs of miniChestStarts(stageNumber, difficulty, end)) {
+    miniItems += expectedChestGear({ kind: "mini" }, stageNumber, startMs)
+  }
   let chestItems = 0
+  const bossTimes = bossTimesMs(stageNumber)
   for (let bossIndex = 1; bossIndex <= end.bossesKilled; bossIndex++) {
-    chestItems += chestGearChance(bossIndex)
+    chestItems += expectedChestGear(
+      { kind: "boss", bossIndex },
+      stageNumber,
+      bossTimes[bossIndex - 1]
+    )
   }
   for (const rarity of RARITIES) {
     items[rarity] =
-      killItems * regularOdds[rarity] +
-      miniItems * eliteOdds[rarity] +
-      chestItems * chestOdds[rarity]
+      killItems * killOdds[rarity] + miniItems * miniOdds[rarity] + chestItems * bossOdds[rarity]
   }
   return items
 }
@@ -233,11 +239,11 @@ const cumulativeKillDrops = (kind: DropMaterialKind, stageNumber: number): Float
   // Feature 016 T014 (research R5): a stream draw fills `slotsPerDraw` scheduled slots, so the
   // stream weighs each type by weight x slots; an event enemy is one draw (factor 1).
   const dropsOf = (
-    composition: readonly { archetype: EnemyArchetype; weight: number }[],
+    composition: readonly { archetype: KillMaterialArchetype; weight: number }[],
     t: number,
     isStream: boolean
   ): number => {
-    const slotWeightOf = (entry: { archetype: EnemyArchetype; weight: number }): number =>
+    const slotWeightOf = (entry: { archetype: KillMaterialArchetype; weight: number }): number =>
       isStream ? entry.weight * slotsPerDraw(entry.archetype as RegularArchetype) : entry.weight
     const totalWeight = composition.reduce((sum, entry) => sum + slotWeightOf(entry), 0)
     let perEnemy = 0
@@ -261,7 +267,7 @@ const cumulativeKillDrops = (kind: DropMaterialKind, stageNumber: number): Float
       const mix =
         event.archetype === "mix"
           ? compositionAt(stageNumber, event.startMs)
-          : [{ archetype: event.archetype as EnemyArchetype, weight: 1 }]
+          : [{ archetype: event.archetype as KillMaterialArchetype, weight: 1 }]
       drops += event.count * dropsOf(mix, event.startMs, false)
     }
     cumulative[second + 1] = cumulative[second] + drops
@@ -272,7 +278,6 @@ const cumulativeKillDrops = (kind: DropMaterialKind, stageNumber: number): Float
 
 /** Expected drops of a kind of one normal run end at full rate (kills, small chests, boss chests). */
 const materialsOfEnd = (kind: DropMaterialKind, stageNumber: number, end: RunEnd): number => {
-  const scales = materialDropScales(stageNumber, "normal", 1)
   const cumulative = cumulativeKillDrops(kind, stageNumber)
   const endSecond = end.stageTimeMs / MS_PER_SECOND
   let total: number
@@ -284,12 +289,18 @@ const materialsOfEnd = (kind: DropMaterialKind, stageNumber: number, end: RunEnd
       (cumulative[windowStart] + 0.5 * (cumulative[endSecond] - cumulative[windowStart])) *
       MODEL_KILL_SHARE
   }
+  // feature 026: a chest's extra slots (expected 0.38 / 0.65 / 0.95 / 1.25) each hold the kind at
+  // the slot chance, at full rate
   for (const startMs of miniChestStarts(stageNumber, "normal", end)) {
-    total += miniChestMaterialChance(scales, kind, startMs, stageNumber)
+    total +=
+      expectedExtraSlots({ kind: "mini" }) *
+      chestSlotMaterialChances("mini", stageNumber, startMs)[kind]
   }
   const bossTimes = bossTimesMs(stageNumber)
   for (let bossIndex = 1; bossIndex <= end.bossesKilled; bossIndex++) {
-    total += chestMaterialChance(scales, kind, bossTimes[bossIndex - 1], stageNumber)
+    total +=
+      expectedExtraSlots({ kind: "boss", bossIndex }) *
+      chestSlotMaterialChances("boss", stageNumber, bossTimes[bossIndex - 1])[kind]
   }
   return total
 }

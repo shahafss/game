@@ -127,6 +127,24 @@ export function fakeClips(
   }
 }
 
+/**
+ * The skill clips of feature 027, each shifted in x so a test can tell which one is drawn: the Body
+ * x is anchor.x + 10 + shift + frame, with shift 100 (JumpStart: 3 frames, 300 ms, plays once),
+ * 200 (JumpLoop: 4 frames, 400 ms, loops) and 300 (Throwing: 3 frames, 300 ms, plays once).
+ */
+export function fakeSkillClips(): Record<"JumpStart" | "JumpLoop" | "Throwing", ClipData> {
+  const shifted = (spec: FixtureClipSpec, shift: number): ClipData => {
+    const clip = fakeClipData(spec)
+    clip.x = clip.x.map((value) => value + shift)
+    return clip
+  }
+  return {
+    JumpStart: shifted({ frames: 3, durationMs: 300, loop: false, face: [1, 1, 1] }, 100),
+    JumpLoop: shifted({ frames: 4, durationMs: 400, loop: true, face: [1, 1, 1, 1] }, 200),
+    Throwing: shifted({ frames: 3, durationMs: 300, loop: false, face: [1, 1, 1] }, 300),
+  }
+}
+
 const BASE_LOOK_OF = { warrior: "knight1", archer: "archer1", mage: "shaman1" } as const
 const PACK_OF = { warrior: "knight", archer: "archer", mage: "shaman" } as const
 

@@ -101,7 +101,7 @@ const GEAR_SLOT_OF_RIG_SLOT: Readonly<Record<Exclude<RigSlot, "Face">, GearSlot>
 }
 
 // The helmet look has no face opening (a closed visor): Templar Knight. Under it the face is hidden.
-const LOOKS_WITHOUT_FACE: ReadonlySet<CharacterId> = new Set<CharacterId>(["knight3"])
+export const LOOKS_WITHOUT_FACE: ReadonlySet<CharacterId> = new Set<CharacterId>(["knight3"])
 
 // The rig slots the armor look fills: with no armor they show the hero's bare body.
 const ARMOR_RIG_SLOTS: ReadonlySet<RigSlot> = new Set<RigSlot>(["Body", "Left_Arm", "Right_Arm"])

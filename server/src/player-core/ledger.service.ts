@@ -17,6 +17,8 @@ export interface LedgerRefs {
   itemId?: string
   itemChange?: LedgerItemChange
   details?: Record<string, unknown>
+  /** The admin who made the change; required with reason `admin` (feature 024). */
+  adminAccountId?: string
 }
 
 export interface CurrencyChange {
@@ -69,6 +71,7 @@ export class LedgerService {
         reason: entry.reason,
         runId: entry.runId ?? null,
         requestId: entry.requestId ?? null,
+        adminAccountId: entry.adminAccountId ?? null,
         details: entry.details ?? null,
         createdAt: this.clock(),
       })

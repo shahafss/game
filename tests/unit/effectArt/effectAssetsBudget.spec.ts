@@ -8,7 +8,8 @@ import { gzipSync } from "node:zlib"
 //
 // The default test environment is used (not "node"): tests/setup.ts needs a window.
 
-const BUDGET_BYTES = 262_144
+// feature 027: 512 KB (was 256 KB) for voidBlast, groundHit and earthSpike
+const BUDGET_BYTES = 524_288
 const ASSET_DIR = join(import.meta.dirname, "../../../src/assets/effects")
 const EXPECTED_FILES = ["effects-atlas.webp", "effects-atlas.json"]
 
@@ -29,13 +30,13 @@ describe("effects assets budget", () => {
     expect(shipped.sort()).toEqual([...EXPECTED_FILES].sort())
   })
 
-  it("stays at or under 256 KB (WebP bytes + gzipped JSON)", () => {
+  it("stays at or under 512 KB (WebP bytes + gzipped JSON)", () => {
     const total = EXPECTED_FILES.reduce((sum, fileName) => sum + transferBytes(fileName), 0)
     expect(total).toBeLessThanOrEqual(BUDGET_BYTES)
   })
 
   // feature 019: the atlas also holds the arrow and the blood splash; feature 023: the fire slash
-  it("lists exactly lightning/0-5, arrow/0, blood/0-7 and slash/0-11 and points at the WebP", () => {
+  it("lists exactly the 69 frames (lightning, arrow, blood, slash and feature 027 effects) and points at the WebP", () => {
     const atlas = JSON.parse(readFileSync(join(ASSET_DIR, "effects-atlas.json"), "utf8")) as {
       frames: Record<string, unknown>
       meta: { image: string }
@@ -45,7 +46,13 @@ describe("effects assets budget", () => {
       "arrow/0",
       ...[0, 1, 2, 3, 4, 5, 6, 7].map((index) => `blood/${index}`),
       ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((index) => `slash/${index}`),
+      // feature 027
+      ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((index) => `voidBlast/${index}`),
+      ...[0, 1, 2, 3, 4, 5, 6, 7].map((index) => `groundHit/${index}`),
+      ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((index) => `earthSpike/${index}`),
+      ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((index) => `manaShield/${index}`),
     ]
+    expect(expectedFrames).toHaveLength(69)
     expect(Object.keys(atlas.frames).sort()).toEqual(expectedFrames.sort())
     expect(atlas.meta.image).toBe("effects-atlas.webp")
   })
