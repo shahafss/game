@@ -326,7 +326,8 @@ const createUpdateProbeState = (move: ReturnType<typeof vi.fn>) => ({
   abilities: { update: vi.fn() },
   projectiles: { update: vi.fn() },
   basicAttack: { update: vi.fn() },
-  combat: { update: vi.fn() },
+  activeSkills: { update: vi.fn(), clear: vi.fn() },
+  skillChests: { update: vi.fn() }, // feature 028
   xpSystem: { update: vi.fn() },
   gearDrops: { update: vi.fn() },
   stageDir: { update: vi.fn(), stageTimeMs: 0 },

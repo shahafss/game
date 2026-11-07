@@ -1,7 +1,31 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import { ARROW_FRAME, EFFECTS_ATLAS_KEY } from "@/game/effects/effectAssets"
+import {
+  DAGGER_FRAME,
+  DAGGER_MEGA_FRAME,
+  FIREBALL_FRAMES,
+  SHURIKEN_FRAME,
+  SHURIKEN_MEGA_FRAME,
+  SKILLS_ATLAS_KEY,
+  WIND_FRAMES,
+} from "@/game/effects/skillAssets"
+import type { ActiveSkill } from "@/game/systems/ActiveSkillSystem"
 import { ARROW_LENGTH_PX } from "@/data/effectArt.config"
+import { BOOMERANG_RETURN_SPEED_FACTOR, MAX_FLIGHT_MS } from "@/data/activeSkills.config"
+import { boomerangStep } from "@/data/activeSkills.rules"
+import type { BoomerangVelocity } from "@/data/activeSkills.rules"
+import {
+  DAGGER_ART_ANGLE_DEG,
+  DAGGER_BODY_RADIUS_PX,
+  DAGGER_MEGA_BODY_RADIUS_PX,
+  FIREBALL_ART_ANGLE_DEG,
+  FIREBALL_BODY_RADIUS_PX,
+  FIREBALL_FPS,
+  SHURIKEN_BODY_RADIUS_PX,
+  WIND_BODY_RADIUS_PX,
+  WIND_FPS,
+} from "@/data/skillArt.config"
 
 export const PROJECTILE_TEXTURE_KEY = "proj_bolt"
 const PROJECTILE_SIZE = 10
@@ -25,8 +49,111 @@ export const ensureProjectileTexture = (scene: Phaser.Scene): void => {
   g.destroy()
 }
 
-/** How a projectile is drawn: the golden bolt (skill cards) or the bow's arrow (feature 019). */
-export type ProjectileLook = "dot" | "arrow"
+/** The looks cut from the skills atlas (feature 028). */
+export type SkillProjectileLook =
+  | "dagger"
+  | "daggerMega"
+  | "shuriken"
+  | "shurikenMega"
+  | "fireball"
+  | "wind"
+
+/**
+ * How a projectile is drawn: the golden bolt, the bow's arrow (feature 019) or a skill look
+ * (feature 028).
+ */
+export type ProjectileLook = "dot" | "arrow" | SkillProjectileLook
+
+/** How a projectile behaves on a hit (feature 028; basic attacks always use "pierce"). */
+export type ProjectileMode = "pierce" | "ricochet" | "explode" | "boomerang"
+
+/** A skill look: its atlas frames (one = static), animation rate, body radius and art tilt. */
+interface SkillLookSpec {
+  readonly frames: readonly string[]
+  readonly fps: number
+  readonly bodyRadiusPx: number
+  /** The tilt of the picture itself, radians; the sprite is turned by the flight angle minus it. */
+  readonly artAngleRad: number
+}
+
+const DEG_TO_RAD = Math.PI / 180
+const MS_PER_SECOND = 1_000
+
+const SKILL_LOOKS: Readonly<Record<SkillProjectileLook, SkillLookSpec>> = {
+  dagger: {
+    frames: [DAGGER_FRAME],
+    fps: 0,
+    bodyRadiusPx: DAGGER_BODY_RADIUS_PX,
+    artAngleRad: DAGGER_ART_ANGLE_DEG * DEG_TO_RAD,
+  },
+  daggerMega: {
+    frames: [DAGGER_MEGA_FRAME],
+    fps: 0,
+    bodyRadiusPx: DAGGER_MEGA_BODY_RADIUS_PX,
+    artAngleRad: DAGGER_ART_ANGLE_DEG * DEG_TO_RAD,
+  },
+  shuriken: {
+    frames: [SHURIKEN_FRAME],
+    fps: 0,
+    bodyRadiusPx: SHURIKEN_BODY_RADIUS_PX,
+    artAngleRad: 0,
+  },
+  // Revision 2: the red fire star of Storm Star (level 5 throws and splits); same body and spin
+  shurikenMega: {
+    frames: [SHURIKEN_MEGA_FRAME],
+    fps: 0,
+    bodyRadiusPx: SHURIKEN_BODY_RADIUS_PX,
+    artAngleRad: 0,
+  },
+  fireball: {
+    frames: FIREBALL_FRAMES,
+    fps: FIREBALL_FPS,
+    bodyRadiusPx: FIREBALL_BODY_RADIUS_PX,
+    artAngleRad: FIREBALL_ART_ANGLE_DEG * DEG_TO_RAD,
+  },
+  wind: { frames: WIND_FRAMES, fps: WIND_FPS, bodyRadiusPx: WIND_BODY_RADIUS_PX, artAngleRad: 0 },
+}
+
+const isSkillLook = (look: ProjectileLook | undefined): look is SkillProjectileLook =>
+  look !== undefined && look !== "dot" && look !== "arrow"
+
+/** Where a boomerang flies back to: the hero's container (read live every update). */
+export interface ReturnPoint {
+  readonly x: number
+  readonly y: number
+}
+
+/** Source size of a skill look's first frame, texture px. */
+interface SkillFrameSize {
+  width: number
+  height: number
+}
+
+/**
+ * The source sizes of the skill looks' frames, read from the skills atlas the first time a look is
+ * used (a run without active skills never needs the atlas here). One instance is shared by every
+ * projectile of a pool.
+ */
+export class SkillFrameSizes {
+  private readonly scene: Phaser.Scene
+  private readonly sizes: Partial<Record<SkillProjectileLook, SkillFrameSize>> = {}
+
+  constructor(scene: Phaser.Scene) {
+    this.scene = scene
+  }
+
+  sizeOf(look: SkillProjectileLook): SkillFrameSize {
+    const known = this.sizes[look]
+    if (known) return known
+    const frame = this.scene.textures.getFrame(SKILLS_ATLAS_KEY, SKILL_LOOKS[look].frames[0])
+    const size: SkillFrameSize = { width: frame.realWidth, height: frame.realHeight }
+    this.sizes[look] = size
+    return size
+  }
+}
+
+/** Scratch for the boomerang step; shared, so Projectile.update allocates nothing. */
+const boomerangVelocity: BoomerangVelocity = { vx: 0, vy: 0, returning: false, caught: false }
 
 /**
  * Sizes of the arrow's atlas frame, in texture px (read once from the atlas by ProjectilePool).
@@ -53,7 +180,10 @@ export interface ProjectileFireOptions {
    * (feature 019); `scale` and `tint` are ignored. "dot" (default): the golden bolt.
    */
   look?: ProjectileLook
-  /** Visual scale override (dot only). Defaults to crit ? 1.35 : 1 when omitted. */
+  /**
+   * Visual scale override. Dot: defaults to crit ? 1.35 : 1 when omitted. Skill looks: used when
+   * `sizePx` is omitted (default 1). Ignored by the arrow.
+   */
   scale?: number
   /** Phaser tint colour (0xRRGGBB, dot only). Omit for the default golden bolt. */
   tint?: number
@@ -63,6 +193,27 @@ export interface ProjectileFireOptions {
    * -1 = unlimited pierce (e.g. Arcane Orb — expires by lifetime only).
    */
   piercesRemaining?: number
+  /**
+   * Feature 028: the active skill that owns this projectile, or null/omitted for a basic attack
+   * (today's path). An active projectile carries no fixed damage: the skill resolves each hit.
+   */
+  activeSkill?: ActiveSkill | null
+  /** Active projectiles: the skill's damage multiplier, read when the hit is resolved. */
+  damageMultiplier?: number
+  /** Default "pierce". */
+  mode?: ProjectileMode
+  /** Ricochet: how many more times the projectile may turn to another target. */
+  bounces?: number
+  /** Skill looks: the drawn size (longest side of the frame), game px. */
+  sizePx?: number
+  /** Skill looks: rotation speed, rad/s (the shuriken). */
+  spinRadPerS?: number
+  /** A number the owning skill reads back on a hit (Storm Star: 0 = a throw, 1 = a split). */
+  skillTag?: number
+  /** Boomerang: how long it flies out before it turns, ms. */
+  outMs?: number
+  /** Boomerang: a live reference to the hero position, read in `update`. */
+  returnTo?: ReturnPoint | null
 }
 
 /**
@@ -101,11 +252,40 @@ export class Projectile implements Poolable {
   hitHalfLength = 0
   hitHalfWidth = 0
 
+  // ─── Feature 028: active skill projectiles (all reset by `fire` and `reset`) ───
+  /** The owning active skill; null for a basic attack. */
+  activeSkill: ActiveSkill | null = null
+  damageMultiplier = 0
+  mode: ProjectileMode = "pierce"
+  /** Ricochet: turns still left. */
+  bouncesLeft = 0
+  spinRadPerS = 0
+  /** A number only the owning skill reads; 0 by default. */
+  skillTag = 0
+  /** Boomerang: "out" until the turn, then "back". */
+  phase: "out" | "back" = "out"
+
   private remainingMs = 0
   private readonly arrowFrame: ArrowFrameSize
+  private readonly skillFrames: SkillFrameSizes
+  /** Atlas frames of the animated look in use (null: nothing to animate). */
+  private animFrames: readonly string[] | null = null
+  private animFps = 0
+  private animClockMs = 0
+  private animIndex = 0
+  private flightMs = 0
+  private outMs = 0
+  private flightSpeed = 0
+  private returnSpeed = 0
+  private returnTo: ReturnPoint | null = null
 
-  constructor(scene: Phaser.Scene, arrowFrame: ArrowFrameSize) {
+  constructor(
+    scene: Phaser.Scene,
+    arrowFrame: ArrowFrameSize,
+    skillFrames: SkillFrameSizes = new SkillFrameSizes(scene)
+  ) {
     this.arrowFrame = arrowFrame
+    this.skillFrames = skillFrames
     ensureProjectileTexture(scene)
     const sprite = scene.physics.add.sprite(0, 0, PROJECTILE_TEXTURE_KEY)
     sprite.setDepth(8)
@@ -123,6 +303,11 @@ export class Projectile implements Poolable {
   /**
    * Activate and configure this projectile for firing. Owns the complete
    * initialization contract — callers can trust the entity is fully alive.
+   * `fire` itself sets every field a hit or `update` reads: damage, crit, the range, pierces,
+   * `hitSprites` (cleared), the 028 fields (activeSkill, damageMultiplier, mode, bouncesLeft,
+   * spinRadPerS, skillTag, phase, the boomerang timing and return point, the animation clock and frames), the
+   * look, scale, tint, rotation and body. `reset()` only does the release part: alive, the sprite
+   * inactive and hidden, the body off and still, and the same fields back to basic.
    */
   fire(opts: ProjectileFireOptions): void {
     this.alive = true
@@ -131,6 +316,22 @@ export class Projectile implements Poolable {
     this.remainingMs = opts.rangeMs
     this.piercesRemaining = opts.piercesRemaining ?? 0
     this.hitSprites.clear()
+    this.activeSkill = opts.activeSkill ?? null
+    this.damageMultiplier = opts.damageMultiplier ?? 0
+    this.mode = opts.mode ?? "pierce"
+    this.bouncesLeft = opts.bounces ?? 0
+    this.spinRadPerS = opts.spinRadPerS ?? 0
+    this.skillTag = opts.skillTag ?? 0
+    this.phase = "out"
+    this.flightMs = 0
+    this.animClockMs = 0
+    this.animFrames = null
+    this.animFps = 0
+    this.outMs = opts.outMs ?? 0
+    this.flightSpeed = opts.speed
+    this.returnSpeed = opts.speed * BOOMERANG_RETURN_SPEED_FACTOR
+    this.returnTo = opts.returnTo ?? null
+    if (this.mode === "boomerang") this.remainingMs = MAX_FLIGHT_MS
 
     const sprite = this.sprite
     sprite.setPosition(opts.x, opts.y)
@@ -143,6 +344,8 @@ export class Projectile implements Poolable {
     const body = sprite.body as Phaser.Physics.Arcade.Body
     if (opts.look === "arrow") {
       this.applyArrowLook(sprite, body)
+    } else if (isSkillLook(opts.look)) {
+      this.applySkillLook(sprite, body, opts.look, opts)
     } else {
       this.applyDotLook(sprite, body, opts)
     }
@@ -181,6 +384,44 @@ export class Projectile implements Poolable {
     body.setCircle(bodyRadius, sourceWidth / 2 - bodyRadius, sourceHeight / 2 - bodyRadius)
   }
 
+  /**
+   * A skill look (feature 028): the skills-atlas frame, centred, untinted, turned along the flight
+   * (minus the picture's own tilt), drawn `sizePx` long. The body is a circle of the look's radius
+   * in game px, centred on the frame (given in texture px, as for the arrow). An animated look
+   * starts again from its first frame.
+   */
+  private applySkillLook(
+    sprite: Phaser.Physics.Arcade.Sprite,
+    body: Phaser.Physics.Arcade.Body,
+    look: SkillProjectileLook,
+    opts: ProjectileFireOptions
+  ): void {
+    const spec = SKILL_LOOKS[look]
+    if (this.look !== look) {
+      sprite.setTexture(SKILLS_ATLAS_KEY, spec.frames[0])
+      sprite.setOrigin(0.5, 0.5)
+      this.look = look
+      this.animIndex = 0
+    } else if (this.animIndex !== 0) {
+      sprite.setFrame(spec.frames[0])
+      this.animIndex = 0
+    }
+    const frameSize = this.skillFrames.sizeOf(look)
+    const longestSide = Math.max(frameSize.width, frameSize.height)
+    const scale = opts.sizePx !== undefined ? opts.sizePx / longestSide : (opts.scale ?? 1)
+    sprite.setScale(scale)
+    sprite.clearTint()
+    sprite.setRotation(Math.atan2(opts.dirY, opts.dirX) - spec.artAngleRad)
+    this.hitHalfLength = 0
+    this.hitHalfWidth = 0
+    const bodyRadius = spec.bodyRadiusPx / scale
+    body.setCircle(bodyRadius, frameSize.width / 2 - bodyRadius, frameSize.height / 2 - bodyRadius)
+    if (spec.frames.length > 1) {
+      this.animFrames = spec.frames
+      this.animFps = spec.fps
+    }
+  }
+
   /** Dot: today's golden bolt, scale and tint as the caller asks. */
   private applyDotLook(
     sprite: Phaser.Physics.Arcade.Sprite,
@@ -209,7 +450,69 @@ export class Projectile implements Poolable {
   update(deltaMs: number): boolean {
     if (!this.alive) return false
     this.remainingMs -= deltaMs
-    return this.remainingMs > 0
+    if (this.remainingMs <= 0) return false
+    if (this.animFrames !== null) this.advanceFrames(deltaMs)
+    if (this.spinRadPerS !== 0) {
+      this.sprite.setRotation(this.sprite.rotation + (this.spinRadPerS * deltaMs) / MS_PER_SECOND)
+    }
+    if (this.mode === "boomerang" && this.returnTo !== null) return this.steerBoomerang(deltaMs)
+    return true
+  }
+
+  /**
+   * Ricochet: turns the flying projectile to a new unit direction at `speed` and starts a new range
+   * budget. The sprite's rotation is left alone (a ricocheting shuriken spins).
+   */
+  redirect(dirX: number, dirY: number, speed: number, rangeMs: number): void {
+    this.dirX = dirX
+    this.dirY = dirY
+    this.remainingMs = rangeMs
+    const body = this.sprite.body as Phaser.Physics.Arcade.Body
+    body.setVelocity(dirX * speed, dirY * speed)
+  }
+
+  /** Steps the animated look's frame by its rate; changes the sprite only when the frame changes. */
+  private advanceFrames(deltaMs: number): void {
+    const frames = this.animFrames
+    if (frames === null) return
+    this.animClockMs += deltaMs
+    const index = Math.floor((this.animClockMs * this.animFps) / MS_PER_SECOND) % frames.length
+    if (index === this.animIndex) return
+    this.animIndex = index
+    this.sprite.setFrame(frames[index])
+  }
+
+  /**
+   * Boomerang: sets the body velocity from boomerangStep (slowing out, then homing to the hero) and
+   * clears `hitSprites` at the turn so each enemy can be hit once out and once back. Returns false
+   * when it is caught.
+   */
+  private steerBoomerang(deltaMs: number): boolean {
+    const home = this.returnTo
+    if (home === null) return true
+    this.flightMs += deltaMs
+    const sprite = this.sprite
+    boomerangStep(
+      this.flightMs,
+      this.outMs,
+      this.dirX,
+      this.dirY,
+      this.flightSpeed,
+      this.returnSpeed,
+      sprite.x,
+      sprite.y,
+      home.x,
+      home.y,
+      boomerangVelocity
+    )
+    if (boomerangVelocity.caught) return false
+    if (boomerangVelocity.returning && this.phase === "out") {
+      this.phase = "back"
+      this.hitSprites.clear()
+    }
+    const body = sprite.body as Phaser.Physics.Arcade.Body
+    body.setVelocity(boomerangVelocity.vx, boomerangVelocity.vy)
+    return true
   }
 
   reset(): void {
@@ -228,5 +531,15 @@ export class Projectile implements Poolable {
     this.remainingMs = 0
     this.damage = 0
     this.crit = false
+    this.activeSkill = null
+    this.damageMultiplier = 0
+    this.mode = "pierce"
+    this.bouncesLeft = 0
+    this.spinRadPerS = 0
+    this.skillTag = 0
+    this.phase = "out"
+    this.flightMs = 0
+    this.animFrames = null
+    this.returnTo = null
   }
 }

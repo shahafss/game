@@ -2,15 +2,19 @@ import { describe, expect, it } from "vitest"
 import {
   maxBossChests,
   maxGearDrops,
+  maxFallbackGold,
   maxKillGold,
   maxMiniChests,
   maxPurityDrops,
   maxRegularKillsBy,
+  maxRunLevelUpsBy,
   maxScrollDrops,
   maxStageTimeFor,
   maxStoneDrops,
+  skillChestsReachedBy,
 } from "@/data/runLimits"
 import { gearDropChance, goldForKill, hardGearChanceFactor } from "@/data/loot.rules"
+import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
 import { createRunRandom } from "@/data/runRandom"
 import {
   chestSlotMaterialChances,
@@ -179,6 +183,97 @@ describe("maxKillGold", () => {
 
   it("throws for an unknown stage", () => {
     expect(() => maxKillGold(toStageId("stage_99"), "normal", 1_000)).toThrow()
+  })
+})
+
+// Feature 028 T006 (FR-005a, SC-008): the fallback gold cards raise the kill gold limit.
+describe("maxRunLevelUpsBy", () => {
+  it("is 0 at t 0 and grows with t", () => {
+    for (const [stageId, difficulty] of FULL_RUN_CONFIGS) {
+      const stageNumber = stageNumberOf(stageId)
+      expect(maxRunLevelUpsBy(stageNumber, difficulty, 0)).toBe(0)
+      let previous = 0
+      for (let t = 0; t <= LENGTH; t += 15_000) {
+        const levelUps = maxRunLevelUpsBy(stageNumber, difficulty, t)
+        expect(levelUps).toBeGreaterThanOrEqual(previous)
+        previous = levelUps
+      }
+      expect(previous).toBeGreaterThan(0)
+    }
+  })
+})
+
+describe("skillChestsReachedBy", () => {
+  it("is 0 before 05:00, 1 from 05:00, 2 from 10:00 and still 2 at 15:00", () => {
+    expect(skillChestsReachedBy(1, 299_999)).toBe(0)
+    expect(skillChestsReachedBy(1, 300_000)).toBe(1)
+    expect(skillChestsReachedBy(1, 599_999)).toBe(1)
+    expect(skillChestsReachedBy(1, 600_000)).toBe(2)
+    expect(skillChestsReachedBy(1, 900_000)).toBe(2)
+  })
+})
+
+describe("maxFallbackGold", () => {
+  it.each(FULL_RUN_CONFIGS)(
+    "%s on %s is the card count x base x the end gold scale",
+    (stageId, difficulty) => {
+      const stageNumber = stageNumberOf(stageId)
+      for (const t of [0, 120_000, 300_000, 600_000, LENGTH]) {
+        const cards =
+          maxRunLevelUpsBy(stageNumber, difficulty, t) + 3 * skillChestsReachedBy(stageNumber, t)
+        expect(maxFallbackGold(stageId, difficulty, t)).toBeCloseTo(
+          cards * FALLBACK_GOLD_BASE * goldTimeScale(stageNumber, Number.POSITIVE_INFINITY),
+          6
+        )
+      }
+    }
+  )
+
+  it("is 0 at t 0", () => {
+    expect(maxFallbackGold(STAGE_1, "normal", 0)).toBe(0)
+  })
+})
+
+describe("maxKillGold with fallback gold (feature 028)", () => {
+  it.each(FULL_RUN_CONFIGS)(
+    "%s on %s is the old sum plus maxFallbackGold, times the tolerance",
+    (stageId, difficulty) => {
+      const stageNumber = stageNumberOf(stageId)
+      for (const t of [60_000, 300_000, LENGTH]) {
+        const goldScale = goldTimeScale(stageNumber, t)
+        const best = Math.max(
+          ...compositionAt(stageNumber, t).map(
+            (entry) => ENEMY_ARCHETYPE_STATS[entry.archetype].goldValue
+          )
+        )
+        const oldSum =
+          maxRegularKillsBy(stageNumber, difficulty, t) * best * goldScale +
+          miniBossesBy(stageNumber, difficulty, t) *
+            ENEMY_ARCHETYPE_STATS.elite.goldValue *
+            goldScale +
+          bossesReachedBy(stageNumber, t) *
+            ENEMY_ARCHETYPE_STATS.boss.goldValue *
+            goldTimeScale(stageNumber, Number.POSITIVE_INFINITY)
+        expect(maxKillGold(stageId, difficulty, t)).toBeCloseTo(
+          (oldSum + maxFallbackGold(stageId, difficulty, t)) * 1.25,
+          6
+        )
+      }
+    }
+  )
+
+  it("covers a run that takes a gold card on every level-up", () => {
+    // Stages 1, 25 and 50: the most gold cards by the end give no more than the limit adds.
+    for (const stageId of [STAGE_1, toStageId("stage_25"), STAGE_50]) {
+      for (const difficulty of DIFFICULTIES) {
+        const stageNumber = stageNumberOf(stageId)
+        const cardGold = goldForKill(FALLBACK_GOLD_BASE, stageNumber, LENGTH)
+        const cards = maxRunLevelUpsBy(stageNumber, difficulty, LENGTH) + 6
+        expect(cards * cardGold).toBeLessThanOrEqual(
+          maxFallbackGold(stageId, difficulty, LENGTH) * 1.25 // per-card rounding is covered by the tolerance
+        )
+      }
+    }
   })
 })
 
@@ -546,6 +641,7 @@ describe("worst-case run: the highest-gold mix stays within the limits (feature 
   })
 
   // US3 AS6: the only input this feature changes in maxKillGold is the mix's best gold value.
+  // Feature 028: the rebuilt sum also adds maxFallbackGold (the gold cards), before the tolerance.
   it.each(configs)(
     "maxKillGold on stage %i, %s is rebuilt from its parts",
     (stageNumber, difficulty) => {
@@ -566,7 +662,8 @@ describe("worst-case run: the highest-gold mix stays within the limits (feature 
               goldTimeScale(stageNumber, t) +
             bossesReachedBy(stageNumber, t) *
               ENEMY_ARCHETYPE_STATS.boss.goldValue *
-              goldTimeScale(stageNumber, stageLengthMs(stageNumber))) *
+              goldTimeScale(stageNumber, stageLengthMs(stageNumber)) +
+            maxFallbackGold(stageId, difficulty, t)) *
           1.25
         expect(maxKillGold(stageId, difficulty, t)).toBeCloseTo(expected, 6)
       }

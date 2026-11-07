@@ -190,7 +190,16 @@ describe("deriveSeed", () => {
 describe("createRunRandom", () => {
   it("has the seven named streams, the two added by feature 011 last", () => {
     expect([...RUN_STREAM_NAMES].sort()).toEqual(
-      ["combat", "dropChance", "effects", "levelup", "scrollDrops", "skills", "spawn", "stoneDrops"].sort()
+      [
+        "combat",
+        "dropChance",
+        "effects",
+        "levelup",
+        "scrollDrops",
+        "skills",
+        "spawn",
+        "stoneDrops",
+      ].sort()
     )
     // Feature 012 T016 appends `scrollDrops` after the 011 streams (optional on restore, like them).
     expect(RUN_STREAM_NAMES.slice(-3)).toEqual(["stoneDrops", "effects", "scrollDrops"])

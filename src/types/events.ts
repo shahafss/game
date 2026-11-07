@@ -89,6 +89,8 @@ export interface BridgeEventMap {
   "run:enemy-killed": { x: number; y: number; xp: number }
   "run:levelup-offer": { cards: SkillCard[] }
   "run:levelup-applied": { cardKey: string }
+  /** Feature 028: a boss skill chest was opened; the upgrades it applied, each at its new level. */
+  "run:skill-chest-opened": { upgrades: SkillCard[] }
   "run:paused": Record<string, never>
   /**
    * Ground tooltip (feature 025, contracts/bridge-events.md). `x`, `y` are the drop's centre in CSS
@@ -201,6 +203,8 @@ export interface BridgeEventMap {
   "cmd:return-to-lobby": Record<string, never>
   "cmd:end-run": Record<string, never>
   "cmd:select-levelup-card": { cardKey: string }
+  /** Feature 028: the player closed the skill chest screen. */
+  "cmd:close-skill-chest": Record<string, never>
   "cmd:apply-joystick": { x: number; y: number }
   "cmd:use-special-skill": Record<string, never>
   /**

@@ -38,7 +38,7 @@ export const composeRangedVelocity = (
   speed: number,
   sepX: number,
   sepY: number,
-  out: VelocityOut,
+  out: VelocityOut
 ): void => {
   const farSq = SHAMAN_KEEP_DISTANCE_PX * SHAMAN_KEEP_DISTANCE_PX
   const nearSq = SHAMAN_RETREAT_PX * SHAMAN_RETREAT_PX
@@ -75,7 +75,7 @@ export const bomberStep = (
   state: BomberStepState,
   distSq: number,
   deltaMs: number,
-  frozen: boolean,
+  frozen: boolean
 ): "none" | "blast" => {
   if (state.state === "approach") {
     if (distSq <= BOMBER_PRIME_DISTANCE_PX * BOMBER_PRIME_DISTANCE_PX) {
@@ -109,7 +109,7 @@ export const shamanFireStep = (
   state: ShamanFireState,
   distSq: number,
   deltaMs: number,
-  frozen: boolean,
+  frozen: boolean
 ): "none" | "fire" => {
   if (frozen) return "none"
   state.timerMs += deltaMs
@@ -135,7 +135,7 @@ export const turnToward = (
   facing: number,
   targetAngle: number,
   maxRadPerSec: number,
-  dtSeconds: number,
+  dtSeconds: number
 ): number => {
   const difference = wrapAngle(targetAngle - facing)
   const maxStep = maxRadPerSec * dtSeconds
@@ -186,7 +186,7 @@ export const SPLITTER_COPY_OFFSETS: readonly { readonly x: number; readonly y: n
         x: Math.cos(angle) * SPLITTER_COPY_OFFSET_PX,
         y: Math.sin(angle) * SPLITTER_COPY_OFFSET_PX,
       })
-    }),
+    })
   )
 
 /** Writes `count` deterministic points (golden-angle spiral) within the swarmer group radius. */

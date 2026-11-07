@@ -61,6 +61,17 @@ export function isInsideRadius(dx: number, dy: number, radius: number): boolean 
 }
 
 /**
+ * True when the offset (dx, dy) is inside the ellipse with x radius `radius` and y radius
+ * `radius * yScale`, or exactly on its edge. A `yScale` of 1 is the circle `isInsideRadius` tests.
+ * A non-positive `yScale` has no inside.
+ */
+export function isInsideEllipse(dx: number, dy: number, radius: number, yScale: number): boolean {
+  if (yScale <= 0) return false
+  const scaledDy = dy / yScale
+  return dx * dx + scaledDy * scaledDy <= radius * radius
+}
+
+/**
  * Offset of the orbiting bow from the hero at `orbitMs` into the orbit: the radius runs from the
  * minimum to the maximum and back (both 50 px since the play-test, a fixed orbit), the angle turns `STORM_ORBITS` times. `orbitMs` is clamped.
  */

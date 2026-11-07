@@ -47,7 +47,6 @@ const makeCtx = (overrides: {
   const player = {
     ...createPlayerStub(),
     container: { x: 0, y: 0, scaleX: 1 },
-    addRunBonus: vi.fn(),
     def: 0, moveSpeed: 200, maxHp: 100, pickupRadius: 80,
   }
   const enemies = overrides.enemies ?? [createEnemyStub(100, 0)]

@@ -40,7 +40,9 @@ export const isForkLocked = (ranks: PassiveRanks, nodeId: string): boolean => {
     const currentId = current.id
     const hasRankedSibling = PASSIVE_SKILL_NODES.some(
       (candidate) =>
-        candidate.parent === parentId && candidate.id !== currentId && rankOf(ranks, candidate.id) > 0
+        candidate.parent === parentId &&
+        candidate.id !== currentId &&
+        rankOf(ranks, candidate.id) > 0
     )
     if (hasRankedSibling) return true
     current = getPassiveNode(parentId)

@@ -82,6 +82,12 @@ export class HeroRig {
   private readonly placements: PartsFile
   private readonly swing: SwingOffset
   private readonly pxPerUnit: number
+  /**
+   * Where the hero's drawn middle is, px above (negative) or below the container: the middle of
+   * the rig's `idleBounds` (y, anchor-relative) times the px per unit the rig draws with. Computed
+   * once (feature 028 revision 2: the Golden Ward orbits around it).
+   */
+  readonly drawnCentreOffsetY: number
 
   /** One sprite per slot of the rig file, in its slot order. */
   private readonly slotNames: readonly RigSlot[]
@@ -159,6 +165,8 @@ export class HeroRig {
     this.placements = parts
     this.swing = swing
     this.pxPerUnit = atlasScale * RUN_DRAW_SCALE
+    this.drawnCentreOffsetY =
+      ((rigFile.idleBounds.minY + rigFile.idleBounds.maxY) / 2) * this.pxPerUnit
 
     this.slotNames = rigFile.slots
     const slotCount = this.slotNames.length

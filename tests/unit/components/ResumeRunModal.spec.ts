@@ -9,7 +9,7 @@ import { toStageId, toItemId } from "@/types/ids"
 import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
-import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { getSkillDefinitionByKey } from "@/data/skills.catalog"
 import type { MidRunSnapshot } from "@/types/save"
 import { buildRunRandomFields } from "../../helpers/runRandomFixture"
 
@@ -164,12 +164,33 @@ describe("ResumeRunModal items and skills", () => {
     expect(mountedWrapper.text()).toContain(EMPTY_TEXT)
   })
 
+  // Feature 028 (T014): the saved upgrades are the new keys (a key repeats per level); one chip per
+  // skill, titled by the definition and carrying its description. Old keys and fallbacks add none.
   it("still renders the skill chips from the saved upgrades", () => {
-    setActiveRun({ ...makeSnapshot(), activeUpgrades: [SKILL_CATALOG[0].cardKey] })
+    setActiveRun({ ...makeSnapshot(), activeUpgrades: ["fireball", "might", "might"] })
     mountedWrapper = mount(ResumeRunModal)
 
     expect(mountedWrapper.text()).toContain("Skills Acquired")
-    expect(mountedWrapper.text()).toContain(SKILL_CATALOG[0].title)
+    const chips = mountedWrapper.findAll('[data-testid="resume-skill-chip"]')
+    expect(
+      chips.map((chip) => chip.get('[data-testid="resume-skill-title"]').text())
+    ).toEqual(["Fireball", "Might"])
+    // R12: the description is visible text (phones have no hover), not only a title attribute.
+    expect(chips[1].get('[data-testid="resume-skill-desc"]').text()).toBe("+6% attack per level.")
+    expect(chips[0].get('[data-testid="resume-skill-desc"]').text()).toBe(
+      getSkillDefinitionByKey("fireball")?.description
+    )
+  })
+
+  it("shows no chip for an old key or a fallback key", () => {
+    setActiveRun({
+      ...makeSnapshot(),
+      activeUpgrades: ["arcane_orb", "sharper_strikes", "fallback_heal"],
+    })
+    mountedWrapper = mount(ResumeRunModal)
+
+    expect(mountedWrapper.find('[data-testid="resume-skill-chip"]').exists()).toBe(false)
+    expect(mountedWrapper.text()).not.toContain("Skills Acquired")
   })
 })
 

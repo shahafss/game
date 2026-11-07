@@ -4,7 +4,7 @@ import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
-import type { Targetable } from "@/game/systems/CombatSystem"
+import type { Targetable } from "@/game/util/math"
 import type { WeaponType } from "@/types/item"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
@@ -59,7 +59,7 @@ export interface BasicAttackContext {
  *   3. RunScene calls `update(deltaMs)` every frame; the system gates on
  *      cooldown and delegates to the resolved {@link AttackStrategy}.
  *
- * Cooldown scaling mirrors CombatSystem: effective = baseCooldown / attackSpeed.
+ * Cooldown scaling: effective = baseCooldown / attackSpeed.
  */
 export class BasicAttackSystem {
   private readonly ctx: BasicAttackContext

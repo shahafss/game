@@ -34,6 +34,8 @@ export const LevelUpModal = defineComponent({
     const bridge = useBridge()
     const visible = ref(false)
     const cards = ref<SkillCard[]>([])
+    // Feature 028 (FR-022): the skill chest screen shows the applied upgrades, display only.
+    const chestMode = ref(false)
     const hoveredKey = ref<string | null>(null)
 
     let entranceTimer: ReturnType<typeof setTimeout> | null = null
@@ -48,11 +50,20 @@ export const LevelUpModal = defineComponent({
       bridge.on("run:levelup-offer", (event) => {
         // The cards show up after the flash; a newer offer restarts the wait.
         clearEntranceTimer()
+        chestMode.value = false
         cards.value = event.cards
         entranceTimer = setTimeout(() => {
           entranceTimer = null
           visible.value = true
         }, LEVEL_UP_FLASH_MS)
+      })
+
+      // The chest screen is shown at once: the upgrades are already applied.
+      bridge.on("run:skill-chest-opened", (event) => {
+        clearEntranceTimer()
+        chestMode.value = true
+        cards.value = event.upgrades
+        visible.value = true
       })
     })
 
@@ -63,6 +74,12 @@ export const LevelUpModal = defineComponent({
       bridge.emit("cmd:select-levelup-card", { cardKey })
     }
 
+    const handleCloseChest = (): void => {
+      visible.value = false
+      chestMode.value = false
+      bridge.emit("cmd:close-skill-chest", {})
+    }
+
     const rarityLabel: Record<string, string> = {
       common: "Common",
       uncommon: "Uncommon",
@@ -71,8 +88,70 @@ export const LevelUpModal = defineComponent({
       legendary: "Legendary",
     }
 
+    /** Chest mode: the same card look, but plain boxes (no pick) and one Continue button. */
+    const renderChest = () => (
+      <div class={overlayStyle} data-testid="skill-chest-modal">
+        <div class={panelStyle}>
+          <div class={headerStyle}>
+            <div class={levelBadgeStyle}>✦ BOSS REWARD</div>
+            <h2 class={titleStyle}>Skill Chest</h2>
+            <p class={subtitleStyle}>Your skills grew stronger</p>
+          </div>
+
+          <div class={cardsRowStyle}>
+            {cards.value.map((card, index) => {
+              const pal = rarityPalette[card.rarity]
+              return (
+                <div
+                  key={`${card.cardKey}-${index}`}
+                  class={chestCardStyle(pal.bg, pal.glow, card.isMega)}
+                  data-testid={`skill-chest-card-${card.cardKey}-${index}`}
+                >
+                  {card.isMega && <div class={megaBannerStyle}>✦ MEGA EVOLUTION</div>}
+                  <span class={rarityBadgeStyle(pal.fg)}>
+                    {rarityLabel[card.rarity] ?? card.rarity}
+                  </span>
+                  <div class={iconOrbStyle(pal.glow, false, card.isMega)} />
+                  {card.skillKind !== "fallback" && card.maxLevel > 1 && (
+                    <div class={levelPipsRowStyle}>
+                      {Array.from({ length: card.maxLevel }).map((_, pipIndex) => (
+                        <div
+                          key={pipIndex}
+                          data-testid="card-pip"
+                          data-filled={pipIndex < card.level ? "true" : "false"}
+                          class={levelPipStyle(pipIndex < card.level, pal.fg, card.isMega)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <span class={cardTitleStyle(pal.fg, card.isMega)}>{card.title}</span>
+                  {card.pairedActiveTitle && (
+                    <span class={pairsWithStyle} data-testid="card-pairs-with">
+                      Pairs with {card.pairedActiveTitle}
+                    </span>
+                  )}
+                  <p class={cardDescStyle}>{card.description}</p>
+                </div>
+              )
+            })}
+          </div>
+
+          <button
+            type="button"
+            class={continueBtnStyle}
+            onClick={handleCloseChest}
+            data-testid="skill-chest-continue"
+          >
+            Continue
+          </button>
+        </div>
+      </div>
+    )
+
     return () => {
       if (!visible.value) return null
+
+      if (chestMode.value) return renderChest()
 
       return (
         <div class={overlayStyle} data-testid="levelup-modal">
@@ -81,29 +160,36 @@ export const LevelUpModal = defineComponent({
             <div class={headerStyle}>
               <div class={levelBadgeStyle}>⚔ LEVEL UP</div>
               <h2 class={titleStyle}>Choose Your Power</h2>
-              <p class={subtitleStyle}>Select a skill to strengthen your warrior</p>
+              <p class={subtitleStyle}>Choose a skill to grow stronger</p>
             </div>
 
             {/* Cards */}
             <div class={cardsRowStyle}>
-              {cards.value.map((card) => {
+              {cards.value.map((card, index) => {
                 const pal = rarityPalette[card.rarity]
-                const hovered = hoveredKey.value === card.cardKey
-                const isWeapon =
-                  card.effect.kind === "new-weapon" || card.effect.kind === "weapon-upgrade"
+                // Hover and keys use the card id: an offer can hold two fallback_heal cards.
+                const hovered = hoveredKey.value === card.id
+                // The first card of a key keeps the plain test id (the Cypress helpers use it);
+                // a repeat of the same key gets its index.
+                const isRepeat =
+                  cards.value.findIndex((other) => other.cardKey === card.cardKey) !== index
                 return (
                   <button
-                    key={card.cardKey}
+                    key={card.id}
                     type="button"
                     class={cardStyle(pal.bg, pal.glow, hovered, card.isMega)}
                     onMouseenter={() => {
-                      hoveredKey.value = card.cardKey
+                      hoveredKey.value = card.id
                     }}
                     onMouseleave={() => {
                       hoveredKey.value = null
                     }}
                     onClick={() => handlePick(card.cardKey)}
-                    data-testid={`levelup-card-${card.cardKey}`}
+                    data-testid={
+                      isRepeat
+                        ? `levelup-card-${card.cardKey}-${index}`
+                        : `levelup-card-${card.cardKey}`
+                    }
                   >
                     {/* Mega Evolution banner */}
                     {card.isMega && <div class={megaBannerStyle}>✦ MEGA EVOLUTION</div>}
@@ -116,12 +202,14 @@ export const LevelUpModal = defineComponent({
                     {/* Icon orb */}
                     <div class={iconOrbStyle(pal.glow, hovered, card.isMega)} />
 
-                    {/* Level pip row — only for multi-level skills */}
-                    {isWeapon && card.maxLevel > 1 && (
+                    {/* Level pip row: every skill (passives too), never a fallback card */}
+                    {card.skillKind !== "fallback" && card.maxLevel > 1 && (
                       <div class={levelPipsRowStyle}>
                         {Array.from({ length: card.maxLevel }).map((_, idx) => (
                           <div
                             key={idx}
+                            data-testid="card-pip"
+                            data-filled={idx < card.level ? "true" : "false"}
                             class={levelPipStyle(idx < card.level, pal.fg, card.isMega)}
                           />
                         ))}
@@ -130,6 +218,13 @@ export const LevelUpModal = defineComponent({
 
                     {/* Title */}
                     <span class={cardTitleStyle(pal.fg, card.isMega)}>{card.title}</span>
+
+                    {/* Passive cards name the active they pair with */}
+                    {card.pairedActiveTitle && (
+                      <span class={pairsWithStyle} data-testid="card-pairs-with">
+                        Pairs with {card.pairedActiveTitle}
+                      </span>
+                    )}
 
                     {/* Description */}
                     <p class={cardDescStyle}>{card.description}</p>
@@ -229,6 +324,14 @@ const cardDescStyle = css({
   lineHeight: 1.6,
   margin: 0,
   flexGrow: 1,
+})
+
+const pairsWithStyle = css({
+  fontSize: fontSize.xs,
+  fontWeight: 600,
+  color: colors.textMuted,
+  lineHeight: 1.3,
+  margin: 0,
 })
 
 const ctaStyle = (glow: string, hovered: boolean) =>
@@ -360,3 +463,43 @@ const iconOrbStyle = (glow: string, hovered: boolean, isMega = false) =>
         : `0 0 0.625rem ${glow.replace(/[\d.]+\)$/, "0.4)")}`,
     transition: `box-shadow ${transition.fast}`,
   })
+
+// ─── Skill chest mode (feature 028) ──────────────────────────────────────────
+
+const chestCardStyle = (bg: string, glow: string, isMega: boolean) =>
+  css({
+    flex: "1 1 10rem",
+    maxWidth: "12rem",
+    minHeight: "13.75rem",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: spacing.sm,
+    padding: isMega ? `1.75rem ${spacing.lg} ${spacing.lg}` : spacing.lg,
+    background: `linear-gradient(160deg, ${bg}, rgba(26,16,8,0.98))`,
+    border: `0.125rem solid ${glow.replace(/[\d.]+\)$/, "0.45)")}`,
+    borderRadius: radius.lg,
+    boxShadow: isMega
+      ? `0 0 2.5rem rgba(168,0,255,0.6), 0 0 0.75rem ${glow}, 0 0.75rem 2.25rem rgba(0,0,0,0.7)`
+      : `0 0 0.625rem ${glow.replace(/[\d.]+\)$/, "0.3)")}, 0 0.25rem 1rem rgba(0,0,0,0.55)`,
+    position: "relative",
+    overflow: "hidden",
+    textAlign: "center",
+  })
+
+const continueBtnStyle = css({
+  minWidth: "12rem",
+  minHeight: "3rem",
+  padding: `${spacing.sm} ${spacing.xl}`,
+  background: `linear-gradient(135deg, #6b3a0f, ${colors.gold})`,
+  border: "none",
+  borderRadius: radius.pill,
+  fontSize: fontSize.md,
+  fontWeight: 900,
+  letterSpacing: "0.12em",
+  textTransform: "uppercase",
+  color: colors.stoneDark,
+  cursor: "pointer",
+  boxShadow: `0 0 1.25rem rgba(212, 165, 72, 0.5)`,
+  transform: "translateZ(0)",
+})

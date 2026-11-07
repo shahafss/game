@@ -261,7 +261,7 @@ export class BossDirector {
     return this.bossPool.countAlive()
   }
 
-  /** Expose live boss list so CombatSystem can include them in target search. */
+  /** Expose live boss list so the active skills can include them in target search. */
   get allBosses(): readonly Boss[] {
     return this.bossPool.all
   }

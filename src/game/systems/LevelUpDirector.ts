@@ -1,66 +1,81 @@
 import type * as Phaser from "phaser"
 import { nanoid } from "nanoid"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { MAX_SKILL_LEVEL, getSkillDefinitionByKey } from "@/data/skills.catalog"
+import { FALLBACK_HEAL_SHARE } from "@/data/fallbackCards.config"
+import { nextCardFor, rollChestUpgrades, rollOffer } from "@/data/skillOffers.rules"
+import type { RunSkillLevels } from "@/data/skillOffers.rules"
+import { runXpRequired } from "@/data/runLevel.rules"
+import { activeCooldownFactor } from "@/data/runStats.rules"
 import { toSkillCardId } from "@/types/ids"
 import type { Player } from "@/game/entities/Player"
-import type { SkillCard } from "@/types/skills"
+import type { SkillCard, SkillEffect } from "@/types/skills"
 import type { Rng } from "@/data/rng"
-import type { WeaponRegistry } from "@/game/systems/CombatSystem"
+import type { ActiveSkillRegistry } from "@/game/systems/ActiveSkillSystem"
 import { PauseReasons } from "@/game/systems/PauseReasons"
 
-/** XP required = XP_BASE × XP_GROWTH^(level-1)  (level 1 → 10 xp) */
-const XP_BASE = 10
-const XP_GROWTH = 1.2
-
-/** Number of skill cards offered per level-up. */
-const OFFER_COUNT = 3
-
 /**
- * LevelUpDirector — owns the XP curve, the pause/resume handshake, and
- * the in-run skill progression system (M11 + M12).
+ * LevelUpDirector — owns the run level curve, the pause/resume handshake, and the in-run skill
+ * progression (features M11/M12, reworked in feature 028).
  *
  * Flow:
  *   XpSystem.collectGem → addXp(n) → threshold met → triggerLevelUp()
- *   → pause reason "levelUp" + run:levelup-offer
+ *   → pause reason "levelUp" + run:levelup-offer (cards from `rollOffer`)
  *   → Vue LevelUpModal → cmd:select-levelup-card
- *   → applySkill() → level++ → clears "levelUp" (the scene resumes only if no other pause
+ *   → applyPick() → level++ → clears "levelUp" (the scene resumes only if no other pause
  *     reason is set) + run:levelup-applied
  *
- * Skill levelling (M11):
- *   pickedSkills tracks which cardKeys have been picked and at what level.
- *   pickCards() offers upgrades for already-picked multi-level skills.
- *   Weapons use `new-weapon` on first pick, then `weapon-upgrade` for Lvl 2-4.
- *   Reaching Lvl 4 on a weapon triggers a Mega Evolution:
- *   emits run:skill-mega + run:weapons-changed.
+ * Skills (feature 028): `pickedSkills` holds the level (1..5) of every owned active and passive;
+ * `runLevels` is its read-only copy, rebuilt only when a level changes. Actives go to the
+ * registry; passives go to `player.setRunPassives(runLevels)` (the player recomputes from its
+ * permanent stats, so the order of the picks never matters). A fallback card heals or grants
+ * gold and changes no skill. Every pick, fallbacks included, advances the run level.
+ *
+ * Skill chest (feature 028, research R9): `openSkillChest()` applies 3 upgrades of owned skills
+ * at once (no XP, no run level change), saves a snapshot, pauses with reason "skillChest" and
+ * emits `run:skill-chest-opened`; `cmd:close-skill-chest` resumes. While it is open no XP counts.
  */
 export class LevelUpDirector {
   private readonly pauseReasons: PauseReasons
   private readonly player: Player
-  private readonly weaponRegistry: WeaponRegistry
+  private readonly registry: ActiveSkillRegistry
   private readonly random: Rng
+  private readonly xpScale: number
+  private readonly onGoldGranted: () => void
+  private readonly onHealed: () => void
   private readonly onBeforeResume: () => void
+  /** Snapshot hook: called when a level-up offer is built and when a skill chest applies its upgrades. */
   private readonly onLevelUpTriggered?: () => void
 
   private xp = 0
   private level = 1
   private xpRequired: number
   private waitingForChoice = false
+  /** True from `openSkillChest()` until the player closes the chest screen. */
+  private chestScreenOpen = false
   /** cardKeys for the currently displayed offer; non-null while modal is open. */
   private pendingChoiceKeys: string[] | null = null
 
-  /**
-   * cardKey → current level (1..maxLevel) for all skills picked this run.
-   */
+  /** cardKey to level (1..5) for the actives and passives owned this run, in first-pick order. */
   private readonly pickedSkills = new Map<string, number>()
+  /** Read-only copy of `pickedSkills`; replaced (never mutated) when a level changes. */
+  private runLevels: RunSkillLevels = {}
+  private cachedCooldownFactor = 1
 
   private readonly unsubCard: () => void
+  private readonly unsubCloseChest: () => void
 
   constructor(
     scene: Phaser.Scene,
     player: Player,
-    weaponRegistry: WeaponRegistry,
+    registry: ActiveSkillRegistry,
     random: Rng,
+    /** The stage's XP scale (`stageXpScale`): 1 on stage 1 normal. */
+    xpScale: number,
+    /** Called once for a `fallback_gold` pick; RunScene adds the gold. */
+    onGoldGranted: () => void,
+    /** Called when a `fallback_heal` pick changed the hero's HP, so RunScene refreshes the HP bar. */
+    onHealed: () => void,
     onBeforeResume: () => void,
     initialState?: {
       level: number
@@ -73,8 +88,11 @@ export class LevelUpDirector {
   ) {
     this.pauseReasons = pauseReasons ?? new PauseReasons(scene)
     this.player = player
-    this.weaponRegistry = weaponRegistry
+    this.registry = registry
     this.random = random
+    this.xpScale = xpScale
+    this.onGoldGranted = onGoldGranted
+    this.onHealed = onHealed
     this.onBeforeResume = onBeforeResume
     this.onLevelUpTriggered = onLevelUpTriggered
 
@@ -85,32 +103,59 @@ export class LevelUpDirector {
         `level=${initialState.level} xp=${initialState.xp}`
       )
       // Restore prior-run progression silently before the first UI emit.
-      for (const key of initialState.upgrades) {
-        this.applySkill(key, true)
-      }
+      this.replayUpgrades(initialState.upgrades)
       this.level = initialState.level
       this.xp = initialState.xp
-      this.xpRequired = this.calcRequired(initialState.level)
-      // Restore a pending level-up offer so the modal re-appears on resume.
-      if (initialState.pendingChoiceKeys && initialState.pendingChoiceKeys.length > 0) {
-        this.pendingChoiceKeys = [...initialState.pendingChoiceKeys]
+      this.xpRequired = runXpRequired(initialState.level, xpScale)
+      // Restore a pending level-up offer so the modal re-appears on resume. An offer with a key
+      // that no longer exists (an old save) is dropped whole (research R14).
+      const pending = initialState.pendingChoiceKeys
+      if (pending && pending.length > 0 && pending.every((key) => this.isOfferKey(key))) {
+        this.pendingChoiceKeys = [...pending]
         this.waitingForChoice = true
       }
-      // Broadcast restored weapon loadout so the HUD is accurate from frame 1.
+      // Broadcast the restored loadout and stats so the HUD is accurate from frame 1.
       this.emitWeaponsChanged()
+      this.emitStatsChanged()
     } else {
-      this.xpRequired = this.calcRequired(1)
+      this.xpRequired = runXpRequired(1, xpScale)
     }
 
     this.unsubCard = phaserBridge.on("cmd:select-levelup-card", (event) => {
       this.onCardSelected(event.cardKey)
     })
 
+    this.unsubCloseChest = phaserBridge.on("cmd:close-skill-chest", () => {
+      this.chestScreenOpen = false
+      // Idempotent: a second close finds no reason to clear.
+      this.pauseReasons.clear("skillChest")
+    })
+
     this.emitXpNow()
   }
 
+  /** True while a level-up offer waits for the player's pick. */
+  get isWaitingForChoice(): boolean {
+    return this.waitingForChoice
+  }
+
+  /** False while a level-up offer waits or the chest screen is open (FR-022). */
+  get canOpenSkillChest(): boolean {
+    return !this.waitingForChoice && !this.chestScreenOpen
+  }
+
+  /** The factor the active skill cooldowns are multiplied by; cached, no allocation per read. */
+  get cooldownFactor(): number {
+    return this.cachedCooldownFactor
+  }
+
+  /** The owned skill levels. The same object is returned until a level changes. */
+  getRunSkillLevels(): RunSkillLevels {
+    return this.runLevels
+  }
+
   addXp(amount: number): void {
-    if (this.waitingForChoice) return
+    if (this.waitingForChoice || this.chestScreenOpen) return
     this.xp += amount
     if (this.xp >= this.xpRequired) {
       this.triggerLevelUp()
@@ -149,21 +194,6 @@ export class LevelUpDirector {
     return result
   }
 
-  /**
-   * Silently re-applies a set of upgrades from a persisted snapshot without
-   * triggering any bridge events or the level-up UI. Called on run resume.
-   */
-  restoreState(level: number, xp: number, upgrades: ReadonlyArray<string>): void {
-    console.log("[Persistence] Restoring Skills:", upgrades, `level=${level} xp=${xp}`)
-    this.pickedSkills.clear()
-    for (const key of upgrades) {
-      this.applySkill(key, true)
-    }
-    this.level = level
-    this.xp = xp
-    this.xpRequired = this.calcRequired(level)
-  }
-
   /** Re-broadcasts current XP and active weapons to the HUD without changing any state. */
   forceEmitCurrentState(): void {
     this.emitXpNow()
@@ -200,8 +230,35 @@ export class LevelUpDirector {
     phaserBridge.emit("run:levelup-offer", { cards })
   }
 
+  /**
+   * Applies the 3 upgrades of a boss skill chest (research R9). The caller freed the chest first
+   * (plan review C1), so the snapshot taken here never lists it. Each upgrade is applied like a
+   * pick, without a run level change; a missing place gets a fallback reward. The cards are built
+   * before each apply, so they show the level the skill reaches.
+   */
+  openSkillChest(): void {
+    if (!this.canOpenSkillChest) return
+    this.chestScreenOpen = true
+
+    const upgrades: SkillCard[] = []
+    for (const cardKey of rollChestUpgrades(this.runLevels, this.random)) {
+      const card = this.buildCard(cardKey)
+      if (card) upgrades.push(card)
+      this.applyPick(cardKey)
+      phaserBridge.emit("run:levelup-applied", { cardKey })
+    }
+
+    // The upgrades are in activeUpgrades and the chest is off the ground: a resume cannot lose
+    // them or apply them twice.
+    this.onLevelUpTriggered?.()
+
+    this.pauseReasons.set("skillChest")
+    phaserBridge.emit("run:skill-chest-opened", { upgrades })
+  }
+
   destroy(): void {
     this.unsubCard()
+    this.unsubCloseChest()
   }
 
   // ─── private ────────────────────────────────────────────────────────────────
@@ -211,7 +268,11 @@ export class LevelUpDirector {
     this.xp = this.xpRequired - 1
     this.emitXpNow()
 
-    const cards = this.pickCards(OFFER_COUNT)
+    const cards: SkillCard[] = []
+    for (const cardKey of rollOffer(this.runLevels, this.random)) {
+      const card = this.buildCard(cardKey)
+      if (card) cards.push(card)
+    }
     this.pendingChoiceKeys = cards.map((c) => c.cardKey)
     // Save a snapshot while the scene is still running so the pending offer
     // is persisted atomically with the correct game state.
@@ -223,15 +284,91 @@ export class LevelUpDirector {
 
   private onCardSelected(cardKey: string): void {
     if (!this.waitingForChoice) return
+    // Only a card of the shown offer counts (a stale or forged key is ignored).
+    if (!this.pendingChoiceKeys || !this.pendingChoiceKeys.includes(cardKey)) return
 
-    this.applySkill(cardKey)
+    this.applyPick(cardKey)
     this.pendingChoiceKeys = null
 
     this.level++
     this.xp = 0
-    this.xpRequired = this.calcRequired(this.level)
+    this.xpRequired = runXpRequired(this.level, this.xpScale)
     this.waitingForChoice = false
 
+    phaserBridge.emit("run:levelup-applied", { cardKey })
+    this.emitXpNow()
+    this.onBeforeResume()
+    this.pauseReasons.clear("levelUp")
+  }
+
+  /** Applies a pick from an offer: a skill level, or a fallback reward. Emits what changed. */
+  private applyPick(cardKey: string): void {
+    const definition = getSkillDefinitionByKey(cardKey)
+    if (!definition) return
+
+    if (definition.kind === "fallback") {
+      if (cardKey === "fallback_heal") {
+        // Player.heal says whether the integer HP changed; the HUD hears of it only then.
+        if (this.player.heal(this.player.maxHp * FALLBACK_HEAL_SHARE)) this.onHealed()
+      } else {
+        this.onGoldGranted()
+      }
+      return
+    }
+
+    const nextLevel = Math.min((this.pickedSkills.get(cardKey) ?? 0) + 1, MAX_SKILL_LEVEL)
+    this.setLevel(cardKey, nextLevel)
+
+    if (definition.kind === "active") {
+      const skillId = definition.cardKey
+      if (nextLevel === 1) this.registry.addSkill(skillId)
+      this.registry.setSkillLevel(skillId, nextLevel)
+      if (nextLevel === MAX_SKILL_LEVEL) phaserBridge.emit("run:skill-mega", { weaponId: skillId })
+      this.emitWeaponsChanged()
+      return
+    }
+
+    this.player.setRunPassives(this.runLevels)
+    this.emitStatsChanged()
+  }
+
+  /**
+   * Replays a persisted flat list of keys (a key repeated per level). Only two filters apply:
+   * an unknown key (and a fallback key) is skipped and a level above 5 is ignored. No slot or
+   * pair check, so [twin_fang x5, swift_feet] restores Blade Fury (research R14). The passives
+   * are applied once at the end. Emits nothing.
+   */
+  private replayUpgrades(upgrades: ReadonlyArray<string>): void {
+    let anyPassive = false
+    for (const cardKey of upgrades) {
+      const definition = getSkillDefinitionByKey(cardKey)
+      if (!definition || definition.kind === "fallback") continue
+      const currentLevel = this.pickedSkills.get(cardKey) ?? 0
+      if (currentLevel >= MAX_SKILL_LEVEL) continue
+      const nextLevel = currentLevel + 1
+      this.setLevel(cardKey, nextLevel)
+      if (definition.kind === "active") {
+        if (nextLevel === 1) this.registry.addSkill(definition.cardKey)
+        this.registry.setSkillLevel(definition.cardKey, nextLevel)
+      } else {
+        anyPassive = true
+      }
+    }
+    if (anyPassive) this.player.setRunPassives(this.runLevels)
+  }
+
+  /** Records a skill level and rebuilds the cached levels and cooldown factor. */
+  private setLevel(cardKey: string, level: number): void {
+    this.pickedSkills.set(cardKey, level)
+    this.runLevels = { ...this.runLevels, [cardKey]: level }
+    this.cachedCooldownFactor = activeCooldownFactor(this.runLevels)
+  }
+
+  private isOfferKey(cardKey: string): boolean {
+    return getSkillDefinitionByKey(cardKey) !== undefined
+  }
+
+  private emitStatsChanged(): void {
     phaserBridge.emit("run:stats-changed", {
       stats: {
         atk: this.player.atk,
@@ -244,164 +381,63 @@ export class LevelUpDirector {
         pickupRadius: this.player.pickupRadius,
       },
     })
-
-    phaserBridge.emit("run:levelup-applied", { cardKey })
-    this.emitXpNow()
-    this.onBeforeResume()
-    this.pauseReasons.clear("levelUp")
-  }
-
-  private applySkill(cardKey: string, silent = false): void {
-    const def = SKILL_CATALOG.find((c) => c.cardKey === cardKey)
-    if (!def) return
-
-    const currentLevel = this.pickedSkills.get(cardKey) ?? 0
-    const nextLevel = currentLevel + 1
-    this.pickedSkills.set(cardKey, nextLevel)
-
-    const isWeaponCard = def.effect.kind === "new-weapon" || def.effect.kind === "weapon-upgrade"
-
-    if (isWeaponCard) {
-      const weaponId =
-        def.effect.kind === "new-weapon"
-          ? def.effect.weaponId
-          : def.effect.kind === "weapon-upgrade"
-            ? def.effect.weaponId
-            : ""
-
-      if (nextLevel === 1) {
-        // First pick — register the weapon
-        this.weaponRegistry.registerWeapon(weaponId)
-      } else {
-        // Upgrade — level it up in the combat system
-        this.weaponRegistry.upgradeWeapon(weaponId)
-
-        if (nextLevel === def.maxLevel && !silent) {
-          phaserBridge.emit("run:skill-mega", { weaponId })
-        }
-      }
-
-      if (!silent) {
-        this.emitWeaponsChanged()
-      }
-      return
-    }
-
-    // Stat-based effects — apply each time the card is picked (stacking)
-    switch (def.effect.kind) {
-      case "stat-bonus":
-        this.player.addRunBonus(def.effect.bonuses)
-        break
-      case "stat-multiplier":
-        this.player.addRunMultiplier(def.effect.multipliers)
-        break
-      default:
-        break
-    }
   }
 
   /**
-   * Emit the current active-weapons list to the HUD.
-   * The basic attack lives in BasicAttackSystem now and is intentionally
-   * absent from this list — only skill-card-acquired weapons appear.
+   * Emit the current active-skills list to the HUD (level 5 = Mega). The basic attack lives in
+   * BasicAttackSystem and is intentionally absent from this list.
    */
   private emitWeaponsChanged(): void {
     const weapons: Array<{ weaponId: string; level: number; isMega: boolean }> = []
-    for (const [weaponId, level] of this.weaponRegistry.getActiveWeapons()) {
-      const def = SKILL_CATALOG.find(
-        (c) =>
-          (c.effect.kind === "new-weapon" || c.effect.kind === "weapon-upgrade") &&
-          "weaponId" in c.effect &&
-          c.effect.weaponId === weaponId
-      )
-      const isMega = !!def && level >= def.maxLevel
-      weapons.push({ weaponId, level, isMega })
+    for (const [weaponId, level] of this.registry.getActiveSkills()) {
+      weapons.push({ weaponId, level, isMega: level >= MAX_SKILL_LEVEL })
     }
     phaserBridge.emit("run:weapons-changed", { weapons })
   }
 
-  /**
-   * Builds a SkillCard for a given cardKey at the next level determined by
-   * the current pickedSkills map. Used by both pickCards() and restoreOffer().
-   */
+  /** Builds the SkillCard a pick of `cardKey` would give, from the pure card rules. */
   private buildCard(cardKey: string): SkillCard | null {
-    const def = SKILL_CATALOG.find((c) => c.cardKey === cardKey)
-    if (!def) return null
+    const view = nextCardFor(this.runLevels, cardKey)
+    const definition = getSkillDefinitionByKey(cardKey)
+    if (!view || !definition) return null
 
-    const currentLevel = this.pickedSkills.get(cardKey) ?? 0
-    const nextLevel = currentLevel + 1
-    const isMega = nextLevel === def.maxLevel && nextLevel === 4
-
-    let title = def.title
-    const description =
-      def.levelDescriptions[nextLevel - 1] ??
-      def.levelDescriptions[def.levelDescriptions.length - 1] ??
-      def.description
-    let effect = def.effect
-
-    if (def.effect.kind === "new-weapon" && nextLevel > 1) {
+    let effect: SkillEffect
+    if (definition.kind === "active") {
       effect = {
-        kind: "weapon-upgrade",
-        weaponId: def.effect.weaponId,
-        nextLevel,
+        kind: "active-skill",
+        skillId: definition.cardKey,
+        level: view.level ?? 1,
       }
-      title = isMega ? `✦ MEGA — ${def.title}` : `${def.title} Lv.${nextLevel}`
-    } else if (nextLevel > 1 && def.effect.kind !== "new-weapon") {
-      title = `${def.title} Lv.${nextLevel}`
+    } else if (definition.kind === "passive") {
+      effect = {
+        kind: "passive-skill",
+        skillId: definition.cardKey,
+        level: view.level ?? 1,
+      }
+    } else {
+      effect = { kind: "fallback", reward: cardKey === "fallback_heal" ? "heal" : "gold" }
     }
+
+    const pairedActive =
+      definition.kind === "passive" && definition.pairKey
+        ? getSkillDefinitionByKey(definition.pairKey)
+        : undefined
+    const pairedActiveTitle = pairedActive?.kind === "active" ? pairedActive.title : undefined
 
     return {
       id: toSkillCardId(nanoid(8)),
-      cardKey: def.cardKey,
-      title,
-      description,
-      rarity: isMega ? "legendary" : def.rarity,
+      cardKey,
+      title: view.title,
+      description: view.description,
+      rarity: view.rarity,
       effect,
-      weight: def.weight,
-      level: nextLevel,
-      maxLevel: def.maxLevel,
-      isMega,
+      weight: definition.kind === "fallback" ? 0 : definition.weight,
+      level: view.level ?? 1,
+      maxLevel: view.level === null ? 1 : view.maxLevel,
+      isMega: view.isMega,
+      skillKind: view.kind,
+      ...(pairedActiveTitle !== undefined && { pairedActiveTitle }),
     }
-  }
-
-  /**
-   * Weighted-random sampling without replacement from the eligible skill pool.
-   *
-   * Eligibility rules:
-   *   - Skills already at maxLevel are excluded.
-   *   - Weapons offer an upgraded title/description when currentLevel > 0.
-   *   - Stat-boost skills reuse the same effect at each level pick (stacking).
-   */
-  private pickCards(count: number): SkillCard[] {
-    // Build eligible pool
-    const eligibleDefs = SKILL_CATALOG.filter((def) => {
-      const currentLevel = this.pickedSkills.get(def.cardKey) ?? 0
-      return currentLevel < def.maxLevel
-    })
-
-    const result: SkillCard[] = []
-    const pool = [...eligibleDefs]
-
-    for (let i = 0; i < count && pool.length > 0; i++) {
-      const totalWeight = pool.reduce((sum, c) => sum + c.weight, 0)
-      let roll = this.random() * totalWeight
-
-      for (let j = 0; j < pool.length; j++) {
-        roll -= pool[j].weight
-        if (roll <= 0) {
-          const def = pool.splice(j, 1)[0]
-          const card = this.buildCard(def.cardKey)
-          if (card) result.push(card)
-          break
-        }
-      }
-    }
-
-    return result
-  }
-
-  private calcRequired(level: number): number {
-    return Math.round(XP_BASE * Math.pow(XP_GROWTH, level - 1))
   }
 
   private emitXpNow(): void {

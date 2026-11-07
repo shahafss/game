@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { RunScene } from "@/game/scenes/RunScene"
 import { EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS } from "@/game/effects/effectAssets"
+import { SKILLS_ATLAS_KEY, SKILLS_ATLAS_URLS } from "@/game/effects/skillAssets"
 import { LOOT_ATLAS_KEY } from "@/game/entities/GearDrop"
 import { LOOT_ATLAS_URLS } from "@/assets/items"
 import {
@@ -33,6 +34,7 @@ const createProbe = (
     atlasCached?: boolean
     effectsCached?: boolean
     lootCached?: boolean
+    skillsCached?: boolean
     cachedRigs?: string[]
     cachedTextures?: string[]
   } = {}
@@ -46,6 +48,7 @@ const createProbe = (
         (!!options.atlasCached && key === RUN_ATLAS_KEY) ||
         (!!options.effectsCached && key === EFFECTS_ATLAS_KEY) ||
         (!!options.lootCached && key === LOOT_ATLAS_KEY) ||
+        (!!options.skillsCached && key === SKILLS_ATLAS_KEY) ||
         cachedTextures.includes(key)
     ),
   }
@@ -81,6 +84,7 @@ describe("RunScene.preload hero art", () => {
       atlasCached: true,
       effectsCached: true,
       lootCached: true,
+      skillsCached: true,
       cachedRigs: [rigJsonKey("warrior"), rigJsonKey("mage"), PARTS_JSON_KEY],
     })
 
@@ -150,6 +154,33 @@ describe("RunScene.preload effects atlas", () => {
     const keys = scene.load.atlas.mock.calls.map((call) => call[0])
     expect(keys).not.toContain(EFFECTS_ATLAS_KEY)
     expect(keys).toContain(RUN_ATLAS_KEY)
+  })
+})
+
+// Feature 028 (T010; contracts/skills-atlas.md): the skills atlas of the in-run skills.
+describe("RunScene.preload skills atlas", () => {
+  it("loads the skills atlas once", () => {
+    const scene = createProbe()
+
+    scene.preload()
+
+    const skillsCalls = scene.load.atlas.mock.calls.filter((call) => call[0] === SKILLS_ATLAS_KEY)
+    expect(skillsCalls).toHaveLength(1)
+    expect(scene.load.atlas).toHaveBeenCalledWith(
+      SKILLS_ATLAS_KEY,
+      SKILLS_ATLAS_URLS.image,
+      SKILLS_ATLAS_URLS.json
+    )
+  })
+
+  it("does not load the skills atlas when its texture is cached", () => {
+    const scene = createProbe({ skillsCached: true })
+
+    scene.preload()
+
+    const keys = scene.load.atlas.mock.calls.map((call) => call[0])
+    expect(keys).not.toContain(SKILLS_ATLAS_KEY)
+    expect(keys).toContain(EFFECTS_ATLAS_KEY)
   })
 })
 

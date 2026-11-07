@@ -2,7 +2,7 @@ import type * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
 
 /** Why the scene is paused. The scene runs only while none is set (feature 007, research R9). */
-export type PauseReason = "player" | "levelUp" | "connection"
+export type PauseReason = "player" | "levelUp" | "skillChest" | "connection"
 
 export interface PauseCommandOptions {
   /** False while the player cannot pause (waiting for start, run ended, victory collecting). */

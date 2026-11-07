@@ -3,6 +3,7 @@ import {
   BALANCE_ARCHETYPES,
   BALANCE_HEROES,
   BASE_POWER,
+  CARD_BUILD_TOLERANCE,
   DAMAGE_PASSIVE_ORDER,
   balanceReport,
   REFERENCE_CARD_BUILDS,
@@ -11,6 +12,7 @@ import {
   expectedSkillHit,
   buildGear,
   heroCombatStats,
+  heroStats,
   hitsToKill,
   meanTimeToKill,
   timeToKillSeconds,
@@ -26,7 +28,8 @@ import {
 } from "@/data/specialSkills.config"
 import { getItemClassHero } from "@/data/items.catalog"
 import { RARITY_CONFIG } from "@/data/rarity.config"
-import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { SKILL_DEFINITIONS } from "@/data/skills.catalog"
+import type { PassiveStat } from "@/types/skills"
 import { bandGearedLevel } from "./helpers/frontierModel"
 
 // feature 016: hits to kill replaced by time to kill; the 3 / 6 hit targets (feature 014 FR-013,
@@ -66,18 +69,20 @@ describe("heroCombatStats (base hero: level 1, common +0 class weapon, no passiv
   })
 
   it("expectedHit uses min(1, critChance)", () => {
-    // Critical Eye is +5% crit chance a pick; 25 picks overshoot 100% on any class.
-    const power: HeroPower = { ...BASE_POWER, cards: { critical_eye: 25 } }
+    // Feature 028: Critical Eye is +3% crit chance a level; 5 levels cannot overshoot 100%, so the
+    // clamp is checked with a huge level count (reason: the old card was +5% a pick).
+    const power: HeroPower = { ...BASE_POWER, cards: { critical_eye: 40 } }
     const stats = heroCombatStats("mage", power)
     expect(stats.expectedHit).toBeCloseTo(stats.nonCritHit * 2.0, 9)
   })
 
-  it("applies card bonuses first, then card multipliers (as Player.addRunBonus / addRunMultiplier)", () => {
-    const power: HeroPower = { ...BASE_POWER, cards: { sharper_strikes: 2, rapid_fire: 1 } }
+  it("applies the passives as applyRunPassives does (feature 028: Might + Haste on the base hero)", () => {
+    const power: HeroPower = { ...BASE_POWER, cards: { might: 2, haste: 1 } }
+    const plain = heroCombatStats("archer", BASE_POWER)
     const stats = heroCombatStats("archer", power)
-    // atk 22 + 2 x 3 = 28; attack speed (1 + 0.5 + 0.25) x 1.25 = 2.1875
-    expect(stats.nonCritHit).toBe(28)
-    expect(stats.attacksPerSecond).toBeCloseTo((1.75 * 1.25 * 1000) / 1000, 9)
+    // atk 22 x 1.12 (rounded by the hit formula); attack speed x 1.05.
+    expect(stats.nonCritHit).toBe(Math.round(22 * 1.12))
+    expect(stats.attacksPerSecond).toBeCloseTo(plain.attacksPerSecond * 1.05, 9)
   })
 })
 
@@ -205,47 +210,115 @@ describe("balanceReport (reported for the play-test: FR-023, US4 AS5)", () => {
   })
 })
 
-describe("REFERENCE_CARD_BUILDS (T021, FR-025)", () => {
-  it("names only real stat cards and never more picks than the card's maxLevel", () => {
+// Feature 028 T007 (research R15): the builds name passives of the new catalog (reason: the
+// stat-bonus / stat-multiplier cards left with the card set rework).
+describe("REFERENCE_CARD_BUILDS (T021, FR-025; feature 028)", () => {
+  it("names only passives of SKILL_DEFINITIONS, each at level 1 to 5", () => {
     for (const minute of [3, 6, 9, 12] as const) {
-      for (const [cardKey, picks] of Object.entries(REFERENCE_CARD_BUILDS[minute])) {
-        const card = SKILL_CATALOG.find((candidate) => candidate.cardKey === cardKey)
-        expect(card, cardKey).toBeDefined()
-        expect(card?.effect.kind === "stat-bonus" || card?.effect.kind === "stat-multiplier").toBe(
-          true
-        )
-        expect(picks).toBeGreaterThanOrEqual(1)
-        expect(picks).toBeLessThanOrEqual(card?.maxLevel ?? 0)
+      for (const [cardKey, level] of Object.entries(REFERENCE_CARD_BUILDS[minute])) {
+        const definition = SKILL_DEFINITIONS.find((candidate) => candidate.cardKey === cardKey)
+        expect(definition?.kind, cardKey).toBe("passive")
+        expect(level).toBeGreaterThanOrEqual(1)
+        expect(level).toBeLessThanOrEqual(5)
       }
     }
   })
 
-  it("holds the table of research R3", () => {
-    expect(REFERENCE_CARD_BUILDS[3]).toEqual({ sharper_strikes: 1, critical_eye: 1 })
+  it("holds the table of research R15", () => {
+    expect(REFERENCE_CARD_BUILDS[3]).toEqual({ might: 1, critical_eye: 1 })
     expect(REFERENCE_CARD_BUILDS[6]).toEqual({
-      sharper_strikes: 2,
+      might: 2,
       critical_eye: 1,
       deadly_strikes: 1,
-      rapid_fire: 1,
+      haste: 1,
     })
     expect(REFERENCE_CARD_BUILDS[9]).toEqual({
-      sharper_strikes: 3,
+      might: 3,
       critical_eye: 2,
       deadly_strikes: 2,
-      rapid_fire: 1,
+      haste: 2,
     })
     expect(REFERENCE_CARD_BUILDS[12]).toEqual({
-      sharper_strikes: 3,
+      might: 4,
       critical_eye: 3,
       deadly_strikes: 3,
-      rapid_fire: 1,
-      prismatic_surge: 1,
+      haste: 2,
     })
+  })
+
+  it("CARD_BUILD_TOLERANCE is 5% (the user's tolerance)", () => {
+    expect(CARD_BUILD_TOLERANCE).toBe(0.05)
   })
 
   it("cardBuildPower is the band-geared hero plus the minute's cards", () => {
     const geared = bandGearedPower(10, 15)
     expect(cardBuildPower(10, 15, 6)).toEqual({ ...geared, cards: REFERENCE_CARD_BUILDS[6] })
+  })
+
+  it("applies the cards as the catalog's perLevel numbers say (Might, Haste, Critical Eye, Deadly Strikes)", () => {
+    // The expected factors come from the catalog's perLevel, not from applyRunPassives
+    const totalOf = (stat: PassiveStat, cards: Readonly<Record<string, number>>): number =>
+      SKILL_DEFINITIONS.reduce(
+        (sum, definition) =>
+          definition.kind === "passive" && definition.stat === stat
+            ? sum + definition.perLevel * (cards[definition.cardKey] ?? 0)
+            : sum,
+        0
+      )
+    const critFactor = (critChance: number, critDmg: number): number =>
+      1 + Math.min(1, Math.max(0, critChance)) * (critDmg - 1)
+
+    for (const hero of BALANCE_HEROES) {
+      for (const minute of [3, 6, 9, 12] as const) {
+        const power = cardBuildPower(10, 15, minute)
+        const bare = { ...power, cards: {} }
+        const base = heroStats(hero, bare)
+        const cards = power.cards
+
+        const expectedAtkFactor = 1 + totalOf("atk", cards)
+        const expectedCritFactor =
+          critFactor(
+            base.critChance + totalOf("critChance", cards),
+            base.critDmg + totalOf("critDmg", cards)
+          ) / critFactor(base.critChance, base.critDmg)
+        const hitRatio = expectedSkillHit(hero, power, 1) / expectedSkillHit(hero, bare, 1)
+        expect(hitRatio, `${hero} ${minute} min hit`).toBeCloseTo(
+          expectedAtkFactor * expectedCritFactor,
+          9
+        )
+
+        const speedRatio =
+          heroCombatStats(hero, power).attacksPerSecond /
+          heroCombatStats(hero, bare).attacksPerSecond
+        expect(speedRatio, `${hero} ${minute} min speed`).toBeCloseTo(
+          1 + totalOf("attackSpeed", cards),
+          9
+        )
+      }
+      // The 12-minute build uses all four damage passives, so every factor above is above 1
+      const late = cardBuildPower(10, 15, 12)
+      expect(heroStats(hero, late).critChance).toBeGreaterThan(
+        heroStats(hero, { ...late, cards: {} }).critChance
+      )
+      expect(heroStats(hero, late).critDmg).toBeGreaterThan(
+        heroStats(hero, { ...late, cards: {} }).critDmg
+      )
+    }
+  })
+
+  it("throws on a card key that is not a passive skill (a typo must not pass silently)", () => {
+    const power = cardBuildPower(10, 15, 6)
+
+    expect(() => heroCombatStats("warrior", { ...power, cards: { might_typo: 2 } })).toThrow(
+      /might_typo/
+    )
+    expect(() => heroCombatStats("warrior", { ...power, cards: { twin_fang: 1 } })).toThrow(
+      /twin_fang/
+    )
+    expect(() => heroCombatStats("warrior", { ...power, cards: { fallback_heal: 1 } })).toThrow(
+      /fallback_heal/
+    )
+    expect(() => heroCombatStats("warrior", { ...power, cards: { might: 2 } })).not.toThrow()
   })
 })
 
@@ -274,17 +347,20 @@ describe("FR-024: band-geared time to kill (T022)", () => {
 })
 
 // T023 (FR-025; US4 AS3): the late minutes do not get easier as the card build grows.
+// Feature 028: with the user's 5% tolerance (reason: the passives are percentages).
 describe("FR-025: the reference card build does not make the late minutes easier (T023)", () => {
   const stages = Array.from({ length: 50 }, (_, index) => index + 1)
 
   it.each(stages)(
-    "stage %i: the grunt at 06:00, 09:00 and 12:00 takes at least as long as at 03:00",
+    "stage %i: the grunt at 06:00, 09:00 and 12:00 takes at least 95% as long as at 03:00",
     (stage) => {
       const level = bandGearedLevel(stage)
       const at = (minute: 3 | 6 | 9 | 12): number =>
         meanTimeToKill(cardBuildPower(stage, level, minute), "grunt", stage, minute * 60_000)
       for (const minute of [6, 9, 12] as const) {
-        expect(at(minute), `minute ${minute}`).toBeGreaterThanOrEqual(at(3))
+        expect(at(minute), `minute ${minute}`).toBeGreaterThanOrEqual(
+          at(3) * (1 - CARD_BUILD_TOLERANCE)
+        )
       }
     }
   )

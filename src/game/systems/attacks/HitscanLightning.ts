@@ -1,7 +1,7 @@
 import type { AttackContext, AttackStrategy, BeamAnchor } from "@/game/systems/attacks/AttackStrategy"
 import { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
-import type { Targetable } from "@/game/systems/CombatSystem"
+import type { Targetable } from "@/game/util/math"
 import type { WeaponType } from "@/types/item"
 import { nearestTarget } from "@/game/util/math"
 

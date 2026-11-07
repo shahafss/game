@@ -167,9 +167,9 @@ describe("the change texts", () => {
 
 describe("the item part texts", () => {
   it("lists a grant as copies, rarity, name and level", () => {
-    expect(
-      adminGrantPartText({ baseId: "dex_sword", rarity: "rare", level: 7, copies: 1 })
-    ).toBe("+1 Rare Sword of Dexterity +7")
+    expect(adminGrantPartText({ baseId: "dex_sword", rarity: "rare", level: 7, copies: 1 })).toBe(
+      "+1 Rare Sword of Dexterity +7"
+    )
     expect(
       adminGrantPartText({ baseId: "dex_sword", rarity: "legendary", level: 0, copies: 3 })
     ).toBe("+3 Legendary Sword of Dexterity +0")

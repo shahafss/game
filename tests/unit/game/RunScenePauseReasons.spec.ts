@@ -242,16 +242,19 @@ describe("LevelUpDirector with pause reasons", () => {
       critChance: 0.05,
       critDmg: 1.5,
       pickupRadius: 80,
-      addRunBonus: vi.fn(),
-      addRunMultiplier: vi.fn(),
+      setRunPassives: vi.fn(),
+      heal: vi.fn(),
     }) as unknown as Player
 
   const makeDirector = (reasons: PauseReasons, scene: SceneStub) =>
     new LevelUpDirector(
       scene as unknown as Phaser.Scene,
       createPlayerStub(),
-      { registerWeapon: vi.fn(), upgradeWeapon: vi.fn(), getActiveWeapons: () => new Map() },
+      { addSkill: vi.fn(), setSkillLevel: vi.fn(), getActiveSkills: () => new Map() },
       makeTestRng("levelup"),
+      1,
+      vi.fn(),
+      vi.fn(),
       vi.fn(),
       undefined,
       undefined,

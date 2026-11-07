@@ -72,6 +72,7 @@ export const GroundTooltip = defineComponent({
     bridge.on("run:ground-tooltip-closed", hide)
     bridge.on("run:paused", hide)
     bridge.on("run:levelup-offer", hide)
+    bridge.on("run:skill-chest-opened", hide)
     bridge.on("run:ended", hide)
 
     // Emotion caches the class per colour, so this is one rule per aura colour at most.

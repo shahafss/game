@@ -166,7 +166,11 @@ const createCanvasTextureStub = () => {
   }
 }
 
-const createGraphicsStub = () => ({
+/**
+ * A graphics stub. With a `generatedKeys` set, generateTexture records the key there, so the scene
+ * stub's `textures.exists` can tell a texture the code generates from one it has not yet.
+ */
+const createGraphicsStub = (generatedKeys?: Set<string>) => ({
   fillStyle: vi.fn().mockReturnThis(),
   fillCircle: vi.fn().mockReturnThis(),
   // Feature 022: the leaf particle texture is a code-drawn ellipse.
@@ -188,7 +192,10 @@ const createGraphicsStub = () => ({
   moveTo: vi.fn().mockReturnThis(),
   lineTo: vi.fn().mockReturnThis(),
   clear: vi.fn().mockReturnThis(),
-  generateTexture: vi.fn().mockReturnThis(),
+  generateTexture: vi.fn(function (this: unknown, key?: string) {
+    if (generatedKeys && key) generatedKeys.add(key)
+    return this
+  }),
   setDepth: vi.fn().mockReturnThis(),
   setAlpha: vi.fn().mockReturnThis(),
   setPosition: vi.fn().mockReturnThis(),
@@ -196,8 +203,13 @@ const createGraphicsStub = () => ({
   destroy: vi.fn(),
 })
 
+/** Textures that `textures.exists` reports missing until a graphics stub generates them. */
+const CODE_DRAWN_TEXTURE_KEYS: ReadonlySet<string> = new Set(["skill_halo_shade"])
+
 export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
   const timers: TimerStub[] = []
+  // Feature 028 revision 3: textures the skill code draws itself exist only once generated.
+  const generatedKeys = new Set<string>()
   const heldTweens: TweenConfigStub[] = []
 
   const timeStub = {
@@ -263,20 +275,65 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
     },
     time: timeStub,
     textures: {
-      exists: vi.fn(() => true),
+      exists: vi.fn(
+        (key?: string) => !CODE_DRAWN_TEXTURE_KEYS.has(key ?? "") || generatedKeys.has(key ?? "")
+      ),
       // Feature 018: the source size of the lightning frame (the build output is about 77 x 429).
       // Feature 019: the arrow frame also has a trimmed size (stub values; the build output is
       // 96 x 38 with a 96 x 24 trim). Frames are told apart by name.
-      getFrame: vi.fn((_key?: string, frame?: string) =>
-        frame === "arrow/0"
-          ? { realWidth: 96, realHeight: 38, cutWidth: 92, cutHeight: 19 }
-          : { realWidth: 77, realHeight: 429 }
-      ),
+      // Feature 028: the skills atlas frames the actives measure (visible width cutWidth, trim offset x / y).
+      getFrame: vi.fn((_key?: string, frame?: string) => {
+        if (frame === "arrow/0")
+          return { realWidth: 96, realHeight: 38, cutWidth: 92, cutHeight: 19 }
+        if (frame === "toxic/0") return { realWidth: 77, realHeight: 429, cutWidth: 70 }
+        // Fire Explosion (revision 2): 480 px frames; the first is the small burst (visible 100 x 80
+        // at the trim offset 150, 220), the second the widest (428), the others 300
+        if (frame === "fireExplosion/0") {
+          return { realWidth: 480, realHeight: 480, cutWidth: 100, cutHeight: 80, x: 150, y: 220 }
+        }
+        if (frame === "fireExplosion/1") {
+          return { realWidth: 480, realHeight: 480, cutWidth: 428, cutHeight: 400, x: 26, y: 40 }
+        }
+        if (frame?.startsWith("fireExplosion/")) {
+          return { realWidth: 480, realHeight: 480, cutWidth: 300, cutHeight: 300, x: 90, y: 90 }
+        }
+        // Fireball burst (revision 3): 512 px source canvas, 14 frames; frame 6 is the widest (400),
+        // the others 200 + 5 n wide; each is trimmed at its own offset (x 20 + 3 n, y 50 + 2 n)
+        if (frame?.startsWith("fireballBurst/")) {
+          const index = Number(frame.slice("fireballBurst/".length))
+          return {
+            realWidth: 512,
+            realHeight: 512,
+            cutWidth: index === 6 ? 400 : 200 + 5 * index,
+            cutHeight: 300,
+            x: 20 + 3 * index,
+            y: 50 + 2 * index,
+          }
+        }
+        // Typhoon (revision 2): 800 px frames; frame n is 530 + n wide and 520 high, trimmed at
+        // x 140, y 130 (its visible centre is 5 + n / 2 right of and 10 above the frame centre)
+        if (frame?.startsWith("typhoon/")) {
+          const index = Number(frame.slice("typhoon/".length))
+          return {
+            realWidth: 800,
+            realHeight: 800,
+            cutWidth: 530 + index,
+            cutHeight: 520,
+            x: 140,
+            y: 130,
+          }
+        }
+        // Venom Bloom puddle (revision 2): the frame is 203 wide (the stub's body share is the
+        // real 0.92), so the Mega puddle's drawn width is checked against a known frame width
+        if (frame === "toxicMega/0") return { realWidth: 203, realHeight: 91, cutWidth: 203 }
+        if (frame === "haloOrb/0") return { realWidth: 115, realHeight: 115, cutWidth: 83 }
+        return { realWidth: 77, realHeight: 429 }
+      }),
       createCanvas: vi.fn(() => createCanvasTextureStub()),
       get: vi.fn(() => ({ has: vi.fn(() => true) })),
     },
     make: {
-      graphics: vi.fn(() => createGraphicsStub()),
+      graphics: vi.fn(() => createGraphicsStub(generatedKeys)),
     },
     tweens: {
       // Default: immediately invoke onComplete so animations don't block tests.

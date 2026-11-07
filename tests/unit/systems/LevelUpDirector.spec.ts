@@ -1,88 +1,146 @@
-import { describe, it, expect, vi } from "vitest"
+// Feature 028: rewritten for the new rules (replaces the old stat-card and weapon-table tests).
+import { describe, it, expect, vi, type Mock } from "vitest"
+import { readFileSync, readdirSync } from "node:fs"
+import { resolve } from "node:path"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { createSceneStub } from "tests/helpers/phaserStub"
 import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
-import type { WeaponRegistry } from "@/game/systems/CombatSystem"
+import type { ActiveSkillRegistry } from "@/game/systems/ActiveSkillSystem"
+import type { Rng } from "@/data/rng"
+import type { ActiveSkillId } from "@/types/skills"
+import { runXpRequired } from "@/data/runLevel.rules"
+import { FALLBACK_HEAL_SHARE } from "@/data/fallbackCards.config"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
-// ─── XP curve constants (mirror LevelUpDirector internals) ───────────────────
-// Level 1 threshold = 10 XP.  Level 2 threshold = round(10 × 1.2^1) = 12 XP.
-const XP_L1 = 10
-const XP_L2 = 12
+// The run level curve of feature 028: 30 XP for level 1, then +15 per level (scale 1).
+const XP_L1 = 30
+const XP_L2 = 45
+
+/** Picks the first offerable card of the pool every time (pool order: actives, then passives). */
+const FIRST: Rng = () => 0
+/** Picks the last offerable card of the pool every time. */
+const LAST: Rng = () => 0.999999
+
+const FIVE = (key: string): string[] => [key, key, key, key, key]
+const FOUR = (key: string): string[] => [key, key, key, key]
+const ALL_ACTIVES: ActiveSkillId[] = [
+  "twin_fang",
+  "fireball",
+  "shuriken",
+  "toxic_pool",
+  "wind_boomerang",
+  "golden_ward",
+]
+const ALL_PASSIVES = [
+  "might",
+  "haste",
+  "swift_feet",
+  "vitality",
+  "critical_eye",
+  "deadly_strikes",
+  "focus",
+]
 
 // ─── Stub factories ───────────────────────────────────────────────────────────
 
-/** Full player stub with all properties LevelUpDirector reads. */
-const createLevelUpPlayerStub = (): Player & {
-  addRunBonus: ReturnType<typeof vi.fn>
-  addRunMultiplier: ReturnType<typeof vi.fn>
-} => ({
-  // Combat stats read from onCardSelected for run:stats-changed
-  atk: 100,
-  maxHp: 500,
-  def: 10,
-  moveSpeed: 220,
-  attackSpeed: 1,
-  critChance: 0.05,
-  critDmg: 1.5,
-  pickupRadius: 80,
-  // Bonus application — the ones we assert on
-  addRunBonus: vi.fn(),
-  addRunMultiplier: vi.fn(),
-  // Minimal remaining Player shape (unused by LevelUpDirector)
-  hp: 500,
-  level: 1,
-  xp: 0,
-  heroId: "warrior",
-  container: { x: 0, y: 0, scaleX: 1 },
-  sprite: { x: 0, y: 0 },
-  getWorldPosition: vi.fn(() => ({ x: 0, y: 0 })),
-  playAttack: vi.fn(),
-  takeDamage: vi.fn(),
-} as unknown as Player & {
-  addRunBonus: ReturnType<typeof vi.fn>
-  addRunMultiplier: ReturnType<typeof vi.fn>
-})
+type PlayerStub = Player & {
+  setRunPassives: ReturnType<typeof vi.fn>
+  heal: ReturnType<typeof vi.fn>
+}
 
-/** Minimal WeaponRegistry stub. */
-const createWeaponRegistryStub = (): WeaponRegistry => ({
-  registerWeapon: vi.fn(),
-  upgradeWeapon: vi.fn(),
-  getActiveWeapons: vi.fn(() => new Map<string, number>()),
-})
+/** Full player stub with all properties LevelUpDirector reads. */
+const createLevelUpPlayerStub = (): PlayerStub =>
+  ({
+    atk: 100,
+    maxHp: 500,
+    def: 10,
+    moveSpeed: 220,
+    attackSpeed: 1,
+    critChance: 0.05,
+    critDmg: 1.5,
+    pickupRadius: 80,
+    setRunPassives: vi.fn(),
+    heal: vi.fn(() => true),
+    hp: 500,
+  }) as unknown as PlayerStub
+
+interface RegistryStub extends ActiveSkillRegistry {
+  addSkill: Mock<(skillId: ActiveSkillId) => void>
+  setSkillLevel: Mock<(skillId: ActiveSkillId, level: number) => void>
+}
+
+/** A stateful ActiveSkillRegistry stub: it keeps the levels it is given. */
+const createRegistryStub = (): RegistryStub => {
+  const levels = new Map<ActiveSkillId, number>()
+  return {
+    addSkill: vi.fn<(skillId: ActiveSkillId) => void>((id) => {
+      if (!levels.has(id)) levels.set(id, 1)
+    }),
+    setSkillLevel: vi.fn<(skillId: ActiveSkillId, level: number) => void>((id, level) => {
+      levels.set(id, level)
+    }),
+    getActiveSkills: () => levels,
+  }
+}
 
 interface MakeDirectorOpts {
-  initialState?: ConstructorParameters<typeof LevelUpDirector>[5]
-  onBeforeResume?: (() => void) & ReturnType<typeof vi.fn>
-  onLevelUpTriggered?: (() => void) & ReturnType<typeof vi.fn>
+  initialState?: ConstructorParameters<typeof LevelUpDirector>[8]
+  random?: Rng
+  xpScale?: number
 }
 
 const makeDirector = (opts: MakeDirectorOpts = {}) => {
   const scene = createSceneStub()
   const player = createLevelUpPlayerStub()
-  const weaponRegistry = createWeaponRegistryStub()
-  const onBeforeResume = (opts.onBeforeResume ?? vi.fn()) as () => void
-  const onLevelUpTriggered = (opts.onLevelUpTriggered ?? vi.fn()) as () => void
+  const registry = createRegistryStub()
+  const onBeforeResume = vi.fn()
+  const onLevelUpTriggered = vi.fn()
+  const onGoldGranted = vi.fn()
+  const onHealed = vi.fn()
 
   const director = new LevelUpDirector(
     scene as unknown as Phaser.Scene,
     player,
-    weaponRegistry,
-    makeTestRng("levelup"),
+    registry,
+    opts.random ?? makeTestRng("levelup"),
+    opts.xpScale ?? 1,
+    onGoldGranted,
+    onHealed,
     onBeforeResume,
     opts.initialState,
     onLevelUpTriggered
   )
 
-  return { director, scene, player, weaponRegistry, onBeforeResume }
+  return {
+    director,
+    scene,
+    player,
+    registry,
+    onBeforeResume,
+    onGoldGranted,
+    onHealed,
+    onLevelUpTriggered,
+  }
 }
 
-/** Trigger a level-up and immediately resolve it by selecting a card via the bridge. */
-const triggerAndResolve = (director: LevelUpDirector, cardKey: string) => {
-  director.addXp(XP_L1)
+/** Opens an offer and returns the card keys it shows. */
+const openOffer = (director: LevelUpDirector): string[] => {
+  const offerSpy = spyOnBridge("run:levelup-offer")
+  director.addXp(1_000_000)
+  const { cards } = offerSpy.mock.calls[offerSpy.mock.calls.length - 1][0]
+  return cards.map((card) => card.cardKey)
+}
+
+/** The keys of the offer a fresh director shows with the given upgrades and random. */
+const offerWith = (upgrades: string[], random: Rng): string[] =>
+  openOffer(makeDirector({ initialState: { level: 2, xp: 0, upgrades }, random }).director)
+
+/** Trigger a level-up with a scripted pick of the first card and select `cardKey`. */
+const pickCard = (director: LevelUpDirector, cardKey: string) => {
+  openOffer(director)
   phaserBridge.emit("cmd:select-levelup-card", { cardKey })
 }
 
@@ -98,7 +156,7 @@ describe("LevelUpDirector — XP threshold and scene pause", () => {
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
     expect(offerSpy).toHaveBeenCalledTimes(1)
     const { cards } = offerSpy.mock.calls[0][0]
-    expect(cards.length).toBe(3) // OFFER_COUNT
+    expect(cards.length).toBe(3)
     expect(cards[0].cardKey).toBeTruthy()
     expect(cards[0].level).toBeGreaterThanOrEqual(1)
   })
@@ -110,6 +168,20 @@ describe("LevelUpDirector — XP threshold and scene pause", () => {
     director.addXp(XP_L1 - 1)
 
     expect(offerSpy).not.toHaveBeenCalled()
+  })
+
+  it("uses runXpRequired(level, xpScale): scale 2 needs 60 XP for level 1", () => {
+    const { director } = makeDirector({ xpScale: 2 })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const xpSpy = spyOnBridge("run:xp-changed")
+
+    director.addXp(59)
+    expect(offerSpy).not.toHaveBeenCalled()
+    director.addXp(1)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(runXpRequired(1, 2)).toBe(60)
+    expect(xpSpy).toHaveBeenLastCalledWith(expect.objectContaining({ needed: 60, level: 1 }))
   })
 
   it("getCurrentXp() and getCurrentLevel() report correct values after XP add", () => {
@@ -130,127 +202,476 @@ describe("LevelUpDirector — XP threshold and scene pause", () => {
     director.addXp(XP_L1 * 10) // should be silently discarded while waiting
     expect(offerSpy).not.toHaveBeenCalled()
   })
+
+  it("isWaitingForChoice follows the offer", () => {
+    const { director } = makeDirector({ random: FIRST })
+    expect(director.isWaitingForChoice).toBe(false)
+
+    director.addXp(XP_L1)
+    expect(director.isWaitingForChoice).toBe(true)
+
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
+    expect(director.isWaitingForChoice).toBe(false)
+  })
 })
 
 describe("LevelUpDirector — card selection and scene resume", () => {
   it("resumes the scene after a card is selected via cmd:select-levelup-card", () => {
-    const { director, scene } = makeDirector()
+    const { director, scene } = makeDirector({ random: FIRST })
 
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" })
+    pickCard(director, "twin_fang")
 
     expect(scene.scene.resume).toHaveBeenCalledTimes(1)
   })
 
   it("calls onBeforeResume BEFORE scene.resume()", () => {
     const callOrder: string[] = []
-    const onBeforeResume = vi.fn(() => callOrder.push("before")) as unknown as (() => void) & ReturnType<typeof vi.fn>
-    const { director, scene } = makeDirector({ onBeforeResume })
+    const { director, scene, onBeforeResume } = makeDirector({ random: FIRST })
+    onBeforeResume.mockImplementation(() => callOrder.push("before"))
     scene.scene.resume.mockImplementation(() => callOrder.push("resume"))
 
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" })
+    pickCard(director, "twin_fang")
 
     expect(callOrder).toEqual(["before", "resume"])
   })
 
   it("emits run:levelup-applied with the chosen cardKey", () => {
-    const { director } = makeDirector()
+    const { director } = makeDirector({ random: FIRST })
     const appliedSpy = spyOnBridge("run:levelup-applied")
 
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" })
+    pickCard(director, "twin_fang")
 
-    expect(appliedSpy).toHaveBeenCalledWith(expect.objectContaining({ cardKey: "sharper_strikes" }))
+    expect(appliedSpy).toHaveBeenCalledWith({ cardKey: "twin_fang" })
   })
 
   it("increments level and resets XP after card selection", () => {
-    const { director } = makeDirector()
+    const { director } = makeDirector({ random: FIRST })
 
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" })
+    pickCard(director, "twin_fang")
 
     expect(director.getCurrentLevel()).toBe(2)
     expect(director.getCurrentXp()).toBe(0)
   })
 
-  it("allows another level-up after the first is resolved", () => {
-    const { director } = makeDirector()
+  it("allows another level-up after the first is resolved (level 2 needs 45 XP)", () => {
+    const { director } = makeDirector({ random: FIRST })
     const offerSpy = spyOnBridge("run:levelup-offer")
 
-    triggerAndResolve(director, "sharper_strikes") // resolve level 1 → 2
+    pickCard(director, "twin_fang")
     offerSpy.mockClear()
 
-    director.addXp(XP_L2) // level 2 threshold
+    director.addXp(XP_L2 - 1)
+    expect(offerSpy).not.toHaveBeenCalled()
+    director.addXp(1)
     expect(offerSpy).toHaveBeenCalledTimes(1)
   })
-})
 
-describe("LevelUpDirector — stat skill application", () => {
-  it("applying swift_feet calls player.addRunBonus with the correct moveSpeed bonus", () => {
-    const { director, player } = makeDirector()
+  it("ignores a selected key that is not in the pending offer", () => {
+    const { director, scene, registry } = makeDirector({ random: FIRST })
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+    const offered = openOffer(director)
+    expect(offered).toEqual(["twin_fang", "fireball", "shuriken"])
 
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "swift_feet" })
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "might" })
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "nonexistent_zxq" })
 
-    expect(player.addRunBonus).toHaveBeenCalledWith(
-      // Values per FR-016 rebalance (specs/001-rebaseline-bugfixes)
-      expect.objectContaining({ moveSpeed: 45 })
-    )
-  })
-
-  it("applying sharper_strikes calls player.addRunBonus with atk bonus", () => {
-    const { director, player } = makeDirector()
-
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" })
-
-    expect(player.addRunBonus).toHaveBeenCalledWith(
-      // Values per FR-016 rebalance (specs/001-rebaseline-bugfixes)
-      expect.objectContaining({ atk: 3 })
-    )
-  })
-
-  it("applying rapid_fire calls player.addRunMultiplier (stat-multiplier effect)", () => {
-    const { director, player } = makeDirector()
-
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "rapid_fire" })
-
-    expect(player.addRunMultiplier).toHaveBeenCalledWith(
-      // Values per FR-016 rebalance (specs/001-rebaseline-bugfixes)
-      expect.objectContaining({ attackSpeed: 0.25 })
-    )
-  })
-
-  it("applying a weapon card calls weaponRegistry.registerWeapon on first pick", () => {
-    const { director, weaponRegistry } = makeDirector()
-
-    director.addXp(XP_L1)
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
-
-    expect(weaponRegistry.registerWeapon).toHaveBeenCalledWith("twin_fang")
+    expect(appliedSpy).not.toHaveBeenCalled()
+    expect(registry.addSkill).not.toHaveBeenCalled()
+    expect(scene.scene.resume).not.toHaveBeenCalled()
+    expect(director.isWaitingForChoice).toBe(true)
   })
 })
 
-describe("LevelUpDirector — resumed run applies rebalanced cards (FR-018)", () => {
-  it("re-applies current catalog values for saved cards without offering a level-up", () => {
+describe("LevelUpDirector — offers come from rollOffer (US1)", () => {
+  it("a scripted levelup stream gives the expected keys", () => {
+    expect(offerWith([], FIRST)).toEqual(["twin_fang", "fireball", "shuriken"])
+    expect(offerWith([], LAST)).toEqual(["focus", "deadly_strikes", "critical_eye"])
+  })
+
+  it("never offers Blade Fury (twin_fang level 5) without Swift Feet", () => {
+    for (const random of [FIRST, LAST, () => 0.5, () => 0.2]) {
+      expect(offerWith(FOUR("twin_fang"), random)).not.toContain("twin_fang")
+    }
+  })
+
+  it("offers Blade Fury once Swift Feet is owned", () => {
+    expect(offerWith([...FOUR("twin_fang"), "swift_feet"], FIRST)[0]).toBe("twin_fang")
+  })
+
+  it("never offers a 7th passive, whatever the draws", () => {
+    const sixPassives = ALL_PASSIVES.slice(0, 6)
+    for (const random of [FIRST, LAST, () => 0.5, () => 0.2, () => 0.8]) {
+      expect(offerWith(sixPassives, random)).not.toContain("focus")
+    }
+  })
+
+  it("never offers a skill at level 5", () => {
+    const upgrades = [...FIVE("might"), ...FIVE("haste")]
+    for (const random of [FIRST, LAST, () => 0.5, () => 0.2, () => 0.8]) {
+      const offer = offerWith(upgrades, random)
+      expect(offer).not.toContain("might")
+      expect(offer).not.toContain("haste")
+    }
+  })
+
+  it("fills the offer with fallbacks when nothing is left to offer", () => {
+    const everything = [...ALL_ACTIVES.flatMap(FIVE), ...ALL_PASSIVES.flatMap(FIVE)]
+
+    expect(offerWith(everything, FIRST)).toEqual([
+      "fallback_heal",
+      "fallback_gold",
+      "fallback_heal",
+    ])
+  })
+
+  it("builds cards with skillKind, effect, title and Mega flag from the rules", () => {
+    const { director } = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: [...FOUR("twin_fang"), "swift_feet"] },
+      random: FIRST,
+    })
     const offerSpy = spyOnBridge("run:levelup-offer")
 
-    const { player } = makeDirector({
+    director.addXp(1_000_000)
+
+    const [mega, ...rest] = offerSpy.mock.calls[0][0].cards
+    expect(mega).toMatchObject({
+      cardKey: "twin_fang",
+      skillKind: "active",
+      level: 5,
+      maxLevel: 5,
+      isMega: true,
+      rarity: "legendary",
+      effect: { kind: "active-skill", skillId: "twin_fang", level: 5 },
+    })
+    expect(rest.map((card) => card.skillKind)).toEqual(["active", "active"])
+  })
+
+  it("a paired passive card carries its active's title; Focus and actives carry none", () => {
+    const everythingButMight = [
+      ...ALL_ACTIVES.flatMap(FIVE),
+      ...ALL_PASSIVES.filter((key) => key !== "might" && key !== "focus").flatMap(FIVE),
+    ]
+    const { director } = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: everythingButMight },
+      random: FIRST,
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    director.addXp(1_000_000)
+    const cards = offerSpy.mock.calls[0][0].cards
+    expect(cards.find((card) => card.cardKey === "might")?.pairedActiveTitle).toBe("Fireball")
+    expect(cards.find((card) => card.cardKey === "focus")?.pairedActiveTitle).toBeUndefined()
+
+    const activeDirector = makeDirector({ random: FIRST })
+    const activeOffer = spyOnBridge("run:levelup-offer")
+    activeDirector.director.addXp(XP_L1)
+    for (const card of activeOffer.mock.calls[0][0].cards) {
+      if (card.skillKind === "active") expect(card.pairedActiveTitle).toBeUndefined()
+    }
+  })
+
+  it("builds passive and fallback cards with their own effect kinds", () => {
+    const passiveDirector = makeDirector({ random: LAST })
+    const passiveOffer = spyOnBridge("run:levelup-offer")
+    passiveDirector.director.addXp(XP_L1)
+    expect(passiveOffer.mock.calls[0][0].cards[0]).toMatchObject({
+      cardKey: "focus",
+      skillKind: "passive",
+      effect: { kind: "passive-skill", skillId: "focus", level: 1 },
+    })
+
+    const everything = [...ALL_ACTIVES.flatMap(FIVE), ...ALL_PASSIVES.flatMap(FIVE)]
+    const fallbackDirector = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: everything },
+      random: FIRST,
+    })
+    const fallbackOffer = spyOnBridge("run:levelup-offer")
+    fallbackDirector.director.addXp(1_000_000)
+    expect(fallbackOffer.mock.calls[0][0].cards.map((card) => card.effect)).toEqual([
+      { kind: "fallback", reward: "heal" },
+      { kind: "fallback", reward: "gold" },
+      { kind: "fallback", reward: "heal" },
+    ])
+  })
+})
+
+describe("LevelUpDirector — picking skills", () => {
+  it("an active pick calls addSkill then setSkillLevel and emits run:weapons-changed", () => {
+    const { director, registry } = makeDirector({ random: FIRST })
+    const weaponsSpy = spyOnBridge("run:weapons-changed")
+
+    pickCard(director, "twin_fang")
+
+    expect(registry.addSkill).toHaveBeenCalledWith("twin_fang")
+    expect(registry.setSkillLevel).toHaveBeenCalledWith("twin_fang", 1)
+    expect(registry.addSkill.mock.invocationCallOrder[0]).toBeLessThan(
+      registry.setSkillLevel.mock.invocationCallOrder[0]
+    )
+    expect(weaponsSpy).toHaveBeenLastCalledWith({
+      weapons: [{ weaponId: "twin_fang", level: 1, isMega: false }],
+    })
+  })
+
+  it("a later pick of the same active only raises its level", () => {
+    const { director, registry } = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: ["twin_fang"] },
+      random: FIRST,
+    })
+    registry.addSkill.mockClear()
+
+    pickCard(director, "twin_fang")
+
+    expect(registry.addSkill).not.toHaveBeenCalled()
+    expect(registry.setSkillLevel).toHaveBeenLastCalledWith("twin_fang", 2)
+  })
+
+  it("reaching level 5 emits run:skill-mega and a Mega entry in run:weapons-changed", () => {
+    const { director, registry } = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: [...FOUR("twin_fang"), "swift_feet"] },
+      random: FIRST,
+    })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    const weaponsSpy = spyOnBridge("run:weapons-changed")
+
+    pickCard(director, "twin_fang")
+
+    expect(registry.setSkillLevel).toHaveBeenLastCalledWith("twin_fang", 5)
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
+    expect(weaponsSpy).toHaveBeenLastCalledWith({
+      weapons: [{ weaponId: "twin_fang", level: 5, isMega: true }],
+    })
+  })
+
+  it("a passive pick calls player.setRunPassives with the new levels and emits run:stats-changed", () => {
+    const { director, player } = makeDirector({ random: LAST })
+    const statsSpy = spyOnBridge("run:stats-changed")
+
+    pickCard(director, "focus")
+
+    expect(player.setRunPassives).toHaveBeenLastCalledWith({ focus: 1 })
+    expect(statsSpy).toHaveBeenCalledTimes(1)
+    expect(statsSpy.mock.calls[0][0].stats).toMatchObject({ atk: 100, hp: 500 })
+  })
+
+  it("passive levels accumulate across picks", () => {
+    const { director, player } = makeDirector({
+      // Every active is maxed, so the first card of the pool is a passive.
+      initialState: { level: 2, xp: 0, upgrades: [...ALL_ACTIVES.flatMap(FIVE), "might"] },
+      random: FIRST,
+    })
+    player.setRunPassives.mockClear()
+
+    pickCard(director, "might")
+
+    expect(player.setRunPassives).toHaveBeenCalledTimes(1)
+    expect(player.setRunPassives).toHaveBeenLastCalledWith(expect.objectContaining({ might: 2 }))
+  })
+
+  it("an active pick does not touch the player stats", () => {
+    const { director, player } = makeDirector({ random: FIRST })
+    const statsSpy = spyOnBridge("run:stats-changed")
+
+    pickCard(director, "twin_fang")
+
+    expect(player.setRunPassives).not.toHaveBeenCalled()
+    expect(statsSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe("LevelUpDirector — fallback cards", () => {
+  const everything = [...ALL_ACTIVES.flatMap(FIVE), ...ALL_PASSIVES.flatMap(FIVE)]
+  const makeMaxedDirector = () =>
+    makeDirector({ initialState: { level: 5, xp: 0, upgrades: everything }, random: FIRST })
+
+  it("fallback_heal heals 30% of max HP and changes no skill", () => {
+    const { director, player, registry } = makeMaxedDirector()
+    player.setRunPassives.mockClear()
+    registry.addSkill.mockClear()
+    registry.setSkillLevel.mockClear()
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+
+    pickCard(director, "fallback_heal")
+
+    expect(player.heal).toHaveBeenCalledTimes(1)
+    expect(player.heal).toHaveBeenCalledWith(500 * FALLBACK_HEAL_SHARE)
+    expect(player.setRunPassives).not.toHaveBeenCalled()
+    expect(registry.addSkill).not.toHaveBeenCalled()
+    expect(registry.setSkillLevel).not.toHaveBeenCalled()
+    expect(appliedSpy).toHaveBeenCalledWith({ cardKey: "fallback_heal" })
+    expect(director.getCurrentLevel()).toBe(6)
+  })
+
+  // T013 review: the HP bar must refresh at once; Player.heal says whether the integer HP changed.
+  it("fallback_heal calls onHealed() when the heal changed HP", () => {
+    const { director, onHealed } = makeMaxedDirector()
+
+    pickCard(director, "fallback_heal")
+
+    expect(onHealed).toHaveBeenCalledTimes(1)
+  })
+
+  it("fallback_heal does not call onHealed() when HP did not change (already full)", () => {
+    const { director, player, onHealed } = makeMaxedDirector()
+    player.heal.mockReturnValue(false)
+
+    pickCard(director, "fallback_heal")
+
+    expect(player.heal).toHaveBeenCalledTimes(1)
+    expect(onHealed).not.toHaveBeenCalled()
+  })
+
+  it("fallback_gold and skill picks never call onHealed()", () => {
+    const { director, onHealed } = makeMaxedDirector()
+    pickCard(director, "fallback_gold")
+    expect(onHealed).not.toHaveBeenCalled()
+
+    const fresh = makeDirector({ random: FIRST })
+    const [firstKey] = openOffer(fresh.director)
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: firstKey })
+    expect(fresh.director.getCurrentLevel()).toBe(2)
+    expect(fresh.onHealed).not.toHaveBeenCalled()
+  })
+
+  it("fallback_gold calls onGoldGranted() once and advances the run level", () => {
+    const { director, player, onGoldGranted } = makeMaxedDirector()
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+
+    pickCard(director, "fallback_gold")
+
+    expect(onGoldGranted).toHaveBeenCalledTimes(1)
+    expect(player.heal).not.toHaveBeenCalled()
+    expect(appliedSpy).toHaveBeenCalledWith({ cardKey: "fallback_gold" })
+    expect(director.getCurrentLevel()).toBe(6)
+  })
+
+  it("a fallback pick never enters the snapshot or the skill levels", () => {
+    const { director } = makeMaxedDirector()
+    const before = director.getRunSkillLevels()
+
+    pickCard(director, "fallback_heal")
+
+    expect(director.getActiveUpgradesSnapshot()).not.toContain("fallback_heal")
+    expect(director.getActiveUpgradesSnapshot()).toHaveLength(everything.length)
+    expect(director.getRunSkillLevels()).toBe(before)
+  })
+})
+
+describe("LevelUpDirector — restore (R14)", () => {
+  it("skips unknown keys and levels above 5, then applies the passives once", () => {
+    const { player, registry, director } = makeDirector({
       initialState: {
         level: 3,
         xp: 0,
-        upgrades: ["sharper_strikes", "sharper_strikes", "rapid_fire"],
+        upgrades: [
+          "arcane_orb",
+          "sharper_strikes",
+          "iron_skin",
+          ...FIVE("twin_fang"),
+          "twin_fang", // a 6th level is ignored
+          "swift_feet",
+          "fallback_heal",
+        ],
       },
     })
 
-    expect(player.addRunBonus).toHaveBeenCalledTimes(2)
-    expect(player.addRunBonus).toHaveBeenNthCalledWith(1, { atk: 3 })
-    expect(player.addRunBonus).toHaveBeenNthCalledWith(2, { atk: 3 })
-    expect(player.addRunMultiplier).toHaveBeenCalledTimes(1)
-    expect(player.addRunMultiplier).toHaveBeenCalledWith({ attackSpeed: 0.25 })
+    expect(director.getActiveUpgradesSnapshot()).toEqual([...FIVE("twin_fang"), "swift_feet"])
+    expect(registry.getActiveSkills().get("twin_fang")).toBe(5)
+    expect(player.setRunPassives).toHaveBeenCalledTimes(1)
+    // The levels of the actives travel along; the rules read only the passives.
+    expect(player.setRunPassives).toHaveBeenCalledWith({ twin_fang: 5, swift_feet: 1 })
+  })
+
+  it("restores [twin_fang x5, swift_feet] as Twin Fang level 5 (no pair or slot check)", () => {
+    const { registry } = makeDirector({
+      initialState: { level: 3, xp: 0, upgrades: [...FIVE("twin_fang"), "swift_feet"] },
+    })
+
+    expect(registry.getActiveSkills().get("twin_fang")).toBe(5)
+  })
+
+  it("does not check slots on restore: seven passives are all restored", () => {
+    const { director } = makeDirector({
+      initialState: { level: 3, xp: 0, upgrades: ALL_PASSIVES },
+    })
+
+    expect(director.getActiveUpgradesSnapshot()).toEqual(ALL_PASSIVES)
+  })
+
+  it("restores silently: no offer, no mega event", () => {
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const megaSpy = spyOnBridge("run:skill-mega")
+
+    makeDirector({
+      initialState: { level: 3, xp: 0, upgrades: [...FIVE("twin_fang"), "swift_feet"] },
+    })
+
     expect(offerSpy).not.toHaveBeenCalled()
+    expect(megaSpy).not.toHaveBeenCalled()
+  })
+
+  it("broadcasts the restored loadout and stats once", () => {
+    const weaponsSpy = spyOnBridge("run:weapons-changed")
+    const statsSpy = spyOnBridge("run:stats-changed")
+
+    makeDirector({
+      initialState: { level: 3, xp: 0, upgrades: ["twin_fang", "might"] },
+    })
+
+    expect(weaponsSpy).toHaveBeenLastCalledWith({
+      weapons: [{ weaponId: "twin_fang", level: 1, isMega: false }],
+    })
+    expect(statsSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("restores level and XP, with the stage scale for the threshold", () => {
+    const { director } = makeDirector({
+      initialState: { level: 5, xp: 8, upgrades: [] },
+      xpScale: 2,
+    })
+    const xpSpy = spyOnBridge("run:xp-changed")
+
+    director.forceEmitCurrentState()
+
+    expect(director.getCurrentLevel()).toBe(5)
+    expect(director.getCurrentXp()).toBe(8)
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 8, needed: runXpRequired(5, 2), level: 5 })
+  })
+})
+
+describe("LevelUpDirector — Focus and cached levels", () => {
+  it("Focus lowers the cooldown factor but touches nothing of the hero special skill (FR-016)", () => {
+    const { director } = makeDirector({ random: LAST })
+    expect(director.cooldownFactor).toBe(1)
+
+    pickCard(director, "focus")
+
+    expect(director.cooldownFactor).toBeCloseTo(0.94, 10)
+    // The special skills never read the factor: it only reaches ActiveSkillSystem.
+    const skillsDir = resolve("src/game/systems/skills")
+    for (const file of readdirSync(skillsDir)) {
+      expect(readFileSync(resolve(skillsDir, file), "utf8")).not.toMatch(/cooldownFactor/i)
+    }
+  })
+
+  it("restores the factor from the saved Focus levels", () => {
+    const { director } = makeDirector({
+      initialState: { level: 3, xp: 0, upgrades: FIVE("focus") },
+    })
+
+    expect(director.cooldownFactor).toBeCloseTo(0.7, 10)
+  })
+
+  it("getRunSkillLevels() returns the same object until a level changes", () => {
+    const { director } = makeDirector({ random: FIRST })
+    const first = director.getRunSkillLevels()
+    expect(director.getRunSkillLevels()).toBe(first)
+    expect(first).toEqual({})
+
+    pickCard(director, "twin_fang")
+
+    const second = director.getRunSkillLevels()
+    expect(second).not.toBe(first)
+    expect(second).toEqual({ twin_fang: 1 })
+    expect(director.getRunSkillLevels()).toBe(second)
   })
 })
 
@@ -261,25 +682,20 @@ describe("LevelUpDirector — getActiveUpgradesSnapshot", () => {
   })
 
   it("returns picked cardKeys in insertion order", () => {
-    const { director } = makeDirector()
+    const { director } = makeDirector({ random: FIRST })
 
-    triggerAndResolve(director, "sharper_strikes") // level 1 → 2
+    pickCard(director, "twin_fang")
 
-    const snapshot = director.getActiveUpgradesSnapshot()
-    expect(snapshot).toContain("sharper_strikes")
-    expect(snapshot.length).toBe(1)
+    expect(director.getActiveUpgradesSnapshot()).toEqual(["twin_fang"])
   })
 
   it("repeats a key for each additional pick of the same card", () => {
-    const { director } = makeDirector()
+    const { director } = makeDirector({ random: FIRST })
 
-    triggerAndResolve(director, "sharper_strikes") // pick 1
-    director.addXp(XP_L2) // trigger level 2 level-up
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" }) // pick 2
+    pickCard(director, "twin_fang")
+    pickCard(director, "twin_fang")
 
-    const snapshot = director.getActiveUpgradesSnapshot()
-    const strikes = snapshot.filter((k) => k === "sharper_strikes")
-    expect(strikes).toHaveLength(2)
+    expect(director.getActiveUpgradesSnapshot()).toEqual(["twin_fang", "twin_fang"])
   })
 })
 
@@ -290,7 +706,7 @@ describe("LevelUpDirector — restoreOffer", () => {
         level: 2,
         xp: 0,
         upgrades: [],
-        pendingChoiceKeys: ["sharper_strikes", "swift_feet", "iron_skin"],
+        pendingChoiceKeys: ["might", "swift_feet", "fireball"],
       },
     })
     const offerSpy = spyOnBridge("run:levelup-offer")
@@ -300,19 +716,20 @@ describe("LevelUpDirector — restoreOffer", () => {
     expect(offerSpy).toHaveBeenCalledTimes(1)
     const { cards } = offerSpy.mock.calls[0][0]
     expect(cards.map((c: { cardKey: string }) => c.cardKey)).toEqual([
-      "sharper_strikes",
+      "might",
       "swift_feet",
-      "iron_skin",
+      "fireball",
     ])
+    expect(director.isWaitingForChoice).toBe(true)
   })
 
-  it("restoreOffer with stale/unknown keys discards state silently — no emit", () => {
+  it("a pending offer with an unknown key is dropped whole, silently", () => {
     const { director } = makeDirector({
       initialState: {
         level: 2,
         xp: 0,
         upgrades: [],
-        pendingChoiceKeys: ["nonexistent_skill_zxq"],
+        pendingChoiceKeys: ["might", "iron_skin", "fireball"],
       },
     })
     const offerSpy = spyOnBridge("run:levelup-offer")
@@ -320,8 +737,8 @@ describe("LevelUpDirector — restoreOffer", () => {
     director.restoreOffer()
 
     expect(offerSpy).not.toHaveBeenCalled()
-    // Pending state should be cleared so the run can continue
     expect(director.getPendingChoiceKeys()).toBeNull()
+    expect(director.isWaitingForChoice).toBe(false)
   })
 
   it("restoreOffer is a no-op when there are no pending choices", () => {
@@ -334,68 +751,15 @@ describe("LevelUpDirector — restoreOffer", () => {
   })
 })
 
-describe("LevelUpDirector — initial state hydration", () => {
-  it("restores level and XP from initialState", () => {
-    const { director } = makeDirector({
-      initialState: { level: 5, xp: 8, upgrades: [] },
-    })
-
-    expect(director.getCurrentLevel()).toBe(5)
-    expect(director.getCurrentXp()).toBe(8)
-  })
-
-  it("silently re-applies upgrades so addRunBonus is called without emitting offers", () => {
-    const { player } = makeDirector({
-      initialState: {
-        level: 3,
-        xp: 0,
-        upgrades: ["sharper_strikes", "sharper_strikes"],
-      },
-    })
-    const offerSpy = spyOnBridge("run:levelup-offer")
-
-    // Two sharper_strikes picks → two addRunBonus calls
-    expect(player.addRunBonus).toHaveBeenCalledTimes(2)
-    // No modal should have been shown during construction
-    expect(offerSpy).not.toHaveBeenCalled()
-  })
-
-  it("restored upgrades appear in getActiveUpgradesSnapshot()", () => {
-    const { director } = makeDirector({
-      initialState: {
-        level: 4,
-        xp: 0,
-        upgrades: ["sharper_strikes", "swift_feet", "sharper_strikes"],
-      },
-    })
-
-    const snapshot = director.getActiveUpgradesSnapshot()
-    expect(snapshot.filter((k) => k === "sharper_strikes")).toHaveLength(2)
-    expect(snapshot).toContain("swift_feet")
-  })
-
-  it("restores weapon registration on hydration", () => {
-    const { weaponRegistry } = makeDirector({
-      initialState: {
-        level: 2,
-        xp: 0,
-        upgrades: ["twin_fang"],
-      },
-    })
-
-    expect(weaponRegistry.registerWeapon).toHaveBeenCalledWith("twin_fang")
-  })
-})
-
 describe("LevelUpDirector — destroy", () => {
   it("destroy() unsubscribes from cmd:select-levelup-card so no further handling occurs", () => {
-    const { director, scene } = makeDirector()
+    const { director, scene } = makeDirector({ random: FIRST })
 
     director.addXp(XP_L1) // open modal
     director.destroy() // unsubscribe
 
     scene.scene.resume.mockClear()
-    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "sharper_strikes" })
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
 
     // After destroy, the handler should not resume the scene
     expect(scene.scene.resume).not.toHaveBeenCalled()
@@ -471,5 +835,205 @@ describe("LevelUpDirector — grantXp", () => {
 
     expect(offerSpy).not.toHaveBeenCalled()
     expect(director.getCurrentXp()).toBe(0)
+  })
+})
+
+// Feature 028 T023 (FR-021, FR-022; research R9; plan review C1): the boss skill chest.
+describe("LevelUpDirector — skill chest", () => {
+  const CHEST_STATE = {
+    level: 4,
+    xp: 7,
+    upgrades: ["twin_fang", "twin_fang", "fireball", "might"],
+  }
+  const openChestWith = (opts: MakeDirectorOpts = {}) => {
+    const made = makeDirector({ initialState: CHEST_STATE, random: FIRST, ...opts })
+    const openedSpy = spyOnBridge("run:skill-chest-opened")
+    made.director.openSkillChest()
+    const upgrades = openedSpy.mock.calls[openedSpy.mock.calls.length - 1][0].upgrades
+    return { ...made, upgrades, openedSpy }
+  }
+
+  it("canOpenSkillChest is true when nothing is open", () => {
+    expect(makeDirector().director.canOpenSkillChest).toBe(true)
+  })
+
+  it("canOpenSkillChest is false while an offer is waiting", () => {
+    const { director } = makeDirector()
+    director.addXp(1_000_000)
+    expect(director.canOpenSkillChest).toBe(false)
+  })
+
+  it("canOpenSkillChest is false while the chest screen is open, and true after it closes", () => {
+    const { director } = openChestWith()
+    expect(director.canOpenSkillChest).toBe(false)
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(director.canOpenSkillChest).toBe(true)
+  })
+
+  it("applies 3 upgrades of owned skills, each at its new level, and emits them together", () => {
+    const { upgrades, director, registry, player } = openChestWith()
+
+    expect(upgrades).toHaveLength(3)
+    expect(upgrades.map((card) => [card.cardKey, card.level]).sort()).toEqual([
+      ["fireball", 2],
+      ["might", 2],
+      ["twin_fang", 3],
+    ])
+    expect(director.getRunSkillLevels()).toMatchObject({ twin_fang: 3, fireball: 2, might: 2 })
+    expect(registry.setSkillLevel).toHaveBeenCalledWith("twin_fang", 3)
+    expect(registry.setSkillLevel).toHaveBeenCalledWith("fireball", 2)
+    expect(player.setRunPassives).toHaveBeenLastCalledWith(expect.objectContaining({ might: 2 }))
+  })
+
+  it("does not change the run level or the XP", () => {
+    const { director } = openChestWith()
+
+    expect(director.getCurrentLevel()).toBe(CHEST_STATE.level)
+    expect(director.getCurrentXp()).toBe(CHEST_STATE.xp)
+  })
+
+  it("emits one run:levelup-applied per upgrade", () => {
+    const made = makeDirector({ initialState: CHEST_STATE, random: FIRST })
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+
+    made.director.openSkillChest()
+
+    expect(appliedSpy.mock.calls.map(([payload]) => payload.cardKey).sort()).toEqual([
+      "fireball",
+      "might",
+      "twin_fang",
+    ])
+  })
+
+  it("emits run:weapons-changed when an active rose and run:stats-changed when a passive rose", () => {
+    const made = makeDirector({ initialState: CHEST_STATE, random: FIRST })
+    const weaponsSpy = spyOnBridge("run:weapons-changed")
+    const statsSpy = spyOnBridge("run:stats-changed")
+
+    made.director.openSkillChest()
+
+    expect(weaponsSpy).toHaveBeenCalled()
+    expect(statsSpy).toHaveBeenCalled()
+  })
+
+  it("an owned active at level 4 with its pair becomes the Mega and emits run:skill-mega", () => {
+    const made = makeDirector({
+      initialState: { level: 4, xp: 0, upgrades: [...FOUR("twin_fang"), "swift_feet"] },
+      random: FIRST,
+    })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    const openedSpy = spyOnBridge("run:skill-chest-opened")
+
+    made.director.openSkillChest()
+
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
+    const { upgrades } = openedSpy.mock.calls[0][0]
+    expect(upgrades.find((card) => card.cardKey === "twin_fang")).toMatchObject({
+      level: 5,
+      isMega: true,
+    })
+  })
+
+  it("fills the missing places with fallback rewards", () => {
+    const made = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: ["twin_fang"] },
+      random: FIRST,
+    })
+    const openedSpy = spyOnBridge("run:skill-chest-opened")
+
+    made.director.openSkillChest()
+
+    const { upgrades } = openedSpy.mock.calls[0][0]
+    expect(upgrades).toHaveLength(3)
+    expect(upgrades.filter((card) => card.skillKind === "fallback")).toHaveLength(2)
+    expect(made.director.getRunSkillLevels()).toEqual({ twin_fang: 2 })
+  })
+
+  it("a fallback upgrade grants its reward", () => {
+    const made = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: ["twin_fang"] },
+      random: FIRST,
+    })
+
+    made.director.openSkillChest()
+
+    const rewards = made.player.heal.mock.calls.length + made.onGoldGranted.mock.calls.length
+    expect(rewards).toBe(2)
+  })
+
+  it("calls the snapshot hook once, after the upgrades are applied", () => {
+    const made = makeDirector({ initialState: CHEST_STATE, random: FIRST })
+    const seen: string[][] = []
+    made.onLevelUpTriggered.mockImplementation(() => {
+      seen.push(made.director.getActiveUpgradesSnapshot())
+    })
+
+    made.director.openSkillChest()
+
+    expect(made.onLevelUpTriggered).toHaveBeenCalledTimes(1)
+    expect(seen[0].filter((key) => key === "twin_fang")).toHaveLength(3)
+    expect(seen[0].filter((key) => key === "fireball")).toHaveLength(2)
+    expect(seen[0].filter((key) => key === "might")).toHaveLength(2)
+  })
+
+  it("pauses the scene with the skillChest reason, and the close command resumes it", () => {
+    const { scene } = openChestWith()
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(scene.scene.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it("closing twice is harmless", () => {
+    const { scene } = openChestWith()
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(scene.scene.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it("addXp is ignored while the chest screen is open, and counts again after it closes", () => {
+    const { director } = openChestWith()
+
+    director.addXp(1_000_000)
+    expect(director.getCurrentXp()).toBe(CHEST_STATE.xp)
+    expect(director.isWaitingForChoice).toBe(false)
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    director.addXp(1)
+    expect(director.getCurrentXp()).toBe(CHEST_STATE.xp + 1)
+  })
+
+  it("does nothing when it cannot open (an offer is waiting)", () => {
+    const made = makeDirector({ initialState: CHEST_STATE, random: FIRST })
+    made.director.addXp(1_000_000)
+    const openedSpy = spyOnBridge("run:skill-chest-opened")
+
+    made.director.openSkillChest()
+
+    expect(openedSpy).not.toHaveBeenCalled()
+  })
+
+  it("the run-level up path is unchanged after a chest", () => {
+    const made = makeDirector({ initialState: CHEST_STATE, random: FIRST })
+    made.director.openSkillChest()
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    pickCard(made.director, "shuriken")
+
+    expect(made.director.getCurrentLevel()).toBe(CHEST_STATE.level + 1)
+  })
+
+  it("destroy() removes the close listener", () => {
+    const { director, scene } = openChestWith()
+    director.destroy()
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(scene.scene.resume).not.toHaveBeenCalled()
   })
 })

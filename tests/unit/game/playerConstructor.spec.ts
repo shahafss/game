@@ -13,6 +13,13 @@ import { getGlowStep } from "@/styles/tokens"
 import { toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
 import { FIXTURE_ATLAS_SCALE, fakeParts, fakeRig } from "../../helpers/heroArtStub"
+import warriorRig from "@/assets/heroes/warrior.rig.json"
+import mageRig from "@/assets/heroes/mage.rig.json"
+import archerRig from "@/assets/heroes/archer.rig.json"
+import runAtlas from "@/assets/heroes/run-atlas.json"
+
+const realRigs = { warrior: warriorRig, mage: mageRig, archer: archerRig }
+const realRunAtlas = runAtlas as unknown as { meta: { scale: number } }
 
 // Feature 017 (W4 of the T013-T016 review): the Player constructor wiring, with a fake scene. The
 // wiring is checked through what the fakes receive, not by mocking the collaborators. Rewritten at
@@ -157,6 +164,41 @@ describe("new Player(scene, ...)", () => {
     const armorCopy = player.armorContainer as unknown as { setSize: ReturnType<typeof vi.fn> }
     const [width] = armorCopy.setSize.mock.calls[0] as [number, number]
     expect(width).toBeCloseTo(2 * 40 * ATLAS_SCALE * RUN_DRAW_SCALE + 2 * ITEM_GLOW_DISTANCE, 6)
+  })
+
+  it("exposes visualCentreOffsetY: the middle of the rig's idleBounds y x the rig's px per unit", () => {
+    const files = allFiles()
+    ;(files[rigJsonKey("archer")] as HeroRigFile).idleBounds = {
+      minX: -1,
+      minY: -300,
+      maxX: 1,
+      maxY: 100,
+    }
+    const { scene } = createScene(files)
+
+    const archer = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, "archer")
+    const warrior = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, "warrior")
+
+    // Archer: (-300 + 100) / 2 = -100 rig units; warrior: the fixture's (-200 + 0) / 2 = -100
+    expect(archer.visualCentreOffsetY).toBeCloseTo(-100 * ATLAS_SCALE * RUN_DRAW_SCALE, 9)
+    expect(warrior.visualCentreOffsetY).toBeCloseTo(-100 * ATLAS_SCALE * RUN_DRAW_SCALE, 9)
+  })
+
+  it.each([
+    ["warrior", -15.48],
+    ["mage", -15.48],
+    ["archer", -15.14],
+  ])("the real %s rig puts the drawn centre %f px above the container", (heroId, expected) => {
+    const rigFile = (realRigs as unknown as Record<string, HeroRigFile>)[heroId]
+    const atlasScale = realRunAtlas.meta.scale
+    const files = allFiles()
+    ;(files[rigJsonKey(heroId as "warrior")] as HeroRigFile).idleBounds = rigFile.idleBounds
+    const { scene } = createScene(files)
+    scene.textures.get.mockImplementation(() => ({ customData: { meta: { scale: atlasScale } } }))
+
+    const player = new Player(scene as unknown as Phaser.Scene, 0, 0, STATS, heroId)
+
+    expect(player.visualCentreOffsetY).toBeCloseTo(expected, 2)
   })
 
   it("hands the swing's offset object to the rig", () => {

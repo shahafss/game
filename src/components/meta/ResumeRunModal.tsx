@@ -3,7 +3,8 @@ import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { resumeRun, surrenderRun } from "@/composables/useRunSync"
-import { getSkillDefinition } from "@/data/skills.catalog"
+import { getSkillDefinitionByKey } from "@/data/skills.catalog"
+import type { ActiveCardDefinition, PassiveCardDefinition } from "@/types/skills"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
@@ -46,8 +47,11 @@ export const ResumeRunModal = defineComponent({
       if (!activeRun) return null
 
       const uniqueUpgrades = [...new Set(activeRun.activeUpgrades)]
-        .map((key) => getSkillDefinition(key))
-        .filter((def): def is NonNullable<typeof def> => def !== undefined)
+        .map((key) => getSkillDefinitionByKey(key))
+        .filter(
+          (def): def is ActiveCardDefinition | PassiveCardDefinition =>
+            def !== undefined && def.kind !== "fallback"
+        )
 
       return (
         <div class={overlayStyle} data-testid="resume-run-modal">
@@ -87,8 +91,15 @@ export const ResumeRunModal = defineComponent({
                 <h3 class={sectionTitleStyle}>Skills Acquired</h3>
                 <div class={skillsListStyle}>
                   {uniqueUpgrades.map((def) => (
-                    <span key={def.cardKey} class={skillChipStyle}>
-                      {def.title}
+                    <span
+                      key={def.cardKey}
+                      class={skillChipStyle}
+                      data-testid="resume-skill-chip"
+                    >
+                      <span data-testid="resume-skill-title">{def.title}</span>
+                      <span class={skillDescStyle} data-testid="resume-skill-desc">
+                        {def.description}
+                      </span>
                     </span>
                   ))}
                 </div>
@@ -255,13 +266,22 @@ const skillsListStyle = css({
 })
 
 const skillChipStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.xxs,
   padding: `${spacing.xxs} ${spacing.sm}`,
   background: "rgba(212,165,72,0.12)",
   border: `0.0625rem solid rgba(212,165,72,0.35)`,
-  borderRadius: radius.pill,
+  borderRadius: radius.lg,
   fontSize: fontSize.xs,
   fontWeight: 600,
   color: colors.accent,
+})
+
+const skillDescStyle = css({
+  fontWeight: 400,
+  color: colors.textMuted,
+  lineHeight: 1.3,
 })
 
 const actionsStyle = css({

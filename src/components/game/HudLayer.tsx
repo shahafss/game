@@ -6,7 +6,7 @@ import { useGameState } from "@/composables/useGameState"
 import { getHeroConfig } from "@/data/heroes.config"
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
 import type { CharacterStats } from "@/types/character"
-import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { MAX_SKILL_LEVEL, getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
 import { DevControls } from "@/components/game/DevControls"
@@ -184,17 +184,13 @@ export const HudLayer = defineComponent({
 
       bridge.on("run:weapons-changed", (e) => {
         activeWeapons.value = e.weapons.map((w) => {
-          const def = SKILL_CATALOG.find(
-            (c) =>
-              (c.effect.kind === "new-weapon" || c.effect.kind === "weapon-upgrade") &&
-              "weaponId" in c.effect &&
-              c.effect.weaponId === w.weaponId
-          )
+          const def = getSkillDefinitionByKey(w.weaponId)
           return {
             weaponId: w.weaponId,
             level: w.level,
             isMega: w.isMega,
-            label: def?.title ?? w.weaponId,
+            // Feature 028: a level 5 active is shown under its Mega name.
+            label: def?.kind === "active" && w.isMega ? def.megaName : (def?.title ?? w.weaponId),
           }
         })
       })
@@ -365,8 +361,13 @@ export const HudLayer = defineComponent({
                   <div key={w.weaponId} class={skillSlotStyle(w.isMega)}>
                     <span class={skillSlotLabelStyle(w.isMega)}>{w.label}</span>
                     <div class={skillPipsRowStyle}>
-                      {Array.from({ length: 4 }).map((_, i) => (
-                        <div key={i} class={skillPipStyle(i < w.level, w.isMega)} />
+                      {Array.from({ length: MAX_SKILL_LEVEL }).map((_, i) => (
+                        <div
+                          key={i}
+                          data-testid="hud-skill-pip"
+                          data-filled={i < w.level ? "true" : "false"}
+                          class={skillPipStyle(i < w.level, w.isMega)}
+                        />
                       ))}
                     </div>
                     {w.isMega && <span class={megaBadgeStyle}>MEGA</span>}

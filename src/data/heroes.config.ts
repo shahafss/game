@@ -19,7 +19,6 @@ export interface HeroConfig {
   baseStats: StatBlock
   /** Stat gain per hero level above 1 (10% of baseStats + 2 HP). */
   levelGrowth: StatBlock
-  startingWeaponId: string
   specialSkill: SpecialSkillConfig
 }
 
@@ -49,7 +48,9 @@ export const xpToNextLevel = (level: number): number =>
   XP_LEVEL_FLOOR +
   XP_ROUNDING *
     Math.round(
-      (XP_CURVE_SCALE * Math.pow(level, XP_CURVE_POWER) * Math.exp(-level / XP_CURVE_DECAY_LEVELS)) /
+      (XP_CURVE_SCALE *
+        Math.pow(level, XP_CURVE_POWER) *
+        Math.exp(-level / XP_CURVE_DECAY_LEVELS)) /
         XP_ROUNDING
     )
 
@@ -72,7 +73,6 @@ export const HERO_CONFIGS: readonly HeroConfig[] = [
     description: "An armored behemoth who absorbs punishment and obliterates foes up close.",
     baseStats: { hp: 60, def: 5 },
     levelGrowth: { hp: 8, def: 0.5 },
-    startingWeaponId: "sword",
     specialSkill: {
       id: "titans_cleave",
       name: "Titan's Cleave",
@@ -86,7 +86,6 @@ export const HERO_CONFIGS: readonly HeroConfig[] = [
       "A glass cannon who tears through enemies with raw arcane power and critical strikes.",
     baseStats: { atk: 10, critChance: 0.1, critDmg: 0.5 },
     levelGrowth: { hp: 2, atk: 1, critChance: 0.01, critDmg: 0.05 },
-    startingWeaponId: "arcane_orb",
     specialSkill: {
       id: "void_blink",
       name: "Void Blink",
@@ -99,7 +98,6 @@ export const HERO_CONFIGS: readonly HeroConfig[] = [
     description: "A swift hunter who overwhelms enemies with relentless speed and attack rate.",
     baseStats: { moveSpeed: 30, attackSpeed: 0.5 },
     levelGrowth: { hp: 2, moveSpeed: 3, attackSpeed: 0.05 },
-    startingWeaponId: "base_arrow",
     specialSkill: {
       id: "arrow_storm",
       name: "Arrow Storm",
