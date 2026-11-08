@@ -1,5 +1,5 @@
 import { computed, defineComponent, onMounted, ref } from "vue"
-import { css } from "@emotion/css"
+import { css, keyframes } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { startRun, useRunSync } from "@/composables/useRunSync"
 import { refreshLobby } from "@/composables/useLobbyRefresh"
@@ -112,13 +112,39 @@ export const HomeView = defineComponent({
             )}
             <button
               type="button"
-              class={startBtnStyle(canStart.value)}
-              disabled={!canStart.value}
+              class={startBtnStyle(canStart.value, starting.value)}
+              disabled={!canStart.value || starting.value}
+              aria-busy={starting.value ? "true" : undefined}
               onClick={handleStartBattle}
               data-testid="start-battle"
             >
-              <span class={startBtnIconStyle}>⚔</span>
-              START BATTLE
+              {/* Both labels share one grid cell, so the button keeps its size while starting. */}
+              <span class={startBtnLabelsStyle}>
+                <span
+                  class={startBtnLabelStyle(!starting.value)}
+                  data-testid="start-battle-label"
+                  aria-hidden={starting.value ? "true" : undefined}
+                >
+                  <span class={startBtnIconBoxStyle}>⚔</span>
+                  START BATTLE
+                </span>
+                <span
+                  class={startBtnLabelStyle(starting.value)}
+                  data-testid="start-battle-label"
+                  aria-hidden={starting.value ? undefined : "true"}
+                >
+                  <span class={startBtnIconBoxStyle}>
+                    {starting.value ? (
+                      <span
+                        class={startBtnSpinnerStyle}
+                        data-testid="start-battle-spinner"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </span>
+                  STARTING…
+                </span>
+              </span>
             </button>
           </div>
         </div>
@@ -187,12 +213,11 @@ const startWrapStyle = css({
   paddingBottom: spacing.sm,
 })
 
-const startBtnStyle = (enabled: boolean) =>
+const startBtnStyle = (enabled: boolean, busy: boolean) =>
   css({
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    gap: spacing.sm,
     padding: `${spacing.md} ${spacing.xxl}`,
     background: enabled ? `linear-gradient(135deg, #8b4f10, ${colors.gold})` : `rgba(50,40,30,0.4)`,
     border: `0.125rem solid ${enabled ? colors.gold : colors.border}`,
@@ -202,7 +227,7 @@ const startBtnStyle = (enabled: boolean) =>
     letterSpacing: "0.15em",
     textTransform: "uppercase",
     color: enabled ? colors.stoneDark : colors.textDim,
-    cursor: enabled ? "pointer" : "not-allowed",
+    cursor: busy ? "progress" : enabled ? "pointer" : "not-allowed",
     boxShadow: enabled ? shadow.glow("rgba(212,165,72,0.5)") : "none",
     transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
     minWidth: "12.5rem",
@@ -217,6 +242,46 @@ const startBtnStyle = (enabled: boolean) =>
     },
   })
 
-const startBtnIconStyle = css({
+const startBtnLabelsStyle = css({
+  display: "grid",
+})
+
+// Every label sits in the same grid cell; the inactive one is hidden but still takes its room.
+const startBtnLabelStyle = (active: boolean) =>
+  css({
+    gridArea: "1 / 1",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    visibility: active ? "visible" : "hidden",
+  })
+
+// The icon and the spinner share one fixed box.
+const startBtnIconBoxStyle = css({
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  width: fontSize.lg,
+  height: fontSize.lg,
   fontSize: fontSize.lg,
+  lineHeight: 1,
+})
+
+const spin = keyframes({
+  from: { transform: "translateZ(0) rotate(0deg)" },
+  to: { transform: "translateZ(0) rotate(360deg)" },
+})
+
+// Same box as the icon's line height, so the button keeps its size. Only transform animates.
+const startBtnSpinnerStyle = css({
+  display: "inline-block",
+  width: fontSize.lg,
+  height: fontSize.lg,
+  boxSizing: "border-box",
+  border: "0.15rem solid currentColor",
+  borderTopColor: "transparent",
+  borderRadius: "50%",
+  transform: "translateZ(0)",
+  animation: `${spin} 0.8s linear infinite`,
 })

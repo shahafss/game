@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { defineComponent, nextTick, type PropType } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
-import type { VueWrapper } from "@vue/test-utils"
+import type { DOMWrapper, VueWrapper } from "@vue/test-utils"
+import type { StartRunOutcome } from "@/composables/useRunSync"
 import { setActiveRun } from "@/composables/useGameState"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
@@ -164,6 +165,100 @@ describe("HomeView START button", () => {
     await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
 
     expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ difficulty: "hard" })
+  })
+
+  describe("while the start request is pending (feature 029)", () => {
+    // Both labels are in the DOM (the button keeps its size); the visible one is not aria-hidden.
+    const visibleLabel = (button: Pick<DOMWrapper<Element>, "findAll">): string =>
+      button
+        .findAll('[data-testid="start-battle-label"]')
+        .filter((label) => label.attributes("aria-hidden") !== "true")
+        .map((label) => label.text())
+        .join("")
+
+    const holdStart = (): { settle: (outcome: StartRunOutcome) => void } => {
+      let settle: (outcome: StartRunOutcome) => void = () => undefined
+      runSyncMock.startRun.mockReturnValue(
+        new Promise<StartRunOutcome>((resolve) => {
+          settle = resolve
+        })
+      )
+      return { settle: (outcome) => settle(outcome) }
+    }
+
+    it("shows a busy, disabled button with a spinner and ignores a second tap", async () => {
+      holdStart()
+      mountedWrapper = mount(HomeView)
+      await viewStage(FIRST_STAGE_ID)
+      const button = mountedWrapper.get('[data-testid="start-battle"]')
+
+      await button.trigger("click")
+      await nextTick()
+      await button.trigger("click")
+
+      expect(runSyncMock.startRun).toHaveBeenCalledTimes(1)
+      expect(button.attributes("disabled")).toBeDefined()
+      expect(button.attributes("aria-busy")).toBe("true")
+      expect(visibleLabel(button)).toContain("STARTING…")
+      expect(visibleLabel(button)).not.toContain("START BATTLE")
+      expect(mountedWrapper.find('[data-testid="start-battle-spinner"]').exists()).toBe(true)
+    })
+
+    it("is idle before any tap", async () => {
+      mountedWrapper = mount(HomeView)
+      await viewStage(FIRST_STAGE_ID)
+      const button = mountedWrapper.get('[data-testid="start-battle"]')
+
+      expect(button.attributes("aria-busy")).toBeUndefined()
+      expect(visibleLabel(button)).toContain("START BATTLE")
+      expect(mountedWrapper.find('[data-testid="start-battle-spinner"]').exists()).toBe(false)
+    })
+
+    it("returns to START BATTLE, enabled, when the start succeeds", async () => {
+      const pending = holdStart()
+      mountedWrapper = mount(HomeView)
+      await viewStage(FIRST_STAGE_ID)
+      const button = mountedWrapper.get('[data-testid="start-battle"]')
+      await button.trigger("click")
+
+      pending.settle({ ok: true, runId: "run-1", seed: "seed" })
+      await flushPromises()
+
+      expect(button.attributes("disabled")).toBeUndefined()
+      expect(button.attributes("aria-busy")).toBeUndefined()
+      expect(visibleLabel(button)).toContain("START BATTLE")
+      expect(mountedWrapper.find('[data-testid="start-battle-spinner"]').exists()).toBe(false)
+    })
+
+    it("returns to START BATTLE and shows the error when the start fails", async () => {
+      const pending = holdStart()
+      mountedWrapper = mount(HomeView)
+      await viewStage(FIRST_STAGE_ID)
+      const button = mountedWrapper.get('[data-testid="start-battle"]')
+      await button.trigger("click")
+
+      pending.settle({ ok: false, kind: "connection", message: "No connection." })
+      await flushPromises()
+
+      expect(button.attributes("disabled")).toBeUndefined()
+      expect(visibleLabel(button)).toContain("START BATTLE")
+      expect(mountedWrapper.get('[data-testid="start-error"]').text()).toBe("No connection.")
+    })
+
+    it("returns to START BATTLE without an error when a run is already active", async () => {
+      const pending = holdStart()
+      mountedWrapper = mount(HomeView)
+      await viewStage(FIRST_STAGE_ID)
+      const button = mountedWrapper.get('[data-testid="start-battle"]')
+      await button.trigger("click")
+
+      pending.settle({ ok: false, kind: "run-active", message: "A run is active.", runId: "run-9" })
+      await flushPromises()
+
+      expect(button.attributes("disabled")).toBeUndefined()
+      expect(visibleLabel(button)).toContain("START BATTLE")
+      expect(mountedWrapper.find('[data-testid="start-error"]').exists()).toBe(false)
+    })
   })
 
   it("shows why the run did not start", async () => {

@@ -9,6 +9,15 @@ export const ENEMY_POOL_CAPACITY = ENEMY_CAP
 export const GEM_POOL_CAPACITY = 2 * ENEMY_CAP
 export const PROJECTILE_POOL_CAPACITY = Math.max(1_024, ENEMY_CAP)
 /**
+ * Feature 029 (research R2): a pool builds only this many items when the scene is created and
+ * grows in chunks up to its capacity. Tuning values; the capacities above are the caps.
+ */
+export const ENEMY_POOL_INITIAL = 128
+export const GEM_POOL_INITIAL = 256
+export const PROJECTILE_POOL_INITIAL = 128
+/** Items a pool adds when it has no free item and is below its capacity (feature 029, R2). */
+export const POOL_GROWTH_CHUNK = 32
+/**
  * Personal space of an enemy as a share of the two bodies' radii added (FR-024): 0 = overlap as
  * before, 1 = full body distance. Play-test range 0.25..0.5.
  */

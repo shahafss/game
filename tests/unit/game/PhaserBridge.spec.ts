@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
+import * as Phaser from "phaser"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
 import type { HeroLoadout } from "@/types/events"
@@ -68,9 +69,15 @@ describe("PhaserBridge.startRun seed", () => {
   it("passes the seed on to the scene data", () => {
     const start = vi.fn()
     const bridgeWithGame = phaserBridge as unknown as {
-      game: { scene: { stop: () => void; start: (key: string, data: unknown) => void } } | null
+      game: {
+        anims: { removeAllListeners: (event: string) => void }
+        scene: { stop: (key: string) => void; start: (key: string, data: unknown) => void }
+      } | null
     }
-    bridgeWithGame.game = { scene: { stop: vi.fn(), start } }
+    bridgeWithGame.game = {
+      anims: { removeAllListeners: vi.fn() },
+      scene: { stop: vi.fn(), start },
+    }
 
     phaserBridge.startRun({
       stageId: toStageId("stage_1"),
@@ -81,5 +88,74 @@ describe("PhaserBridge.startRun seed", () => {
 
     expect(start).toHaveBeenCalledWith("RunScene", expect.objectContaining({ seed: RUN_SEED }))
     bridgeWithGame.game = null
+  })
+})
+
+// Feature 029 (research R1): dropping the game-wide REMOVE_ANIMATION listeners before the scene
+// stops keeps the teardown linear instead of quadratic in the sprite count.
+describe("PhaserBridge stops RunScene", () => {
+  const runData = {
+    stageId: toStageId("stage_1"),
+    difficulty: "normal" as const,
+    seed: RUN_SEED,
+    equippedWeapon: { weaponType: "bow" as const, damage: 1, cooldown: 1000, range: 300 },
+  }
+
+  const installGame = (calls: string[]) => {
+    const start = vi.fn((key: string) => {
+      calls.push(`start:${key}`)
+    })
+    const bridgeWithGame = phaserBridge as unknown as { game: unknown }
+    bridgeWithGame.game = {
+      anims: {
+        removeAllListeners: vi.fn((event: string) => {
+          calls.push(`removeAllListeners:${event}`)
+        }),
+      },
+      scene: {
+        stop: vi.fn((key: string) => {
+          calls.push(`stop:${key}`)
+        }),
+        start,
+      },
+    }
+    return { start, release: () => (bridgeWithGame.game = null) }
+  }
+
+  it("endRun drops the animation listeners before it stops the scene", () => {
+    const calls: string[] = []
+    const { release } = installGame(calls)
+
+    try {
+      phaserBridge.endRun()
+
+      expect(calls).toEqual([
+        `removeAllListeners:${Phaser.Animations.Events.REMOVE_ANIMATION}`,
+        "stop:RunScene",
+      ])
+    } finally {
+      release()
+    }
+  })
+
+  it("startRun drops the listeners, stops, then starts with the run data", () => {
+    const calls: string[] = []
+    const { start, release } = installGame(calls)
+
+    try {
+      phaserBridge.startRun(runData)
+
+      expect(calls).toEqual([
+        `removeAllListeners:${Phaser.Animations.Events.REMOVE_ANIMATION}`,
+        "stop:RunScene",
+        "start:RunScene",
+      ])
+      expect(start).toHaveBeenCalledWith(
+        "RunScene",
+        expect.objectContaining({ stageId: runData.stageId, difficulty: "normal", seed: RUN_SEED })
+      )
+    } finally {
+      release()
+    }
   })
 })

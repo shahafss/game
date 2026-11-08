@@ -5,8 +5,8 @@ import type { ArrowFrameSize } from "@/game/entities/Projectile"
 import { ARROW_FRAME, EFFECTS_ATLAS_KEY } from "@/game/effects/effectAssets"
 
 /**
- * Pre-allocated projectile pool plus a Phaser physics group of the raw
- * sprites so RunScene can wire overlap colliders once at startup.
+ * Capacity-bounded projectile pool (built at `initialSize`, grown in chunks: feature 029) plus a
+ * Phaser physics group of the raw sprites so RunScene can wire overlap colliders once at startup.
  *
  * Capacity tuned to cover bullet-heaven late-game cadence without ever
  * hitting saturation (~10 projectiles/sec at 60fps with 2s lifetime
@@ -18,7 +18,7 @@ export class ProjectilePool {
   /** Feature 028: called for an active projectile that ran out, before it is released. */
   private expiredListener: ((projectile: Projectile) => void) | null = null
 
-  constructor(scene: Phaser.Scene, capacity = 1024) {
+  constructor(scene: Phaser.Scene, capacity = 1024, initialSize?: number) {
     this.group = scene.physics.add.group()
     // The arrow's frame sizes, read once and shared by every projectile (feature 019). The opaque
     // size is the trimmed frame (`cut*`); Phaser sets cutWidth/cutHeight on every frame, equal to
@@ -38,7 +38,8 @@ export class ProjectilePool {
         return projectile
       },
       capacity,
-      "ProjectilePool"
+      "ProjectilePool",
+      { initialSize }
     )
   }
 

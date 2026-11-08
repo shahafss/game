@@ -186,7 +186,7 @@ class PhaserBridge {
     // Stop the old instance first (fires SHUTDOWN → full pool/bridge cleanup
     // inside RunScene.shutdown()), then start fresh.
     // If cmd:return-to-lobby already stopped it, this is a safe no-op.
-    this.game.scene.stop("RunScene")
+    this.stopRunScene(this.game)
     this.game.scene.start("RunScene", data)
   }
 
@@ -196,7 +196,18 @@ class PhaserBridge {
    */
   endRun(): void {
     if (!this.game) return
-    this.game.scene.stop("RunScene")
+    this.stopRunScene(this.game)
+  }
+
+  /**
+   * Stops RunScene. Each animated sprite's destroy removes its own REMOVE_ANIMATION listener from
+   * the game-wide animation manager, which rebuilds the listener list on every removal: quadratic
+   * for thousands of sprites (feature 029, research R1). The game never removes animations, so
+   * the event has no other users and dropping all its listeners first makes the teardown linear.
+   */
+  private stopRunScene(game: Phaser.Game): void {
+    game.anims.removeAllListeners(Phaser.Animations.Events.REMOVE_ANIMATION)
+    game.scene.stop("RunScene")
   }
 }
 
