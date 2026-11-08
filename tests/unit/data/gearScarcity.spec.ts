@@ -32,15 +32,16 @@ const MINUTES_PER_HOUR = 60
  * Today's values (before feature 026), fixed from research R12: total gear pieces per full normal
  * run, and the hours to a full 7-slot set of the new band's newest tier (never = no such tier).
  */
-const TODAY_R12: Record<number, { kills: number; mini: number; boss: number; hoursToSet: string }> = {
-  1: { kills: 24.3, mini: 0.5, boss: 1.5, hoursToSet: "never" },
-  8: { kills: 31.1, mini: 0.5, boss: 1.5, hoursToSet: "1.09" },
-  15: { kills: 39.6, mini: 0.55, boss: 1.5, hoursToSet: "0.92" },
-  20: { kills: 44.6, mini: 0.55, boss: 1.5, hoursToSet: "0.27" },
-  30: { kills: 56.4, mini: 0.6, boss: 1.5, hoursToSet: "0.71" },
-  41: { kills: 67.5, mini: 0.65, boss: 1.5, hoursToSet: "0.14" },
-  50: { kills: 67.5, mini: 0.7, boss: 1.5, hoursToSet: "0.08" },
-}
+const TODAY_R12: Record<number, { kills: number; mini: number; boss: number; hoursToSet: string }> =
+  {
+    1: { kills: 24.3, mini: 0.5, boss: 1.5, hoursToSet: "never" },
+    8: { kills: 31.1, mini: 0.5, boss: 1.5, hoursToSet: "1.09" },
+    15: { kills: 39.6, mini: 0.55, boss: 1.5, hoursToSet: "0.92" },
+    20: { kills: 44.6, mini: 0.55, boss: 1.5, hoursToSet: "0.27" },
+    30: { kills: 56.4, mini: 0.6, boss: 1.5, hoursToSet: "0.71" },
+    41: { kills: 67.5, mini: 0.65, boss: 1.5, hoursToSet: "0.14" },
+    50: { kills: 67.5, mini: 0.7, boss: 1.5, hoursToSet: "0.08" },
+  }
 
 /** Total rarity index of the drops of an hour: sum of items per hour x the tier's index. */
 const rarityIndexPerHour = (stageNumber: number): number => {

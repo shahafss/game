@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import type * as Phaser from "phaser"
 import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
 import { ENEMY_BOLT_POOL_SIZE } from "@/data/enemyTypes.config"
+import { ProjectilePool } from "@/game/pools/ProjectilePool"
+import { createSceneStub } from "../../helpers/phaserStub"
 
 // Feature 016 T008 (research R6; FR-005, FR-020): 200 bolt images are created once from one
 // texture; the bolts live in typed arrays and hit the hero once each.
@@ -120,5 +122,20 @@ describe("EnemyBoltSystem", () => {
     system.fire(0, 0, 100, 0, 3)
     for (let step = 0; step < 40; step++) system.update(50, 160, 0)
     expect(onHeroHit).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Feature 029 T007: projectiles are built as a run needs them, so they can join the display list
+// after the bolts. Bolts must not share the projectile depth, or the order would depend on creation.
+describe("EnemyBoltSystem depth (feature 029)", () => {
+  it("draws above the projectiles, whenever either was created", () => {
+    const { images } = makeSystem(1)
+    const boltDepth = images[0].setDepth.mock.calls[0][0] as number
+    const projectiles = new ProjectilePool(createSceneStub() as unknown as Phaser.Scene, 1, 1)
+    const projectileDepth = (
+      projectiles.pool.all[0].sprite as unknown as { setDepth: ReturnType<typeof vi.fn> }
+    ).setDepth.mock.calls[0][0] as number
+
+    expect(boltDepth).toBeGreaterThan(projectileDepth)
   })
 })

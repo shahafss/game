@@ -6,7 +6,7 @@ import { restartRun } from "@/composables/useRunSync"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { RunMaterialsList } from "@/components/game/RunMaterialsList"
 import { materialChipLinesOf } from "@/components/game/materialChip"
-import { getSkillDefinition } from "@/data/skills.catalog"
+import { getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { rarityPalette } from "@/styles/tokens"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
@@ -41,6 +41,20 @@ export const PauseOverlay = defineComponent({
     const hasMaterials = computed(() => materialChipLinesOf(collectedMaterials.value).length > 0)
     const visible = ref(false)
     const acquiredSkills = ref<AcquiredSkill[]>([])
+
+    // One chip per skill (feature 028): nothing is added for a fallback key, an unknown key or a
+    // skill that already has a chip.
+    const addSkillChip = (cardKey: string): void => {
+      const def = getSkillDefinitionByKey(cardKey)
+      if (!def || def.kind === "fallback") return
+      if (acquiredSkills.value.some((skill) => skill.cardKey === def.cardKey)) return
+      acquiredSkills.value.push({
+        cardKey: def.cardKey,
+        title: def.title,
+        description: def.description,
+        rarity: def.rarity,
+      })
+    }
     const restarting = ref(false)
     const restartError = ref<string | null>(null)
 
@@ -65,34 +79,16 @@ export const PauseOverlay = defineComponent({
 
       // Repopulate the skill list when resuming a saved run.
       // cardKeys is a flat array where multi-level picks repeat the key;
-      // we deduplicate so the pause screen shows one chip per unique skill.
+      // addSkillChip deduplicates so the pause screen shows one chip per unique skill.
       bridge.on("run:skills-restored", (e) => {
-        const seen = new Set<string>()
         acquiredSkills.value = []
-        for (const key of e.cardKeys) {
-          if (seen.has(key)) continue
-          seen.add(key)
-          const def = getSkillDefinition(key)
-          if (!def) continue
-          acquiredSkills.value.push({
-            cardKey: def.cardKey,
-            title: def.title,
-            description: def.description,
-            rarity: def.rarity,
-          })
-        }
+        for (const key of e.cardKeys) addSkillChip(key)
       })
 
-      // Track every skill card the player picks during the live run.
+      // Track every skill card the player picks during the live run. A second pick of the same
+      // skill raises its level and adds no chip; a fallback card is no skill.
       bridge.on("run:levelup-applied", (e) => {
-        const def = getSkillDefinition(e.cardKey)
-        if (!def) return
-        acquiredSkills.value.push({
-          cardKey: def.cardKey,
-          title: def.title,
-          description: def.description,
-          rarity: def.rarity,
-        })
+        addSkillChip(e.cardKey)
       })
 
       bridge.on("run:ended", () => {

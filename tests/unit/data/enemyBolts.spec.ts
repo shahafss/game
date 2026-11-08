@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { HERO_BODY_RADIUS } from "@/data/crowd.config"
-import {
-  aliveBolts,
-  createBoltBuffers,
-  fireBolt,
-  stepBolts,
-} from "@/data/enemyBolts.rules"
+import { aliveBolts, createBoltBuffers, fireBolt, stepBolts } from "@/data/enemyBolts.rules"
 import {
   ENEMY_BOLT_LIFE_MS,
   ENEMY_BOLT_POOL_SIZE,
@@ -49,7 +44,11 @@ describe("stepBolts", () => {
     const buffers = createBoltBuffers(4)
     fireBolt(buffers, 0, 0, distance, 0, 1)
     let hitSlot = -1
-    for (let elapsed = 0; elapsed <= ENEMY_BOLT_LIFE_MS + FRAME_MS && hitSlot < 0; elapsed += FRAME_MS) {
+    for (
+      let elapsed = 0;
+      elapsed <= ENEMY_BOLT_LIFE_MS + FRAME_MS && hitSlot < 0;
+      elapsed += FRAME_MS
+    ) {
       hitSlot = stepBolts(buffers, FRAME_MS, distance, 0, HIT_RADIUS)
     }
     return hitSlot

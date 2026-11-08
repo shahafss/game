@@ -11,7 +11,9 @@ import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { DEFAULT_HERO_ID, heroLevelFromXp, heroXpForRun, xpForLevel } from "@/data/heroes.config"
-import { MAX_STAGE_TIME_MS, maxKillGold, maxStageTimeFor } from "@/data/runLimits"
+import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
+import { goldForKill } from "@/data/loot.rules"
+import { MAX_STAGE_TIME_MS, maxFallbackGold, maxKillGold, maxStageTimeFor } from "@/data/runLimits"
 import { STAGE_LENGTH_MS } from "@/data/stages.config"
 import type {
   ApiErrorBody,
@@ -896,6 +898,41 @@ describe("POST /runs/:runId/end", () => {
       })
 
       expect(result).toMatchObject({ killGold: limit, capped: true })
+    })
+
+    // Feature 028 T006 (SC-008): gold cards raise the limit by maxFallbackGold.
+    it("keeps in full a killGold of the old limit plus one gold card", async () => {
+      const run = await startRun()
+      onTime(180_000)
+      const goldCard = goldForKill(FALLBACK_GOLD_BASE, 1, 180_000)
+      const oldLimit = Math.floor(
+        maxKillGold(STAGE_1, "normal", 180_000) - 1.25 * maxFallbackGold(STAGE_1, "normal", 180_000)
+      )
+      expect(oldLimit + goldCard).toBeLessThanOrEqual(
+        Math.floor(maxKillGold(STAGE_1, "normal", 180_000))
+      )
+
+      const kept = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 180_000,
+        killGold: oldLimit + goldCard,
+      })
+      expect(kept.result).toMatchObject({ killGold: oldLimit + goldCard, capped: false })
+      expect(await flagsOf()).toHaveLength(0)
+    })
+
+    it("caps a killGold one above the new limit with kill_gold_over_limit", async () => {
+      const run = await startRun()
+      onTime(180_000)
+      const limit = Math.floor(maxKillGold(STAGE_1, "normal", 180_000))
+
+      const capped = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 180_000,
+        killGold: limit + 1,
+      })
+      expect(capped.result).toMatchObject({ killGold: limit, capped: true })
+      expect((await flagsOf())[0].details).toMatchObject({ rule: "kill_gold_over_limit" })
     })
 
     // US2 AS4: gold over the limit is cut and flagged.

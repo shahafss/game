@@ -139,3 +139,42 @@ describe("XpSystem and obstacles", () => {
     expect(distanceToRock(after)).toBeLessThan(0)
   })
 })
+
+// Feature 029 T006 (research R2): the gem pool starts at initialSize and grows to the capacity.
+describe("XpSystem gem pool growth (feature 029)", () => {
+  const makeGrowing = (capacity: number, initialSize: number) => {
+    const director = { addXp: vi.fn() }
+    const player = createPlayerStub({ container: { x: 0, y: 0 } })
+    const system = new XpSystem(
+      createSceneStub() as unknown as Phaser.Scene,
+      player as unknown as Player,
+      director as unknown as LevelUpDirector,
+      capacity,
+      initialSize
+    )
+    return { system, director }
+  }
+
+  it("keeps every gem flying while the pool grows, and grants XP directly only at the capacity", () => {
+    const { system, director } = makeGrowing(50, 2)
+
+    for (let gem = 0; gem < 40; gem++) system.spawnGem(500, 0, GEM_VALUE)
+    expect(system.countAlive()).toBe(40)
+    expect(director.addXp).not.toHaveBeenCalled()
+
+    for (let gem = 0; gem < 15; gem++) system.spawnGem(500, 0, GEM_VALUE)
+
+    expect(system.countAlive()).toBe(50)
+    expect(totalXp(director)).toBe(5 * GEM_VALUE)
+  })
+
+  it("moves and collects gems that were built by growth", () => {
+    const { system, director } = makeGrowing(50, 1)
+    for (let gem = 0; gem < 5; gem++) system.spawnGem(500, 0, GEM_VALUE)
+
+    for (let frame = 0; frame < 40; frame++) system.update(FRAME_MS)
+
+    expect(system.countAlive()).toBe(0)
+    expect(totalXp(director)).toBe(5 * GEM_VALUE)
+  })
+})

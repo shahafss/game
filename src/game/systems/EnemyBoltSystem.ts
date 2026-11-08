@@ -11,7 +11,9 @@ import { ENEMY_BOLT_POOL_SIZE, ENEMY_BOLT_RADIUS_PX } from "@/data/enemyTypes.co
 
 export const ENEMY_BOLT_TEXTURE = "enemy_bolt"
 const BOLT_TEXTURE_SIZE = ENEMY_BOLT_RADIUS_PX * 2
-const BOLT_DEPTH = 8
+// Above the hero projectiles (depth 8). Projectiles are built as a run needs them (feature 029),
+// so they can join the display list after the bolts; a distinct depth keeps the order fixed.
+const BOLT_DEPTH = 8.5
 const HERO_HIT_RADIUS = HERO_BODY_RADIUS + ENEMY_BOLT_RADIUS_PX
 
 const ensureBoltTexture = (scene: Phaser.Scene): void => {

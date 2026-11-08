@@ -1,22 +1,18 @@
 <!--
 Sync Impact Report
-- Version change: 2.0.0 → 2.1.0 (MINOR: materially expanded guidance in Principle I. The server
-  may import run-time values from the shared pure folders `src/types` and `src/data`, so it can
-  apply the game's own rules. User decision 2026-10-15, feature 007 plan review Q1.)
-- Previous amendment, same day: 1.2.1 → 2.0.0 (MAJOR: Principle II redefined to server-owned
-  player state; new principles VIII Fair Economy and IX Server-Run Multiplayer & Portable Run
-  Logic; see docs/vision.md sections 6, 7 and 11).
+- Version change: 2.1.0 → 2.2.0 (MINOR: materially expanded guidance in Principle V. Object
+  pools may grow toward a fixed cap in bounded chunks during a run instead of prewarming to the
+  cap. User decision 2026-11-08, feature 029 analyze finding C1.)
+- Previous amendment: 2.0.0 → 2.1.0 (2026-10-15, Principle I: server value imports from
+  `src/types` and `src/data`).
 - Modified principles:
-  I. Bridge-Only Boundary: server value imports allowed from `@/types/*` and `@/data/*`, which
-  must stay pure; enforcement now names `server/scripts/sync-shared.mjs` and the server's
-  DOM-free typecheck.
+  V. Mobile-First Performance: added the bounded pool-growth exception; the allocation-free rule
+  for hot paths is unchanged otherwise.
 - Added sections: none
 - Removed sections: none
 - Templates: plan-template.md, spec-template.md, tasks-template.md read the constitution at
   runtime; no template edits required (✅ compatible)
-- Follow-up TODOs (from 2.0.0, still open; feature 007 tasks cover them):
-  - CLAUDE.md "Core Rules" 2 and plan.md section 16 are outdated (007 T059).
-  - The stopped whole-save sync spec was replaced by specs/007-server-owned-state.
+- Follow-up TODOs: none
 -->
 
 # Gem Survivor Constitution
@@ -121,6 +117,10 @@ Rationale: one consistent style keeps human and agent contributions interchangea
   (`translate3d`/`translateZ(0)`).
 - Phaser hot paths (`update` loops, collision callbacks) MUST be allocation-free and use object
   pools for entities, projectiles, and effects.
+- Exception: when prewarming a pool to its cap would cost noticeable load or teardown time, the
+  pool MAY grow toward a fixed cap in bounded chunks during a run. The cap and the chunk size are
+  constants in `src/data/`. Frames between growth steps stay allocation-free, and a pool at its
+  cap allocates nothing.
 - Heavy calculations (stats, sorting, filtering) live in `computed` or debounced code, never in
   a render function.
 - Every `bridge.on` / `gameState.subscribe` has a matching cleanup (`onBeforeUnmount`/
@@ -239,4 +239,4 @@ and logic that only runs inside Phaser can never be checked or run by the server
   version: MAJOR for removed or redefined principles, MINOR for new principles or materially
   expanded guidance, PATCH for clarifications.
 
-**Version**: 2.1.0 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-10-15
+**Version**: 2.2.0 | **Ratified**: 2026-10-10 | **Last Amended**: 2026-11-08

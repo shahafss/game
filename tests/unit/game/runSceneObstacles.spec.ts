@@ -80,11 +80,13 @@ const createWiringProbe = (field: ObstacleField | null) => {
     xpSystem: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
     bossDir: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
     gearDrops: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
+    skillChests: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 028
     arena: { setObstacleLink: vi.fn() },
   }) as Record<string, unknown> & {
     xpSystem: DropStub
     bossDir: DropStub
     gearDrops: DropStub
+    skillChests: DropStub
     arena: { setObstacleLink: ReturnType<typeof vi.fn> }
     specialSkills: { setObstacles: ReturnType<typeof vi.fn> }
     events: { on: ReturnType<typeof vi.fn>; off: ReturnType<typeof vi.fn> }
@@ -162,6 +164,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.xpSystem.setObstacles).toHaveBeenCalledWith(field)
     expect(probe.bossDir.setObstacles).toHaveBeenCalledWith(field)
     expect(probe.gearDrops.setObstacles).toHaveBeenCalledWith(field)
+    expect(probe.skillChests.setObstacles).toHaveBeenCalledWith(field)
   })
 
   it("gives the arena the stage look's link and a callback that moves the loot", () => {
@@ -184,6 +187,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.xpSystem.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.bossDir.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.gearDrops.resolveObstacles).toHaveBeenCalledTimes(1)
+    expect(probe.skillChests.resolveObstacles).toHaveBeenCalledTimes(1)
   })
 
   it("gives null to everything with a null field or no stage look", () => {
@@ -196,6 +200,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.xpSystem.setObstacles).toHaveBeenCalledWith(null)
     expect(probe.bossDir.setObstacles).toHaveBeenCalledWith(null)
     expect(probe.gearDrops.setObstacles).toHaveBeenCalledWith(null)
+    expect(probe.skillChests.setObstacles).toHaveBeenCalledWith(null)
   })
 
   it("sets the link and the drops' field back to null on shutdown", () => {
@@ -210,6 +215,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.xpSystem.setObstacles).toHaveBeenLastCalledWith(null)
     expect(probe.bossDir.setObstacles).toHaveBeenLastCalledWith(null)
     expect(probe.gearDrops.setObstacles).toHaveBeenLastCalledWith(null)
+    expect(probe.skillChests.setObstacles).toHaveBeenLastCalledWith(null)
   })
 
   it("pushLootOutOfObstacles asks each drop system to resolve its drops", () => {
@@ -220,6 +226,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.xpSystem.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.bossDir.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.gearDrops.resolveObstacles).toHaveBeenCalledTimes(1)
+    expect(probe.skillChests.resolveObstacles).toHaveBeenCalledTimes(1)
   })
 
   it("wires the field and the link in create() before it calls beginRun()", () => {
@@ -415,7 +422,8 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     abilities: { update: vi.fn() },
     projectiles: { update: vi.fn() },
     basicAttack: { update: vi.fn() },
-    combat: { update: vi.fn() },
+    activeSkills: { update: vi.fn(), clear: vi.fn() },
+    skillChests: { update: vi.fn() },
     xpSystem: { update: vi.fn() },
     gearDrops: { update: vi.fn() },
     stageDir: { update: vi.fn(), stageTimeMs: 0 },
@@ -631,6 +639,7 @@ describe("RunScene.beginRun with obstacles (feature 021)", () => {
         restoreBoss: vi.fn(() => true),
       },
       gearDrops: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
+      skillChests: { setObstacles: vi.fn(), resolveObstacles: vi.fn(), restore: vi.fn() },
       specialSkills: { setObstacles: vi.fn(), emitCooldownNow: vi.fn() },
       events: { on: vi.fn(), off: vi.fn() },
       unsubs: [] as Array<() => void>,

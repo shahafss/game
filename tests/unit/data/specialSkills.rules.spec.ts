@@ -11,6 +11,7 @@ import {
   cleaveShadowScale,
   crackAlpha,
   crackFrame,
+  isInsideEllipse,
   isInsideRadius,
   skillHitDamage,
   spikeFrame,
@@ -44,6 +45,36 @@ describe("isInsideRadius", () => {
     expect(isInsideRadius(3, 4, 5)).toBe(true)
     expect(isInsideRadius(1, 1, 5)).toBe(true)
     expect(isInsideRadius(3, 4.01, 5)).toBe(false)
+  })
+})
+
+describe("isInsideEllipse", () => {
+  it("is true inside and on the edge of the flat ellipse, false outside", () => {
+    // x radius 100, y radius 42
+    expect(isInsideEllipse(100, 0, 100, 0.42)).toBe(true)
+    expect(isInsideEllipse(0, 42, 100, 0.42)).toBe(true)
+    expect(isInsideEllipse(0, 43, 100, 0.42)).toBe(false)
+    expect(isInsideEllipse(101, 0, 100, 0.42)).toBe(false)
+    // A point on the circle's diagonal is outside the squashed ellipse
+    expect(isInsideEllipse(70, 70, 100, 0.42)).toBe(false)
+    expect(isInsideEllipse(70, 20, 100, 0.42)).toBe(true)
+  })
+
+  it("equals isInsideRadius when yScale is 1", () => {
+    for (const [dx, dy] of [
+      [3, 4],
+      [1, 1],
+      [3, 4.01],
+      [-5, 0],
+      [0, -5.5],
+    ]) {
+      expect(isInsideEllipse(dx, dy, 5, 1)).toBe(isInsideRadius(dx, dy, 5))
+    }
+  })
+
+  it("has no inside for a non-positive yScale", () => {
+    expect(isInsideEllipse(0, 0, 100, 0)).toBe(false)
+    expect(isInsideEllipse(0, 0, 100, -1)).toBe(false)
   })
 })
 

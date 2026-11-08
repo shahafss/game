@@ -13,6 +13,7 @@ import type { ShieldArcPool } from "@/game/pools/ShieldArcPool"
 import { SWORD_KNOCKBACK_DURATION_MS } from "@/data/basicAttack.config"
 import { FREEZE_DURATION_MS, ICY_TINT } from "@/game/entities/HitListener"
 import type { HitListener } from "@/game/entities/HitListener"
+import { WARD_MAX_SPARKS } from "@/data/activeSkills.config"
 import { RUSH_CHARGE_MS } from "@/data/eventShapes.rules"
 import { CROWD_RADIUS_PX, ELITE_CROWD_RADIUS_MULTIPLIER } from "@/data/crowd.config"
 import {
@@ -146,6 +147,14 @@ export class Enemy implements Poolable {
 
   /** Stage time of the first hit on this enemy, or -1 before any hit (feature 016). */
   firstHitStageMs = -1
+  /** Feature 028: the active-skill clock (ms) until which Toxic Pool counts this enemy as poisoned; 0 = never. */
+  poisonedUntilMs = 0
+  /**
+   * Feature 028: the active-skill clock (ms) of the last Golden Ward hit per spark (slots 0 to 4)
+   * and by the Divine Halo's band (slot 5, HALO_BAND_SLOT); -Infinity = never. Built once with the
+   * pooled enemy, reset on spawn.
+   */
+  readonly wardHitMs = new Float64Array(WARD_MAX_SPARKS + 1).fill(Number.NEGATIVE_INFINITY)
 
   /**
    * The stage time of the current frame, set by the scene (DEV only, feature 016 T027) so a first
@@ -734,6 +743,8 @@ export class Enemy implements Poolable {
     this.bomberFlashClockMs = 0
     this.shieldFacingRad = 0
     this.shieldFacingPending = true
+    this.poisonedUntilMs = 0
+    this.wardHitMs.fill(Number.NEGATIVE_INFINITY)
   }
 
   /** Puts the tint that applies now: icy while frozen, the bomber flash, else the base tint. */

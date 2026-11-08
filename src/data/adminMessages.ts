@@ -147,7 +147,13 @@ export const adminHistoryPartTexts = (change: HistoryChangeParts): string[] => {
     const key = `${item.baseId}|${item.rarity}|${item.level}`
     const line = grantLines.get(key)
     if (line) line.copies += 1
-    else grantLines.set(key, { baseId: item.baseId, rarity: item.rarity, level: item.level, copies: 1 })
+    else
+      grantLines.set(key, {
+        baseId: item.baseId,
+        rarity: item.rarity,
+        level: item.level,
+        copies: 1,
+      })
   }
   for (const line of grantLines.values()) parts.push(adminGrantPartText(line))
   for (const item of change.itemsRemoved) {

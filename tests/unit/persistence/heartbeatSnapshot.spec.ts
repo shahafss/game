@@ -12,6 +12,12 @@ import type { ItemId } from "@/types/ids"
 import type { GearDropKind } from "@/types/save"
 import { createRunRandom } from "@/data/runRandom"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
+import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
+import { SkillChestSystem } from "@/game/systems/SkillChestSystem"
+import type { MidRunSnapshot } from "@/types/save"
+import type { Player } from "@/game/entities/Player"
+import type * as Phaser from "phaser"
+import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -125,6 +131,8 @@ const makeContext = (
     forEachAliveChest: vi.fn(),
     forEachAliveBoss: vi.fn(),
   },
+
+  skillChests: { snapshot: vi.fn(() => []) },
 
   ledger: {
     toSnapshot: vi.fn(() => ({ items: [], gold: 0, diamonds: 0 })),
@@ -695,5 +703,84 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
     expect(snap.enemies[1]).not.toHaveProperty("xpValue")
     expect(snap.enemies[1]).not.toHaveProperty("goldValue")
     expect(snap.enemies[2]).not.toHaveProperty("xpValue")
+  })
+})
+
+// Feature 028 T023 (FR-022; research R9; plan review C1): a ground skill chest is part of the
+// snapshot, and the snapshot taken while a chest opens never lists that chest.
+describe("buildHeartbeatSnapshot skill chests", () => {
+  it("writes every ground skill chest into loot as { type: skillChest, x, y }", () => {
+    const snap = buildHeartbeatSnapshot(
+      makeContext({
+        skillChests: {
+          snapshot: vi.fn(() => [
+            { type: "skillChest" as const, x: 10, y: 20 },
+            { type: "skillChest" as const, x: -3, y: 4 },
+          ]),
+        },
+      })
+    )
+
+    expect(snap.loot.filter((entry) => entry.type === "skillChest")).toEqual([
+      { type: "skillChest", x: 10, y: 20 },
+      { type: "skillChest", x: -3, y: 4 },
+    ])
+  })
+
+  it("writes none when no chest is on the ground, and round-trips through JSON", () => {
+    const snap = buildHeartbeatSnapshot(makeContext())
+
+    expect(snap.loot.some((entry) => entry.type === "skillChest")).toBe(false)
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
+  })
+
+  it("the snapshot taken inside openSkillChest holds the 3 upgrades and not the opened chest (C1)", () => {
+    const scene = createSceneStub() as unknown as Phaser.Scene
+    const player = createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 })
+    let captured: MidRunSnapshot | null = null
+    // Created in the order RunScene creates them: the director's hook reads the system below.
+    const holder: { chests: SkillChestSystem | null } = { chests: null }
+    const registry = {
+      addSkill: vi.fn(),
+      setSkillLevel: vi.fn(),
+      getActiveSkills: () => new Map<never, number>(),
+    }
+    const director = new LevelUpDirector(
+      scene,
+      Object.assign(player, { setRunPassives: vi.fn(), heal: vi.fn(() => true), def: 0, moveSpeed: 0 }) as unknown as Player,
+      registry,
+      () => 0,
+      1,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      { level: 3, xp: 0, upgrades: ["twin_fang", "fireball", "might"] },
+      () => {
+        captured = buildHeartbeatSnapshot(
+          makeContext({
+            levelUpDir: director,
+            skillChests: holder.chests as SkillChestSystem,
+          })
+        )
+      }
+    )
+    const chests = new SkillChestSystem(scene, player as unknown as Player, director)
+    holder.chests = chests
+    chests.dropForBoss(1, 0, 0)
+    expect(chests.snapshot()).toHaveLength(1)
+
+    chests.update()
+
+    expect(captured).not.toBeNull()
+    const saved = captured as unknown as MidRunSnapshot
+    expect(saved.loot.some((entry) => entry.type === "skillChest")).toBe(false)
+    expect([...saved.activeUpgrades].sort()).toEqual([
+      "fireball",
+      "fireball",
+      "might",
+      "might",
+      "twin_fang",
+      "twin_fang",
+    ])
   })
 })

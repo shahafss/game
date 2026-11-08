@@ -31,6 +31,7 @@ const makeTargets = () => ({
     spawnSpilledMaterialFromSave: vi.fn(),
   },
   bossDir: { spawnChest: vi.fn() },
+  skillChest: { restore: vi.fn() },
 })
 
 describe("hydrateRunLoot", () => {
@@ -137,6 +138,29 @@ describe("hydrateRunLoot", () => {
     expect(targets.gearDrops.spawnStoneDropFromSave).not.toHaveBeenCalled()
   })
 
+  // Feature 028 T023 (research R9): a saved skill chest goes to the skill-chest target, not to BossDirector.
+  it("hands a saved skillChest entry to the skill-chest target", () => {
+    const targets = makeTargets()
+    const saved: LootSnapshot[] = [
+      { type: "skillChest", x: 7, y: 8 },
+      { type: "skillChest", x: -1, y: 2 },
+    ]
+
+    hydrateRunLoot(saved, targets)
+
+    expect(targets.skillChest.restore).toHaveBeenCalledTimes(1)
+    expect(targets.skillChest.restore).toHaveBeenCalledWith(saved)
+    expect(targets.bossDir.spawnChest).not.toHaveBeenCalled()
+  })
+
+  it("does not call the skill-chest target when none was saved", () => {
+    const targets = makeTargets()
+
+    hydrateRunLoot([{ type: "xp", x: 1, y: 2, value: 7 }], targets)
+
+    expect(targets.skillChest.restore).not.toHaveBeenCalled()
+  })
+
   it("skips a gear entry without an item", () => {
     const targets = makeTargets()
     const saved = [{ type: "gear", x: 3, y: 4, dropKind: "gear", dropIndex: 0, stageTimeMs: 1 }] as unknown as LootSnapshot[]
@@ -221,6 +245,7 @@ describe("spilled material round trip", () => {
       xpSystem: { spawnGem: vi.fn() },
       gearDrops: resumed,
       bossDir: { spawnChest: vi.fn() },
+      skillChest: { restore: vi.fn() },
     })
     const restored: Array<{ material: string; chestIndex: number }> = []
     resumed.forEachAliveSpilledMaterial((material, chestIndex) =>

@@ -362,10 +362,7 @@ const framesOf = (prefix: string, numbers: readonly number[]): string[] =>
 const EXPECTED_PROPS: Record<LookId, string[]> = {
   sunlitMeadow: [...framesOf("greenery", range(1, 10)), ...framesOf("decor", range(5, 7))],
   autumnForest: [...framesOf("greenery", range(1, 9)), ...framesOf("decor", range(5, 7))],
-  emeraldJungle: [
-    ...framesOf("greenery", [1, 2, 3, 4, 5, 7, 8, 9, 10]),
-    "decor_5",
-  ],
+  emeraldJungle: [...framesOf("greenery", [1, 2, 3, 4, 5, 7, 8, 9, 10]), "decor_5"],
   frostpeakPass: framesOf("greenery", range(1, 9)),
   darkCrypt: [
     ...framesOf("greenery", [1, 3, 4, 6, 7]),
@@ -377,12 +374,12 @@ const EXPECTED_PROPS: Record<LookId, string[]> = {
 const EXPECTED_OBSTACLES: Record<LookId, string[]> = {
   sunlitMeadow: OBSTACLE_FRAMES,
   autumnForest: [...framesOf("stones", range(2, 6)), "decor_1", ...framesOf("tree", range(13, 15))],
-  emeraldJungle: [
-    ...framesOf("stones", range(4, 10)),
-    ...framesOf("tree", [11, 13]),
-    "decor_1",
+  emeraldJungle: [...framesOf("stones", range(4, 10)), ...framesOf("tree", [11, 13]), "decor_1"],
+  frostpeakPass: [
+    ...framesOf("stones", range(2, 7)),
+    "decor_9",
+    ...framesOf("tree", range(13, 15)),
   ],
-  frostpeakPass: [...framesOf("stones", range(2, 7)), "decor_9", ...framesOf("tree", range(13, 15))],
   darkCrypt: [
     ...framesOf("decor", [2, 17, 20, 21]),
     ...framesOf("bricks", [3, 5, 7, 9, 10]),

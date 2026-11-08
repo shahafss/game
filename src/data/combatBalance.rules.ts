@@ -4,7 +4,6 @@
 // model, so every function takes the level as input.
 import type { Item, Rarity } from "@/types/item"
 import type { CharacterStats } from "@/types/character"
-import { STAT_KEYS } from "@/types/character"
 import type { ItemId } from "@/types/ids"
 import { toItemId } from "@/types/ids"
 import { createItem } from "@/data/itemFactory"
@@ -14,7 +13,8 @@ import { computeCharacterStats } from "@/data/characterStats.rules"
 import { computeHeroLevelBonus, getHeroConfig, MAX_HERO_LEVEL } from "@/data/heroes.config"
 import { REGULAR_ARCHETYPES, balanceTier, scaleEnemyStats } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
-import { getSkillDefinition } from "@/data/skills.catalog"
+import { applyRunPassives } from "@/data/runStats.rules"
+import { getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { bossTimesMs } from "@/data/stages.config"
 import type { EquipSlot } from "@/types/item"
 
@@ -51,7 +51,7 @@ export interface HeroPower {
   /** Passive ranks by node id. Ranks of the other class's fork are ignored (forks are exclusive). */
   skillTree: Readonly<Record<string, number>>
   gear: BalanceGear
-  /** In-run stat cards: card key to picks. */
+  /** In-run passive skills: card key to level (feature 028). */
   cards: Readonly<Record<string, number>>
 }
 
@@ -145,21 +145,21 @@ export const bandGearedPower = (stageNumber: number, level: number): HeroPower =
 export type CardMinute = 3 | 6 | 9 | 12
 
 /**
- * The stat cards a hero typically holds at each minute (FR-025; research R3). Hand-written, in
- * picks per card. Weapon skill cards are not modelled.
+ * Fraction a later minute's time to kill may fall below minute 3's (FR-025; feature 028: the
+ * user's 5% tolerance for the passives, which are percentages).
+ */
+export const CARD_BUILD_TOLERANCE = 0.05
+
+/**
+ * The passives a hero typically holds at each minute (FR-025; feature 028, research R15). Hand-
+ * written, in levels per passive. Active skills are not modelled.
  */
 export const REFERENCE_CARD_BUILDS: Readonly<Record<CardMinute, Readonly<Record<string, number>>>> =
   {
-    3: { sharper_strikes: 1, critical_eye: 1 },
-    6: { sharper_strikes: 2, critical_eye: 1, deadly_strikes: 1, rapid_fire: 1 },
-    9: { sharper_strikes: 3, critical_eye: 2, deadly_strikes: 2, rapid_fire: 1 },
-    12: {
-      sharper_strikes: 3,
-      critical_eye: 3,
-      deadly_strikes: 3,
-      rapid_fire: 1,
-      prismatic_surge: 1,
-    },
+    3: { might: 1, critical_eye: 1 },
+    6: { might: 2, critical_eye: 1, deadly_strikes: 1, haste: 1 },
+    9: { might: 3, critical_eye: 2, deadly_strikes: 2, haste: 2 },
+    12: { might: 4, critical_eye: 3, deadly_strikes: 3, haste: 2 },
   }
 
 export const CARD_MINUTES: readonly CardMinute[] = [3, 6, 9, 12]
@@ -208,8 +208,17 @@ const treeOf = (heroId: BalanceHeroId, skillTree: Readonly<Record<string, number
   return own
 }
 
-/** Permanent stats of the hero (hero, level, gear, passives), then the cards as `Player` applies them. */
-const heroStats = (heroId: BalanceHeroId, power: HeroPower): CharacterStats => {
+/**
+ * Permanent stats of the hero (hero, level, gear, passives), then the run passives as `Player` applies them.
+ * Exported so the balance spec can compare it with and without cards.
+ */
+export const heroStats = (heroId: BalanceHeroId, power: HeroPower): CharacterStats => {
+  // A typo in a card key would otherwise change nothing and pass silently.
+  for (const cardKey of Object.keys(power.cards)) {
+    if (getSkillDefinitionByKey(cardKey)?.kind !== "passive") {
+      throw new Error(`combatBalance: "${cardKey}" is not a passive skill key`)
+    }
+  }
   const items = buildGear(heroId, power.gear)
   const equipped: Partial<Record<EquipSlot, ItemId>> = {}
   for (const item of items) equipped[item.slot] = item.id
@@ -223,24 +232,8 @@ const heroStats = (heroId: BalanceHeroId, power: HeroPower): CharacterStats => {
       heroLevelBonus: computeHeroLevelBonus(heroId, power.level),
     }),
   }
-  // Picks of one card repeat its effect; all bonuses add first, then all multipliers apply.
-  const withCards: CharacterStats = { ...stats }
-  for (const [cardKey, picks] of Object.entries(power.cards)) {
-    const effect = getSkillDefinition(cardKey)?.effect
-    if (!effect) throw new Error(`Unknown card ${cardKey}`)
-    if (effect.kind !== "stat-bonus") continue
-    for (const key of STAT_KEYS) {
-      withCards[key] += (effect.bonuses[key] ?? 0) * picks
-    }
-  }
-  for (const [cardKey, picks] of Object.entries(power.cards)) {
-    const effect = getSkillDefinition(cardKey)?.effect
-    if (effect?.kind !== "stat-multiplier") continue
-    for (const key of STAT_KEYS) {
-      withCards[key] *= Math.pow(1 + (effect.multipliers[key] ?? 0), picks)
-    }
-  }
-  return withCards
+  // The passives apply to the permanent stats exactly as `Player.setRunPassives` does.
+  return applyRunPassives(stats, power.cards)
 }
 
 export interface HeroCombatStats {

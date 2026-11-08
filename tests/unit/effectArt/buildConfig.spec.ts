@@ -3,9 +3,24 @@ import {
   EFFECTS,
   EFFECTS_BUDGET_BYTES,
   EFFECTS_OUTPUT_DIR,
+  SKILL_EFFECTS,
+  SKILLS_BUDGET_BYTES,
+  SKILLS_OUTPUT_DIR,
   checkEffectInputs,
   effectFrameName,
 } from "../../../scripts/effect-art/config.ts"
+import {
+  DAGGER_FRAME_COUNT,
+  DAGGER_MEGA_FRAME_COUNT,
+  FIRE_EXPLOSION_FRAME_COUNT,
+  FIREBALL_BURST_FRAME_COUNT,
+  FIREBALL_FRAME_COUNT,
+  HALO_ORB_FRAME_COUNT,
+  METEOR_FRAME_COUNT,
+  SHURIKEN_FRAME_COUNT,
+  TYPHOON_FRAME_COUNT,
+  WIND_FRAME_COUNT,
+} from "../../../src/data/skillArt.config.ts"
 import { ATLAS_MAX_SIZE, WEBP_OPTIONS } from "../../../scripts/hero-art/config.ts"
 
 // Feature 018 (T003): the pure input check of the effects build and the effect list it reads. No
@@ -336,5 +351,317 @@ describe("checkEffectInputs", () => {
     if (result.ok) return
     expect(result.error).toContain(missing)
     expect(result.error.split("\n")).toHaveLength(1)
+  })
+})
+
+// Feature 028 (T008; research R11, contracts/skills-atlas.md): the skills atlas target.
+const ICON_PACK_FOLDER = "Liors Fantasy RPG Icons Pack"
+
+const WATER_FIRE_PACK_FOLDER = "craftpix-net-381552-free-water-and-fire-magic-sprite-vector-pack"
+const GEMINI_SHURIKEN = "Gemini_Generated_Image_2o9xlt2o9xlt2o9x.jpeg"
+const GEMINI_TOXIC = "Gemini_Generated_Image_rgjaxnrgjaxnrgja.jpeg"
+const GEMINI_RED_STAR = "Gemini_Generated_Image_evmk2devmk2devmk.jpeg"
+const WIND_LIGHTNING_PACK_FOLDER =
+  "craftpix-net-821246-top-down-wind-and-lightning-magic-effects-pack"
+
+describe("SKILL_EFFECTS (feature 028, revisions 1 to 3)", () => {
+  const byKey = Object.fromEntries(SKILL_EFFECTS.map((effect) => [effect.key, effect]))
+
+  it("has the 14 keys of revision 3 in order (no flame, no explosion)", () => {
+    expect(SKILL_EFFECTS.map((effect) => effect.key)).toEqual([
+      "dagger",
+      "daggerMega",
+      "fireball",
+      "fireExplosion",
+      "fireballBurst",
+      "meteor",
+      "shuriken",
+      "shurikenMega",
+      "toxic",
+      "toxicMega",
+      "wind",
+      "typhoon",
+      "haloOrb",
+    ])
+    expect(byKey.wardOrb).toBeUndefined()
+    expect(byKey.flame).toBeUndefined()
+    expect(byKey.explosion).toBeUndefined()
+  })
+
+  it("takes the pack effects from their folders and frame lists", () => {
+    expect(byKey.dagger).toMatchObject({
+      packFolder: ICON_PACK_FOLDER,
+      frameDir: "256x256/Daggers",
+      frames: ["Dagger1.png"],
+    })
+    expect(byKey.daggerMega).toMatchObject({
+      packFolder: ICON_PACK_FOLDER,
+      frameDir: "256x256/Daggers",
+      frames: ["Dagger6.png"],
+    })
+    expect(byKey.fireball).toMatchObject({
+      packFolder: WATER_FIRE_PACK_FOLDER,
+      frameDir: "Fire Spell/PNG",
+      frames: padded("Fire Spell_Frame_", 8),
+    })
+    expect(byKey.fireExplosion).toMatchObject({
+      packFolder: EARTH_PACK_FOLDER,
+      frameDir: "Fire Explosion/PNG",
+      frames: padded("Fire Explosion_Frame_", 12),
+    })
+    // Revision 3: the Fireball's explosion, flame2 frames 00-13 (14 and 15 are empty)
+    expect(byKey.fireballBurst).toMatchObject({
+      packFolder: "craftpix-net-460474-free-flame-effects-sprite-pack",
+      frameDir: "flame2/png",
+      frames: Array.from(
+        { length: 14 },
+        (_unused, index) => `${String(index).padStart(2, "0")}.png`
+      ),
+    })
+    expect(byKey.fireballBurst.frames[0]).toBe("00.png")
+    expect(byKey.fireballBurst.frames[13]).toBe("13.png")
+    expect(byKey.typhoon).toMatchObject({
+      packFolder: WIND_LIGHTNING_PACK_FOLDER,
+      frameDir: "Typhoon/PNG",
+      frames: padded("Typhoon_Frame_", 12),
+    })
+    expect(byKey.meteor).toMatchObject({
+      packFolder: EARTH_PACK_FOLDER,
+      frameDir: "Meteor/PNG",
+      frames: padded("Meteor_Frame_", 12),
+    })
+    expect(byKey.wind).toMatchObject({
+      packFolder: SLASH_PACK_FOLDER,
+      frameDir: "Double Wind Slashes/PNG",
+      frames: padded("Double Wind Slashes_Frame_", 18),
+    })
+    expect(byKey.haloOrb).toMatchObject({
+      packFolder: WATER_FIRE_PACK_FOLDER,
+      frameDir: "Water Ball/PNG",
+      frames: padded("Water Ball_Frame_", 12),
+    })
+  })
+
+  it("addresses the Gemini images as single files directly in the packs dir", () => {
+    for (const key of ["shuriken", "shurikenMega", "toxic", "toxicMega"]) {
+      expect(byKey[key].packFolder).toBe("")
+      expect(byKey[key].frameDir).toBe("")
+    }
+    const result = checkEffectInputs(
+      { EFFECT_PACKS_DIR: "/packs" },
+      (path) => path === `/packs/${GEMINI_SHURIKEN}`,
+      [byKey.shuriken]
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.framePaths.shuriken).toEqual([`/packs/${GEMINI_SHURIKEN}`])
+    const missing = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, () => false, [byKey.toxic])
+    expect(missing).toEqual({ ok: false, error: `Missing frame file: /packs/${GEMINI_TOXIC}` })
+  })
+
+  it("takes the shuriken and the puddle from the single Gemini images, cut out", () => {
+    expect(byKey.shuriken.frames).toEqual([GEMINI_SHURIKEN])
+    expect(byKey.toxic.frames).toEqual([GEMINI_TOXIC])
+    // The star's enclosed round hole is seeded at the image centre; the puddle needs no seed
+    expect(byKey.shuriken.cutoutCheckerboard?.seeds).toEqual([{ x: 0.5, y: 0.5 }])
+    expect(byKey.toxic.cutoutCheckerboard).toBeDefined()
+    expect(byKey.toxic.cutoutCheckerboard?.seeds ?? []).toEqual([])
+  })
+
+  it("takes the red star and the Mega puddle from Gemini images, cut out", () => {
+    expect(byKey.shurikenMega.frames).toEqual([GEMINI_RED_STAR])
+    // The border and the hole in the star's centre are both checkerboard
+    expect(byKey.shurikenMega.cutoutCheckerboard?.seeds).toEqual([{ x: 0.5, y: 0.5 }])
+    expect(byKey.toxicMega.frames).toEqual([GEMINI_TOXIC])
+    expect(byKey.toxicMega.cutoutCheckerboard).toBeDefined()
+    expect(byKey.toxicMega.cutoutCheckerboard?.seeds ?? []).toEqual([])
+  })
+
+  it("darkens the Mega puddle with a green glow and leaves the purple one alone", () => {
+    expect(byKey.toxicMega.hueRotate).toMatchObject({ degrees: 0 })
+    expect(byKey.toxicMega.hueRotate?.saturationScale).toBeGreaterThan(1)
+    expect(byKey.toxicMega.hueRotate?.lightnessScale).toBeGreaterThan(0)
+    expect(byKey.toxicMega.hueRotate?.lightnessScale).toBeLessThan(1)
+    expect(byKey.toxicMega.outerGlow).toMatchObject({ color: "#5cff5c" })
+    expect(byKey.toxicMega.outerGlow?.radiusPx).toBeGreaterThan(0)
+    expect(byKey.toxicMega.outerGlow?.alpha).toBeGreaterThan(0)
+    expect(byKey.toxicMega.outerGlow?.alpha).toBeLessThanOrEqual(1)
+    expect(byKey.toxic.hueRotate).toBeUndefined()
+    expect(byKey.toxic.outerGlow).toBeUndefined()
+  })
+
+  it("masks the black-purple halo orb's rim and only that", () => {
+    expect(byKey.haloOrb.radialMask?.keepFraction).toBe(0.8)
+    const masked = SKILL_EFFECTS.filter((effect) => effect.radialMask).map((effect) => effect.key)
+    expect(masked).toEqual(["haloOrb"])
+    const glowing = SKILL_EFFECTS.filter((effect) => effect.outerGlow).map((effect) => effect.key)
+    expect(glowing).toEqual(["toxicMega"])
+  })
+
+  it("recolours the halo orb black-purple from the Water Ball frames (the only user of that source)", () => {
+    expect(byKey.haloOrb.frameDir).toBe("Water Ball/PNG")
+    expect(byKey.haloOrb.frames).toHaveLength(12)
+    expect(SKILL_EFFECTS.filter((effect) => effect.frameDir === "Water Ball/PNG")).toHaveLength(1)
+    const hueRotate = byKey.haloOrb.hueRotate
+    expect(hueRotate).toBeDefined()
+    // Cyan is about 190 degrees, black-purple about 290, so the shift is about +100
+    expect(hueRotate?.degrees).toBeGreaterThanOrEqual(90)
+    expect(hueRotate?.degrees).toBeLessThanOrEqual(110)
+    expect(hueRotate?.saturationScale).toBeCloseTo(1.3, 5)
+    expect(hueRotate?.lightnessScale).toBeCloseTo(0.4, 5)
+    expect(hueRotate?.lightnessLift).toBeUndefined()
+    expect(byKey.fireball.hueRotate).toBeUndefined()
+  })
+
+  it("cuts out only the Gemini images", () => {
+    const cutOutKeys = SKILL_EFFECTS.filter((effect) => effect.cutoutCheckerboard).map(
+      (effect) => effect.key
+    )
+    expect(cutOutKeys).toEqual(["shuriken", "shurikenMega", "toxic", "toxicMega"])
+  })
+
+  it("drops the old Explosion_9 toxic, Strength Buff ward and cyan star", () => {
+    expect(byKey.ward).toBeUndefined()
+    for (const effect of SKILL_EFFECTS) {
+      expect(effect.frameDir).not.toContain("Explosion_9")
+      expect(effect.frameDir).not.toContain("Explosion_7")
+      expect(effect.frameDir).not.toContain("Strength Buff")
+    }
+  })
+
+  it("holds 94 frames, unique keys and positive scales", () => {
+    expect(SKILL_EFFECTS.reduce((sum, effect) => sum + effect.frames.length, 0)).toBe(94)
+    expect(new Set(SKILL_EFFECTS.map((effect) => effect.key)).size).toBe(SKILL_EFFECTS.length)
+    for (const effect of SKILL_EFFECTS) expect(effect.scale).toBeGreaterThan(0)
+  })
+
+  it("has as many frames per effect as the matching *_FRAME_COUNT in skillArt.config", () => {
+    const expectedCounts: Record<string, number> = {
+      dagger: DAGGER_FRAME_COUNT,
+      daggerMega: DAGGER_MEGA_FRAME_COUNT,
+      fireball: FIREBALL_FRAME_COUNT,
+      fireExplosion: FIRE_EXPLOSION_FRAME_COUNT,
+      fireballBurst: FIREBALL_BURST_FRAME_COUNT,
+      meteor: METEOR_FRAME_COUNT,
+      shuriken: SHURIKEN_FRAME_COUNT,
+      shurikenMega: 1,
+      toxic: 1,
+      toxicMega: 1,
+      wind: WIND_FRAME_COUNT,
+      typhoon: TYPHOON_FRAME_COUNT,
+      haloOrb: HALO_ORB_FRAME_COUNT,
+    }
+    expect(SKILL_EFFECTS.map((effect) => effect.key).sort()).toEqual(
+      Object.keys(expectedCounts).sort()
+    )
+    for (const effect of SKILL_EFFECTS) {
+      expect(effect.frames.length, effect.key).toBe(expectedCounts[effect.key])
+    }
+  })
+
+  it("keeps each atlas scale near the drawn size (daggers and wind raised for revision 1)", () => {
+    expect(byKey.dagger.scale).toBeGreaterThan(0.2)
+    expect(byKey.daggerMega.scale).toBeGreaterThan(0.2)
+    expect(byKey.wind.scale).toBeGreaterThan(0.15)
+  })
+
+  it("raises the fireball and meteor scales for their larger drawn sizes", () => {
+    // 0.12 and 0.15 in revision 1 (drawn 34 px and 90 px; now 102 px and 180 px)
+    expect(byKey.fireball.scale).toBeGreaterThan(0.2)
+    expect(byKey.meteor.scale).toBeGreaterThan(0.25)
+    expect(byKey.fireExplosion.scale).toBe(0.5)
+    // Revision 3: the burst's widest frame is about 943 px, drawn at most 2 x 85 = 170 px
+    // 0.15 rather than 0.2: at 0.2 the atlas was 99.7% of its byte budget (T045)
+    expect(byKey.fireballBurst.scale).toBe(0.15)
+    expect(byKey.typhoon.scale).toBe(0.25)
+    // 0.18 for 44 px orbs in revision 1; the halo orb is drawn 18 px since revision 3
+    expect(byKey.haloOrb.scale).toBeLessThan(0.115)
+    expect(byKey.haloOrb.scale).toBeCloseTo(0.08, 2)
+  })
+
+  it("has keys that do not clash with EFFECTS", () => {
+    const effectKeys = new Set(EFFECTS.map((effect) => effect.key))
+    for (const effect of SKILL_EFFECTS) expect(effectKeys.has(effect.key)).toBe(false)
+  })
+
+  it("exposes the output folder and the budget", () => {
+    expect(SKILLS_OUTPUT_DIR).toBe("src/assets/skills")
+    expect(SKILLS_BUDGET_BYTES).toBe(524_288)
+  })
+})
+
+describe("checkEffectInputs with SKILL_EFFECTS", () => {
+  const allSkillPaths = (packsDir: string): Set<string> => {
+    const paths = new Set<string>()
+    for (const effect of SKILL_EFFECTS) {
+      // Empty packFolder / frameDir: the file sits directly in the packs dir
+      const packRoot = effect.packFolder ? `${packsDir}/${effect.packFolder}` : packsDir
+      const frameRoot = effect.frameDir ? `${packRoot}/${effect.frameDir}` : packRoot
+      paths.add(packRoot)
+      for (const frame of effect.frames) paths.add(`${frameRoot}/${frame}`)
+    }
+    return paths
+  }
+
+  it("passes when every pack and frame exists and lists the paths per key", () => {
+    const paths = allSkillPaths("/packs")
+    const result = checkEffectInputs(
+      { EFFECT_PACKS_DIR: "/packs" },
+      (p) => paths.has(p),
+      SKILL_EFFECTS
+    )
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.framePaths.wind).toHaveLength(18)
+    expect(result.framePaths.dagger).toEqual([
+      `/packs/${ICON_PACK_FOLDER}/256x256/Daggers/Dagger1.png`,
+    ])
+    expect(result.framePaths.lightning).toBeUndefined()
+  })
+
+  it("reports a missing pack once", () => {
+    const paths = allSkillPaths("/packs")
+    for (const path of [...paths]) {
+      if (path.includes(ICON_PACK_FOLDER)) paths.delete(path)
+    }
+    const result = checkEffectInputs(
+      { EFFECT_PACKS_DIR: "/packs" },
+      (p) => paths.has(p),
+      SKILL_EFFECTS
+    )
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error.split("\n")).toEqual([`Missing pack folder: /packs/${ICON_PACK_FOLDER}`])
+  })
+
+  it("reports a missing frame of the list", () => {
+    const paths = allSkillPaths("/packs")
+    const missing = `/packs/${EARTH_PACK_FOLDER}/Meteor/PNG/Meteor_Frame_05.png`
+    expect(paths.has(missing)).toBe(true)
+    paths.delete(missing)
+    const result = checkEffectInputs(
+      { EFFECT_PACKS_DIR: "/packs" },
+      (p) => paths.has(p),
+      SKILL_EFFECTS
+    )
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toBe(`Missing frame file: ${missing}`)
+  })
+
+  it("names the skills packs when no directory is known", () => {
+    const result = checkEffectInputs({}, () => true, SKILL_EFFECTS)
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toContain(ICON_PACK_FOLDER)
+    expect(result.error).not.toContain(ARCHER_PACK_FOLDER)
+  })
+
+  it("still checks EFFECTS by default", () => {
+    const skillOnly = allSkillPaths("/packs")
+    const result = checkEffectInputs({ EFFECT_PACKS_DIR: "/packs" }, (p) => skillOnly.has(p))
+    expect(result.ok).toBe(false)
+    if (result.ok) return
+    expect(result.error).toContain(`Missing pack folder: /packs/${ARCHER_PACK_FOLDER}`)
   })
 })

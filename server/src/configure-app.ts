@@ -55,5 +55,8 @@ export function configureApp(app: INestApplication): void {
     origin: config.allowedOrigins,
     allowedHeaders: ["Authorization", "Content-Type", "X-Device-Key"],
     credentials: false,
+    // Let the browser cache a preflight, so the calls after the first skip the extra round trip.
+    // 600 s is the most WebKit honours (Chrome allows more, Safari caps it at 10 minutes).
+    maxAge: 600,
   })
 }

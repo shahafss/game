@@ -253,7 +253,13 @@ describe("scaleEnemyStats", () => {
     expect(BALANCE_TIER_ENTRY_STAGE).toEqual({ common: 1, uncommon: 8, rare: 15, epic: 30 })
     for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
       const expected =
-        stageNumber < 8 ? "common" : stageNumber < 15 ? "uncommon" : stageNumber < 30 ? "rare" : "epic"
+        stageNumber < 8
+          ? "common"
+          : stageNumber < 15
+            ? "uncommon"
+            : stageNumber < 30
+              ? "rare"
+              : "epic"
       expect(balanceTier(stageNumber)).toBe(expected)
     }
   })
@@ -262,7 +268,8 @@ describe("scaleEnemyStats", () => {
     for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
       const tier = balanceTier(stageNumber)
       expect(stageHpScale(stageNumber)).toBeCloseTo(
-        BAND_HP_STEP[tier] * Math.pow(BAND_HP_GROWTH[tier], stageNumber - BALANCE_TIER_ENTRY_STAGE[tier]),
+        BAND_HP_STEP[tier] *
+          Math.pow(BAND_HP_GROWTH[tier], stageNumber - BALANCE_TIER_ENTRY_STAGE[tier]),
         10
       )
     }

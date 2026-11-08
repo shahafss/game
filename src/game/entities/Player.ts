@@ -1,6 +1,6 @@
 import * as Phaser from "phaser"
 import { HERO_BODY_RADIUS } from "@/data/crowd.config"
-import type { CharacterStats, StatBlock } from "@/types/character"
+import type { CharacterStats } from "@/types/character"
 import type { WeaponType } from "@/types/item"
 import type { Facing, HeroId, HeroRigFile, PartsFile, SkillClip } from "@/types/heroArt"
 import { HeroRig, readAtlasScale } from "@/game/entities/player/HeroRig"
@@ -19,6 +19,8 @@ import { WEAPON_IMAGE_PX } from "@/data/heroArt.config"
 import { THROWN_BOW_HEIGHT_PX } from "@/data/specialSkills.config"
 import { heroAuraStepFor } from "@/data/heroAura.rules"
 import { resolveMove } from "@/data/obstacleCollision.rules"
+import { applyRunPassives } from "@/data/runStats.rules"
+import type { RunSkillLevels } from "@/data/skillOffers.rules"
 import type { ObstacleField } from "@/data/obstacleCollision.rules"
 
 const GLOW_TEXTURE_KEY = "glow_mask"
@@ -102,6 +104,14 @@ export class Player {
    */
   readonly thrownWeapon: Phaser.GameObjects.Sprite | null
 
+  /**
+   * The offset from `container.y` to the hero's drawn middle (negative: above), computed once
+   * from his rig. The Golden Ward orbit is centred on `(container.x, container.y + this)`.
+   */
+  get visualCentreOffsetY(): number {
+    return this.rig.drawnCentreOffsetY
+  }
+
   /** The weapon sprite of the rig; hidden without a weapon look. */
   readonly weaponSprite: Phaser.GameObjects.Sprite
   /** The held weapon type's base scale (heightPx / PNG height); the weapon glow undoes it. */
@@ -130,6 +140,14 @@ export class Player {
   private auraSprite: Phaser.GameObjects.Sprite | null = null
   private auraTween: Phaser.Tweens.Tween | null = null
 
+  /**
+   * The stats without the run's passives (feature 028): the constructor stats, then whatever
+   * `applyStats` last received. The live fields are always these plus the passives.
+   */
+  permanentStats: CharacterStats
+  /** The passive levels last handed to `setRunPassives`; empty before any pick. */
+  private runPassiveLevels: RunSkillLevels = {}
+
   constructor(
     scene: Phaser.Scene,
     x: number,
@@ -139,6 +157,7 @@ export class Player {
   ) {
     this.scene = scene
     this.heroId = heroId
+    this.permanentStats = stats
     this.maxHp = Math.round(stats.hp)
     this.hp = this.maxHp
     this.def = stats.def
@@ -346,7 +365,22 @@ export class Player {
    * Re-apply stats from the composable. Preserves current HP ratio when
    * max HP shifts so gear upgrades mid-run feel natural.
    */
-  applyStats(stats: CharacterStats): void {
+  applyStats(permanent: CharacterStats): void {
+    this.permanentStats = permanent
+    this.applyLiveStats(applyRunPassives(permanent, this.runPassiveLevels), false)
+  }
+
+  /**
+   * Recomputes every stat from the permanent stats and the run's passive levels (feature 028,
+   * data-model §3). Idempotent: the same levels give the same stats. A `maxHp` rise adds the same
+   * amount to `hp`; a fall never heals.
+   */
+  setRunPassives(levels: RunSkillLevels): void {
+    this.runPassiveLevels = levels
+    this.applyLiveStats(applyRunPassives(this.permanentStats, levels), true)
+  }
+
+  private applyLiveStats(stats: CharacterStats, addGainedHp: boolean): void {
     this.def = stats.def
     this.moveSpeed = stats.moveSpeed
     this.atk = stats.atk
@@ -356,9 +390,15 @@ export class Player {
     this.pickupRadius = stats.pickupRadius
     const nextMax = Math.round(stats.hp)
     if (nextMax !== this.maxHp) {
-      const ratio = this.maxHp > 0 ? this.hp / this.maxHp : 1
-      this.maxHp = nextMax
-      this.hp = Math.min(this.maxHp, Math.round(nextMax * ratio))
+      if (addGainedHp) {
+        const gained = nextMax - this.maxHp
+        this.maxHp = nextMax
+        this.hp = Math.min(this.maxHp, this.hp + Math.max(0, gained))
+      } else {
+        const ratio = this.maxHp > 0 ? this.hp / this.maxHp : 1
+        this.maxHp = nextMax
+        this.hp = Math.min(this.maxHp, Math.round(nextMax * ratio))
+      }
     }
   }
 
@@ -443,44 +483,6 @@ export class Player {
     if (this.auraSprite) {
       this.auraSprite.destroy()
       this.auraSprite = null
-    }
-  }
-
-  /**
-   * Apply flat in-run stat bonuses (from skill cards). HP bonus also
-   * raises current HP so the player isn't immediately damaged by their
-   * own level-up.
-   */
-  addRunBonus(bonuses: StatBlock): void {
-    if (bonuses.atk !== undefined) this.atk += bonuses.atk
-    if (bonuses.def !== undefined) this.def += bonuses.def
-    if (bonuses.moveSpeed !== undefined) this.moveSpeed += bonuses.moveSpeed
-    if (bonuses.attackSpeed !== undefined) this.attackSpeed += bonuses.attackSpeed
-    if (bonuses.critChance !== undefined) this.critChance += bonuses.critChance
-    if (bonuses.critDmg !== undefined) this.critDmg += bonuses.critDmg
-    if (bonuses.pickupRadius !== undefined) this.pickupRadius += bonuses.pickupRadius
-    if (bonuses.hp !== undefined) {
-      this.maxHp += bonuses.hp
-      this.hp += bonuses.hp
-    }
-  }
-
-  /**
-   * Apply multiplicative in-run stat bonuses (e.g. +20% attack speed).
-   * Each multiplier value is the fractional increase: 0.2 → ×1.2.
-   */
-  addRunMultiplier(multipliers: StatBlock): void {
-    if (multipliers.atk !== undefined) this.atk *= 1 + multipliers.atk
-    if (multipliers.def !== undefined) this.def *= 1 + multipliers.def
-    if (multipliers.moveSpeed !== undefined) this.moveSpeed *= 1 + multipliers.moveSpeed
-    if (multipliers.attackSpeed !== undefined) this.attackSpeed *= 1 + multipliers.attackSpeed
-    if (multipliers.critChance !== undefined) this.critChance *= 1 + multipliers.critChance
-    if (multipliers.critDmg !== undefined) this.critDmg *= 1 + multipliers.critDmg
-    if (multipliers.pickupRadius !== undefined) this.pickupRadius *= 1 + multipliers.pickupRadius
-    if (multipliers.hp !== undefined) {
-      const bonus = Math.round(this.maxHp * multipliers.hp)
-      this.maxHp += bonus
-      this.hp += bonus
     }
   }
 

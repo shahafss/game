@@ -20,6 +20,7 @@ import { toItemId } from "@/types/ids"
 import type { RunResultDto } from "@/types/api"
 import type { Item } from "@/types/item"
 import { phaserBridge } from "@/game/PhaserBridge"
+import { useRunSession } from "@/composables/useRunSession"
 
 const published = vi.hoisted(() => ({
   lastRunResult: null as unknown as Ref<RunSyncResult | null>,
@@ -318,6 +319,127 @@ describe("RunResultModal level-up", () => {
   })
 })
 
+// Feature 029 (contracts/return-to-camp.md): a fake requestAnimationFrame that runs only when the
+// test says so, one frame per step.
+const frames = (() => {
+  let nextHandle = 1
+  let pending = new Map<number, () => void>()
+  return {
+    request: (callback: () => void): number => {
+      const handle = nextHandle++
+      pending.set(handle, callback)
+      return handle
+    },
+    cancel: (handle: number): void => {
+      pending.delete(handle)
+    },
+    flush: (count: number): void => {
+      for (let step = 0; step < count; step++) {
+        const due = pending
+        pending = new Map()
+        due.forEach((callback) => callback())
+      }
+    },
+    pendingCount: (): number => pending.size,
+    reset: (): void => {
+      pending = new Map()
+    },
+  }
+})()
+
+beforeEach(() => {
+  frames.reset()
+  vi.stubGlobal("requestAnimationFrame", (callback: () => void) => frames.request(callback))
+  vi.stubGlobal("cancelAnimationFrame", (handle: number) => frames.cancel(handle))
+  useRunSession().endRun()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  useRunSession().endRun()
+})
+
+describe("RunResultModal Return to Camp order (feature 029)", () => {
+  const openAndTap = async (wrapper: VueWrapper): Promise<void> => {
+    publishSaved()
+    await nextTick()
+    await wrapper.get('[data-testid="run-result-return"]').trigger("click")
+  }
+
+  it("hides the modal and ends the run at once, but emits only after two frames", async () => {
+    const wrapper = await mountModal()
+    const returned = vi.fn()
+    phaserBridge.on("cmd:return-to-lobby", returned)
+    const runSession = useRunSession()
+    runSession.startRun()
+
+    await openAndTap(wrapper)
+
+    expect(wrapper.find('[data-testid="run-result-modal"]').exists()).toBe(false)
+    expect(runSession.inRun.value).toBe(false)
+    expect(returned).not.toHaveBeenCalled()
+    frames.flush(1)
+    expect(returned).not.toHaveBeenCalled()
+    frames.flush(1)
+    expect(returned).toHaveBeenCalledTimes(1)
+  })
+
+  it("emits nothing when a new run has started by then", async () => {
+    const wrapper = await mountModal()
+    const returned = vi.fn()
+    phaserBridge.on("cmd:return-to-lobby", returned)
+
+    await openAndTap(wrapper)
+    useRunSession().startRun()
+    frames.flush(3)
+
+    expect(returned).not.toHaveBeenCalled()
+  })
+
+  it("keeps at most one pending emit", async () => {
+    const wrapper = await mountModal()
+    const returned = vi.fn()
+    phaserBridge.on("cmd:return-to-lobby", returned)
+
+    await openAndTap(wrapper)
+    await openAndTap(wrapper)
+    frames.flush(3)
+
+    expect(returned).toHaveBeenCalledTimes(1)
+  })
+
+  it("cancels a pending emit when the modal unmounts", async () => {
+    const wrapper = await mountModal()
+    const returned = vi.fn()
+    phaserBridge.on("cmd:return-to-lobby", returned)
+
+    await openAndTap(wrapper)
+    wrapper.unmount()
+    mountedWrapper = null
+    // The cancel itself: nothing is left waiting, before any frame runs
+    expect(frames.pendingCount()).toBe(0)
+    frames.flush(3)
+
+    expect(returned).not.toHaveBeenCalled()
+  })
+
+  it("still finishes when the return handler throws", async () => {
+    const wrapper = await mountModal()
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+    phaserBridge.on("cmd:return-to-lobby", () => {
+      throw new Error("boom")
+    })
+
+    try {
+      await openAndTap(wrapper)
+      expect(() => frames.flush(2)).not.toThrow()
+      expect(consoleError).toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+})
+
 describe("RunResultModal visibility", () => {
   it("shows when lastRunResult changes and hides on Return to Camp", async () => {
     const wrapper = await mountModal()
@@ -330,6 +452,9 @@ describe("RunResultModal visibility", () => {
 
     await wrapper.get('[data-testid="run-result-return"]').trigger("click")
     expect(wrapper.find('[data-testid="run-result-modal"]').exists()).toBe(false)
+    // feature 029: the scene stops after the lobby is drawn, so the emit comes two frames later.
+    expect(returned).not.toHaveBeenCalled()
+    frames.flush(2)
     expect(returned).toHaveBeenCalledTimes(1)
 
     publishSaved()

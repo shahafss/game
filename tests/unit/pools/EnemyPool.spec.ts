@@ -93,7 +93,7 @@ const makePool = (capacity: number, spacing?: number) => {
 const spawnAt = (
   pool: EnemyPoolType,
   x: number,
-  archetypeId: "grunt" | "brute" | "shaman" | "bomber" = "grunt"
+  archetypeId: "grunt" | "brute" | "shaman" | "bomber" | "shieldbearer" = "grunt"
 ) => {
   const enemy = pool.acquire()
   if (!enemy) throw new Error("pool full")
@@ -555,5 +555,83 @@ describe("EnemyPool.resolveObstacles (feature 021)", () => {
       expect(enemy.sprite.y).toBe(-27)
       expect(enemy.steerSide).toBe(0)
     })
+  })
+})
+
+// Feature 029 T006 (research R2; contracts/object-pool.md): the pool starts at initialSize and
+// grows; an enemy built by growth is set up like a prewarmed one.
+describe("EnemyPool growth (feature 029)", () => {
+  const buildGrowing = (capacity: number, initialSize: number, shieldArcs?: unknown) => {
+    const groupAdd = vi.fn()
+    const scene = {
+      physics: {
+        add: {
+          sprite: vi.fn(() => makeSprite()),
+          group: vi.fn(() => ({ add: groupAdd })),
+        },
+      },
+    }
+    const pool = new EnemyPool(
+      scene as unknown as Phaser.Scene,
+      capacity,
+      CAMERA,
+      undefined,
+      (shieldArcs ?? null) as never,
+      initialSize
+    )
+    return { pool, groupAdd }
+  }
+
+  it("builds only initialSize enemies at the start and keeps the crowd buffers at the capacity", () => {
+    const { pool } = buildGrowing(100, 8)
+
+    expect(pool.all).toHaveLength(8)
+    expect(vi.mocked(createCrowdBuffers)).toHaveBeenLastCalledWith(100)
+  })
+
+  it("freeSlots counts against the capacity, not the built size", () => {
+    const { pool } = buildGrowing(100, 8)
+    expect(pool.freeSlots()).toBe(100)
+
+    spawnAt(pool, 0)
+    spawnAt(pool, 10)
+
+    expect(pool.freeSlots()).toBe(98)
+  })
+
+  it("grows when the built enemies are all alive, up to the capacity", () => {
+    const { pool } = buildGrowing(40, 2)
+
+    for (let taken = 0; taken < 40; taken++) spawnAt(pool, taken)
+
+    expect(pool.all).toHaveLength(40)
+    expect(pool.acquire()).toBeNull()
+    expect(pool.freeSlots()).toBe(0)
+  })
+
+  it("puts an enemy built by growth in the physics group, with the current hit listener", () => {
+    const { pool, groupAdd } = buildGrowing(10, 1)
+    const listener = vi.fn()
+    pool.setHitListener(listener)
+    spawnAt(pool, 0)
+
+    const grown = spawnAt(pool, 1)
+    grown.applyDamage(2)
+
+    // One chunk is 32, but only 9 slots are left under the cap of 10
+    expect(pool.all).toHaveLength(10)
+    expect(groupAdd).toHaveBeenCalledTimes(pool.all.length)
+    expect(listener).toHaveBeenCalledWith(grown, 2)
+  })
+
+  it("gives an enemy built by growth the shield arcs", () => {
+    const arc = { setScale: vi.fn() }
+    const arcs = { take: vi.fn(() => arc), give: vi.fn() }
+    const { pool } = buildGrowing(10, 1, arcs)
+    spawnAt(pool, 0)
+
+    spawnAt(pool, 1, "shieldbearer")
+
+    expect(arcs.take).toHaveBeenCalledTimes(1)
   })
 })

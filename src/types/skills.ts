@@ -21,46 +21,8 @@ export interface PassiveSkillNode {
   pos: { x: number; y: number }
 }
 
-export type SkillEffectKind =
-  | "stat-bonus"
-  | "stat-multiplier"
-  | "weapon-upgrade"
-  | "new-weapon"
-  | "passive"
-
-export interface StatBonusEffect {
-  kind: "stat-bonus"
-  bonuses: StatBlock
-}
-
-export interface StatMultiplierEffect {
-  kind: "stat-multiplier"
-  multipliers: StatBlock
-}
-
-export interface WeaponUpgradeEffect {
-  kind: "weapon-upgrade"
-  weaponId: string
-  nextLevel: number
-}
-
-export interface NewWeaponEffect {
-  kind: "new-weapon"
-  weaponId: string
-}
-
-export interface PassiveEffect {
-  kind: "passive"
-  passiveId: string
-  level: number
-}
-
-export type SkillEffect =
-  | StatBonusEffect
-  | StatMultiplierEffect
-  | WeaponUpgradeEffect
-  | NewWeaponEffect
-  | PassiveEffect
+/** What a picked card does (feature 028): raise an active, raise a passive, or a fallback reward. */
+export type SkillEffect = ActiveSkillEffect | PassiveSkillEffect | FallbackEffect
 
 export interface SkillCard {
   id: SkillCardId
@@ -70,41 +32,110 @@ export interface SkillCard {
   rarity: Rarity
   effect: SkillEffect
   weight: number
-  /** Current level this offer represents (1 = new, 2-4 = upgrade). */
+  /** The level this offer brings the skill to (1 = new, 2-5 = upgrade); 1 for a fallback. */
   level: number
-  /** Max level this skill can reach (4 for weapons, 3 for stat-boosts, 1 for one-shots). */
+  /** Max level this skill can reach (5 for an active or a passive, 1 for a fallback). */
   maxLevel: number
-  /** True when this card represents a Level 4 Mega Evolution for a weapon. */
+  /** True when this card is the level 5 Mega form of an active skill. */
   isMega: boolean
+  /** What kind of card this is (an active skill, a passive, or a fallback reward). */
+  skillKind: "active" | "passive" | "fallback"
+  /** Passive cards only: the title of the paired active ("Fireball" for Might); absent when unpaired. */
+  pairedActiveTitle?: string
 }
 
-/**
- * Per-level visual and mechanical config for a weapon emitter.
- * Lives in CombatSystem; this interface is the contract.
- */
-export interface WeaponLevelConfig {
-  /** Base cooldown in ms (divided by player.attackSpeed for effective rate). */
-  baseCooldownMs: number
-  /** Damage = player.atk × damageMultiplier × critMultiplier. */
-  damageMultiplier: number
-  /** Number of projectiles fired per burst. */
-  count: number
-  /** Total arc of spread in degrees (0 = straight, 360 = full circle burst). */
-  spreadDeg: number
-  speed: number
-  scale: number
-  rangeMs: number
-  /**
-   * How many additional enemies a projectile can pierce after the first hit.
-   * -1 = unlimited (orb), 0 = no pierce (arrow/dagger).
-   */
-  piercesRemaining: number
-  /** Phaser tint colour (0xRRGGBB). */
-  tint: number
-  isMega: boolean
+// Feature 028: the effects of the reworked cards.
+
+/** A pick that adds an active skill or raises its level. */
+export interface ActiveSkillEffect {
+  kind: "active-skill"
+  skillId: ActiveSkillId
+  /** The level the pick brings the skill to (5 = its Mega form). */
+  level: number
 }
 
-export const isWeaponEffect = (
-  effect: SkillEffect
-): effect is WeaponUpgradeEffect | NewWeaponEffect =>
-  effect.kind === "weapon-upgrade" || effect.kind === "new-weapon"
+/** A pick that raises a passive. */
+export interface PassiveSkillEffect {
+  kind: "passive-skill"
+  skillId: PassiveSkillId
+  level: number
+}
+
+/** A reward card that stands in when nothing else can be offered. */
+export interface FallbackEffect {
+  kind: "fallback"
+  reward: "heal" | "gold"
+}
+
+// Feature 028 (data-model §1): the reworked in-run skills.
+
+export type ActiveSkillId =
+  | "twin_fang"
+  | "fireball"
+  | "shuriken"
+  | "toxic_pool"
+  | "wind_boomerang"
+  | "golden_ward"
+
+export type PassiveSkillId =
+  | "might"
+  | "haste"
+  | "swift_feet"
+  | "vitality"
+  | "critical_eye"
+  | "deadly_strikes"
+  | "focus"
+
+/** The hero stat a passive raises. */
+export type PassiveStat =
+  | "atk"
+  | "attackSpeed"
+  | "moveSpeed"
+  | "hp"
+  | "critChance"
+  | "critDmg"
+  | "activeCooldown"
+
+/** One text per level 1..5. */
+export type SkillLevelTexts = readonly [string, string, string, string, string]
+
+export interface ActiveCardDefinition {
+  kind: "active"
+  cardKey: ActiveSkillId
+  title: string
+  /** Name of the level 5 form. */
+  megaName: string
+  /** One-line summary for the pause and resume screens. */
+  description: string
+  /** The passive that unlocks level 5. */
+  pairKey: PassiveSkillId
+  rarity: Rarity
+  weight: number
+  levelDescriptions: SkillLevelTexts
+}
+
+export interface PassiveCardDefinition {
+  kind: "passive"
+  cardKey: PassiveSkillId
+  title: string
+  stat: PassiveStat
+  /** One-line summary, e.g. "+6% attack per level." */
+  description: string
+  /** A fraction for percentage stats, a fixed amount for critChance and critDmg. */
+  perLevel: number
+  /** The active this passive unlocks; null for Focus. */
+  pairKey: ActiveSkillId | null
+  rarity: Rarity
+  weight: number
+  levelDescriptions: SkillLevelTexts
+}
+
+export interface FallbackCardDefinition {
+  kind: "fallback"
+  cardKey: "fallback_heal" | "fallback_gold"
+  title: string
+  description: string
+  rarity: Rarity
+}
+
+export type SkillDefinition = ActiveCardDefinition | PassiveCardDefinition | FallbackCardDefinition
