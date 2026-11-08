@@ -43,8 +43,14 @@ export class XpSystem {
   // Scratch output of resolveDropPoint: no allocation per drop.
   private readonly dropPoint = { x: 0, y: 0 }
 
-  constructor(scene: Phaser.Scene, player: Player, director: LevelUpDirector, capacity = 1_000) {
-    this.gems = new XpGemPool(scene, capacity)
+  constructor(
+    scene: Phaser.Scene,
+    player: Player,
+    director: LevelUpDirector,
+    capacity = 1_000,
+    initialSize?: number
+  ) {
+    this.gems = new XpGemPool(scene, capacity, initialSize)
     this.player = player
     this.director = director
   }

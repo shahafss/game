@@ -89,3 +89,42 @@ describe("ProjectilePool expired listener (feature 028)", () => {
     expect(projectile?.alive).toBe(false)
   })
 })
+
+// Feature 029 T006 (research R2): the wrapper starts at initialSize and grows to the capacity.
+describe("ProjectilePool growth (feature 029)", () => {
+  it("builds only initialSize projectiles at the start, then grows when they are all alive", () => {
+    const pool = new ProjectilePool(createSceneStub() as unknown as Phaser.Scene, 100, 2)
+    expect(pool.pool.all).toHaveLength(2)
+
+    const first = pool.acquire()
+    const second = pool.acquire()
+    const third = pool.acquire()
+
+    expect(first).not.toBeNull()
+    expect(second).not.toBeNull()
+    expect(third).not.toBeNull()
+    expect(pool.pool.all.length).toBeGreaterThan(2)
+    expect(pool.countAlive()).toBe(3)
+  })
+
+  it("puts a projectile built by growth in the physics group", () => {
+    const scene = createSceneStub()
+    const pool = new ProjectilePool(scene as unknown as Phaser.Scene, 10, 1)
+    const group = pool.group as unknown as { add: ReturnType<typeof vi.fn> }
+    pool.acquire()
+    expect(group.add).toHaveBeenCalledTimes(1)
+
+    pool.acquire()
+
+    expect(group.add).toHaveBeenCalledTimes(pool.pool.all.length)
+    expect(pool.pool.all.length).toBeGreaterThan(1)
+  })
+
+  it("returns null at the capacity", () => {
+    const pool = new ProjectilePool(createSceneStub() as unknown as Phaser.Scene, 3, 1)
+
+    for (let taken = 0; taken < 3; taken++) expect(pool.acquire()).not.toBeNull()
+
+    expect(pool.acquire()).toBeNull()
+  })
+})

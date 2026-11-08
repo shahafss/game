@@ -250,6 +250,18 @@ describe("HTTP plumbing", () => {
     expect(response.headers["access-control-allow-headers"]).toContain("Authorization")
   })
 
+  it("lets a browser cache the preflight for 600 seconds (feature 029)", async () => {
+    const response = await testApp.http
+      .options("/health")
+      .set("Origin", ALLOWED_ORIGIN)
+      .set("Access-Control-Request-Method", "GET")
+      .set("Access-Control-Request-Headers", "Authorization, Content-Type, X-Device-Key")
+    expect(response.headers["access-control-max-age"]).toBe("600")
+    expect(response.headers["access-control-allow-headers"]).toBe(
+      "Authorization,Content-Type,X-Device-Key"
+    )
+  })
+
   it("sends no allow-origin header to another origin", async () => {
     const response = await testApp.http
       .options("/health")

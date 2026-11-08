@@ -144,3 +144,7 @@ export const TintModes = { MULTIPLY: 0, FILL: 1 }
 export const Scenes = {
   Events: { POST_UPDATE: "postupdate", SHUTDOWN: "shutdown", DESTROY: "destroy" },
 }
+
+// Feature 029: PhaserBridge drops the game-wide animation listeners before it stops RunScene.
+// The value is the real event name.
+export const Animations = { Events: { REMOVE_ANIMATION: "removeanimation" } }

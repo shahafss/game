@@ -21,9 +21,9 @@ export interface ViewSource {
 }
 
 /**
- * Warms a capacity-bounded pool of Green Orcs and keeps their Sprites in
- * a shared arcade physics group. The group is the single collider handle
- * that RunScene registers overlaps against — keeping physics work O(1)
+ * A capacity-bounded pool of Green Orcs (built at `initialSize`, grown in chunks up to the
+ * capacity: feature 029) that keeps their Sprites in a shared arcade physics group. The group is
+ * the single collider handle that RunScene registers overlaps against — keeping physics work O(1)
  * in terms of collider setup regardless of enemy count.
  */
 export class EnemyPool {
@@ -47,26 +47,33 @@ export class EnemyPool {
   /**
    * `camera` gives the view rectangle of the separation grid; without one (or with `spacing` 0)
    * enemies get no push. `shieldArcs` is the fixed pool of shieldbearer arcs (created once with
-   * the scene); without it a shieldbearer has no arc.
+   * the scene); without it a shieldbearer has no arc. `initialSize` is how many enemies are built
+   * now (default: all of them).
    */
   constructor(
     scene: Phaser.Scene,
     capacity = 500,
     camera: ViewSource | null = null,
     spacing = SEPARATION_SPACING,
-    shieldArcs: ShieldArcPool | null = null
+    shieldArcs: ShieldArcPool | null = null,
+    initialSize?: number
   ) {
     this.camera = camera
     this.spacing = spacing
     this.crowd = createCrowdBuffers(capacity)
     this.group = scene.physics.add.group()
-    this.pool = new ObjectPool<Enemy>((_) => {
-      const enemy = new Enemy(scene)
-      enemy.setHitListener(this.hitListener)
-      enemy.setShieldArcs(shieldArcs)
-      this.group.add(enemy.sprite)
-      return enemy
-    }, capacity)
+    this.pool = new ObjectPool<Enemy>(
+      (_) => {
+        const enemy = new Enemy(scene)
+        enemy.setHitListener(this.hitListener)
+        enemy.setShieldArcs(shieldArcs)
+        this.group.add(enemy.sprite)
+        return enemy
+      },
+      capacity,
+      "EnemyPool",
+      { initialSize }
+    )
   }
 
   /**
@@ -275,7 +282,7 @@ export class EnemyPool {
 
   /** How many more enemies fit (feature 013: the spawner waits for room instead of dropping one). */
   freeSlots(): number {
-    return this.pool.all.length - this.pool.countAlive()
+    return this.pool.capacity - this.pool.countAlive()
   }
 
   /**

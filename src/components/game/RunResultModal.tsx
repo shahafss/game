@@ -64,21 +64,42 @@ export const RunResultModal = defineComponent({
       }, result.revealDelayMs)
     })
 
-    onBeforeUnmount(clearRevealTimer)
+    // The deferred cmd:return-to-lobby of Return to Camp (feature 029): at most one at a time.
+    let returnFrame: number | null = null
+    const cancelReturnEmit = (): void => {
+      if (returnFrame === null) return
+      cancelAnimationFrame(returnFrame)
+      returnFrame = null
+    }
 
-    const handleContinue = (): void => {
-      visible.value = false
-      // Reset Vue run state first so the UI is already in "lobby" mode before
-      // Phaser's synchronous shutdown cascade runs (prevents stale HUD flicker).
-      runSession.endRun()
-      // Signal Phaser to stop the RunScene. This is last so that if the shutdown
-      // throws unexpectedly, the Vue state is already clean and won't be left in
-      // a broken "still in run" state.
+    onBeforeUnmount(() => {
+      clearRevealTimer()
+      cancelReturnEmit()
+    })
+
+    const emitReturnToLobby = (): void => {
+      // A new run started meanwhile: stopping the scene now would kill it.
+      if (runSession.inRun.value) return
       try {
         bridge.emit("cmd:return-to-lobby", {})
       } catch (err) {
         console.error("RunResultModal: cmd:return-to-lobby handler threw", err)
       }
+    }
+
+    const handleContinue = (): void => {
+      visible.value = false
+      // Reset Vue run state first so the lobby is shown right away.
+      runSession.endRun()
+      // Feature 029: stop the RunScene only after the lobby has been drawn (two animation
+      // frames), so the scene teardown never delays the lobby.
+      cancelReturnEmit()
+      returnFrame = requestAnimationFrame(() => {
+        returnFrame = requestAnimationFrame(() => {
+          returnFrame = null
+          emitReturnToLobby()
+        })
+      })
     }
 
     const rarityLabel: Record<string, string> = {

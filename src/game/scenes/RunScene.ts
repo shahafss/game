@@ -20,8 +20,11 @@ import { ActiveSkillSystem } from "@/game/systems/ActiveSkillSystem"
 import { ELITE_SCALE_MULTIPLIER, StageDirector } from "@/game/systems/StageDirector"
 import {
   ENEMY_POOL_CAPACITY,
+  ENEMY_POOL_INITIAL,
   GEM_POOL_CAPACITY,
+  GEM_POOL_INITIAL,
   PROJECTILE_POOL_CAPACITY,
+  PROJECTILE_POOL_INITIAL,
   SEPARATION_SPACING,
 } from "@/data/crowd.config"
 import { ArenaSystem } from "@/game/systems/ArenaSystem"
@@ -473,9 +476,10 @@ export class RunScene extends Phaser.Scene {
       ENEMY_POOL_CAPACITY,
       this.cameras.main,
       SEPARATION_SPACING,
-      this.shieldArcs
+      this.shieldArcs,
+      ENEMY_POOL_INITIAL
     )
-    this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY)
+    this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY, PROJECTILE_POOL_INITIAL)
     this.damageNumbers = new DamageNumberSystem(this)
     this.bolts = new EnemyBoltSystem(this, (damage) => this.damageHeroRaw(damage))
     this.abilities = new EnemyAbilitySystem(this, this.enemies, this.player.container, (damage) =>
@@ -561,7 +565,13 @@ export class RunScene extends Phaser.Scene {
 
     this.createSkillProgression(streams)
     this.skillChests = new SkillChestSystem(this, this.player, this.levelUpDir)
-    this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
+    this.xpSystem = new XpSystem(
+      this,
+      this.player,
+      this.levelUpDir,
+      GEM_POOL_CAPACITY,
+      GEM_POOL_INITIAL
+    )
 
     this.arena = new ArenaSystem(this, {
       worldMin: WORLD_MIN,
