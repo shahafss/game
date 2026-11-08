@@ -37,7 +37,6 @@ const makeSystem = (
   const scene = createSceneStub()
   const player = {
     ...createPlayerStub(playerOverrides),
-    addRunBonus: vi.fn(),
     def: 0,
     moveSpeed: 200,
     maxHp: 100,

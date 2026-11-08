@@ -1,6 +1,7 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { HitListener } from "@/game/entities/HitListener"
+import { WARD_MAX_SPARKS } from "@/data/activeSkills.config"
 
 export const BOSS_TEXTURE = "enemy_boss"
 
@@ -90,6 +91,8 @@ export class Boss implements Poolable {
   moveSpeed = 0
   xpValue = 0
   goldValue = 0
+  /** Feature 028: the last Golden Ward hit per spark and the band (see Enemy.wardHitMs); reset on spawn. */
+  readonly wardHitMs = new Float64Array(WARD_MAX_SPARKS + 1).fill(Number.NEGATIVE_INFINITY)
 
   /** A boss is never frozen (FR-012); the hit listener only uses it for lifesteal. */
   readonly freezable = false as const
@@ -129,6 +132,7 @@ export class Boss implements Poolable {
     this.xpValue = opts.xpValue
     this.goldValue = opts.goldValue
     this.hitFlashTimer = 0
+    this.wardHitMs.fill(Number.NEGATIVE_INFINITY)
 
     const sprite = this.sprite
     sprite.setPosition(opts.x, opts.y)

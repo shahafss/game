@@ -18,10 +18,7 @@ const entriesCache = new Map<number, readonly FeaturedType[]>()
 
 const entryMsOf = (stageNumber: number, archetype: SpecialArchetype): number =>
   MS_PER_MINUTE *
-  Math.max(
-    ENTRY_MINUTE_FLOOR,
-    ENTRY_MINUTE_DEBUT - (stageNumber - ENEMY_START_STAGE[archetype])
-  )
+  Math.max(ENTRY_MINUTE_FLOOR, ENTRY_MINUTE_DEBUT - (stageNumber - ENEMY_START_STAGE[archetype]))
 
 const buildFeatured = (stageNumber: number): readonly FeaturedType[] => {
   const unlocked = SPECIAL_ARCHETYPES.filter(
@@ -35,11 +32,7 @@ const buildFeatured = (stageNumber: number): readonly FeaturedType[] => {
     const others = unlocked.filter((archetype) => archetype !== debut)
     const picked = new Set<SpecialArchetype>()
     if (debut) picked.add(debut)
-    for (
-      let offset = 0;
-      picked.size < FEATURED_SLOTS && offset < others.length;
-      offset++
-    ) {
+    for (let offset = 0; picked.size < FEATURED_SLOTS && offset < others.length; offset++) {
       picked.add(others[(stageNumber + offset) % others.length])
     }
     // Back to start-stage order.

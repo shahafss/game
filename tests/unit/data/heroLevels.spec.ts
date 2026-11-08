@@ -31,6 +31,12 @@ describe("level constants and growth table (FR-002)", () => {
     expect(MAX_HERO_LEVEL).toBe(50)
   })
 
+  it("has no unread startingWeaponId field (feature 028)", () => {
+    for (const hero of HERO_CONFIGS) {
+      expect("startingWeaponId" in hero).toBe(false)
+    }
+  })
+
   it("locks the per-hero levelGrowth values", () => {
     expect(getHeroConfig("warrior")?.levelGrowth).toEqual({ hp: 8, def: 0.5 })
     expect(getHeroConfig("mage")?.levelGrowth).toEqual({

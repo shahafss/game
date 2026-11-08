@@ -75,6 +75,8 @@ interface HitProbe {
   hitSparks: { play: ReturnType<typeof vi.fn> } | null
   blockWithShield: unknown
   arrowTouchesBody: unknown
+  resolveActiveProjectileHit: unknown
+  activeSkills: { resolveProjectileHit: ReturnType<typeof vi.fn> }
   onEnemyKilled: ReturnType<typeof vi.fn>
   onBossKilled: ReturnType<typeof vi.fn>
 }
@@ -82,6 +84,7 @@ interface HitProbe {
 const prototype = RunScene.prototype as unknown as {
   blockWithShield: unknown
   arrowTouchesBody: unknown
+  resolveActiveProjectileHit: unknown
   onProjectileHitEnemy: (
     this: HitProbe,
     projectile: unknown,
@@ -99,6 +102,8 @@ const makeProbe = (): HitProbe => ({
   hitSparks: { play: vi.fn(() => true) },
   blockWithShield: prototype.blockWithShield,
   arrowTouchesBody: prototype.arrowTouchesBody,
+  resolveActiveProjectileHit: prototype.resolveActiveProjectileHit,
+  activeSkills: { resolveProjectileHit: vi.fn(() => true) },
   onEnemyKilled: vi.fn(),
   onBossKilled: vi.fn(),
 })
@@ -370,12 +375,7 @@ describe("hit sparks on arrow hits (feature 019)", () => {
     hitEnemy(probe, projectile, makeTarget(IN_FRONT.x, IN_FRONT.y))
 
     expect(probe.projectiles.release).toHaveBeenCalledTimes(1)
-    expect(probe.hitSparks?.play).toHaveBeenCalledWith(
-      expect.any(Number),
-      expect.any(Number),
-      1,
-      0
-    )
+    expect(probe.hitSparks?.play).toHaveBeenCalledWith(expect.any(Number), expect.any(Number), 1, 0)
   })
 
   it("plays none for a dot hit, a shield block or a broad-only overlap", () => {
@@ -490,5 +490,155 @@ describe("arrow path allocation guard (feature 019)", () => {
     for (const result of playSpy.mock.results) expect(result.value).toBe(true)
     expect(probe.hitContact).toBe(scratch)
     expect(pool.countAlive()).toBe(0)
+  })
+})
+
+// Feature 028 T016 (contracts/active-skills.md "Projectile seam"): a projectile of an active skill
+// is resolved by its skill; the return value decides the release.
+describe("active skill projectile hits (feature 028)", () => {
+  const withSkill = (options: ProjectileOptions = {}) => ({
+    ...makeProjectile({ look: "dot", ...options }),
+    activeSkill: { id: "twin_fang" },
+  })
+
+  it("hands an enemy hit to resolveProjectileHit and releases on a true return", () => {
+    const probe = makeProbe()
+    const projectile = withSkill()
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+
+    hitEnemy(probe, projectile, enemy)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledTimes(1)
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledWith(
+      projectile,
+      enemy,
+      false,
+      false
+    )
+    expect(probe.projectiles.release).toHaveBeenCalledWith(projectile)
+    // The skill deals the damage, not the scene
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(probe.damageNumbers.spawn).not.toHaveBeenCalled()
+    expect(probe.onEnemyKilled).not.toHaveBeenCalled()
+  })
+
+  it("keeps the projectile flying on a false return and records the target so it is hit once", () => {
+    const probe = makeProbe()
+    probe.activeSkills.resolveProjectileHit.mockReturnValue(false)
+    const projectile = withSkill({ piercesRemaining: 2 })
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+
+    hitEnemy(probe, projectile, enemy)
+    hitEnemy(probe, projectile, enemy)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledTimes(1)
+    expect(probe.projectiles.release).not.toHaveBeenCalled()
+    expect(projectile.hitSprites.has(enemy.sprite)).toBe(true)
+  })
+
+  it("records the target before the skill runs (a ricochet excludes it)", () => {
+    const probe = makeProbe()
+    const projectile = withSkill()
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    probe.activeSkills.resolveProjectileHit.mockImplementation(() => {
+      expect(projectile.hitSprites.has(enemy.sprite)).toBe(true)
+      return false
+    })
+
+    hitEnemy(probe, projectile, enemy)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledTimes(1)
+  })
+
+  it("hands a boss hit over with isBoss true", () => {
+    const probe = makeProbe()
+    const projectile = withSkill()
+    const boss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+
+    hitBoss(probe, projectile, boss)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledWith(
+      projectile,
+      boss,
+      true,
+      false
+    )
+    expect(probe.projectiles.release).toHaveBeenCalledWith(projectile)
+    expect(boss.applyDamage).not.toHaveBeenCalled()
+  })
+
+  it("passes blocked = true for a shielded hit, calls the skill before any release, and sparks", () => {
+    const probe = makeProbe()
+    const projectile = withSkill({ velocityX: -540 })
+    projectile.dirX = -1
+    const shield = makeTarget(-IN_FRONT.x, IN_FRONT.y, { behaviour: "shield" })
+
+    hitEnemy(probe, projectile, shield)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledWith(
+      projectile,
+      shield,
+      false,
+      true
+    )
+    expect(probe.activeSkills.resolveProjectileHit.mock.invocationCallOrder[0]).toBeLessThan(
+      probe.projectiles.release.mock.invocationCallOrder[0]
+    )
+    expect(probe.abilities.playBlockSpark).toHaveBeenCalledTimes(1)
+    expect(probe.projectiles.release).toHaveBeenCalledWith(projectile)
+    expect(shield.applyDamage).not.toHaveBeenCalled()
+    // A blocked hit is not a hit: the shield is not recorded
+    expect(projectile.hitSprites.size).toBe(0)
+  })
+
+  it("releases a blocked active projectile even when the skill returns false", () => {
+    const probe = makeProbe()
+    probe.activeSkills.resolveProjectileHit.mockReturnValue(false)
+    const projectile = withSkill({ velocityX: -540 })
+    projectile.dirX = -1
+    const shield = makeTarget(-IN_FRONT.x, IN_FRONT.y, { behaviour: "shield" })
+
+    hitEnemy(probe, projectile, shield)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledWith(
+      projectile,
+      shield,
+      false,
+      true
+    )
+    expect(probe.abilities.playBlockSpark).toHaveBeenCalledTimes(1)
+    expect(probe.projectiles.release).toHaveBeenCalledTimes(1)
+    expect(probe.projectiles.release).toHaveBeenCalledWith(projectile)
+  })
+
+  it("a shield the projectile does not face is a plain hit", () => {
+    const probe = makeProbe()
+    // Flying away from the shield's front arc (facing 0, so the front is +x)
+    const projectile = withSkill({ velocityX: 540 })
+    const shield = makeTarget(IN_FRONT.x, IN_FRONT.y, { behaviour: "shield" })
+
+    hitEnemy(probe, projectile, shield)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledWith(
+      projectile,
+      shield,
+      false,
+      false
+    )
+    expect(probe.abilities.playBlockSpark).not.toHaveBeenCalled()
+  })
+
+  it("leaves a basic projectile on today's path, including a shield block that sparks and releases", () => {
+    const probe = makeProbe()
+    const basic = makeProjectile({ look: "dot" })
+    hitEnemy(probe, basic, makeTarget(IN_FRONT.x, IN_FRONT.y))
+    expect(probe.activeSkills.resolveProjectileHit).not.toHaveBeenCalled()
+
+    const blocked = makeProjectile({ look: "dot", velocityX: -540 })
+    hitEnemy(probe, blocked, makeTarget(-IN_FRONT.x, IN_FRONT.y, { behaviour: "shield" }))
+
+    expect(probe.activeSkills.resolveProjectileHit).not.toHaveBeenCalled()
+    expect(probe.abilities.playBlockSpark).toHaveBeenCalledTimes(1)
+    expect(probe.projectiles.release).toHaveBeenCalledWith(blocked)
   })
 })

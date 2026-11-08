@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest"
 // feature 014: ranked tree with exclusive forks (replaces the boolean 11-node tree tests).
-import {
-  PASSIVE_SKILL_NODES,
-  PASSIVE_NODE_MAP,
-  getPassiveNode,
-} from "@/data/passiveSkills.config"
+import { PASSIVE_SKILL_NODES, PASSIVE_NODE_MAP, getPassiveNode } from "@/data/passiveSkills.config"
 import {
   availablePassivePoints,
   canRankUpNode,

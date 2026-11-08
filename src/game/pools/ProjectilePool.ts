@@ -1,6 +1,6 @@
 import type * as Phaser from "phaser"
 import { ObjectPool } from "@/game/pools/ObjectPool"
-import { Projectile } from "@/game/entities/Projectile"
+import { Projectile, SkillFrameSizes } from "@/game/entities/Projectile"
 import type { ArrowFrameSize } from "@/game/entities/Projectile"
 import { ARROW_FRAME, EFFECTS_ATLAS_KEY } from "@/game/effects/effectAssets"
 
@@ -15,6 +15,8 @@ import { ARROW_FRAME, EFFECTS_ATLAS_KEY } from "@/game/effects/effectAssets"
 export class ProjectilePool {
   readonly pool: ObjectPool<Projectile>
   readonly group: Phaser.Physics.Arcade.Group
+  /** Feature 028: called for an active projectile that ran out, before it is released. */
+  private expiredListener: ((projectile: Projectile) => void) | null = null
 
   constructor(scene: Phaser.Scene, capacity = 1024) {
     this.group = scene.physics.add.group()
@@ -28,9 +30,10 @@ export class ProjectilePool {
       opaqueWidth: arrowAtlasFrame.cutWidth,
       opaqueHeight: arrowAtlasFrame.cutHeight,
     }
+    const skillFrames = new SkillFrameSizes(scene)
     this.pool = new ObjectPool<Projectile>(
       (_) => {
-        const projectile = new Projectile(scene, arrowFrame)
+        const projectile = new Projectile(scene, arrowFrame, skillFrames)
         this.group.add(projectile.sprite)
         return projectile
       },
@@ -47,12 +50,21 @@ export class ProjectilePool {
     this.pool.release(projectile)
   }
 
+  /** Sets the listener for active projectiles that expire (range end, boomerang caught). */
+  setExpiredListener(listener: ((projectile: Projectile) => void) | null): void {
+    this.expiredListener = listener
+  }
+
   update(deltaMs: number): void {
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
-      const p = all[i]
-      if (!p.alive) continue
-      if (!p.update(deltaMs)) this.pool.release(p)
+      const projectile = all[i]
+      if (!projectile.alive) continue
+      if (projectile.update(deltaMs)) continue
+      // The listener runs before the release, while the projectile still holds its position and
+      // its skill (a fireball explodes where its range ended). Basic projectiles never call it.
+      if (projectile.activeSkill !== null) this.expiredListener?.(projectile)
+      this.pool.release(projectile)
     }
   }
 

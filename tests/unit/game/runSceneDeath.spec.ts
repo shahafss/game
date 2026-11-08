@@ -76,7 +76,8 @@ type DeathProbe = {
   lightning: { update: Stub; clear: Stub } | null
   hitSparks: { update: Stub; clear: Stub } | null
   swordSlashes: { update: Stub; clear: Stub } | null
-  combat: { update: Stub }
+  activeSkills: { update: Stub; clear: Stub }
+  skillChests: { update: Stub; clear: Stub } // feature 028
   xpSystem: { update: Stub }
   gearDrops: { update: Stub }
   stageDir: { stageTimeMs: number; bossesKilled: number; stop: Stub; update: Stub }
@@ -149,7 +150,8 @@ const buildProbe = (hp = 100): DeathProbe => {
     lightning: { update: vi.fn(), clear: vi.fn() },
     hitSparks: { update: vi.fn(), clear: vi.fn() },
     swordSlashes: { update: vi.fn(), clear: vi.fn() },
-    combat: { update: vi.fn() },
+    activeSkills: { update: vi.fn(), clear: vi.fn() },
+    skillChests: { update: vi.fn(), clear: vi.fn() },
     xpSystem: { update: vi.fn() },
     gearDrops: { update: vi.fn() },
     stageDir: { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn(), update: vi.fn() },
@@ -172,7 +174,8 @@ const systemTicks = (scene: DeathProbe): Stub[] => [
   scene.abilities.update,
   scene.projectiles.update,
   scene.specialSkills.update,
-  scene.combat.update,
+  scene.activeSkills.update,
+  scene.skillChests.update,
   scene.xpSystem.update,
   scene.gearDrops.update,
   scene.bossDir.update,
@@ -249,6 +252,8 @@ describe("RunScene death: the frame HP reaches 0", () => {
     expect(scene.specialSkills.clear).toHaveBeenCalledTimes(1)
     expect(scene.specialSkills.destroy).not.toHaveBeenCalled()
     expect(order).toEqual(["disable", "clear", "playDied"])
+    expect(scene.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
+    expect(scene.skillChests.clear).toHaveBeenCalledTimes(1) // feature 028 T023
   })
 
   // feature 027 (FR-026): every ending clears the skill, not only the death.
@@ -257,10 +262,14 @@ describe("RunScene death: the frame HP reaches 0", () => {
     quit.endRun(false)
     expect(quit.specialSkills.clear).toHaveBeenCalledTimes(1)
     expect(quit.specialSkills.destroy).not.toHaveBeenCalled()
+    expect(quit.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
+    expect(quit.skillChests.clear).toHaveBeenCalledTimes(1)
 
     const victory = buildProbe(100)
     victory.endRun(true)
     expect(victory.specialSkills.clear).toHaveBeenCalledTimes(1)
+    expect(victory.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
+    expect(victory.skillChests.clear).toHaveBeenCalledTimes(1)
   })
 
   it("pauses the enemies' sprite animations", () => {

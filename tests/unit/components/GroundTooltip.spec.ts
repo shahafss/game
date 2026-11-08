@@ -190,6 +190,8 @@ describe("GroundTooltip hiding and cleanup", () => {
     ["run:ground-tooltip-closed", {}],
     ["run:paused", {}],
     ["run:levelup-offer", { cards: [] }],
+    // Feature 028 T024: the skill chest screen hides it too.
+    ["run:skill-chest-opened", { upgrades: [] }],
     [
       "run:ended",
       {
@@ -214,7 +216,7 @@ describe("GroundTooltip hiding and cleanup", () => {
     expect(label()?.exists()).toBeFalsy()
   })
 
-  it("subscribes to six events and removes every handler on unmount", () => {
+  it("subscribes to seven events and removes every handler on unmount", () => {
     const originalOn = phaserBridge.on.bind(phaserBridge)
     const subscribed: string[] = []
     const unsubscribers: Array<ReturnType<typeof vi.fn>> = []
@@ -234,6 +236,7 @@ describe("GroundTooltip hiding and cleanup", () => {
         "run:ground-tooltip-opened",
         "run:levelup-offer",
         "run:paused",
+        "run:skill-chest-opened",
       ].sort()
     )
     for (const unsubscribe of unsubscribers) expect(unsubscribe).not.toHaveBeenCalled()

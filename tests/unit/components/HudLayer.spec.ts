@@ -7,6 +7,7 @@ import { DevControls } from "@/components/game/DevControls"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { BASE_CHARACTER_STATS } from "@/types/character"
+import { MAX_SKILL_LEVEL } from "@/data/skills.catalog"
 import { formatStageTime } from "@/data/stageClock.rules"
 import type * as StageClockRules from "@/data/stageClock.rules"
 
@@ -344,6 +345,39 @@ describe("HudLayer XP bar (feature 015 T028)", () => {
     expect(row?.querySelector('[data-testid="hud-kills"]')).not.toBeNull()
     expect(row?.querySelector('[data-testid="hud-gold"]')).not.toBeNull()
     expect(row?.querySelector('[data-testid="hud-pause"]')).not.toBeNull()
+  })
+})
+
+// Feature 028 (T014): the skill bar names an active by its definition's title (the old catalog is
+// gone); an id without a definition falls back to the id itself.
+describe("HudLayer skill bar labels (feature 028)", () => {
+  it("shows the definition's title for an active skill", async () => {
+    const wrapper = await mountRunningHud()
+    phaserBridge.emit("run:weapons-changed", {
+      weapons: [
+        { weaponId: "wind_boomerang", level: 2, isMega: false },
+        { weaponId: "twin_fang", level: 5, isMega: true },
+      ],
+    })
+    await nextTick()
+
+    expect(wrapper.text()).toContain("Wind Boomerang")
+    // Feature 028 (T025): a level 5 active is labelled by its Mega name, not its title.
+    expect(wrapper.text()).toContain("Blade Fury")
+    expect(wrapper.text()).not.toContain("Twin Fang")
+    expect(wrapper.text()).toContain("MEGA")
+  })
+
+  it("draws MAX_SKILL_LEVEL (5) pips per skill, filled up to its level", async () => {
+    const wrapper = await mountRunningHud()
+    phaserBridge.emit("run:weapons-changed", {
+      weapons: [{ weaponId: "wind_boomerang", level: 2, isMega: false }],
+    })
+    await nextTick()
+
+    const pips = wrapper.findAll('[data-testid="hud-skill-pip"]')
+    expect(pips).toHaveLength(MAX_SKILL_LEVEL)
+    expect(pips.filter((pip) => pip.attributes("data-filled") === "true")).toHaveLength(2)
   })
 })
 

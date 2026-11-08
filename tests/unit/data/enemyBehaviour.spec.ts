@@ -206,7 +206,9 @@ describe("swarmerOffsets", () => {
     const outY = new Float32Array(SWARMER_GROUP_MAX)
     swarmerOffsets(10, outX, outY)
     for (let index = 0; index < 10; index++) {
-      expect(Math.hypot(outX[index], outY[index])).toBeLessThanOrEqual(SWARMER_GROUP_RADIUS_PX + 1e-3)
+      expect(Math.hypot(outX[index], outY[index])).toBeLessThanOrEqual(
+        SWARMER_GROUP_RADIUS_PX + 1e-3
+      )
     }
   })
 

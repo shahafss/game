@@ -487,3 +487,49 @@ describe("Enemy.resolvedX / resolvedY (feature 021)", () => {
     expect(enemy.resolvedY).toBe(31)
   })
 })
+
+// Feature 028 T016 (research R5): Toxic Pool's poison memory starts at zero for every spawn.
+describe("Enemy.poisonedUntilMs (feature 028)", () => {
+  it("is 0 after spawn, also when the pooled enemy was poisoned before", () => {
+    const { enemy } = makeEnemy(100)
+    expect(enemy.poisonedUntilMs).toBe(0)
+
+    enemy.poisonedUntilMs = 4_000
+    enemy.spawn({
+      archetypeId: "grunt",
+      x: 0,
+      y: 0,
+      hp: 10,
+      damage: 1,
+      moveSpeed: SPEED,
+      xpValue: 1,
+      goldValue: 1,
+    })
+
+    expect(enemy.poisonedUntilMs).toBe(0)
+  })
+})
+
+// Feature 028 T034 (data-model section 5 Revision 1): Golden Ward's per-spark and band hit times (revision 4).
+describe("Enemy.wardHitMs (feature 028)", () => {
+  it("holds 6 slots (5 sparks and the band), all -Infinity after spawn, also when the pooled enemy was hit before", () => {
+    const { enemy } = makeEnemy(100)
+    expect(enemy.wardHitMs).toBeInstanceOf(Float64Array)
+    expect(enemy.wardHitMs).toHaveLength(6)
+
+    enemy.wardHitMs[0] = 1_000
+    enemy.wardHitMs[5] = 2_000
+    enemy.spawn({
+      archetypeId: "grunt",
+      x: 0,
+      y: 0,
+      hp: 10,
+      damage: 1,
+      moveSpeed: SPEED,
+      xpValue: 1,
+      goldValue: 1,
+    })
+
+    expect(Array.from(enemy.wardHitMs)).toEqual(Array(6).fill(Number.NEGATIVE_INFINITY))
+  })
+})

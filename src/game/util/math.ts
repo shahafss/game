@@ -54,6 +54,12 @@ interface TargetLike {
   readonly sprite: Point2
 }
 
+/**
+ * Minimal duck-typed shape satisfied by both Enemy and Boss. Keeps the attack systems decoupled
+ * from the concrete entity types.
+ */
+export type Targetable = TargetLike
+
 const isTargetAlive = (candidate: TargetLike): boolean => candidate.alive
 const targetPosition = (candidate: TargetLike): Point2 => candidate.sprite
 
@@ -75,4 +81,48 @@ export const nearestTarget = <T extends TargetLike>(
   return distanceSquared(origin, nearestBoss.sprite) < distanceSquared(origin, nearestEnemy.sprite)
     ? nearestBoss
     : nearestEnemy
+}
+
+/**
+ * Nearest alive target within range that is not in `excluded` (the sprites a projectile already
+ * hit), across regular enemies and bosses. Ties go to the regular enemy, as in nearestTarget.
+ * Allocation-free: no closures or arrays are created per call.
+ */
+export const nearestUnhitTarget = <T extends TargetLike>(
+  origin: Point2,
+  enemies: readonly T[],
+  bosses: readonly T[],
+  maxDistSq: number,
+  excluded: ReadonlySet<unknown>
+): T | null => {
+  const nearestEnemy = nearestUnexcluded(origin, enemies, maxDistSq, excluded)
+  const nearestBoss = nearestUnexcluded(origin, bosses, maxDistSq, excluded)
+  if (!nearestEnemy) return nearestBoss
+  if (!nearestBoss) return nearestEnemy
+  return distanceSquared(origin, nearestBoss.sprite) < distanceSquared(origin, nearestEnemy.sprite)
+    ? nearestBoss
+    : nearestEnemy
+}
+
+const nearestUnexcluded = <T extends TargetLike>(
+  origin: Point2,
+  candidates: readonly T[],
+  maxDistSq: number,
+  excluded: ReadonlySet<unknown>
+): T | null => {
+  let best: T | null = null
+  let bestDistSq = maxDistSq
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i]
+    if (!candidate.alive) continue
+    if (excluded.has(candidate.sprite)) continue
+    const dx = candidate.sprite.x - origin.x
+    const dy = candidate.sprite.y - origin.y
+    const distSq = dx * dx + dy * dy
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq
+      best = candidate
+    }
+  }
+  return best
 }

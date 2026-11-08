@@ -33,7 +33,7 @@ export const fireBolt = (
   y: number,
   targetX: number,
   targetY: number,
-  damage: number,
+  damage: number
 ): number => {
   for (let slot = 0; slot < buffers.capacity; slot++) {
     if (buffers.alive[slot] === 1) continue
@@ -61,7 +61,7 @@ export const stepBolts = (
   deltaMs: number,
   heroX: number,
   heroY: number,
-  hitRadius: number,
+  hitRadius: number
 ): number => {
   const deltaSeconds = deltaMs / 1000
   const hitRadiusSq = hitRadius * hitRadius

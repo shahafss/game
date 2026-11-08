@@ -16,7 +16,7 @@ import { shieldBlocks } from "@/data/enemyBehaviour.rules"
 import { arrowTouchesCircle } from "@/data/arrowHitbox.rules"
 import type { EnemyAbility } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
-import { CombatSystem } from "@/game/systems/CombatSystem"
+import { ActiveSkillSystem } from "@/game/systems/ActiveSkillSystem"
 import { ELITE_SCALE_MULTIPLIER, StageDirector } from "@/game/systems/StageDirector"
 import {
   ENEMY_POOL_CAPACITY,
@@ -29,6 +29,7 @@ import { XpSystem } from "@/game/systems/XpSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
+import { SkillChestSystem } from "@/game/systems/SkillChestSystem"
 import { HitEffects } from "@/game/systems/HitEffects"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
@@ -43,6 +44,9 @@ import type { BridgeEventMap } from "@/types/events"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { StageLookSystem } from "@/game/systems/StageLookSystem"
 import { goldForKill } from "@/data/loot.rules"
+import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
+import { stageXpScale } from "@/data/runLevel.rules"
+import type { Rng } from "@/data/rng"
 import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
 import { FALLBACK_LOOK, resolveStageLook } from "@/data/stageLayout.rules"
 import { ARENA_RADIUS_PX, bossSpawnPoint } from "@/data/arena.rules"
@@ -78,6 +82,7 @@ import {
 
 // ─── Effects art (feature 018): the atlas URLs, resolved by Vite at build time ──
 import { EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS } from "@/game/effects/effectAssets"
+import { SKILLS_ATLAS_KEY, SKILLS_ATLAS_URLS } from "@/game/effects/skillAssets"
 import {
   STAGE_ART_URLS,
   stageEdgeKey,
@@ -123,6 +128,16 @@ const WORLD_MAX = WORLD_MAX_PX
 const WORLD_SIZE = WORLD_SIZE_PX
 /** The input of the dying hero: none (the Died clip plays in place). */
 const NO_MOVEMENT = Object.freeze({ x: 0, y: 0 })
+
+/**
+ * True when a shieldbearer's front arc faces the projectile's flight (feature 016, FR-007). Only
+ * the test: the caller decides what a block does. Reads the body velocity, so it allocates nothing.
+ */
+const projectileBlockedByShield = (projectile: Projectile, enemy: Enemy): boolean => {
+  if (enemy.traits.behaviour !== "shield") return false
+  const body = projectile.sprite.body as Phaser.Physics.Arcade.Body
+  return shieldBlocks(enemy.shieldFacingRad, body.velocity.x, body.velocity.y)
+}
 
 const PARTICLE_TEXTURE_KEY = "fx_particle"
 const GLOW_TEXTURE_KEY = "glow_mask"
@@ -194,11 +209,13 @@ export class RunScene extends Phaser.Scene {
   private bolts!: EnemyBoltSystem
   private abilities!: EnemyAbilitySystem
   private projectiles!: ProjectilePool
-  private combat!: CombatSystem
+  private activeSkills!: ActiveSkillSystem
   private stageDir!: StageDirector
   private arena!: ArenaSystem
   private xpSystem!: XpSystem
   private levelUpDir!: LevelUpDirector
+  /** The boss skill chests on the ground (feature 028); built after the director. */
+  private skillChests!: SkillChestSystem
   /** Why the scene is paused: player, level-up offer, lost connection (research R9). */
   private pauseReasons!: PauseReasons
   private bossDir!: BossDirector
@@ -311,6 +328,11 @@ export class RunScene extends Phaser.Scene {
     // Effects art: the staff's lightning frames (feature 018)
     if (!this.textures.exists(EFFECTS_ATLAS_KEY)) {
       this.load.atlas(EFFECTS_ATLAS_KEY, EFFECTS_ATLAS_URLS.image, EFFECTS_ATLAS_URLS.json)
+    }
+
+    // Skills art: the in-run skills' projectiles and effects (feature 028)
+    if (!this.textures.exists(SKILLS_ATLAS_KEY)) {
+      this.load.atlas(SKILLS_ATLAS_KEY, SKILLS_ATLAS_URLS.image, SKILLS_ATLAS_URLS.json)
     }
 
     // Loot art: the item, stone and scroll pictures of the ground drops (feature 025)
@@ -537,42 +559,8 @@ export class RunScene extends Phaser.Scene {
     this.enemies.setHitListener(this.hitEffects.listener)
     this.bossDir.setHitListener(this.hitEffects.listener)
 
-    this.combat = new CombatSystem({
-      player: this.player,
-      enemies: this.enemies,
-      projectiles: this.projectiles,
-      bosses: this.bossDir,
-      random: streams.combat,
-    })
-
-    // When resuming, seed the LevelUpDirector with the saved skill progression
-    // and pending offer so the HUD and any in-flight level-up modal are correct
-    // from frame 1 without a second restoreState() call in beginRun().
-    const resumeInitState = this.currentResumeSnapshot
-      ? {
-          level: this.currentResumeSnapshot.currentLevel,
-          xp: this.currentResumeSnapshot.currentXp,
-          upgrades: this.currentResumeSnapshot.activeUpgrades,
-          pendingChoiceKeys: this.currentResumeSnapshot.pendingLevelUpChoices,
-        }
-      : undefined
-
-    this.pauseReasons = this.createPauseReasons()
-    this.levelUpDir = new LevelUpDirector(
-      this,
-      this.player,
-      this.combat,
-      streams.levelup,
-      // Nothing to do before resuming: PauseReasons.onTransition already resets the inputs.
-      () => undefined,
-      resumeInitState,
-      // Snapshot immediately whenever a level-up triggers so the pending offer
-      // is persisted before the scene pauses for the card selection UI.
-      () => {
-        this.saveHeartbeatSnapshot()
-      },
-      this.pauseReasons
-    )
+    this.createSkillProgression(streams)
+    this.skillChests = new SkillChestSystem(this, this.player, this.levelUpDir)
     this.xpSystem = new XpSystem(this, this.player, this.levelUpDir, GEM_POOL_CAPACITY)
 
     this.arena = new ArenaSystem(this, {
@@ -643,8 +631,8 @@ export class RunScene extends Phaser.Scene {
     this.wireSpaceKey()
 
     // Apply the loadout's stats ONLY while waiting for start. Gear cannot change during a run,
-    // but Vue re-sends the loadout after every mid-run save and loot grant, and re-applying the
-    // stats then would reset the run bonuses (addRunBonus/addRunMultiplier are cumulative).
+    // but Vue re-sends the loadout after every mid-run save and loot grant; those re-sends carry
+    // nothing new, so they are ignored once the run has started.
     const unsubLoadout = phaserBridge.on("cmd:sync-loadout", (updatedLoadout) => {
       if (this.waitingForStart && !this.currentResumeSnapshot) {
         this.player.applyStats(updatedLoadout.stats)
@@ -734,6 +722,7 @@ export class RunScene extends Phaser.Scene {
         xpSystem: this.xpSystem,
         gearDrops: this.gearDrops,
         bossDir: this.bossDir,
+        skillChest: this.skillChests,
       })
 
       // After the loot is back, so the collector finds the final boss's chest.
@@ -962,6 +951,7 @@ export class RunScene extends Phaser.Scene {
       xpSystem: this.xpSystem,
       gearDrops: this.gearDrops,
       bossDir: this.bossDir,
+      skillChests: this.skillChests,
       ledger: this.ledger,
       runRandom: this.runRandom,
     })
@@ -1173,13 +1163,14 @@ export class RunScene extends Phaser.Scene {
    *   1. Apply input → player movement.
    *   2. Drive enemy tracking + hit-flash decay.
    *   3. Advance projectile lifetimes.
-   *   4. Tick combat (auto-fire nearest).
+   *   4. Tick the basic attack and the active skills.
    *   5. Tick XP gem magnet + collect.
    *   6. Tick gear drop magnet + collect.
-   *   7. Tick BossDirector (boss tracking, chest proximity opening).
-   *   8. Tick the stage director (clock, regular stream, boss phases) and the arena wall.
-   *   9. Emit throttled UI events.
-   *  10. Check player death → end run.
+   *   7. Tick the skill chests (proximity opening; main update only).
+   *   8. Tick BossDirector (boss tracking, chest proximity opening).
+   *   9. Tick the stage director (clock, regular stream, boss phases) and the arena wall.
+   *  10. Emit throttled UI events.
+   *  11. Check player death → end run.
    */
   update(_time: number, delta: number): void {
     if (this.dyingRemainingMs > 0) {
@@ -1226,9 +1217,11 @@ export class RunScene extends Phaser.Scene {
     this.hitSparks?.update(effectiveDelta)
     this.swordSlashes?.update(effectiveDelta)
     this.basicAttack?.update(effectiveDelta)
-    this.combat.update(effectiveDelta)
+    this.activeSkills.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
     this.gearDrops.update(effectiveDelta)
+    // Main update only: never in the victory-collect or dying loops (a chest opens a screen).
+    this.skillChests.update()
     this.groundTooltip?.update()
     this.bossDir.update(effectiveDelta)
     this.arena.constrain(this.player, this.bossDir.allBosses)
@@ -1406,6 +1399,18 @@ export class RunScene extends Phaser.Scene {
     // Copied before the hit: a releasing hit may reset the projectile (feature 019, hit sparks).
     const flightX = projectile.dirX
     const flightY = projectile.dirY
+    // Feature 028: an active skill's projectile is resolved by its skill (damage, number, kills);
+    // the shield test only says whether a shieldbearer's front arc stopped it.
+    if (projectile.activeSkill) {
+      this.resolveActiveProjectileHit(
+        projectile,
+        enemy,
+        enemySprite,
+        false,
+        projectileBlockedByShield(projectile, enemy)
+      )
+      return
+    }
     // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill.
     if (this.blockWithShield(projectile, enemy)) return
 
@@ -1439,6 +1444,10 @@ export class RunScene extends Phaser.Scene {
       isArrow &&
       !this.arrowTouchesBody(projectile, bossSprite.body as Phaser.Physics.Arcade.Body)
     ) {
+      return
+    }
+    if (projectile.activeSkill) {
+      this.resolveActiveProjectileHit(projectile, boss, bossSprite, true, false)
       return
     }
     // Copied before the hit: a releasing hit may reset the projectile (feature 019, hit sparks).
@@ -1486,14 +1495,32 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
+   * Feature 028 (contracts/active-skills.md "Projectile seam"): the skill that fired the projectile
+   * resolves the hit and its return value decides the release. A blocked hit does no damage and is
+   * not recorded in `hitSprites`; it still sparks, and the skill may react (a fireball explodes).
+   * The spark is played before the release, while the projectile still has its position.
+   */
+  private resolveActiveProjectileHit(
+    projectile: Projectile,
+    target: Enemy | Boss,
+    targetSprite: Phaser.Physics.Arcade.Sprite,
+    isBoss: boolean,
+    blocked: boolean
+  ): void {
+    if (!blocked) projectile.hitSprites.add(targetSprite)
+    const release = this.activeSkills.resolveProjectileHit(projectile, target, isBoss, blocked)
+    if (blocked) this.abilities.playBlockSpark(projectile.sprite.x, projectile.sprite.y)
+    // A blocked projectile is always released (a blocked fireball exploded in the skill first).
+    if (release || blocked) this.projectiles.release(projectile)
+  }
+
+  /**
    * True when a shieldbearer's front arc stops the projectile (feature 016, FR-007): the
    * projectile is released even when it pierces, with a spark. Reads the body velocity, so it
    * allocates nothing.
    */
   private blockWithShield(projectile: Projectile, enemy: Enemy): boolean {
-    if (enemy.traits.behaviour !== "shield") return false
-    const body = projectile.sprite.body as Phaser.Physics.Arcade.Body
-    if (!shieldBlocks(enemy.shieldFacingRad, body.velocity.x, body.velocity.y)) return false
+    if (!projectileBlockedByShield(projectile, enemy)) return false
     this.abilities.playBlockSpark(projectile.sprite.x, projectile.sprite.y)
     this.projectiles.release(projectile)
     return true
@@ -1613,6 +1640,7 @@ export class RunScene extends Phaser.Scene {
     this.deathEmitter.explode(6, x, y)
     const stageTimeMs = this.stageDir.stageTimeMs
     this.kills += 1
+    this.activeSkills.onEnemyKilled(enemy)
     if (import.meta.env.DEV) {
       this.devCombat?.recordKill(enemy.archetypeId, stageTimeMs, enemy.firstHitStageMs)
     }
@@ -1655,6 +1683,10 @@ export class RunScene extends Phaser.Scene {
     // BossDirector fires the death burst and drops a chest named after the time the boss died at
     this.bossDir.setStageTime(stageTimeMs)
     this.bossDir.onBossKilled(boss, x, y)
+    // Read before notifyBossKilled() below moves the clock on: which boss this was (1..3). The
+    // first and second drop a skill chest next to the loot chest (FR-020).
+    const bossIndex = this.stageDir.bossIndex as 1 | 2 | 3
+    this.skillChests.dropForBoss(bossIndex, x, y)
     // Spawn XP gems at the boss's death position
     this.xpSystem.spawnGem(x, y, xp)
     this.runGold += goldForKill(goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
@@ -1702,6 +1734,9 @@ export class RunScene extends Phaser.Scene {
     this.basicAttack?.disable()
     // Arrow Storm's arrows in flight would otherwise freeze on screen.
     this.projectiles.releaseAll()
+    this.activeSkills.clear()
+    // A skill chest still on the ground is dropped with the run (it carries no server claim).
+    this.skillChests.clear()
     // Clears the active skill: tears down an open blink so timeScale returns to 1, and stops a Storm in flight
     // (feature 027; safe to call again, shutdown() destroys it).
     this.specialSkills.clear()
@@ -1765,6 +1800,8 @@ export class RunScene extends Phaser.Scene {
     // run:ended), so its handler and aura go and the time scale returns to 1, as at the victory.
     // This comes before playDied, which ends any skill clip. Safe to call again in shutdown().
     this.specialSkills.clear()
+    this.activeSkills.clear()
+    this.skillChests.clear()
 
     if (died) {
       // The scene stays running for the Died clip; update() advances only the hero and pauses the
@@ -1954,6 +1991,81 @@ export class RunScene extends Phaser.Scene {
     this.specialSkills.setCooldownReduction(effects.skillCooldownReduction)
   }
 
+  /**
+   * Feature 028: builds the active skill system and the LevelUpDirector that drives it. The
+   * system's cooldown factor is the director's cached Focus factor, read through `this.levelUpDir`
+   * because the director is built second. The director gets the XP scale of this run's stage and
+   * difficulty (T015), a gold callback for the Gold Purse fallback and a heal callback so the HP bar
+   * follows a Recovery pick at once.
+   */
+  private createSkillProgression(streams: { combat: Rng; levelup: Rng }): void {
+    this.activeSkills = new ActiveSkillSystem({
+      scene: this,
+      player: this.player,
+      enemies: this.enemies,
+      bosses: this.bossDir,
+      projectiles: this.projectiles,
+      random: streams.combat,
+      callbacks: {
+        onEnemyKilled: (enemy) => this.onEnemyKilled(enemy),
+        onBossKilled: (boss) => this.onBossKilled(boss),
+        onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
+      },
+      getCooldownFactor: () => this.levelUpDir.cooldownFactor,
+    })
+    // An active projectile that runs out (range end, boomerang caught) tells its skill first.
+    this.projectiles.setExpiredListener((projectile) =>
+      this.activeSkills.onProjectileExpired(projectile)
+    )
+
+    // When resuming, seed the LevelUpDirector with the saved skill progression and pending offer
+    // so the HUD and any in-flight level-up modal are correct from frame 1. The constructor's
+    // `initialState` does the restore; there is no separate restore call.
+    const resumeInitState = this.currentResumeSnapshot
+      ? {
+          level: this.currentResumeSnapshot.currentLevel,
+          xp: this.currentResumeSnapshot.currentXp,
+          upgrades: this.currentResumeSnapshot.activeUpgrades,
+          pendingChoiceKeys: this.currentResumeSnapshot.pendingLevelUpChoices,
+        }
+      : undefined
+
+    this.pauseReasons = this.createPauseReasons()
+    this.levelUpDir = new LevelUpDirector(
+      this,
+      this.player,
+      this.activeSkills,
+      streams.levelup,
+      stageXpScale(this.stageNumber, this.currentDifficulty),
+      () => this.grantFallbackGold(),
+      // The pick runs while the scene is paused, so the HUD is told now, not on the next tick.
+      () => this.emitHpNow(),
+      // Nothing to do before resuming: PauseReasons.onTransition already resets the inputs.
+      () => undefined,
+      resumeInitState,
+      // Snapshot immediately when a level-up offer is built (so the pending offer is persisted
+      // before the scene pauses) and when a skill chest applies its upgrades (so a resume
+      // cannot lose them or apply them twice).
+      () => {
+        this.saveHeartbeatSnapshot()
+      },
+      this.pauseReasons
+    )
+  }
+
+  /**
+   * The Gold Purse fallback: the base amount goes through the same time scale and gold bonus as a
+   * kill, once. It counts as run gold, so it is part of the reported `killGold`.
+   */
+  private grantFallbackGold(): void {
+    this.runGold += goldForKill(
+      FALLBACK_GOLD_BASE,
+      this.stageNumber,
+      this.stageDir.stageTimeMs,
+      this.goldBonus
+    )
+  }
+
   private emitHpNow(): void {
     phaserBridge.emit("run:hp-changed", {
       hp: this.player.hp,
@@ -2069,6 +2181,7 @@ export class RunScene extends Phaser.Scene {
     this.xpSystem.setObstacles(field)
     this.bossDir.setObstacles(field)
     this.gearDrops.setObstacles(field)
+    this.skillChests.setObstacles(field)
     const onObstaclesReturned = (): void => this.pushLootOutOfObstacles()
     this.arena.setObstacleLink(this.stageLook?.arenaLink ?? null, onObstaclesReturned)
     if (field === null) return
@@ -2080,6 +2193,7 @@ export class RunScene extends Phaser.Scene {
       this.xpSystem?.setObstacles(null)
       this.bossDir?.setObstacles(null)
       this.gearDrops?.setObstacles(null)
+      this.skillChests?.setObstacles(null)
       this.arena?.setObstacleLink(null, onObstaclesReturned)
     })
   }
@@ -2092,6 +2206,7 @@ export class RunScene extends Phaser.Scene {
     this.xpSystem.resolveObstacles()
     this.bossDir.resolveObstacles()
     this.gearDrops.resolveObstacles()
+    this.skillChests.resolveObstacles()
   }
 
   /**
@@ -2184,6 +2299,8 @@ export class RunScene extends Phaser.Scene {
     this.bolts?.clearAll()
     this.abilities?.clear()
     this.projectiles?.releaseAll()
+    this.activeSkills?.clear()
+    this.skillChests?.clear()
     this.xpSystem?.releaseAll()
     this.bossDir?.releaseAll()
     this.gearDrops?.releaseAll()

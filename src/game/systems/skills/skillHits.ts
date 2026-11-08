@@ -4,7 +4,7 @@ import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Rng } from "@/data/rng"
-import { isInsideRadius, skillHitDamage } from "@/data/specialSkills.rules"
+import { isInsideEllipse, skillHitDamage } from "@/data/specialSkills.rules"
 
 /** What a skill reports to the scene (feature 027, contracts/special-skills.md). */
 export interface SkillCallbacks {
@@ -24,6 +24,11 @@ export interface AreaHit {
   centreY: number
   radius: number
   multiplier: number
+  /**
+   * Optional squash of the hit area: its y radius is `radius * yScale` (a flat ellipse, the Toxic
+   * Pool puddle). Default 1 = the circle every other area hit uses.
+   */
+  yScale?: number
   /** Push speed, px/s; 0 = none. Applies to regular enemies only (FR-004). */
   knockback: number
   /**
@@ -65,6 +70,7 @@ export class SkillHits {
 
   hitArea(hit: AreaHit): void {
     const { centreX, centreY, radius, multiplier, knockback, hitEnemies, hitBosses } = hit
+    const yScale = hit.yScale ?? 1
     const player = this.player
 
     const allEnemies = this.enemies.all
@@ -74,7 +80,7 @@ export class SkillHits {
       if (hitEnemies?.has(enemy)) continue
       const dx = enemy.sprite.x - centreX
       const dy = enemy.sprite.y - centreY
-      if (!isInsideRadius(dx, dy, radius)) continue
+      if (!isInsideEllipse(dx, dy, radius, yScale)) continue
       hitEnemies?.add(enemy)
 
       const isCrit = this.random() < player.critChance
@@ -93,7 +99,8 @@ export class SkillHits {
       const boss = allBosses[i]
       if (!boss.alive) continue
       if (hitBosses?.has(boss)) continue
-      if (!isInsideRadius(boss.sprite.x - centreX, boss.sprite.y - centreY, radius)) continue
+      if (!isInsideEllipse(boss.sprite.x - centreX, boss.sprite.y - centreY, radius, yScale))
+        continue
       hitBosses?.add(boss)
 
       const isCrit = this.random() < player.critChance

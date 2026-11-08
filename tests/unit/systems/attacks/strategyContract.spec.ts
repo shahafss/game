@@ -28,7 +28,6 @@ const makeMinimalCtx = () => {
   const player = {
     ...createPlayerStub(),
     container: { scaleX: 1 },
-    addRunBonus: vi.fn(),
     def: 0, moveSpeed: 200, maxHp: 100, pickupRadius: 80,
   }
   const enemyPool = createEnemyPoolStub([])

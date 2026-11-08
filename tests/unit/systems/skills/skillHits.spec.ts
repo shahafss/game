@@ -94,6 +94,41 @@ describe("SkillHits.hitArea targets", () => {
   })
 })
 
+describe("SkillHits.hitArea yScale (flat ellipse)", () => {
+  it("with yScale 0.42 hits beside the centre but not above it, enemies and bosses alike", () => {
+    const beside = makeTarget(90, 0)
+    const above = makeTarget(0, -90)
+    const bossBeside = makeTarget(-90, 10)
+    const bossAbove = makeTarget(10, 90)
+    const { hits } = build([beside, above], [bossBeside, bossAbove])
+
+    hits.hitArea(makeHit({ yScale: 0.42 }))
+
+    expect(beside.applyDamage).toHaveBeenCalledTimes(1)
+    expect(above.applyDamage).not.toHaveBeenCalled()
+    expect(bossBeside.applyDamage).toHaveBeenCalledTimes(1)
+    expect(bossAbove.applyDamage).not.toHaveBeenCalled()
+  })
+
+  it("without yScale (or with 1) the area stays a circle, as for Cleave and Fireball", () => {
+    const rolls = [0.99, 0.99, 0.99, 0.99, 0.99, 0.99]
+    for (const overrides of [{}, { yScale: 1 }]) {
+      const above = makeTarget(0, -90)
+      const diagonal = makeTarget(70, 70)
+      const outside = makeTarget(0, 101)
+      const boss = makeTarget(0, 99)
+      const { hits } = build([above, diagonal, outside], [boss], rolls)
+
+      hits.hitArea(makeHit(overrides))
+
+      expect(above.applyDamage).toHaveBeenCalledTimes(1)
+      expect(diagonal.applyDamage).toHaveBeenCalledTimes(1)
+      expect(outside.applyDamage).not.toHaveBeenCalled()
+      expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    }
+  })
+})
+
 describe("SkillHits.hitArea damage and crits", () => {
   it("deals skillHitDamage(atk, multiplier, crit, critDmg)", () => {
     const plain = makeTarget(10, 0)

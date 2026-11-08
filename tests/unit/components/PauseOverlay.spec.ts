@@ -9,7 +9,7 @@ import { phaserBridge } from "@/game/PhaserBridge"
 import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
-import { SKILL_CATALOG } from "@/data/skills.catalog"
+import { getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { toStageId, toItemId } from "@/types/ids"
 import type { Item } from "@/types/item"
 import type { MidRunSnapshot } from "@/types/save"
@@ -200,25 +200,55 @@ describe("PauseOverlay materials collected", () => {
   })
 })
 
+// Feature 028 (T014): one chip per skill (a second pick of the same key adds none), no chip for a
+// fallback card, and the chip shows the definition's `description`.
 describe("PauseOverlay skills acquired", () => {
-  const skillKeys = SKILL_CATALOG.map((card) => card.cardKey)
+  const skillText = (cardKey: string): { title: string; description: string } => {
+    const definition = getSkillDefinitionByKey(cardKey)
+    if (!definition) throw new Error(`unknown skill ${cardKey}`)
+    return definition
+  }
 
-  it("shows skills picked during the run", async () => {
+  it("shows skills picked during the run, with the definition's description", async () => {
     mountedWrapper = mount(PauseOverlay)
-    phaserBridge.emit("run:levelup-applied", { cardKey: skillKeys[0] })
+    phaserBridge.emit("run:levelup-applied", { cardKey: "fireball" })
     phaserBridge.emit("run:paused", {})
     await nextTick()
 
-    expect(mountedWrapper.text()).toContain(SKILL_CATALOG[0].title)
+    expect(mountedWrapper.text()).toContain(skillText("fireball").title)
+    expect(mountedWrapper.text()).toContain(skillText("fireball").description)
   })
 
-  it("shows skills restored on resume", async () => {
+  it("shows skills restored on resume, with the definition's description", async () => {
     mountedWrapper = mount(PauseOverlay)
-    phaserBridge.emit("run:skills-restored", { cardKeys: [skillKeys[1]] })
+    phaserBridge.emit("run:skills-restored", { cardKeys: ["might", "might", "twin_fang"] })
     phaserBridge.emit("run:paused", {})
     await nextTick()
 
-    expect(mountedWrapper.text()).toContain(SKILL_CATALOG[1].title)
+    expect(mountedWrapper.text()).toContain(skillText("might").description)
+    expect(mountedWrapper.text()).toContain(skillText("twin_fang").title)
+  })
+
+  it("adds no second chip when the same key is picked again", async () => {
+    mountedWrapper = mount(PauseOverlay)
+    phaserBridge.emit("run:levelup-applied", { cardKey: "might" })
+    phaserBridge.emit("run:levelup-applied", { cardKey: "might" })
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+
+    expect(mountedWrapper.text().split(skillText("might").description)).toHaveLength(2)
+  })
+
+  it("adds no chip for a fallback key, live or restored", async () => {
+    mountedWrapper = mount(PauseOverlay)
+    phaserBridge.emit("run:levelup-applied", { cardKey: "fallback_heal" })
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+    expect(mountedWrapper.text()).toContain("No skills yet")
+
+    phaserBridge.emit("run:skills-restored", { cardKeys: ["fallback_gold"] })
+    await nextTick()
+    expect(mountedWrapper.text()).toContain("No skills yet")
   })
 })
 

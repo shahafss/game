@@ -8,14 +8,33 @@
 export interface EffectDefinition {
   // Unique; the frame name prefix in the atlas
   key: string
-  // Pack folder name under the packs dir
+  // Pack folder name under the packs dir; "" when the files sit directly in the packs dir
   packFolder: string
-  // Folder inside the pack
+  // Folder inside the pack; "" for none
   frameDir: string
   // Ordered file names, at least one
   frames: string[]
   // Uniform build scale, greater than 0
   scale: number
+  // Feature 028 revision 1: the source has a painted light checkerboard instead of alpha; the
+  // build flood-fills it into transparency (scripts/effect-art/cutout.ts)
+  cutoutCheckerboard?: {
+    // Extra fill starts as shares of the image size (0-1), e.g. the centre of an enclosed hole
+    seeds?: { x: number; y: number }[]
+  }
+  // Feature 028 revision 1: recolour by rotating the hue (degrees), see HueRotateOptions
+  hueRotate?: {
+    degrees: number
+    saturationScale?: number
+    lightnessLift?: number
+    // Revision 2: multiplies the lightness of every pixel (greys too) after the lift
+    lightnessScale?: number
+  }
+  // Revision 2: keeps the alpha inside `keepFraction` x the trimmed image's half-size around its
+  // centre, feathered over `featherPx` source px (removes a round orb's bright rim)
+  radialMask?: { keepFraction: number; featherPx?: number }
+  // Revision 2: a coloured, blurred dilation of the alpha drawn under the image (source px)
+  outerGlow?: { color: string; radiusPx: number; alpha: number }
 }
 
 export const EFFECTS: EffectDefinition[] = [
@@ -149,6 +168,152 @@ export const EFFECTS: EffectDefinition[] = [
 
 export const EFFECTS_OUTPUT_DIR = "src/assets/effects"
 
+// Feature 028 (research R11, revision 1): the in-run skills' atlas, a second build target. The pack
+// folders are CraftPix packs, plus Lior's Fantasy RPG Icons Pack for the daggers and two images the
+// user generated with Google Gemini (in the packs dir itself, not in a pack folder).
+const SKILL_FIRE_EARTH_PACK = "craftpix-net-153715-fire-and-earth-magic-sprites-for-top-down-games"
+const SKILL_WIND_LIGHTNING_PACK =
+  "craftpix-net-821246-top-down-wind-and-lightning-magic-effects-pack"
+const SKILL_SLASH_PACK = "craftpix-net-837255-free-magic-slash-effects-asset-pack"
+const SKILL_WATER_FIRE_PACK = "craftpix-net-381552-free-water-and-fire-magic-sprite-vector-pack"
+const SKILL_FLAME_PACK = "craftpix-net-460474-free-flame-effects-sprite-pack"
+const SKILL_ICON_PACK = "Liors Fantasy RPG Icons Pack"
+// The Gemini images sit directly in the packs dir: empty packFolder and frameDir
+const PACKS_DIR_ROOT = ""
+
+const paddedFrames = (prefix: string, count: number): string[] =>
+  Array.from(
+    { length: count },
+    (_unused, index) => `${prefix}${String(index + 1).padStart(2, "0")}.png`
+  )
+
+// Water Ball (cyan, about 190 degrees) recoloured black-purple (about 290) for the Divine Halo ring
+// (revision 3): turned 100 degrees, a little more saturated and much darker, no lift.
+const BLACK_PURPLE_HUE_ROTATE = { degrees: 100, saturationScale: 1.3, lightnessScale: 0.4 }
+
+// Build scales are chosen so every frame is about 1 to 2 times its drawn size in game px
+// (data-model section 5, revision 1): daggers 45-57 px long, wind 72-96 px, fireball 34 px,
+// fire explosion 220 px, typhoon 136 px, halo orb 18 px, toxic up to 110 px (Venom Bloom Mega 180 px),
+// shuriken 28-36 px.
+export const SKILL_EFFECTS: EffectDefinition[] = [
+  {
+    key: "dagger",
+    packFolder: SKILL_ICON_PACK,
+    frameDir: "256x256/Daggers",
+    frames: ["Dagger1.png"],
+    scale: 0.36,
+  },
+  {
+    key: "daggerMega",
+    packFolder: SKILL_ICON_PACK,
+    frameDir: "256x256/Daggers",
+    frames: ["Dagger6.png"],
+    scale: 0.36,
+  },
+  {
+    key: "fireball",
+    packFolder: SKILL_WATER_FIRE_PACK,
+    frameDir: "Fire Spell/PNG",
+    frames: paddedFrames("Fire Spell_Frame_", 8),
+    // Drawn 102 px wide since revision 2 (574 px source frames x 0.25 = 143 px, 1.4 x)
+    scale: 0.25,
+  },
+  {
+    key: "fireExplosion",
+    packFolder: SKILL_FIRE_EARTH_PACK,
+    frameDir: "Fire Explosion/PNG",
+    frames: paddedFrames("Fire Explosion_Frame_", 12),
+    scale: 0.5,
+  },
+  // Revision 3: the Fireball's explosion, flame2 frames 00-13 (14 and 15 are empty). The widest
+  // frame is about 943 px, drawn at most 2 x 85 = 170 px. Scale 0.15, not 0.2, to keep the atlas
+  // within its byte budget
+  {
+    key: "fireballBurst",
+    packFolder: SKILL_FLAME_PACK,
+    frameDir: "flame2/png",
+    frames: Array.from({ length: 14 }, (_unused, index) => `${String(index).padStart(2, "0")}.png`),
+    scale: 0.15,
+  },
+  {
+    key: "meteor",
+    packFolder: SKILL_FIRE_EARTH_PACK,
+    frameDir: "Meteor/PNG",
+    frames: paddedFrames("Meteor_Frame_", 12),
+    // Drawn 180 px long since revision 2 (809 px source frames x 0.3 = 243 px)
+    scale: 0.3,
+  },
+  {
+    key: "shuriken",
+    packFolder: PACKS_DIR_ROOT,
+    frameDir: PACKS_DIR_ROOT,
+    frames: ["Gemini_Generated_Image_2o9xlt2o9xlt2o9x.jpeg"],
+    scale: 0.03,
+    // The star's round hole is enclosed by the outline: seed its centre
+    cutoutCheckerboard: { seeds: [{ x: 0.5, y: 0.5 }] },
+  },
+  {
+    key: "shurikenMega",
+    packFolder: PACKS_DIR_ROOT,
+    frameDir: PACKS_DIR_ROOT,
+    frames: ["Gemini_Generated_Image_evmk2devmk2devmk.jpeg"],
+    scale: 0.03,
+    // The red star's border is checkerboard; the hole in its centre shows it too
+    cutoutCheckerboard: { seeds: [{ x: 0.5, y: 0.5 }] },
+  },
+  {
+    key: "toxic",
+    packFolder: PACKS_DIR_ROOT,
+    frameDir: PACKS_DIR_ROOT,
+    frames: ["Gemini_Generated_Image_rgjaxnrgjaxnrgja.jpeg"],
+    scale: 0.065,
+    cutoutCheckerboard: {},
+  },
+  // Revision 2: the same puddle, darker and more saturated purple, with a green outer glow. The
+  // glow reaches about 4% of the puddle's width (about 2,650 source px, so about 100 source px; the
+  // build pads the image by that radius so the glow is never clipped); the body is drawn 180 px wide.
+  {
+    key: "toxicMega",
+    packFolder: PACKS_DIR_ROOT,
+    frameDir: PACKS_DIR_ROOT,
+    frames: ["Gemini_Generated_Image_rgjaxnrgjaxnrgja.jpeg"],
+    scale: 0.075,
+    cutoutCheckerboard: {},
+    hueRotate: { degrees: 0, saturationScale: 1.3, lightnessScale: 0.3 },
+    outerGlow: { color: "#5cff5c", radiusPx: 100, alpha: 0.85 },
+  },
+  {
+    key: "wind",
+    packFolder: SKILL_SLASH_PACK,
+    frameDir: "Double Wind Slashes/PNG",
+    frames: paddedFrames("Double Wind Slashes_Frame_", 18),
+    scale: 0.22,
+  },
+  {
+    key: "typhoon",
+    packFolder: SKILL_WIND_LIGHTNING_PACK,
+    frameDir: "Typhoon/PNG",
+    frames: paddedFrames("Typhoon_Frame_", 12),
+    scale: 0.25,
+  },
+  {
+    key: "haloOrb",
+    packFolder: SKILL_WATER_FIRE_PACK,
+    frameDir: "Water Ball/PNG",
+    frames: paddedFrames("Water Ball_Frame_", 12),
+    // Drawn 18 px since revision 3 (28 px in revision 2, 0.18 for 44 px before); the mask removes
+    // the bright rim
+    scale: 0.08,
+    hueRotate: BLACK_PURPLE_HUE_ROTATE,
+    radialMask: { keepFraction: 0.8, featherPx: 8 },
+  },
+]
+
+export const SKILLS_OUTPUT_DIR = "src/assets/skills"
+
+// Same counting as the effects budget (WebP + gzipped JSON).
+export const SKILLS_BUDGET_BYTES = 524_288
+
 // WebP bytes + gzipped JSON bytes, counted as the hero budget counts them. Feature 027 doubled it
 // (256 KB to 512 KB) for the three new effects; never raise it again without the user.
 export const EFFECTS_BUDGET_BYTES = 524_288
@@ -165,7 +330,8 @@ export type EffectInputCheck =
 // Pure: `exists` is injected so the check is unit-tested without touching the disk.
 export function checkEffectInputs(
   env: Record<string, string | undefined>,
-  exists: (path: string) => boolean
+  exists: (path: string) => boolean,
+  effects: EffectDefinition[] = EFFECTS
 ): EffectInputCheck {
   const packsDir = env.EFFECT_PACKS_DIR || (env.HOME ? `${env.HOME}/Downloads` : "")
   if (!packsDir) {
@@ -174,17 +340,23 @@ export function checkEffectInputs(
       error: [
         "EFFECT_PACKS_DIR is not set (and HOME is not set, so $HOME/Downloads cannot be used).",
         "Point it at the folder that holds the CraftPix packs:",
-        ...[...new Set(EFFECTS.map((effect) => effect.packFolder))].map((folder) => `  ${folder}/`),
+        ...[...new Set(effects.map((effect) => effect.packFolder).filter(Boolean))].map(
+          (folder) => `  ${folder}/`
+        ),
         "Example: EFFECT_PACKS_DIR=~/Downloads npm run effect-art:build",
       ].join("\n"),
     }
   }
   const problems: string[] = []
   const framePaths: Record<string, string[]> = {}
-  for (const effect of EFFECTS) {
-    const packRoot = `${packsDir}/${effect.packFolder}`
-    framePaths[effect.key] = effect.frames.map((frame) => `${packRoot}/${effect.frameDir}/${frame}`)
-    if (!exists(packRoot)) {
+  for (const effect of effects) {
+    // An empty packFolder / frameDir means the files sit directly in the packs dir
+    const packRoot = effect.packFolder ? `${packsDir}/${effect.packFolder}` : packsDir
+    const frameRoot = effect.frameDir ? `${packRoot}/${effect.frameDir}` : packRoot
+    framePaths[effect.key] = effect.frames.map((frame) => `${frameRoot}/${frame}`)
+    if (!effect.packFolder) {
+      // Single files in the packs dir: only the files themselves are checked
+    } else if (!exists(packRoot)) {
       const message = `Missing pack folder: ${packRoot}`
       // A missing pack folder is reported once, not once per frame or per effect
       if (!problems.includes(message)) problems.push(message)

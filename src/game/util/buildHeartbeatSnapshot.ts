@@ -7,6 +7,7 @@ import type {
   StoneDropKind,
   StoneMaterial,
   RunLootSnapshot,
+  SkillChestLootSnapshot,
 } from "@/types/save"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import { SNAPSHOT_MAX_GEMS, SNAPSHOT_MAX_REGULAR_ENEMIES } from "@/data/crowd.config"
@@ -132,6 +133,11 @@ export interface HeartbeatSnapshotContext {
       ) => void
     ): void
     forEachAliveBoss(cb: (x: number, y: number, hp: number) => void): void
+  }
+
+  /** Skill chests on the ground (feature 028); the one being opened is already gone. */
+  skillChests: {
+    snapshot(): ReadonlyArray<SkillChestLootSnapshot>
   }
 
   ledger: {
@@ -309,6 +315,8 @@ export const buildHeartbeatSnapshot = (
   ctx.bossDir.forEachAliveChest((x, y, chestIndex, stageTimeMs, chestKind) => {
     loot.push({ type: "chest", x, y, chestIndex, stageTimeMs, chestKind })
   })
+
+  for (const chest of ctx.skillChests.snapshot()) loot.push(chest)
 
   const dropIndices = ctx.gearDrops.getDropIndices()
 

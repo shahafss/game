@@ -1,166 +1,292 @@
-import type { Rarity } from "@/types/item"
-import type { SkillEffect } from "@/types/skills"
+import { FALLBACK_HEAL_SHARE } from "@/data/fallbackCards.config"
+import type {
+  ActiveCardDefinition,
+  ActiveSkillId,
+  PassiveCardDefinition,
+  FallbackCardDefinition,
+  SkillDefinition,
+} from "@/types/skills"
 
-export interface SkillCardDefinition {
-  cardKey: string
-  title: string
-  description: string
-  rarity: Rarity
-  weight: number
-  effect: SkillEffect
-  /**
-   * How many times this skill can be picked (levels 1..maxLevel).
-   * Defaults to 1 for one-shot boosts. Weapons are 4 (Mega at level 4).
-   * Stat-boost skills are 3 (each pick re-applies the same bonus).
-   */
-  maxLevel: number
-  /**
-   * Per-level descriptions indexed by level-1.
-   * Index 0 = level 1, index 1 = level 2, etc.
-   * If shorter than maxLevel the last entry is reused.
-   */
-  levelDescriptions: string[]
-}
+// ─── Feature 028: the reworked skills (data-model §1). All numbers are start values. ──────────
 
-export const SKILL_CATALOG: readonly SkillCardDefinition[] = [
-  // ─── Stat-boost skills (maxLevel 3 — each pick stacks the same bonus) ─────
+export const MAX_SKILL_LEVEL = 5
+export const ACTIVE_SLOTS = 6
+export const PASSIVE_SLOTS = 6
+export const OFFER_SIZE = 3
+/** Upgrades a boss skill chest applies. */
+export const CHEST_UPGRADES = 3
 
+const ACTIVE_SKILLS: readonly ActiveCardDefinition[] = [
   {
-    cardKey: "sharper_strikes",
-    title: "Sharper Strikes",
-    description: "+3 attack.",
-    rarity: "common",
-    weight: 60,
-    effect: { kind: "stat-bonus", bonuses: { atk: 3 } },
-    maxLevel: 3,
-    levelDescriptions: ["+3 attack.", "+3 attack (+6 total).", "+3 attack (+9 total)."],
-  },
-  {
-    cardKey: "swift_feet",
-    title: "Swift Feet",
-    description: "+45 move speed.",
-    rarity: "common",
-    weight: 55,
-    effect: { kind: "stat-bonus", bonuses: { moveSpeed: 45 } },
-    maxLevel: 3,
-    levelDescriptions: [
-      "+45 move speed.",
-      "+45 move speed (+90 total).",
-      "+45 move speed (+135 total).",
-    ],
-  },
-  {
-    cardKey: "iron_skin",
-    title: "Iron Skin",
-    description: "+25 max HP, +2 defense.",
-    rarity: "common",
-    weight: 50,
-    effect: { kind: "stat-bonus", bonuses: { hp: 25, def: 2 } },
-    maxLevel: 3,
-    levelDescriptions: [
-      "+25 max HP, +2 defense.",
-      "+25 max HP, +2 defense (+50 max HP, +4 defense total).",
-      "+25 max HP, +2 defense (+75 max HP, +6 defense total).",
-    ],
-  },
-  {
-    cardKey: "rapid_fire",
-    title: "Rapid Fire",
-    description: "+25% attack speed.",
-    rarity: "uncommon",
-    weight: 30,
-    // Applied as a multiplier: attackSpeed *= 1 + 0.25 (see Player.addRunMultiplier)
-    effect: { kind: "stat-multiplier", multipliers: { attackSpeed: 0.25 } },
-    maxLevel: 1,
-    levelDescriptions: ["+25% attack speed."],
-  },
-  {
-    cardKey: "critical_eye",
-    title: "Critical Eye",
-    description: "+5% crit chance.",
-    rarity: "rare",
-    weight: 15,
-    effect: { kind: "stat-bonus", bonuses: { critChance: 0.05 } },
-    maxLevel: 3,
-    levelDescriptions: [
-      "+5% crit chance.",
-      "+5% crit chance (+10% total).",
-      "+5% crit chance (+15% total).",
-    ],
-  },
-  {
-    cardKey: "deadly_strikes",
-    title: "Deadly Strikes",
-    description: "+0.4× crit damage.",
-    rarity: "rare",
-    weight: 15,
-    effect: { kind: "stat-bonus", bonuses: { critDmg: 0.4 } },
-    maxLevel: 3,
-    levelDescriptions: [
-      "+0.4× crit damage.",
-      "+0.4× crit damage (+0.8× total).",
-      "+0.4× crit damage (+1.2× total).",
-    ],
-  },
-  {
-    cardKey: "prismatic_surge",
-    title: "Prismatic Surge",
-    description: "+5 attack, +50 max HP.",
-    rarity: "legendary",
-    weight: 2,
-    effect: { kind: "stat-bonus", bonuses: { atk: 5, hp: 50 } },
-    maxLevel: 1,
-    levelDescriptions: ["+5 attack, +50 max HP."],
-  },
-
-  // ─── Weapon skills (maxLevel 4 — level 4 triggers Mega Evolution) ─────────
-
-  {
+    kind: "active",
     cardKey: "twin_fang",
     title: "Twin Fang",
-    description: "Gain a quick dagger burst — 3 daggers in a spread.",
+    megaName: "Blade Fury",
+    description: "A fast fan of daggers at the nearest enemy.",
+    pairKey: "swift_feet",
     rarity: "epic",
-    weight: 6,
-    effect: { kind: "new-weapon", weaponId: "twin_fang" },
-    maxLevel: 4,
+    weight: 10,
     levelDescriptions: [
-      "Gain a quick dagger burst — 3 daggers in a spread.",
-      "Daggers grow sharper — faster cooldown, more damage.",
-      "4 daggers per burst — wider spread, higher velocity.",
-      "MEGA: 8-dagger 360° storm. Absolute carnage.",
+      "Throw 3 daggers in a fan at the nearest enemy.",
+      "Faster cooldown, more damage.",
+      "5 daggers per throw in a wider fan.",
+      "Faster cooldown, more damage, quicker daggers.",
+      "MEGA Blade Fury: 7 fast daggers that pierce 2 enemies.",
     ],
   },
   {
-    cardKey: "arcane_orb",
-    title: "Arcane Orb",
-    description: "Summon a slow, piercing orb that shreds through all enemies.",
+    kind: "active",
+    cardKey: "fireball",
+    title: "Fireball",
+    megaName: "Meteor Strike",
+    description: "Explodes on its first hit and damages every enemy around it.",
+    pairKey: "might",
     rarity: "epic",
-    weight: 6,
-    effect: { kind: "new-weapon", weaponId: "arcane_orb" },
-    maxLevel: 4,
+    weight: 10,
     levelDescriptions: [
-      "Summon a slow, piercing orb that shreds through all enemies.",
-      "Orb grows larger and deals more damage.",
-      "Two orbs — dual-lane annihilation.",
-      "MEGA: Three massive orbs erupt with arcane fury.",
+      "Hurl a fireball that explodes on impact.",
+      "Faster cooldown, bigger explosion, more damage.",
+      "2 fireballs per cast.",
+      "Faster cooldown, bigger explosion, more damage.",
+      "MEGA Meteor Strike: 4 meteors fall onto the densest crowds.",
     ],
   },
   {
+    kind: "active",
     cardKey: "shuriken",
     title: "Shuriken",
+    megaName: "Storm Star",
     description: "A spinning blade that ricochets between enemies.",
-    rarity: "rare",
-    weight: 8,
-    effect: { kind: "new-weapon", weaponId: "shuriken" },
-    maxLevel: 4,
+    pairKey: "critical_eye",
+    rarity: "epic",
+    weight: 10,
     levelDescriptions: [
-      "A spinning blade that ricochets between enemies.",
-      "Blade bounces faster, pierces one extra enemy.",
-      "Two shuriken fly per throw.",
-      "MEGA: Four shuriken burst in a cardinal cross.",
+      "Throw a shuriken that bounces to 2 more enemies.",
+      "Faster cooldown, one more bounce, more damage.",
+      "2 shuriken per throw.",
+      "Faster cooldown, one more bounce, more damage.",
+      "MEGA Storm Star: 3 stars, 7 bounces, and a split on the last hit.",
     ],
   },
-] as const
+  {
+    kind: "active",
+    cardKey: "toxic_pool",
+    title: "Toxic Pool",
+    megaName: "Venom Bloom",
+    description: "A poison cloud that damages enemies inside it over time.",
+    pairKey: "deadly_strikes",
+    rarity: "epic",
+    weight: 10,
+    levelDescriptions: [
+      "Drop a poison pool on the nearest enemy.",
+      "Faster cooldown, longer pool, more damage.",
+      "2 pools per cast.",
+      "Faster cooldown, wider pools, more damage.",
+      "MEGA Venom Bloom: pools twice as big, and poisoned enemies leave a new pool when they die.",
+    ],
+  },
+  {
+    kind: "active",
+    cardKey: "wind_boomerang",
+    title: "Wind Boomerang",
+    megaName: "Typhoon",
+    description: "A crescent that flies out and comes back, hitting on both passes.",
+    pairKey: "haste",
+    rarity: "epic",
+    weight: 10,
+    levelDescriptions: [
+      "Throw a wind crescent that returns to you.",
+      "Faster cooldown, more damage.",
+      "2 crescents per throw.",
+      "Faster cooldown, more damage.",
+      "MEGA Typhoon: whirlwinds spin out from you and shred all around them.",
+    ],
+  },
+  {
+    kind: "active",
+    cardKey: "golden_ward",
+    title: "Golden Ward",
+    megaName: "Divine Halo",
+    description: "Energy sparks circle you and hit everything they touch.",
+    pairKey: "vitality",
+    rarity: "epic",
+    weight: 10,
+    levelDescriptions: [
+      "2 energy sparks circle you and hit what they touch.",
+      "+1 spark, faster.",
+      "+1 spark, faster.",
+      "+1 spark, faster.",
+      "MEGA Divine Halo: a dark energy ring that hurts all it touches, and its faster sparks hit too.",
+    ],
+  },
+]
 
-export const getSkillDefinition = (cardKey: string): SkillCardDefinition | undefined =>
-  SKILL_CATALOG.find((card) => card.cardKey === cardKey)
+type PassiveSeed = Omit<PassiveCardDefinition, "kind" | "description" | "levelDescriptions">
+
+/** How a passive's number reads: "+6%", "+0.2×" or "−6%". */
+type PassiveNumberStyle = "percent" | "multiplier" | "reduction"
+
+const percentOf = (fraction: number): number => Math.round(fraction * 100)
+
+/** The number of a passive at `level` levels, built from its perLevel (never typed twice). */
+const passiveNumber = (style: PassiveNumberStyle, perLevel: number, level: number): string => {
+  switch (style) {
+    case "percent":
+      return `+${percentOf(perLevel * level)}%`
+    case "multiplier":
+      return `+${(perLevel * level).toFixed(1)}×`
+    case "reduction":
+      return `−${percentOf(perLevel * level)}%`
+  }
+}
+
+/** Five texts: the first names the gain, each later one names the running total too. */
+const passiveTexts = (
+  gain: string,
+  totalOf: (level: number) => string
+): PassiveCardDefinition["levelDescriptions"] => [
+  `${gain}.`,
+  `${gain} (${totalOf(2)} total).`,
+  `${gain} (${totalOf(3)} total).`,
+  `${gain} (${totalOf(4)} total).`,
+  `${gain} (${totalOf(5)} total).`,
+]
+
+/** A passive whose summary, gain and totals are all built from `seed.perLevel`. */
+const passive = (
+  seed: PassiveSeed,
+  noun: string,
+  style: PassiveNumberStyle
+): PassiveCardDefinition => {
+  const gain = `${passiveNumber(style, seed.perLevel, 1)} ${noun}`
+  return {
+    kind: "passive",
+    ...seed,
+    description: `${gain} per level.`,
+    levelDescriptions: passiveTexts(gain, (level) => passiveNumber(style, seed.perLevel, level)),
+  }
+}
+
+const PASSIVE_SKILLS: readonly PassiveCardDefinition[] = [
+  passive(
+    {
+      cardKey: "might",
+      title: "Might",
+      stat: "atk",
+      perLevel: 0.06,
+      pairKey: "fireball",
+      rarity: "common",
+      weight: 10,
+    },
+    "attack",
+    "percent"
+  ),
+  passive(
+    {
+      cardKey: "haste",
+      title: "Haste",
+      stat: "attackSpeed",
+      perLevel: 0.05,
+      pairKey: "wind_boomerang",
+      rarity: "uncommon",
+      weight: 10,
+    },
+    "basic attack speed",
+    "percent"
+  ),
+  passive(
+    {
+      cardKey: "swift_feet",
+      title: "Swift Feet",
+      stat: "moveSpeed",
+      perLevel: 0.06,
+      pairKey: "twin_fang",
+      rarity: "common",
+      weight: 10,
+    },
+    "move speed",
+    "percent"
+  ),
+  passive(
+    {
+      cardKey: "vitality",
+      title: "Vitality",
+      stat: "hp",
+      perLevel: 0.1,
+      pairKey: "golden_ward",
+      rarity: "common",
+      weight: 10,
+    },
+    "max HP",
+    "percent"
+  ),
+  passive(
+    {
+      cardKey: "critical_eye",
+      title: "Critical Eye",
+      stat: "critChance",
+      perLevel: 0.03,
+      pairKey: "shuriken",
+      rarity: "rare",
+      weight: 10,
+    },
+    "crit chance",
+    "percent"
+  ),
+  passive(
+    {
+      cardKey: "deadly_strikes",
+      title: "Deadly Strikes",
+      stat: "critDmg",
+      perLevel: 0.2,
+      pairKey: "toxic_pool",
+      rarity: "rare",
+      weight: 10,
+    },
+    "crit damage",
+    "multiplier"
+  ),
+  passive(
+    {
+      cardKey: "focus",
+      title: "Focus",
+      stat: "activeCooldown",
+      perLevel: 0.06,
+      pairKey: null,
+      rarity: "rare",
+      weight: 8,
+    },
+    "active skill cooldown",
+    "reduction"
+  ),
+]
+
+const FALLBACK_SKILLS: readonly FallbackCardDefinition[] = [
+  {
+    kind: "fallback",
+    cardKey: "fallback_heal",
+    title: "Recovery",
+    description: `Restore ${percentOf(FALLBACK_HEAL_SHARE)}% of your max HP.`,
+    rarity: "common",
+  },
+  {
+    kind: "fallback",
+    cardKey: "fallback_gold",
+    title: "Gold Purse",
+    description: "Gain gold for this run.",
+    rarity: "common",
+  },
+]
+
+export const SKILL_DEFINITIONS: readonly SkillDefinition[] = [
+  ...ACTIVE_SKILLS,
+  ...PASSIVE_SKILLS,
+  ...FALLBACK_SKILLS,
+]
+
+export const getSkillDefinitionByKey = (cardKey: string): SkillDefinition | undefined =>
+  SKILL_DEFINITIONS.find((definition) => definition.cardKey === cardKey)
+
+/** True when `id` is one of the six active skill ids (a guard for ids that come from old data). */
+export const isActiveSkillId = (id: string): id is ActiveSkillId =>
+  SKILL_DEFINITIONS.some((definition) => definition.kind === "active" && definition.cardKey === id)

@@ -1,4 +1,9 @@
-import type { ChestIdentity, GearDropIdentity, LootSnapshot } from "@/types/save"
+import type {
+  ChestIdentity,
+  GearDropIdentity,
+  LootSnapshot,
+  SkillChestLootSnapshot,
+} from "@/types/save"
 import type { Item } from "@/types/item"
 import type { MaterialId } from "@/types/material"
 
@@ -17,6 +22,8 @@ export interface RunLootTargets {
     ): void
   }
   bossDir: { spawnChest(x: number, y: number, identity: ChestIdentity): void }
+  /** Feature 028: the ground skill chests come back through their own system. */
+  skillChest: { restore(chests: ReadonlyArray<SkillChestLootSnapshot>): void }
 }
 
 /**
@@ -28,8 +35,9 @@ export interface RunLootTargets {
  */
 export const hydrateRunLoot = (
   saved: ReadonlyArray<LootSnapshot>,
-  { xpSystem, gearDrops, bossDir }: RunLootTargets
+  { xpSystem, gearDrops, bossDir, skillChest }: RunLootTargets
 ): void => {
+  const skillChests: SkillChestLootSnapshot[] = []
   for (const loot of saved) {
     if (loot.type === "xp") {
       xpSystem.spawnGem(loot.x, loot.y, loot.value)
@@ -67,6 +75,9 @@ export const hydrateRunLoot = (
         stageTimeMs: loot.stageTimeMs,
         chestKind: loot.chestKind,
       })
+    } else if (loot.type === "skillChest") {
+      skillChests.push(loot)
     }
   }
+  if (skillChests.length > 0) skillChest.restore(skillChests)
 }

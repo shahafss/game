@@ -24,10 +24,7 @@ export const spyOnBridge = <K extends BridgeEventKey>(event: K) => {
  * Usage:
  *   const result = await emitAndWait("cmd:pause", {}, "run:paused", 100)
  */
-export const emitAndWait = <
-  Req extends BridgeEventKey,
-  Res extends BridgeEventKey,
->(
+export const emitAndWait = <Req extends BridgeEventKey, Res extends BridgeEventKey>(
   reqEvent: Req,
   reqPayload: BridgeEventMap[Req],
   resEvent: Res,

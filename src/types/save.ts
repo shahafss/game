@@ -120,6 +120,16 @@ export interface SpilledMaterialLootSnapshot {
   y: number
 }
 
+/**
+ * A boss skill chest on the ground (feature 028): no identity, no claim (it grants no server
+ * loot). The chest being opened is never listed, so a resume cannot apply its upgrades twice.
+ */
+export interface SkillChestLootSnapshot {
+  type: "skillChest"
+  x: number
+  y: number
+}
+
 export type LootSnapshot =
   | XpLootSnapshot
   | GearLootSnapshot
@@ -127,6 +137,7 @@ export type LootSnapshot =
   | StoneLootSnapshot
   | ScrollLootSnapshot
   | SpilledMaterialLootSnapshot
+  | SkillChestLootSnapshot
 
 /** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
 export interface RunLootSnapshot {

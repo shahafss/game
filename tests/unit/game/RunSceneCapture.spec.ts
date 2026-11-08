@@ -78,6 +78,7 @@ type KillProbe = {
     stageTimeMs: number
     notifyBossKilled: ReturnType<typeof vi.fn>
     phase: string
+    bossIndex: number
   }
   arena: {
     close: ReturnType<typeof vi.fn>
@@ -92,6 +93,8 @@ type KillProbe = {
   deathEmitter: { explode: ReturnType<typeof vi.fn> }
   xpSystem: { spawnGem: ReturnType<typeof vi.fn> }
   gearDrops: { tryDropFromEnemy: ReturnType<typeof vi.fn> }
+  skillChests: { dropForBoss: ReturnType<typeof vi.fn> } // feature 028
+  activeSkills: { onEnemyKilled: ReturnType<typeof vi.fn> } // feature 028 (T016)
   bossDir: {
     onBossKilled: ReturnType<typeof vi.fn>
     setStageTime: ReturnType<typeof vi.fn>
@@ -109,7 +112,12 @@ const createKillProbe = (goldBonus: number): KillProbe => {
   scene.goldBonus = goldBonus
   scene.runGold = 0
   scene.kills = 0
-  scene.stageDir = { stageTimeMs: STAGE_TIME_MS, notifyBossKilled: vi.fn(), phase: "playing" }
+  scene.stageDir = {
+    stageTimeMs: STAGE_TIME_MS,
+    notifyBossKilled: vi.fn(),
+    phase: "playing",
+    bossIndex: 1,
+  }
   scene.arena = { close: vi.fn(), open: vi.fn(), centreX: 0, centreY: 0 }
   scene.player = { getWorldPosition: () => ({ x: 10, y: 20 }) }
   scene.enemies = { vanishAll: vi.fn() }
@@ -118,6 +126,8 @@ const createKillProbe = (goldBonus: number): KillProbe => {
   scene.deathEmitter = { explode: vi.fn() }
   scene.xpSystem = { spawnGem: vi.fn() }
   scene.gearDrops = { tryDropFromEnemy: vi.fn() }
+  scene.skillChests = { dropForBoss: vi.fn() }
+  scene.activeSkills = { onEnemyKilled: vi.fn() }
   scene.bossDir = {
     onBossKilled: vi.fn(),
     setStageTime: vi.fn(),
@@ -145,6 +155,15 @@ describe("RunScene kill gold", () => {
     scene.onEnemyKilled(enemy)
 
     expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS, 0.4))
+  })
+
+  it("tells the active skills about a regular kill (Venom Bloom, feature 028)", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled(enemy)
+
+    expect(scene.activeSkills.onEnemyKilled).toHaveBeenCalledTimes(1)
+    expect(scene.activeSkills.onEnemyKilled).toHaveBeenCalledWith(enemy)
   })
 
   it("hands the gear drop system the enemy's archetype, position and the stage time", () => {
@@ -380,12 +399,14 @@ describe("RunScene counters at victory", () => {
     }
     stageDir: { stop: ReturnType<typeof vi.fn> }
     arena: { open: ReturnType<typeof vi.fn> }
+    skillChests: { clear: ReturnType<typeof vi.fn> }
     specialSkills: {
       disable: ReturnType<typeof vi.fn>
       clear: ReturnType<typeof vi.fn>
       destroy: ReturnType<typeof vi.fn>
     }
     projectiles: { releaseAll: ReturnType<typeof vi.fn> }
+    activeSkills: { clear: ReturnType<typeof vi.fn> }
     handleVictory: () => void
     updateVictoryCollect: (delta: number) => void
   }
@@ -410,6 +431,8 @@ describe("RunScene counters at victory", () => {
     scene.arena = { open: vi.fn() }
     scene.specialSkills = { disable: vi.fn(), clear: vi.fn(), destroy: vi.fn() } // feature 027
     scene.projectiles = { releaseAll: vi.fn() }
+    scene.activeSkills = { clear: vi.fn() }
+    scene.skillChests = { clear: vi.fn() }
     return scene
   }
 
@@ -431,6 +454,10 @@ describe("RunScene counters at victory", () => {
 
     expect(scene.specialSkills.clear).toHaveBeenCalledTimes(1)
     expect(scene.specialSkills.destroy).not.toHaveBeenCalled()
+    // Feature 028: the active skills are cleared with it.
+    expect(scene.activeSkills.clear).toHaveBeenCalledTimes(1)
+    // A skill chest still on the ground is dropped with the run.
+    expect(scene.skillChests.clear).toHaveBeenCalledTimes(1)
   })
 
   it("keeps the throttled counters ticking during the collection", () => {
@@ -488,7 +515,8 @@ describe("RunScene debug speed", () => {
     lightning: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     hitSparks: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     swordSlashes: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
-    combat: { update: ReturnType<typeof vi.fn> }
+    activeSkills: { update: ReturnType<typeof vi.fn> }
+    skillChests: { update: ReturnType<typeof vi.fn> }
     xpSystem: { update: ReturnType<typeof vi.fn> }
     gearDrops: { update: ReturnType<typeof vi.fn> }
     stageDir: { update: ReturnType<typeof vi.fn> }
@@ -531,7 +559,8 @@ describe("RunScene debug speed", () => {
     scene.abilities = { update: vi.fn() }
     scene.projectiles = { update: vi.fn() }
     scene.basicAttack = { update: vi.fn() }
-    scene.combat = { update: vi.fn() }
+    scene.activeSkills = { update: vi.fn() }
+    scene.skillChests = { update: vi.fn() }
     scene.xpSystem = { update: vi.fn() }
     scene.gearDrops = { update: vi.fn() }
     scene.stageDir = { update: vi.fn() }
@@ -549,7 +578,9 @@ describe("RunScene debug speed", () => {
 
     expect(scene.stageDir.update).toHaveBeenCalledWith(64)
     expect(scene.enemies.update.mock.calls[0][0]).toBe(64)
-    expect(scene.combat.update).toHaveBeenCalledWith(64)
+    expect(scene.activeSkills.update).toHaveBeenCalledWith(64)
+    // Feature 028: the skill chests tick once in the main update.
+    expect(scene.skillChests.update).toHaveBeenCalledTimes(1)
     expect(scene.xpSystem.update).toHaveBeenCalledWith(64)
     expect(scene.specialSkills.update).toHaveBeenCalledWith(64)
     expect(scene.runElapsedMs).toBe(16)
@@ -833,6 +864,24 @@ describe("RunScene boss phase wiring (feature 015)", () => {
       scene.stageDir.notifyBossKilled.mock.invocationCallOrder[0]
     )
   })
+
+  // Feature 028 T023 (FR-020): the boss index is read BEFORE notifyBossKilled() moves the clock on.
+  it("on a boss kill: drops the skill chest of the boss that died, before the clock moves on", () => {
+    const scene = createKillProbe(0)
+    scene.stageDir.bossIndex = 2
+    const boss = { sprite: { x: BOSS_X, y: BOSS_Y }, xpValue: 5, goldValue: 3 }
+    scene.stageDir.notifyBossKilled.mockImplementation(() => {
+      scene.stageDir.bossIndex = 3
+    })
+
+    scene.onBossKilled(boss)
+
+    expect(scene.skillChests.dropForBoss).toHaveBeenCalledTimes(1)
+    expect(scene.skillChests.dropForBoss).toHaveBeenCalledWith(2, BOSS_X, BOSS_Y)
+    expect(scene.skillChests.dropForBoss.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.stageDir.notifyBossKilled.mock.invocationCallOrder[0]
+    )
+  })
 })
 
 // Feature 015 T030 (research R12; FR-040, FR-041; US6 AS1-AS3): a resume restores a boss fight
@@ -973,6 +1022,8 @@ type EndProbe = {
   stageDir: { stageTimeMs: number; bossesKilled: number; stop: ReturnType<typeof vi.fn> }
   physics: { world: { pause: ReturnType<typeof vi.fn> } }
   specialSkills: { disable: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
+  activeSkills: { clear: ReturnType<typeof vi.fn> }
+  skillChests: { clear: ReturnType<typeof vi.fn> }
   basicAttack: { disable: ReturnType<typeof vi.fn> }
   scene: { pause: ReturnType<typeof vi.fn> }
   endRun: (victory: boolean) => void
@@ -992,6 +1043,8 @@ describe("RunScene run end (feature 015)", () => {
     scene.stageDir = { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn() }
     scene.physics = { world: { pause: vi.fn() } }
     scene.specialSkills = { disable: vi.fn(), clear: vi.fn() } // feature 027: every ending clears
+    scene.activeSkills = { clear: vi.fn() } // feature 028: every ending clears the active skills
+    scene.skillChests = { clear: vi.fn() }
     scene.basicAttack = { disable: vi.fn() }
     scene.scene = { pause: vi.fn() }
     return scene
@@ -1005,6 +1058,15 @@ describe("RunScene run end (feature 015)", () => {
     scene.endRun(false)
 
     expect(scene.basicAttack.disable).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 028 T023: a skill chest on the ground is dropped with the run, whatever the ending.
+  it("clears the skill chests when the run ends", () => {
+    const scene = buildEndProbe()
+
+    scene.endRun(false)
+
+    expect(scene.skillChests.clear).toHaveBeenCalledTimes(1)
   })
 
   it("emits run:ended with the stage time, boss kills, kills and the hero XP of the stage time", () => {
@@ -1458,6 +1520,8 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
     arena: { open: ReturnType<typeof vi.fn> }
     specialSkills: { disable: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
     projectiles: { releaseAll: ReturnType<typeof vi.fn> }
+    activeSkills: { clear: ReturnType<typeof vi.fn> }
+    skillChests: { clear: ReturnType<typeof vi.fn> }
     basicAttack: BasicAttackSystem
     handleVictory: () => void
   }
@@ -1487,6 +1551,8 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
     scene.arena = { open: vi.fn() }
     scene.specialSkills = { disable: vi.fn(), clear: vi.fn() } // feature 027: clear, not destroy
     scene.projectiles = { releaseAll: vi.fn() }
+    scene.activeSkills = { clear: vi.fn() }
+    scene.skillChests = { clear: vi.fn() }
     scene.basicAttack = basicAttack
     return { scene, stageScene, projectilePool, basicAttack }
   }
@@ -1547,6 +1613,8 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     gearDrops: { update: ReturnType<typeof vi.fn> }
     bossDir: { update: ReturnType<typeof vi.fn> }
     tickRunCounters: ReturnType<typeof vi.fn>
+    activeSkills?: { clear: ReturnType<typeof vi.fn> }
+    skillChests: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
     update: (time: number, delta: number) => void
     shutdown: () => void
   }
@@ -1570,6 +1638,8 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.gearDrops = { update: vi.fn() }
     scene.bossDir = { update: vi.fn() }
     scene.tickRunCounters = vi.fn()
+    scene.activeSkills = { clear: vi.fn() }
+    scene.skillChests = { update: vi.fn(), clear: vi.fn() }
     return scene
   }
 
@@ -1609,6 +1679,38 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.shutdown()
 
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 028 T023: the skill chests never tick in the dying or the victory-collect loop.
+  it("does not tick the skill chests while the hero dies or the victory is collected", () => {
+    const dying = createEffectsProbe()
+    dying.dyingRemainingMs = 500
+    dying.update(0, 16)
+    const collecting = createEffectsProbe()
+    collecting.victoryCollector.isCollecting = true
+    collecting.update(0, 16)
+
+    expect(dying.skillChests.update).not.toHaveBeenCalled()
+    expect(collecting.skillChests.update).not.toHaveBeenCalled()
+  })
+
+  it("clears the skill chests on shutdown", () => {
+    const scene = createEffectsProbe()
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+
+    scene.shutdown()
+
+    expect(scene.skillChests.clear).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 028: the active skills are cleared at the teardown too.
+  it("clears the active skills on shutdown", () => {
+    const scene = createEffectsProbe()
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+
+    scene.shutdown()
+
+    expect(scene.activeSkills?.clear).toHaveBeenCalledTimes(1)
   })
 
   // Feature 019 T015: the hit sparks are ticked and cleared in the same places.

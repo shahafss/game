@@ -1,7 +1,7 @@
 import type * as Phaser from "phaser"
 import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import type { WeaponType } from "@/types/item"
-import type { Targetable } from "@/game/systems/CombatSystem"
+import type { Targetable } from "@/game/util/math"
 import { nearestTarget } from "@/game/util/math"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 
