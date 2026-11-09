@@ -1,10 +1,10 @@
-import { defineComponent, ref } from "vue"
+import { computed, defineComponent, ref } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { resumeRun, surrenderRun } from "@/composables/useRunSync"
-import { getSkillDefinitionByKey } from "@/data/skills.catalog"
-import type { ActiveCardDefinition, PassiveCardDefinition } from "@/types/skills"
+import { AcquiredSkillIcons } from "@/components/game/acquiredSkills/AcquiredSkillIcons"
+import { acquiredSkillsOf } from "@/components/game/acquiredSkills/acquiredSkills"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
@@ -42,19 +42,21 @@ export const ResumeRunModal = defineComponent({
       }
     }
 
+    // The saved upgrades repeat a key per level; the view model counts them into levels
+    const acquiredSkills = computed(() =>
+      acquiredSkillsOf(gameState.state.activeRun?.activeUpgrades ?? [])
+    )
+
+    // No-op: lets iOS Safari deliver taps on empty areas as clicks, so the icon tooltip's document
+    // click listener can close it (no visual change)
+    const ignoreClick = (): void => undefined
+
     return () => {
       const activeRun = gameState.state.activeRun
       if (!activeRun) return null
 
-      const uniqueUpgrades = [...new Set(activeRun.activeUpgrades)]
-        .map((key) => getSkillDefinitionByKey(key))
-        .filter(
-          (def): def is ActiveCardDefinition | PassiveCardDefinition =>
-            def !== undefined && def.kind !== "fallback"
-        )
-
       return (
-        <div class={overlayStyle} data-testid="resume-run-modal">
+        <div class={overlayStyle} data-testid="resume-run-modal" onClick={ignoreClick}>
           <div class={panelStyle}>
             <div class={headerStyle}>
               <span class={iconStyle}>⚔</span>
@@ -86,23 +88,10 @@ export const ResumeRunModal = defineComponent({
               </div>
             </div>
 
-            {uniqueUpgrades.length > 0 && (
+            {acquiredSkills.value.length > 0 && (
               <div class={skillsSectionStyle}>
                 <h3 class={sectionTitleStyle}>Skills Acquired</h3>
-                <div class={skillsListStyle}>
-                  {uniqueUpgrades.map((def) => (
-                    <span
-                      key={def.cardKey}
-                      class={skillChipStyle}
-                      data-testid="resume-skill-chip"
-                    >
-                      <span data-testid="resume-skill-title">{def.title}</span>
-                      <span class={skillDescStyle} data-testid="resume-skill-desc">
-                        {def.description}
-                      </span>
-                    </span>
-                  ))}
-                </div>
+                <AcquiredSkillIcons skills={acquiredSkills.value} />
               </div>
             )}
 
@@ -257,31 +246,6 @@ const sectionTitleStyle = css({
   textTransform: "uppercase",
   borderBottom: `0.125rem solid ${colors.border}`,
   paddingBottom: spacing.xs,
-})
-
-const skillsListStyle = css({
-  display: "flex",
-  flexWrap: "wrap",
-  gap: spacing.xs,
-})
-
-const skillChipStyle = css({
-  display: "flex",
-  flexDirection: "column",
-  gap: spacing.xxs,
-  padding: `${spacing.xxs} ${spacing.sm}`,
-  background: "rgba(212,165,72,0.12)",
-  border: `0.0625rem solid rgba(212,165,72,0.35)`,
-  borderRadius: radius.lg,
-  fontSize: fontSize.xs,
-  fontWeight: 600,
-  color: colors.accent,
-})
-
-const skillDescStyle = css({
-  fontWeight: 400,
-  color: colors.textMuted,
-  lineHeight: 1.3,
 })
 
 const actionsStyle = css({

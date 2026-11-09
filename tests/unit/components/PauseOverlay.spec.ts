@@ -200,55 +200,152 @@ describe("PauseOverlay materials collected", () => {
   })
 })
 
-// Feature 028 (T014): one chip per skill (a second pick of the same key adds none), no chip for a
-// fallback card, and the chip shows the definition's `description`.
+// Feature 030 Revision 1 (T024, FR-028, FR-030, FR-032): the screen lists the acquired skills as icons
+// with a tooltip (it replaced the feature 028 chips). Mounted into the document for the tooltip's
+// document listeners.
 describe("PauseOverlay skills acquired", () => {
-  const skillText = (cardKey: string): { title: string; description: string } => {
+  const ICON = '[data-testid="acquired-skill-icon"]'
+  const TOOLTIP = '[data-testid="acquired-skill-tooltip"]'
+
+  const descriptionOf = (cardKey: string): string => {
     const definition = getSkillDefinitionByKey(cardKey)
     if (!definition) throw new Error(`unknown skill ${cardKey}`)
-    return definition
+    return definition.description
   }
 
-  it("shows skills picked during the run, with the definition's description", async () => {
-    mountedWrapper = mount(PauseOverlay)
+  const mountOverlay = (): VueWrapper => {
+    mountedWrapper = mount(PauseOverlay, { attachTo: document.body })
+    return mountedWrapper
+  }
+
+  const pause = async (): Promise<void> => {
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+  }
+
+  const iconOf = (wrapper: VueWrapper, cardKey: string) =>
+    wrapper.get(`${ICON}[data-card-key="${cardKey}"]`)
+
+  it("shows a picked skill as an icon, with its description only after a click on the icon", async () => {
+    const wrapper = mountOverlay()
     phaserBridge.emit("run:levelup-applied", { cardKey: "fireball" })
-    phaserBridge.emit("run:paused", {})
-    await nextTick()
+    await pause()
 
-    expect(mountedWrapper.text()).toContain(skillText("fireball").title)
-    expect(mountedWrapper.text()).toContain(skillText("fireball").description)
+    expect(wrapper.findAll(ICON)).toHaveLength(1)
+    expect(iconOf(wrapper, "fireball").attributes("data-level")).toBe("1")
+    expect(wrapper.text()).not.toContain(descriptionOf("fireball"))
+    expect(wrapper.find(TOOLTIP).exists()).toBe(false)
+
+    await iconOf(wrapper, "fireball").trigger("click")
+    expect(wrapper.get(TOOLTIP).attributes("data-card-key")).toBe("fireball")
+    expect(wrapper.get('[data-testid="acquired-skill-tooltip-text"]').text()).toBe(
+      descriptionOf("fireball")
+    )
   })
 
-  it("shows skills restored on resume, with the definition's description", async () => {
-    mountedWrapper = mount(PauseOverlay)
+  it("shows skills restored on resume, actives first, with their levels", async () => {
+    const wrapper = mountOverlay()
     phaserBridge.emit("run:skills-restored", { cardKeys: ["might", "might", "twin_fang"] })
-    phaserBridge.emit("run:paused", {})
-    await nextTick()
+    await pause()
 
-    expect(mountedWrapper.text()).toContain(skillText("might").description)
-    expect(mountedWrapper.text()).toContain(skillText("twin_fang").title)
+    expect(wrapper.findAll(ICON).map((icon) => icon.attributes("data-card-key"))).toEqual([
+      "twin_fang",
+      "might",
+    ])
+    expect(iconOf(wrapper, "twin_fang").attributes("data-level")).toBe("1")
+    expect(iconOf(wrapper, "might").attributes("data-level")).toBe("2")
   })
 
-  it("adds no second chip when the same key is picked again", async () => {
-    mountedWrapper = mount(PauseOverlay)
+  it("shows one icon at level 2 when the same key is picked twice", async () => {
+    const wrapper = mountOverlay()
     phaserBridge.emit("run:levelup-applied", { cardKey: "might" })
     phaserBridge.emit("run:levelup-applied", { cardKey: "might" })
-    phaserBridge.emit("run:paused", {})
-    await nextTick()
+    await pause()
 
-    expect(mountedWrapper.text().split(skillText("might").description)).toHaveLength(2)
+    expect(wrapper.findAll(ICON)).toHaveLength(1)
+    expect(iconOf(wrapper, "might").attributes("data-level")).toBe("2")
   })
 
-  it("adds no chip for a fallback key, live or restored", async () => {
-    mountedWrapper = mount(PauseOverlay)
+  it("adds no icon for a fallback key, live or restored", async () => {
+    const wrapper = mountOverlay()
     phaserBridge.emit("run:levelup-applied", { cardKey: "fallback_heal" })
-    phaserBridge.emit("run:paused", {})
-    await nextTick()
-    expect(mountedWrapper.text()).toContain("No skills yet")
+    await pause()
+    expect(wrapper.findAll(ICON)).toHaveLength(0)
+    expect(wrapper.text()).toContain("No skills yet")
 
     phaserBridge.emit("run:skills-restored", { cardKeys: ["fallback_gold"] })
     await nextTick()
-    expect(mountedWrapper.text()).toContain("No skills yet")
+    expect(wrapper.findAll(ICON)).toHaveLength(0)
+    expect(wrapper.text()).toContain("No skills yet")
+  })
+
+  it("makes a skill a Mega after five picks, with the Mega name in the tooltip", async () => {
+    const wrapper = mountOverlay()
+    for (let pick = 0; pick < 5; pick++) {
+      phaserBridge.emit("run:levelup-applied", { cardKey: "twin_fang" })
+    }
+    await pause()
+
+    expect(iconOf(wrapper, "twin_fang").attributes("data-mega")).toBe("true")
+    await iconOf(wrapper, "twin_fang").trigger("click")
+    expect(wrapper.get('[data-testid="acquired-skill-tooltip-name"]').text()).toBe("Blade Fury")
+  })
+
+  it("shows the Mega for five restored picks", async () => {
+    const wrapper = mountOverlay()
+    phaserBridge.emit("run:skills-restored", { cardKeys: Array(5).fill("twin_fang") })
+    await pause()
+
+    expect(iconOf(wrapper, "twin_fang").attributes("data-mega")).toBe("true")
+  })
+
+  it("clears the icons on a fresh run start, keeps them on a resume start until skills-restored", async () => {
+    const wrapper = mountOverlay()
+    phaserBridge.emit("run:levelup-applied", { cardKey: "fireball" })
+    phaserBridge.emit("run:started", { isResume: true })
+    await pause()
+    expect(wrapper.findAll(ICON)).toHaveLength(1)
+
+    phaserBridge.emit("run:skills-restored", { cardKeys: ["might"] })
+    await nextTick()
+    expect(wrapper.findAll(ICON).map((icon) => icon.attributes("data-card-key"))).toEqual(["might"])
+
+    phaserBridge.emit("run:started", {})
+    await pause()
+    expect(wrapper.findAll(ICON)).toHaveLength(0)
+    expect(wrapper.text()).toContain("No skills yet — keep fighting!")
+  })
+
+  it("closes an open tooltip on a click on a non-interactive area of the screen", async () => {
+    const wrapper = mountOverlay()
+    phaserBridge.emit("run:levelup-applied", { cardKey: "fireball" })
+    await pause()
+    await iconOf(wrapper, "fireball").trigger("click")
+    expect(wrapper.find(TOOLTIP).exists()).toBe(true)
+
+    const sectionTitle = wrapper.findAll("h3").find((title) => title.text() === "Skills Acquired")
+    if (sectionTitle === undefined) throw new Error("section title not found")
+    sectionTitle.element.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    await nextTick()
+    expect(wrapper.find(TOOLTIP).exists()).toBe(false)
+  })
+
+  // Principle III guard (research.md R12): happy-dom's document capture listener catches the click
+  // above even without the iOS no-op onClick, so the handler is asserted on the overlay root itself
+  it("registers a click listener on the overlay root (iOS delivers taps on empty areas as clicks)", async () => {
+    // Vue's own invokers carry a `value` property; Test Utils also adds plain listeners to the root
+    const isVueInvoker = (listener: unknown): boolean =>
+      typeof listener === "function" && "value" in listener
+    const addListener = vi.spyOn(Element.prototype, "addEventListener")
+    const wrapper = mountOverlay()
+    await pause()
+
+    const rootClickListeners = addListener.mock.calls.filter(
+      (call, index) =>
+        call[0] === "click" && addListener.mock.contexts[index] === wrapper.element && isVueInvoker(call[1])
+    )
+    expect(rootClickListeners.length).toBeGreaterThanOrEqual(1)
+    addListener.mockRestore()
   })
 })
 

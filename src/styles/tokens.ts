@@ -27,6 +27,13 @@ export const colors = {
   stoneDark: "#3b2f22",
   iron: "#4c5563",
   ironDark: "#2a313b",
+  ironDeep: "#1c2129",
+  inkDeep: "#0e0b07",
+  // The light band that crosses a Mega card (feature 030)
+  sweepLight: "rgba(255, 236, 170, 0.35)",
+  // Dark bronze plates (feature 030 Revision 1): the plate face and the title plate's dim frame
+  bronze: "#5a3d1c",
+  bronzeRim: "#8a6a2e",
   parchment: "#e8d9b1",
   hp: "#a01b1b",
   xp: "#6fa2c7",

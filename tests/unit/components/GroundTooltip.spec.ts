@@ -189,9 +189,9 @@ describe("GroundTooltip hiding and cleanup", () => {
   it.each([
     ["run:ground-tooltip-closed", {}],
     ["run:paused", {}],
-    ["run:levelup-offer", { cards: [] }],
+    ["run:levelup-offer", { cards: [], build: { actives: [], passives: [] } }],
     // Feature 028 T024: the skill chest screen hides it too.
-    ["run:skill-chest-opened", { upgrades: [] }],
+    ["run:skill-chest-opened", { upgrades: [], build: { actives: [], passives: [] } }],
     [
       "run:ended",
       {
