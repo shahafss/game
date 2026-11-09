@@ -1,4 +1,4 @@
-import type { SkillCard } from "@/types/skills"
+import type { RunBuild, SkillCard } from "@/types/skills"
 import type { EquipSlot, Item, WeaponType } from "@/types/item"
 import type { CurrencyDelta } from "@/types/currency"
 import type { ItemId, StageId } from "@/types/ids"
@@ -87,10 +87,14 @@ export interface BridgeEventMap {
     boltsAlive: number
   }
   "run:enemy-killed": { x: number; y: number; xp: number }
-  "run:levelup-offer": { cards: SkillCard[] }
+  /** Feature 030: `build` is the run build before the pick (a fresh object per emit). */
+  "run:levelup-offer": { cards: SkillCard[]; build: RunBuild }
   "run:levelup-applied": { cardKey: string }
-  /** Feature 028: a boss skill chest was opened; the upgrades it applied, each at its new level. */
-  "run:skill-chest-opened": { upgrades: SkillCard[] }
+  /**
+   * Feature 028: a boss skill chest was opened; the upgrades it applied, each at its new level.
+   * Feature 030: `build` is the run build after the chest's upgrades were applied.
+   */
+  "run:skill-chest-opened": { upgrades: SkillCard[]; build: RunBuild }
   "run:paused": Record<string, never>
   /**
    * Ground tooltip (feature 025, contracts/bridge-events.md). `x`, `y` are the drop's centre in CSS

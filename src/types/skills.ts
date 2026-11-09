@@ -40,8 +40,21 @@ export interface SkillCard {
   isMega: boolean
   /** What kind of card this is (an active skill, a passive, or a fallback reward). */
   skillKind: "active" | "passive" | "fallback"
-  /** Passive cards only: the title of the paired active ("Fireball" for Might); absent when unpaired. */
-  pairedActiveTitle?: string
+}
+
+/** One owned skill in the run build (feature 030). */
+export interface RunBuildSlot {
+  cardKey: ActiveSkillId | PassiveSkillId
+  /** Current level, 1..5 (5 on an active = its Mega form). */
+  level: number
+}
+
+/** The player's owned actives and passives in this run, each in first-pick order (feature 030). */
+export interface RunBuild {
+  /** At most 6. */
+  actives: ReadonlyArray<RunBuildSlot>
+  /** At most 6. */
+  passives: ReadonlyArray<RunBuildSlot>
 }
 
 // Feature 028: the effects of the reworked cards.

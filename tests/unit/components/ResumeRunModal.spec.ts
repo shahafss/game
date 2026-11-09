@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
+import { nextTick } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
@@ -9,7 +10,6 @@ import { toStageId, toItemId } from "@/types/ids"
 import { nanoid } from "nanoid"
 import { createItem } from "@/data/itemFactory"
 import { ITEM_CATALOG } from "@/data/items.catalog"
-import { getSkillDefinitionByKey } from "@/data/skills.catalog"
 import type { MidRunSnapshot } from "@/types/save"
 import { buildRunRandomFields } from "../../helpers/runRandomFixture"
 
@@ -164,33 +164,88 @@ describe("ResumeRunModal items and skills", () => {
     expect(mountedWrapper.text()).toContain(EMPTY_TEXT)
   })
 
-  // Feature 028 (T014): the saved upgrades are the new keys (a key repeats per level); one chip per
-  // skill, titled by the definition and carrying its description. Old keys and fallbacks add none.
-  it("still renders the skill chips from the saved upgrades", () => {
-    setActiveRun({ ...makeSnapshot(), activeUpgrades: ["fireball", "might", "might"] })
-    mountedWrapper = mount(ResumeRunModal)
+  // Feature 030 Revision 1 (T025, FR-028, FR-025): the saved upgrades (a key repeats per level) show as
+  // icons with a tooltip, actives first. Old keys and fallbacks add none.
+  const ICON = '[data-testid="acquired-skill-icon"]'
+  const TOOLTIP = '[data-testid="acquired-skill-tooltip"]'
+
+  it("renders one icon per skill from the saved upgrades, actives first, description in the tooltip", async () => {
+    setActiveRun({ ...makeSnapshot(), activeUpgrades: ["might", "fireball", "might"] })
+    mountedWrapper = mount(ResumeRunModal, { attachTo: document.body })
 
     expect(mountedWrapper.text()).toContain("Skills Acquired")
-    const chips = mountedWrapper.findAll('[data-testid="resume-skill-chip"]')
-    expect(
-      chips.map((chip) => chip.get('[data-testid="resume-skill-title"]').text())
-    ).toEqual(["Fireball", "Might"])
-    // R12: the description is visible text (phones have no hover), not only a title attribute.
-    expect(chips[1].get('[data-testid="resume-skill-desc"]').text()).toBe("+6% attack per level.")
-    expect(chips[0].get('[data-testid="resume-skill-desc"]').text()).toBe(
-      getSkillDefinitionByKey("fireball")?.description
+    const icons = mountedWrapper.findAll(ICON)
+    expect(icons.map((icon) => icon.attributes("data-card-key"))).toEqual(["fireball", "might"])
+    expect(icons.map((icon) => icon.attributes("data-level"))).toEqual(["1", "2"])
+    // The description is not visible until an icon is tapped
+    expect(mountedWrapper.text()).not.toContain("+6% attack per level.")
+    expect(mountedWrapper.find(TOOLTIP).exists()).toBe(false)
+
+    await icons[1].trigger("click")
+    expect(mountedWrapper.get(TOOLTIP).attributes("data-card-key")).toBe("might")
+    expect(mountedWrapper.get('[data-testid="acquired-skill-tooltip-text"]').text()).toBe(
+      "+6% attack per level."
     )
   })
 
-  it("shows no chip for an old key or a fallback key", () => {
+  it("shows the Blade Fury Mega icon for five Twin Fang picks and Swift Feet", () => {
+    setActiveRun({
+      ...makeSnapshot(),
+      activeUpgrades: [...Array(5).fill("twin_fang"), "swift_feet"],
+    })
+    mountedWrapper = mount(ResumeRunModal, { attachTo: document.body })
+
+    const mega = mountedWrapper.get(`${ICON}[data-card-key="twin_fang"]`)
+    expect(mega.attributes("data-mega")).toBe("true")
+    expect(mega.attributes("aria-label")).toBe("Blade Fury, Mega")
+
+    const swiftFeet = mountedWrapper.get(`${ICON}[data-card-key="swift_feet"]`)
+    expect(swiftFeet.attributes("data-level")).toBe("1")
+    expect(swiftFeet.attributes("data-mega")).toBe("false")
+  })
+
+  it("shows no icon and no section for an old key or a fallback key", () => {
     setActiveRun({
       ...makeSnapshot(),
       activeUpgrades: ["arcane_orb", "sharper_strikes", "fallback_heal"],
     })
-    mountedWrapper = mount(ResumeRunModal)
+    mountedWrapper = mount(ResumeRunModal, { attachTo: document.body })
 
-    expect(mountedWrapper.find('[data-testid="resume-skill-chip"]').exists()).toBe(false)
+    expect(mountedWrapper.find(ICON).exists()).toBe(false)
     expect(mountedWrapper.text()).not.toContain("Skills Acquired")
+  })
+
+  it("closes an open tooltip on a click on a non-interactive area of the screen", async () => {
+    setActiveRun({ ...makeSnapshot(), activeUpgrades: ["fireball"] })
+    mountedWrapper = mount(ResumeRunModal, { attachTo: document.body })
+    await mountedWrapper.get(ICON).trigger("click")
+    expect(mountedWrapper.find(TOOLTIP).exists()).toBe(true)
+
+    const sectionTitle = mountedWrapper
+      .findAll("h3")
+      .find((title) => title.text() === "Skills Acquired")
+    if (sectionTitle === undefined) throw new Error("section title not found")
+    sectionTitle.element.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    await nextTick()
+    expect(mountedWrapper.find(TOOLTIP).exists()).toBe(false)
+  })
+
+  // Principle III guard (research.md R12): happy-dom's document capture listener catches the click
+  // above even without the iOS no-op onClick, so the handler is asserted on the overlay root itself
+  it("registers a click listener on the overlay root (iOS delivers taps on empty areas as clicks)", () => {
+    // Vue's own invokers carry a `value` property; Test Utils also adds plain listeners to the root
+    const isVueInvoker = (listener: unknown): boolean =>
+      typeof listener === "function" && "value" in listener
+    const addListener = vi.spyOn(Element.prototype, "addEventListener")
+    setActiveRun({ ...makeSnapshot(), activeUpgrades: ["fireball"] })
+    mountedWrapper = mount(ResumeRunModal, { attachTo: document.body })
+
+    const rootClickListeners = addListener.mock.calls.filter(
+      (call, index) =>
+        call[0] === "click" && addListener.mock.contexts[index] === mountedWrapper?.element && isVueInvoker(call[1])
+    )
+    expect(rootClickListeners.length).toBeGreaterThanOrEqual(1)
+    addListener.mockRestore()
   })
 })
 

@@ -346,7 +346,8 @@ describe("LevelUpDirector — offers come from rollOffer (US1)", () => {
     expect(rest.map((card) => card.skillKind)).toEqual(["active", "active"])
   })
 
-  it("a paired passive card carries its active's title; Focus and actives carry none", () => {
+  it("SkillCard objects no longer carry pairedActiveTitle", () => {
+    // feature 030: the card face derives the pair from the catalog (research R2)
     const everythingButMight = [
       ...ALL_ACTIVES.flatMap(FIVE),
       ...ALL_PASSIVES.filter((key) => key !== "might" && key !== "focus").flatMap(FIVE),
@@ -358,14 +359,14 @@ describe("LevelUpDirector — offers come from rollOffer (US1)", () => {
     const offerSpy = spyOnBridge("run:levelup-offer")
     director.addXp(1_000_000)
     const cards = offerSpy.mock.calls[0][0].cards
-    expect(cards.find((card) => card.cardKey === "might")?.pairedActiveTitle).toBe("Fireball")
-    expect(cards.find((card) => card.cardKey === "focus")?.pairedActiveTitle).toBeUndefined()
+    expect(cards.find((card) => card.cardKey === "might")).toBeDefined()
+    for (const card of cards) expect(card).not.toHaveProperty("pairedActiveTitle")
 
     const activeDirector = makeDirector({ random: FIRST })
     const activeOffer = spyOnBridge("run:levelup-offer")
     activeDirector.director.addXp(XP_L1)
     for (const card of activeOffer.mock.calls[0][0].cards) {
-      if (card.skillKind === "active") expect(card.pairedActiveTitle).toBeUndefined()
+      expect(card).not.toHaveProperty("pairedActiveTitle")
     }
   })
 
@@ -1035,5 +1036,96 @@ describe("LevelUpDirector — skill chest", () => {
     phaserBridge.emit("cmd:close-skill-chest", {})
 
     expect(scene.scene.resume).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 030 (research R1, contracts/bridge-events.md): the run build travels with the events.
+describe("LevelUpDirector — run build in the payloads", () => {
+  it("the offer carries the build before the pick, split by kind, in first-pick order", () => {
+    const { director } = makeDirector({ random: FIRST })
+    const firstOffer = spyOnBridge("run:levelup-offer")
+    director.addXp(1_000_000)
+    expect(firstOffer.mock.calls[0][0].build).toEqual({ actives: [], passives: [] })
+
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
+    const offer = spyOnBridge("run:levelup-offer")
+    director.addXp(1_000_000)
+    expect(offer.mock.calls[0][0].build).toEqual({
+      actives: [{ cardKey: "twin_fang", level: 1 }],
+      passives: [],
+    })
+  })
+
+  it("fallback picks never appear in the build", () => {
+    const everything = [
+      ...ALL_ACTIVES.flatMap(FIVE),
+      ...ALL_PASSIVES.filter((key) => key !== "focus").flatMap(FIVE),
+    ]
+    const { director } = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: everything },
+      random: FIRST,
+    })
+    const offer = spyOnBridge("run:levelup-offer")
+    director.addXp(1_000_000)
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "fallback_heal" })
+    director.addXp(1_000_000)
+    const { build } = offer.mock.calls[offer.mock.calls.length - 1][0]
+    expect(build.actives).toHaveLength(6)
+    expect(build.passives).toHaveLength(6)
+    const keys = [...build.actives, ...build.passives].map((slot) => slot.cardKey)
+    expect(keys.some((key) => key.startsWith("fallback"))).toBe(false)
+  })
+
+  it("restoreOffer emits the restored build in the order of the saved list", () => {
+    const { director } = makeDirector({
+      initialState: {
+        level: 3,
+        xp: 0,
+        upgrades: ["might", "fireball", "fireball", "twin_fang"],
+        pendingChoiceKeys: ["haste", "shuriken", "fireball"],
+      },
+    })
+    const offer = spyOnBridge("run:levelup-offer")
+    director.restoreOffer()
+    expect(offer.mock.calls[0][0].build).toEqual({
+      actives: [
+        { cardKey: "fireball", level: 2 },
+        { cardKey: "twin_fang", level: 1 },
+      ],
+      passives: [{ cardKey: "might", level: 1 }],
+    })
+  })
+
+  it("the chest event carries the build after the chest's upgrades", () => {
+    const state = { level: 4, xp: 7, upgrades: ["twin_fang", "twin_fang", "fireball", "might"] }
+    const { director } = makeDirector({ initialState: state, random: FIRST })
+    const opened = spyOnBridge("run:skill-chest-opened")
+    director.openSkillChest()
+    const { upgrades, build } = opened.mock.calls[0][0]
+    const levelOf = (key: string): number | undefined =>
+      [...build.actives, ...build.passives].find((slot) => slot.cardKey === key)?.level
+    const before: Record<string, number> = { twin_fang: 2, fireball: 1, might: 1 }
+    expect(upgrades.length).toBeGreaterThan(0)
+    for (const card of upgrades) {
+      if (card.skillKind === "fallback") continue
+      // each upgraded skill is one level higher than before the chest
+      expect(levelOf(card.cardKey)).toBe(card.level)
+      expect(card.level).toBe((before[card.cardKey] ?? 0) + 1)
+    }
+  })
+
+  it("each emit gets a fresh object that a later level change does not mutate", () => {
+    const { director } = makeDirector({ random: FIRST })
+    const offer = spyOnBridge("run:levelup-offer")
+    pickCard(director, "twin_fang")
+    director.addXp(1_000_000)
+    const firstBuild = offer.mock.calls[offer.mock.calls.length - 1][0].build
+    const snapshot = JSON.parse(JSON.stringify(firstBuild))
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
+    director.addXp(1_000_000)
+    const secondBuild = offer.mock.calls[offer.mock.calls.length - 1][0].build
+    expect(secondBuild).not.toBe(firstBuild)
+    expect(secondBuild.actives[0]).toEqual({ cardKey: "twin_fang", level: 2 })
+    expect(firstBuild).toEqual(snapshot)
   })
 })

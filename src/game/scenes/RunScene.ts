@@ -1137,16 +1137,23 @@ export class RunScene extends Phaser.Scene {
     this.stageDir.spawnDebugType("grunt", count)
   }
 
-  /** ESC key emits cmd:pause (desktop convenience). */
+  /**
+   * ESC key emits cmd:pause (desktop convenience). It only pauses: Phaser drops keyboard input
+   * while the scene is paused (Systems.canInput), so Escape on the Pause screen is handled by
+   * PauseOverlay, which emits cmd:resume and marks the event handled so it never reaches Phaser.
+   * A held key's repeats are ignored, so holding Escape does not pause the run it just resumed.
+   */
   private wireEscKey(): void {
     const esc = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC)
-    esc?.on("down", () => {
+    if (!esc) return
+    const onDown = (_key: Phaser.Input.Keyboard.Key, event: KeyboardEvent): void => {
+      if (event.repeat) return
       if (this.waitingForStart || this.runEnded || this.victoryCollector.isCollecting) return
-      if (this.scene.isPaused()) {
-        phaserBridge.emit("cmd:resume", {})
-      } else {
-        phaserBridge.emit("cmd:pause", {})
-      }
+      phaserBridge.emit("cmd:pause", {})
+    }
+    esc.on("down", onDown)
+    this.unsubs.push(() => {
+      esc.off("down", onDown)
     })
   }
 
