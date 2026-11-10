@@ -65,7 +65,9 @@ describe("useDevTools grant and reset", () => {
       data: buildPlayerStateDto({ materials: { enhancement_stone: 5, purity_stone: 2 } }),
     })
 
-    const applied = await useDevTools().grant({ materials: { enhancement_stone: 5, purity_stone: 2 } })
+    const applied = await useDevTools().grant({
+      materials: { enhancement_stone: 5, purity_stone: 2 },
+    })
 
     expect(runApi.devGrant).toHaveBeenCalledWith({
       materials: { enhancement_stone: 5, purity_stone: 2 },

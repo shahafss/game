@@ -8,7 +8,7 @@ import type { WeaponType } from "@/types/item"
  * Effective values are derived at runtime:
  *   - Effective cooldown = cooldownMs / player.attackSpeed.
  *   - Damage             = round(player.atk × damageMultiplier × critMul).
- *   - count / piercing   = mutated by hero-weapon synergy in BasicAttackSystem.
+ *   - count / piercing   = fixed per weapon (feature 031 removed the hero–weapon bonus).
  */
 export interface BasicAttackStats {
   /** Base cooldown in ms, before player.attackSpeed scaling. */

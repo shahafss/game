@@ -60,28 +60,27 @@ interface GearPiece {
  * (specs/008-gear-slots/contracts/gear-catalog.md). Order of equipping: the three new slots first,
  * then the four that existed before.
  *
- * Feature 009 adds class set bonuses (2 own-class pieces raise those pieces by 10%), and this test
- * expects each equip to move the panel by exactly the item's catalog stats (Constitution III). The
- * Warrior therefore wears only one own-class piece (the sword): the helmet is Leather Cap and the
- * armor is Cloth Robe, not the plate pieces.
+ * No set bonus exists (feature 031), so each equip moves the panel by exactly the item's catalog
+ * stats (Constitution III). The Warrior wears its own class: the sword and the Plate pieces
+ * (class-locked equipment, feature 031).
  */
-const LEATHER_CAP: GearPiece = {
+const PLATE_HELM: GearPiece = {
   slotLabel: "Helmet",
-  baseId: "leather_cap",
-  displayName: "Leather Cap",
-  stats: { hp: 10, moveSpeed: 10, attackSpeed: 0.1 },
+  baseId: "plate_helm",
+  displayName: "Plate Helm",
+  stats: { hp: 30, def: 2 },
 }
-const LEATHER_GLOVES: GearPiece = {
+const PLATE_GAUNTLETS: GearPiece = {
   slotLabel: "Gloves",
-  baseId: "leather_gloves",
-  displayName: "Leather Gloves",
-  stats: { moveSpeed: 10, attackSpeed: 0.15 },
+  baseId: "plate_gauntlets",
+  displayName: "Plate Gauntlets",
+  stats: { hp: 10, atk: 2, def: 2 },
 }
-const CLOTH_SANDALS: GearPiece = {
+const PLATE_GREAVES: GearPiece = {
   slotLabel: "Boots",
-  baseId: "cloth_sandals",
-  displayName: "Cloth Sandals",
-  stats: { atk: 2, moveSpeed: 10, critDmg: 0.1 },
+  baseId: "plate_greaves",
+  displayName: "Plate Greaves",
+  stats: { hp: 20, def: 3 },
 }
 const DEX_SWORD: GearPiece = {
   slotLabel: "Weapon",
@@ -89,11 +88,11 @@ const DEX_SWORD: GearPiece = {
   displayName: "Sword of Dexterity",
   stats: { atk: 12, attackSpeed: 0.25 },
 }
-const CLOTH_ROBE: GearPiece = {
+const PLATE_CUIRASS: GearPiece = {
   slotLabel: "Armor",
-  baseId: "cloth_robe",
-  displayName: "Cloth Robe",
-  stats: { hp: 20, atk: 4, critChance: 0.08 },
+  baseId: "plate_cuirass",
+  displayName: "Plate Cuirass",
+  stats: { hp: 50, def: 5 },
 }
 const VITALITY_AMULET: GearPiece = {
   slotLabel: "Amulet",
@@ -108,11 +107,11 @@ const MIGHT_RING: GearPiece = {
   stats: { atk: 5, hp: 20 },
 }
 const ALL_SEVEN_PIECES: readonly GearPiece[] = [
-  LEATHER_CAP,
-  LEATHER_GLOVES,
-  CLOTH_SANDALS,
+  PLATE_HELM,
+  PLATE_GAUNTLETS,
+  PLATE_GREAVES,
   DEX_SWORD,
-  CLOTH_ROBE,
+  PLATE_CUIRASS,
   VITALITY_AMULET,
   MIGHT_RING,
 ]
@@ -278,9 +277,9 @@ describe("Gear slots", () => {
   it("switches the inventory between the Gear and Materials tabs", () => {
     cy.devGrant({
       items: [
-        { baseId: "leather_cap", rarity: "common", level: 0 },
-        { baseId: "leather_gloves", rarity: "common", level: 0 },
-        { baseId: "cloth_sandals", rarity: "common", level: 0 },
+        { baseId: "plate_helm", rarity: "common", level: 0 },
+        { baseId: "plate_gauntlets", rarity: "common", level: 0 },
+        { baseId: "plate_greaves", rarity: "common", level: 0 },
         { baseId: "dex_amulet", rarity: "common", level: 0 },
         { baseId: "dex_sword", rarity: "common", level: 0 },
       ],

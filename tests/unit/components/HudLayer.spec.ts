@@ -6,8 +6,6 @@ import { HudLayer } from "@/components/game/HudLayer"
 import { DevControls } from "@/components/game/DevControls"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
-import { BASE_CHARACTER_STATS } from "@/types/character"
-import { MAX_SKILL_LEVEL } from "@/data/skills.catalog"
 import { formatStageTime } from "@/data/stageClock.rules"
 import type * as StageClockRules from "@/data/stageClock.rules"
 
@@ -103,50 +101,27 @@ describe("HudLayer special skill button", () => {
   })
 })
 
-describe("HudLayer developer stats panel", () => {
-  it("does not render DEV STATS when DEV is false (FR-015)", async () => {
-    vi.stubEnv("DEV", false)
+// Feature 031 US5 removes the DEV STATS panel and the Skill Bar.
+describe("HudLayer removed panels (feature 031)", () => {
+  it("shows no DEV STATS panel with DEV true", async () => {
+    vi.stubEnv("DEV", true)
     const wrapper = await mountRunningHud()
 
     expect(wrapper.text()).not.toContain("DEV STATS")
   })
 
-  it("renders DEV STATS when DEV is true", async () => {
-    vi.stubEnv("DEV", true)
+  it("flashes the screen on a Mega and removes the flash after its duration (FR-015)", async () => {
+    vi.useFakeTimers()
     const wrapper = await mountRunningHud()
+    expect(wrapper.find('[data-testid="hud-mega-flash"]').exists()).toBe(false)
 
-    expect(wrapper.text()).toContain("DEV STATS")
-  })
-
-  it("shows live run stats over gear stats and falls back to gear stats after the run", async () => {
-    vi.stubEnv("DEV", true)
-    const wrapper = await mountRunningHud()
-    const readAtkPill = (): string => {
-      const label = wrapper.findAll("span").find((span) => span.text() === "ATK")
-      return label?.element.nextElementSibling?.textContent ?? ""
-    }
-
-    const gearOnlyAtk = readAtkPill()
-    expect(gearOnlyAtk).not.toBe("")
-    expect(gearOnlyAtk).not.toBe("987")
-
-    phaserBridge.emit("run:stats-changed", { stats: { ...BASE_CHARACTER_STATS, atk: 987 } })
+    phaserBridge.emit("run:skill-mega", { weaponId: "twin_fang" })
     await nextTick()
-    expect(readAtkPill()).toBe("987")
+    expect(wrapper.find('[data-testid="hud-mega-flash"]').exists()).toBe(true)
 
-    phaserBridge.emit("run:ended", {
-      stageTimeMs: 1_000,
-      bossesKilled: 0,
-      kills: 0,
-      rewards: { currency: {}, items: [], xp: 0 },
-      victory: false,
-      stageId: null,
-      killGold: 0,
-      // feature 017: US5 death (T027): the payload carries the delay before the result screen
-      deathAnimMs: 0,
-    })
+    vi.advanceTimersByTime(1_800)
     await nextTick()
-    expect(readAtkPill()).toBe(gearOnlyAtk)
+    expect(wrapper.find('[data-testid="hud-mega-flash"]').exists()).toBe(false)
   })
 })
 
@@ -345,39 +320,6 @@ describe("HudLayer XP bar (feature 015 T028)", () => {
     expect(row?.querySelector('[data-testid="hud-kills"]')).not.toBeNull()
     expect(row?.querySelector('[data-testid="hud-gold"]')).not.toBeNull()
     expect(row?.querySelector('[data-testid="hud-pause"]')).not.toBeNull()
-  })
-})
-
-// Feature 028 (T014): the skill bar names an active by its definition's title (the old catalog is
-// gone); an id without a definition falls back to the id itself.
-describe("HudLayer skill bar labels (feature 028)", () => {
-  it("shows the definition's title for an active skill", async () => {
-    const wrapper = await mountRunningHud()
-    phaserBridge.emit("run:weapons-changed", {
-      weapons: [
-        { weaponId: "wind_boomerang", level: 2, isMega: false },
-        { weaponId: "twin_fang", level: 5, isMega: true },
-      ],
-    })
-    await nextTick()
-
-    expect(wrapper.text()).toContain("Wind Boomerang")
-    // Feature 028 (T025): a level 5 active is labelled by its Mega name, not its title.
-    expect(wrapper.text()).toContain("Blade Fury")
-    expect(wrapper.text()).not.toContain("Twin Fang")
-    expect(wrapper.text()).toContain("MEGA")
-  })
-
-  it("draws MAX_SKILL_LEVEL (5) pips per skill, filled up to its level", async () => {
-    const wrapper = await mountRunningHud()
-    phaserBridge.emit("run:weapons-changed", {
-      weapons: [{ weaponId: "wind_boomerang", level: 2, isMega: false }],
-    })
-    await nextTick()
-
-    const pips = wrapper.findAll('[data-testid="hud-skill-pip"]')
-    expect(pips).toHaveLength(MAX_SKILL_LEVEL)
-    expect(pips.filter((pip) => pip.attributes("data-filled") === "true")).toHaveLength(2)
   })
 })
 

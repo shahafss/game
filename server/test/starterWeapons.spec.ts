@@ -5,6 +5,8 @@ import { DEFAULT_STARTER_WEAPONS } from "../src/player-core/player-state.service
 import { assertLedgerBalanced } from "./helpers/ledger"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestAppOptions } from "./helpers/testApp"
+import { HERO_CONFIGS } from "@/data/heroes.config"
+import { getItemClassHero } from "@/data/items.catalog"
 import type { PlayerStateDto, TokenPairResponse } from "@/types/api"
 
 // A new account starts with a common weapon equipped on each hero: sword, staff and bow.
@@ -80,5 +82,19 @@ describe("starter weapons", () => {
       Object.keys(DEFAULT_STARTER_WEAPONS).sort()
     )
     await assertLedgerBalanced(testApp.db, session.accountId)
+  })
+})
+
+// A pure check, so it does not open the app.
+describe("starter weapons and the class lock (feature 031)", () => {
+  // Feature 031 FR-011 (research R12): the class lock must not refuse the weapons a new
+  // account gets.
+  it("gives every hero a starter weapon of its own class", () => {
+    expect(Object.keys(DEFAULT_STARTER_WEAPONS).sort()).toEqual(
+      HERO_CONFIGS.map((hero) => hero.id).sort()
+    )
+    for (const [heroId, baseId] of Object.entries(DEFAULT_STARTER_WEAPONS)) {
+      expect(getItemClassHero(baseId), heroId).toBe(heroId)
+    }
   })
 })

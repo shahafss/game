@@ -27,6 +27,7 @@ const RUN_ELSEWHERE_MESSAGE =
 
 const MESSAGES: Partial<Record<ActionErrorKind, string>> = {
   ITEM_IN_RUN: "This item was found in a run that's still going. You can use it when the run ends.",
+  ITEM_WRONG_CLASS: "This hero can't wear that item.",
   // A stale lobby's action refused by the server shows the same text as the local refusal.
   RUN_ACTIVE: RUN_ELSEWHERE_MESSAGE,
   "run-elsewhere": RUN_ELSEWHERE_MESSAGE,
@@ -59,6 +60,10 @@ const MESSAGES: Partial<Record<ActionErrorKind, string>> = {
 }
 
 export const playerMessageFor = (kind: ActionErrorKind): string => MESSAGES[kind] ?? GENERIC_MESSAGE
+
+/** The class-specific wrong-class text, e.g. "Only the Archer can wear this." (feature 031). */
+export const wrongClassMessage = (classHeroName: string): string =>
+  `Only the ${classHeroName} can wear this.`
 
 /** The overlay shown while a run waits for its connection (feature 007, Story 3). */
 export const RECONNECTING_TEXT: ConnectionScreenText = {

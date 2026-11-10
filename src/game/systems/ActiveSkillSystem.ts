@@ -24,7 +24,6 @@ export interface ActiveSkillRegistry {
   /** Registers the skill at level 1 and builds its class (and pools) once. */
   addSkill(skillId: ActiveSkillId): void
   setSkillLevel(skillId: ActiveSkillId, level: number): void
-  getActiveSkills(): ReadonlyMap<ActiveSkillId, number>
 }
 
 /** One active skill: its own cooldown, aim and hits. */

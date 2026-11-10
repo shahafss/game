@@ -13,7 +13,7 @@ const NO_BOSSES: readonly Targetable[] = []
  *
  * If `stats.count > 1`, the bolt chains: each new bolt hops from the last
  * struck enemy to the next-closest alive enemy that has not been hit yet.
- * Chain reach uses a fixed multiple of `stats.range` so a +count synergy
+ * Chain reach uses a fixed multiple of `stats.range` so a larger count
  * can't accidentally span the whole map.
  *
  * The bolts are shown by `ctx.lightning` (feature 018): this strategy creates no game objects and

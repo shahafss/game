@@ -114,8 +114,7 @@ export class LevelUpDirector {
         this.pendingChoiceKeys = [...pending]
         this.waitingForChoice = true
       }
-      // Broadcast the restored loadout and stats so the HUD is accurate from frame 1.
-      this.emitWeaponsChanged()
+      // Broadcast the restored stats so the HUD is accurate from frame 1.
       this.emitStatsChanged()
     } else {
       this.xpRequired = runXpRequired(1, xpScale)
@@ -194,10 +193,9 @@ export class LevelUpDirector {
     return result
   }
 
-  /** Re-broadcasts current XP and active weapons to the HUD without changing any state. */
+  /** Re-broadcasts current XP to the HUD without changing any state. */
   forceEmitCurrentState(): void {
     this.emitXpNow()
-    this.emitWeaponsChanged()
   }
 
   getPendingChoiceKeys(): string[] | null {
@@ -324,7 +322,6 @@ export class LevelUpDirector {
       if (nextLevel === 1) this.registry.addSkill(skillId)
       this.registry.setSkillLevel(skillId, nextLevel)
       if (nextLevel === MAX_SKILL_LEVEL) phaserBridge.emit("run:skill-mega", { weaponId: skillId })
-      this.emitWeaponsChanged()
       return
     }
 
@@ -381,18 +378,6 @@ export class LevelUpDirector {
         pickupRadius: this.player.pickupRadius,
       },
     })
-  }
-
-  /**
-   * Emit the current active-skills list to the HUD (level 5 = Mega). The basic attack lives in
-   * BasicAttackSystem and is intentionally absent from this list.
-   */
-  private emitWeaponsChanged(): void {
-    const weapons: Array<{ weaponId: string; level: number; isMega: boolean }> = []
-    for (const [weaponId, level] of this.registry.getActiveSkills()) {
-      weapons.push({ weaponId, level, isMega: level >= MAX_SKILL_LEVEL })
-    }
-    phaserBridge.emit("run:weapons-changed", { weapons })
   }
 
   /** Builds the SkillCard a pick of `cardKey` would give, from the pure card rules. */

@@ -4,7 +4,6 @@ import {
   computeCharacterStats,
   breakdownCharacterStats,
   useCharacterStats,
-  useClassSetCount,
   LEVEL_SCALE_PER_LEVEL,
   type StatsContext,
 } from "@/composables/useCharacterStats"
@@ -12,10 +11,10 @@ import { computePassiveBonus } from "@/data/passiveSkills.rules"
 import { BASE_CHARACTER_STATS, STAT_KEYS } from "@/types/character"
 import { HERO_CONFIGS, computeHeroLevelBonus } from "@/data/heroes.config"
 import { toItemId } from "@/types/ids"
-import { useGameState } from "@/composables/useGameState"
 import { createItem } from "@/data/itemFactory"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
-import type { Item, ItemOption } from "@/types/item"
+import type { ItemId } from "@/types/ids"
+import type { EquipSlot, Item, ItemOption } from "@/types/item"
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -60,7 +59,6 @@ const makeArmor = (level = 0): Item => ({
 })
 
 const emptyContext = (): StatsContext => ({
-  heroId: "warrior",
   inventory: [],
   equipped: {},
 })
@@ -138,7 +136,6 @@ describe("computeCharacterStats", () => {
   it("includes equipped weapon's scaled stats", () => {
     const weapon = makeWeapon(0) // atk: 10 at level 0
     const ctx: StatsContext = {
-      heroId: "warrior",
       inventory: [weapon],
       equipped: { weapon: weapon.id },
     }
@@ -150,7 +147,6 @@ describe("computeCharacterStats", () => {
     const weapon = makeWeapon(0) // atk +10
     const armor = makeArmor(0) // hp +20, def +5
     const ctx: StatsContext = {
-      heroId: "warrior",
       inventory: [weapon, armor],
       equipped: { weapon: weapon.id, armor: armor.id },
     }
@@ -163,7 +159,6 @@ describe("computeCharacterStats", () => {
   it("ignores items not listed in equipped slots", () => {
     const weapon = makeWeapon(0)
     const ctx: StatsContext = {
-      heroId: "warrior",
       inventory: [weapon],
       equipped: {}, // weapon not equipped
     }
@@ -177,7 +172,6 @@ describe("computeCharacterStats — hero level bonus", () => {
     const weapon = makeWeapon(0) // atk +10
     const armor = makeArmor(0) // hp +20, def +5
     const withoutLevel: StatsContext = {
-      heroId: "warrior",
       inventory: [weapon, armor],
       equipped: { weapon: weapon.id, armor: armor.id },
       heroBaseStats: { hp: 60, def: 5 },
@@ -201,7 +195,6 @@ describe("computeCharacterStats — hero level bonus", () => {
   it("is identical to today without a level bonus or with an empty one (lock)", () => {
     const weapon = makeWeapon(2)
     const context: StatsContext = {
-      heroId: "warrior",
       inventory: [weapon],
       equipped: { weapon: weapon.id },
       heroBaseStats: { atk: 10, critChance: 0.1 },
@@ -239,7 +232,6 @@ describe("breakdownCharacterStats — invariant: sum(contributions) = total", ()
     const weapon = makeWeapon(3)
     const armor = makeArmor(2)
     const ctx: StatsContext = {
-      heroId: "warrior",
       inventory: [weapon, armor],
       equipped: { weapon: weapon.id, armor: armor.id },
       heroBaseStats: { atk: 5, hp: 30 },
@@ -259,7 +251,6 @@ describe("breakdownCharacterStats — hero level contribution", () => {
   const weapon = makeWeapon(3)
   const armor = makeArmor(2)
   const warriorLevelFiveContext: StatsContext = {
-    heroId: "warrior",
     inventory: [weapon, armor],
     equipped: { weapon: weapon.id, armor: armor.id },
     heroBaseStats: { hp: 60, def: 5 },
@@ -342,27 +333,17 @@ describe("breakdownCharacterStats — hero level contribution", () => {
   })
 })
 
-// Feature 009 T004: the lobby panel counts the set of the hero it shows.
-describe("useCharacterStats — class set bonus", () => {
-  const sword = createItem({
-    id: toItemId("set-sword"),
-    baseId: "dex_sword",
-    rarity: "common",
-    level: 0,
-  })
-  const helm = createItem({
-    id: toItemId("set-helm"),
-    baseId: "plate_helm",
-    rarity: "common",
-    level: 0,
-  })
-  const gearState = (selectedHeroId: string) => ({
-    selectedHeroId,
-    inventory: [sword, helm],
-    heroEquipment: {
-      [selectedHeroId]: { weapon: sword.id, helmet: helm.id },
-    },
-  })
+// Feature 031 (reason: feature 031 removes the class set bonus): the panel shows the plain sum.
+describe("useCharacterStats — no set bonus", () => {
+  const warriorSet = [
+    "dex_sword",
+    "plate_cuirass",
+    "plate_helm",
+    "plate_gauntlets",
+    "plate_greaves",
+  ].map((baseId) =>
+    createItem({ id: toItemId(`own-${baseId}`), baseId, rarity: "common", level: 0 })
+  )
 
   beforeEach(() => {
     resetPlayerState()
@@ -372,95 +353,23 @@ describe("useCharacterStats — class set bonus", () => {
     useCharacterStats().breakdown.value.find((contrib) => contrib.key === "hp")?.fromGear ??
     Number.NaN
 
-  it("raises the gear row of the breakdown and the stats for the shown hero", () => {
-    seedPlayerState({ selectedHeroId: "warrior", inventory: [sword, helm] })
+  it("the panel shows the plain sum for 5 own-class pieces", () => {
+    seedPlayerState({ selectedHeroId: "warrior", inventory: warriorSet })
     const bareHp = gearHp()
     const bareTotal = useCharacterStats().stats.value.hp
+    const plainHp = warriorSet.reduce((sum, item) => sum + (scaleItemStats(item).hp ?? 0), 0)
 
-    seedPlayerState(gearState("warrior"))
-
-    expect(gearHp() - bareHp).toBeCloseTo(33, 6)
-    expect(useCharacterStats().stats.value.hp - bareTotal).toBeCloseTo(33, 6)
-  })
-
-  it("drops the bonus when the shown hero is of another class", () => {
-    seedPlayerState({ selectedHeroId: "mage", inventory: [sword, helm] })
-    const bareHp = gearHp()
-
-    seedPlayerState(gearState("mage"))
-
-    expect(gearHp() - bareHp).toBeCloseTo(30, 6)
-  })
-})
-
-// Feature 009 T007: the lobby set line counts the pieces of the shown hero, not the stats.
-describe("useClassSetCount", () => {
-  const sword = createItem({
-    id: toItemId("count-sword"),
-    baseId: "dex_sword",
-    rarity: "common",
-    level: 0,
-  })
-  const helm = createItem({
-    id: toItemId("count-helm"),
-    baseId: "plate_helm",
-    rarity: "common",
-    level: 0,
-  })
-
-  beforeEach(() => {
-    resetPlayerState()
-  })
-
-  it("counts the own-class pieces the shown hero wears", () => {
+    const equipment: Partial<Record<EquipSlot, ItemId>> = {}
+    for (const item of warriorSet) equipment[item.slot] = item.id
     seedPlayerState({
-      inventory: [sword, helm],
-      heroEquipment: { warrior: { weapon: sword.id, helmet: helm.id } },
+      selectedHeroId: "warrior",
+      inventory: warriorSet,
+      heroEquipment: { warrior: equipment },
     })
 
-    expect(useClassSetCount().value).toBe(2)
-  })
-
-  it("is 0 for a hero that wears nothing", () => {
-    seedPlayerState({ inventory: [sword, helm] })
-
-    expect(useClassSetCount().value).toBe(0)
-  })
-
-  it("follows the shown hero when it differs from the selected one", () => {
-    const viewOnlyRun = { runId: "run-1", sameDevice: false, lockedItemIds: [] }
-    const gear = { weapon: sword.id, helmet: helm.id }
-    const characterStats = useCharacterStats()
-    const count = useClassSetCount()
-    const gearHp = (): number =>
-      characterStats.breakdown.value.find((contrib) => contrib.key === "hp")?.fromGear ?? Number.NaN
-
-    // Bare baselines: both heroes wear nothing (the archetype bonus is part of the gear row).
-    seedPlayerState({ inventory: [sword, helm], activeRunRef: viewOnlyRun })
-    const warriorBare = { gearHp: gearHp(), totalHp: characterStats.stats.value.hp }
-    useGameState().browseHero("mage")
-    const mageBare = { gearHp: gearHp(), totalHp: characterStats.stats.value.hp }
-
-    // Both heroes wear the same items; only the warrior owns their class. The selected hero stays
-    // the warrior while the mage is shown.
-    seedPlayerState({
-      inventory: [sword, helm],
-      heroEquipment: { warrior: gear, mage: gear },
-      activeRunRef: viewOnlyRun,
-    })
-    useGameState().browseHero("warrior")
-    expect(count.value).toBe(2)
-    expect(gearHp() - warriorBare.gearHp).toBeCloseTo(33, 6)
-    expect(characterStats.stats.value.hp - warriorBare.totalHp).toBeCloseTo(33, 6)
-
-    useGameState().browseHero("mage")
-
-    expect(useGameState().shownHeroId.value).toBe("mage")
-    expect(useGameState().state.selectedHeroId).toBe("warrior")
-    // The mage wears the same items but owns none of them: no pieces, no bonus.
-    expect(count.value).toBe(0)
-    expect(gearHp() - mageBare.gearHp).toBeCloseTo(30, 6)
-    expect(characterStats.stats.value.hp - mageBare.totalHp).toBeCloseTo(30, 6)
+    expect(plainHp).toBeGreaterThan(0)
+    expect(gearHp() - bareHp).toBeCloseTo(plainHp, 6)
+    expect(useCharacterStats().stats.value.hp - bareTotal).toBeCloseTo(plainHp, 6)
   })
 })
 
@@ -470,7 +379,6 @@ describe("breakdownCharacterStats — item options", () => {
   const optionContext = (options: ItemOption[]): StatsContext => {
     const weapon = makeWeapon(2, { options })
     return {
-      heroId: "warrior",
       inventory: [weapon],
       equipped: { weapon: weapon.id },
       heroBaseStats: { atk: 5 },

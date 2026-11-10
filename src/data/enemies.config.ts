@@ -191,9 +191,12 @@ export interface EnemyArchetypeStats {
  * Every archetype's HP is its old (feature 013) value times this. Feature 016 T022 refit it (was
  * 88 / 12, feature 014 FR-013) with the band rule above, so a stage-1 grunt takes 2.5 s for the
  * band-geared hero. The boss keeps its proportion; the elite follows the boss (`ELITE_BOSS_HP_SHARE`,
- * 50%). Rounded per archetype below.
+ * 50%). Rounded per archetype below. Re-fit by feature 031 (24.08 to 19.45) after the class set
+ * bonus was removed: the band-geared hero is weaker without it, so the grunt window (2.0 to 3.0 s)
+ * and the boss-1 window hold again. 19.38 to 19.45 tie on the grunt midpoint (all give grunt HP
+ * 233); 19.45 is the highest tied value, which keeps boss 1 closest to today.
  */
-export const ENEMY_HP_MULTIPLIER = 24.08
+export const ENEMY_HP_MULTIPLIER = 19.45
 
 /**
  * The boss's HP on top of the shared rule (feature 016 T022, research R2): without it boss 1 would

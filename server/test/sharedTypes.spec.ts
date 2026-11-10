@@ -61,6 +61,7 @@ describe("shared client types", () => {
       ItemId[]
     >()
     expectTypeOf<"ITEM_IN_RUN">().toMatchTypeOf<ApiErrorCode>()
+    expectTypeOf<"ITEM_WRONG_CLASS">().toMatchTypeOf<ApiErrorCode>()
     expectTypeOf<PlayerStateDto>().toHaveProperty("hasProgress").toEqualTypeOf<boolean>()
     expectTypeOf<PlayerStateDto>().toHaveProperty("version").toEqualTypeOf<number>()
     expectTypeOf<PlayerStateDto>().toHaveProperty("gold").toEqualTypeOf<number>()

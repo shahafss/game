@@ -294,6 +294,13 @@ describe("ApiErrorCode", () => {
   })
 })
 
+describe("ApiErrorCode (feature 031)", () => {
+  it("includes ITEM_WRONG_CLASS", () => {
+    const code: ApiErrorCode = "ITEM_WRONG_CLASS"
+    expect(code).toBe("ITEM_WRONG_CLASS")
+  })
+})
+
 describe("AccountDto", () => {
   it("has hasProgress", () => {
     expectTypeOf<AccountDto>().toHaveProperty("hasProgress").toEqualTypeOf<boolean>()

@@ -36,6 +36,8 @@ export const ItemTooltip = defineComponent({
     showEquipAction: { type: Boolean, default: false },
     label: { type: String as PropType<TooltipLabel>, default: undefined },
     compareWith: { type: Object as PropType<Item>, default: undefined },
+    /** Why the shown hero cannot equip the item; replaces the Equip button (feature 031). */
+    equipBlockedText: { type: String, default: undefined },
   },
   emits: {
     equipToggle: (_item: Item) => true,
@@ -144,7 +146,13 @@ export const ItemTooltip = defineComponent({
             {isMax && <span class={maxBadgeStyle}>MAX</span>}
           </div>
 
-          {props.showEquipAction && (
+          {props.showEquipAction && props.equipBlockedText && (
+            <div class={classLockStyle} data-testid="item-class-lock">
+              {props.equipBlockedText}
+            </div>
+          )}
+
+          {props.showEquipAction && !props.equipBlockedText && (
             <button
               type="button"
               class={cx(equipBtnStyle, props.equipped ? equipBtnActiveStyle : undefined)}
@@ -353,6 +361,15 @@ const maxBadgeStyle = css({
   fontWeight: 700,
   fontSize: fontSize.xs,
   letterSpacing: "0.1em",
+})
+
+const classLockStyle = css({
+  marginTop: spacing.xxs,
+  padding: `${spacing.sm} ${spacing.md}`,
+  fontSize: fontSize.xs,
+  fontWeight: 700,
+  textAlign: "center",
+  color: STAT_WORSE,
 })
 
 const equipBtnStyle = css({

@@ -63,8 +63,8 @@ export interface BridgeEventMap {
   "run:run-counters": { kills: number; killGold: number }
   "run:combat-stats": { fps: number; enemyCount: number; projectileCount: number }
   /**
-   * DEV only (feature 015 T041): rolling frame timings in ms and enemy counts for the DEV STATS
-   * panel, at most every 250 ms. Never emitted in a production build.
+   * DEV only (feature 015 T041): rolling frame timings in ms and enemy counts for the dev Performance
+   * overlay, at most every 250 ms. Never emitted in a production build.
    */
   "run:dev-timings": {
     separationMs: number
@@ -74,7 +74,7 @@ export interface BridgeEventMap {
     holdingEnemies: number
   }
   /**
-   * DEV only (feature 016 T025, FR-029): combat numbers for the DEV STATS panel, at most once a
+   * DEV only (feature 016 T025, FR-029): combat numbers for the dev Performance overlay, at most once a
    * second of real time and only while the run is active. Never emitted in a production build.
    */
   "run:dev-combat": {
@@ -143,9 +143,6 @@ export interface BridgeEventMap {
     deathAnimMs: number
   }
   "run:stats-changed": { stats: CharacterStats }
-  "run:weapons-changed": {
-    weapons: ReadonlyArray<{ weaponId: string; level: number; isMega: boolean }>
-  }
   "run:skill-mega": { weaponId: string }
   "run:input-reset": Record<string, never>
   /**

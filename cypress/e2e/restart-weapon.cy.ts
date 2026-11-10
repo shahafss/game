@@ -25,6 +25,15 @@ const RESTARTS_PER_WEAPON = 10
 type RestartWeaponCase = "sword" | "bow" | "staff" | "none"
 const WEAPON_CASES: RestartWeaponCase[] = ["sword", "bow", "staff", "none"]
 
+// Feature 031: a weapon is worn only by its own class, so each case equips on its own hero and the
+// run starts with that hero. Bare hands ("none") use the warrior.
+const HERO_OF_CASE: Record<RestartWeaponCase, string> = {
+  sword: "warrior",
+  bow: "archer",
+  staff: "mage",
+  none: "warrior",
+}
+
 const RESUMED_BOW: EquippedWeaponInfo = {
   weaponType: "bow",
   damage: 12,
@@ -32,14 +41,18 @@ const RESUMED_BOW: EquippedWeaponInfo = {
   range: 520,
 }
 
-/** Grants the weapon to the new account and equips it on the warrior; "none" leaves bare hands. */
+/** Grants the weapon to the new account and equips it on its own hero; "none" leaves bare hands. */
 const equipWeaponOnServer = (weaponCase: RestartWeaponCase): void => {
   if (weaponCase === "none") return
   const baseId = `dex_${weaponCase}`
   cy.devGrant({ items: [{ baseId, rarity: "common" }] }).then((state) => {
     const weapon = state.inventory.find((item) => item.baseId === baseId)
     expect(weapon, `granted ${weaponCase}`).to.not.equal(undefined)
-    cy.playerAction({ type: "equip", itemId: weapon?.id as ItemId, heroId: "warrior" })
+    cy.playerAction({
+      type: "equip",
+      itemId: weapon?.id as ItemId,
+      heroId: HERO_OF_CASE[weaponCase],
+    })
   })
 }
 
@@ -54,7 +67,7 @@ describe("Restart keeps the weapon", () => {
       cy.visit("/")
       cy.get('[data-testid="home-root"]').should("be.visible")
 
-      cy.startRun({ heroId: "warrior" })
+      cy.startRun({ heroId: HERO_OF_CASE[weaponCase] })
 
       cy.get("@startSnapshot").then((snapshotRaw) => {
         const startSnapshot = snapshotRaw as unknown as MidRunSnapshot
@@ -84,6 +97,8 @@ describe("Restart keeps the weapon", () => {
   // run keeps its saved bow, and the restart must start with the account's staff.
   it("restarts a resumed run with the account's equipped weapon", () => {
     equipWeaponOnServer("staff")
+    // The staff is the mage's, so the mage is the selected hero when the run is started and restarted.
+    cy.playerAction({ type: "selectHero", heroId: HERO_OF_CASE.staff })
     const savedRun = buildSeedRunSnapshot({ equippedWeapon: RESUMED_BOW })
     seedResumableRun(savedRun)
     cy.visit("/")

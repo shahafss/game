@@ -1,18 +1,18 @@
 // Hero aura rule (feature 010, research R9). Pure: the run and the paper doll read the same step.
 import type { ItemId } from "@/types/ids"
 import type { EquipSlot, Item } from "@/types/item"
-import { CLASS_SET_SLOTS } from "@/data/classSet.rules"
+import { CLASS_SLOTS } from "@/data/items.catalog"
 
 /** The lowest item level that counts toward an aura. */
 export const AURA_FIRST_LEVEL = 11
 
 /**
- * The aura step for the levels of the class slots (one entry per `CLASS_SET_SLOTS` slot, `null`
+ * The aura step for the levels of the class slots (one entry per `CLASS_SLOTS` slot, `null`
  * for an empty slot): the lowest level, or `null` when a slot is empty or the lowest level is
  * below +11.
  */
 export const heroAuraStep = (levels: readonly (number | null)[]): number | null => {
-  if (levels.length !== CLASS_SET_SLOTS.length) return null
+  if (levels.length !== CLASS_SLOTS.length) return null
   let lowest = Infinity
   for (const level of levels) {
     if (level === null) return null
@@ -27,7 +27,7 @@ export const heroAuraStepFor = (
   equipped: Partial<Record<EquipSlot, ItemId>>
 ): number | null => {
   const levels: (number | null)[] = []
-  for (const slot of CLASS_SET_SLOTS) {
+  for (const slot of CLASS_SLOTS) {
     const itemId = equipped[slot]
     const item = itemId ? inventory.find((candidate) => candidate.id === itemId) : undefined
     levels.push(item ? item.level : null)

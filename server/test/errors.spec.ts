@@ -157,6 +157,8 @@ describe("HTTP plumbing", () => {
     "ITEM_NOT_ENHANCEABLE",
     "ITEM_ALREADY_ENHANCED",
     "ITEM_NOT_ENHANCED",
+    // Feature 031 T003
+    "ITEM_WRONG_CLASS",
     // Feature 014 T008
     "NODE_MAXED",
     "NODE_FORK_LOCKED",

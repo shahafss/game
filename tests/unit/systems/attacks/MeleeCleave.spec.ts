@@ -265,7 +265,7 @@ describe("MeleeCleave sword fire slash (feature 023)", () => {
     expect(slashes?.play.mock.calls[0][0]).toBe(player.container)
   })
 
-  it("passes a synergy-raised reach through unchanged", () => {
+  it("passes a raised reach through unchanged", () => {
     const { player, slashes, stats } = attack("sword", { range: 117 })
 
     expect(stats.range).toBe(117)

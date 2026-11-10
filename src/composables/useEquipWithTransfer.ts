@@ -1,6 +1,7 @@
 import { ref } from "vue"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
+import { canHeroEquip } from "@/data/equipment.rules"
 import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 
 interface PendingTransfer {
@@ -23,6 +24,11 @@ export const useEquipWithTransfer = () => {
     if (refuseWhileRunElsewhere("equipment")) return false
     // A locked item is refused (with its notice) before any transfer prompt.
     if (game.isItemLocked(itemId)) return (await actions.equip(itemId, game.state.selectedHeroId)).ok
+    // A wrong-class item is refused (with the class notice) before any transfer prompt too.
+    const item = game.findItem(itemId)
+    if (item && !canHeroEquip(game.state.selectedHeroId, item.baseId)) {
+      return (await actions.equip(itemId, game.state.selectedHeroId)).ok
+    }
     const ownerId = game.findItemOwner(itemId)
     if (ownerId !== null && ownerId !== game.state.selectedHeroId) {
       pendingTransfer.value = { itemId, ownerId }

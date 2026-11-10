@@ -1,14 +1,14 @@
 /**
  * Dev tools for the enemy types (feature 016 T029, quickstart scenario 11; FR-027, FR-028, FR-029):
- * the DEV panel spawns a chosen type, forces the stream to one type and clears it, and the DEV
- * STATS combat lines react. Shamans spawn off screen and walk in, so the bolts appear within a
+ * the DEV panel spawns a chosen type, forces the stream to one type and clears it, and the dev
+ * Performance overlay combat lines react. Shamans spawn off screen and walk in, so the bolts appear within a
  * few seconds.
  */
 
 const BOLTS_TIMEOUT_MS = 15000
 const TYPE_CYCLE_LIMIT = 9
 
-/** The number in the DEV STATS line "bolts <n>/200". */
+/** The number in the dev Performance overlay line "bolts <n>/200". */
 const boltsAlive = (lineText: string): number => {
   const match = /bolts (\d+)\//.exec(lineText)
   return match === null ? 0 : Number(match[1])

@@ -62,6 +62,8 @@ describe("Multi-device — one account on two devices", () => {
       )
       cy.playerState({ session: sessionA, deviceKey: DEVICE_KEY_A }).then((state) => {
         const sword = state.inventory[0]
+        // The sword is the Warrior's (feature 031): the equip below needs the Warrior selected.
+        expect(state.selectedHeroId, "selected hero").to.equal("warrior")
         cy.playerAction(
           { type: "equip", itemId: sword.id, heroId: state.selectedHeroId },
           { session: sessionA, deviceKey: DEVICE_KEY_A }

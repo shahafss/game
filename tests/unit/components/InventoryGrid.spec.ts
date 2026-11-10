@@ -6,6 +6,7 @@ import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
 import { createItem } from "@/data/itemFactory"
+import { itemArtKey } from "@/itemArt/art"
 import { toItemId } from "@/types/ids"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
@@ -266,50 +267,165 @@ describe("InventoryGrid item tooltip", () => {
   })
 })
 
-// Feature 009 T010: the class match marker is opt-in (Character screen only) and only on items of
-// the shown hero's class.
-describe("InventoryGrid class match markers", () => {
+// Feature 031 T009 (US1 AS4, US2 AS2/AS5, FR-007/FR-008): the selected tile's tooltip shows a
+// class-lock line in place of the Equip button when the shown hero cannot wear the item.
+describe("InventoryGrid class lock line", () => {
+  const plateHelm = createItem({
+    id: toItemId("lock-plate"),
+    baseId: "plate_helm",
+    rarity: "common",
+  })
+  const clothHood = createItem({
+    id: toItemId("lock-cloth"),
+    baseId: "cloth_hood",
+    rarity: "common",
+  })
+  const leatherCap = createItem({
+    id: toItemId("lock-cap"),
+    baseId: "leather_cap",
+    rarity: "common",
+  })
+  const ring = createItem({ id: toItemId("lock-ring"), baseId: "might_ring", rarity: "common" })
+
+  const lockTexts = (): string[] =>
+    Array.from(document.body.querySelectorAll('[data-testid="item-class-lock"]')).map(
+      (node) => node.textContent?.trim() ?? ""
+    )
+  const buttonLabels = (): string[] =>
+    Array.from(document.body.querySelectorAll("button"))
+      .map((button) => button.textContent?.trim() ?? "")
+      .filter((label) => label === "Equip" || label === "✓ Unequip")
+
+  const mountGrid = (props: Record<string, unknown> = {}): VueWrapper =>
+    mount(InventoryGrid, {
+      props: { showControls: true, ...props },
+      attachTo: document.body,
+    })
+
+  const tapTile = async (wrapper: VueWrapper, baseId: string): Promise<void> => {
+    const tile = wrapper
+      .findAll('[role="button"]')
+      .find((node) => node.get("img").attributes("data-art-key") === itemArtKey(baseId, "common"))
+    if (!tile) throw new Error(`no tile for ${baseId}`)
+    await tile.trigger("click")
+  }
+
+  it("shows the lock line and no Equip button for a Cloth item with the Warrior shown", async () => {
+    seedPlayerState({ inventory: [clothHood] })
+    mountedWrapper = mountGrid()
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(lockTexts()).toEqual(["Can be equipped by Mage only"])
+    expect(buttonLabels()).toEqual([])
+  })
+
+  it("shows Equip for a Plate item and for a ring with the Warrior shown", async () => {
+    seedPlayerState({ inventory: [plateHelm] })
+    mountedWrapper = mountGrid()
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    expect(buttonLabels()).toEqual(["Equip"])
+    expect(lockTexts()).toEqual([])
+    mountedWrapper.unmount()
+
+    seedPlayerState({ inventory: [ring] })
+    mountedWrapper = mountGrid()
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    expect(buttonLabels()).toEqual(["Equip"])
+    expect(lockTexts()).toEqual([])
+  })
+
+  it("keeps Unequip and no lock line for a legacy wrong-class item the hero wears", async () => {
+    seedPlayerState({
+      inventory: [leatherCap],
+      heroEquipment: { warrior: { helmet: leatherCap.id } },
+    })
+    mountedWrapper = mountGrid({ equipped: { helmet: leatherCap.id } })
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(buttonLabels()).toEqual(["✓ Unequip"])
+    expect(lockTexts()).toEqual([])
+  })
+
+  it("re-evaluates for the shown hero at once", async () => {
+    seedPlayerState({ inventory: [clothHood] })
+    mountedWrapper = mountGrid()
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    expect(lockTexts()).toEqual(["Can be equipped by Mage only"])
+
+    seedPlayerState({ inventory: [clothHood], selectedHeroId: "mage" })
+    await flushPromises()
+
+    expect(lockTexts()).toEqual([])
+    expect(buttonLabels()).toEqual(["Equip"])
+  })
+
+  it("flips a Plate item from Equip to the Warrior lock when the Mage is shown (US2 AS5)", async () => {
+    seedPlayerState({ inventory: [plateHelm] })
+    mountedWrapper = mountGrid()
+    await mountedWrapper.get('[role="button"]').trigger("click")
+    expect(lockTexts()).toEqual([])
+    expect(buttonLabels()).toEqual(["Equip"])
+
+    seedPlayerState({ inventory: [plateHelm], selectedHeroId: "mage" })
+    await flushPromises()
+
+    expect(lockTexts()).toEqual(["Can be equipped by Warrior only"])
+    expect(buttonLabels()).toEqual([])
+  })
+
+  it("shows the Warrior lock on a Plate item once the Mage is shown", async () => {
+    seedPlayerState({ inventory: [plateHelm], selectedHeroId: "mage" })
+    mountedWrapper = mountGrid()
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(lockTexts()).toEqual(["Can be equipped by Warrior only"])
+    expect(buttonLabels()).toEqual([])
+  })
+
+  it("keeps the equipped peer's tooltip without an action in the compare view", async () => {
+    seedPlayerState({
+      inventory: [plateHelm, clothHood],
+      heroEquipment: { warrior: { helmet: plateHelm.id } },
+    })
+    mountedWrapper = mountGrid({ equipped: { helmet: plateHelm.id } })
+
+    await tapTile(mountedWrapper, "cloth_hood")
+
+    expect(document.body.textContent).toContain("EQUIPPED")
+    expect(lockTexts()).toEqual(["Can be equipped by Mage only"])
+    expect(buttonLabels()).toEqual([])
+  })
+
+  it("locks a leather cap another hero wears when the Warrior is shown (US1 AS4)", async () => {
+    seedPlayerState({
+      inventory: [leatherCap],
+      heroEquipment: { archer: { helmet: leatherCap.id } },
+    })
+    mountedWrapper = mountGrid()
+
+    await mountedWrapper.get('[role="button"]').trigger("click")
+
+    expect(lockTexts()).toEqual(["Can be equipped by Archer only"])
+    expect(buttonLabels()).toEqual([])
+  })
+})
+
+// Feature 031 (reason: feature 031 removes the set line and the star marker): the grid never draws
+// a class match marker.
+describe("InventoryGrid has no class match markers", () => {
   const warriorHelm = createItem({ id: toItemId("helm-1"), baseId: "plate_helm", rarity: "common" })
   const archerCap = createItem({ id: toItemId("cap-1"), baseId: "leather_cap", rarity: "common" })
   const amulet = createItem({ id: toItemId("amulet-1"), baseId: "dex_amulet", rarity: "common" })
 
-  beforeEach(() => {
+  it("shows no marker on any tile", () => {
     seedPlayerState({ inventory: [warriorHelm, archerCap, amulet] })
-  })
-
-  const markerCount = (wrapper: VueWrapper): number =>
-    wrapper.findAll('[data-testid="class-match"]').length
-
-  it("shows no marker without showClassMatch", () => {
     mountedWrapper = mount(InventoryGrid, { props: { showControls: true } })
 
-    expect(markerCount(mountedWrapper)).toBe(0)
-  })
-
-  it("marks only the items of the shown hero's class with showClassMatch", () => {
-    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, showClassMatch: true } })
-
     expect(mountedWrapper.findAll('[role="button"]')).toHaveLength(3)
-    expect(markerCount(mountedWrapper)).toBe(1)
-    expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
-      "Matches Warrior"
-    )
-  })
-
-  it("follows the shown hero", async () => {
-    seedPlayerState({
-      inventory: [warriorHelm, archerCap, amulet],
-      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
-    })
-    mountedWrapper = mount(InventoryGrid, { props: { showControls: true, showClassMatch: true } })
-
-    useGameState().browseHero("archer")
-    await flushPromises()
-
-    expect(markerCount(mountedWrapper)).toBe(1)
-    expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
-      "Matches Archer"
-    )
+    expect(mountedWrapper.findAll('[data-testid="class-match"]')).toHaveLength(0)
   })
 })
 

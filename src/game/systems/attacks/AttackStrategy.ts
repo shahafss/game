@@ -70,9 +70,8 @@ export interface HitSplashEffects {
  * between calls, with one exception: a deferred release (the bow's arrows leave after the kick's
  * delay) may keep the context in its timer callback, provided the strategy implements
  * {@link AttackStrategy.cancelPending} so the owner can remove the timer when combat ends, and the
- * callback checks {@link AttackContext.isDisabled} before it acts. Mutating `stats` is
- * allowed only via `applySynergy()` on the owning system; per-frame logic
- * should treat the block as read-only.
+ * callback checks {@link AttackContext.isDisabled} before it acts. The `stats` block is
+ * read-only after construction; per-frame logic must not change it.
  */
 export interface AttackContext {
   readonly scene: Phaser.Scene

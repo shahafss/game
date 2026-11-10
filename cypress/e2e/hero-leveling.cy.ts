@@ -36,8 +36,8 @@ type RunEndedPayload = BridgeEventMap["run:ended"]
 const LEVEL_FOUR_MAGE_MAX_HP = 106
 const BASE_MAX_HP = 100
 
-/** Catalog base `dex_vest` (armor), common, level 0: +40 max HP. */
-const VEST_HP = 40
+/** Catalog base `cloth_robe` (the Mage's armor, feature 031), common, level 0: +20 max HP. */
+const ROBE_HP = 20
 
 /** Dev-grant XP from cypress/support/heroXp (checked against the game's curve by a unit test). */
 const LEVEL_FOUR_XP_FROM_CURVE = XP_FOR_LEVEL_4
@@ -211,10 +211,11 @@ describe("Hero leveling", () => {
   })
 
   it("gear equipped on the hero chosen in the lobby is in the run", () => {
-    cy.devGrant({ items: [{ baseId: "dex_vest", rarity: "common", level: 0 }] }).then((state) => {
-      const vest = state.inventory.find((item) => item.baseId === "dex_vest")
-      expect(vest, "granted vest").to.not.equal(undefined)
-      cy.playerAction({ type: "equip", itemId: vest?.id as ItemId, heroId: "mage" })
+    // The robe, not the Leather vest: armor is worn only by its own class (feature 031).
+    cy.devGrant({ items: [{ baseId: "cloth_robe", rarity: "common", level: 0 }] }).then((state) => {
+      const robe = state.inventory.find((item) => item.baseId === "cloth_robe")
+      expect(robe, "granted robe").to.not.equal(undefined)
+      cy.playerAction({ type: "equip", itemId: robe?.id as ItemId, heroId: "mage" })
     })
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
@@ -226,7 +227,7 @@ describe("Hero leveling", () => {
     cy.startRun({ heroId: "mage" })
 
     cy.then(() => cy.wrap<Promise<HpChangedPayload>, HpChangedPayload>(firstHp)).then((payload) => {
-      expect(payload.max, "max HP of the first run:hp-changed").to.equal(BASE_MAX_HP + VEST_HP)
+      expect(payload.max, "max HP of the first run:hp-changed").to.equal(BASE_MAX_HP + ROBE_HP)
     })
   })
 

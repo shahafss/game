@@ -6,7 +6,7 @@
  *    R19.11). "Return to Camp" works afterwards.
  *  - Surrendering shows the screen with no delay and reports `deathAnimMs` 0 (FR-030).
  *  - The Character screen reports the looks of the equipped gear on the hero canvas (research
- *    R17, R19.3): a plate helmet at epic shows the third knight's head, a bow shows the bow.
+ *    R17, R19.3): a plate helmet at epic shows the third knight's head, a sword shows the sword.
  */
 
 import type { BridgeEventMap } from "../../src/types/events"
@@ -137,7 +137,7 @@ describe("Hero art — the Character screen", () => {
     cy.devGrant({
       items: [
         { baseId: "plate_helm", rarity: "epic", level: 0 },
-        { baseId: "dex_bow", rarity: "common", level: 0 },
+        { baseId: "dex_sword", rarity: "common", level: 0 },
       ],
     })
     cy.visit("/")
@@ -151,15 +151,15 @@ describe("Hero art — the Character screen", () => {
       .and("have.attr", "data-look-helmet", "none")
       .and("have.attr", "data-look-weapon", "none")
 
-    equipThroughSlotCard("Weapon", "Bow of Dexterity")
+    equipThroughSlotCard("Weapon", "Sword of Dexterity")
     equipThroughSlotCard("Helmet", "Plate Helm")
 
-    // An epic plate helmet is the third knight's (research R19.3); the bow is the game's bow PNG
-    // (research R17).
+    // An epic plate helmet is the third knight's (research R19.3); the sword is the game's sword
+    // PNG (research R17). Feature 031: the Warrior wears the sword, not the Archer's bow.
     cy.get('[data-testid="hero-rig-canvas"]')
       .should("have.attr", "data-art-status", "ready")
       .and("have.attr", "data-hero", "warrior")
       .and("have.attr", "data-look-helmet", "knight3")
-      .and("have.attr", "data-look-weapon", "bow")
+      .and("have.attr", "data-look-weapon", "sword")
   })
 })

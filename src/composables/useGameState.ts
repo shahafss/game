@@ -147,7 +147,6 @@ const toSnapshot = (): GameStateSnapshot => {
     skillTree: { ...state.skillTree },
     bestStageTimeMs: state.bestStageTimeMs,
     stats: computeCharacterStats({
-      heroId: state.selectedHeroId,
       inventory,
       equipped,
       skillTree: heroSkillTree,

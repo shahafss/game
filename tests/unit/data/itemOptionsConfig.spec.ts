@@ -6,7 +6,7 @@ import {
   OPTION_COUNT_CHANCES,
   formatItemOption,
 } from "@/data/itemOptions.config"
-import { CLASS_SET_SLOTS } from "@/data/classSet.rules"
+import { CLASS_SLOTS } from "@/data/items.catalog"
 import type { ItemOptionKind } from "@/types/item"
 
 // Feature 011 T004: the option table (spec FR-004, data-model.md "The option table").
@@ -55,9 +55,9 @@ describe("option counts, slots and freeze", () => {
     expect(sum).toBeCloseTo(1, 10)
   })
 
-  it("ENHANCEABLE_SLOTS is weapon, armor, helmet, gloves, boots (the class set slots)", () => {
+  it("ENHANCEABLE_SLOTS is weapon, armor, helmet, gloves, boots (the class slots)", () => {
     expect([...ENHANCEABLE_SLOTS]).toEqual(["weapon", "armor", "helmet", "gloves", "boots"])
-    expect(ENHANCEABLE_SLOTS).toEqual(CLASS_SET_SLOTS)
+    expect(ENHANCEABLE_SLOTS).toEqual(CLASS_SLOTS)
   })
 
   it("a freeze lasts 1.5 s (FR-012)", () => {

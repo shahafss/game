@@ -133,38 +133,15 @@ describe("ItemTile picture", () => {
   })
 })
 
-// Feature 009 T008: the corner badge of an item that matches the hero's class.
-describe("ItemTile class match badge", () => {
-  it("shows no badge by default", () => {
-    mountedWrapper = mount(ItemTile, { props: { item: buildItem("plate_helm", "helmet") } })
-
-    expect(mountedWrapper.find('[data-testid="class-match"]').exists()).toBe(false)
-  })
-
-  it("shows the badge, labelled with the hero's name, when classMatch is true", () => {
-    mountedWrapper = mount(ItemTile, {
-      props: { item: buildItem("plate_helm", "helmet"), classMatch: true },
-    })
-
-    const badge = mountedWrapper.get('[data-testid="class-match"]')
-    expect(badge.attributes("aria-label")).toBe("Matches Warrior")
-    expect(badge.attributes("title")).toBe("Matches Warrior")
-  })
-
-  it("names the Mage for a cloth item", () => {
-    mountedWrapper = mount(ItemTile, {
-      props: { item: buildItem("cloth_hood", "helmet"), classMatch: true },
-    })
-
-    expect(mountedWrapper.get('[data-testid="class-match"]').attributes("title")).toBe(
-      "Matches Mage"
-    )
-  })
-
-  it("draws no badge for an item without a class even when classMatch is true", () => {
-    mountedWrapper = mount(ItemTile, {
-      props: { item: buildItem("dex_amulet", "amulet"), classMatch: true },
-    })
+// Feature 031 (reason: feature 031 removes the set line and the star marker): no tile draws the
+// class match badge any more.
+describe("ItemTile has no class match badge", () => {
+  it.each([
+    ["an own-class item", "plate_helm", "helmet"],
+    ["an other-class item", "cloth_hood", "helmet"],
+    ["a jewelry item", "dex_amulet", "amulet"],
+  ] as const)("draws no badge for %s", (_label, baseId, slot) => {
+    mountedWrapper = mount(ItemTile, { props: { item: buildItem(baseId, slot) } })
 
     expect(mountedWrapper.find('[data-testid="class-match"]').exists()).toBe(false)
   })

@@ -5,7 +5,7 @@ import { ENEMY_BOLT_POOL_SIZE } from "@/data/enemyTypes.config"
 import { colors, fontSize } from "@/styles/tokens"
 import type { BridgeEventMap } from "@/types/events"
 
-// Feature 016 T028 (research R13; contracts/bridge-ui.md "DEV STATS"; FR-029): the DEV combat
+// Feature 016 T028 (research R13; contracts/bridge-ui.md; FR-029): the DEV combat
 // numbers. PerformanceOverlay mounts it under a plain `import.meta.env.DEV &&`, so a production
 // build drops it. It only listens to `run:dev-combat` (unsubscribed on unmount by useBridge).
 

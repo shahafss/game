@@ -1,20 +1,19 @@
 import { computed, defineComponent, ref, Teleport } from "vue"
 import { css, keyframes } from "@emotion/css"
 import type { Item, EquipSlot } from "@/types/item"
-import { EQUIP_SLOTS } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useInventory, computeItemPower } from "@/composables/useInventory"
-import { useClassSetCount, useHeroAuraStep } from "@/composables/useCharacterStats"
+import { useHeroAuraStep } from "@/composables/useCharacterStats"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
-import { ItemTile, ClassMatchBadge, matchLabelFor } from "@/components/meta/ItemTile"
+import { ItemTile } from "@/components/meta/ItemTile"
 import { clearFallbackFlag, swapToFallbackOnce } from "@/components/meta/itemImage"
-import { ClassSetLine } from "@/components/meta/ClassSetLineRow"
 import { itemIconUrl } from "@/assets/items"
 import { itemArtKey } from "@/itemArt/art"
-import { getItemBase, getItemClassHero } from "@/data/items.catalog"
+import { getItemBase } from "@/data/items.catalog"
+import { pickerItemsFor } from "@/data/equipment.rules"
 import { HeroRigCanvas } from "@/components/meta/HeroRigCanvas"
 import {
   colors,
@@ -94,7 +93,6 @@ const EquipSlotCard = defineComponent({
     label: { type: String, required: true },
     icon: { type: String, required: true },
     item: { type: Object as () => Item | undefined, default: undefined },
-    classMatch: { type: Boolean, default: false },
   },
   emits: { open: () => true },
   setup(props, { emit }) {
@@ -105,7 +103,7 @@ const EquipSlotCard = defineComponent({
         <div class={slotCardStyle}>
           {item ? (
             <div class={filledClickAreaStyle} onClick={() => emit("open")}>
-              <ItemTile item={item} equipped={true} classMatch={props.classMatch} />
+              <ItemTile item={item} equipped={true} />
             </div>
           ) : (
             <button
@@ -211,6 +209,27 @@ const compositeStyle = css({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+const SLOT_LABELS: Record<EquipSlot, string> = {
+  weapon: "Weapon",
+  armor: "Armor",
+  helmet: "Helmet",
+  gloves: "Gloves",
+  boots: "Boots",
+  amulet: "Amulet",
+  ring: "Ring",
+}
+
+// The plural noun of each slot, lower case, for "No helmets this hero can wear." (feature 031).
+const SLOT_PLURALS: Record<EquipSlot, string> = {
+  weapon: "weapons",
+  armor: "armor",
+  helmet: "helmets",
+  gloves: "gloves",
+  boots: "boots",
+  amulet: "amulets",
+  ring: "rings",
+}
+
 /** Bottom sheet for picking a slot's item from inventory. */
 const SlotPickerModal = defineComponent({
   name: "SlotPickerModal",
@@ -218,8 +237,8 @@ const SlotPickerModal = defineComponent({
     slot: { type: String as unknown as () => EquipSlot, required: true },
     equippedId: { type: String as unknown as () => ItemId | undefined, default: undefined },
     slotItems: { type: Array as () => Item[], required: true },
-    /** The hero whose class marks the rows (feature 009). */
-    heroId: { type: String, required: true },
+    /** True when the inventory has items for this slot that this hero cannot wear (feature 031). */
+    hasOtherClassItems: { type: Boolean, default: false },
   },
   emits: {
     equip: (_id: ItemId) => true,
@@ -227,16 +246,6 @@ const SlotPickerModal = defineComponent({
     close: () => true,
   },
   setup(props, { emit }) {
-    const SLOT_LABELS: Record<EquipSlot, string> = {
-      weapon: "Weapon",
-      armor: "Armor",
-      helmet: "Helmet",
-      gloves: "Gloves",
-      boots: "Boots",
-      amulet: "Amulet",
-      ring: "Ring",
-    }
-
     // Item id -> picture URL, the same picture the inventory tile shows (feature 025)
     const iconUrls = computed(() => {
       const urls = new Map<string, string>()
@@ -244,17 +253,6 @@ const SlotPickerModal = defineComponent({
         urls.set(item.id, itemIconUrl(itemArtKey(item.baseId, item.rarity)))
       }
       return urls
-    })
-
-    // Item id -> badge label, only for the items that match the shown hero's class.
-    const matchLabels = computed(() => {
-      const labels = new Map<string, string>()
-      for (const item of props.slotItems) {
-        if (getItemClassHero(item.baseId) !== props.heroId) continue
-        const label = matchLabelFor(item.baseId)
-        if (label) labels.set(item.id, label)
-      }
-      return labels
     })
 
     return () => {
@@ -271,9 +269,15 @@ const SlotPickerModal = defineComponent({
             </div>
 
             {slotItems.length === 0 ? (
-              <div class={modalEmptyStyle}>
-                No {SLOT_LABELS[slot].toLowerCase()} items in inventory.
-              </div>
+              props.hasOtherClassItems ? (
+                <div class={modalEmptyStyle} data-testid="picker-empty-class">
+                  No {SLOT_PLURALS[slot]} this hero can wear.
+                </div>
+              ) : (
+                <div class={modalEmptyStyle}>
+                  No {SLOT_LABELS[slot].toLowerCase()} items in inventory.
+                </div>
+              )
             ) : (
               <div class={modalListStyle}>
                 {slotItems.map((item) => {
@@ -281,7 +285,6 @@ const SlotPickerModal = defineComponent({
                   const pal = rarityPalette[item.rarity]
                   const power = computeItemPower(item)
                   const isJewelrySlot = slot === "amulet" || slot === "ring"
-                  const matchLabel = matchLabels.value.get(item.id)
 
                   return (
                     <div
@@ -312,7 +315,6 @@ const SlotPickerModal = defineComponent({
                           <span class={rarityLabelStyle(pal.fg)}>{item.rarity}</span>
                           {item.level > 0 && <span class={levelBadgeStyle}>+{item.level}</span>}
                           <span class={powerLabelStyle}>⚡ {power.toFixed(0)}</span>
-                          {matchLabel && <ClassMatchBadge label={matchLabel} inline={true} />}
                         </span>
                       </div>
                       <div class={modalItemActionStyle}>
@@ -353,7 +355,6 @@ export const PaperDollView = defineComponent({
     const { requestEquip, pendingTransfer, confirmTransfer, cancelTransfer } =
       useEquipWithTransfer()
     const actions = usePlayerActions()
-    const classSetCount = useClassSetCount()
     const heroAuraStep = useHeroAuraStep()
 
     const activeSlot = ref<EquipSlot | null>(null)
@@ -365,18 +366,19 @@ export const PaperDollView = defineComponent({
       return (game.state.inventory as Item[]).find((i) => i.id === id)
     }
 
-    // True when the item worn in the slot belongs to the shown hero's class.
-    const matchingSlots = computed(() => {
-      const slots = new Set<EquipSlot>()
-      for (const slot of EQUIP_SLOTS) {
-        const item = getEquippedItem(slot)
-        if (item !== undefined && getItemClassHero(item.baseId) === game.shownHeroId.value) {
-          slots.add(slot)
-        }
-      }
-      return slots
+    // The picker list for the open slot: what the shown hero can wear, plus the item it wears there
+    // (feature 031). `hasOtherClassItems` picks between the two empty texts.
+    const pickerItems = computed<Item[]>(() => {
+      const slot = activeSlot.value
+      if (!slot) return []
+      const heroId = game.shownHeroId.value
+      const equippedId = (game.state.heroEquipment[heroId] ?? NO_EQUIPMENT)[slot]
+      return pickerItemsFor(itemsForSlot(slot), heroId, equippedId)
     })
-    const matchesShownHero = (slot: EquipSlot): boolean => matchingSlots.value.has(slot)
+    const pickerHasOtherClassItems = computed<boolean>(() => {
+      const slot = activeSlot.value
+      return slot !== null && pickerItems.value.length === 0 && itemsForSlot(slot).length > 0
+    })
 
     const openSlotPicker = (slot: EquipSlot): void => {
       activeSlot.value = slot
@@ -414,7 +416,6 @@ export const PaperDollView = defineComponent({
                   label={label}
                   icon={icon}
                   item={getEquippedItem(equipSlot)}
-                  classMatch={matchesShownHero(equipSlot)}
                   onOpen={() => openSlotPicker(equipSlot)}
                 />
               ))}
@@ -428,7 +429,6 @@ export const PaperDollView = defineComponent({
                   label={HELMET_SLOT.label}
                   icon={HELMET_SLOT.icon}
                   item={getEquippedItem(HELMET_SLOT.equipSlot)}
-                  classMatch={matchesShownHero(HELMET_SLOT.equipSlot)}
                   onOpen={() => openSlotPicker(HELMET_SLOT.equipSlot)}
                 />
               </div>
@@ -460,15 +460,10 @@ export const PaperDollView = defineComponent({
                   label={label}
                   icon={icon}
                   item={getEquippedItem(equipSlot)}
-                  classMatch={matchesShownHero(equipSlot)}
                   onOpen={() => openSlotPicker(equipSlot)}
                 />
               ))}
             </div>
-          </div>
-
-          <div data-testid="class-set-row">
-            <ClassSetLine heroId={shownHeroId} count={classSetCount.value} />
           </div>
 
           {/* ── Slot picker modal ── */}
@@ -479,8 +474,8 @@ export const PaperDollView = defineComponent({
               <SlotPickerModal
                 slot={activeSlot.value}
                 equippedId={heroEquipped[activeSlot.value]}
-                slotItems={itemsForSlot(activeSlot.value)}
-                heroId={shownHeroId}
+                slotItems={pickerItems.value}
+                hasOtherClassItems={pickerHasOtherClassItems.value}
                 onEquip={handleEquip}
                 onUnequip={handleUnequip}
                 onClose={() => {

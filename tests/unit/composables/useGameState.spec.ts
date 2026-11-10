@@ -766,7 +766,6 @@ describe("snapshot stats with hero level", () => {
       const hero = HERO_CONFIGS.find((config) => config.id === heroId)
       expect(snapshotStats()).toEqual(
         computeCharacterStats({
-          heroId,
           inventory: [],
           equipped: {},
           heroBaseStats: hero?.baseStats,
@@ -781,7 +780,6 @@ describe("snapshot stats with hero level", () => {
       const hero = HERO_CONFIGS.find((config) => config.id === heroId)
       if (!hero) throw new Error(`unknown hero ${heroId}`)
       const levelOneStats = computeCharacterStats({
-        heroId,
         inventory: [],
         equipped: {},
         heroBaseStats: hero.baseStats,
@@ -824,7 +822,6 @@ describe("snapshot stats with hero level", () => {
     seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: xpForLevel(4) } })
     const archer = HERO_CONFIGS.find((config) => config.id === "archer")
     const levelOne = computeCharacterStats({
-      heroId: "archer",
       inventory: [],
       equipped: {},
       heroBaseStats: archer?.baseStats,
@@ -839,7 +836,6 @@ describe("snapshot stats with hero level", () => {
     seedPlayerState({ selectedHeroId: "mage" })
     const mage = HERO_CONFIGS.find((config) => config.id === "mage")
     const levelOne = computeCharacterStats({
-      heroId: "mage",
       inventory: [],
       equipped: {},
       heroBaseStats: mage?.baseStats,
@@ -869,9 +865,9 @@ describe("snapshot stats with hero level", () => {
     expect(useCharacterStats().stats.value).toEqual(runStats)
     expect(runStats.hp).toBeCloseTo(levelOneHp + 8, 6)
   })
-  // Feature 009 T004: the run loadout sent on cmd:sync-loadout carries the set bonus of the
-  // selected hero.
-  it("includes the class set bonus for the selected hero", () => {
+  // Feature 031 (reason: feature 031 removes the class set bonus): the run loadout sent on
+  // cmd:sync-loadout is the plain sum of the worn pieces.
+  it("the run loadout includes no set bonus", () => {
     const sword = { ...makeWeapon("set-sword"), baseId: "dex_sword", level: 0 }
     const helm: Item = {
       ...makeArmor("set-helm"),
@@ -892,7 +888,7 @@ describe("snapshot stats with hero level", () => {
     }
 
     expect(hpGain("mage")).toBeCloseTo(30, 6)
-    expect(hpGain("warrior")).toBeCloseTo(33, 6)
+    expect(hpGain("warrior")).toBeCloseTo(30, 6)
   })
 })
 

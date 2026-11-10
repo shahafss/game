@@ -20,7 +20,6 @@ import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
 import type { Rng } from "@/data/rng"
 import { MeleeCleave } from "@/game/systems/attacks/MeleeCleave"
 import { HitscanLightning } from "@/game/systems/attacks/HitscanLightning"
-import { applyHeroWeaponSynergy } from "@/game/systems/HeroWeaponSynergy"
 
 export interface BasicAttackContext {
   scene: Phaser.Scene
@@ -54,9 +53,7 @@ export interface BasicAttackContext {
  * Lifecycle:
  *   1. RunScene constructs an instance with the cmd:start-run weapon info
  *      (the seed is resolved by Vue from the equipped weapon and sent on cmd:start-run).
- *   2. Hero-weapon synergy is applied once — changes only the BasicAttackStats
- *      block (pierce, count, range) and never a player stat (FR-015).
- *   3. RunScene calls `update(deltaMs)` every frame; the system gates on
+ *   2. RunScene calls `update(deltaMs)` every frame; the system gates on
  *      cooldown and delegates to the resolved {@link AttackStrategy}.
  *
  * Cooldown scaling: effective = baseCooldown / attackSpeed.
@@ -82,11 +79,6 @@ export class BasicAttackSystem {
     this.stats.cooldownMs = weaponInfo.cooldown
     this.stats.range = weaponInfo.range
     this.strategy = makeStrategy(this.weaponType)
-
-    const synergyLabel = applyHeroWeaponSynergy(ctx.player.heroId, this.weaponType, this.stats)
-    if (synergyLabel !== null) {
-      console.log(`[BasicAttack] Synergy active — ${synergyLabel}`)
-    }
   }
 
   update(deltaMs: number): void {

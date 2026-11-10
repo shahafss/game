@@ -367,93 +367,167 @@ describe("PaperDollView with seven slots", () => {
   })
 })
 
-// Feature 009 T009: the set line under the stage and the class match markers.
-describe("PaperDollView class set line and markers", () => {
-  const warriorBaseIds: Partial<Record<EquipSlot, string>> = {
-    weapon: "dex_sword",
-    helmet: "plate_helm",
-    gloves: "plate_gauntlets",
-    boots: "plate_greaves",
-    armor: "plate_cuirass",
+// Feature 031 T010 (US2 AS1, AS3, AS4, AS5, research R6): the slot picker lists only what the
+// shown hero can wear, plus the item it already wears in the slot.
+describe("PaperDollView slot picker class filter", () => {
+  const item = (id: string, baseId: string): Item =>
+    createItem({ id: toItemId(id), baseId, rarity: "common" })
+  const plateHelm = item("pf-plate", "plate_helm")
+  const leatherCap = item("pf-cap", "leather_cap")
+  const clothHood = item("pf-hood", "cloth_hood")
+
+  const mountAttached = (): VueWrapper => {
+    mountedWrapper = mount(PaperDollView, { attachTo: document.body })
+    return mountedWrapper
+  }
+  const pickerText = (): string => document.body.textContent ?? ""
+  const rowCount = (): number =>
+    document.body.querySelectorAll('[data-testid="picker-item-icon"]').length
+  const emptyClassText = (): string | undefined =>
+    document.body.querySelector('[data-testid="picker-empty-class"]')?.textContent?.trim()
+  const openPicker = async (wrapper: VueWrapper, label: string): Promise<void> => {
+    await wrapper.get(`button[title="Equip ${label}"]`).trigger("click")
   }
 
-  const seedWarriorWith = (slots: EquipSlot[], extra: Item[] = []): Item[] => {
-    const items = slots.map((slot) =>
-      createItem({
-        id: toItemId(`own-${slot}`),
-        baseId: warriorBaseIds[slot] ?? "",
-        rarity: "common",
-      })
-    )
-    const equipment: Partial<Record<EquipSlot, ItemId>> = {}
-    slots.forEach((slot, index) => {
-      equipment[slot] = items[index].id
-    })
+  it("lists only the Plate helm for the Warrior", async () => {
+    seedPlayerState({ inventory: [plateHelm, leatherCap, clothHood] })
+    const wrapper = mountAttached()
+
+    await openPicker(wrapper, "Helmet")
+
+    expect(rowCount()).toBe(1)
+    expect(pickerText()).toContain("Plate Helm")
+    expect(pickerText()).not.toContain("Leather Cap")
+    expect(pickerText()).not.toContain("Cloth Hood")
+  })
+
+  it("says no helmets fit when the slot has items but none for this hero", async () => {
+    seedPlayerState({ inventory: [leatherCap, clothHood] })
+    const wrapper = mountAttached()
+
+    await openPicker(wrapper, "Helmet")
+
+    expect(rowCount()).toBe(0)
+    expect(emptyClassText()).toBe("No helmets this hero can wear.")
+  })
+
+  it("keeps the existing empty text when the inventory has no helmet at all", async () => {
+    seedPlayerState({ inventory: [] })
+    const wrapper = mountAttached()
+
+    await openPicker(wrapper, "Helmet")
+
+    expect(pickerText()).toContain("No helmet items in inventory.")
+    expect(emptyClassText()).toBeUndefined()
+  })
+
+  it("lists a legacy wrong-class item the hero wears, marked equipped, and unequips on tap", async () => {
     seedPlayerState({
-      inventory: [...items, ...extra],
-      heroEquipment: { warrior: equipment },
+      inventory: [leatherCap, plateHelm],
+      heroEquipment: { warrior: { helmet: leatherCap.id } },
     })
-    return items
-  }
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [leatherCap, plateHelm],
+          heroEquipment: { warrior: {} },
+        }),
+        result: { kind: "ok" },
+      },
+    })
+    const wrapper = mountAttached()
 
-  // Only the line label: the info mark and an open tooltip are not part of the compared text.
-  const lineText = (wrapper: VueWrapper): string =>
-    wrapper.get('[data-testid="class-set-line"]').text().replace("ⓘ", "").trim()
+    // The helmet slot is filled, so the worn item's tile opens the picker.
+    await wrapper.get('[data-testid="slot-column-center"] img').trigger("click")
 
-  it("shows the set line for a Warrior with 0 own-class pieces", () => {
+    expect(rowCount()).toBe(2)
+    expect(pickerText()).toContain("Leather Cap")
+    expect(pickerText()).toContain("Equipped ✓")
+    const capRow = Array.from(document.body.querySelectorAll<HTMLElement>("span")).find(
+      (span) => span.textContent === "Leather Cap"
+    )
+    capRow?.click()
+    await flushPromises()
+
+    expect(sendActionMock.mock.calls[0][1]).toEqual({
+      type: "unequip",
+      heroId: "warrior",
+      slot: "helmet",
+    })
+  })
+
+  it("lists every ring and amulet for each hero", async () => {
+    const ring = item("pf-ring", "might_ring")
+    const dexRing = item("pf-ring2", "dex_ring")
+    const amulet = item("pf-amulet", "dex_amulet")
+    for (const heroId of ["warrior", "archer", "mage"]) {
+      seedPlayerState({ inventory: [ring, dexRing, amulet], selectedHeroId: heroId })
+      const wrapper = mountAttached()
+
+      await openPicker(wrapper, "Ring")
+      expect(rowCount(), `${heroId} rings`).toBe(2)
+      wrapper.unmount()
+
+      const amuletWrapper = mountAttached()
+      await openPicker(amuletWrapper, "Amulet")
+      expect(rowCount(), `${heroId} amulets`).toBe(1)
+      amuletWrapper.unmount()
+    }
+  })
+
+  it("re-filters at once when the shown hero changes", async () => {
+    seedPlayerState({ inventory: [plateHelm, clothHood] })
+    const wrapper = mountAttached()
+    await openPicker(wrapper, "Helmet")
+    expect(pickerText()).toContain("Plate Helm")
+
+    seedPlayerState({ inventory: [plateHelm, clothHood], selectedHeroId: "mage" })
+    await flushPromises()
+
+    expect(pickerText()).toContain("Cloth Hood")
+    expect(pickerText()).not.toContain("Plate Helm")
+  })
+
+  it.each<[string, string, string]>([
+    ["Weapon", "dex_bow", "No weapons this hero can wear."],
+    ["Armor", "cloth_robe", "No armor this hero can wear."],
+    ["Helmet", "cloth_hood", "No helmets this hero can wear."],
+    ["Gloves", "cloth_wraps", "No gloves this hero can wear."],
+    ["Boots", "cloth_sandals", "No boots this hero can wear."],
+  ])("uses the plural noun for the %s slot", async (label, baseId, expectedText) => {
+    seedPlayerState({ inventory: [item(`pf-${baseId}`, baseId)] })
+    const wrapper = mountAttached()
+
+    await openPicker(wrapper, label)
+
+    expect(emptyClassText()).toBe(expectedText)
+  })
+})
+
+// Feature 031 (reason: feature 031 removes the set line and the star marker).
+describe("PaperDollView has no set line and no class match markers", () => {
+  it("draws no set row", () => {
     seedPlayerState()
     mountedWrapper = mount(PaperDollView)
 
-    expect(lineText(mountedWrapper)).toBe("Plate Set 0/5")
+    expect(mountedWrapper.find('[data-testid="class-set-row"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="class-set-line"]').exists()).toBe(false)
   })
 
-  it("shows the set line for 2 own-class pieces", () => {
-    seedWarriorWith(["weapon", "helmet"])
-    mountedWrapper = mount(PaperDollView)
-
-    expect(lineText(mountedWrapper)).toBe("Plate Set 2/5")
-  })
-
-  it("shows the set line for the full set", () => {
-    seedWarriorWith(["weapon", "helmet", "gloves", "boots", "armor"])
-    mountedWrapper = mount(PaperDollView)
-
-    expect(lineText(mountedWrapper)).toBe("Plate Set 5/5")
-  })
-
-  it("updates when the shown hero changes", async () => {
-    const items = seedWarriorWith(["weapon", "helmet"])
-    seedPlayerState({
-      inventory: items,
-      heroEquipment: { warrior: { weapon: items[0].id, helmet: items[1].id } },
-      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
-    })
-    mountedWrapper = mount(PaperDollView)
-    expect(lineText(mountedWrapper)).toBe("Plate Set 2/5")
-
-    useGameState().browseHero("mage")
-    await flushPromises()
-
-    expect(lineText(mountedWrapper)).toBe("Cloth Set 0/5")
-  })
-
-  it("marks slot cards of own-class items only", () => {
+  it("draws no marker on worn slots", () => {
+    const helm = createItem({ id: toItemId("own-helm"), baseId: "plate_helm", rarity: "common" })
     const amulet = createItem({ id: toItemId("amulet-1"), baseId: "dex_amulet", rarity: "common" })
-    const cap = createItem({ id: toItemId("gloves-2"), baseId: "leather_gloves", rarity: "common" })
-    const items = seedWarriorWith(["weapon", "helmet"], [amulet, cap])
     seedPlayerState({
-      inventory: [...items, amulet, cap],
-      heroEquipment: {
-        warrior: { weapon: items[0].id, helmet: items[1].id, amulet: amulet.id, gloves: cap.id },
-      },
+      inventory: [helm, amulet],
+      heroEquipment: { warrior: { helmet: helm.id, amulet: amulet.id } },
     })
     mountedWrapper = mount(PaperDollView)
 
-    // Two own-class pieces; the amulet and the leather gloves carry none.
-    expect(mountedWrapper.findAll('[data-testid="class-match"]')).toHaveLength(2)
+    expect(mountedWrapper.findAll('[data-testid="class-match"]')).toHaveLength(0)
   })
 
-  it("marks own-class rows in the slot picker only", async () => {
+  it("draws no marker on slot picker rows", async () => {
     const ownHelm = createItem({ id: toItemId("own-helm"), baseId: "plate_helm", rarity: "common" })
     const otherHelm = createItem({
       id: toItemId("other-helm"),
@@ -465,9 +539,8 @@ describe("PaperDollView class set line and markers", () => {
 
     await mountedWrapper.get('button[title="Equip Helmet"]').trigger("click")
 
-    expect(document.body.querySelectorAll('[data-testid="class-match"]')).toHaveLength(1)
-    const marked = document.body.querySelector('[data-testid="class-match"]')
-    expect(marked?.closest("div[class]")?.parentElement?.textContent).toContain("Plate Helm")
+    expect(document.body.textContent).toContain("Plate Helm")
+    expect(document.body.querySelectorAll('[data-testid="class-match"]')).toHaveLength(0)
   })
 })
 

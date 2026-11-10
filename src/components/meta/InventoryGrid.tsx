@@ -16,12 +16,12 @@ import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
 import { ItemTile } from "@/components/meta/ItemTile"
 import { MaterialTile } from "@/components/meta/MaterialTile"
 import type { MaterialStack } from "@/types/material"
+import { getClassLockLine } from "@/components/meta/gearThemeLine"
 import { ItemTooltip, TOOLTIP_WIDTH_PX } from "@/components/meta/ItemTooltip"
 import { useInventory, type InventorySort, type InventoryTab } from "@/composables/useInventory"
 import { useGameState } from "@/composables/useGameState"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
-import { getItemClassHero } from "@/data/items.catalog"
 import { isEnhanceable } from "@/data/itemOptions.rules"
 
 // Maximum visible height for the inventory scroll area (px)
@@ -97,11 +97,6 @@ export const InventoryGrid = defineComponent({
       type: Boolean,
       default: false,
     },
-    /** Marks the items of the shown hero's class (Character screen only, feature 009). */
-    showClassMatch: {
-      type: Boolean,
-      default: false,
-    },
     /** Blacksmith Enhance mode: tiles that can't take a stone are dimmed (feature 011). */
     enhanceMode: {
       type: Boolean,
@@ -154,16 +149,6 @@ export const InventoryGrid = defineComponent({
       props.showControls ? inventory.sortedItems.value : props.items
     )
 
-    // The ids of the items that match the shown hero's class; empty unless the marker is on.
-    const classMatchIds = computed<ReadonlySet<ItemId>>(() => {
-      const matching = new Set<ItemId>()
-      if (!props.showClassMatch) return matching
-      for (const item of displayItems.value) {
-        if (getItemClassHero(item.baseId) === game.shownHeroId.value) matching.add(item.id)
-      }
-      return matching
-    })
-
     // Tracks the previous [sel, eq, eqOther] tuple per item so the render
     // function can count how many tiles actually receive changed props.
     // Only allocated and read in DEV mode.
@@ -209,6 +194,14 @@ export const InventoryGrid = defineComponent({
       const equippedId = props.equipped[active.slot]
       if (!equippedId) return undefined
       return (game.state.inventory as Item[]).find((i) => i.id === equippedId)
+    })
+
+    // Why the shown hero cannot equip the active item (feature 031); undefined when it can, or
+    // when the hero already wears it (a legacy wrong-class item keeps its Unequip button, FR-008).
+    const activeLockText = computed<string | undefined>(() => {
+      const active = activeItem.value
+      if (!active || isEquipped(active)) return undefined
+      return getClassLockLine(active.baseId, game.shownHeroId.value)
     })
 
     // ── Event handlers ───────────────────────────────────────────────────────
@@ -375,7 +368,6 @@ export const InventoryGrid = defineComponent({
                       equipped={eq}
                       equippedByOther={eqOther}
                       locked={game.isItemLocked(item.id)}
-                      classMatch={classMatchIds.value.has(item.id)}
                       class={
                         props.enhanceMode && !isEnhanceable(item) ? notEnhanceableStyle : undefined
                       }
@@ -424,6 +416,7 @@ export const InventoryGrid = defineComponent({
                   showEquipAction={true}
                   label={dual ? "SELECTED" : undefined}
                   compareWith={dual ? peer : undefined}
+                  equipBlockedText={activeLockText.value}
                   onEquipToggle={handleEquipToggle}
                 />
               </div>
