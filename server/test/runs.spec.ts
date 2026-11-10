@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm"
 import type { Test } from "supertest"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
-import { ledgerEntries, playerStates, runs } from "../src/db/schema"
+import { items, ledgerEntries, playerStates, runs } from "../src/db/schema"
 import { RunExpiryService } from "../src/runs/run-expiry.service"
 import { loadoutEffects } from "../src/runs/runs.service"
 import { createMovableClock } from "./helpers/fixtures"
@@ -14,6 +14,7 @@ import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { DEFAULT_HERO_ID, getHeroConfig, heroLevelBonusFromXp } from "@/data/heroes.config"
+import { canHeroEquip } from "@/data/equipment.rules"
 import { ITEM_CATALOG } from "@/data/items.catalog"
 import { computeItemOptionTotals, computeRunEffects } from "@/data/itemOptions.rules"
 import { NO_RUN_EFFECTS } from "@/types/character"
@@ -236,7 +237,6 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(body.loadout.inventory).toEqual([equipped])
       expect(body.loadout.stats).toEqual(
         computeCharacterStats({
-          heroId: DEFAULT_HERO_ID,
           inventory: [equipped],
           equipped: { weapon: toItemId(swordId) },
           heroBaseStats: getHeroConfig(DEFAULT_HERO_ID)?.baseStats,
@@ -247,26 +247,28 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect((await runRow(body.runId)).loadout).toEqual(body.loadout)
     })
 
-    // Feature 009 T004 (contracts/class-sets.md): the loadout's stats include the class set bonus
-    // of the selected hero, computed by the same rule as the lobby panel.
+    // Feature 031 (reason: feature 031 removes the class set bonus; SC-006): the loadout stats are
+    // the plain sum of the worn pieces, computed by the same rule as the lobby panel. Each hero
+    // wears pieces of its own class.
     it.each([
-      { heroId: "warrior", expectedHelmHp: 33 },
-      { heroId: "mage", expectedHelmHp: 30 },
+      { heroId: "warrior", baseIds: ["dex_sword", "plate_helm"], stat: "hp" as const },
+      { heroId: "mage", baseIds: ["dex_staff", "cloth_hood"], stat: "atk" as const },
     ])(
-      "counts the class set bonus of the $heroId in the loadout stats",
-      async ({ heroId, expectedHelmHp }) => {
-        const [swordId, helmId] = await grantForTest(
+      "the loadout stats of the $heroId include no set bonus",
+      async ({ heroId, baseIds, stat }) => {
+        const expectedGain = baseIds.reduce(
+          (sum, baseId) => sum + (ITEM_CATALOG[baseId].baseStats[stat] ?? 0),
+          0
+        )
+        const itemIds = await grantForTest(
           testApp.db,
           session.accountId,
           {
-            items: [
-              { baseId: "dex_sword", rarity: "common", level: 0 },
-              { baseId: "plate_helm", rarity: "common", level: 0 },
-            ],
+            items: baseIds.map((baseId) => ({ baseId, rarity: "common" as const, level: 0 })),
           },
           time.clock
         )
-        for (const itemId of [swordId, helmId]) {
+        for (const itemId of itemIds) {
           const equip = await authorized(
             testApp.http.post("/player/actions").send({
               requestId: randomUUID(),
@@ -288,16 +290,38 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
         const body = await started()
 
         const bare = computeCharacterStats({
-          heroId,
           inventory: [],
           equipped: {},
           heroBaseStats: getHeroConfig(heroId)?.baseStats,
           heroLevelBonus: heroLevelBonusFromXp(heroId, 0),
         })
         expect(body.loadout.heroId).toBe(heroId)
-        expect(body.loadout.stats.hp - bare.hp).toBeCloseTo(expectedHelmHp, 6)
+        expect(body.loadout.stats[stat] - bare[stat]).toBeCloseTo(expectedGain, 6)
       }
     )
+
+    // Feature 031 T004 (FR-008): a wrong-class item worn from before the lock still counts.
+    it("includes a legacy wrong-class item worn by the Warrior in the run-start loadout stats", async () => {
+      const [robeId] = await grantForTest(
+        testApp.db,
+        session.accountId,
+        { items: [{ baseId: "cloth_robe", rarity: "common", level: 0 }] },
+        time.clock
+      )
+      await testApp.db.update(items).set({ equippedHeroId: "warrior" }).where(eq(items.id, robeId))
+
+      const body = await started()
+
+      expect(body.loadout.equipped).toEqual({ armor: toItemId(robeId) })
+      const bare = computeCharacterStats({
+        inventory: [],
+        equipped: {},
+        heroBaseStats: getHeroConfig("warrior")?.baseStats,
+        heroLevelBonus: heroLevelBonusFromXp("warrior", 0),
+      })
+      const robe = ITEM_CATALOG["cloth_robe"].baseStats
+      expect(body.loadout.stats.hp - bare.hp).toBeCloseTo(robe.hp ?? 0, 6)
+    })
 
     // Feature 011 T008 (SC-003): the server computes the loadout's stats and effects with the same
     // pure functions the lobby uses, so what the Character screen showed is what the run gets.
@@ -329,7 +353,6 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       const equipped = { helmet: toItemId(helmId) }
       expect(body.loadout.stats).toEqual(
         computeCharacterStats({
-          heroId: DEFAULT_HERO_ID,
           inventory: [wornItem],
           equipped,
           heroBaseStats: getHeroConfig(DEFAULT_HERO_ID)?.baseStats,
@@ -367,8 +390,11 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
 
     // Guarding (feature 008, T008, FR-005): the loadout snapshot is slot-generic.
     it("puts an item of every one of the seven slots into the loadout", async () => {
+      // The first base of each slot that the default hero may wear (feature 031 class lock).
       const baseIds = EQUIP_SLOTS.map((slot) =>
-        Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === slot)
+        Object.keys(ITEM_CATALOG).find(
+          (key) => ITEM_CATALOG[key].slot === slot && canHeroEquip(DEFAULT_HERO_ID, key)
+        )
       )
       const itemIds = await grantForTest(
         testApp.db,
@@ -594,7 +620,17 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
         .set({
           heroProgression,
           selectedHeroId,
-          unlockedStages: ["stage_1", "stage_2", "stage_3", "stage_4", "stage_5", "stage_6", "stage_7", "stage_8", "stage_9"].map(toStageId),
+          unlockedStages: [
+            "stage_1",
+            "stage_2",
+            "stage_3",
+            "stage_4",
+            "stage_5",
+            "stage_6",
+            "stage_7",
+            "stage_8",
+            "stage_9",
+          ].map(toStageId),
         })
         .where(eq(playerStates.accountId, session.accountId))
     }

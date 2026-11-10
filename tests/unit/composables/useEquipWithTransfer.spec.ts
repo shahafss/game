@@ -7,7 +7,11 @@ import { playerMessageFor } from "@/data/playerMessages"
 import { toItemId } from "@/types/ids"
 import type { PlayerActionResponse } from "@/types/api"
 import type { Item } from "@/types/item"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 // Feature 007 T024: equipping goes through the server. The transfer prompt (an item another hero
 // wears) stays in the client, because the server's rules always move the item.
@@ -24,6 +28,15 @@ const sword: Item = {
   baseStats: { atk: 10, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
   investedDiamonds: 0,
   weaponType: "sword",
+}
+
+// Feature 031: a sword cannot move between heroes (class lock), so the transfer cases use a ring.
+const ring: Item = {
+  ...sword,
+  id: toItemId("ring-1"),
+  baseId: "might_ring",
+  slot: "ring",
+  weaponType: undefined,
 }
 
 const answer = (
@@ -57,36 +70,36 @@ describe("useEquipWithTransfer", () => {
   })
 
   it("asks before taking an item another hero wears, and sends nothing yet", async () => {
-    seedPlayerState({ inventory: [sword], heroEquipment: { mage: { weapon: sword.id } } })
+    seedPlayerState({ inventory: [ring], heroEquipment: { mage: { ring: ring.id } } })
     const transfer = useEquipWithTransfer()
 
-    const equipped = await transfer.requestEquip(sword.id)
+    const equipped = await transfer.requestEquip(ring.id)
 
     expect(equipped).toBe(false)
-    expect(transfer.pendingTransfer.value).toEqual({ itemId: "sword-1", ownerId: "mage" })
+    expect(transfer.pendingTransfer.value).toEqual({ itemId: "ring-1", ownerId: "mage" })
     expect(sendActionMock).not.toHaveBeenCalled()
   })
 
   it("moves the item to the selected hero when the transfer is confirmed", async () => {
-    seedPlayerState({ inventory: [sword], heroEquipment: { mage: { weapon: sword.id } } })
+    seedPlayerState({ inventory: [ring], heroEquipment: { mage: { ring: ring.id } } })
     sendActionMock.mockResolvedValue(
-      answer({ inventory: [sword], heroEquipment: { warrior: { weapon: sword.id } } })
+      answer({ inventory: [ring], heroEquipment: { warrior: { ring: ring.id } } })
     )
     const transfer = useEquipWithTransfer()
-    await transfer.requestEquip(sword.id)
+    await transfer.requestEquip(ring.id)
 
     await transfer.confirmTransfer()
 
     expect(sendActionMock).toHaveBeenCalledTimes(1)
     expect(transfer.pendingTransfer.value).toBeNull()
-    expect(useGameState().state.heroEquipment.mage?.weapon).toBeUndefined()
-    expect(useGameState().currentHeroEquipped.value.weapon).toBe("sword-1")
+    expect(useGameState().state.heroEquipment.mage?.ring).toBeUndefined()
+    expect(useGameState().currentHeroEquipped.value.ring).toBe("ring-1")
   })
 
   it("forgets the transfer when it is cancelled", async () => {
-    seedPlayerState({ inventory: [sword], heroEquipment: { mage: { weapon: sword.id } } })
+    seedPlayerState({ inventory: [ring], heroEquipment: { mage: { ring: ring.id } } })
     const transfer = useEquipWithTransfer()
-    await transfer.requestEquip(sword.id)
+    await transfer.requestEquip(ring.id)
 
     transfer.cancelTransfer()
 
@@ -105,6 +118,32 @@ describe("useEquipWithTransfer", () => {
 
     expect(equipped).toBe(false)
     expect(useGameState().currentHeroEquipped.value.weapon).toBeUndefined()
+  })
+})
+
+describe("useEquipWithTransfer with the class lock (feature 031)", () => {
+  it("refuses a wrong-class item another hero wears with the class notice and no prompt", async () => {
+    const bow: Item = { ...sword, id: toItemId("bow-1"), baseId: "dex_bow", weaponType: "bow" }
+    seedPlayerState({ inventory: [bow], heroEquipment: { archer: { weapon: bow.id } } })
+    const transfer = useEquipWithTransfer()
+
+    const equipped = await transfer.requestEquip(bow.id)
+
+    expect(equipped).toBe(false)
+    expect(transfer.pendingTransfer.value).toBeNull()
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(usePlayerActions().noticeFor("equipment")).toBe("Only the Archer can wear this.")
+  })
+
+  it("still opens the prompt for an own-class-or-jewelry item another hero wears (a ring)", async () => {
+    seedPlayerState({ inventory: [ring], heroEquipment: { mage: { ring: ring.id } } })
+    const transfer = useEquipWithTransfer()
+
+    const equipped = await transfer.requestEquip(ring.id)
+
+    expect(equipped).toBe(false)
+    expect(transfer.pendingTransfer.value).toEqual({ itemId: "ring-1", ownerId: "mage" })
+    expect(sendActionMock).not.toHaveBeenCalled()
   })
 })
 

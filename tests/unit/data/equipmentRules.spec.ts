@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
 // Moved from useGameState.ts equipItem / unequipSlot (feature 007 T009). The expectations were
 // written against the old code and kept unchanged.
-import { applyEquip, applyUnequip } from "@/data/equipment.rules"
+import { applyEquip, applyUnequip, canHeroEquip, pickerItemsFor } from "@/data/equipment.rules"
+import { HERO_CONFIGS } from "@/data/heroes.config"
+import { getItemClassHero, listItemBases } from "@/data/items.catalog"
 import type { HeroEquipment } from "@/data/equipment.rules"
 import { toItemId } from "@/types/ids"
 import type { EquipSlot } from "@/types/item"
@@ -130,5 +132,84 @@ describe("equipment rules are pure", () => {
     expect(() => applyUnequip(equipment, "warrior", "armor")).not.toThrow()
     expect(equipment.mage).toEqual({ weapon: SWORD, ring: RING })
     expect(equipment.warrior).toEqual({ weapon: BOW, armor: VEST })
+  })
+})
+
+// Feature 031 T002: the shared equip-eligibility rule (research R2, R6).
+describe("canHeroEquip", () => {
+  const heroIds = HERO_CONFIGS.map((hero) => hero.id)
+
+  it("matches the item class for every hero and every catalog base", () => {
+    expect(heroIds.length).toBeGreaterThan(0)
+    for (const heroId of heroIds) {
+      for (const base of listItemBases()) {
+        const classHero = getItemClassHero(base.baseId)
+        expect(canHeroEquip(heroId, base.baseId), `${heroId} / ${base.baseId}`).toBe(
+          classHero === undefined || classHero === heroId
+        )
+      }
+    }
+  })
+
+  it.each([
+    ["warrior", "dex_sword", true],
+    ["warrior", "plate_helm", true],
+    ["warrior", "dex_ring", true],
+    ["warrior", "fury_amulet", true],
+    ["warrior", "dex_bow", false],
+    ["warrior", "dex_staff", false],
+    ["warrior", "leather_cap", false],
+    ["warrior", "cloth_robe", false],
+    ["mage", "cloth_hood", true],
+    ["mage", "plate_greaves", false],
+    ["archer", "dex_vest", true],
+    ["warrior", "no_such_base", true],
+    ["mage", "no_such_base", true],
+    ["archer", "no_such_base", true],
+  ])("%s + %s -> %s", (heroId, baseId, expected) => {
+    expect(canHeroEquip(heroId, baseId)).toBe(expected)
+  })
+
+  it("refuses exactly six hero/weapon pairs and never refuses jewelry", () => {
+    const weapons = listItemBases().filter((base) => base.slot === "weapon")
+    let refused = 0
+    for (const heroId of heroIds) {
+      for (const weapon of weapons) {
+        if (!canHeroEquip(heroId, weapon.baseId)) refused += 1
+      }
+      for (const base of listItemBases()) {
+        if (base.slot === "amulet" || base.slot === "ring") {
+          expect(canHeroEquip(heroId, base.baseId), `${heroId} / ${base.baseId}`).toBe(true)
+        }
+      }
+    }
+    expect(refused).toBe(6)
+  })
+})
+
+describe("pickerItemsFor", () => {
+  const make = (id: string, baseId: string) => ({ id: toItemId(id), baseId })
+  const sword = make("a", "dex_sword")
+  const bow = make("b", "dex_bow")
+  const staff = make("c", "dex_staff")
+  const items = [sword, bow, staff]
+
+  it("returns the eligible items in input order, as a new array", () => {
+    const result = pickerItemsFor(items, "warrior", undefined)
+
+    expect(result).toEqual([sword])
+    expect(result).not.toBe(items)
+  })
+
+  it("keeps the equipped item even when it is wrong-class, in input order", () => {
+    expect(pickerItemsFor(items, "warrior", bow.id)).toEqual([sword, bow])
+    expect(pickerItemsFor(items, "archer", sword.id)).toEqual([sword, bow])
+  })
+
+  it("does not change its input", () => {
+    const frozen = Object.freeze([...items])
+
+    expect(() => pickerItemsFor(frozen, "mage", undefined)).not.toThrow()
+    expect(frozen).toEqual(items)
   })
 })

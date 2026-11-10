@@ -72,19 +72,11 @@ interface RegistryStub extends ActiveSkillRegistry {
   setSkillLevel: Mock<(skillId: ActiveSkillId, level: number) => void>
 }
 
-/** A stateful ActiveSkillRegistry stub: it keeps the levels it is given. */
-const createRegistryStub = (): RegistryStub => {
-  const levels = new Map<ActiveSkillId, number>()
-  return {
-    addSkill: vi.fn<(skillId: ActiveSkillId) => void>((id) => {
-      if (!levels.has(id)) levels.set(id, 1)
-    }),
-    setSkillLevel: vi.fn<(skillId: ActiveSkillId, level: number) => void>((id, level) => {
-      levels.set(id, level)
-    }),
-    getActiveSkills: () => levels,
-  }
-}
+/** An ActiveSkillRegistry stub whose methods are plain mocks, so tests assert on the calls. */
+const createRegistryStub = (): RegistryStub => ({
+  addSkill: vi.fn<(skillId: ActiveSkillId) => void>(),
+  setSkillLevel: vi.fn<(skillId: ActiveSkillId, level: number) => void>(),
+})
 
 interface MakeDirectorOpts {
   initialState?: ConstructorParameters<typeof LevelUpDirector>[8]
@@ -396,9 +388,8 @@ describe("LevelUpDirector — offers come from rollOffer (US1)", () => {
 })
 
 describe("LevelUpDirector — picking skills", () => {
-  it("an active pick calls addSkill then setSkillLevel and emits run:weapons-changed", () => {
+  it("an active pick calls addSkill then setSkillLevel", () => {
     const { director, registry } = makeDirector({ random: FIRST })
-    const weaponsSpy = spyOnBridge("run:weapons-changed")
 
     pickCard(director, "twin_fang")
 
@@ -407,9 +398,6 @@ describe("LevelUpDirector — picking skills", () => {
     expect(registry.addSkill.mock.invocationCallOrder[0]).toBeLessThan(
       registry.setSkillLevel.mock.invocationCallOrder[0]
     )
-    expect(weaponsSpy).toHaveBeenLastCalledWith({
-      weapons: [{ weaponId: "twin_fang", level: 1, isMega: false }],
-    })
   })
 
   it("a later pick of the same active only raises its level", () => {
@@ -425,21 +413,17 @@ describe("LevelUpDirector — picking skills", () => {
     expect(registry.setSkillLevel).toHaveBeenLastCalledWith("twin_fang", 2)
   })
 
-  it("reaching level 5 emits run:skill-mega and a Mega entry in run:weapons-changed", () => {
+  it("reaching level 5 emits run:skill-mega", () => {
     const { director, registry } = makeDirector({
       initialState: { level: 2, xp: 0, upgrades: [...FOUR("twin_fang"), "swift_feet"] },
       random: FIRST,
     })
     const megaSpy = spyOnBridge("run:skill-mega")
-    const weaponsSpy = spyOnBridge("run:weapons-changed")
 
     pickCard(director, "twin_fang")
 
     expect(registry.setSkillLevel).toHaveBeenLastCalledWith("twin_fang", 5)
     expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
-    expect(weaponsSpy).toHaveBeenLastCalledWith({
-      weapons: [{ weaponId: "twin_fang", level: 5, isMega: true }],
-    })
   })
 
   it("a passive pick calls player.setRunPassives with the new levels and emits run:stats-changed", () => {
@@ -575,7 +559,7 @@ describe("LevelUpDirector — restore (R14)", () => {
     })
 
     expect(director.getActiveUpgradesSnapshot()).toEqual([...FIVE("twin_fang"), "swift_feet"])
-    expect(registry.getActiveSkills().get("twin_fang")).toBe(5)
+    expect(registry.setSkillLevel).toHaveBeenLastCalledWith("twin_fang", 5)
     expect(player.setRunPassives).toHaveBeenCalledTimes(1)
     // The levels of the actives travel along; the rules read only the passives.
     expect(player.setRunPassives).toHaveBeenCalledWith({ twin_fang: 5, swift_feet: 1 })
@@ -586,7 +570,7 @@ describe("LevelUpDirector — restore (R14)", () => {
       initialState: { level: 3, xp: 0, upgrades: [...FIVE("twin_fang"), "swift_feet"] },
     })
 
-    expect(registry.getActiveSkills().get("twin_fang")).toBe(5)
+    expect(registry.setSkillLevel).toHaveBeenLastCalledWith("twin_fang", 5)
   })
 
   it("does not check slots on restore: seven passives are all restored", () => {
@@ -609,17 +593,14 @@ describe("LevelUpDirector — restore (R14)", () => {
     expect(megaSpy).not.toHaveBeenCalled()
   })
 
-  it("broadcasts the restored loadout and stats once", () => {
-    const weaponsSpy = spyOnBridge("run:weapons-changed")
+  it("applies the restored loadout to the registry and broadcasts the stats once", () => {
     const statsSpy = spyOnBridge("run:stats-changed")
 
-    makeDirector({
+    const { registry } = makeDirector({
       initialState: { level: 3, xp: 0, upgrades: ["twin_fang", "might"] },
     })
 
-    expect(weaponsSpy).toHaveBeenLastCalledWith({
-      weapons: [{ weaponId: "twin_fang", level: 1, isMega: false }],
-    })
+    expect(registry.setSkillLevel).toHaveBeenLastCalledWith("twin_fang", 1)
     expect(statsSpy).toHaveBeenCalledTimes(1)
   })
 
@@ -908,14 +889,15 @@ describe("LevelUpDirector — skill chest", () => {
     ])
   })
 
-  it("emits run:weapons-changed when an active rose and run:stats-changed when a passive rose", () => {
+  it("raises the registry level when an active rose and emits run:stats-changed when a passive rose", () => {
     const made = makeDirector({ initialState: CHEST_STATE, random: FIRST })
-    const weaponsSpy = spyOnBridge("run:weapons-changed")
     const statsSpy = spyOnBridge("run:stats-changed")
+    // The constructor already restored levels; only the chest's own calls count here.
+    made.registry.setSkillLevel.mockClear()
 
     made.director.openSkillChest()
 
-    expect(weaponsSpy).toHaveBeenCalled()
+    expect(made.registry.setSkillLevel).toHaveBeenCalled()
     expect(statsSpy).toHaveBeenCalled()
   })
 

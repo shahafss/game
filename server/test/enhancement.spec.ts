@@ -462,7 +462,8 @@ describe("POST /player/actions enhancement (enhanceItem, resetItemOptions)", () 
     it("keeps a reset equipped item equipped", async () => {
       const [bootsId] = await grant({
         materials: { purity_stone: 1 },
-        items: [{ baseId: "leather_boots", rarity: "common", options: OPTIONS }],
+        // Plate boots: the Warrior wears Plate gear (feature 031).
+        items: [{ baseId: "plate_greaves", rarity: "common", options: OPTIONS }],
       })
       const equipped = await postAction({
         type: "equip",

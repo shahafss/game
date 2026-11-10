@@ -215,7 +215,7 @@ describe("GEAR_THEME_HERO", () => {
   })
 })
 
-// Feature 009: the class of every item (research R2, contracts/class-sets.md "Item class").
+// Feature 009: the class of every item (research R2).
 describe("WEAPON_TYPE_HERO", () => {
   it("maps sword to warrior, bow to archer and staff to mage, and has no entry for none", () => {
     expect(WEAPON_TYPE_HERO).toEqual({ sword: "warrior", bow: "archer", staff: "mage" })

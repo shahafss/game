@@ -1,12 +1,10 @@
-import { computed, defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "vue"
+import { defineComponent, onMounted, onBeforeUnmount, ref, watchEffect } from "vue"
 import { css, keyframes } from "@emotion/css"
 import { useCharacterStats } from "@/composables/useCharacterStats"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
 import { getHeroConfig } from "@/data/heroes.config"
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
-import type { CharacterStats } from "@/types/character"
-import { MAX_SKILL_LEVEL, getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
 import { DevControls } from "@/components/game/DevControls"
@@ -24,22 +22,9 @@ interface XpState {
   level: number
 }
 
-interface CombatState {
-  fps: number
-  enemyCount: number
-  projectileCount: number
-}
-
 interface SpecialCooldownState {
   remainingMs: number
   cooldownMs: number
-}
-
-interface ActiveWeaponSlot {
-  weaponId: string
-  level: number
-  isMega: boolean
-  label: string
 }
 
 /** What the timer badge shows (feature 015, FR-031). */
@@ -72,8 +57,8 @@ const MEGA_FLASH_DURATION_MS = 1_800
 const SPECIAL_SKILL_READY: SpecialCooldownState = { remainingMs: 0, cooldownMs: 1 }
 
 /**
- * Vue DOM HUD. Subscribes to bridge events for live HP, XP, stage time and
- * combat-stats. Renders above the Phaser canvas via fixed positioning.
+ * Vue DOM HUD. Subscribes to bridge events for live HP, XP, stage time, run counters, the
+ * special skill cooldown and the Mega flash. Renders above the Phaser canvas via fixed positioning.
  *
  * All updates are event-driven (≤10 Hz from Phaser) so Vue never polls
  * the game loop.
@@ -109,14 +94,6 @@ export const HudLayer = defineComponent({
     const runCounters = ref<RunCountersView>(INITIAL_RUN_COUNTERS)
     // True for LEVEL_UP_FLASH_MS after a level-up offer: the XP bar plays its one-time flash.
     const xpFlashing = ref(false)
-    const combat = ref<CombatState>({ fps: 0, enemyCount: 0, projectileCount: 0 })
-    // Live in-run stats (includes run-skill bonuses). Null until run starts.
-    const runStats = ref<CharacterStats | null>(null)
-    // Stats shown in the DEV STATS panel: live in-run stats when available, else gear-only stats.
-    // A computed is lazy, so production (where the panel is not rendered) never evaluates it.
-    const devStats = computed<CharacterStats>(() => runStats.value ?? gearStats.value)
-
-    const activeWeapons = ref<ActiveWeaponSlot[]>([])
     const megaFlash = ref(false)
 
     const hpFillRef = ref<HTMLDivElement | null>(null)
@@ -171,30 +148,6 @@ export const HudLayer = defineComponent({
         }, LEVEL_UP_FLASH_MS)
       })
 
-      bridge.on("run:combat-stats", (e) => {
-        combat.value = { fps: e.fps, enemyCount: e.enemyCount, projectileCount: e.projectileCount }
-      })
-
-      // run:stats-changed carries live player stats including all run-skill
-      // bonuses. Formula: FinalStat = (Base + Gear) × (1 + RunSkills%)
-      // The Player entity already applies this math; we just display it.
-      bridge.on("run:stats-changed", (e) => {
-        runStats.value = e.stats
-      })
-
-      bridge.on("run:weapons-changed", (e) => {
-        activeWeapons.value = e.weapons.map((w) => {
-          const def = getSkillDefinitionByKey(w.weaponId)
-          return {
-            weaponId: w.weaponId,
-            level: w.level,
-            isMega: w.isMega,
-            // Feature 028: a level 5 active is shown under its Mega name.
-            label: def?.kind === "active" && w.isMega ? def.megaName : (def?.title ?? w.weaponId),
-          }
-        })
-      })
-
       bridge.on("run:special-cooldown", (e) => {
         const current = specialCooldown.value
         if (current.remainingMs === e.remainingMs && current.cooldownMs === e.cooldownMs) return
@@ -210,7 +163,7 @@ export const HudLayer = defineComponent({
         }, MEGA_FLASH_DURATION_MS)
       })
 
-      // Reset live stats on run start/end.
+      // Reset the run HUD on run start/end.
       // On resume (isResume=true) we skip the data resets — the LevelUpDirector
       // constructor and StageDirector restore already set correct values
       // before this event fires, and forceEmitCurrentState() re-confirms them
@@ -227,13 +180,10 @@ export const HudLayer = defineComponent({
           xpState.value = { xp: 0, needed: 100, level: 1 }
           stageClock.value = INITIAL_STAGE_CLOCK
           runCounters.value = INITIAL_RUN_COUNTERS
-          activeWeapons.value = []
         }
       })
       bridge.on("run:ended", () => {
         isRunActive.value = false
-        runStats.value = null
-        activeWeapons.value = []
         specialCooldown.value = SPECIAL_SKILL_READY
       })
     })
@@ -284,7 +234,7 @@ export const HudLayer = defineComponent({
       return (
         <div class={rootStyle}>
           {/* Mega Evolution screen flash */}
-          {megaFlash.value && <div class={megaFlashOverlayStyle} />}
+          {megaFlash.value && <div class={megaFlashOverlayStyle} data-testid="hud-mega-flash" />}
 
           {/* XP bar: edge to edge inside the safe area (outside the max-width block), run level inside */}
           <div class={xpBarWrapStyle}>
@@ -335,46 +285,7 @@ export const HudLayer = defineComponent({
               </span>
             </div>
 
-            {/* Dev Stats Panel — base + gear + passive tree + in-run modifiers */}
-            {import.meta.env.DEV && (
-              <div class={devPanelStyle}>
-                <span class={devPanelLabelStyle}>DEV STATS</span>
-                <div class={devStatsGridStyle}>
-                  <DevPill label="ATK" value={Math.round(devStats.value.atk)} />
-                  <DevPill label="HP" value={Math.round(devStats.value.hp)} />
-                  <DevPill label="DEF" value={Math.round(devStats.value.def)} />
-                  <DevPill label="ASPD" value={devStats.value.attackSpeed.toFixed(2)} />
-                  <DevPill label="SPD" value={Math.round(devStats.value.moveSpeed)} />
-                  <DevPill label="CRIT" value={`${Math.round(devStats.value.critChance * 100)}%`} />
-                  <DevPill label="CRIT×" value={`${devStats.value.critDmg.toFixed(1)}×`} />
-                  <DevPill label="PICK" value={Math.round(devStats.value.pickupRadius)} />
-                </div>
-              </div>
-            )}
-
             {import.meta.env.DEV && <DevControls stageNumber={runStageNumber.value ?? stageNumberOf(game.state.selectedStage)} />}
-
-            {/* Skill Bar — active weapons with levels */}
-            {activeWeapons.value.length > 0 && (
-              <div class={skillBarStyle}>
-                {activeWeapons.value.map((w) => (
-                  <div key={w.weaponId} class={skillSlotStyle(w.isMega)}>
-                    <span class={skillSlotLabelStyle(w.isMega)}>{w.label}</span>
-                    <div class={skillPipsRowStyle}>
-                      {Array.from({ length: MAX_SKILL_LEVEL }).map((_, i) => (
-                        <div
-                          key={i}
-                          data-testid="hud-skill-pip"
-                          data-filled={i < w.level ? "true" : "false"}
-                          class={skillPipStyle(i < w.level, w.isMega)}
-                        />
-                      ))}
-                    </div>
-                    {w.isMega && <span class={megaBadgeStyle}>MEGA</span>}
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
 
           {/* ── Special Skill Button ── */}
@@ -405,23 +316,6 @@ export const HudLayer = defineComponent({
         </div>
       )
     }
-  },
-})
-
-/** Compact pill used inside the Dev Stats Panel (0.625rem font). */
-const DevPill = defineComponent({
-  name: "DevPill",
-  props: {
-    label: { type: String, required: true },
-    value: { type: [String, Number], required: true },
-  },
-  setup(props) {
-    return () => (
-      <div class={devPillStyle}>
-        <span class={devPillLabelStyle}>{props.label}</span>
-        <span class={devPillValueStyle}>{props.value}</span>
-      </div>
-    )
   },
 })
 
@@ -597,61 +491,7 @@ const barValueStyle = css({
   textAlign: "right",
 })
 
-// ─── Dev Stats Panel ──────────────────────────────────────────────────────────
-
-const devPanelStyle = css({
-  display: "flex",
-  flexDirection: "column",
-  gap: spacing.xs,
-  padding: `0.375rem ${spacing.sm}`,
-  background: `rgba(59, 47, 34, 0.78)`,
-  border: `0.125rem solid rgba(107, 94, 75, 0.38)`,
-  borderRadius: radius.md,
-  backdropFilter: "blur(0.375rem)",
-})
-
-const devPanelLabelStyle = css({
-  fontSize: "0.625rem",
-  fontWeight: 900,
-  letterSpacing: "0.18em",
-  color: colors.stone,
-  textTransform: "uppercase",
-  lineHeight: 1,
-  marginBottom: spacing.xxs,
-})
-
-const devStatsGridStyle = css({
-  display: "flex",
-  flexWrap: "wrap",
-  gap: "0.185rem",
-})
-
-const devPillStyle = css({
-  display: "inline-flex",
-  alignItems: "center",
-  gap: "0.185rem",
-  padding: "0.125rem 0.375rem",
-  background: "rgba(20, 14, 8, 0.55)",
-  border: `0.125rem solid rgba(107, 94, 75, 0.28)`,
-  borderRadius: radius.pill,
-  fontSize: "0.625rem",
-})
-
-const devPillLabelStyle = css({
-  color: colors.stone,
-  letterSpacing: "0.08em",
-  fontWeight: 700,
-  lineHeight: 1.4,
-})
-
-const devPillValueStyle = css({
-  color: colors.parchment,
-  fontWeight: 700,
-  fontVariantNumeric: "tabular-nums",
-  lineHeight: 1.4,
-})
-
-// ─── Skill Bar ────────────────────────────────────────────────────────────────
+// ─── Mega flash ────────────────────────────────────────────────────────────────
 
 const megaFlashKf = keyframes({
   "0%": { opacity: 0.85 },
@@ -667,72 +507,6 @@ const megaFlashOverlayStyle = css({
   pointerEvents: "none",
   zIndex: zIndex.overlay,
   animation: `${megaFlashKf} 1800ms ease-out forwards`,
-})
-
-const skillBarStyle = css({
-  display: "flex",
-  gap: spacing.xs,
-  flexWrap: "wrap",
-})
-
-const skillSlotStyle = (isMega: boolean) =>
-  css({
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    gap: "0.185rem",
-    padding: `0.25rem ${spacing.sm}`,
-    background: isMega ? "rgba(90,0,140,0.75)" : "rgba(36, 25, 15, 0.88)",
-    border: `0.0625rem solid ${isMega ? "rgba(168,0,255,0.7)" : colors.borderStrong}`,
-    borderRadius: radius.md,
-    backdropFilter: "blur(0.375rem)",
-    boxShadow: isMega ? "0 0 0.875rem rgba(168,0,255,0.5)" : "none",
-    minWidth: "3.25rem",
-    position: "relative",
-    transition: `box-shadow ${transition.fast}`,
-  })
-
-const skillSlotLabelStyle = (isMega: boolean) =>
-  css({
-    fontSize: "0.625rem",
-    fontWeight: 900,
-    letterSpacing: "0.1em",
-    color: isMega ? "#d888ff" : colors.gold,
-    textTransform: "uppercase",
-    lineHeight: 1,
-    whiteSpace: "nowrap",
-  })
-
-const skillPipsRowStyle = css({
-  display: "flex",
-  gap: "0.185rem",
-  alignItems: "center",
-})
-
-const skillPipStyle = (filled: boolean, isMega: boolean) =>
-  css({
-    width: "0.435rem",
-    height: "0.435rem",
-    borderRadius: "50%",
-    background: filled
-      ? isMega
-        ? "radial-gradient(circle, #fff 0%, #d888ff 70%)"
-        : colors.gold
-      : "rgba(255,255,255,0.12)",
-    border: `0.125rem solid ${filled ? (isMega ? "#d888ff" : colors.gold) : "rgba(255,255,255,0.18)"}`,
-    boxShadow: filled && isMega ? "0 0 0.375rem #d888ff" : "none",
-  })
-
-const megaBadgeStyle = css({
-  fontSize: "0.435rem",
-  fontWeight: 900,
-  letterSpacing: "0.15em",
-  color: "#fff",
-  textTransform: "uppercase",
-  background: "linear-gradient(90deg, #7b00ff, #ff00cc)",
-  borderRadius: radius.pill,
-  padding: "0.125rem 0.375rem",
-  lineHeight: 1.4,
 })
 
 // ─── Special Skill Button ─────────────────────────────────────────────────────

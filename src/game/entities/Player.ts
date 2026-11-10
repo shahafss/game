@@ -71,7 +71,7 @@ const readHeroFiles = (
  */
 export class Player {
   readonly container: Phaser.GameObjects.Container
-  /** Hero archetype ("warrior" | "mage" | "archer"). Used for synergy lookups. */
+  /** Hero archetype ("warrior" | "mage" | "archer"). Used by the special skill and the hero rig. */
   readonly heroId: string
   hp: number
   maxHp: number

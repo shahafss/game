@@ -100,6 +100,8 @@ export type ApiErrorCode =
   | "ITEM_NOT_FOUND"
   /** the item was granted by the account's active run and can't be used until the run is over */
   | "ITEM_IN_RUN"
+  /** the item belongs to another hero class (feature 031) */
+  | "ITEM_WRONG_CLASS"
   | "NODE_LOCKED"
   /** the passive node is already at its max rank (feature 014) */
   | "NODE_MAXED"

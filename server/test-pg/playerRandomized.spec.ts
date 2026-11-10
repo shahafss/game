@@ -74,6 +74,8 @@ const EXPECTED_REFUSALS = new Set<ApiErrorCode>([
   "NODE_FORK_LOCKED",
   "STAGE_LOCKED",
   "INVALID_ACTION",
+  // Feature 031: class-locked equipment. Random bases on random heroes meet the lock.
+  "ITEM_WRONG_CLASS",
 ])
 
 // The per-account limits are lifted for this spec only, through the injected AccountLimits

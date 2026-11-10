@@ -16,6 +16,7 @@ import type { EquipSlot } from "@/types/item"
 import type { ActionResultDto, ApiErrorCode, PlayerAction, PlayerStateDto } from "@/types/api"
 import { toItemId, toStageId } from "@/types/ids"
 import { xpForLevel } from "@/data/heroes.config"
+import { ITEM_CATALOG, getItemClassHero } from "@/data/items.catalog"
 
 // Feature 007 T020 (contracts/player-api.md): GET /player/state and POST /player/actions.
 
@@ -400,31 +401,37 @@ describe("GET /player/state and POST /player/actions", () => {
       expect((await itemRow(swordId)).equippedHeroId).toBe("warrior")
     })
 
+    // Feature 031: only jewelry can move between heroes now (class gear is refused), so a ring.
     it("equip moves an item that another hero wears", async () => {
-      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
-      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+      const [ringId] = await grant({ items: [{ baseId: "might_ring", rarity: "common" }] })
+      await act({ type: "equip", itemId: toItemId(ringId), heroId: "warrior" })
 
-      const { state } = await act({ type: "equip", itemId: toItemId(swordId), heroId: "mage" })
+      const { state } = await act({ type: "equip", itemId: toItemId(ringId), heroId: "mage" })
 
-      expect(equipped(state, "mage", "weapon")).toBe(swordId)
-      expect(equipped(state, "warrior", "weapon")).toBeUndefined()
-      expect((await itemRow(swordId)).equippedHeroId).toBe("mage")
+      expect(equipped(state, "mage", "ring")).toBe(ringId)
+      expect(equipped(state, "warrior", "ring")).toBeUndefined()
+      expect((await itemRow(ringId)).equippedHeroId).toBe("mage")
     })
 
     it("equip unequips the hero's previous item in that slot", async () => {
-      const [swordId, bowId] = await grant({
+      // Two swords: the bow of the original test is the Archer's (feature 031).
+      const [swordId, otherSwordId] = await grant({
         items: [
           { baseId: "dex_sword", rarity: "common" },
-          { baseId: "dex_bow", rarity: "common" },
+          { baseId: "dex_sword", rarity: "rare" },
         ],
       })
       await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
 
-      const { state } = await act({ type: "equip", itemId: toItemId(bowId), heroId: "warrior" })
+      const { state } = await act({
+        type: "equip",
+        itemId: toItemId(otherSwordId),
+        heroId: "warrior",
+      })
 
-      expect(equipped(state, "warrior", "weapon")).toBe(bowId)
+      expect(equipped(state, "warrior", "weapon")).toBe(otherSwordId)
       expect((await itemRow(swordId)).equippedHeroId).toBeNull()
-      expect(state.inventory.map((item) => item.id).sort()).toEqual([swordId, bowId].sort())
+      expect(state.inventory.map((item) => item.id).sort()).toEqual([swordId, otherSwordId].sort())
     })
 
     it("equip of an item the hero already wears changes nothing", async () => {
@@ -548,8 +555,8 @@ describe("GET /player/state and POST /player/actions", () => {
         const [helmId, glovesId, sandalsId] = await grant({
           items: [
             { baseId: "plate_helm", rarity: "common" },
-            { baseId: "leather_gloves", rarity: "common" },
-            { baseId: "cloth_sandals", rarity: "common" },
+            { baseId: "plate_gauntlets", rarity: "common" },
+            { baseId: "plate_greaves", rarity: "common" },
           ],
         })
         return { helmId, glovesId, sandalsId }
@@ -582,22 +589,26 @@ describe("GET /player/state and POST /player/actions", () => {
         expect(equipped(state, "warrior", "boots")).toBe(sandalsId)
       })
 
-      it("equip moves a helmet that another hero wears", async () => {
+      // Feature 031: a helmet can no longer move to another class's hero. The rule is still
+      // slot-generic: the refusal leaves the helmet on its wearer.
+      it("equip does not move a helmet that another hero wears to a hero of another class", async () => {
         const { helmId } = await grantNewSlotGear()
         await act({ type: "equip", itemId: toItemId(helmId), heroId: "warrior" })
 
-        const { state } = await act({ type: "equip", itemId: toItemId(helmId), heroId: "mage" })
+        await expectRefused(
+          { type: "equip", itemId: toItemId(helmId), heroId: "mage" },
+          409,
+          "ITEM_WRONG_CLASS"
+        )
 
-        expect(equipped(state, "mage", "helmet")).toBe(helmId)
-        expect(equipped(state, "warrior", "helmet")).toBeUndefined()
-        expect((await itemRow(helmId)).equippedHeroId).toBe("mage")
+        expect((await itemRow(helmId)).equippedHeroId).toBe("warrior")
       })
 
       it("equip of other gloves unequips the old gloves", async () => {
         const [oldGlovesId, newGlovesId] = await grant({
           items: [
-            { baseId: "leather_gloves", rarity: "common" },
             { baseId: "plate_gauntlets", rarity: "common" },
+            { baseId: "plate_gauntlets", rarity: "rare" },
           ],
         })
         await act({ type: "equip", itemId: toItemId(oldGlovesId), heroId: "warrior" })
@@ -628,12 +639,127 @@ describe("GET /player/state and POST /player/actions", () => {
 
         await act({ type: "equip", itemId: toItemId(helmId), heroId: "warrior" })
         await act({ type: "equip", itemId: toItemId(glovesId), heroId: "warrior" })
-        await act({ type: "equip", itemId: toItemId(sandalsId), heroId: "mage" })
+        await act({ type: "equip", itemId: toItemId(sandalsId), heroId: "warrior" })
         await act({ type: "unequip", heroId: "warrior", slot: "helmet" })
-        await act({ type: "unequip", heroId: "mage", slot: "boots" })
+        await act({ type: "unequip", heroId: "warrior", slot: "boots" })
 
         expect(await ledgerOf()).toHaveLength(entriesBefore)
       })
+    })
+  })
+
+  // Feature 031 T004 (contracts/equip-action.md): the server refuses a wrong-class equip.
+  describe("class lock (feature 031)", () => {
+    const HEROES = ["warrior", "mage", "archer"] as const
+    const CLASS_SLOTS: readonly EquipSlot[] = ["weapon", "armor", "helmet", "gloves", "boots"]
+    const classBases = (slot: EquipSlot) =>
+      Object.values(ITEM_CATALOG).filter(
+        (base) => base.slot === slot && getItemClassHero(base.baseId) !== undefined
+      )
+
+    const itemRows = async () =>
+      testApp.db.select().from(items).where(eq(items.accountId, session.accountId))
+    const wearers = async () =>
+      Object.fromEntries((await itemRows()).map((row) => [row.id, row.equippedHeroId]))
+
+    // Sends the equip, expects the class refusal, and checks the rows against `before` in the
+    // database (not via GET /player/state, which is rate limited per account).
+    const expectWrongClass = async (itemId: string, heroId: string): Promise<void> => {
+      const before = await wearers()
+      const ledgerBefore = (await ledgerOf()).length
+      const response = await postAction({ type: "equip", itemId, heroId })
+      expect(response.status, `${heroId} ${itemId}`).toBe(409)
+      expect(response.body).toMatchObject({ code: "ITEM_WRONG_CLASS" })
+      expect(await wearers()).toEqual(before)
+      expect((await ledgerOf()).length).toBe(ledgerBefore)
+    }
+
+    it("refuses each hero's two wrong-class weapons (6 pairs)", async () => {
+      const [swordId, staffId, bowId] = await grant({
+        items: [
+          { baseId: "dex_sword", rarity: "common" },
+          { baseId: "dex_staff", rarity: "common" },
+          { baseId: "dex_bow", rarity: "common" },
+        ],
+      })
+
+      await expectWrongClass(bowId, "warrior")
+      await expectWrongClass(staffId, "warrior")
+      await expectWrongClass(swordId, "mage")
+      await expectWrongClass(bowId, "mage")
+      await expectWrongClass(swordId, "archer")
+      await expectWrongClass(staffId, "archer")
+    })
+
+    it("refuses every other-class armor, helmet, gloves and boots for every hero (SC-001)", async () => {
+      for (const heroId of HEROES) {
+        for (const slot of CLASS_SLOTS) {
+          const wrongBases = classBases(slot).filter(
+            (base) => getItemClassHero(base.baseId) !== heroId
+          )
+          expect(wrongBases).toHaveLength(2)
+          const wrongIds = await grant({
+            items: wrongBases.map((base) => ({ baseId: base.baseId, rarity: "common" as const })),
+          })
+          for (const itemId of wrongIds) await expectWrongClass(itemId, heroId)
+        }
+      }
+    })
+
+    it("lets each hero equip an amulet and a ring, and moves a worn ring between heroes (SC-002)", async () => {
+      const [amuletId, ringId] = await grant({
+        items: [
+          { baseId: "vitality_amulet", rarity: "common" },
+          { baseId: "might_ring", rarity: "common" },
+        ],
+      })
+
+      for (const heroId of HEROES) {
+        await act({ type: "equip", itemId: toItemId(amuletId), heroId })
+        await act({ type: "equip", itemId: toItemId(ringId), heroId })
+        expect((await itemRow(amuletId)).equippedHeroId).toBe(heroId)
+        expect((await itemRow(ringId)).equippedHeroId).toBe(heroId)
+      }
+      await act({ type: "equip", itemId: toItemId(ringId), heroId: "warrior" })
+      const { state } = await act({ type: "equip", itemId: toItemId(ringId), heroId: "mage" })
+      expect(state.heroEquipment.mage?.ring).toBe(ringId)
+      expect(state.heroEquipment.warrior?.ring).toBeUndefined()
+    })
+
+    it("refuses a sword worn by the Warrior for the Mage and leaves it on the Warrior", async () => {
+      const [swordId] = await grant({ items: [{ baseId: "dex_sword", rarity: "common" }] })
+      await act({ type: "equip", itemId: toItemId(swordId), heroId: "warrior" })
+
+      await expectWrongClass(swordId, "mage")
+
+      expect((await itemRow(swordId)).equippedHeroId).toBe("warrior")
+    })
+
+    it("still equips own-class items and replaces the slot's item (FR-012)", async () => {
+      const [oldHelmId, newHelmId] = await grant({
+        items: [
+          { baseId: "plate_helm", rarity: "common" },
+          { baseId: "plate_helm", rarity: "rare" },
+        ],
+      })
+      await act({ type: "equip", itemId: toItemId(oldHelmId), heroId: "warrior" })
+
+      await act({ type: "equip", itemId: toItemId(newHelmId), heroId: "warrior" })
+
+      expect((await itemRow(newHelmId)).equippedHeroId).toBe("warrior")
+      expect((await itemRow(oldHelmId)).equippedHeroId).toBeNull()
+    })
+
+    it("keeps a legacy wrong-class item worn and lets it be unequipped (FR-007, FR-008)", async () => {
+      const [robeId] = await grant({ items: [{ baseId: "cloth_robe", rarity: "common" }] })
+      await testApp.db.update(items).set({ equippedHeroId: "warrior" }).where(eq(items.id, robeId))
+
+      const state = (await getState()).body as PlayerStateDto
+      expect(state.heroEquipment.warrior?.armor).toBe(robeId)
+
+      const { state: after } = await act({ type: "unequip", heroId: "warrior", slot: "armor" })
+      expect(after.heroEquipment.warrior?.armor).toBeUndefined()
+      expect((await itemRow(robeId)).equippedHeroId).toBeNull()
     })
   })
 
@@ -1414,12 +1540,12 @@ describe("GET /player/state and POST /player/actions", () => {
       { kind: "lifesteal", value: 0.8 },
     ] as const
 
-    const grantEnhanced = async (level: number): Promise<string> => {
+    const grantEnhanced = async (level: number, baseId = "dex_sword"): Promise<string> => {
       const [swordId] = await grant({
         gold: 100_000,
         diamonds: 1_000,
         materials: { scroll_high: 20 },
-        items: [{ baseId: "dex_sword", rarity: "epic", level, options: [...options] }],
+        items: [{ baseId, rarity: "epic", level, options: [...options] }],
       })
       return swordId
     }
@@ -1446,8 +1572,9 @@ describe("GET /player/state and POST /player/actions", () => {
       }
     })
 
+    // Feature 031: only jewelry moves between heroes, so the enhanced item is a ring (same checks).
     it("keeps the options on the same row when another hero equips the item, and the new hero's run loadout includes them", async () => {
-      const swordId = await grantEnhanced(2)
+      const swordId = await grantEnhanced(2, "might_ring")
       const startRun = async (): Promise<{
         runId: string
         loadout: { effects: typeof NO_RUN_EFFECTS }
@@ -1482,7 +1609,7 @@ describe("GET /player/state and POST /player/actions", () => {
 
       const { state } = await act({ type: "equip", itemId: toItemId(swordId), heroId: "mage" })
 
-      expect(state.heroEquipment.mage?.weapon).toBe(swordId)
+      expect(state.heroEquipment.mage?.ring).toBe(swordId)
       expect(state.inventory.find((item) => item.id === swordId)?.options).toEqual(options)
       const rowsAfter = await testApp.db.select().from(items).where(eq(items.id, swordId))
       expect(rowsAfter).toHaveLength(1)
@@ -1821,9 +1948,29 @@ describe("GET /player/state and POST /player/actions", () => {
       expect((await itemRow(itemId)).equippedHeroId).toBeNull()
     })
 
+    // Feature 031 (contracts/equip-action.md, check order): "in a run" is answered before the class.
+    it("answers ITEM_IN_RUN, not ITEM_WRONG_CLASS, for a run item that is also wrong-class", async () => {
+      const { itemId } = await startRunAndClaim()
+      await testApp.db
+        .update(items)
+        .set({ baseId: "dex_bow", slot: "weapon" })
+        .where(eq(items.id, itemId))
+
+      const response = await postAction(
+        { type: "equip", itemId: toItemId(itemId), heroId: "warrior" },
+        { deviceKey: DEVICE_KEY }
+      )
+
+      expect(response.status, JSON.stringify(response.body)).toBe(409)
+      expect(response.body).toMatchObject({ code: "ITEM_IN_RUN" })
+      expect((await itemRow(itemId)).equippedHeroId).toBeNull()
+    })
+
     it("lets the account's other items be equipped, upgraded and dismantled", async () => {
       const { itemId: lockedId } = await startRunAndClaim()
-      await grant({
+      // The three items share one fake-clock createdAt, so the inventory order is not stable: each
+      // item is picked by its id from the grant. The one to equip is a Warrior sword (feature 031).
+      const [toEquip, toUpgrade, toDismantle] = await grant({
         gold: 70,
         materials: { scroll_low: 1 },
         items: [
@@ -1833,10 +1980,7 @@ describe("GET /player/state and POST /player/actions", () => {
         ],
       })
       scriptedRolls.push(0, 0)
-      const owned = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto).inventory
-      const free = owned.map((item) => item.id).filter((id) => id !== lockedId)
-      expect(free).toHaveLength(3)
-      const [toEquip, toUpgrade, toDismantle] = free
+      expect(lockedId).not.toBe(toEquip)
 
       expect(
         (
@@ -1974,7 +2118,7 @@ describe("GET /player/state and POST /player/actions", () => {
 
     // One valid action of each of the 8 types, on items the account owns.
     const allActions = async (): Promise<PlayerAction[]> => {
-      await grant({
+      const [first, second, third] = await grant({
         gold: 100,
         diamonds: 50,
         items: [
@@ -1987,17 +2131,16 @@ describe("GET /player/state and POST /player/actions", () => {
         .update(playerStates)
         .set({ heroProgression: { warrior: { xp: xpForLevel(4) } } })
         .where(eq(playerStates.accountId, session.accountId))
-      const [first, second, third] = ((await getState(session, DEVICE_KEY)).body as PlayerStateDto)
-        .inventory
+      // By id, not by inventory position: the grant shares one createdAt, so the order is random.
       return [
-        { type: "equip", itemId: first.id, heroId: "warrior" },
+        { type: "equip", itemId: toItemId(first), heroId: "warrior" },
         { type: "unequip", heroId: "warrior", slot: "weapon" },
         { type: "selectHero", heroId: "mage" },
         { type: "selectStage", stageId: toStageId("stage_1") },
         { type: "selectDifficulty", difficulty: "hard" },
         { type: "rankUpSkillNode", heroId: "warrior", nodeId: "vitality" },
-        { type: "upgradeItem", itemId: second.id },
-        { type: "dismantleItem", itemId: third.id },
+        { type: "upgradeItem", itemId: toItemId(second) },
+        { type: "dismantleItem", itemId: toItemId(third) },
       ]
     }
 

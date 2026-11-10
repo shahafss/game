@@ -171,7 +171,7 @@ describe("isEnhanceable and hasOptions", () => {
   const make = (baseId: string): Item =>
     createItem({ id: toItemId(`id-${baseId}`), baseId, rarity: "common" })
 
-  it("is true for the 5 class set slots and false for amulet and ring", () => {
+  it("is true for the 5 class slots and false for amulet and ring", () => {
     const slots: EquipSlot[] = ["weapon", "armor", "helmet", "gloves", "boots"]
     for (const slot of slots) {
       expect(isEnhanceable({ ...make("dex_sword"), slot })).toBe(true)

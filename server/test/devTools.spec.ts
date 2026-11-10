@@ -450,10 +450,13 @@ describe("dev tools", () => {
           .set({ skillTree: { warrior: { vitality: 2 } } })
           .where(eq(playerStates.accountId, session.accountId))
         const granted = await getState()
+        // By baseId, not by position (the grant shares one createdAt, so the order is random): the
+        // weapon base is the sword, which the Warrior may wear (feature 031).
+        const weaponItem = granted.inventory.find((item) => item.baseId === weaponBaseId)!
         const equip = await authorized(
           testApp.http.post("/player/actions").send({
             requestId: randomUUID(),
-            action: { type: "equip", itemId: granted.inventory[0].id, heroId: "warrior" },
+            action: { type: "equip", itemId: weaponItem.id, heroId: "warrior" },
           })
         )
         expect(equip.status, JSON.stringify(equip.body)).toBe(200)

@@ -1,6 +1,6 @@
 import type { BridgeEventMap } from "@/types/events"
 
-// Feature 015 T041 (FR-027, SC-004): DEV-only frame timings for the DEV STATS panel. Everything
+// Feature 015 T041 (FR-027, SC-004): DEV-only frame timings for the dev Performance overlay. Everything
 // is allocated once; the callers only touch this class under `import.meta.env.DEV`.
 
 /** Frames each rolling average covers. */

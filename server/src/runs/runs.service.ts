@@ -502,7 +502,6 @@ export class RunsService {
     for (const row of rows) equipped[row.slot] = toItemId(row.id)
 
     const stats = computeCharacterStats({
-      heroId,
       inventory,
       equipped,
       skillTree: state.skillTree[heroId] ?? {},

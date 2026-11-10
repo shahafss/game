@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { DevCombatStats } from "@/game/systems/DevCombatStats"
 
-// Feature 016 T027 (research R13; FR-029): the DEV combat numbers for the DEV STATS panel.
+// Feature 016 T027 (research R13; FR-029): the DEV combat numbers for the dev Performance overlay.
 
 const SECOND_MS = 1_000
 

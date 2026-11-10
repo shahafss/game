@@ -6,8 +6,8 @@ import { DevCombatPanel } from "@/components/game/DevCombatPanel"
 import { PerformanceOverlay } from "@/components/game/PerformanceOverlay"
 import { phaserBridge } from "@/game/PhaserBridge"
 
-// Feature 016 T028 and T030 (research R13; contracts/bridge-ui.md; FR-029, FR-030): the DEV STATS
-// combat lines, and their absence from a production build.
+// Feature 016 T028 and T030 (research R13; contracts/bridge-ui.md; FR-029, FR-030): the dev Performance
+// overlay combat lines, and their absence from a production build.
 
 let mounted: VueWrapper | null = null
 
