@@ -219,45 +219,46 @@ describe("player actions on a real Postgres", () => {
     expect(state.gold).toBe(930)
   })
 
+  // Feature 031: only classless jewelry can move between heroes, so the race uses a ring.
   it("puts an item that two parallel equips send to different heroes on exactly one hero", async () => {
     const session = await newSession()
-    const [swordId] = await grantForTest(pgApp.db, session.accountId, {
-      items: [{ baseId: "dex_sword", rarity: "common" }],
+    const [ringId] = await grantForTest(pgApp.db, session.accountId, {
+      items: [{ baseId: "dex_ring", rarity: "common" }],
     })
 
     const responses = await Promise.all([
-      send(session, { type: "equip", itemId: toItemId(swordId), heroId: "warrior" }),
-      send(session, { type: "equip", itemId: toItemId(swordId), heroId: "mage" }),
+      send(session, { type: "equip", itemId: toItemId(ringId), heroId: "warrior" }),
+      send(session, { type: "equip", itemId: toItemId(ringId), heroId: "mage" }),
     ])
 
     expect(responses.map((response) => response.status)).toEqual([200, 200])
     const state = await readState(session)
     const wearers = Object.entries(state.heroEquipment).filter(
-      ([, slots]) => slots.weapon === swordId
+      ([, slots]) => slots.ring === ringId
     )
     expect(wearers).toHaveLength(1)
-    const [row] = await pgApp.db.select().from(items).where(eq(items.id, swordId))
+    const [row] = await pgApp.db.select().from(items).where(eq(items.id, ringId))
     expect(["warrior", "mage"]).toContain(row.equippedHeroId)
     expect(row.equippedHeroId).toBe(wearers[0][0])
   })
 
   it("leaves one item in a slot when two parallel equips fill it", async () => {
     const session = await newSession()
-    const [swordId, bowId] = await grantForTest(pgApp.db, session.accountId, {
+    const [firstSwordId, secondSwordId] = await grantForTest(pgApp.db, session.accountId, {
       items: [
         { baseId: "dex_sword", rarity: "common" },
-        { baseId: "dex_bow", rarity: "common" },
+        { baseId: "dex_sword", rarity: "uncommon" },
       ],
     })
 
     const responses = await Promise.all([
-      send(session, { type: "equip", itemId: toItemId(swordId), heroId: "warrior" }),
-      send(session, { type: "equip", itemId: toItemId(bowId), heroId: "warrior" }),
+      send(session, { type: "equip", itemId: toItemId(firstSwordId), heroId: "warrior" }),
+      send(session, { type: "equip", itemId: toItemId(secondSwordId), heroId: "warrior" }),
     ])
 
     expect(responses.map((response) => response.status)).toEqual([200, 200])
     const state = await readState(session)
-    expect([swordId, bowId]).toContain(state.heroEquipment.warrior?.weapon)
+    expect([firstSwordId, secondSwordId]).toContain(state.heroEquipment.warrior?.weapon)
     const worn = await pgApp.db.select().from(items).where(eq(items.accountId, session.accountId))
     expect(worn.filter((row) => row.equippedHeroId === "warrior")).toHaveLength(1)
   })

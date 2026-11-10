@@ -131,3 +131,12 @@ Suggested implementer batches (one at a time): **B1** T001, T017 (the hand edit 
 ## Implementation strategy
 
 MVP = Phase 1–3 (US1): the server and the lobby refuse wrong-class equips with the class message. Then US2 (visible lock), US3 (synergy gone), US4 (set and ★ gone, enemy HP re-fit), US5 (cleaner HUD), then polish and the E2E run.
+
+---
+
+## Phase 9: CI fixes (user's PR run, 2026-11-10)
+
+The PR's CI failed `server-test-pg` (3 tests) and one E2E test. `server/test-pg/` was not in T004's audit list (research R11), so its wrong-class equips were missed.
+
+- [X] T022 [US1] Real-Postgres tests that equip a wrong-class item (research R11; `npm --prefix server run test:pg`, needs Docker). In `server/test-pg/playerConcurrency.spec.ts`: "puts an item that two parallel equips send to different heroes on exactly one hero" equips a `dex_sword` on the Warrior and the Mage in parallel, so the Mage's request is now refused with `ITEM_WRONG_CLASS` — switch the item to a classless jewelry base (e.g. `dex_ring`, slot `ring`, and read `slots.ring` instead of `slots.weapon`) with the race intent unchanged (only jewelry can move between heroes, US1 AS5); "leaves one item in a slot when two parallel equips fill it" races a `dex_sword` and a `dex_bow` on the Warrior — use two `dex_sword` items. In `server/test-pg/playerRandomized.spec.ts`: random equips of random bases on random heroes now meet the class lock, so add `"ITEM_WRONG_CLASS"` to `EXPECTED_REFUSALS` (a legitimate refusal, like `ITEM_IN_RUN`), with the reason "feature 031: class-locked equipment"; check that the "the mix really reached the interesting paths" assertions still hold. Grep `server/test-pg` for any other equip of a class base on a non-matching hero and fix it the same way. List every change with its reason. Run `npm --prefix server run test:pg` (all 5 files must pass) and `npm run verify:server`.
+- [X] T023 E2E `cypress/e2e/levelup-cards.cy.ts` "shows a picked skill in the strip of the next level-up" timed out on CI waiting for `run:levelup-applied`. Nothing feature 031 changed emits or consumes that event, and the sibling test in the same spec, which does the same pick, passed. Run the spec locally against the E2E server of README.md#e2e-tests, at most 5 runs. If it passes every time, report it as a CI-only flake for a separate ticket (memory: E2E CI-only flakes) and change nothing. If it fails locally, find the cause; if feature 031 caused it, fix it; otherwise report and stop.
