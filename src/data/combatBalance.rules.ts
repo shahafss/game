@@ -224,7 +224,6 @@ export const heroStats = (heroId: BalanceHeroId, power: HeroPower): CharacterSta
   for (const item of items) equipped[item.slot] = item.id
   const stats: CharacterStats = {
     ...computeCharacterStats({
-      heroId,
       inventory: items,
       equipped,
       skillTree: treeOf(heroId, power.skillTree),
@@ -249,7 +248,7 @@ const classWeaponType = (heroId: BalanceHeroId): "sword" | "bow" | "staff" => {
   return heroId === "archer" ? "bow" : "staff"
 }
 
-/** Damage and attack rate of the hero's basic attack (single target; synergy effects are not modelled). */
+/** Damage and attack rate of the hero's basic attack (single target; the hero's plain basic attack). */
 export const heroCombatStats = (heroId: BalanceHeroId, power: HeroPower): HeroCombatStats => {
   const stats = heroStats(heroId, power)
   const attack = BASIC_ATTACK_CONFIG[classWeaponType(heroId)]

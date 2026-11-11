@@ -1,7 +1,7 @@
 import type { EnemyArchetype, RegularArchetype } from "@/data/enemies.config"
 import type { BridgeEventMap } from "@/types/events"
 
-// Feature 016 T027 (research R13; FR-029): the DEV-only combat numbers for the DEV STATS panel.
+// Feature 016 T027 (research R13; FR-029): the DEV-only combat numbers for the dev Performance overlay.
 // The scene creates one only under import.meta.env.DEV. Recording allocates nothing (fixed typed
 // arrays); only `snapshot`, called once a second, builds an object.
 

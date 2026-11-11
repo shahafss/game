@@ -12,7 +12,7 @@ import { IdempotencyService } from "./idempotency.service"
 import type { PlayerActionDto } from "./dto/player-action.dto"
 import { ROLL_SOURCE } from "./roll-source"
 import type { RollSource } from "./roll-source"
-import { applyEquip, applyUnequip } from "@/data/equipment.rules"
+import { applyEquip, applyUnequip, canHeroEquip } from "@/data/equipment.rules"
 import type { HeroEquipment } from "@/data/equipment.rules"
 import { getHeroConfig, heroLevelFromXp } from "@/data/heroes.config"
 import { scrollMaterialFor } from "@/data/materials.rules"
@@ -149,6 +149,10 @@ export class ActionsService {
     const target = rows.find((row) => row.id === itemId)
     if (!target) return apiError(409, "ITEM_NOT_FOUND", "The item was not found.")
     await this.requireNotInRun(tx, accountId, itemId)
+    // Class lock (feature 031): class gear is worn only by its own hero. Unequip is never checked.
+    if (!canHeroEquip(heroId, target.baseId)) {
+      return apiError(409, "ITEM_WRONG_CLASS", "The item belongs to another class.")
+    }
 
     const next = applyEquip(equipmentOf(rows), toItemId(target.id), heroId, target.slot)
     await this.writeEquipment(tx, accountId, rows, next)

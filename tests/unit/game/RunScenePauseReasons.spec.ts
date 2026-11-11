@@ -250,7 +250,7 @@ describe("LevelUpDirector with pause reasons", () => {
     new LevelUpDirector(
       scene as unknown as Phaser.Scene,
       createPlayerStub(),
-      { addSkill: vi.fn(), setSkillLevel: vi.fn(), getActiveSkills: () => new Map() },
+      { addSkill: vi.fn(), setSkillLevel: vi.fn() },
       makeTestRng("levelup"),
       1,
       vi.fn(),

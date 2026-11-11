@@ -15,12 +15,14 @@ import {
 } from "@/composables/useGameState"
 import type { SelectionField } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
-import { applyEquip, applyUnequip } from "@/data/equipment.rules"
+import { applyEquip, applyUnequip, canHeroEquip } from "@/data/equipment.rules"
 import type { HeroEquipment } from "@/data/equipment.rules"
-import { playerMessageFor } from "@/data/playerMessages"
+import { getHeroConfig } from "@/data/heroes.config"
+import { getItemClassHero } from "@/data/items.catalog"
+import { playerMessageFor, wrongClassMessage } from "@/data/playerMessages"
 import type { StageId, ItemId } from "@/types/ids"
 import type { ActionResultDto, ApiErrorCode, PlayerAction, PlayerActionResponse } from "@/types/api"
-import type { EquipSlot } from "@/types/item"
+import type { EquipSlot, Item } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
 
 // Every lobby action is a server action (feature 007, research R7, contracts/client-state.md).
@@ -111,6 +113,24 @@ onStateCleared(() => {
 const refuseLockedItem = (scope: NoticeScope): ActionOutcome => {
   const refusal = refusedFailure("ITEM_IN_RUN")
   setNotice(scope, refusal.message)
+  return refusal
+}
+
+/** The class message of an item ("Only the Archer can wear this."), or the generic text. */
+const wrongClassTextFor = (baseId: string): string => {
+  const classHeroName = getHeroConfig(getItemClassHero(baseId) ?? "")?.name
+  return classHeroName ? wrongClassMessage(classHeroName) : playerMessageFor("ITEM_WRONG_CLASS")
+}
+
+/** A wrong-class equip (feature 031) is refused here, with the class text, and nothing is sent. */
+const refuseWrongClass = (item: Item): ActionOutcome => {
+  const refusal: ActionFailure = {
+    ok: false,
+    kind: "refused",
+    code: "ITEM_WRONG_CLASS",
+    message: wrongClassTextFor(item.baseId),
+  }
+  setNotice("equipment", refusal.message)
   return refusal
 }
 
@@ -237,6 +257,8 @@ interface RunOptions {
   optimistic?: () => void
   /** Puts the optimistic change back after a failure. */
   rollback?: () => void
+  /** Replaces the text of a refusal with this code, in the outcome and in the notice. */
+  refusalMessages?: Partial<Record<ApiErrorCode, string>>
 }
 
 const runAction = async (
@@ -273,6 +295,10 @@ const runAction = async (
     }
     options.rollback?.()
     const failed = toFailure(result)
+    if (failed.kind === "refused") {
+      const override = options.refusalMessages?.[failed.code]
+      if (override) failed.message = override
+    }
     setNotice(scope, failed.message)
     // The answer may only have been lost: look at what the server really has, once. The version
     // makes a crossed answer harmless.
@@ -430,9 +456,11 @@ export const usePlayerActions = () => {
     const item = game.findItem(itemId)
     if (!item) return Promise.resolve(refusedFailure("ITEM_NOT_FOUND"))
     if (game.isItemLocked(itemId)) return Promise.resolve(refuseLockedItem("equipment"))
+    if (!canHeroEquip(heroId, item.baseId)) return Promise.resolve(refuseWrongClass(item))
     return runAction(
       { type: "equip", itemId, heroId },
       {
+        refusalMessages: { ITEM_WRONG_CLASS: wrongClassTextFor(item.baseId) },
         optimistic: () =>
           writeOptimisticEquipment(
             applyEquip(game.state.heroEquipment as HeroEquipment, itemId, heroId, item.slot)

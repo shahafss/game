@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { ITEM_OPTIONS, OPTION_COUNT_CHANCES } from "@/data/itemOptions.config"
 import { computeItemOptionTotals } from "@/data/itemOptions.rules"
-import { CLASS_SET_TIERS } from "@/data/classSet.rules"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
 import type { ItemId } from "@/types/ids"
@@ -53,12 +52,12 @@ describe("expected totals of a fully enhanced set (FR-016)", () => {
     expect(expectedTotal("skillCooldown")).toBeCloseTo(3.3, 1)
   })
 
-  it("keeps every stat total at or below the class set's 16% of total stats (SC-004)", () => {
-    const classSetPercent = 16
-    const fullSetBonus = CLASS_SET_TIERS[0].bonus
-    expect(fullSetBonus).toBe(0.3)
+  // The 16% cap is feature 011's number; the class set bonus it was first compared with was removed
+  // by feature 031.
+  it("keeps every stat total at or below the 16% cap of total stats (SC-004)", () => {
+    const statCapPercent = 16
     for (const row of ITEM_OPTIONS.filter((candidate) => candidate.group === "stat")) {
-      expect(expectedTotal(row.kind)).toBeLessThanOrEqual(classSetPercent)
+      expect(expectedTotal(row.kind)).toBeLessThanOrEqual(statCapPercent)
     }
   })
 })

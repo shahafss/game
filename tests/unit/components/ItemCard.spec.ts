@@ -27,26 +27,25 @@ describe("ItemCard theme line", () => {
     ["leather_gloves", "Leather · Archer gear"],
     ["dex_vest", "Leather · Archer gear"],
     ["cloth_sandals", "Cloth · Mage gear"],
+    // Feature 031 FR-005a: weapons now show a class line.
+    ["dex_sword", "Sword · Warrior weapon"],
+    ["dex_bow", "Bow · Archer weapon"],
+    ["dex_staff", "Staff · Mage weapon"],
   ])("shows the theme line of %s", (baseId, expectedLine) => {
     mountedWrapper = mount(ItemCard, { props: { item: buildItem(baseId) } })
 
     expect(mountedWrapper.get('[data-testid="item-theme"]').text()).toBe(expectedLine)
   })
 
-  it.each([
-    "dex_sword",
-    "dex_bow",
-    "dex_staff",
-    "dex_amulet",
-    "fury_amulet",
-    "dex_ring",
-    "might_ring",
-  ])("shows no theme line for %s", (baseId) => {
-    mountedWrapper = mount(ItemCard, { props: { item: buildItem(baseId) } })
+  it.each(["dex_amulet", "fury_amulet", "dex_ring", "might_ring"])(
+    "shows no theme line for %s",
+    (baseId) => {
+      mountedWrapper = mount(ItemCard, { props: { item: buildItem(baseId) } })
 
-    expect(mountedWrapper.find('[data-testid="item-theme"]').exists()).toBe(false)
-    expect(mountedWrapper.text()).not.toContain("gear")
-  })
+      expect(mountedWrapper.find('[data-testid="item-theme"]').exists()).toBe(false)
+      expect(mountedWrapper.text()).not.toContain("gear")
+    }
+  )
 
   it("shows the theme line on a compact card too", () => {
     mountedWrapper = mount(ItemCard, { props: { item: buildItem("cloth_hood"), compact: true } })

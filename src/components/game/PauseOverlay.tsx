@@ -1,4 +1,4 @@
-import { defineComponent, ref, computed, onMounted } from "vue"
+import { defineComponent, ref, computed, onMounted, onUnmounted } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
@@ -6,16 +6,9 @@ import { restartRun } from "@/composables/useRunSync"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { RunMaterialsList } from "@/components/game/RunMaterialsList"
 import { materialChipLinesOf } from "@/components/game/materialChip"
-import { getSkillDefinitionByKey } from "@/data/skills.catalog"
-import { rarityPalette } from "@/styles/tokens"
+import { AcquiredSkillIcons } from "@/components/game/acquiredSkills/AcquiredSkillIcons"
+import { acquiredSkillsOf } from "@/components/game/acquiredSkills/acquiredSkills"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
-
-interface AcquiredSkill {
-  cardKey: string
-  title: string
-  description: string
-  rarity: string
-}
 
 /**
  * PauseOverlay — always mounted, shows itself when run:paused fires.
@@ -24,7 +17,7 @@ interface AcquiredSkill {
  * list persists across multiple pause sessions within a run.
  *
  * Buttons:
- *   Resume   → cmd:resume  (Phaser unpauses, overlay hides)
+ *   Resume   → cmd:resume  (Phaser unpauses, overlay hides); the Escape key does the same
  *   Restart  → restartRun() (abandons the server run, starts a new one with a new seed)
  *   Surrender → cmd:end-run (ends run with current loot, returns to lobby)
  */
@@ -40,21 +33,10 @@ export const PauseOverlay = defineComponent({
     // The same check the list uses, so the heading never shows above an empty list.
     const hasMaterials = computed(() => materialChipLinesOf(collectedMaterials.value).length > 0)
     const visible = ref(false)
-    const acquiredSkills = ref<AcquiredSkill[]>([])
-
-    // One chip per skill (feature 028): nothing is added for a fallback key, an unknown key or a
-    // skill that already has a chip.
-    const addSkillChip = (cardKey: string): void => {
-      const def = getSkillDefinitionByKey(cardKey)
-      if (!def || def.kind === "fallback") return
-      if (acquiredSkills.value.some((skill) => skill.cardKey === def.cardKey)) return
-      acquiredSkills.value.push({
-        cardKey: def.cardKey,
-        title: def.title,
-        description: def.description,
-        rarity: def.rarity,
-      })
-    }
+    // Every pick of the live run (and the restored picks of a resumed run), repeats included: the
+    // view model counts them into levels (feature 030 Revision 1).
+    const takenKeys = ref<string[]>([])
+    const acquiredSkills = computed(() => acquiredSkillsOf(takenKeys.value))
     const restarting = ref(false)
     const restartError = ref<string | null>(null)
 
@@ -73,31 +55,47 @@ export const PauseOverlay = defineComponent({
       bridge.on("run:started", (e) => {
         visible.value = false
         if (!e.isResume) {
-          acquiredSkills.value = []
+          takenKeys.value = []
         }
       })
 
       // Repopulate the skill list when resuming a saved run.
-      // cardKeys is a flat array where multi-level picks repeat the key;
-      // addSkillChip deduplicates so the pause screen shows one chip per unique skill.
+      // cardKeys is a flat array where multi-level picks repeat the key.
       bridge.on("run:skills-restored", (e) => {
-        acquiredSkills.value = []
-        for (const key of e.cardKeys) addSkillChip(key)
+        takenKeys.value = [...e.cardKeys]
       })
 
-      // Track every skill card the player picks during the live run. A second pick of the same
-      // skill raises its level and adds no chip; a fallback card is no skill.
+      // Track every card the player picks during the live run (picks and chest upgrades both arrive
+      // here). A second pick of a skill raises its level; fallback cards are filtered by the view model.
       bridge.on("run:levelup-applied", (e) => {
-        addSkillChip(e.cardKey)
+        takenKeys.value = [...takenKeys.value, e.cardKey]
       })
 
       bridge.on("run:ended", () => {
         visible.value = false
       })
+
+      document.addEventListener("keydown", handleEscapeKey)
     })
+
+    onUnmounted(() => {
+      document.removeEventListener("keydown", handleEscapeKey)
+    })
+
+    const ignoreClick = (): void => undefined
 
     const handleResume = (): void => {
       bridge.emit("cmd:resume", {})
+    }
+
+    // Escape resumes from the Pause screen (desktop). Phaser drops keys while the scene is paused,
+    // so RunScene's Esc key cannot do it. preventDefault keeps Phaser's window listener from
+    // seeing the same press after the resume and pausing again; a held key's repeats are ignored.
+    // An open skill tooltip closes with the overlay, so one press is enough.
+    const handleEscapeKey = (event: KeyboardEvent): void => {
+      if (!visible.value || event.key !== "Escape" || event.repeat) return
+      event.preventDefault()
+      handleResume()
     }
 
     const handleRestart = async (): Promise<void> => {
@@ -112,7 +110,7 @@ export const PauseOverlay = defineComponent({
           return
         }
         // The overlay is hidden by the `run:started` handler above.
-        acquiredSkills.value = []
+        takenKeys.value = []
       } finally {
         restarting.value = false
       }
@@ -120,7 +118,7 @@ export const PauseOverlay = defineComponent({
 
     const handleSurrender = (): void => {
       visible.value = false
-      acquiredSkills.value = []
+      takenKeys.value = []
       // cmd:end-run triggers RunScene.endRun() → run:ended → useRunSync reports it to the server
       // → RunResultModal displays it
       try {
@@ -134,7 +132,9 @@ export const PauseOverlay = defineComponent({
       if (!visible.value) return null
 
       return (
-        <div class={overlayStyle}>
+        // The no-op click handler makes iOS Safari deliver taps on empty areas as clicks, so the
+        // icon tooltip's document click listener can close it (no visual change)
+        <div class={overlayStyle} onClick={ignoreClick}>
           <div class={panelStyle}>
             {/* ── Header ── */}
             <div class={headerStyle}>
@@ -148,22 +148,7 @@ export const PauseOverlay = defineComponent({
               {acquiredSkills.value.length === 0 ? (
                 <p class={emptySkillsStyle}>No skills yet — keep fighting!</p>
               ) : (
-                <div class={skillsListStyle}>
-                  {acquiredSkills.value.map((skill, i) => {
-                    const pal =
-                      rarityPalette[skill.rarity as keyof typeof rarityPalette] ??
-                      rarityPalette.common
-                    return (
-                      <div key={`${skill.cardKey}-${i}`} class={skillRowStyle(pal.bg, pal.glow)}>
-                        <span class={skillRarityDotStyle(pal.fg)} />
-                        <div class={skillTextStyle}>
-                          <span class={skillTitleStyle}>{skill.title}</span>
-                          <span class={skillDescStyle}>{skill.description}</span>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
+                <AcquiredSkillIcons skills={acquiredSkills.value} />
               )}
             </div>
 
@@ -298,56 +283,6 @@ const emptySkillsStyle = css({
   textAlign: "center",
   padding: spacing.md,
   fontStyle: "italic",
-})
-
-const skillsListStyle = css({
-  display: "flex",
-  flexDirection: "column",
-  gap: spacing.xs,
-  maxHeight: "15rem",
-  overflowY: "auto",
-  paddingRight: spacing.xs,
-})
-
-const skillRowStyle = (bg: string, glow: string) =>
-  css({
-    display: "flex",
-    alignItems: "center",
-    gap: spacing.md,
-    padding: `${spacing.sm} ${spacing.md}`,
-    background: bg,
-    border: `0.125rem solid ${glow}`,
-    borderRadius: radius.md,
-    boxShadow: `0 0 0.375rem ${glow}`,
-  })
-
-const skillRarityDotStyle = (color: string) =>
-  css({
-    width: "0.5rem",
-    height: "0.5rem",
-    borderRadius: "50%",
-    background: color,
-    flexShrink: 0,
-    boxShadow: `0 0 0.375rem ${color}`,
-  })
-
-const skillTextStyle = css({
-  display: "flex",
-  flexDirection: "column",
-  gap: "0.0625rem",
-  minWidth: 0,
-})
-
-const skillTitleStyle = css({
-  fontSize: fontSize.sm,
-  fontWeight: 700,
-  color: colors.text,
-})
-
-const skillDescStyle = css({
-  fontSize: fontSize.xs,
-  color: colors.textMuted,
-  lineHeight: 1.3,
 })
 
 const actionsStyle = css({

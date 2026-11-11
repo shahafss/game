@@ -60,17 +60,19 @@ const LENGTH = stageLengthMs(1)
 // Rewritten (old HP pins: grunt 88 / 176 / 527 ... boss 8,800 / 17,615 / 52,692, the feature 014
 // rule). Reason: feature 016 T022: HP rule refit for time to kill (FR-024, research R2). Damage and
 // speed are unchanged; HP is the band rule times ENEMY_HP_MULTIPLIER, the boss with BOSS_HP_FACTOR.
+// HP pins re-recorded (old multiplier 24.08: grunt 289 / 771 / 1,286, boss 2,731 / 7,289 / 12,147).
+// Reason: feature 031 re-fit (set bonus removed), multiplier 19.45.
 const WAVE_1_STATS: Readonly<
   Record<PinnedArchetype, Readonly<Record<number, [number, number, number]>>>
 > = {
-  grunt: { 1: [289, 6, 70], 20: [771, 18, 77], 50: [1286, 104, 84] },
-  runner: { 1: [193, 4, 130], 20: [515, 12, 142], 50: [859, 70, 156] },
-  brute: { 1: [963, 14, 55], 20: [2570, 42, 60], 50: [4284, 243, 66] },
+  grunt: { 1: [233, 6, 70], 20: [622, 18, 77], 50: [1036, 104, 84] },
+  runner: { 1: [156, 4, 130], 20: [416, 12, 142], 50: [694, 70, 156] },
+  brute: { 1: [778, 14, 55], 20: [2077, 42, 60], 50: [3461, 243, 66] },
   // feature 016: the caster is replaced by the Shaman (same HP, damage and speed, so the same pins)
-  shaman: { 1: [482, 10, 65], 20: [1287, 30, 71], 50: [2144, 174, 78] },
+  shaman: { 1: [389, 10, 65], 20: [1038, 30, 71], 50: [1730, 174, 78] },
   // feature 016 T034, user decision 2026-10-30: mini-boss = 50% of boss HP (was 2890 / 7714 / 12856)
-  elite: { 1: [1366, 22, 75], 20: [3645, 67, 82], 50: [6074, 382, 90] },
-  boss: { 1: [2731, 35, 60], 20: [7289, 106, 66], 50: [12147, 608, 72] },
+  elite: { 1: [1103, 22, 75], 20: [2944, 67, 82], 50: [4906, 382, 90] },
+  boss: { 1: [2206, 35, 60], 20: [5887, 106, 66], 50: [9811, 608, 72] },
 }
 
 describe("stage scaling constants (kept from research R2 of feature 013/014)", () => {
@@ -83,7 +85,8 @@ describe("stage scaling constants (kept from research R2 of feature 013/014)", (
     expect(BAND_HP_STEP).toEqual({ common: 1, uncommon: 1.851, rare: 2.565, epic: 4.034 })
     expect(STAGE_DAMAGE_GROWTH).toBe(1.06)
     // Rewritten (old: 88 / 12). Reason: feature 016 T022: HP rule refit for time to kill.
-    expect(ENEMY_HP_MULTIPLIER).toBe(24.08)
+    // Re-recorded (old: 24.08). Reason: feature 031 re-fit (set bonus removed).
+    expect(ENEMY_HP_MULTIPLIER).toBe(19.45)
     expect(BOSS_HP_FACTOR).toBe(0.0945)
     expect(STAGE_SPEED_GROWTH).toBe(0.005)
     expect(STAGE_SPEED_CAP).toBe(1.2)
@@ -135,17 +138,18 @@ describe("scaleEnemyStats", () => {
   )
 
   // Rewritten (old: base HP x 88 / 12, grunt 88 ... boss 8,800). Reason: feature 016 T022: HP
-  // rule refit for time to kill. The table HP is the feature 013 value x 24.08; the boss's
+  // rule refit for time to kill. The table HP is the feature 013 value x 19.45 (was 24.08; re-recorded
+  // by feature 031, reason: feature 031 re-fit, set bonus removed); the boss's
   // BOSS_HP_FACTOR is applied in scaleEnemyStats, not in the table.
-  it("has the base HP of feature 016 (x 24.08, rounded per archetype)", () => {
+  it("has the base HP of feature 016 (x 19.45, rounded per archetype)", () => {
     expect(Object.fromEntries(ARCHETYPES.map((a) => [a, ENEMY_ARCHETYPE_STATS[a].hp]))).toEqual({
-      grunt: 289,
-      runner: 193,
-      brute: 963,
-      shaman: 482,
+      grunt: 233,
+      runner: 156,
+      brute: 778,
+      shaman: 389,
       // table value only: the elite's real HP is ELITE_BOSS_HP_SHARE x the boss HP (scaleEnemyStats)
-      elite: 2890,
-      boss: 28896,
+      elite: 2334,
+      boss: 23340,
     })
   })
 
@@ -153,7 +157,7 @@ describe("scaleEnemyStats", () => {
     const hp = (archetype: EnemyArchetype): number => ENEMY_ARCHETYPE_STATS[archetype].hp
     const withBaseHp = (oldHp: number): number => Math.round(oldHp * ENEMY_HP_MULTIPLIER)
     expect(hp("swarmer")).toBe(withBaseHp(3))
-    expect(hp("swarmer")).toBe(72)
+    expect(hp("swarmer")).toBe(58)
     expect(hp("swarmer")).toBe(Math.round(hp("grunt") / 4))
     expect(hp("shaman")).toBe(withBaseHp(20))
     expect(hp("bomber")).toBe(withBaseHp(16))
@@ -198,9 +202,9 @@ describe("scaleEnemyStats", () => {
     for (const stageNumber of [1, 50]) {
       const start = scaleEnemyStats("grunt", 0, stageNumber)
       const end = scaleEnemyStats("grunt", LENGTH, stageNumber)
-      // HP is large now (feature 016 T022), so the two roundings can differ by a few points.
+      // Two roundings around a x6.9 factor differ by at most floor(6.9 / 2 + 1) points at any HP.
       expect(Math.abs(end.hp - Math.round(start.hp * TIME_HP_DAMAGE_RISE))).toBeLessThanOrEqual(
-        Math.ceil(start.hp * 0.002)
+        Math.floor(TIME_HP_DAMAGE_RISE / 2 + 1)
       )
       expect(
         Math.abs(end.damage - Math.round(start.damage * TIME_HP_DAMAGE_RISE))

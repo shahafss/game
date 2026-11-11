@@ -22,6 +22,7 @@
     "item-art:build": "node scripts/item-art/build.ts",
     "effect-art:build": "node scripts/effect-art/build.ts",
     "skill-art:build": "node scripts/effect-art/build.ts --atlas skills",
+    "card-art:build": "node scripts/card-art/build.ts",
     "stage-art:build": "node scripts/stage-art/build.ts",
     "verify:server": "npm --prefix server run verify",
     "test:e2e": "cypress open",

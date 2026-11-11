@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest"
+import { afterEach, describe, it, expect, vi } from "vitest"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import {
   createSceneStub,
@@ -22,6 +22,8 @@ import type {
 } from "@/game/systems/attacks/AttackStrategy"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
+import type { BasicAttackStats } from "@/data/basicAttack.config"
+import { BASIC_ATTACK_CONFIG } from "@/data/basicAttack.config"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -359,4 +361,43 @@ describe("BasicAttackSystem — cancelPending and disable (T059 review C1)", () 
       }).not.toThrow()
     }
   )
+})
+
+// ─── No hero-weapon bonus (feature 031, US3) ─────────────────────────────────
+
+describe("BasicAttackSystem — no hero-weapon bonus (feature 031)", () => {
+  const pairs: ReadonlyArray<readonly [string, WeaponType]> = [
+    ["warrior", "sword"],
+    ["archer", "bow"],
+    ["mage", "staff"],
+    ["warrior", "bow"],
+  ]
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each(pairs)("keeps the plain weapon stats for %s with a %s", (heroId, weaponType) => {
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined)
+    const system = new BasicAttackSystem(
+      createWeaponInfo(weaponType, { cooldown: 777, range: 123 }),
+      {
+        scene: createSceneStub() as unknown as Phaser.Scene,
+        player: createPlayerStub({ heroId }) as unknown as Player,
+        enemies: createEnemyPoolStub([]) as unknown as EnemyPool,
+        projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+        random: makeTestRng("combat"),
+        onEnemyKilled: vi.fn(),
+        onBossKilled: vi.fn(),
+      }
+    )
+    const stats = (system as unknown as { stats: BasicAttackStats }).stats
+    const base = BASIC_ATTACK_CONFIG[weaponType]
+
+    expect(stats.piercing).toBe(base.piercing)
+    expect(stats.count).toBe(base.count)
+    expect(stats.range).toBe(123)
+    expect(stats.cooldownMs).toBe(777)
+    expect(logSpy).not.toHaveBeenCalled()
+  })
 })

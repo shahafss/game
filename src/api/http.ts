@@ -115,6 +115,7 @@ const KNOWN_ERROR_CODES: Record<ApiErrorCode, true> = {
   ITEM_NOT_ENHANCED: true,
   ITEM_NOT_FOUND: true,
   ITEM_IN_RUN: true,
+  ITEM_WRONG_CLASS: true,
   NODE_LOCKED: true,
   NODE_MAXED: true,
   NODE_FORK_LOCKED: true,

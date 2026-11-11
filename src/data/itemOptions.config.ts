@@ -1,7 +1,7 @@
 // Item option table (feature 011, FR-004, research R1). Pure: the server rolls and caps options
 // with the same table the Blacksmith shows.
 import type { EquipSlot, ItemOption, ItemOptionKind } from "@/types/item"
-import { CLASS_SET_SLOTS } from "@/data/classSet.rules"
+import { CLASS_SLOTS } from "@/data/items.catalog"
 
 export interface ItemOptionDefinition {
   kind: ItemOptionKind
@@ -103,8 +103,8 @@ export const DROP_OPTION_CHANCE = 0.03
 /** Chances of getting 1, 2 or 3 options from one stone. Sums to 1. */
 export const OPTION_COUNT_CHANCES: readonly number[] = [0.65, 0.27, 0.08]
 
-/** The slots an item can be enhanced in: the class set slots. Amulet and ring never. */
-export const ENHANCEABLE_SLOTS: readonly EquipSlot[] = CLASS_SET_SLOTS
+/** The slots an item can be enhanced in: the class slots (feature 031). Amulet and ring never. */
+export const ENHANCEABLE_SLOTS: readonly EquipSlot[] = CLASS_SLOTS
 
 /** How long a freeze lasts (FR-012). */
 export const FREEZE_DURATION_MS = 1500

@@ -1,4 +1,4 @@
-import type { GearTheme, ItemBase, WeaponType } from "@/types/item"
+import type { EquipSlot, GearTheme, ItemBase, WeaponType } from "@/types/item"
 
 export const ITEM_CATALOG: Readonly<Record<string, ItemBase>> = Object.freeze({
   dex_sword: {
@@ -144,7 +144,7 @@ export const ITEM_CATALOG: Readonly<Record<string, ItemBase>> = Object.freeze({
   },
 })
 
-/** The hero each armor-like gear theme is made for (descriptive only; stats are the same for every hero). */
+/** The hero each armor-like gear theme is made for (feature 031: the class that may equip the theme). */
 export const GEAR_THEME_HERO: Readonly<Record<GearTheme, string>> = Object.freeze({
   plate: "warrior",
   leather: "archer",
@@ -158,12 +158,15 @@ export const WEAPON_TYPE_HERO: Readonly<Partial<Record<WeaponType, string>>> = O
   staff: "mage",
 })
 
-/** The armor theme of each hero's class set (feature 009); the inverse of GEAR_THEME_HERO. */
+/** Each hero's own armor theme (the inverse of GEAR_THEME_HERO), used by the balance model. */
 export const HERO_GEAR_THEME: Readonly<Record<string, GearTheme>> = Object.freeze({
   warrior: "plate",
   archer: "leather",
   mage: "cloth",
 })
+
+/** The slots whose bases belong to a hero class (feature 031). Amulet and ring are classless. */
+export const CLASS_SLOTS: readonly EquipSlot[] = ["weapon", "armor", "helmet", "gloves", "boots"]
 
 export type CatalogItemId = keyof typeof ITEM_CATALOG
 

@@ -6,7 +6,11 @@ import { toStageId } from "@/types/ids"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
 import type { PlayerActionResponse } from "@/types/api"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 // Feature 007 T024: choosing a stage or a difficulty is a server action (`selectStage`,
 // `selectDifficulty`). Unlocking a stage is the server's, at the end of a run (T040).

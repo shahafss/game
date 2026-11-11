@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { playerMessageFor } from "@/data/playerMessages"
+import { playerMessageFor, wrongClassMessage } from "@/data/playerMessages"
 import type { ActionErrorKind } from "@/data/playerMessages"
 
 // Feature 007 T023: the only place where a refused or failed player action becomes player text.
@@ -71,5 +71,16 @@ describe("playerMessageFor", () => {
   it("has texts for the two local refusals", () => {
     expect(playerMessageFor("busy")).toMatch(/wait/i)
     expect(playerMessageFor("not-ready")).toMatch(/loading/i)
+  })
+})
+
+// Feature 031 T003 (research R3, R4)
+describe("class-locked equipment texts", () => {
+  it("words the wrong-class refusal", () => {
+    expect(playerMessageFor("ITEM_WRONG_CLASS")).toBe("This hero can't wear that item.")
+  })
+
+  it("names the class in the specific message", () => {
+    expect(wrongClassMessage("Archer")).toBe("Only the Archer can wear this.")
   })
 })

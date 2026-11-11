@@ -351,7 +351,10 @@ describe("useEnhancement().resetItemOptions", () => {
   )
 
   it("reports a request that could not be delivered as unavailable", async () => {
-    seedPlayerState({ materials: { purity_stone: 1 }, inventory: [makeHelmet({ options: ENHANCED_OPTIONS })] })
+    seedPlayerState({
+      materials: { purity_stone: 1 },
+      inventory: [makeHelmet({ options: ENHANCED_OPTIONS })],
+    })
     sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
 
     const result = await useEnhancement().resetItemOptions(toItemId("helmet-1"))

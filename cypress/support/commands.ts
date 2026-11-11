@@ -17,6 +17,9 @@ const COOLDOWN_TIMEOUT_MS = 5000
 
 const LEVEL_UP_MODAL_SELECTOR = '[data-testid="levelup-modal"]'
 const LEVEL_UP_CARD_PREFIX = "levelup-card-"
+// Feature 030: the card row has the id `levelup-card-row`, which the prefix also matches; the
+// helpers want the cards only.
+const LEVEL_UP_CARD_SELECTOR = `[data-testid^="${LEVEL_UP_CARD_PREFIX}"]:not([data-testid="levelup-card-row"])`
 
 /** Allowed distance between a spawned chest and the position it was asked for. */
 const CHEST_POSITION_TOLERANCE_PX = 1
@@ -55,9 +58,7 @@ const captureFirstHeartbeat = (win: Window): SnapshotHolder => {
  * callback together with the caller's emit, so no game frame can open a new offer in between.
  */
 const answerOpenOffer = (win: Window): Promise<unknown> => {
-  const firstCard = win.document.querySelector<HTMLElement>(
-    `[data-testid^="${LEVEL_UP_CARD_PREFIX}"]`
-  )
+  const firstCard = win.document.querySelector<HTMLElement>(LEVEL_UP_CARD_SELECTOR)
   if (win.document.querySelector(LEVEL_UP_MODAL_SELECTOR) === null || firstCard === null) {
     return Promise.resolve()
   }
@@ -186,7 +187,7 @@ Cypress.Commands.add("forceLevelUp", () => {
   // Check, listener registration and emit happen in one callback, so no game frame can run
   // between the modal check and the debug command.
   return cy.window().then({ timeout: LEVEL_UP_TIMEOUT_MS }, (win) => {
-    const openCards = win.document.querySelectorAll(`[data-testid^="${LEVEL_UP_CARD_PREFIX}"]`)
+    const openCards = win.document.querySelectorAll(LEVEL_UP_CARD_SELECTOR)
     if (win.document.querySelector(LEVEL_UP_MODAL_SELECTOR) !== null) {
       return Promise.resolve(
         Array.from(openCards).map((element) =>
@@ -274,7 +275,7 @@ Cypress.Commands.add("answerLevelUpIfOpen", () => {
   })
   cy.then(() => {
     if (pending.applied === null) return
-    cy.get(`[data-testid^="${LEVEL_UP_CARD_PREFIX}"]`).first().click()
+    cy.get(LEVEL_UP_CARD_SELECTOR).first().click()
     cy.then(() => cy.wrap(pending.applied, { timeout: LEVEL_UP_TIMEOUT_MS }))
     cy.get(LEVEL_UP_MODAL_SELECTOR).should("not.exist")
   })

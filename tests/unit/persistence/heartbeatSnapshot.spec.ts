@@ -743,7 +743,6 @@ describe("buildHeartbeatSnapshot skill chests", () => {
     const registry = {
       addSkill: vi.fn(),
       setSkillLevel: vi.fn(),
-      getActiveSkills: () => new Map<never, number>(),
     }
     const director = new LevelUpDirector(
       scene,

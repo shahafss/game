@@ -5,6 +5,7 @@ import { defineComponent, h, type Component } from "vue"
 import { CharacterView } from "@/components/meta/CharacterView"
 import { useGameState } from "@/composables/useGameState"
 import { playerMessageFor } from "@/data/playerMessages"
+import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
@@ -172,6 +173,40 @@ describe("CharacterView equipment actions", () => {
     expect(wrapper.get('[data-testid="action-notice-equipment"]').text()).toBe(
       playerMessageFor("ITEM_NOT_FOUND")
     )
+  })
+})
+
+// Feature 031 T009 (US2 AS2): the Character inventory shows the class-lock line for a wrong-class
+// item.
+describe("CharacterView class lock line", () => {
+  it("shows the lock line for a Cloth item with the Warrior shown", async () => {
+    const clothHood = createItem({
+      id: toItemId("hood-1"),
+      baseId: "cloth_hood",
+      rarity: "common",
+    })
+    seedPlayerState({ inventory: [clothHood] })
+    mountedWrapper = mount(CharacterView, { attachTo: document.body })
+
+    await mountedWrapper.get('[data-component="inventory-tiles"] [role="button"]').trigger("click")
+
+    const lockLine = document.body.querySelector('[data-testid="item-class-lock"]')
+    expect(lockLine?.textContent?.trim()).toBe("Can be equipped by Mage only")
+  })
+})
+
+// Feature 031 (reason: feature 031 removes the set line and the star marker).
+describe("CharacterView has no class match markers", () => {
+  it("shows no class-match marker and no set row anywhere", () => {
+    const helm = createItem({ id: toItemId("helm-1"), baseId: "plate_helm", rarity: "common" })
+    seedPlayerState({
+      inventory: [helm],
+      heroEquipment: { warrior: { helmet: helm.id } },
+    })
+    mountedWrapper = mount(CharacterView)
+
+    expect(mountedWrapper.findAll('[data-testid="class-match"]')).toHaveLength(0)
+    expect(mountedWrapper.find('[data-testid="class-set-row"]').exists()).toBe(false)
   })
 })
 

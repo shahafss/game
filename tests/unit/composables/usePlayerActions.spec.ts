@@ -6,11 +6,20 @@ import { clearState, useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { xpForLevel } from "@/data/heroes.config"
-import { playerMessageFor } from "@/data/playerMessages"
+import { playerMessageFor, wrongClassMessage } from "@/data/playerMessages"
 import { toItemId, toStageId } from "@/types/ids"
-import type { ActionResultDto, ApiErrorCode, PlayerActionResponse, PlayerStateDto } from "@/types/api"
+import type {
+  ActionResultDto,
+  ApiErrorCode,
+  PlayerActionResponse,
+  PlayerStateDto,
+} from "@/types/api"
 import type { Item } from "@/types/item"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 // Feature 007 T023 and T025 (research R7, contracts/client-state.md): every lobby action is a
 // server action. Equip and select show their change at once and roll back on a refusal; upgrade,
@@ -39,7 +48,8 @@ vi.mock("@/api/uuid", () => ({
 
 const makeItem = (id: string, slot: Item["slot"] = "weapon"): Item => ({
   id: toItemId(id),
-  baseId: slot === "weapon" ? "iron_sword" : "dex_vest",
+  // Feature 031: the armor is Plate gear (Warrior), because these specs equip it on the Warrior.
+  baseId: slot === "weapon" ? "iron_sword" : "plate_cuirass",
   slot,
   rarity: "common",
   level: 2,
@@ -169,14 +179,17 @@ describe("upgrade, dismantle and unlock", () => {
     expect(game.state.diamonds).toBe(10)
     expect(game.state.inventory[0].level).toBe(2)
     reply.resolve(
-      success(buildPlayerStateDto({ diamonds: 8, inventory: [{ ...makeItem("sword"), level: 3 }] }), {
-        kind: "upgrade",
-        success: true,
-        previousLevel: 2,
-        newLevel: 3,
-        leveledDown: false,
-        spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
-      })
+      success(
+        buildPlayerStateDto({ diamonds: 8, inventory: [{ ...makeItem("sword"), level: 3 }] }),
+        {
+          kind: "upgrade",
+          success: true,
+          previousLevel: 2,
+          newLevel: 3,
+          leveledDown: false,
+          spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
+        }
+      )
     )
     const outcome = await pendingOutcome
 
@@ -257,9 +270,15 @@ describe("enhanceItem", () => {
   const rolled = [{ kind: "atkPct" as const, value: 7 }]
 
   it("sends the action and shows the server's state", async () => {
-    seedPlayerState({ materials: { enhancement_stone: 2 }, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({
+      materials: { enhancement_stone: 2 },
+      inventory: [makeItem("helmet", "helmet")],
+    })
     sendActionMock.mockResolvedValue(
-      success(buildPlayerStateDto({ materials: { enhancement_stone: 1 } }), { kind: "enhance", options: rolled })
+      success(buildPlayerStateDto({ materials: { enhancement_stone: 1 } }), {
+        kind: "enhance",
+        options: rolled,
+      })
     )
 
     const outcome = await usePlayerActions().enhanceItem(toItemId("helmet"))
@@ -270,7 +289,10 @@ describe("enhanceItem", () => {
   })
 
   it("shows a refusal in the enhancement scope and keeps the state", async () => {
-    seedPlayerState({ materials: { enhancement_stone: 0 }, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({
+      materials: { enhancement_stone: 0 },
+      inventory: [makeItem("helmet", "helmet")],
+    })
     sendActionMock.mockResolvedValue(refused(409, "NOT_ENOUGH_STONES"))
     const actions = usePlayerActions()
 
@@ -282,7 +304,10 @@ describe("enhanceItem", () => {
   })
 
   it("is pending in the enhancement scope while in flight", async () => {
-    seedPlayerState({ materials: { enhancement_stone: 1 }, inventory: [makeItem("helmet", "helmet")] })
+    seedPlayerState({
+      materials: { enhancement_stone: 1 },
+      inventory: [makeItem("helmet", "helmet")],
+    })
     const reply = deferred()
     sendActionMock.mockReturnValue(reply.promise)
     const actions = usePlayerActions()
@@ -461,6 +486,80 @@ describe("pending", () => {
   })
 })
 
+// ─── Class lock (feature 031, T006) ──────────────────────────────────────────
+
+describe("class lock", () => {
+  const makeBased = (id: string, baseId: string, slot: Item["slot"] = "weapon"): Item => ({
+    ...makeItem(id, slot),
+    baseId,
+  })
+
+  it("equip of a wrong-class item is refused locally with the class message and sends nothing", async () => {
+    const bow = makeBased("bow", "dex_bow")
+    seedPlayerState({ inventory: [bow] })
+    const actions = usePlayerActions()
+
+    const outcome = await actions.equip(bow.id, "warrior")
+
+    const text = "Only the Archer can wear this."
+    expect(text).toBe(wrongClassMessage("Archer"))
+    expect(outcome).toEqual({ ok: false, kind: "refused", code: "ITEM_WRONG_CLASS", message: text })
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(useGameState().state.heroEquipment).toEqual({})
+    expect(actions.noticeFor("equipment")).toBe(text)
+    expect(actions.isPending("equipment")).toBe(false)
+  })
+
+  it("a server ITEM_WRONG_CLASS for an equip the client let through rolls back and shows the item's class message", async () => {
+    // Artificial: the client mirror would refuse a real wrong-class equip first. This only proves
+    // the message override and the rollback of the optimistic change.
+    const sword = makeBased("sword", "dex_sword")
+    seedPlayerState({ inventory: [sword] })
+    sendActionMock.mockResolvedValue(refused(409, "ITEM_WRONG_CLASS"))
+    const actions = usePlayerActions()
+
+    const outcome = await actions.equip(sword.id, "warrior")
+
+    expect(outcome).toMatchObject({
+      ok: false,
+      kind: "refused",
+      code: "ITEM_WRONG_CLASS",
+      message: "Only the Warrior can wear this.",
+    })
+    expect(useGameState().state.heroEquipment.warrior?.weapon).toBeUndefined()
+    expect(actions.noticeFor("equipment")).toBe("Only the Warrior can wear this.")
+  })
+
+  it("jewelry and own-class equips are unchanged", async () => {
+    const ring = makeBased("ring", "might_ring", "ring")
+    const helm = makeBased("helm", "plate_helm", "helmet")
+    seedPlayerState({ inventory: [ring, helm] })
+    sendActionMock.mockResolvedValue(success(buildPlayerStateDto({ inventory: [ring, helm] })))
+    const actions = usePlayerActions()
+
+    expect((await actions.equip(ring.id, "mage")).ok).toBe(true)
+    expect((await actions.equip(helm.id, "warrior")).ok).toBe(true)
+
+    expect(calls().map((call) => call.action)).toEqual([
+      { type: "equip", itemId: "ring", heroId: "mage" },
+      { type: "equip", itemId: "helm", heroId: "warrior" },
+    ])
+  })
+
+  it("unequip of a legacy wrong-class item is sent normally", async () => {
+    const robe = makeBased("robe", "cloth_robe", "armor")
+    seedPlayerState({ inventory: [robe], heroEquipment: { warrior: { armor: robe.id } } })
+    sendActionMock.mockResolvedValue(success(buildPlayerStateDto({ inventory: [robe] })))
+
+    const outcome = await usePlayerActions().unequip("warrior", "armor")
+
+    expect(outcome.ok).toBe(true)
+    expect(calls().map((call) => call.action)).toEqual([
+      { type: "unequip", heroId: "warrior", slot: "armor" },
+    ])
+  })
+})
+
 // ─── Optimistic equip ────────────────────────────────────────────────────────
 
 describe("equip and unequip", () => {
@@ -488,15 +587,16 @@ describe("equip and unequip", () => {
   })
 
   it("equip moves the item off another hero at once, as the rules do", async () => {
-    const sword = makeItem("sword")
-    seedPlayerState({ inventory: [sword], heroEquipment: { mage: { weapon: sword.id } } })
+    // Jewelry: a weapon or armor piece cannot move between heroes (feature 031 class lock).
+    const ring: Item = { ...makeItem("ring", "ring"), baseId: "might_ring" }
+    seedPlayerState({ inventory: [ring], heroEquipment: { mage: { ring: ring.id } } })
     sendActionMock.mockReturnValue(deferred().promise)
     const game = useGameState()
 
-    void usePlayerActions().equip(sword.id, "warrior")
+    void usePlayerActions().equip(ring.id, "warrior")
 
-    expect(game.state.heroEquipment.warrior?.weapon).toBe("sword")
-    expect(game.state.heroEquipment.mage?.weapon).toBeUndefined()
+    expect(game.state.heroEquipment.warrior?.ring).toBe("ring")
+    expect(game.state.heroEquipment.mage?.ring).toBeUndefined()
   })
 
   it("equip rolls back when the server refuses, and shows the refusal text", async () => {
@@ -637,9 +737,7 @@ describe("rollback after a lost answer", () => {
     })
 
     await usePlayerActions().equip(sword.id, "warrior")
-    await vi.waitFor(() =>
-      expect(useGameState().state.heroEquipment.warrior?.weapon).toBe("sword")
-    )
+    await vi.waitFor(() => expect(useGameState().state.heroEquipment.warrior?.weapon).toBe("sword"))
   })
 
   it("refreshes once after rolling back a selection whose answer was lost", async () => {
@@ -815,14 +913,20 @@ describe("state lifecycle", () => {
     const game = useGameState()
     const slowSelect = deferred()
     const fastDismantle = deferred()
-    sendActionMock.mockReturnValueOnce(slowSelect.promise).mockReturnValueOnce(fastDismantle.promise)
+    sendActionMock
+      .mockReturnValueOnce(slowSelect.promise)
+      .mockReturnValueOnce(fastDismantle.promise)
     const actions = usePlayerActions()
 
     const select = actions.selectHero("mage")
     const dismantle = actions.dismantleItem(toItemId("sword"))
-    fastDismantle.resolve(success(buildPlayerStateDto({ gold: 30, selectedHeroId: "mage", version: 7 })))
+    fastDismantle.resolve(
+      success(buildPlayerStateDto({ gold: 30, selectedHeroId: "mage", version: 7 }))
+    )
     await dismantle
-    slowSelect.resolve(success(buildPlayerStateDto({ gold: 0, selectedHeroId: "mage", version: 6 })))
+    slowSelect.resolve(
+      success(buildPlayerStateDto({ gold: 0, selectedHeroId: "mage", version: 6 }))
+    )
     await select
 
     expect(game.state.gold).toBe(30)
@@ -1088,7 +1192,9 @@ describe("selections", () => {
   it("rolls back to the server's hero when the last request fails", async () => {
     seedPlayerState({ selectedHeroId: "mage" })
     const first = deferred()
-    sendActionMock.mockReturnValueOnce(first.promise).mockResolvedValueOnce(refused(400, "INVALID_ACTION"))
+    sendActionMock
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(refused(400, "INVALID_ACTION"))
     const game = useGameState()
     const actions = usePlayerActions()
 
@@ -1203,7 +1309,12 @@ describe("items in a running run", () => {
     expect(text).not.toBe(playerMessageFor("INTERNAL"))
 
     const equipOutcome = await actions.equip(sword.id, "warrior")
-    expect(equipOutcome).toMatchObject({ ok: false, kind: "refused", code: "ITEM_IN_RUN", message: text })
+    expect(equipOutcome).toMatchObject({
+      ok: false,
+      kind: "refused",
+      code: "ITEM_IN_RUN",
+      message: text,
+    })
     expect(actions.noticeFor("equipment")).toBe(text)
     expect(useGameState().state.heroEquipment.warrior?.weapon).toBeUndefined()
 
@@ -1227,7 +1338,12 @@ describe("items in a running run", () => {
       activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [locked.id] },
     })
     sendActionMock.mockResolvedValue(
-      success(buildPlayerStateDto({ inventory: [locked, free], heroEquipment: { warrior: { armor: free.id } } }))
+      success(
+        buildPlayerStateDto({
+          inventory: [locked, free],
+          heroEquipment: { warrior: { armor: free.id } },
+        })
+      )
     )
 
     const outcome = await usePlayerActions().equip(free.id, "warrior")

@@ -310,7 +310,8 @@ describe("POST /admin/players/:accountId/changes (items)", () => {
       const [removed] = await grantForTest(testApp.db, player.accountId, {
         items: [{ baseId: VEST, rarity: "epic", level: 3 }],
       })
-      await equipItem(testApp, player, removed, "mage")
+      // The vest is Leather gear, so it is worn by the Archer (feature 031).
+      await equipItem(testApp, player, removed, "archer")
       const body = request({
         note: "Swap items",
         grantItems: [grant({ copies: 2, level: 5 })],
@@ -340,7 +341,7 @@ describe("POST /admin/players/:accountId/changes (items)", () => {
         baseId: VEST,
         rarity: "epic",
         level: 3,
-        equippedHeroId: "mage",
+        equippedHeroId: "archer",
       })
       // An item-only change adds no currency row.
       expect(rows.filter((row) => row.itemChange === null)).toHaveLength(0)

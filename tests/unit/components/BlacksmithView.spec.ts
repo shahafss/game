@@ -393,9 +393,17 @@ describe("BlacksmithView equip through the tooltip", () => {
   })
 
   it("opens the transfer confirmation for an item another hero wears", async () => {
+    // Jewelry: a sword cannot move between heroes (feature 031 class lock).
+    const ring: Item = {
+      ...sword,
+      id: toItemId("ring-1"),
+      baseId: "might_ring",
+      slot: "ring",
+      weaponType: undefined,
+    }
     seedPlayerState({
-      inventory: [sword],
-      heroEquipment: { mage: { weapon: sword.id } },
+      inventory: [ring],
+      heroEquipment: { mage: { ring: ring.id } },
     })
     mountedWrapper = mount(BlacksmithView)
     expect(mountedWrapper.find('[data-testid="transfer-modal"]').exists()).toBe(false)
@@ -462,19 +470,50 @@ describe("BlacksmithView equip through the tooltip", () => {
   })
 })
 
-// Feature 009 T010 (*guarding*): the Blacksmith screen shows no class match marker (contract "UI
-// rules"). The inventory grid is stubbed here, so the spec also checks that the screen does not
-// ask the grid for markers.
-describe("BlacksmithView class match markers", () => {
-  it("shows none and does not pass showClassMatch to the inventory grid", () => {
-    const helm = createItem({ id: toItemId("helm-1"), baseId: "plate_helm", rarity: "common" })
-    seedPlayerState({ inventory: [helm] })
+// Feature 031 T009 (US2 AS2, spec Assumptions): the inventory tooltip shows the class-lock line for
+// a wrong-class item, and the item can still be put on the anvil.
+describe("BlacksmithView class lock line", () => {
+  const clothHood: Item = {
+    id: toItemId("hood-1"),
+    baseId: "cloth_hood",
+    slot: "helmet",
+    rarity: "common",
+    level: 2,
+    baseStats: { ...getItemBase("cloth_hood")?.baseStats } as Item["baseStats"],
+    investedDiamonds: 0,
+  }
+
+  it("shows the lock line in the inventory tooltip and no Equip button", async () => {
+    seedPlayerState({ inventory: [clothHood] })
+    mountedWrapper = mount(BlacksmithView, { attachTo: document.body })
+
+    await mountedWrapper.get('[data-component="inventory-tiles"] [role="button"]').trigger("click")
+
+    const lockLine = document.body.querySelector('[data-testid="item-class-lock"]')
+    expect(lockLine?.textContent?.trim()).toBe("Can be equipped by Mage only")
+    const labels = Array.from(document.body.querySelectorAll("button")).map((button) =>
+      button.textContent?.trim()
+    )
+    expect(labels).not.toContain("Equip")
+  })
+
+  it("still puts a wrong-class item on the anvil", async () => {
+    seedPlayerState({
+      gold: 180,
+      diamonds: 10,
+      materials: { scroll_low: 1 },
+      inventory: [clothHood],
+    })
     mountedWrapper = mount(BlacksmithView)
 
-    expect(mountedWrapper.find('[data-testid="class-match"]').exists()).toBe(false)
-    const grid = mountedWrapper.findComponent({ name: "InventoryGridStub" })
-    expect(grid.exists()).toBe(true)
-    expect(grid.vm.$attrs.showClassMatch).toBeUndefined()
+    await mountedWrapper.get('[data-component="inventory-tiles"] [role="button"]').trigger("click")
+
+    expect(
+      mountedWrapper.get('[data-testid="upgrade-button"]').attributes("disabled")
+    ).toBeUndefined()
+    expect(
+      mountedWrapper.get('[data-testid="dismantle-button"]').attributes("disabled")
+    ).toBeUndefined()
   })
 })
 

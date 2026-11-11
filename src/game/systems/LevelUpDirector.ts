@@ -9,7 +9,7 @@ import { runXpRequired } from "@/data/runLevel.rules"
 import { activeCooldownFactor } from "@/data/runStats.rules"
 import { toSkillCardId } from "@/types/ids"
 import type { Player } from "@/game/entities/Player"
-import type { SkillCard, SkillEffect } from "@/types/skills"
+import type { RunBuild, RunBuildSlot, SkillCard, SkillEffect } from "@/types/skills"
 import type { Rng } from "@/data/rng"
 import type { ActiveSkillRegistry } from "@/game/systems/ActiveSkillSystem"
 import { PauseReasons } from "@/game/systems/PauseReasons"
@@ -114,8 +114,7 @@ export class LevelUpDirector {
         this.pendingChoiceKeys = [...pending]
         this.waitingForChoice = true
       }
-      // Broadcast the restored loadout and stats so the HUD is accurate from frame 1.
-      this.emitWeaponsChanged()
+      // Broadcast the restored stats so the HUD is accurate from frame 1.
       this.emitStatsChanged()
     } else {
       this.xpRequired = runXpRequired(1, xpScale)
@@ -194,10 +193,9 @@ export class LevelUpDirector {
     return result
   }
 
-  /** Re-broadcasts current XP and active weapons to the HUD without changing any state. */
+  /** Re-broadcasts current XP to the HUD without changing any state. */
   forceEmitCurrentState(): void {
     this.emitXpNow()
-    this.emitWeaponsChanged()
   }
 
   getPendingChoiceKeys(): string[] | null {
@@ -227,7 +225,7 @@ export class LevelUpDirector {
     }
 
     this.pauseReasons.set("levelUp")
-    phaserBridge.emit("run:levelup-offer", { cards })
+    phaserBridge.emit("run:levelup-offer", { cards, build: this.buildSnapshot() })
   }
 
   /**
@@ -253,7 +251,7 @@ export class LevelUpDirector {
     this.onLevelUpTriggered?.()
 
     this.pauseReasons.set("skillChest")
-    phaserBridge.emit("run:skill-chest-opened", { upgrades })
+    phaserBridge.emit("run:skill-chest-opened", { upgrades, build: this.buildSnapshot() })
   }
 
   destroy(): void {
@@ -279,7 +277,7 @@ export class LevelUpDirector {
     this.onLevelUpTriggered?.()
 
     this.pauseReasons.set("levelUp")
-    phaserBridge.emit("run:levelup-offer", { cards })
+    phaserBridge.emit("run:levelup-offer", { cards, build: this.buildSnapshot() })
   }
 
   private onCardSelected(cardKey: string): void {
@@ -324,7 +322,6 @@ export class LevelUpDirector {
       if (nextLevel === 1) this.registry.addSkill(skillId)
       this.registry.setSkillLevel(skillId, nextLevel)
       if (nextLevel === MAX_SKILL_LEVEL) phaserBridge.emit("run:skill-mega", { weaponId: skillId })
-      this.emitWeaponsChanged()
       return
     }
 
@@ -383,18 +380,6 @@ export class LevelUpDirector {
     })
   }
 
-  /**
-   * Emit the current active-skills list to the HUD (level 5 = Mega). The basic attack lives in
-   * BasicAttackSystem and is intentionally absent from this list.
-   */
-  private emitWeaponsChanged(): void {
-    const weapons: Array<{ weaponId: string; level: number; isMega: boolean }> = []
-    for (const [weaponId, level] of this.registry.getActiveSkills()) {
-      weapons.push({ weaponId, level, isMega: level >= MAX_SKILL_LEVEL })
-    }
-    phaserBridge.emit("run:weapons-changed", { weapons })
-  }
-
   /** Builds the SkillCard a pick of `cardKey` would give, from the pure card rules. */
   private buildCard(cardKey: string): SkillCard | null {
     const view = nextCardFor(this.runLevels, cardKey)
@@ -418,12 +403,6 @@ export class LevelUpDirector {
       effect = { kind: "fallback", reward: cardKey === "fallback_heal" ? "heal" : "gold" }
     }
 
-    const pairedActive =
-      definition.kind === "passive" && definition.pairKey
-        ? getSkillDefinitionByKey(definition.pairKey)
-        : undefined
-    const pairedActiveTitle = pairedActive?.kind === "active" ? pairedActive.title : undefined
-
     return {
       id: toSkillCardId(nanoid(8)),
       cardKey,
@@ -436,8 +415,19 @@ export class LevelUpDirector {
       maxLevel: view.level === null ? 1 : view.maxLevel,
       isMega: view.isMega,
       skillKind: view.kind,
-      ...(pairedActiveTitle !== undefined && { pairedActiveTitle }),
     }
+  }
+
+  /** The owned actives and passives with their levels, in first-pick order (a fresh object). */
+  private buildSnapshot(): RunBuild {
+    const actives: RunBuildSlot[] = []
+    const passives: RunBuildSlot[] = []
+    for (const [cardKey, level] of this.pickedSkills) {
+      const definition = getSkillDefinitionByKey(cardKey)
+      if (definition?.kind === "active") actives.push({ cardKey: definition.cardKey, level })
+      else if (definition?.kind === "passive") passives.push({ cardKey: definition.cardKey, level })
+    }
+    return { actives, passives }
   }
 
   private emitXpNow(): void {

@@ -243,10 +243,10 @@ export class RunScene extends Phaser.Scene {
   private readonly vectorScratch = { x: 0, y: 0 }
   /** Where the last arrow touched its target (feature 019); scratch, so a hit allocates nothing. */
   private readonly hitContact = { x: 0, y: 0 }
-  /** Dev-only (T041): the DEV STATS frame timings; stays null in a production build. */
+  /** Dev-only (T041): the dev Performance overlay frame timings; stays null in a production build. */
   private devTimings: DevTimings | null = null
   private devTimingsPayload: BridgeEventMap["run:dev-timings"] | null = null
-  /** Dev-only (feature 016 T027): the DEV STATS combat numbers; stays null in a production build. */
+  /** Dev-only (feature 016 T027): the dev Performance overlay combat numbers; stays null in a production build. */
   private devCombat: DevCombatStats | null = null
   private devCombatElapsedMs = 0
   private lastHpEmit = 0
@@ -1137,16 +1137,23 @@ export class RunScene extends Phaser.Scene {
     this.stageDir.spawnDebugType("grunt", count)
   }
 
-  /** ESC key emits cmd:pause (desktop convenience). */
+  /**
+   * ESC key emits cmd:pause (desktop convenience). It only pauses: Phaser drops keyboard input
+   * while the scene is paused (Systems.canInput), so Escape on the Pause screen is handled by
+   * PauseOverlay, which emits cmd:resume and marks the event handled so it never reaches Phaser.
+   * A held key's repeats are ignored, so holding Escape does not pause the run it just resumed.
+   */
   private wireEscKey(): void {
     const esc = this.input.keyboard?.addKey(Phaser.Input.Keyboard.KeyCodes.ESC)
-    esc?.on("down", () => {
+    if (!esc) return
+    const onDown = (_key: Phaser.Input.Keyboard.Key, event: KeyboardEvent): void => {
+      if (event.repeat) return
       if (this.waitingForStart || this.runEnded || this.victoryCollector.isCollecting) return
-      if (this.scene.isPaused()) {
-        phaserBridge.emit("cmd:resume", {})
-      } else {
-        phaserBridge.emit("cmd:pause", {})
-      }
+      phaserBridge.emit("cmd:pause", {})
+    }
+    esc.on("down", onDown)
+    this.unsubs.push(() => {
+      esc.off("down", onDown)
     })
   }
 
@@ -2107,7 +2114,7 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Dev-only (T041): frame timings for the DEV STATS panel. The pool times its own passes, the
+   * Dev-only (T041): frame timings for the dev Performance overlay. The pool times its own passes, the
    * scene times the Arcade physics step from the frame start to the end of the last step.
    */
   private wireDevTimings(): void {
@@ -2133,7 +2140,7 @@ export class RunScene extends Phaser.Scene {
     })
   }
 
-  /** Dev-only (T041): sends the rolling timings to the DEV STATS panel, at most every 250 ms. */
+  /** Dev-only (T041): sends the rolling timings to the dev Performance overlay, at most every 250 ms. */
   private emitDevTimings(delta: number): void {
     const timings = this.devTimings
     const payload = this.devTimingsPayload

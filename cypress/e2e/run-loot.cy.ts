@@ -767,14 +767,15 @@ describe("Run loot — lists and whole-run result", () => {
     cy.newGuestSession()
     claimSpy = spyOnClaims()
     // A max-level hero keeps the long, paused-and-reloaded run alive.
-    // A legendary level-10 vest (equipped) adds the HP the run needs to outlast the pauses.
+    // A legendary level-10 plate cuirass (equipped; Plate is the Warrior's armor, feature 031) adds
+    // the HP the run needs to outlast the pauses.
     cy.devGrant({
       heroXp: { warrior: MAX_LEVEL_HERO_XP },
-      items: [{ baseId: "dex_vest", rarity: "legendary", level: 10 }],
+      items: [{ baseId: "plate_cuirass", rarity: "legendary", level: 10 }],
     }).then((state) => {
-      const vest = state.inventory.find((item) => item.rarity === "legendary")
-      expect(vest, "granted vest").to.not.equal(undefined)
-      cy.playerAction({ type: "equip", itemId: vest?.id as ItemId, heroId: "warrior" })
+      const cuirass = state.inventory.find((item) => item.rarity === "legendary")
+      expect(cuirass, "granted cuirass").to.not.equal(undefined)
+      cy.playerAction({ type: "equip", itemId: cuirass?.id as ItemId, heroId: "warrior" })
     })
     baseline = readBaseline()
     cy.visit("/")

@@ -18,8 +18,9 @@ import { readActiveRunRecord } from "../support/storage"
 const KILL_TIMEOUT_MS = 20000
 
 // Strong loadout so Act 3 gets a real kill quickly: a legendary bow at level 10 (the maximum
-// item level, which the dev DTO accepts), equipped on the warrior. The hero stands still and the
-// bow reaches enemies early. The kill now depends on enemy HP and is no longer a one-shot.
+// item level, which the dev DTO accepts), equipped on the archer (a bow is the archer's weapon,
+// feature 031). The hero stands still and the bow reaches enemies early. The kill now depends on
+// enemy HP and is no longer a one-shot.
 const STRONG_BOW_GRANT = { baseId: "dex_bow", rarity: "legendary" as const, level: 10 }
 
 describe("Happy Path — Boot to Resume", () => {
@@ -28,11 +29,11 @@ describe("Happy Path — Boot to Resume", () => {
   })
 
   it("completes the full happy path in one continuous flow", () => {
-    // ── Act 1: Boot (a new account with the strong bow equipped on the warrior) ─
+    // ── Act 1: Boot (a new account with the strong bow equipped on the archer) ─
     cy.devGrant({ items: [STRONG_BOW_GRANT] }).then((state) => {
       const bow = state.inventory.find((item) => item.baseId === STRONG_BOW_GRANT.baseId)
       expect(bow, "granted bow").to.not.equal(undefined)
-      cy.playerAction({ type: "equip", itemId: bow?.id as ItemId, heroId: "warrior" })
+      cy.playerAction({ type: "equip", itemId: bow?.id as ItemId, heroId: "archer" })
     })
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
@@ -55,7 +56,7 @@ describe("Happy Path — Boot to Resume", () => {
 
     // cy.startRun registers run:started BEFORE clicking start-battle so we
     // never miss the event even on fast hardware.
-    cy.startRun({ heroId: "warrior" })
+    cy.startRun({ heroId: "archer" })
 
     // The first heartbeat of the run (saved by beginRun before run:started) is a fresh start.
     cy.get("@startSnapshot").then((snapshotRaw) => {
