@@ -143,6 +143,12 @@ export interface BridgeEventMap {
     deathAnimMs: number
   }
   "run:stats-changed": { stats: CharacterStats }
+  /**
+   * An active skill reached level 5 (its Mega form). A Mega reached through a level-up card is
+   * emitted at the pick. A Mega reached through a skill chest is emitted when the chest screen
+   * closes (`cmd:close-skill-chest`), one event per skill in the order reached (feature 032); a run
+   * that ends with the chest open never emits it.
+   */
   "run:skill-mega": { weaponId: string }
   "run:input-reset": Record<string, never>
   /**

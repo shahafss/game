@@ -910,6 +910,8 @@ describe("LevelUpDirector — skill chest", () => {
     const openedSpy = spyOnBridge("run:skill-chest-opened")
 
     made.director.openSkillChest()
+    // Feature 032: chest Megas arrive on close.
+    phaserBridge.emit("cmd:close-skill-chest", {})
 
     expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
     const { upgrades } = openedSpy.mock.calls[0][0]
@@ -1018,6 +1020,96 @@ describe("LevelUpDirector — skill chest", () => {
     phaserBridge.emit("cmd:close-skill-chest", {})
 
     expect(scene.scene.resume).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 032 (FR-005; research R4.1; data-model "Chest Megas held until the chest screen
+// closes"): a Mega reached through a skill chest is announced when the chest screen closes, so
+// its flash is not hidden behind the chest screen.
+describe("LevelUpDirector — chest Megas held until the chest screen closes (feature 032)", () => {
+  /** twin_fang at level 4 with its pair: a chest with FIRST takes it to level 5 (the Mega). */
+  const ONE_MEGA_STATE = { level: 4, xp: 0, upgrades: [...FOUR("twin_fang"), "swift_feet"] }
+
+  it("(a) emits no run:skill-mega while the chest opens, and exactly one on close", () => {
+    const { director } = makeDirector({ initialState: ONE_MEGA_STATE, random: FIRST })
+    const megaSpy = spyOnBridge("run:skill-mega")
+
+    director.openSkillChest()
+    expect(megaSpy).not.toHaveBeenCalled()
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(megaSpy).toHaveBeenCalledTimes(1)
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
+  })
+
+  it("(b) a chest that makes two Megas emits both on close, in the order the chest applied them", () => {
+    // Both actives at level 4 with their pairs maxed, so the chest can only raise the two actives.
+    // LAST takes fireball first, so the order differs from the catalogue order.
+    const { director } = makeDirector({
+      initialState: {
+        level: 4,
+        xp: 0,
+        upgrades: [...FOUR("twin_fang"), ...FOUR("fireball"), ...FIVE("swift_feet"), ...FIVE("might")],
+      },
+      random: LAST,
+    })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+
+    director.openSkillChest()
+    expect(megaSpy).not.toHaveBeenCalled()
+    const appliedActives = appliedSpy.mock.calls
+      .map(([payload]) => payload.cardKey)
+      .filter((cardKey) => cardKey === "twin_fang" || cardKey === "fireball")
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    const megaOrder = megaSpy.mock.calls.map(([payload]) => payload.weaponId)
+    expect(megaOrder).toEqual(["fireball", "twin_fang"])
+    expect(megaOrder).toEqual(appliedActives)
+  })
+
+  it("(c) a second close emits nothing more", () => {
+    const { director } = makeDirector({ initialState: ONE_MEGA_STATE, random: FIRST })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    director.openSkillChest()
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    const afterFirstClose = megaSpy.mock.calls.length
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(megaSpy).toHaveBeenCalledTimes(afterFirstClose)
+  })
+
+  it("(d) a close after destroy() with the chest open emits nothing", () => {
+    const { director } = makeDirector({ initialState: ONE_MEGA_STATE, random: FIRST })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    director.openSkillChest()
+    director.destroy()
+    const beforeClose = megaSpy.mock.calls.length
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(megaSpy).toHaveBeenCalledTimes(beforeClose)
+  })
+
+  it("(e) a Mega reached through a level-up card after a chest is emitted at the pick", () => {
+    // The chest takes twin_fang from 3 to 4 (no Mega); the card then takes it to 5.
+    const { director } = makeDirector({
+      initialState: { level: 4, xp: 0, upgrades: ["twin_fang", "twin_fang", "twin_fang", "swift_feet"] },
+      random: FIRST,
+    })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    director.openSkillChest()
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    expect(director.getRunSkillLevels()).toMatchObject({ twin_fang: 4 })
+    expect(megaSpy).not.toHaveBeenCalled()
+
+    pickCard(director, "twin_fang")
+
+    expect(megaSpy).toHaveBeenCalledTimes(1)
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
   })
 })
 

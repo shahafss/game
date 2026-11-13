@@ -3,6 +3,7 @@ import { nextTick } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
+import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { setActiveRun, useGameState } from "@/composables/useGameState"
 import { resetPlayerState } from "../../helpers/playerStateFixture"
 import { phaserBridge } from "@/game/PhaserBridge"
@@ -111,6 +112,146 @@ describe("ResumeRunModal resume and surrender", () => {
 
     expect(runSyncMock.resumeRun).toHaveBeenCalledTimes(1)
     expect(runSyncMock.surrenderRun).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 032 (FR-007): while either request runs, both buttons are locked and the pressed one looks busy.
+describe("ResumeRunModal busy buttons (feature 032)", () => {
+  const RESUME = '[data-testid="resume-run-confirm"]'
+  const SURRENDER = '[data-testid="resume-run-surrender"]'
+
+  const hold = (mock: typeof runSyncMock.resumeRun): { settle: (outcome: unknown) => void } => {
+    let settle: (outcome: unknown) => void = () => undefined
+    mock.mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve
+      })
+    )
+    return { settle: (outcome) => settle(outcome) }
+  }
+
+  // Both labels are in the DOM (the button keeps its size); the visible one is not aria-hidden.
+  const visibleLabel = (wrapper: VueWrapper, selector: string): string =>
+    wrapper
+      .get(selector)
+      .findAll("[data-testid$='-label']")
+      .filter((label) => label.attributes("aria-hidden") !== "true")
+      .map((label) => label.text())
+      .join("")
+
+  const mountModal = (): VueWrapper => {
+    setActiveRun(makeSnapshot())
+    mountedWrapper = mount(ResumeRunModal)
+    return mountedWrapper
+  }
+
+  it("is idle before any tap", () => {
+    const wrapper = mountModal()
+
+    for (const selector of [RESUME, SURRENDER]) {
+      expect(wrapper.get(selector).attributes("disabled")).toBeUndefined()
+      expect(wrapper.get(selector).attributes("aria-busy")).toBeUndefined()
+    }
+    expect(wrapper.find('[data-testid="resume-run-confirm-spinner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="resume-run-surrender-spinner"]').exists()).toBe(false)
+  })
+
+  it("after a Resume tap locks both buttons and marks only Resume busy", async () => {
+    hold(runSyncMock.resumeRun)
+    const wrapper = mountModal()
+
+    await wrapper.get(RESUME).trigger("click")
+
+    expect(wrapper.get(RESUME).attributes("disabled")).toBeDefined()
+    expect(wrapper.get(SURRENDER).attributes("disabled")).toBeDefined()
+    expect(wrapper.get(RESUME).attributes("aria-busy")).toBe("true")
+    expect(wrapper.get(SURRENDER).attributes("aria-busy")).toBeUndefined()
+    expect(wrapper.find('[data-testid="resume-run-confirm-spinner"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="resume-run-confirm-spinner"]').classes()).toContain(
+      busySpinnerStyle
+    )
+    expect(wrapper.find('[data-testid="resume-run-surrender-spinner"]').exists()).toBe(false)
+    expect(visibleLabel(wrapper, RESUME)).toBe("Resuming…")
+    expect(visibleLabel(wrapper, SURRENDER)).toBe("🏳 Surrender & Collect")
+  })
+
+  it("after a Surrender tap locks both buttons and marks only Surrender busy", async () => {
+    hold(runSyncMock.surrenderRun)
+    const wrapper = mountModal()
+
+    await wrapper.get(SURRENDER).trigger("click")
+
+    expect(wrapper.get(RESUME).attributes("disabled")).toBeDefined()
+    expect(wrapper.get(SURRENDER).attributes("disabled")).toBeDefined()
+    expect(wrapper.get(SURRENDER).attributes("aria-busy")).toBe("true")
+    expect(wrapper.get(RESUME).attributes("aria-busy")).toBeUndefined()
+    expect(wrapper.find('[data-testid="resume-run-surrender-spinner"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="resume-run-surrender-spinner"]').classes()).toContain(
+      busySpinnerStyle
+    )
+    expect(wrapper.find('[data-testid="resume-run-confirm-spinner"]').exists()).toBe(false)
+    expect(visibleLabel(wrapper, SURRENDER)).toBe("Surrendering…")
+    expect(visibleLabel(wrapper, RESUME)).toBe("▶ Resume Run")
+  })
+
+  it("five taps on Resume send one resume and never a surrender", async () => {
+    hold(runSyncMock.resumeRun)
+    const wrapper = mountModal()
+
+    for (let tap = 0; tap < 5; tap++) {
+      await wrapper.get(RESUME).trigger("click")
+      await wrapper.get(SURRENDER).trigger("click")
+    }
+
+    expect(runSyncMock.resumeRun).toHaveBeenCalledTimes(1)
+    expect(runSyncMock.surrenderRun).not.toHaveBeenCalled()
+  })
+
+  it("five taps on Surrender send one surrender and never a resume", async () => {
+    hold(runSyncMock.surrenderRun)
+    const wrapper = mountModal()
+
+    for (let tap = 0; tap < 5; tap++) {
+      await wrapper.get(SURRENDER).trigger("click")
+      await wrapper.get(RESUME).trigger("click")
+    }
+
+    expect(runSyncMock.surrenderRun).toHaveBeenCalledTimes(1)
+    expect(runSyncMock.resumeRun).not.toHaveBeenCalled()
+  })
+
+  it("after a failed resume both buttons are enabled again with their labels and the error", async () => {
+    const pending = hold(runSyncMock.resumeRun)
+    const wrapper = mountModal()
+    await wrapper.get(RESUME).trigger("click")
+
+    pending.settle({ ok: false, kind: "connection", message: "No connection." })
+    await flushPromises()
+
+    expect(wrapper.get(RESUME).attributes("disabled")).toBeUndefined()
+    expect(wrapper.get(SURRENDER).attributes("disabled")).toBeUndefined()
+    expect(wrapper.get(RESUME).attributes("aria-busy")).toBeUndefined()
+    expect(visibleLabel(wrapper, RESUME)).toBe("▶ Resume Run")
+    expect(visibleLabel(wrapper, SURRENDER)).toBe("🏳 Surrender & Collect")
+    expect(wrapper.find('[data-testid="resume-run-confirm-spinner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="resume-run-error"]').text()).toBe("No connection.")
+  })
+
+  it("after a failed surrender both buttons are enabled again with their labels and the error", async () => {
+    const pending = hold(runSyncMock.surrenderRun)
+    const wrapper = mountModal()
+    await wrapper.get(SURRENDER).trigger("click")
+
+    pending.settle({ ok: false, kind: "connection", message: "No connection." })
+    await flushPromises()
+
+    expect(wrapper.get(RESUME).attributes("disabled")).toBeUndefined()
+    expect(wrapper.get(SURRENDER).attributes("disabled")).toBeUndefined()
+    expect(wrapper.get(SURRENDER).attributes("aria-busy")).toBeUndefined()
+    expect(visibleLabel(wrapper, RESUME)).toBe("▶ Resume Run")
+    expect(visibleLabel(wrapper, SURRENDER)).toBe("🏳 Surrender & Collect")
+    expect(wrapper.find('[data-testid="resume-run-surrender-spinner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="resume-run-error"]').text()).toBe("No connection.")
   })
 })
 

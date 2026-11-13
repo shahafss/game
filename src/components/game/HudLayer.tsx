@@ -95,12 +95,41 @@ export const HudLayer = defineComponent({
     // True for LEVEL_UP_FLASH_MS after a level-up offer: the XP bar plays its one-time flash.
     const xpFlashing = ref(false)
     const megaFlash = ref(false)
+    // Bumped on each play, so the flash element restarts its animation (feature 032, R4).
+    const megaFlashKey = ref(0)
 
     const hpFillRef = ref<HTMLDivElement | null>(null)
     const xpFillRef = ref<HTMLDivElement | null>(null)
 
     let megaTimer: ReturnType<typeof setTimeout> | null = null
+    // Megas waiting for the current flash to end; each plays after it (feature 032, R4).
+    let queuedMegas = 0
     let xpFlashTimer: ReturnType<typeof setTimeout> | null = null
+
+    /** Plays one Mega flash; when it ends, the next queued Mega plays, or the flash stops. */
+    const playMegaFlash = (): void => {
+      megaFlash.value = true
+      megaFlashKey.value += 1
+      megaTimer = setTimeout(() => {
+        megaTimer = null
+        if (queuedMegas > 0) {
+          queuedMegas -= 1
+          playMegaFlash()
+          return
+        }
+        megaFlash.value = false
+      }, MEGA_FLASH_DURATION_MS)
+    }
+
+    /** Stops the flash at once and drops the queued Megas (a run started or ended). */
+    const resetMegaFlash = (): void => {
+      if (megaTimer !== null) {
+        clearTimeout(megaTimer)
+        megaTimer = null
+      }
+      queuedMegas = 0
+      megaFlash.value = false
+    }
 
     const handlePause = (): void => {
       bridge.emit("cmd:pause", {})
@@ -154,13 +183,13 @@ export const HudLayer = defineComponent({
         specialCooldown.value = { remainingMs: e.remainingMs, cooldownMs: e.cooldownMs }
       })
 
+      // A Mega that arrives during a flash waits for it to end instead of restarting it.
       bridge.on("run:skill-mega", () => {
-        megaFlash.value = true
-        if (megaTimer !== null) clearTimeout(megaTimer)
-        megaTimer = setTimeout(() => {
-          megaFlash.value = false
-          megaTimer = null
-        }, MEGA_FLASH_DURATION_MS)
+        if (megaTimer !== null) {
+          queuedMegas += 1
+          return
+        }
+        playMegaFlash()
       })
 
       // Reset the run HUD on run start/end.
@@ -174,7 +203,7 @@ export const HudLayer = defineComponent({
         if (e.stageNumber !== undefined && runStageNumber.value !== e.stageNumber) {
           runStageNumber.value = e.stageNumber
         }
-        megaFlash.value = false
+        resetMegaFlash()
         specialCooldown.value = SPECIAL_SKILL_READY
         if (!e.isResume) {
           xpState.value = { xp: 0, needed: 100, level: 1 }
@@ -185,6 +214,8 @@ export const HudLayer = defineComponent({
       bridge.on("run:ended", () => {
         isRunActive.value = false
         specialCooldown.value = SPECIAL_SKILL_READY
+        // No Mega flash plays over the result screen or the lobby (feature 032).
+        resetMegaFlash()
       })
     })
 
@@ -197,6 +228,7 @@ export const HudLayer = defineComponent({
         clearTimeout(megaTimer)
         megaTimer = null
       }
+      queuedMegas = 0
     })
 
     // HP bar — imperative DOM write to avoid Vue vdom diff overhead
@@ -228,13 +260,16 @@ export const HudLayer = defineComponent({
       const { remainingMs, cooldownMs } = specialCooldown.value
       const isReady = remainingMs === 0
       const cooldownRatio = cooldownMs > 0 ? 1 - remainingMs / cooldownMs : 1
-      const overlayDeg = Math.round((1 - cooldownRatio) * 360)
+      // The clear part grows clockwise from 12 o'clock (feature 032, research R3).
+      const elapsedDeg = Math.round(cooldownRatio * 360)
       const secondsLeft = Math.ceil(remainingMs / 1000)
 
       return (
         <div class={rootStyle}>
           {/* Mega Evolution screen flash */}
-          {megaFlash.value && <div class={megaFlashOverlayStyle} data-testid="hud-mega-flash" />}
+          {megaFlash.value && (
+            <div key={megaFlashKey.value} class={megaFlashOverlayStyle} data-testid="hud-mega-flash" />
+          )}
 
           {/* XP bar: edge to edge inside the safe area (outside the max-width block), run level inside */}
           <div class={xpBarWrapStyle}>
@@ -303,7 +338,7 @@ export const HudLayer = defineComponent({
                   <div
                     class={cooldownOverlayStyle}
                     style={{
-                      backgroundImage: `conic-gradient(from -90deg at center, rgba(0,0,0,0.75) ${overlayDeg}deg, transparent ${overlayDeg}deg)`,
+                      backgroundImage: `conic-gradient(from 0deg at center, transparent ${elapsedDeg}deg, rgba(0,0,0,0.75) ${elapsedDeg}deg)`,
                     }}
                   />
                 )}

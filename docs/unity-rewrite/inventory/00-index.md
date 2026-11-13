@@ -23,6 +23,7 @@ stays as it is; `server/src/shared/` is a generated copy of `src/data` and `src/
 - [09-state-persistence.md](09-state-persistence.md): who owns what across all 23 composables, the 7 storage keys, and the shapes of the player state, the active-run record and the mid-run snapshot.
 - [10-performance-limits.md](10-performance-limits.md): engine and renderer config, frame time, the 30 pools, caps, culling, throttles, snapshot caps, run start and teardown cost, and the build.
 - [11-settled-decisions.md](11-settled-decisions.md): 324 decisions from features 001–031 (55 later reversed or superseded), each with its spec source and where the code holds it today. Spec paths use short aliases (legend at the top of the file).
+- [12-changes-since-inventory.md](12-changes-since-inventory.md): the delta log. One entry per browser feature merged after `5d6c15c`, with what changed, which area files it affects, and whether the rules pack changed.
 
 Every area file has the same sections: Overview, Behaviours (each with `file:line`), Formulas and constants, Data,
 Inputs and outputs, Timings and order, Edge cases, Oddities, Files covered.

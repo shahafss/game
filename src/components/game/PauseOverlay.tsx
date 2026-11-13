@@ -3,11 +3,13 @@ import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
 import { useGameState } from "@/composables/useGameState"
 import { restartRun } from "@/composables/useRunSync"
+import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { RunMaterialsList } from "@/components/game/RunMaterialsList"
 import { materialChipLinesOf } from "@/components/game/materialChip"
 import { AcquiredSkillIcons } from "@/components/game/acquiredSkills/AcquiredSkillIcons"
 import { acquiredSkillsOf } from "@/components/game/acquiredSkills/acquiredSkills"
+import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
 /**
@@ -19,7 +21,7 @@ import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@
  * Buttons:
  *   Resume   → cmd:resume  (Phaser unpauses, overlay hides); the Escape key does the same
  *   Restart  → restartRun() (abandons the server run, starts a new one with a new seed)
- *   Surrender → cmd:end-run (ends run with current loot, returns to lobby)
+ *   Surrender → asks to confirm, then cmd:end-run (ends run with current loot, returns to lobby)
  */
 export const PauseOverlay = defineComponent({
   name: "PauseOverlay",
@@ -37,6 +39,8 @@ export const PauseOverlay = defineComponent({
     // view model counts them into levels (feature 030 Revision 1).
     const takenKeys = ref<string[]>([])
     const acquiredSkills = computed(() => acquiredSkillsOf(takenKeys.value))
+    // Surrender asks once before it ends the run; it closes whenever the overlay hides.
+    const confirmingSurrender = ref(false)
     const restarting = ref(false)
     const restartError = ref<string | null>(null)
 
@@ -47,6 +51,7 @@ export const PauseOverlay = defineComponent({
 
       bridge.on("run:resumed", () => {
         visible.value = false
+        confirmingSurrender.value = false
       })
 
       // Reset skill list when a fresh run starts.
@@ -54,6 +59,7 @@ export const PauseOverlay = defineComponent({
       // run:skills-restored arrives to repopulate it.
       bridge.on("run:started", (e) => {
         visible.value = false
+        confirmingSurrender.value = false
         if (!e.isResume) {
           takenKeys.value = []
         }
@@ -73,6 +79,7 @@ export const PauseOverlay = defineComponent({
 
       bridge.on("run:ended", () => {
         visible.value = false
+        confirmingSurrender.value = false
       })
 
       document.addEventListener("keydown", handleEscapeKey)
@@ -91,10 +98,15 @@ export const PauseOverlay = defineComponent({
     // Escape resumes from the Pause screen (desktop). Phaser drops keys while the scene is paused,
     // so RunScene's Esc key cannot do it. preventDefault keeps Phaser's window listener from
     // seeing the same press after the resume and pausing again; a held key's repeats are ignored.
-    // An open skill tooltip closes with the overlay, so one press is enough.
+    // An open skill tooltip closes with the overlay, so one press is enough. With the Surrender
+    // confirmation open, Escape closes only that (feature 032).
     const handleEscapeKey = (event: KeyboardEvent): void => {
       if (!visible.value || event.key !== "Escape" || event.repeat) return
       event.preventDefault()
+      if (confirmingSurrender.value) {
+        confirmingSurrender.value = false
+        return
+      }
       handleResume()
     }
 
@@ -116,7 +128,16 @@ export const PauseOverlay = defineComponent({
       }
     }
 
+    const openSurrenderConfirm = (): void => {
+      confirmingSurrender.value = true
+    }
+
+    const closeSurrenderConfirm = (): void => {
+      confirmingSurrender.value = false
+    }
+
     const handleSurrender = (): void => {
+      confirmingSurrender.value = false
       visible.value = false
       takenKeys.value = []
       // cmd:end-run triggers RunScene.endRun() → run:ended → useRunSync reports it to the server
@@ -183,10 +204,35 @@ export const PauseOverlay = defineComponent({
               <button
                 type="button"
                 class={restartBtnStyle}
+                disabled={restarting.value}
+                aria-busy={restarting.value ? "true" : undefined}
                 onClick={handleRestart}
                 data-testid="pause-restart"
               >
-                ↺ Restart
+                {/* Both labels share one grid cell, so the button keeps its size while restarting. */}
+                <span class={restartLabelsStyle}>
+                  <span
+                    class={restartLabelStyle(!restarting.value)}
+                    data-testid="pause-restart-label"
+                    aria-hidden={restarting.value ? "true" : undefined}
+                  >
+                    ↺ Restart
+                  </span>
+                  <span
+                    class={restartLabelStyle(restarting.value)}
+                    data-testid="pause-restart-label"
+                    aria-hidden={restarting.value ? undefined : "true"}
+                  >
+                    {restarting.value ? (
+                      <span
+                        class={busySpinnerStyle}
+                        data-testid="pause-restart-spinner"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    Restarting…
+                  </span>
+                </span>
               </button>
               {restartError.value !== null && (
                 <p class={restartErrorStyle} role="alert" data-testid="pause-restart-error">
@@ -197,13 +243,24 @@ export const PauseOverlay = defineComponent({
               <button
                 type="button"
                 class={surrenderBtnStyle}
-                onClick={handleSurrender}
+                onClick={openSurrenderConfirm}
                 data-testid="pause-surrender"
               >
                 🏳 Surrender
               </button>
             </div>
           </div>
+          {confirmingSurrender.value && (
+            <div class={confirmWrapStyle} data-testid="pause-surrender-confirm">
+              <ConfirmDialog
+                message="Surrender this run?"
+                acceptLabel="Surrender"
+                cancelLabel="Cancel"
+                onAccept={handleSurrender}
+                onCancel={closeSurrenderConfirm}
+              />
+            </div>
+          )}
         </div>
       )
     }
@@ -222,6 +279,12 @@ const overlayStyle = css({
   background: "rgba(8, 4, 2, 0.88)",
   backdropFilter: "blur(0.5rem)",
   padding: spacing.lg,
+})
+
+// Fills the overlay (position: fixed), so the dialog covers the whole pause menu.
+const confirmWrapStyle = css({
+  position: "absolute",
+  inset: 0,
 })
 
 const panelStyle = css({
@@ -328,11 +391,31 @@ const restartBtnStyle = css(baseBtnStyle, {
   background: `rgba(36,25,15,0.8)`,
   border: `0.125rem solid ${colors.borderStrong}`,
   color: colors.text,
-  "&:hover": {
+  "&:hover:not(:disabled)": {
     transform: "translateY(-0.125rem)",
     background: `rgba(60,45,25,0.9)`,
   },
+  // No lift while busy (baseBtnStyle's hover and press lift would still apply to a disabled button).
+  "&:disabled:hover, &:disabled:active": { transform: "none" },
+  "&:disabled": { cursor: "progress" },
 })
+
+const restartLabelsStyle = css({
+  display: "grid",
+})
+
+// Both labels sit in the same grid cell; the inactive one is hidden but still takes its room.
+const restartLabelStyle = (active: boolean) =>
+  css({
+    gridArea: "1 / 1",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    // The spinner is taller than the text line; both labels get its height so the button keeps its size.
+    minHeight: fontSize.lg,
+    visibility: active ? "visible" : "hidden",
+  })
 
 const surrenderBtnStyle = css(baseBtnStyle, {
   background: `rgba(60,10,10,0.6)`,

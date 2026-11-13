@@ -6,6 +6,8 @@ import { MATERIALS } from "@/data/materials.config"
 import { itemIconUrl } from "@/assets/items"
 import { materialArtKey } from "@/itemArt/art"
 import { STAGES } from "@/data/stages.config"
+import { scrollRankOdds } from "@/data/materialDrops.rules"
+import { useStageManager } from "@/composables/useStageManager"
 import { toStageId } from "@/types/ids"
 import type { MaterialId } from "@/types/material"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
@@ -140,6 +142,21 @@ describe("MaterialTooltip rank odds", () => {
     expect(text.startsWith(`On ${STAGES[4].name}: Low `)).toBe(true)
     expect(text).not.toContain("85%")
     expect(text).toMatch(/Highest \d+(\.\d)?%$/)
+  })
+
+  // Feature 032 T013 (FR-011): the odds follow the stage shown in the carousel, locked or not.
+  it("follows the stage shown in the carousel over the selected stage", () => {
+    useStageManager().setViewedStage(STAGES[11].id)
+
+    mountTooltip("scroll_low", 1, 1)
+
+    const odds = scrollRankOdds(12)
+    const expected = (["low", "medium", "high", "highest"] as const)
+      .map(
+        (rank) => `${rank.charAt(0).toUpperCase()}${rank.slice(1)} ${formatOddsPercent(odds[rank])}`
+      )
+      .join(" · ")
+    expect(oddsText()).toBe(`On ${STAGES[11].name}: ${expected}`)
   })
 
   it("shows no odds on a stone tooltip", () => {

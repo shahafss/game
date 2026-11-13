@@ -3,6 +3,7 @@ import { nextTick } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { PauseOverlay } from "@/components/game/PauseOverlay"
+import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { setActiveRun } from "@/composables/useGameState"
 import { resetPlayerState } from "../../helpers/playerStateFixture"
 import { phaserBridge } from "@/game/PhaserBridge"
@@ -399,5 +400,181 @@ describe("PauseOverlay restart", () => {
     await wrapper.get('[data-testid="pause-restart"]').trigger("click")
 
     expect(restartRunMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Feature 032 (FR-006): while the restart request runs, the button looks busy like Start Battle.
+describe("PauseOverlay restart busy state (feature 032)", () => {
+  // Both labels are in the DOM (the button keeps its size); the visible one is not aria-hidden.
+  const visibleLabel = (wrapper: VueWrapper): string =>
+    wrapper
+      .get('[data-testid="pause-restart"]')
+      .findAll('[data-testid="pause-restart-label"]')
+      .filter((label) => label.attributes("aria-hidden") !== "true")
+      .map((label) => label.text())
+      .join("")
+
+  const holdRestart = (): { settle: (outcome: unknown) => void } => {
+    let settle: (outcome: unknown) => void = () => undefined
+    restartRunMock.mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve
+      })
+    )
+    return { settle: (outcome) => settle(outcome) }
+  }
+
+  it("is idle before any tap", async () => {
+    const wrapper = await mountPaused()
+    const button = wrapper.get('[data-testid="pause-restart"]')
+
+    expect(button.attributes("disabled")).toBeUndefined()
+    expect(button.attributes("aria-busy")).toBeUndefined()
+    expect(visibleLabel(wrapper)).toContain("Restart")
+    expect(wrapper.find('[data-testid="pause-restart-spinner"]').exists()).toBe(false)
+  })
+
+  it("is disabled and busy, with a spinner and Restarting…, while the request is pending", async () => {
+    holdRestart()
+    const wrapper = await mountPaused()
+
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+
+    const button = wrapper.get('[data-testid="pause-restart"]')
+    expect(button.attributes("disabled")).toBeDefined()
+    expect(button.attributes("aria-busy")).toBe("true")
+    expect(wrapper.find('[data-testid="pause-restart-spinner"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="pause-restart-spinner"]').classes()).toContain(busySpinnerStyle)
+    expect(visibleLabel(wrapper)).toBe("Restarting…")
+  })
+
+  it("sends one request for five quick taps", async () => {
+    holdRestart()
+    const wrapper = await mountPaused()
+
+    for (let tap = 0; tap < 5; tap++) {
+      await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+    }
+
+    expect(restartRunMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("returns to normal with the reason shown when the restart fails", async () => {
+    const pending = holdRestart()
+    const wrapper = await mountPaused()
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+
+    pending.settle({ ok: false, kind: "connection", message: "No connection." })
+    await flushPromises()
+
+    const button = wrapper.get('[data-testid="pause-restart"]')
+    expect(button.attributes("disabled")).toBeUndefined()
+    expect(button.attributes("aria-busy")).toBeUndefined()
+    expect(visibleLabel(wrapper)).toContain("↺ Restart")
+    expect(wrapper.find('[data-testid="pause-restart-spinner"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="pause-restart-error"]').text()).toBe("No connection.")
+  })
+
+  it("returns to the normal state after a success when the menu is still open", async () => {
+    const pending = holdRestart()
+    const wrapper = await mountPaused()
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+
+    pending.settle({ ok: true, runId: "run-2", seed: "seed" })
+    await flushPromises()
+
+    const button = wrapper.get('[data-testid="pause-restart"]')
+    expect(button.attributes("disabled")).toBeUndefined()
+    expect(button.attributes("aria-busy")).toBeUndefined()
+    expect(visibleLabel(wrapper)).toContain("↺ Restart")
+  })
+})
+
+// Feature 032 (FR-008): Surrender asks once before it ends the run.
+describe("PauseOverlay surrender confirmation (feature 032)", () => {
+  const CONFIRM = '[data-testid="pause-surrender-confirm"]'
+  let endRunSpy = vi.fn()
+  let unsubscribeEndRun: (() => void) | null = null
+
+  beforeEach(() => {
+    endRunSpy = vi.fn()
+    unsubscribeEndRun = phaserBridge.on("cmd:end-run", endRunSpy)
+  })
+
+  afterEach(() => {
+    unsubscribeEndRun?.()
+    unsubscribeEndRun = null
+  })
+
+  it("asks first: no cmd:end-run, and the confirmation shows its message and buttons", async () => {
+    const wrapper = await mountPaused()
+
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+
+    expect(endRunSpy).not.toHaveBeenCalled()
+    const confirm = wrapper.get(CONFIRM)
+    expect(confirm.text()).toContain("Surrender this run?")
+    expect(confirm.get('[data-testid="confirm-accept"]').text()).toBe("Surrender")
+    expect(confirm.get('[data-testid="confirm-cancel"]').text()).toBe("Cancel")
+  })
+
+  it("does not show the confirmation before Surrender is pressed", async () => {
+    const wrapper = await mountPaused()
+
+    expect(wrapper.find(CONFIRM).exists()).toBe(false)
+  })
+
+  it("accept emits cmd:end-run once and hides the overlay", async () => {
+    const wrapper = await mountPaused()
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+
+    await wrapper.get(`${CONFIRM} [data-testid="confirm-accept"]`).trigger("click")
+
+    expect(endRunSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(false)
+    expect(wrapper.find(CONFIRM).exists()).toBe(false)
+  })
+
+  it("cancel removes the confirmation, keeps the overlay and emits nothing", async () => {
+    const wrapper = await mountPaused()
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+
+    await wrapper.get(`${CONFIRM} [data-testid="confirm-cancel"]`).trigger("click")
+
+    expect(wrapper.find(CONFIRM).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(true)
+    expect(endRunSpy).not.toHaveBeenCalled()
+  })
+
+  const hideOverlayEvents: ReadonlyArray<[string, () => void]> = [
+    ["run:resumed", () => phaserBridge.emit("run:resumed", {})],
+    ["run:started", () => phaserBridge.emit("run:started", {})],
+    [
+      "run:ended",
+      () =>
+        phaserBridge.emit("run:ended", {
+          stageTimeMs: 60_000,
+          bossesKilled: 0,
+          kills: 0,
+          rewards: { currency: {}, items: [], xp: 0 },
+          victory: false,
+          stageId: null,
+          killGold: 0,
+          deathAnimMs: 0,
+        }),
+    ],
+  ]
+
+  it.each(hideOverlayEvents)("%s closes the confirmation with the overlay", async (_name, emit) => {
+    const wrapper = await mountPaused()
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+
+    emit()
+    await nextTick()
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(true)
+    expect(wrapper.find(CONFIRM).exists()).toBe(false)
   })
 })

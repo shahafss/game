@@ -119,8 +119,9 @@ export const getStateEpoch = (): number => stateEpoch
 const clearHandlers = new Set<() => void>()
 
 /**
- * For usePlayerActions only. Calls `handler` whenever the state is cleared, so a caller that
- * tracks requests in flight can forget them: their answers will be dropped anyway. The handlers
+ * For usePlayerActions and useStageManager. Calls `handler` whenever the state is cleared, so a
+ * caller that tracks requests in flight can forget them: their answers will be dropped anyway
+ * (or, for useStageManager, forget the stage shown in the carousel). The handlers
  * live for the whole app (module-level registrations), so there is no way to remove one.
  */
 export const onStateCleared = (handler: () => void): void => {

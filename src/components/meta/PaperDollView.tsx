@@ -284,15 +284,13 @@ const SlotPickerModal = defineComponent({
                   const isEquipped = item.id === equippedId
                   const pal = rarityPalette[item.rarity]
                   const power = computeItemPower(item)
-                  const isJewelrySlot = slot === "amulet" || slot === "ring"
 
                   return (
                     <div
                       key={item.id}
-                      class={[
-                        modalItemRowStyle(isEquipped, pal.glow),
-                        !isJewelrySlot ? getGlowStyle(item.level) : "",
-                      ].join(" ")}
+                      class={[modalItemRowStyle(isEquipped, pal.glow), getGlowStyle(item.level)].join(
+                        " "
+                      )}
                       onClick={() => (isEquipped ? emit("unequip") : emit("equip", item.id))}
                     >
                       <div

@@ -39,12 +39,16 @@ export const StageJumpBar = defineComponent({
       return viewedNumber >= firstNumber && viewedNumber < firstNumber + STAGES_PER_BLOCK
     }
 
+    // Feature 032 (FR-010): the Frontier chip is active while the frontier stage is in view.
+    const isFrontierViewed = (): boolean => props.viewedStageId === props.frontierStageId
+
     return () => (
       <div class={rowStyle} data-component="stage-jump-bar">
         <button
           type="button"
-          class={chipStyle(false, true)}
+          class={chipStyle(isFrontierViewed(), true)}
           data-testid="stage-jump-frontier"
+          data-active={isFrontierViewed() ? "true" : "false"}
           onClick={() => emit("jump", props.frontierStageId)}
         >
           Frontier

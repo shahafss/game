@@ -198,7 +198,7 @@ describe("Accounts — sign in (US4)", () => {
     // A run captures the arrow keys and space; ending it must release them.
     cy.startRun()
     cy.get('[data-testid="hud-pause"]').click()
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     cy.get('[data-testid="run-result-return"]', { timeout: 15_000 }).click()
     cy.get('[data-testid="home-root"]').should("be.visible")
 

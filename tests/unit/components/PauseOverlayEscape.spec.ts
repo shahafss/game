@@ -118,6 +118,33 @@ describe("PauseOverlay Escape key", () => {
     expect(resumeSpy).toHaveBeenCalledTimes(1)
   })
 
+  it("closes only the Surrender confirmation, and does not resume, when it is open (feature 032)", async () => {
+    const wrapper = mountOverlay()
+    await showPause()
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+    expect(wrapper.find('[data-testid="pause-surrender-confirm"]').exists()).toBe(true)
+
+    const event = pressKey("Escape")
+    await nextTick()
+
+    expect(resumeSpy).not.toHaveBeenCalled()
+    expect(event.defaultPrevented).toBe(true)
+    expect(wrapper.find('[data-testid="pause-surrender-confirm"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(true)
+  })
+
+  it("resumes on Escape once the Surrender confirmation has been closed (feature 032)", async () => {
+    const wrapper = mountOverlay()
+    await showPause()
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+    pressKey("Escape")
+    await nextTick()
+
+    pressKey("Escape")
+
+    expect(resumeSpy).toHaveBeenCalledTimes(1)
+  })
+
   it("removes its key listener on unmount", async () => {
     const removeSpy = vi.spyOn(document, "removeEventListener")
     mountOverlay()

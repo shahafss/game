@@ -5,11 +5,13 @@ import { defineComponent } from "vue"
 import { UpgradeAnvil } from "@/components/meta/UpgradeAnvil"
 import type { UpgradeBanner } from "@/components/meta/UpgradeAnvil"
 import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useConnection } from "@/composables/useConnection"
 import { playerMessageFor } from "@/data/playerMessages"
 import { formatItemOption } from "@/data/itemOptions.config"
 import { ANVIL_FLASH_NEUTRAL, getGlowStep } from "@/styles/tokens"
 import { toItemId } from "@/types/ids"
+import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
 import type { Item } from "@/types/item"
@@ -155,6 +157,7 @@ describe("UpgradeAnvil upgrade (server action)", () => {
     expect(useGameState().state.gold).toBe(0)
   })
 
+  // feature 032: a refusal shows once, as the upgrade notice (no error banner).
   it("reports the refusal's text from playerMessages", async () => {
     sendActionMock.mockResolvedValue({
       ok: false,
@@ -165,11 +168,13 @@ describe("UpgradeAnvil upgrade (server action)", () => {
     await buttonWithText(wrapper, "Upgrade")?.trigger("click")
     await flushPromises()
 
-    expect(banners(wrapper)).toHaveLength(1)
-    expect(banners(wrapper)[0].subtitle).toBe(playerMessageFor("NOT_ENOUGH_GOLD"))
-    expect(banners(wrapper)[0].subtitle).not.toContain("raw")
+    const noticeText = wrapper.get('[data-testid="action-notice-upgrade"]').text()
+    expect(noticeText).toBe(playerMessageFor("NOT_ENOUGH_GOLD"))
+    expect(noticeText).not.toContain("raw")
+    expect(banners(wrapper)).toEqual([])
   })
 
+  // feature 032: a refusal shows once, as the upgrade notice (no error banner).
   it("reports the connection text when the request can't be delivered", async () => {
     sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
     const wrapper = mountWithSelectedSword()
@@ -177,7 +182,10 @@ describe("UpgradeAnvil upgrade (server action)", () => {
     await buttonWithText(wrapper, "Upgrade")?.trigger("click")
     await flushPromises()
 
-    expect(banners(wrapper)[0].subtitle).toBe(playerMessageFor("unreachable"))
+    expect(wrapper.get('[data-testid="action-notice-upgrade"]').text()).toBe(
+      playerMessageFor("unreachable")
+    )
+    expect(banners(wrapper)).toEqual([])
   })
 })
 
@@ -277,6 +285,29 @@ describe("UpgradeAnvil preview", () => {
     expect(wrapper.get('[data-testid="upgrade-button"]').text()).toBe("Max Level")
   })
 
+  // Feature 032 T015 (FR-013, research R10): at +15 the header reads "Max level", not "Success: 0%".
+  it("shows 'Max level' in the header at the top level, with no Success text there", () => {
+    const wrapper = mountAt(MAX_ITEM_LEVEL, { gold: 9999, diamonds: 99, materials: { scroll_low: 9 } })
+
+    const header = wrapper.get('[data-testid="anvil-header-status"]')
+    expect(header.text()).toBe("Max level")
+    expect(header.text()).not.toContain("Success:")
+    expect(wrapper.get('[data-testid="upgrade-button"]').attributes("disabled")).toBeDefined()
+  })
+
+  it("shows the real success chance in the header one level below the top", () => {
+    const wrapper = mountAt(MAX_ITEM_LEVEL - 1, {
+      gold: 99999,
+      diamonds: 99,
+      materials: { scroll_highest: 9 },
+    })
+    const chance = Number(wrapper.get('[data-testid="anvil-success"]').text().match(/(\d+)%/)?.[1])
+
+    const header = wrapper.get('[data-testid="anvil-header-status"]')
+    expect(header.text()).toBe(`Success: ${chance}%`)
+    expect(chance).toBeGreaterThan(0)
+  })
+
   const failureAnswer = (previousLevel: number, newLevel: number, leveledDown: boolean) => ({
     ok: true,
     data: {
@@ -366,14 +397,18 @@ describe("UpgradeAnvil dismantle", () => {
     expect(JSON.stringify(banners(wrapper))).not.toMatch(/scroll/i)
   })
 
-  it("reports a refusal and does not say it was dismantled", async () => {
+  // feature 032: a refusal shows once, as the upgrade notice (no "Dismantle Failed" banner).
+  it("reports a refusal as the upgrade notice and does not say it was dismantled", async () => {
     sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
     const wrapper = mountWithSelectedSword()
 
     await buttonWithText(wrapper, "Dismantle")?.trigger("click")
     await flushPromises()
 
-    expect(banners(wrapper)[0]).toMatchObject({ flavor: "error", title: "Dismantle Failed" })
+    expect(wrapper.get('[data-testid="action-notice-upgrade"]').text()).toBe(
+      playerMessageFor("unreachable")
+    )
+    expect(banners(wrapper)).toEqual([])
     expect(wrapper.emitted("dismantled")).toBeUndefined()
   })
 
@@ -605,5 +640,146 @@ describe("UpgradeAnvil words", () => {
     for (const item of states) {
       expect(textFor(item), JSON.stringify(item?.level)).not.toContain("enhanc")
     }
+  })
+})
+
+// Feature 032 T016 (FR-014, research R11, contracts/ui-behaviour.md "Notices", "Refusal shown once"):
+// the upgrade scope's notice shows above the buttons, and a refusal shows once (notice, no banner).
+describe("UpgradeAnvil notice (feature 032)", () => {
+  const noticeSelector = '[data-testid="action-notice-upgrade"]'
+  const swordElsewhere: Item = { ...sword, id: toItemId("sword-2") }
+  const okAnswer = (): ApiResult<PlayerActionResponse> => ({
+    ok: true,
+    data: { state: buildPlayerStateDto({ inventory: [sword] }), result: { kind: "ok" } },
+  })
+
+  it("shows a network failure of Upgrade as the notice above the buttons, with no error banner", async () => {
+    sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
+    const wrapper = mountWithSelectedSword()
+
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+
+    const anvil = wrapper.get('[data-testid="upgrade-anvil"]')
+    const notice = anvil.get(noticeSelector)
+    expect(notice.text()).toBe(playerMessageFor("unreachable"))
+    const upgradeButton = anvil.get('[data-testid="upgrade-button"]')
+    expect(
+      notice.element.compareDocumentPosition(upgradeButton.element) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(banners(wrapper).filter((banner) => banner.flavor === "error")).toEqual([])
+  })
+
+  it("shows 'please wait' as the notice while another action runs, and clears it when that ends", async () => {
+    seedPlayerState({
+      gold: 280,
+      diamonds: 10,
+      materials: { scroll_low: 1 },
+      inventory: [sword, swordElsewhere],
+    })
+    let answerOther: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
+        answerOther = resolve
+      })
+    )
+    const wrapper = mountAnvil(sword)
+    const other = usePlayerActions().equip(swordElsewhere.id, "warrior")
+
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+
+    expect(wrapper.get(noticeSelector).text()).toBe(playerMessageFor("busy"))
+    expect(banners(wrapper).filter((banner) => banner.flavor === "error")).toEqual([])
+    answerOther(okAnswer())
+    await other
+    await flushPromises()
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+  })
+
+  it("shows the view-only refusal as the notice", async () => {
+    seedPlayerState({
+      gold: 280,
+      diamonds: 10,
+      materials: { scroll_low: 1 },
+      inventory: [sword],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    const wrapper = mountAnvil(sword)
+
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(wrapper.get(noticeSelector).text()).toBe(playerMessageFor("run-elsewhere"))
+    expect(banners(wrapper).filter((banner) => banner.flavor === "error")).toEqual([])
+  })
+
+  it("clears the notice when the anvil's item changes", async () => {
+    sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
+    const wrapper = mountWithSelectedSword()
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+    expect(wrapper.find(noticeSelector).exists()).toBe(true)
+
+    await wrapper.setProps({ item: swordElsewhere })
+
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+  })
+
+  it("keeps the error banner for an error that writes no notice, and clears an older notice first", async () => {
+    sendActionMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
+    const wrapper = mountWithSelectedSword()
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+    expect(wrapper.find(noticeSelector).exists()).toBe(true)
+    // The item is gone from the player's state: the local check answers ITEM_NOT_FOUND.
+    seedPlayerState({ gold: 280, diamonds: 10, materials: { scroll_low: 1 }, inventory: [] })
+    sendActionMock.mockClear()
+
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+    const errorBanners = banners(wrapper).filter((banner) => banner.flavor === "error")
+    expect(errorBanners).toHaveLength(1)
+    expect(errorBanners[0].subtitle).toBe(playerMessageFor("ITEM_NOT_FOUND"))
+  })
+
+  it("shows nothing for a late failure after another item was picked", async () => {
+    let answerLate: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
+        answerLate = resolve
+      })
+    )
+    seedPlayerState({
+      gold: 280,
+      diamonds: 10,
+      materials: { scroll_low: 1 },
+      inventory: [sword, swordElsewhere],
+    })
+    const wrapper = mountAnvil(sword)
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await wrapper.setProps({ item: swordElsewhere })
+
+    answerLate({ ok: false, error: { kind: "unreachable" } })
+    await flushPromises()
+
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+    expect(banners(wrapper).filter((banner) => banner.flavor === "error")).toEqual([])
+  })
+
+  it("guard: a successful upgrade still emits its banner and shows no notice", async () => {
+    const wrapper = mountWithSelectedSword()
+    sendActionMock.mockResolvedValue(upgradeAnswer())
+
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+
+    expect(banners(wrapper)[0]).toMatchObject({ flavor: "success", title: "Upgrade Success!" })
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
   })
 })

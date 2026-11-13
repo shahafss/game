@@ -4,6 +4,7 @@ import type { VueWrapper } from "@vue/test-utils"
 import { defineComponent } from "vue"
 import { EnhanceAnvil } from "@/components/meta/EnhanceAnvil"
 import { useConnection } from "@/composables/useConnection"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { createItem } from "@/data/itemFactory"
 import { playerMessageFor } from "@/data/playerMessages"
 import { toItemId } from "@/types/ids"
@@ -467,5 +468,192 @@ describe("EnhanceAnvil drop options", () => {
     expect(hook(wrapper, "reset-confirm-options").text()).toContain("3% chance to freeze on hit")
     expect(hook(wrapper, "reset-confirm-options").text()).not.toContain("Attack")
     expect(dialog.text()).toContain("Drop options are kept.")
+  })
+})
+
+// Feature 032 T017 (FR-014, research R11, contracts/ui-behaviour.md "Notices", "Refusal shown once"):
+// the enhancement scope's notice shows above the buttons, and a refusal shows once (notice, no
+// `enhance-error` line).
+describe("EnhanceAnvil notice (feature 032)", () => {
+  const noticeSelector = '[data-testid="action-notice-enhancement"]'
+  const unreachable = { ok: false, error: { kind: "unreachable" } }
+
+  const comesBefore = (first: Element, second: Element): boolean =>
+    (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+
+  const seedEnhanceable = (): void => {
+    seedPlayerState({
+      materials: { enhancement_stone: 2, purity_stone: 1 },
+      inventory: [helmet],
+    })
+  }
+  const seedResettable = (): void => {
+    seedPlayerState({
+      materials: { enhancement_stone: 2, purity_stone: 1 },
+      inventory: [enhancedHelmet],
+    })
+  }
+
+  it("shows a network failure of Enhance as the notice above the buttons, with no enhance-error", async () => {
+    seedEnhanceable()
+    sendActionMock.mockResolvedValue(unreachable)
+    const wrapper = mountAnvil(helmet)
+
+    await hook(wrapper, "enhance-button").trigger("click")
+    await flushPromises()
+
+    const anvil = hook(wrapper, "enhance-anvil")
+    const notice = anvil.get(noticeSelector)
+    expect(notice.text()).toBe(playerMessageFor("unreachable"))
+    expect(comesBefore(notice.element, hook(wrapper, "enhance-button").element)).toBe(true)
+    expect(comesBefore(notice.element, hook(wrapper, "reset-button").element)).toBe(true)
+    expect(wrapper.find('[data-testid="enhance-error"]').exists()).toBe(false)
+  })
+
+  it("shows a network failure of Reset, after its confirmation, as the notice", async () => {
+    seedResettable()
+    sendActionMock.mockResolvedValue(unreachable)
+    const wrapper = mountAnvil(enhancedHelmet)
+    await hook(wrapper, "reset-button").trigger("click")
+
+    await hook(wrapper, "confirm-accept").trigger("click")
+    await flushPromises()
+
+    const notice = hook(wrapper, "enhance-anvil").get(noticeSelector)
+    expect(notice.text()).toBe(playerMessageFor("unreachable"))
+    expect(comesBefore(notice.element, hook(wrapper, "reset-button").element)).toBe(true)
+    expect(wrapper.find('[data-testid="enhance-error"]').exists()).toBe(false)
+  })
+
+  it("shows 'please wait' as the notice while another action runs, and clears it when that ends", async () => {
+    seedPlayerState({
+      materials: { enhancement_stone: 2 },
+      inventory: [helmet, ring],
+    })
+    let answerOther: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
+        answerOther = resolve
+      })
+    )
+    const wrapper = mountAnvil(helmet)
+    const other = usePlayerActions().equip(ring.id, "warrior")
+
+    await hook(wrapper, "enhance-button").trigger("click")
+    await flushPromises()
+
+    expect(hook(wrapper, "enhance-anvil").get(noticeSelector).text()).toBe(playerMessageFor("busy"))
+    expect(wrapper.find('[data-testid="enhance-error"]').exists()).toBe(false)
+    answerOther({
+      ok: true,
+      data: { state: buildPlayerStateDto({ inventory: [helmet, ring] }), result: { kind: "ok" } },
+    })
+    await other
+    await flushPromises()
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+  })
+
+  it("shows the view-only refusal as the notice", async () => {
+    seedPlayerState({
+      materials: { enhancement_stone: 2 },
+      inventory: [helmet],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    const wrapper = mountAnvil(helmet)
+
+    await hook(wrapper, "enhance-button").trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(hook(wrapper, "enhance-anvil").get(noticeSelector).text()).toBe(
+      playerMessageFor("run-elsewhere")
+    )
+    expect(wrapper.find('[data-testid="enhance-error"]').exists()).toBe(false)
+  })
+
+  it("clears the notice when the anvil's item changes", async () => {
+    seedEnhanceable()
+    sendActionMock.mockResolvedValue(unreachable)
+    const wrapper = mountAnvil(helmet)
+    await hook(wrapper, "enhance-button").trigger("click")
+    await flushPromises()
+    expect(wrapper.find(noticeSelector).exists()).toBe(true)
+
+    await wrapper.setProps({ item: ring })
+
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+  })
+
+  it("keeps enhance-error for an error that writes no notice, and clears an older notice first", async () => {
+    seedEnhanceable()
+    sendActionMock.mockResolvedValue(unreachable)
+    const wrapper = mountAnvil(helmet)
+    await hook(wrapper, "enhance-button").trigger("click")
+    await flushPromises()
+    expect(wrapper.find(noticeSelector).exists()).toBe(true)
+    // The failed request marked the connection down: bring it back, so the next one is sent.
+    useConnection().reportResult({ ok: true, data: {} })
+    // An unexpected answer kind: the composable's own INTERNAL fallback, which writes no notice.
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: { state: buildPlayerStateDto({ inventory: [helmet] }), result: { kind: "ok" } },
+    })
+
+    await hook(wrapper, "enhance-button").trigger("click")
+    await flushPromises()
+
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+    expect(hook(wrapper, "enhance-error").text()).toBe(playerMessageFor("INTERNAL"))
+  })
+
+  it("shows nothing for a late failed Enhance after another item was picked", async () => {
+    seedEnhanceable()
+    let answerLate: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
+        answerLate = resolve
+      })
+    )
+    const wrapper = mountAnvil(helmet)
+    await hook(wrapper, "enhance-button").trigger("click")
+    await wrapper.setProps({ item: ring })
+
+    answerLate(unreachable as ApiResult<PlayerActionResponse>)
+    await flushPromises()
+
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="enhance-error"]').exists()).toBe(false)
+  })
+
+  it("shows nothing for a late failed Reset after another item was picked", async () => {
+    seedResettable()
+    let answerLate: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
+        answerLate = resolve
+      })
+    )
+    const wrapper = mountAnvil(enhancedHelmet)
+    await hook(wrapper, "reset-button").trigger("click")
+    await hook(wrapper, "confirm-accept").trigger("click")
+    await wrapper.setProps({ item: ring })
+
+    answerLate(unreachable as ApiResult<PlayerActionResponse>)
+    await flushPromises()
+
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="enhance-error"]').exists()).toBe(false)
+  })
+
+  it("guard: an enhancement result shows as today, with no notice", async () => {
+    seedEnhanceable()
+    sendActionMock.mockResolvedValue(enhanceAnswer())
+    const wrapper = mountAnvil(helmet)
+
+    await hook(wrapper, "enhance-button").trigger("click")
+    await flushPromises()
+
+    expect(hook(wrapper, "enhance-result").attributes("data-option-count")).toBe("2")
+    expect(wrapper.find(noticeSelector).exists()).toBe(false)
   })
 })

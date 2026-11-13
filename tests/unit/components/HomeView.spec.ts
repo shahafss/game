@@ -76,6 +76,8 @@ vi.mock("@/components/meta/HeroSelectCarousel", () => ({
 }))
 
 import { HomeView } from "@/components/meta/HomeView"
+import { useStageManager } from "@/composables/useStageManager"
+import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { buildRunRandomFields } from "../../helpers/runRandomFixture"
 
 const LOCKED_STAGE_ID = STAGES[1].id
@@ -202,6 +204,16 @@ describe("HomeView START button", () => {
       expect(visibleLabel(button)).toContain("STARTING…")
       expect(visibleLabel(button)).not.toContain("START BATTLE")
       expect(mountedWrapper.find('[data-testid="start-battle-spinner"]').exists()).toBe(true)
+    })
+
+    it("uses the shared busy spinner style (feature 032)", async () => {
+      holdStart()
+      mountedWrapper = mount(HomeView)
+      await viewStage(FIRST_STAGE_ID)
+      await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+
+      const spinner = mountedWrapper.get('[data-testid="start-battle-spinner"]')
+      expect(spinner.classes()).toContain(busySpinnerStyle)
     })
 
     it("is idle before any tap", async () => {
@@ -444,5 +456,16 @@ describe("HomeView run-already-going dialog (Story 5)", () => {
       "A run is in progress on another device. Changes are paused until it ends."
     )
     expect(mountedWrapper.find('[data-testid="run-active-dialog"]').exists()).toBe(false)
+  })
+})
+
+// Feature 032 T013 (FR-011): the stage the carousel shows is shared, so the scroll tooltip can read it.
+describe("HomeView shared viewed stage", () => {
+  it("stores the stage the carousel reports in useStageManager, locked or not", async () => {
+    mountedWrapper = mount(HomeView)
+
+    await viewStage(LOCKED_STAGE_ID)
+
+    expect(useStageManager().viewedStageId.value).toBe(LOCKED_STAGE_ID)
   })
 })

@@ -1,5 +1,5 @@
 import { computed, defineComponent, onMounted, ref } from "vue"
-import { css, keyframes } from "@emotion/css"
+import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { startRun, useRunSync } from "@/composables/useRunSync"
 import { refreshLobby } from "@/composables/useLobbyRefresh"
@@ -11,6 +11,7 @@ import { StageCarousel } from "@/components/meta/StageCarousel"
 import { RunActiveElsewhereDialog } from "@/components/meta/RunActiveElsewhereDialog"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
 import { AccountButton } from "@/components/meta/AccountButton"
+import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const HomeView = defineComponent({
@@ -36,6 +37,7 @@ export const HomeView = defineComponent({
     const handleViewedStageChange = (stageId: StageId): void => {
       if (viewedStageId.value === stageId) return
       viewedStageId.value = stageId
+      stageManager.setViewedStage(stageId)
     }
 
     // Set while a start request is on its way, so a second tap starts nothing.
@@ -136,7 +138,7 @@ export const HomeView = defineComponent({
                   <span class={startBtnIconBoxStyle}>
                     {starting.value ? (
                       <span
-                        class={startBtnSpinnerStyle}
+                        class={busySpinnerStyle}
                         data-testid="start-battle-spinner"
                         aria-hidden="true"
                       />
@@ -266,22 +268,4 @@ const startBtnIconBoxStyle = css({
   height: fontSize.lg,
   fontSize: fontSize.lg,
   lineHeight: 1,
-})
-
-const spin = keyframes({
-  from: { transform: "translateZ(0) rotate(0deg)" },
-  to: { transform: "translateZ(0) rotate(360deg)" },
-})
-
-// Same box as the icon's line height, so the button keeps its size. Only transform animates.
-const startBtnSpinnerStyle = css({
-  display: "inline-block",
-  width: fontSize.lg,
-  height: fontSize.lg,
-  boxSizing: "border-box",
-  border: "0.15rem solid currentColor",
-  borderTopColor: "transparent",
-  borderRadius: "50%",
-  transform: "translateZ(0)",
-  animation: `${spin} 0.8s linear infinite`,
 })

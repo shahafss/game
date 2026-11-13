@@ -33,11 +33,12 @@ const openAnvilWithOnlyItem = (): void => {
   cy.visit("/")
   cy.get('[data-testid="home-root"]').should("be.visible")
   cy.contains("nav button", "Blacksmith").click()
-  // The DEV grant buttons sit over the lone tile at the 390 px viewport, so the click is forced.
+  // The click is forced (kept from before feature 032, which moved the DEV grant row below the tiles).
   cy.get('[data-component="inventory-tiles"] [role="button"]')
     .should("have.length", 1)
     .click({ force: true })
-  cy.get('[data-testid="anvil-cost-block"]').should("be.visible")
+  // feature 032: below 54rem the anvil is reached by scrolling the Blacksmith page
+  cy.get('[data-testid="anvil-cost-block"]').scrollIntoView().should("be.visible")
 }
 
 /** Opens the picker of a slot on the Character screen and picks the item by its display name. */

@@ -1,13 +1,23 @@
-import { computed } from "vue"
+import { computed, readonly, ref } from "vue"
 import type { StageId } from "@/types/ids"
 import type { Difficulty, StageBlock } from "@/types/stages"
-import { useGameState } from "@/composables/useGameState"
+import { onStateCleared, useGameState } from "@/composables/useGameState"
 import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 import type { ActionOutcome } from "@/composables/usePlayerActions"
 import { STAGES, STAGE_COUNT, getStageById, stageNumberOf } from "@/data/stages.config"
 import { highestUnlockedStageNumber } from "@/data/materialDrops.rules"
 
 const STAGES_PER_BLOCK = 10
+
+// Feature 032 (FR-011, research R8): the stage the Home carousel showed last, locked or not. One
+// value per page, in memory only (never saved or sent). The scroll tooltip reads it for the odds.
+const viewedStage = ref<StageId | null>(null)
+const viewedStageId = readonly(viewedStage)
+
+// App-lifetime registration, like usePlayerActions: an account change forgets the shown stage.
+onStateCleared(() => {
+  viewedStage.value = null
+})
 
 /**
  * Derived composable over useGameState that exposes stage selection and unlock logic. Selections
@@ -58,6 +68,10 @@ export const useStageManager = () => {
     return blocks
   })
 
+  const setViewedStage = (stageId: StageId): void => {
+    viewedStage.value = stageId
+  }
+
   const allStages = STAGES
 
   const getStage = getStageById
@@ -65,6 +79,8 @@ export const useStageManager = () => {
   return {
     allStages,
     frontierStageId,
+    viewedStageId,
+    setViewedStage,
     stageBlocks,
     unlockedStages,
     selectedStage,

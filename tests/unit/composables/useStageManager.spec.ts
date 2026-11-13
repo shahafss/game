@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ApiResult } from "@/api/client"
 import { useStageManager } from "@/composables/useStageManager"
-import { useGameState } from "@/composables/useGameState"
+import { clearState, useGameState } from "@/composables/useGameState"
 import { toStageId } from "@/types/ids"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
@@ -147,5 +147,28 @@ describe("useStageManager frontier and blocks", () => {
       false,
       false,
     ])
+  })
+})
+
+// Feature 032 T013 (FR-011, research R8): the stage the carousel shows is kept in one shared value.
+describe("useStageManager viewedStageId", () => {
+  it("starts null and holds the stage set by setViewedStage, shared between callers", () => {
+    const first = useStageManager()
+    const second = useStageManager()
+    expect(first.viewedStageId.value).toBeNull()
+
+    first.setViewedStage(STAGE_3)
+
+    expect(first.viewedStageId.value).toBe(STAGE_3)
+    expect(second.viewedStageId.value).toBe(STAGE_3)
+  })
+
+  it("is cleared when the player state is cleared", () => {
+    const stages = useStageManager()
+    stages.setViewedStage(STAGE_3)
+
+    clearState()
+
+    expect(stages.viewedStageId.value).toBeNull()
   })
 })

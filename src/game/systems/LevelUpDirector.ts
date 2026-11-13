@@ -34,6 +34,8 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
  * Skill chest (feature 028, research R9): `openSkillChest()` applies 3 upgrades of owned skills
  * at once (no XP, no run level change), saves a snapshot, pauses with reason "skillChest" and
  * emits `run:skill-chest-opened`; `cmd:close-skill-chest` resumes. While it is open no XP counts.
+ * A Mega the chest reaches is held and announced (`run:skill-mega`) when the chest screen closes
+ * (feature 032, research R4), so its flash is not hidden behind the chest screen.
  */
 export class LevelUpDirector {
   private readonly pauseReasons: PauseReasons
@@ -53,6 +55,10 @@ export class LevelUpDirector {
   private waitingForChoice = false
   /** True from `openSkillChest()` until the player closes the chest screen. */
   private chestScreenOpen = false
+  /** Skill ids of the Megas the open chest reached, in the order reached; emitted on close. */
+  private pendingChestMegas: string[] = []
+  /** True only while `openSkillChest()` applies its upgrades: a Mega is held, not emitted. */
+  private collectingChestMegas = false
   /** cardKeys for the currently displayed offer; non-null while modal is open. */
   private pendingChoiceKeys: string[] | null = null
 
@@ -126,8 +132,9 @@ export class LevelUpDirector {
 
     this.unsubCloseChest = phaserBridge.on("cmd:close-skill-chest", () => {
       this.chestScreenOpen = false
-      // Idempotent: a second close finds no reason to clear.
+      // Idempotent: a second close finds no reason to clear and no Mega to announce.
       this.pauseReasons.clear("skillChest")
+      this.emitHeldChestMegas()
     })
 
     this.emitXpNow()
@@ -239,12 +246,14 @@ export class LevelUpDirector {
     this.chestScreenOpen = true
 
     const upgrades: SkillCard[] = []
+    this.collectingChestMegas = true
     for (const cardKey of rollChestUpgrades(this.runLevels, this.random)) {
       const card = this.buildCard(cardKey)
       if (card) upgrades.push(card)
       this.applyPick(cardKey)
       phaserBridge.emit("run:levelup-applied", { cardKey })
     }
+    this.collectingChestMegas = false
 
     // The upgrades are in activeUpgrades and the chest is off the ground: a resume cannot lose
     // them or apply them twice.
@@ -257,6 +266,8 @@ export class LevelUpDirector {
   destroy(): void {
     this.unsubCard()
     this.unsubCloseChest()
+    // A run that ends with the chest open never announces its held Megas.
+    this.pendingChestMegas = []
   }
 
   // ─── private ────────────────────────────────────────────────────────────────
@@ -321,7 +332,11 @@ export class LevelUpDirector {
       const skillId = definition.cardKey
       if (nextLevel === 1) this.registry.addSkill(skillId)
       this.registry.setSkillLevel(skillId, nextLevel)
-      if (nextLevel === MAX_SKILL_LEVEL) phaserBridge.emit("run:skill-mega", { weaponId: skillId })
+      if (nextLevel === MAX_SKILL_LEVEL) {
+        // A chest Mega waits for the chest screen to close; a card Mega is announced at once.
+        if (this.collectingChestMegas) this.pendingChestMegas.push(skillId)
+        else phaserBridge.emit("run:skill-mega", { weaponId: skillId })
+      }
       return
     }
 
@@ -359,6 +374,15 @@ export class LevelUpDirector {
     this.pickedSkills.set(cardKey, level)
     this.runLevels = { ...this.runLevels, [cardKey]: level }
     this.cachedCooldownFactor = activeCooldownFactor(this.runLevels)
+  }
+
+  /** Emits `run:skill-mega` for each Mega the last chest reached, in order, and empties the list. */
+  private emitHeldChestMegas(): void {
+    if (this.pendingChestMegas.length === 0) return
+    const heldMegas = this.pendingChestMegas
+    // Emptied before emitting, so a listener that closes the chest again cannot repeat them.
+    this.pendingChestMegas = []
+    for (const skillId of heldMegas) phaserBridge.emit("run:skill-mega", { weaponId: skillId })
   }
 
   private isOfferKey(cardKey: string): boolean {

@@ -112,7 +112,7 @@ describe("Hero art — the hero dies on screen", () => {
     const stamps: EndStamps = { endedAt: null, modalAt: null, payload: null }
     cy.get('[data-testid="hud-pause"]').click()
     recordEndStamps(stamps)
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
 
     cy.get(MODAL_SELECTOR, { timeout: RUN_ENDED_TIMEOUT_MS }).should("be.visible")
     cy.then(() => {
