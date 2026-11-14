@@ -8,7 +8,7 @@ export const CurrencyBar = defineComponent({
   setup() {
     const { state } = useGameState()
     return () => (
-      <div class={rootStyle}>
+      <div class={rootStyle} data-testid="currency-bar">
         <div class={pillStyle(colors.gold)}>
           <span class={iconStyle}>G</span>
           <span class={valueStyle}>{formatNumber(state.gold)}</span>

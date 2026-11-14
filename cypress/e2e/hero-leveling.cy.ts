@@ -169,7 +169,7 @@ describe("Hero leveling", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     cy.then(() =>
       cy.wrap<Promise<RunEndedPayload>, RunEndedPayload>(ended, {
         timeout: RUN_START_TIMEOUT_MS,

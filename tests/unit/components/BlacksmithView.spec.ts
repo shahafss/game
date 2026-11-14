@@ -2,9 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { mount, flushPromises } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { defineComponent, h, type Component } from "vue"
+import { cache } from "@emotion/css"
 import { BlacksmithView } from "@/components/meta/BlacksmithView"
 import { useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
+import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
 import { getItemBase, listItemBases } from "@/data/items.catalog"
 import { createItem } from "@/data/itemFactory"
@@ -81,7 +83,11 @@ vi.mock("@/components/meta/InventoryGrid", async () => {
   }
 })
 vi.mock("@/components/meta/CurrencyBar", () => ({
-  CurrencyBar: defineComponent({ name: "CurrencyBarStub", setup: () => () => null }),
+  // A marker, so a spec can tell whether the Blacksmith renders a bar of its own (feature 032).
+  CurrencyBar: defineComponent({
+    name: "CurrencyBarStub",
+    setup: () => () => h("div", { "data-testid": "currency-bar-stub" }),
+  }),
 }))
 vi.mock("@/components/meta/ItemCard", () => ({
   ItemCard: defineComponent({ name: "ItemCardStub", setup: () => () => null }),
@@ -678,5 +684,222 @@ describe("BlacksmithView materials tab", () => {
 
     await mountedWrapper.get('[data-testid="mode-enhance"]').trigger("click")
     expect(mountedWrapper.get('[data-testid="enhance-stone-count"]').text()).toContain("4")
+  })
+})
+
+// Feature 032 T002 (FR-001, FR-002, FR-003, FR-009): the Blacksmith fits a phone and shows one
+// currency bar. happy-dom does not lay out, so the layout rules are read from Emotion's registered
+// styles; Cypress (blacksmith-phone.cy.ts) proves the real positions.
+describe("BlacksmithView phone layout (feature 032)", () => {
+  const PHONE_QUERY = /@media\s*\(max-width:\s*54rem\)\s*\{([^}]*)\}/
+
+  const mountEmpty = (): VueWrapper => {
+    seedPlayerState()
+    mountedWrapper = mount(BlacksmithView)
+    return mountedWrapper
+  }
+
+  // The element's own rules, whitespace removed; `phone` holds the rules inside the 54rem query.
+  const stylesOf = (element: Element): { wide: string; phone: string } => {
+    const all = Array.from(element.classList)
+      .map((name) => cache.registered[name] ?? "")
+      .join("")
+    const phoneMatch = PHONE_QUERY.exec(all)
+    const squash = (text: string): string => text.replace(/\s+/g, "")
+    return {
+      wide: squash(all.replace(PHONE_QUERY, "")),
+      phone: squash(phoneMatch?.[1] ?? ""),
+    }
+  }
+
+  const panelOf = (wrapper: VueWrapper): Element => {
+    const panel = wrapper.get('[data-testid="blacksmith-inventory-scroll"]').element.parentElement
+    if (!panel) throw new Error("The inventory panel is missing")
+    return panel
+  }
+
+  const orderOf = (text: string): number => Number(/order:(\d+)/.exec(text)?.[1] ?? Number.NaN)
+
+  it("renders no currency bar of its own (the shell has one)", () => {
+    const wrapper = mountEmpty()
+    expect(wrapper.find('[data-testid="currency-bar-stub"]').exists()).toBe(false)
+  })
+
+  it("holds the header, mode switch, body and equipment notice in the scroll wrapper", () => {
+    const wrapper = mountEmpty()
+    const scroll = wrapper.get('[data-testid="blacksmith-scroll"]').element
+    expect(scroll.querySelector("header")).not.toBeNull()
+    expect(scroll.querySelector('[data-testid="blacksmith-mode-switch"]')).not.toBeNull()
+    expect(scroll.querySelector("section")).not.toBeNull()
+    expect(scroll.querySelector('[data-testid="blacksmith-notice"]')).not.toBeNull()
+    // The wrapper is a direct child of the root.
+    expect(scroll.parentElement).toBe(wrapper.element)
+  })
+
+  it("keeps the result banner outside the scroll wrapper", async () => {
+    const wrapper = await mountWithSelectedSword()
+    sendActionMock.mockResolvedValue(upgradeAnswer())
+    await wrapper.get('[data-testid="upgrade-button"]').trigger("click")
+    await flushPromises()
+
+    const bannerTitle = wrapper.findAll("div").find((div) => div.text() === "Upgrade Success!")
+    if (!bannerTitle) throw new Error("The result banner is not shown")
+    const scroll = wrapper.get('[data-testid="blacksmith-scroll"]').element
+    expect(scroll.contains(bannerTitle.element)).toBe(false)
+    // The banner box is a direct child of the root, which stays its positioning parent.
+    expect(bannerTitle.element.parentElement?.parentElement).toBe(wrapper.element)
+  })
+
+  it("keeps the transfer modal a direct child of the root, outside the scroll wrapper", async () => {
+    const ring: Item = {
+      ...sword,
+      id: toItemId("ring-1"),
+      baseId: "might_ring",
+      slot: "ring",
+      weaponType: undefined,
+    }
+    seedPlayerState({ inventory: [ring], heroEquipment: { mage: { ring: ring.id } } })
+    mountedWrapper = mount(BlacksmithView)
+    await mountedWrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    const modal = mountedWrapper.get('[data-testid="transfer-modal"]').element
+    expect(modal.parentElement).toBe(mountedWrapper.element)
+    const scroll = mountedWrapper.get('[data-testid="blacksmith-scroll"]').element
+    expect(scroll.contains(modal)).toBe(false)
+  })
+
+  it("keeps the material tooltip outside the scroll wrapper", async () => {
+    seedPlayerState({ inventory: [sword], materials: { scroll_medium: 2 } })
+    mountedWrapper = mount(BlacksmithView, { attachTo: document.body })
+    await mountedWrapper.get('[data-testid="inventory-tab-materials"]').trigger("click")
+    await mountedWrapper.get('[data-material="scroll_medium"]').trigger("click")
+
+    // The tooltip is teleported to <body>, so it can never sit inside the scroll wrapper.
+    const tooltip = document.body.querySelector('[data-testid="material-tooltip"]')
+    if (!tooltip) throw new Error("The material tooltip is not shown")
+    const scroll = mountedWrapper.get('[data-testid="blacksmith-scroll"]').element
+    expect(scroll.contains(tooltip)).toBe(false)
+    expect(mountedWrapper.element.contains(tooltip)).toBe(false)
+  })
+
+  it("scrolls the wrapper on a phone only, and the wrapper is not positioned", () => {
+    const wrapper = mountEmpty()
+    const { wide, phone } = stylesOf(wrapper.get('[data-testid="blacksmith-scroll"]').element)
+    expect(wide).toContain("flex:1")
+    expect(wide).toContain("min-height:0")
+    expect(wide).not.toContain("overflow-y")
+    expect(wide).not.toContain("position:")
+    expect(phone).toContain("overflow-y:auto")
+    expect(phone).not.toContain("position:")
+  })
+
+  it("puts the equipment notice after the body when wide and before it on a phone", () => {
+    const wrapper = mountEmpty()
+    const body = stylesOf(wrapper.get("section").element)
+    const notice = stylesOf(wrapper.get('[data-testid="blacksmith-notice"]').element)
+    const header = stylesOf(wrapper.get("header").element)
+    const modeSwitch = stylesOf(wrapper.get('[data-testid="blacksmith-mode-switch"]').element)
+
+    expect(orderOf(header.wide)).toBeLessThan(orderOf(modeSwitch.wide))
+    expect(orderOf(modeSwitch.wide)).toBeLessThan(orderOf(body.wide))
+    expect(orderOf(notice.wide)).toBeGreaterThan(orderOf(body.wide))
+    // Below 54rem: between the mode switch and the body.
+    expect(orderOf(notice.phone)).toBeGreaterThan(orderOf(modeSwitch.wide))
+    expect(orderOf(notice.phone)).toBeLessThan(orderOf(body.wide))
+  })
+
+  it("keeps the wide layout rules (FR-003)", () => {
+    const wrapper = mountEmpty()
+    const root = stylesOf(wrapper.element)
+    expect(root.wide).toContain("position:relative")
+    expect(root.wide).toContain("overflow:hidden")
+    expect(root.wide).toContain("max-height:100vh")
+    expect(root.wide).not.toContain("padding:")
+    expect(root.wide).not.toContain("gap:")
+
+    const body = stylesOf(wrapper.get("section").element)
+    expect(body.wide).toContain("grid-template-columns:minmax(0,2fr)minmax(17.5rem,1fr)")
+
+    const panel = stylesOf(panelOf(wrapper))
+    expect(panel.wide).toContain("padding:")
+    expect(panel.wide).toContain("border:")
+    expect(panel.wide).toContain("background:")
+    expect(panel.wide).toContain("box-shadow:")
+  })
+
+  it("flattens the inventory panel and lets the tile area grow with its tiles on a phone", () => {
+    const wrapper = mountEmpty()
+    const body = stylesOf(wrapper.get("section").element)
+    expect(body.phone).toContain("grid-template-rows:autoauto")
+    expect(body.phone).toContain("flex:none")
+
+    const panel = stylesOf(panelOf(wrapper))
+    expect(panel.phone).toContain("padding:0")
+    expect(panel.phone).toContain("border:none")
+    expect(panel.phone).toContain("background:transparent")
+    expect(panel.phone).toContain("box-shadow:none")
+    expect(panel.phone).toContain("backdrop-filter:none")
+
+    const tileArea = stylesOf(wrapper.get('[data-testid="blacksmith-inventory-scroll"]').element)
+    expect(tileArea.phone).toContain("flex:none")
+    expect(tileArea.phone).toContain("overflow-y:visible")
+    expect(tileArea.phone).toContain("padding-right:0")
+  })
+})
+
+// Feature 032 T018 (research R11.3): a notice belongs to the moment it was made, so a mode switch
+// and leaving the tab clear both anvil scopes.
+describe("BlacksmithView anvil notices (feature 032)", () => {
+  const helmet: Item = createItem({
+    id: toItemId("helm-1"),
+    baseId: "plate_helm",
+    rarity: "common",
+    level: 0,
+  })
+
+  // A run on another device refuses every action locally and writes the scope's notice.
+  const mountWithBothNotices = async (): Promise<VueWrapper> => {
+    seedPlayerState({
+      materials: { enhancement_stone: 2 },
+      inventory: [helmet],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    mountedWrapper = mount(BlacksmithView)
+    const actions = usePlayerActions()
+    await actions.upgradeItem(helmet.id)
+    await actions.enhanceItem(helmet.id)
+    expect(actions.noticeFor("upgrade")).not.toBeNull()
+    expect(actions.noticeFor("enhancement")).not.toBeNull()
+    return mountedWrapper
+  }
+
+  it.each([
+    ["Upgrade to Enhance", "mode-enhance"],
+    ["Enhance to Upgrade", "mode-upgrade"],
+  ])("clears both notices when switching %s", async (_label, targetTestId) => {
+    const wrapper = await mountWithBothNotices()
+    // Start from the other mode so the click is a real switch.
+    if (targetTestId === "mode-upgrade") {
+      await wrapper.get('[data-testid="mode-enhance"]').trigger("click")
+      const actions = usePlayerActions()
+      await actions.upgradeItem(helmet.id)
+      await actions.enhanceItem(helmet.id)
+    }
+
+    await wrapper.get(`[data-testid="${targetTestId}"]`).trigger("click")
+
+    expect(usePlayerActions().noticeFor("upgrade")).toBeNull()
+    expect(usePlayerActions().noticeFor("enhancement")).toBeNull()
+  })
+
+  it("clears both notices when the view unmounts", async () => {
+    const wrapper = await mountWithBothNotices()
+
+    wrapper.unmount()
+    mountedWrapper = null
+
+    expect(usePlayerActions().noticeFor("upgrade")).toBeNull()
+    expect(usePlayerActions().noticeFor("enhancement")).toBeNull()
   })
 })

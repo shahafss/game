@@ -94,4 +94,37 @@ describe("StageJumpBar", () => {
     expect(wrapper.get('[data-testid="stage-jump-1"]').attributes("data-active")).toBe("false")
     expect(wrapper.get('[data-testid="stage-jump-11"]').attributes("data-active")).toBe("true")
   })
+
+  // Feature 032 T012 (FR-010): the Frontier chip is active while the frontier stage is in view.
+  it("marks the Frontier chip active when the frontier stage is viewed", () => {
+    const wrapper = mountBar(FRONTIER)
+    const frontierChip = wrapper.get('[data-testid="stage-jump-frontier"]')
+    const blockChip = wrapper.get('[data-testid="stage-jump-21"]')
+
+    expect(frontierChip.attributes("data-active")).toBe("true")
+    expect(frontierChip.classes()).toEqual(blockChip.classes())
+  })
+
+  it("leaves the Frontier chip inactive when another stage is viewed", () => {
+    const wrapper = mountBar(toStageId("stage_3"))
+    const frontierChip = wrapper.get('[data-testid="stage-jump-frontier"]')
+
+    expect(frontierChip.attributes("data-active")).toBe("false")
+    expect(frontierChip.classes()).toEqual(wrapper.get('[data-testid="stage-jump-11"]').classes())
+    expect(frontierChip.classes()).not.toEqual(wrapper.get('[data-testid="stage-jump-1"]').classes())
+  })
+
+  it("marks the Frontier chip active when the frontier is stage 1 and stage 1 is viewed", () => {
+    mountedWrapper = mount(StageJumpBar, {
+      props: {
+        frontierStageId: toStageId("stage_1"),
+        blocks: BLOCKS,
+        viewedStageId: toStageId("stage_1"),
+      },
+    })
+
+    expect(mountedWrapper.get('[data-testid="stage-jump-frontier"]').attributes("data-active")).toBe(
+      "true"
+    )
+  })
 })

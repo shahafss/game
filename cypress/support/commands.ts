@@ -373,6 +373,12 @@ Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, 
   )
 })
 
+// Surrender from the pause menu asks once (feature 032): click it, then accept the confirmation.
+Cypress.Commands.add("surrenderFromPause", () => {
+  cy.get('[data-testid="pause-surrender"]').click()
+  cy.get('[data-testid="pause-surrender-confirm"] [data-testid="confirm-accept"]').click()
+})
+
 /**
  * Emit the dev-only `cmd:debug-trigger-victory`: every enemy and boss is released, then the
  * victory path runs. An open level-up offer is answered first; the check and the emit run in
@@ -401,6 +407,7 @@ declare global {
       answerLevelUpIfOpen(): void
       spawnLoot(kind: SpawnLootKind, dx: number, dy: number, item?: Item): void
       triggerVictory(): void
+      surrenderFromPause(): void
       requestCooldown(): Chainable<BridgeEventMap["run:special-cooldown"]>
       waitForEnemyKill(opts: { timeout: number }): Chainable<BridgeEventMap["run:enemy-killed"]>
     }

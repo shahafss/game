@@ -14,6 +14,7 @@ import { itemIconUrl } from "@/assets/items"
 import { materialArtKey } from "@/itemArt/art"
 import { clearFallbackFlag, swapToFallbackOnce } from "@/components/meta/itemImage"
 import { useGameState } from "@/composables/useGameState"
+import { useStageManager } from "@/composables/useStageManager"
 import { scrollRankOdds } from "@/data/materialDrops.rules"
 import { MATERIALS } from "@/data/materials.config"
 import { scrollRankRarity } from "@/data/materials.rules"
@@ -54,11 +55,13 @@ export const MaterialTooltip = defineComponent({
       return rarityPalette[scrollRankRarity(material)].fg
     })
 
-    // Scroll tooltips list the rank odds of the stage selected in the lobby (FR-005b).
+    // Scroll tooltips list the rank odds of the stage shown in the Home carousel (FR-005b, feature
+    // 032), or of the selected stage before the carousel has shown any.
     const { state } = useGameState()
+    const stageManager = useStageManager()
     const rankOddsText = computed((): string | null => {
       if (definition.value?.kind !== "scroll") return null
-      const stage = getStageById(state.selectedStage)
+      const stage = getStageById(stageManager.viewedStageId.value ?? state.selectedStage)
       if (!stage) return null
       const odds = scrollRankOdds(stageNumberOf(stage.id))
       const parts = RANK_ORDER.map(

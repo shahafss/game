@@ -45,7 +45,7 @@ describe("Run End Flow — surrender to lobby", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     let payload: BridgeEventMap["run:ended"]
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
@@ -100,7 +100,7 @@ describe("Run End Flow — surrender to lobby", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     let payload: BridgeEventMap["run:ended"]
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {

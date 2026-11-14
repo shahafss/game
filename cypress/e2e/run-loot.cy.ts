@@ -207,7 +207,7 @@ describe("Run loot — ledger and reload-safe grants", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
         timeout: RUN_ENDED_TIMEOUT_MS,
@@ -839,7 +839,7 @@ describe("Run loot — lists and whole-run result", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
         timeout: RUN_ENDED_TIMEOUT_MS,
@@ -1005,7 +1005,7 @@ describe("Run loot — scroll drop", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
         timeout: RUN_ENDED_TIMEOUT_MS,

@@ -17,6 +17,7 @@ import {
 import { Button } from "@/components/shared/Button"
 import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
 import { ItemCard } from "@/components/meta/ItemCard"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { useGameState } from "@/composables/useGameState"
 import { useUpgrade } from "@/composables/useUpgrade"
 import type { UpgradeResult } from "@/composables/useUpgrade"
@@ -93,9 +94,27 @@ export const UpgradeAnvil = defineComponent({
       return heroEquipped[item.slot] === item.id
     })
 
+    /**
+     * Feature 032 (FR-014, research R11): an error shows once. When its text is the notice the
+     * action wrote for this scope, the notice is the display and no banner is emitted. An error
+     * that wrote no notice (a local check) gets the banner, and an older notice goes first. A
+     * late answer for an item that left the anvil shows nothing.
+     */
+    const showsErrorBanner = (message: string, itemId: ItemId): boolean => {
+      if (props.item?.id !== itemId) {
+        actions.clearNotice("upgrade")
+        return false
+      }
+      if (message === actions.noticeFor("upgrade")) return false
+      actions.clearNotice("upgrade")
+      return true
+    }
+
     const describeResult = (result: UpgradeResult, item: Item): void => {
       if (result.kind === "error") {
-        emit("banner", { flavor: "error", title: "Cannot Upgrade", subtitle: result.message })
+        if (showsErrorBanner(result.message, item.id)) {
+          emit("banner", { flavor: "error", title: "Cannot Upgrade", subtitle: result.message })
+        }
         return
       }
       if (result.kind === "success") {
@@ -145,6 +164,7 @@ export const UpgradeAnvil = defineComponent({
       () => props.item?.id,
       () => {
         confirmingDismantle.value = false
+        actions.clearNotice("upgrade")
       }
     )
 
@@ -166,7 +186,9 @@ export const UpgradeAnvil = defineComponent({
       if (!item) return
       const result = await upgrades.dismantleItem(item.id)
       if (result.kind === "error") {
-        emit("banner", { flavor: "error", title: "Dismantle Failed", subtitle: result.message })
+        if (showsErrorBanner(result.message, item.id)) {
+          emit("banner", { flavor: "error", title: "Dismantle Failed", subtitle: result.message })
+        }
         return
       }
       emit("banner", {
@@ -192,8 +214,10 @@ export const UpgradeAnvil = defineComponent({
             <div class={panelHeaderStyle}>
               <span>Anvil</span>
               {item && (
-                <span class={mutedStyle}>
-                  Success: {Math.round((previewValue?.successChance ?? 0) * 100)}%
+                <span class={mutedStyle} data-testid="anvil-header-status">
+                  {atMax
+                    ? "Max level"
+                    : `Success: ${Math.round((previewValue?.successChance ?? 0) * 100)}%`}
                 </span>
               )}
             </div>
@@ -278,6 +302,8 @@ export const UpgradeAnvil = defineComponent({
                 )}
               </div>
             )}
+
+            <PlayerActionNotice scope="upgrade" />
 
             <div class={actionsStyle}>
               <Button

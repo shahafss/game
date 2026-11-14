@@ -1,44 +1,83 @@
-import { computed, defineComponent, ref } from "vue"
+import { computed, defineComponent, ref, type Ref } from "vue"
 import { css } from "@emotion/css"
 import { useGameState } from "@/composables/useGameState"
 import { RunItemsList } from "@/components/game/RunItemsList"
 import { resumeRun, surrenderRun } from "@/composables/useRunSync"
 import { AcquiredSkillIcons } from "@/components/game/acquiredSkills/AcquiredSkillIcons"
+import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { acquiredSkillsOf } from "@/components/game/acquiredSkills/acquiredSkills"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
+
+interface BusyLabels {
+  idleLabel: string
+  busyLabel: string
+  busy: boolean
+  labelTestId: string
+  spinnerTestId: string
+}
+
+// Both labels share one grid cell, so the button keeps its size while it is busy.
+const renderBusyLabels = ({
+  idleLabel,
+  busyLabel,
+  busy,
+  labelTestId,
+  spinnerTestId,
+}: BusyLabels) => (
+  <span class={labelsStyle}>
+    <span
+      class={labelStyle(!busy)}
+      data-testid={labelTestId}
+      aria-hidden={busy ? "true" : undefined}
+    >
+      {idleLabel}
+    </span>
+    <span
+      class={labelStyle(busy)}
+      data-testid={labelTestId}
+      aria-hidden={busy ? undefined : "true"}
+    >
+      {busy ? (
+        <span class={busySpinnerStyle} data-testid={spinnerTestId} aria-hidden="true" />
+      ) : null}
+      {busyLabel}
+    </span>
+  </span>
+)
 
 export const ResumeRunModal = defineComponent({
   name: "ResumeRunModal",
   setup() {
     const gameState = useGameState()
-    // Set while the server is asked, so a second tap sends nothing.
-    const busy = ref(false)
+    // Names the pressed button while the server is asked; while set, both buttons are locked, so a
+    // second tap on either sends nothing.
+    const busyAction: Ref<"resume" | "surrender" | null> = ref(null)
     const errorMessage = ref<string | null>(null)
 
     // Asks the server first; useRunSync starts Phaser from the stored snapshot on its yes.
     const handleResume = async (): Promise<void> => {
-      if (busy.value) return
-      busy.value = true
+      if (busyAction.value !== null) return
+      busyAction.value = "resume"
       errorMessage.value = null
       try {
         const outcome = await resumeRun()
         if (!outcome.ok) errorMessage.value = outcome.message
       } finally {
-        busy.value = false
+        busyAction.value = null
       }
     }
 
     // The server grants the collected gold and the stage-time XP; this dialog grants nothing.
     const handleSurrender = async (): Promise<void> => {
-      if (busy.value) return
-      busy.value = true
+      if (busyAction.value !== null) return
+      busyAction.value = "surrender"
       errorMessage.value = null
       try {
         const outcome = await surrenderRun()
         if (!outcome.ok) errorMessage.value = outcome.message
       } finally {
-        busy.value = false
+        busyAction.value = null
       }
     }
 
@@ -114,17 +153,33 @@ export const ResumeRunModal = defineComponent({
                 type="button"
                 class={resumeBtnStyle}
                 onClick={handleResume}
+                disabled={busyAction.value !== null}
+                aria-busy={busyAction.value === "resume" ? "true" : undefined}
                 data-testid="resume-run-confirm"
               >
-                ▶ Resume Run
+                {renderBusyLabels({
+                  idleLabel: "▶ Resume Run",
+                  busyLabel: "Resuming…",
+                  busy: busyAction.value === "resume",
+                  labelTestId: "resume-run-confirm-label",
+                  spinnerTestId: "resume-run-confirm-spinner",
+                })}
               </button>
               <button
                 type="button"
                 class={surrenderBtnStyle}
                 onClick={handleSurrender}
+                disabled={busyAction.value !== null}
+                aria-busy={busyAction.value === "surrender" ? "true" : undefined}
                 data-testid="resume-run-surrender"
               >
-                🏳 Surrender & Collect
+                {renderBusyLabels({
+                  idleLabel: "🏳 Surrender & Collect",
+                  busyLabel: "Surrendering…",
+                  busy: busyAction.value === "surrender",
+                  labelTestId: "resume-run-surrender-label",
+                  spinnerTestId: "resume-run-surrender-spinner",
+                })}
               </button>
             </div>
           </div>
@@ -254,6 +309,23 @@ const actionsStyle = css({
   gap: spacing.sm,
 })
 
+const labelsStyle = css({
+  display: "grid",
+})
+
+// Both labels sit in the same grid cell; the inactive one is hidden but still takes its room.
+const labelStyle = (active: boolean) =>
+  css({
+    gridArea: "1 / 1",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.sm,
+    // The spinner is taller than the text line; both labels get its height so the button keeps its size.
+    minHeight: fontSize.lg,
+    visibility: active ? "visible" : "hidden",
+  })
+
 const baseBtnStyle = css({
   width: "100%",
   padding: `${spacing.md} ${spacing.xl}`,
@@ -264,8 +336,9 @@ const baseBtnStyle = css({
   textTransform: "uppercase",
   cursor: "pointer",
   transition: `transform ${transition.fast}, box-shadow ${transition.fast}`,
-  "&:hover": { transform: "translateY(-0.125rem)" },
-  "&:active": { transform: "translateY(0)" },
+  "&:hover:not(:disabled)": { transform: "translateY(-0.125rem)" },
+  "&:active:not(:disabled)": { transform: "translateY(0)" },
+  "&:disabled": { cursor: "progress" },
 })
 
 const resumeBtnStyle = css(baseBtnStyle, {
