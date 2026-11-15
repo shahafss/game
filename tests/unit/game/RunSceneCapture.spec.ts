@@ -90,6 +90,12 @@ type KillProbe = {
   }
   player: { getWorldPosition: () => { x: number; y: number } }
   enemies: { vanishAll: ReturnType<typeof vi.fn> }
+  // Feature 034: the view-only corpses that play the death clips.
+  corpses: {
+    spawnFrom: ReturnType<typeof vi.fn>
+    update: ReturnType<typeof vi.fn>
+    clearAll: ReturnType<typeof vi.fn>
+  }
   bolts: { clearAll: ReturnType<typeof vi.fn> }
   abilities: { clear: ReturnType<typeof vi.fn>; queueSplit: ReturnType<typeof vi.fn> }
   deathEmitter: { explode: ReturnType<typeof vi.fn> }
@@ -123,6 +129,7 @@ const createKillProbe = (goldBonus: number): KillProbe => {
   scene.arena = { close: vi.fn(), open: vi.fn(), centreX: 0, centreY: 0 }
   scene.player = { getWorldPosition: () => ({ x: 10, y: 20 }) }
   scene.enemies = { vanishAll: vi.fn() }
+  scene.corpses = { spawnFrom: vi.fn(), update: vi.fn(), clearAll: vi.fn() }
   scene.bolts = { clearAll: vi.fn() }
   scene.abilities = { clear: vi.fn(), queueSplit: vi.fn() }
   scene.deathEmitter = { explode: vi.fn() }
@@ -241,6 +248,85 @@ describe("RunScene kill counter (feature 015)", () => {
     expect(scene.runGold).toBe(0)
     expect(scene.xpSystem.spawnGem).not.toHaveBeenCalled()
     expect(scene.gearDrops.tryDropFromEnemy).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 034 T006 (contract C5; research R2; FR-008, FR-009, SC-005): a kill hands the death clip to
+// a corpse right before the enemy is freed, after every reward in today's order; a boss start
+// removes the corpses with the enemies.
+describe("RunScene corpses (feature 034)", () => {
+  const makeKilled = (overrides: Record<string, unknown> = {}) => ({
+    sprite: { x: 25, y: -35 },
+    archetypeId: "elite",
+    xpValue: 2,
+    goldValue: 3,
+    maxHp: 50,
+    isElite: true,
+    firstHitStageMs: -1,
+    die: vi.fn(),
+    ...overrides,
+  })
+
+  it("starts the corpse after the burst, the rewards and run:enemy-killed, and before die()", () => {
+    const killedSpy = spyOnBridge("run:enemy-killed")
+    const scene = createKillProbe(0)
+    const enemy = makeKilled()
+
+    scene.onEnemyKilled(enemy)
+
+    expect(scene.corpses.spawnFrom).toHaveBeenCalledTimes(1)
+    expect(scene.corpses.spawnFrom).toHaveBeenCalledWith(enemy)
+    expect(enemy.die).toHaveBeenCalledTimes(1)
+    expect(enemy.die).toHaveBeenCalledWith()
+    const order = [
+      scene.deathEmitter.explode,
+      scene.activeSkills.onEnemyKilled,
+      scene.xpSystem.spawnGem,
+      scene.gearDrops.tryDropFromEnemy,
+      scene.bossDir.dropMiniChest,
+      killedSpy,
+      scene.corpses.spawnFrom,
+      enemy.die,
+    ].map((step) => step.mock.invocationCallOrder[0])
+    expect(order).toEqual([...order].sort((first, second) => first - second))
+  })
+
+  it("starts the corpse for a splitter too, after its split is queued", () => {
+    const scene = createKillProbe(0)
+    const splitter = makeKilled({ archetypeId: "splitter", isElite: false })
+
+    scene.onEnemyKilled(splitter)
+
+    expect(scene.corpses.spawnFrom).toHaveBeenCalledWith(splitter)
+    expect(scene.abilities.queueSplit.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.corpses.spawnFrom.mock.invocationCallOrder[0]
+    )
+    expect(scene.corpses.spawnFrom.mock.invocationCallOrder[0]).toBeLessThan(
+      splitter.die.mock.invocationCallOrder[0]
+    )
+  })
+
+  it("starts one corpse per kill and frees each enemy once", () => {
+    const scene = createKillProbe(0)
+    const first = makeKilled()
+    const second = makeKilled({ archetypeId: "grunt", isElite: false })
+
+    scene.onEnemyKilled(first)
+    scene.onEnemyKilled(second)
+
+    expect(scene.corpses.spawnFrom).toHaveBeenCalledTimes(2)
+    expect(first.die).toHaveBeenCalledTimes(1)
+    expect(second.die).toHaveBeenCalledTimes(1)
+  })
+
+  it("removes every corpse at a boss start, with the enemies", () => {
+    const scene = createKillProbe(0)
+
+    scene.handleBossStart(1)
+
+    expect(scene.enemies.vanishAll).toHaveBeenCalledTimes(1)
+    expect(scene.corpses.clearAll).toHaveBeenCalledTimes(1)
+    expect(scene.corpses.spawnFrom).not.toHaveBeenCalled()
   })
 })
 
@@ -512,6 +598,7 @@ describe("RunScene debug speed", () => {
     arena: { constrain: ReturnType<typeof vi.fn> }
     bossDir: { allBosses: never[]; update: ReturnType<typeof vi.fn> }
     enemies: { update: ReturnType<typeof vi.fn> }
+    corpses: { update: ReturnType<typeof vi.fn> } // feature 034
     projectiles: { update: ReturnType<typeof vi.fn> }
     basicAttack: { update: ReturnType<typeof vi.fn> }
     lightning: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
@@ -556,6 +643,7 @@ describe("RunScene debug speed", () => {
     scene.arena = { constrain: vi.fn() }
     scene.bossDir = { allBosses: [], update: vi.fn() }
     scene.enemies = { update: vi.fn() }
+    scene.corpses = { update: vi.fn() }
     // Feature 016: the scene ticks the bolts and the ability system after the enemies.
     scene.bolts = { update: vi.fn() }
     scene.abilities = { update: vi.fn() }
@@ -605,6 +693,36 @@ describe("RunScene debug speed", () => {
     expect(scene.stageDir.update).toHaveBeenCalledWith(16)
     expect(scene.physics.world.timeScale).toBe(1)
   })
+  // Feature 034 T006 (research R2; FR-011): the corpses tick where the enemies tick, on the same delta.
+  it("ticks the corpses once with the effective delta, like the enemies", () => {
+    const scene = createSpeedProbe()
+    scene.applyDebugSpeed(4)
+    scene.specialSkills.timeScale = 0.5
+
+    scene.update(0, 16)
+
+    // 16 ms x dev speed 4 x Void Blink time scale 0.5
+    expect(scene.corpses.update).toHaveBeenCalledTimes(1)
+    expect(scene.corpses.update).toHaveBeenCalledWith(32)
+    expect(scene.enemies.update.mock.calls[0][0]).toBe(32)
+  })
+
+  it("does not tick the corpses when the scene does not run the frame", () => {
+    const scene = createSpeedProbe()
+
+    scene.waitingForStart = true
+    scene.update(0, 16)
+    scene.waitingForStart = false
+    scene.runEnded = true
+    scene.update(0, 16)
+    scene.runEnded = false
+    scene.isActive = false
+    scene.update(0, 16)
+
+    expect(scene.corpses.update).not.toHaveBeenCalled()
+    expect(scene.enemies.update).not.toHaveBeenCalled()
+  })
+
   // Feature 018 T011 (research R3; FR-015): the lightning effects follow the game's clock.
   it("ticks the lightning effects with the effective delta, before the basic attack", () => {
     const scene = createSpeedProbe()
@@ -1707,6 +1825,37 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.shutdown()
 
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 034 T006 (research R2; FR-009, FR-011): the corpses freeze while the hero dies (the
+  // enemies do too), never tick in the victory collect, and go at the teardown.
+  it("does not tick the corpses while the hero dies or the victory is collected", () => {
+    const dying = Object.assign(createEffectsProbe(), { corpses: { update: vi.fn() } })
+    dying.dyingRemainingMs = 500
+    dying.update(0, 16)
+    const collecting = Object.assign(createEffectsProbe(), { corpses: { update: vi.fn() } })
+    collecting.victoryCollector.isCollecting = true
+    collecting.update(0, 16)
+
+    expect(dying.corpses.update).not.toHaveBeenCalled()
+    expect(collecting.corpses.update).not.toHaveBeenCalled()
+  })
+
+  it("clears the corpses on shutdown", () => {
+    const corpses = { clearAll: vi.fn() }
+    const scene = Object.assign(createEffectsProbe(), { corpses })
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+
+    scene.shutdown()
+
+    expect(corpses.clearAll).toHaveBeenCalledTimes(1)
+  })
+
+  it("shuts down without corpses when create() never ran", () => {
+    const scene = createEffectsProbe()
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+
+    expect(() => scene.shutdown()).not.toThrow()
   })
 
   // Feature 033 (research R3): a restart or a return to the lobby ends the joystick once.

@@ -22,6 +22,7 @@ import { featuredEntries, forcedTypeAt } from "@/data/featuredTypes.rules"
 import { ringPositions, rushPositions, swarmPositions } from "@/data/eventShapes.rules"
 import type { ViewRect } from "@/data/eventShapes.rules"
 import { fitViewInsideWorld } from "@/data/spawnView.rules"
+import { SPAWN_WORLD_PAD_PX, clampToSpawnArea, edgeSpawnPoint } from "@/data/spawnPoints.rules"
 import { stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
 import type { TimelineEvent } from "@/data/timeline.rules"
@@ -35,9 +36,6 @@ import type { ClockDisplay, Difficulty, StageClockState, StagePhase } from "@/ty
 // closed-form schedule and starts the boss phases. The arena and the boss themselves are wired by
 // the scene through `onBossStart` (T017/T019).
 
-const WORLD_PAD = 48
-const MIN_SPAWN_DIST = 220
-const VIEW_MARGIN = 60
 const MS_PER_SECOND = 1_000
 // Elite look of a mini-boss: orange tint (ELITE_TINT, enemies.config.ts) and 1.5x scale (spawn() resets the scale first).
 export const ELITE_SCALE_MULTIPLIER = 1.5
@@ -353,8 +351,8 @@ export class StageDirector {
         event.count,
         heroX,
         heroY,
-        this.worldMin + WORLD_PAD,
-        this.worldMax - WORLD_PAD,
+        this.worldMin + SPAWN_WORLD_PAD_PX,
+        this.worldMax - SPAWN_WORLD_PAD_PX,
         this.eventX,
         this.eventY
       )
@@ -367,10 +365,20 @@ export class StageDirector {
         this.random,
         this.eventX,
         this.eventY,
-        this.eventHeading
+        this.eventHeading,
+        this.worldMin + SPAWN_WORLD_PAD_PX,
+        this.worldMax - SPAWN_WORLD_PAD_PX
       )
     } else {
-      swarmPositions(event.count, view, this.random, this.eventX, this.eventY)
+      swarmPositions(
+        event.count,
+        view,
+        this.random,
+        this.eventX,
+        this.eventY,
+        this.worldMin + SPAWN_WORLD_PAD_PX,
+        this.worldMax - SPAWN_WORLD_PAD_PX
+      )
     }
 
     for (let index = 0; index < fitting; index++) {
@@ -445,20 +453,22 @@ export class StageDirector {
 
     const groupSize = swarmerGroupSize(this.random)
     swarmerOffsets(groupSize, this.groupOffsetX, this.groupOffsetY)
-    const minCoordinate = this.worldMin + WORLD_PAD
-    const maxCoordinate = this.worldMax - WORLD_PAD
+    const minCoordinate = this.worldMin + SPAWN_WORLD_PAD_PX
+    const maxCoordinate = this.worldMax - SPAWN_WORLD_PAD_PX
     let enemy: ReturnType<EnemyPool["acquire"]> = firstEnemy
     for (let member = 0; member < groupSize; member++) {
       if (member > 0) enemy = this.enemies.acquire()
       if (!enemy) break
       enemy.spawn({
         archetypeId: archetype,
-        x: Math.min(
-          Math.max(this.spawnPoint.x + this.groupOffsetX[member], minCoordinate),
+        x: clampToSpawnArea(
+          this.spawnPoint.x + this.groupOffsetX[member],
+          minCoordinate,
           maxCoordinate
         ),
-        y: Math.min(
-          Math.max(this.spawnPoint.y + this.groupOffsetY[member], minCoordinate),
+        y: clampToSpawnArea(
+          this.spawnPoint.y + this.groupOffsetY[member],
+          minCoordinate,
           maxCoordinate
         ),
         ...stats,
@@ -497,51 +507,18 @@ export class StageDirector {
   }
 
   /**
-   * Picks a position just outside the current camera viewport, clamped to world bounds and pushed
-   * at least MIN_SPAWN_DIST away from the player. Writes into `out`.
+   * Picks a position just outside the current camera viewport, inside the spawn area and at least
+   * MIN_SPAWN_DIST_PX away from the player (the rule lives in spawnPoints.rules.ts). Writes into `out`.
    */
   private pickEdgeSpawnPoint(out: { x: number; y: number }): void {
-    const view = this.fittedWorldView()
-    const left = view.left - VIEW_MARGIN
-    const right = view.right + VIEW_MARGIN
-    const top = view.top - VIEW_MARGIN
-    const bottom = view.bottom + VIEW_MARGIN
-
-    const edge = Math.floor(this.random() * 4)
-    let x: number
-    let y: number
-    switch (edge) {
-      case 0:
-        x = left + this.random() * (right - left)
-        y = top
-        break
-      case 1:
-        x = right
-        y = top + this.random() * (bottom - top)
-        break
-      case 2:
-        x = left + this.random() * (right - left)
-        y = bottom
-        break
-      default:
-        x = left
-        y = top + this.random() * (bottom - top)
-    }
-
-    x = Math.min(Math.max(x, this.worldMin + WORLD_PAD), this.worldMax - WORLD_PAD)
-    y = Math.min(Math.max(y, this.worldMin + WORLD_PAD), this.worldMax - WORLD_PAD)
-
-    const heroX = this.player.container.x
-    const heroY = this.player.container.y
-    const offsetX = x - heroX
-    const offsetY = y - heroY
-    const distSq = offsetX * offsetX + offsetY * offsetY
-    if (distSq < MIN_SPAWN_DIST * MIN_SPAWN_DIST) {
-      const length = Math.max(1, Math.sqrt(distSq))
-      x = heroX + (offsetX / length) * MIN_SPAWN_DIST
-      y = heroY + (offsetY / length) * MIN_SPAWN_DIST
-    }
-    out.x = x
-    out.y = y
+    edgeSpawnPoint(
+      this.fittedWorldView(),
+      this.random,
+      this.player.container.x,
+      this.player.container.y,
+      this.worldMin + SPAWN_WORLD_PAD_PX,
+      this.worldMax - SPAWN_WORLD_PAD_PX,
+      out
+    )
   }
 }

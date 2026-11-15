@@ -48,7 +48,7 @@ src/
 │   │   └── RunScene.ts              # Main gameplay loop & systems
 │   ├── entities/                    # Player, enemies, bosses
 │   ├── systems/                     # Combat, spawn director, loot drops
-│   ├── pools/                       # Object pools (enemies, projectiles)
+│   ├── pools/                       # Object pools (enemies, projectiles, corpses)
 │   ├── input/                       # Joystick and keyboard logic
 │   └── util/
 ├── types/                           # Strict TypeScript Definitions

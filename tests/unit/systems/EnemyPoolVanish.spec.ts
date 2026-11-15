@@ -3,7 +3,8 @@ import type * as Phaser from "phaser"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 
 // Feature 015 T016 (research R6; FR-011): a boss phase vanishes every regular enemy with no
-// rewards. `vanishAll` resets alive and dying enemies and calls nothing.
+// rewards. `vanishAll` resets the alive enemies and calls nothing. Feature 034 (contract C4): a
+// killed enemy has no dying state any more; its slot is already free and the pool ignores it.
 
 const ENEMY_STATS = {
   archetypeId: "grunt",
@@ -65,19 +66,21 @@ describe("EnemyPool.vanishAll", () => {
     expect(pool.freeSlots()).toBe(6)
   })
 
-  it("resets a dying enemy too and never runs its death callback", () => {
+  // Feature 034 T004: replaces "resets a dying enemy too and never runs its death callback".
+  // Reason: `die()` no longer takes a callback and there is no dying state (contract C3, C4).
+  it("leaves a killed enemy alone: its slot is already free", () => {
     const pool = makePool()
-    const dyingEnemy = pool.acquire()
-    dyingEnemy?.spawn({ ...ENEMY_STATS })
-    const onDeathComplete = vi.fn()
-    dyingEnemy?.die(onDeathComplete)
-    expect(dyingEnemy?.isDying).toBe(true)
+    const killedEnemy = pool.acquire()
+    if (!killedEnemy) throw new Error("pool empty")
+    killedEnemy.spawn({ ...ENEMY_STATS })
+    killedEnemy.die()
+    const killedReset = vi.spyOn(killedEnemy, "reset")
 
     pool.vanishAll()
 
-    expect(dyingEnemy?.isDying).toBe(false)
-    expect(dyingEnemy?.alive).toBe(false)
-    expect(onDeathComplete).not.toHaveBeenCalled()
+    expect(killedReset).not.toHaveBeenCalled()
+    expect(killedEnemy.alive).toBe(false)
+    expect(pool.freeSlots()).toBe(6)
   })
 
   it("leaves a pool that can spawn again", () => {
@@ -107,18 +110,20 @@ describe("EnemyPool.vanish", () => {
     expect(pool.countAlive()).toBe(1)
   })
 
-  it("resets a dying enemy without running its death callback", () => {
+  // Feature 034 T004: replaces "resets a dying enemy without running its death callback".
+  // Reason: a killed enemy is just not alive now, so vanish ignores it (contract C4).
+  it("ignores a killed enemy", () => {
     const pool = makePool()
-    const dyingEnemy = pool.acquire()
-    if (!dyingEnemy) throw new Error("pool empty")
-    dyingEnemy.spawn({ ...ENEMY_STATS })
-    const onDeathComplete = vi.fn()
-    dyingEnemy.die(onDeathComplete)
+    const killedEnemy = pool.acquire()
+    if (!killedEnemy) throw new Error("pool empty")
+    killedEnemy.spawn({ ...ENEMY_STATS })
+    killedEnemy.die()
+    const killedReset = vi.spyOn(killedEnemy, "reset")
 
-    pool.vanish(dyingEnemy)
+    expect(() => pool.vanish(killedEnemy)).not.toThrow()
 
-    expect(dyingEnemy.isDying).toBe(false)
-    expect(onDeathComplete).not.toHaveBeenCalled()
+    expect(killedReset).not.toHaveBeenCalled()
+    expect(pool.freeSlots()).toBe(6)
   })
 
   it("is a no-op for an enemy that is already gone", () => {

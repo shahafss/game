@@ -136,6 +136,7 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
     | XP gems (`XpGemPool` via `XpSystem`) | 6,000 | 256 | +32 | XP granted at once (see 29) | src/game/scenes/RunScene.ts:568-574, src/game/systems/XpSystem.ts:62-73 |
     | Projectiles (`ProjectilePool`: hero shots, active-skill shots, Arrow Storm arrows) | 3,000 | 128 | +32 | that shot is not fired | src/game/scenes/RunScene.ts:482, src/game/systems/attacks/ProjectileAttack.ts:193-194, src/game/systems/actives/activeHelpers.ts:76-77, src/game/systems/skills/ArrowStorm.ts:252-253 |
     | Gear / stone / scroll / spilled drops (`GearDropSystem`) | 60 | 60 | none | drop not spawned (see 30) | src/game/systems/GearDropSystem.ts:36, 176-180 |
+    | Corpses (`CorpsePool`, view-only death clips; added by 034) | 1,024 | 32 | +32 | the oldest corpse is restarted | src/game/pools/CorpsePool.ts:99-110, src/data/crowd.config.ts:24-28, src/game/scenes/RunScene.ts:487 |
     | Bosses (`BossDirector`) | 5 | 5 | none | boss not spawned | src/game/systems/BossDirector.ts:61, 112-117, 194-195 |
     | Boss / mini-boss chests | 20 | 20 | none | chest not dropped | src/game/systems/BossDirector.ts:62, 119, 155-156, 345-346, 488-489 |
     | Shieldbearer arcs (`ShieldArcPool`, free stack) | 300 | 300 | none | shieldbearer has no arc (visual only) | src/game/pools/ShieldArcPool.ts:34-57, src/data/enemyTypes.config.ts:42 |
@@ -190,6 +191,7 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
 28. `freeSlots() = capacity − countAlive()` counts dying enemies (alive = false, death animation
     playing) as free, and `acquire()` can hand out a dying enemy (see Oddities).
     — src/game/pools/EnemyPool.ts:283-286, src/game/pools/ObjectPool.ts:85-89
+    **Changed by 034:** dying enemies are no longer counted or handed out again; a killed enemy frees its slot at once and its death plays on a separate corpse (cap 1,024, see the pool table).
 29. Gem cap: `GEM_POOL_CAPACITY = 2 × ENEMY_CAP` = 6,000. With the pool full the gem's XP is added
     to the level-up director at once instead (no gem drawn). Gems have no physics body (plain
     sprites moved by hand). — src/data/crowd.config.ts:9, src/game/systems/XpSystem.ts:58-73,
@@ -359,6 +361,7 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
     releases an alive or dying enemy with no callback (no XP, gold, kill or drop) and ignores one
     already gone; `vanishAll()` (= `releaseAll()`) first resets every dying enemy, then releases
     every alive one (boss phase start, teardown). — src/game/pools/EnemyPool.ts:29-127, 288-305
+   **Changed by 034:** there are no dying enemies in the pool any more, so release, `vanish` and `vanishAll` only meet alive enemies; corpses are cleared by `CorpsePool.clearAll`.
 63. `EnemyPool.update(deltaMs, targetX, targetY)` per frame: (1) when separation is on
     (`spacing > 0` and a camera), copy x, y, crowd radius, archetype mass and move speed of every
     alive enemy, in array order, into the crowd buffers (plus hold flags only when
@@ -367,6 +370,7 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
     alive enemy reads the n-th push), the attacker listener when it is attacking, and its shaman /
     bomber step; every alive or dying enemy gets `enemy.update(deltaMs)`. Without separation the
     push is (0, 0). — src/game/pools/EnemyPool.ts:134-220
+   **Changed by 034:** only alive enemies get `enemy.update`; corpses tick in `CorpsePool.update` (hit flash countdown).
 64. `ProjectilePool` wraps `ObjectPool<Projectile>` (label "ProjectilePool") and one Arcade group.
     The arrow frame's sizes (`realWidth`, `realHeight`, `cutWidth`, `cutHeight` of `ARROW_FRAME`
     in the effects atlas) and one `SkillFrameSizes` are read once and shared by every projectile.
@@ -629,6 +633,7 @@ ran out, before release). — src/game/pools/EnemyPool.ts:79-102, src/game/pools
    as free".
    — src/game/pools/ObjectPool.ts:85-89, src/game/entities/Enemy.ts:310-358, 591-617, 668-669,
    tests/unit/pools/EnemyPool.spec.ts:429
+   **Changed by 034:** fixed; the death clip plays on a view-only corpse from the new corpse pool, and the stale `animationcomplete` listener is gone.
 2. **`fps.target: 120` turns Phaser's panic clamp into slow motion on 60 Hz screens.** For 120 frames
    after the loop starts, after every window focus and after every return to a hidden tab, and
    for as long as the window is unfocused, the delta is clamped to 8.333 ms; on a 60 Hz display

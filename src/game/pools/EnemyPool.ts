@@ -105,24 +105,20 @@ export class EnemyPool {
     return this.pool.acquire()
   }
 
+  /**
+   * Releases an alive enemy (reset and free). A killed enemy is ignored: `Enemy.die()` already
+   * freed its slot and hid it, and its death clip plays on a corpse (feature 034, contract C4).
+   */
   release(enemy: Enemy): void {
-    if (enemy.isDying) {
-      // Enemy.die() already set alive=false, so ObjectPool.release() would bail
-      // on its !alive guard without ever calling reset(). Call reset() directly
-      // instead — it clears isDying, cancels the anim listener, and hides the
-      // sprite so the instance is visually gone and available for re-acquire.
-      enemy.reset()
-      return
-    }
     this.pool.release(enemy)
   }
 
   /**
-   * Releases one enemy, alive or dying, with no callback: no XP, gold, kill or drop (the bomber
-   * after its blast). An enemy that is already gone is ignored.
+   * Releases one alive enemy with no callback: no XP, gold, kill or drop (the bomber after its
+   * blast). An enemy that is already gone is ignored.
    */
   vanish(enemy: Enemy): void {
-    if (!enemy.alive && !enemy.isDying) return
+    if (!enemy.alive) return
     this.release(enemy)
   }
 
@@ -176,25 +172,23 @@ export class EnemyPool {
     let pushIndex = 0
     for (let i = 0; i < all.length; i++) {
       const enemy = all[i]
-      if (!enemy.alive && !enemy.isDying) continue
-      if (enemy.alive) {
-        if (separate) {
-          enemy.trackTarget(
-            targetX,
-            targetY,
-            crowd.outX[pushIndex],
-            crowd.outY[pushIndex],
-            deltaMs / 1000,
-            crowd.hold[pushIndex] === 1
-          )
-          pushIndex++
-        } else {
-          enemy.trackTarget(targetX, targetY, 0, 0, deltaMs / 1000)
-        }
-        if (this.attackerListener !== null && enemy.isAttacking) this.attackerListener(enemy)
-        this.stepAbilities(enemy, deltaMs, targetX, targetY)
-        if (timings !== null && enemy.isHolding) holding++
+      if (!enemy.alive) continue
+      if (separate) {
+        enemy.trackTarget(
+          targetX,
+          targetY,
+          crowd.outX[pushIndex],
+          crowd.outY[pushIndex],
+          deltaMs / 1000,
+          crowd.hold[pushIndex] === 1
+        )
+        pushIndex++
+      } else {
+        enemy.trackTarget(targetX, targetY, 0, 0, deltaMs / 1000)
       }
+      if (this.attackerListener !== null && enemy.isAttacking) this.attackerListener(enemy)
+      this.stepAbilities(enemy, deltaMs, targetX, targetY)
+      if (timings !== null && enemy.isHolding) holding++
       enemy.update(deltaMs)
     }
     if (timings !== null) {
@@ -227,7 +221,7 @@ export class EnemyPool {
    * An enemy `resolveMove` moved (it pressed into an obstacle) gets the lost part of its step back
    * as motion along the edge (`steerAroundObstacles`, research R14), towards the side nearer the
    * hero `(heroX, heroY)` and then the side it kept (`Enemy.steerSide`); out of contact the side is
-   * reset. Dying enemies are left alone. Allocates nothing.
+   * reset. Killed and released enemies are left alone. Allocates nothing.
    */
   resolveObstacles(field: ObstacleField, heroX: number, heroY: number): void {
     const all = this.pool.all
@@ -235,7 +229,7 @@ export class EnemyPool {
     const steered = this.steerScratch
     for (let i = 0; i < all.length; i++) {
       const enemy = all[i]
-      if (!enemy.alive || enemy.isDying) continue
+      if (!enemy.alive) continue
       const sprite = enemy.sprite
       const wantedX = sprite.x
       const wantedY = sprite.y
@@ -286,17 +280,11 @@ export class EnemyPool {
   }
 
   /**
-   * Feature 015 (research R6; FR-011): a boss phase vanishes every regular enemy, alive or dying,
-   * with no callbacks: no XP, gold, kill, drop or chest.
+   * Feature 015 (research R6; FR-011): a boss phase vanishes every alive regular enemy with no
+   * callbacks: no XP, gold, kill, drop or chest. Killed enemies are already hidden and free; their
+   * corpses are cleared by the scene (feature 034).
    */
   vanishAll(): void {
-    // ObjectPool.releaseAll() skips items where alive=false, which includes
-    // dying enemies. Flush them first so their deathCleanup listeners and
-    // visible sprites are properly cleared before scene teardown.
-    const all = this.pool.all
-    for (let i = 0; i < all.length; i++) {
-      if (all[i].isDying) all[i].reset()
-    }
     this.pool.releaseAll()
   }
 

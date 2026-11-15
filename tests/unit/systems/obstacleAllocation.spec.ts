@@ -83,7 +83,6 @@ describe("obstacle hot paths create nothing (feature 021)", () => {
     })
     const enemy = {
       alive: true,
-      isDying: false,
       bodyRadius: 14,
       resolvedX: rock.x,
       resolvedY: rock.y,

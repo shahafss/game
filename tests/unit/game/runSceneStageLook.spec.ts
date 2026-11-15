@@ -322,6 +322,7 @@ const createUpdateProbeState = (move: ReturnType<typeof vi.fn>) => ({
   arena: { constrain: vi.fn() },
   bossDir: { allBosses: [], update: vi.fn() },
   enemies: { update: vi.fn() },
+  corpses: { update: vi.fn() }, // feature 034
   bolts: { update: vi.fn() },
   abilities: { update: vi.fn() },
   projectiles: { update: vi.fn() },

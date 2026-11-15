@@ -68,6 +68,7 @@ type DeathProbe = {
   arena: { constrain: Stub }
   bossDir: { allBosses: unknown[]; update: Stub }
   enemies: { update: Stub }
+  corpses: { update: Stub } // feature 034
   bolts: { update: Stub }
   abilities: { update: Stub }
   projectiles: { update: Stub }
@@ -136,6 +137,7 @@ const buildProbe = (hp = 100): DeathProbe => {
     arena: { constrain: vi.fn() },
     bossDir: { allBosses: [], update: vi.fn() },
     enemies: { update: vi.fn() },
+    corpses: { update: vi.fn() }, // feature 034: the death clips tick with the enemies
     bolts: { update: vi.fn() },
     abilities: { update: vi.fn() },
     projectiles: { update: vi.fn() },
@@ -173,6 +175,7 @@ const buildProbe = (hp = 100): DeathProbe => {
 /** The systems an alive frame ticks (everything but the hero). */
 const systemTicks = (scene: DeathProbe): Stub[] => [
   scene.enemies.update,
+  scene.corpses.update,
   scene.bolts.update,
   scene.abilities.update,
   scene.projectiles.update,

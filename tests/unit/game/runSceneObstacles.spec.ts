@@ -291,7 +291,6 @@ describe("RunScene.resolveObstaclesAfterStep", () => {
       }
       return {
         alive: true,
-        isDying: false,
         bodyRadius: 14,
         resolvedX: x,
         resolvedY: y,
@@ -419,6 +418,7 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     arena: { constrain: vi.fn() },
     bossDir: { allBosses: [], update: vi.fn() },
     enemies: { update: vi.fn() },
+    corpses: { update: vi.fn() }, // feature 034
     bolts: { update: vi.fn() },
     abilities: { update: vi.fn() },
     projectiles: { update: vi.fn() },
@@ -450,6 +450,7 @@ describe("RunScene.handleBossStart with obstacles", () => {
     const spawned: Point[] = []
     const probe = createProbe({
       enemies: { vanishAll: vi.fn() },
+      corpses: { clearAll: vi.fn() }, // feature 034
       bolts: { clearAll: vi.fn() },
       abilities: { clear: vi.fn() },
       player: { getWorldPosition: () => ({ x: 20, y: 10 }) },
