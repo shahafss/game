@@ -7,6 +7,7 @@ import type { StageId } from "@/types/ids"
 import type { DebugSpeed, Difficulty } from "@/types/stages"
 import { DEBUG_SPEEDS } from "@/data/stageClock.rules"
 import { EnemyPool } from "@/game/pools/EnemyPool"
+import { CorpsePool } from "@/game/pools/CorpsePool"
 import { ShieldArcPool } from "@/game/pools/ShieldArcPool"
 import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
 import { HitSparkSystem } from "@/game/systems/HitSparkSystem"
@@ -207,6 +208,9 @@ export class RunScene extends Phaser.Scene {
   private stageLook: StageLookSystem | null = null
 
   private enemies!: EnemyPool
+  // Feature 034: the view-only corpses that play the killed enemies' death clips. Built in create();
+  // shutdown() calls it as `corpses?.` because create() may not have run.
+  private corpses!: CorpsePool
   // Feature 016: the shieldbearer arc images (their display objects die with the scene).
   private shieldArcs!: ShieldArcPool
   // Feature 016: shaman bolts, and bomber blasts / splitter copies.
@@ -480,6 +484,7 @@ export class RunScene extends Phaser.Scene {
       this.shieldArcs,
       ENEMY_POOL_INITIAL
     )
+    this.corpses = new CorpsePool(this)
     this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY, PROJECTILE_POOL_INITIAL)
     this.damageNumbers = new DamageNumberSystem(this)
     this.bolts = new EnemyBoltSystem(this, (damage) => this.damageHeroRaw(damage))
@@ -1030,8 +1035,9 @@ export class RunScene extends Phaser.Scene {
         const allEnemies = this.enemies.all
         for (let i = 0; i < allEnemies.length; i++) {
           const enemy = allEnemies[i]
-          if (enemy.alive || enemy.isDying) this.enemies.release(enemy)
+          if (enemy.alive) this.enemies.release(enemy)
         }
+        this.corpses.clearAll()
         this.bossDir.releaseBosses()
         this.handleVictory()
       })
@@ -1224,6 +1230,8 @@ export class RunScene extends Phaser.Scene {
 
     const playerPos = this.player.getWorldPosition()
     this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
+    // Feature 034: the death clips' hit flash ticks where the enemies tick (frozen while the hero dies).
+    this.corpses.update(effectiveDelta)
     // The bolts and the ability system take the same (capped) frame delta as the other systems;
     // a bolt's hit is checked at the end of each step.
     this.bolts.update(effectiveDelta, playerPos.x, playerPos.y)
@@ -1682,11 +1690,10 @@ export class RunScene extends Phaser.Scene {
     }
     // A splitter spawns no gem: it reports no XP either.
     phaserBridge.emit("run:enemy-killed", { x, y, xp: enemy.archetypeId === "splitter" ? 0 : xp })
-    // Physics body is disabled immediately inside die(); pool release is deferred
-    // until the death animation completes so the sprite finishes playing.
-    enemy.die(() => {
-      if (this.isActive) this.enemies.release(enemy)
-    })
+    // Feature 034 (research R1, R2): the death clip plays on a corpse with the enemy's look; die()
+    // then frees the enemy's slot at once, so the next spawn takes the same slot as before.
+    this.corpses.spawnFrom(enemy)
+    enemy.die()
   }
 
   /**
@@ -1722,6 +1729,7 @@ export class RunScene extends Phaser.Scene {
    */
   private handleBossStart(bossIndex: 1 | 2 | 3): void {
     this.enemies.vanishAll()
+    this.corpses.clearAll()
     // The field clears: bolts in flight and pending splits do not carry into the arena fight.
     this.bolts.clearAll()
     this.abilities.clear()
@@ -2325,6 +2333,7 @@ export class RunScene extends Phaser.Scene {
     // Release every object pool — returns all active entities to the inactive
     // state so sprites are hidden and physics bodies are disabled.
     this.enemies?.releaseAll()
+    this.corpses?.clearAll()
     this.bolts?.clearAll()
     this.abilities?.clear()
     this.projectiles?.releaseAll()

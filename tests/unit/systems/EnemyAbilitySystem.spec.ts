@@ -4,6 +4,8 @@ import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { EnemySpawnOptions } from "@/game/entities/Enemy"
 import { scaleEnemyStats } from "@/data/enemies.config"
+import { SPAWN_WORLD_PAD_PX } from "@/data/spawnPoints.rules"
+import { WORLD_MAX_PX, WORLD_MIN_PX } from "@/data/world.config"
 import { SPLITTER_COPY_OFFSETS, splitShare } from "@/data/enemyBehaviour.rules"
 import {
   BLAST_RING_POOL_SIZE,
@@ -157,6 +159,38 @@ describe("EnemyAbilitySystem split queue", () => {
     }
     expect(spawned.map((options) => options.xpValue)).toEqual([1, 1, 3])
     expect(spawned.map((options) => options.goldValue)).toEqual([2, 2, 2])
+  })
+
+  // Feature 034 T016 (research R6; contract C6): copies start inside the spawn area (the world
+  // inset by 48 px); a copy that was inside keeps exactly today's position.
+  it("spawns the copies of a split in the middle of the map at exactly the fixed offsets", () => {
+    const { system, spawned } = makeSystem()
+    system.queueSplit(100, 200, 1001, 5, 6)
+    system.update(16, STAGE_TIME_MS, STAGE_NUMBER)
+    for (let index = 0; index < SPLITTER_COPIES; index++) {
+      expect(spawned[index].x).toBe(100 + SPLITTER_COPY_OFFSETS[index].x)
+      expect(spawned[index].y).toBe(200 + SPLITTER_COPY_OFFSETS[index].y)
+    }
+  })
+
+  it("keeps the copies of a split near a border inside the spawn area", () => {
+    const limit = WORLD_MAX_PX - SPAWN_WORLD_PAD_PX
+    const deaths = [
+      [WORLD_MAX_PX - 10, WORLD_MIN_PX + 10],
+      [WORLD_MIN_PX + 10, WORLD_MAX_PX - 10],
+      [0, WORLD_MAX_PX - 5],
+      [WORLD_MIN_PX + 5, 0],
+    ]
+    for (const [deathX, deathY] of deaths) {
+      const { system, spawned } = makeSystem()
+      system.queueSplit(deathX, deathY, 1001, 5, 6)
+      system.update(16, STAGE_TIME_MS, STAGE_NUMBER)
+      expect(spawned).toHaveLength(SPLITTER_COPIES)
+      for (const options of spawned) {
+        expect(Math.abs(options.x)).toBeLessThanOrEqual(limit)
+        expect(Math.abs(options.y)).toBeLessThanOrEqual(limit)
+      }
+    }
   })
 
   it("processes the queue once", () => {

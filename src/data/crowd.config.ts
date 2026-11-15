@@ -18,6 +18,15 @@ export const PROJECTILE_POOL_INITIAL = 128
 /** Items a pool adds when it has no free item and is below its capacity (feature 029, R2). */
 export const POOL_GROWTH_CHUNK = 32
 /**
+ * Feature 034 (research R2, R3): a killed enemy's death clip plays on a view-only corpse sprite
+ * from its own pool. Most death clips playing at once; at the cap the oldest ends early.
+ */
+export const CORPSE_CAP = 1_024
+/** Corpses built at scene create; growth uses `POOL_GROWTH_CHUNK` (feature 034, R3). */
+export const CORPSE_POOL_INITIAL = 32
+/** Draw depth of a corpse: just under live enemies at 6, above chests and ground pieces at 5. */
+export const CORPSE_DEPTH = 5.9
+/**
  * Personal space of an enemy as a share of the two bodies' radii added (FR-024): 0 = overlap as
  * before, 1 = full body distance. Play-test range 0.25..0.5.
  */

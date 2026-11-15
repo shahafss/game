@@ -417,6 +417,47 @@ describe("RunScene cmd:debug-spawn-loot material wiring", () => {
   })
 })
 
+// Feature 034 T006 (research R1, R2; FR-009): the DEV victory releases the alive enemies only (a
+// killed enemy's slot is already free) and removes every playing corpse.
+describe("RunScene cmd:debug-trigger-victory wiring", () => {
+  type VictoryProbe = WiringProbe & {
+    enemies: { all: Array<{ alive: boolean }>; release: ReturnType<typeof vi.fn> }
+    corpses: { clearAll: ReturnType<typeof vi.fn> }
+    bossDir: { releaseBosses: ReturnType<typeof vi.fn> }
+    handleVictory: ReturnType<typeof vi.fn>
+  }
+
+  const createVictoryProbe = (): VictoryProbe => {
+    const scene = createProbe() as VictoryProbe
+    scene.enemies = { all: [{ alive: true }, { alive: false }, { alive: true }], release: vi.fn() }
+    scene.corpses = { clearAll: vi.fn() }
+    scene.bossDir = { releaseBosses: vi.fn() }
+    scene.handleVictory = vi.fn()
+    return scene
+  }
+
+  it("releases only the alive enemies, clears the corpses and wins the run (DEV)", () => {
+    vi.stubEnv("DEV", true)
+    const scene = createVictoryProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:debug-trigger-victory", {})
+
+    const [first, killed, third] = scene.enemies.all
+    expect(scene.enemies.release).toHaveBeenCalledTimes(2)
+    expect(scene.enemies.release).toHaveBeenCalledWith(first)
+    expect(scene.enemies.release).toHaveBeenCalledWith(third)
+    expect(scene.enemies.release).not.toHaveBeenCalledWith(killed)
+    expect(scene.corpses.clearAll).toHaveBeenCalledTimes(1)
+    expect(scene.bossDir.releaseBosses).toHaveBeenCalledTimes(1)
+    expect(scene.handleVictory).toHaveBeenCalledTimes(1)
+    expect(scene.corpses.clearAll.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.handleVictory.mock.invocationCallOrder[0]
+    )
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
 // Feature 033 (research R1): the pause menu's confirmed Surrender (cmd:end-run) ends the run as a
 // surrender, not as a death.
 describe("RunScene cmd:end-run wiring", () => {

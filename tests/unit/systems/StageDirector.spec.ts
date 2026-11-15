@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname } from "node:path"
 import { describe, it, expect, vi } from "vitest"
 import type * as Phaser from "phaser"
 import { StageDirector } from "@/game/systems/StageDirector"
@@ -17,6 +20,7 @@ import { scaleEnemyStats } from "@/data/enemies.config"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
 import { RING_RADIUS_PX, RUSH_SPACING_PX, SWARM_RADIUS_PX } from "@/data/eventShapes.rules"
+import { SPAWN_WORLD_PAD_PX } from "@/data/spawnPoints.rules"
 import { fitViewInsideWorld } from "@/data/spawnView.rules"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
@@ -68,6 +72,8 @@ interface MakeOpts extends Partial<StageDirectorOptions> {
   aliveRef?: { current: number }
   capacity?: number
   countAcquired?: boolean
+  /** Hero position (default 0, 0); the camera view stays where the test puts it. */
+  hero?: { x: number; y: number }
   /** Fire the timeline events; by default they are consumed so the tests see the regular stream. */
   withEvents?: boolean
 }
@@ -88,7 +94,7 @@ const makeDirector = (opts: MakeOpts = {}) => {
   const director = new StageDirector(
     scene as unknown as Phaser.Scene,
     pool as unknown as EnemyPool,
-    { container: { x: 0, y: 0 } } as unknown as Player,
+    { container: { x: opts.hero?.x ?? 0, y: opts.hero?.y ?? 0 } } as unknown as Player,
     {
       worldMin: -1000,
       worldMax: 1000,
@@ -1210,4 +1216,239 @@ describe("StageDirector - feature override", () => {
     expect(director.forcedEntryCount).toBe(2)
     expect(spawnsOf(pool)[0].archetypeId).toBe("grunt")
   })
+})
+
+// Feature 034 T012 (research R7; SC-002): the spawn sequence of today's code, pinned before the
+// spawn clamp. Fixed seed, hero at (0, 0) in the middle of the map, stages 1 and 50, normal and
+// hard: (1) the regular stream up to the first boss minute, (2) every timeline event fired on its
+// own. Each record is [stage time ms, archetype, x, y] (an event record also keeps the shared
+// charge heading of a rush); the fixture stores the count, a digest of all records and the first
+// records, which is enough to see what moved. The committed test only compares; regenerate with
+// UPDATE_FIXTURE=1 on the code you want to pin. Regenerating now needs code that clamps: the bounds
+// check in `harvest` fails on pre-034 code.
+describe("StageDirector - spawn sequence fixture (feature 034)", () => {
+  const FIXTURE_PATH = "tests/unit/systems/fixtures/stageDirectorSpawns034.json"
+  const HEAD_RECORDS = 200
+  const EVENT_HEAD_RECORDS = 3
+  const RUNS = [
+    { stage: 1, difficulty: "normal" },
+    { stage: 1, difficulty: "hard" },
+    { stage: 50, difficulty: "normal" },
+    { stage: 50, difficulty: "hard" },
+  ] as const
+
+  type SpawnRecord = (string | number)[]
+  interface Summary {
+    count: number
+    digest: string
+    head: SpawnRecord[]
+  }
+  type PoolStub = ReturnType<typeof makeDirector>["pool"]
+
+  const summarise = (records: SpawnRecord[], headLength: number): Summary => ({
+    count: records.length,
+    digest: createHash("sha1").update(JSON.stringify(records)).digest("hex"),
+    head: records.slice(0, headLength),
+  })
+
+  // A coordinate outside the spawn area or on its margin is recorded as "out": the old rush and
+  // swarm shapes did start enemies outside the map (spec FR-001), and the clamp rightly moves
+  // those onto the margin. Every coordinate strictly inside must stay bit for bit the same (FR-004).
+  // The test director's world is -1000..1000 (see makeDirector).
+  const FIXTURE_WORLD_MAX_PX = 1_000
+  const SPAWN_LIMIT = FIXTURE_WORLD_MAX_PX - SPAWN_WORLD_PAD_PX
+  const insideOrMarked = (value: number): number | string =>
+    Math.abs(value) < SPAWN_LIMIT ? value : "out"
+
+  /** The spawns made since `from` (an index into the acquire results), tagged with the stage time. */
+  const harvest = (
+    pool: PoolStub,
+    from: number,
+    stageTimeMs: number,
+    records: SpawnRecord[]
+  ): number => {
+    const results = pool.acquire.mock.results
+    for (let index = from; index < results.length; index++) {
+      const enemy = results[index].value
+      if (enemy === null) continue
+      const options = enemy.spawn.mock.calls[0][0]
+      expect(Math.abs(options.x)).toBeLessThanOrEqual(SPAWN_LIMIT)
+      expect(Math.abs(options.y)).toBeLessThanOrEqual(SPAWN_LIMIT)
+      const record: SpawnRecord = [
+        stageTimeMs,
+        options.archetypeId,
+        insideOrMarked(options.x),
+        insideOrMarked(options.y),
+      ]
+      const charge = enemy.startCharge.mock.calls[0]
+      if (charge) record.push(charge[0], charge[1])
+      records.push(record)
+    }
+    return results.length
+  }
+
+  const recordStream = (stage: number, difficulty: "normal" | "hard"): Summary => {
+    const { director, pool } = makeDirector({ stageNumber: stage, difficulty })
+    const records: SpawnRecord[] = []
+    let harvested = 0
+    const endMs = bossTimesMs(stage)[0] - FRAME_MS
+    for (let elapsed = 0; elapsed < endMs; elapsed += FRAME_MS) {
+      director.update(Math.min(FRAME_MS, endMs - elapsed))
+      harvested = harvest(pool, harvested, director.stageTimeMs, records)
+    }
+    return summarise(records, HEAD_RECORDS)
+  }
+
+  const recordEvents = (stage: number, difficulty: "normal" | "hard") =>
+    stageTimeline(stage, difficulty).map((event, eventIndex) => {
+      const startMs = event.startMs
+      const { director, pool } = makeDirector({
+        stageNumber: stage,
+        difficulty,
+        initialState: {
+          stageTimeMs: startMs - 8,
+          spawnedRegular: scheduledSpawnsBy(stage, difficulty, startMs + FRAME_MS),
+          firedEventCount: eventIndex,
+        },
+      })
+      director.update(FRAME_MS)
+      const records: SpawnRecord[] = []
+      harvest(pool, 0, director.stageTimeMs, records)
+      return { kind: event.kind, startMs, ...summarise(records, EVENT_HEAD_RECORDS) }
+    })
+
+  const recordAll = () => {
+    const runs: Record<string, { stream: Summary; events: ReturnType<typeof recordEvents> }> = {}
+    for (const { stage, difficulty } of RUNS) {
+      runs[`stage${stage}-${difficulty}`] = {
+        stream: recordStream(stage, difficulty),
+        events: recordEvents(stage, difficulty),
+      }
+    }
+    return runs
+  }
+
+  it("matches the spawn sequence recorded before the spawn clamp", () => {
+    const recorded = recordAll()
+    if (process.env.UPDATE_FIXTURE) {
+      if (!existsSync(dirname(FIXTURE_PATH))) mkdirSync(dirname(FIXTURE_PATH), { recursive: true })
+      writeFileSync(FIXTURE_PATH, JSON.stringify(recorded))
+    }
+    const pinned = JSON.parse(readFileSync(FIXTURE_PATH, "utf8"))
+    for (const name of Object.keys(pinned)) {
+      expect(recorded[name].stream, `${name} stream`).toEqual(pinned[name].stream)
+      expect(recorded[name].events, `${name} events`).toEqual(pinned[name].events)
+    }
+    expect(Object.keys(recorded)).toEqual(Object.keys(pinned))
+    expect(recorded["stage1-normal"].stream.count).toBeGreaterThan(200)
+  })
+})
+
+// Feature 034 T013 (research R7; FR-001..FR-003): with the hero 100 px from the borders (at each
+// corner and each edge midpoint) and the camera view centred on him, no spawn kind may start an
+// enemy outside the spawn area. The push-out to 220 px from the hero only leaves the map when the
+// hero is between about 48 and 268 px from a border, so 100 px exercises it.
+describe("StageDirector - spawns near the map border (feature 034)", () => {
+  const WORLD_MIN = -1_000
+  const WORLD_MAX = 1_000
+  const SPAWN_MIN = WORLD_MIN + 48
+  const SPAWN_MAX = WORLD_MAX - 48
+  const NEAR = 900
+  const HEROES = [
+    { name: "top-left corner", x: -NEAR, y: -NEAR },
+    { name: "top-right corner", x: NEAR, y: -NEAR },
+    { name: "bottom-left corner", x: -NEAR, y: NEAR },
+    { name: "bottom-right corner", x: NEAR, y: NEAR },
+    { name: "top edge", x: 0, y: -NEAR },
+    { name: "bottom edge", x: 0, y: NEAR },
+    { name: "left edge", x: -NEAR, y: 0 },
+    { name: "right edge", x: NEAR, y: 0 },
+  ]
+  const timeline = stageTimeline(1, "normal")
+  type SpawnPoint = { x: number; y: number }
+
+  const centreView = (scene: ReturnType<typeof makeDirector>["scene"], hero: SpawnPoint) => {
+    Object.assign(scene.cameras.main.worldView, {
+      x: hero.x - 400,
+      y: hero.y - 300,
+      left: hero.x - 400,
+      right: hero.x + 400,
+      top: hero.y - 300,
+      bottom: hero.y + 300,
+    })
+  }
+
+  const spawnPointsOf = (pool: ReturnType<typeof makeDirector>["pool"]): SpawnPoint[] =>
+    pool.acquire.mock.results
+      .filter((result) => result.value !== null)
+      .map((result) => result.value.spawn.mock.calls[0][0] as SpawnPoint)
+
+  const expectInsideSpawnArea = (points: SpawnPoint[]) => {
+    expect(points.length).toBeGreaterThan(0)
+    for (const point of points) {
+      expect(point.x).toBeGreaterThanOrEqual(SPAWN_MIN)
+      expect(point.x).toBeLessThanOrEqual(SPAWN_MAX)
+      expect(point.y).toBeGreaterThanOrEqual(SPAWN_MIN)
+      expect(point.y).toBeLessThanOrEqual(SPAWN_MAX)
+    }
+  }
+
+  /** Fires only the first event of `kind`, one frame before it is due. */
+  const fireEvent = (kind: string, hero: SpawnPoint) => {
+    const eventIndex = timeline.findIndex((event) => event.kind === kind)
+    const startMs = timeline[eventIndex].startMs
+    const made = makeDirector({
+      hero,
+      initialState: {
+        stageTimeMs: startMs - 8,
+        spawnedRegular: scheduledSpawnsBy(1, "normal", startMs + FRAME_MS),
+        firedEventCount: eventIndex,
+      },
+    })
+    centreView(made.scene, hero)
+    made.director.update(FRAME_MS)
+    return made
+  }
+
+  for (const hero of HEROES) {
+    describe(`hero at the ${hero.name}`, () => {
+      it("keeps the regular stream inside the spawn area", () => {
+        const { director, pool, scene } = makeDirector({ hero })
+        centreView(scene, hero)
+        runFor(director, 20_000)
+        expectInsideSpawnArea(spawnPointsOf(pool))
+      })
+
+      it("keeps a swarmer group inside the spawn area", () => {
+        const { director, pool, scene } = makeDirector({ hero })
+        centreView(scene, hero)
+        director.setOverride("swarmer")
+        runFor(director, 20_000)
+        expectInsideSpawnArea(spawnPointsOf(pool))
+      })
+
+      it("keeps a mini-boss inside the spawn area", () => {
+        expectInsideSpawnArea(spawnPointsOf(fireEvent("miniBoss", hero).pool))
+      })
+
+      it("keeps a rush inside the spawn area", () => {
+        expectInsideSpawnArea(spawnPointsOf(fireEvent("rush", hero).pool))
+      })
+
+      it("keeps a swarm inside the spawn area", () => {
+        expectInsideSpawnArea(spawnPointsOf(fireEvent("swarm", hero).pool))
+      })
+
+      it("keeps a ring inside the spawn area", () => {
+        expectInsideSpawnArea(spawnPointsOf(fireEvent("ring", hero).pool))
+      })
+
+      it("keeps DEV spawns inside the spawn area", () => {
+        const { director, pool, scene } = makeDirector({ hero })
+        centreView(scene, hero)
+        director.spawnDebugType("grunt", 200)
+        expectInsideSpawnArea(spawnPointsOf(pool))
+      })
+    })
+  }
 })

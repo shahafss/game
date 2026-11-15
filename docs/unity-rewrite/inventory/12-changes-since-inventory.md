@@ -10,6 +10,14 @@ Entry numbers in the form "06 #6" point to the Oddities list of that area file.
 
 ## Entries
 
+### 034 Spawns and dying enemies
+
+Affects: 03-enemies, 10-performance-limits.
+
+- 03 #12 and the edge case "Spawn points outside the world": every enemy starts at least 48 px inside the map. Rush lines, swarm clusters, splitter copies and the 220 px push-out of edge spawns get the same 48 px clamp as edge and ring spawns; the clamp is applied after the push-out, so it wins over the 220 px distance. Shape rules and the order of random draws are unchanged; the rush heading comes from the line middle after the clamp (equal to before when nothing was clamped). Behaviours 31, 33 and 35 change accordingly (36, swarmer groups, was already clamped).
+- 03 #1, 10 #1 and 10 behaviour 28: a killed enemy frees its pool slot at once, as before, and its 1,000 ms death clip plays to the end as a separate view-only corpse (architecture D24). A new spawn can no longer cut a death short, and the stale `animationcomplete` listener (double release) is gone. Corpses have a fixed cap with "remove the oldest"; a boss start, the DEV trigger victory and run teardown remove them. Which spawns happen or are dropped near the 3,000 cap is unchanged. Behaviour 107 changes accordingly, and so do the other dying-enemy items: in 03 behaviours 85, 89, 108, 109 and 110 and the kill order; in 10 the pool release/vanish and pool update items. Corpses freeze with the scene during the hero's death phase, as dying enemies did; the Unity plan (architecture 4.1) lets them finish on real time. Corpse cap: 1,024 in the browser, 4,096 in the Unity plan (architecture section on pools). A bomber killed mid-priming-flash now falls in its base tint. A frozen enemy killed during its 80 ms hit flash now shows the remaining red flash (at most 80 ms) on its corpse; before, the freeze cleanup wiped it at once.
+- Rules pack: changed (`eventShapes.rules.ts` clamps rush and swarm points; the edge spawn point moves from the stage director into the new pure `spawnPoints.rules.ts`). The spawn draw order and counts are unchanged.
+
 ### 033 Run end and run screens
 
 Affects: 01-run-loop, 06-in-run-ui, 08-server-contract, 09-state-persistence.

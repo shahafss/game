@@ -1,4 +1,5 @@
 import type { Rng } from "@/data/rng"
+import { clampToSpawnArea } from "@/data/spawnPoints.rules"
 
 // Feature 015 T022 (research R4 "Shapes"; FR-018..FR-020): where the enemies of a timeline event
 // appear. Pure rules (Principle IX): each function writes into caller-allocated buffers, draws a
@@ -26,9 +27,6 @@ export interface ViewRect {
   bottom: number
 }
 
-const clamp = (value: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, value))
-
 /** `count` points evenly spaced on a circle around the hero, clamped to the world. No rng. */
 export const ringPositions = (
   count: number,
@@ -41,15 +39,24 @@ export const ringPositions = (
 ): void => {
   const step = (2 * Math.PI) / count
   for (let index = 0; index < count; index++) {
-    outX[index] = clamp(heroX + Math.cos(index * step) * RING_RADIUS_PX, worldMin, worldMax)
-    outY[index] = clamp(heroY + Math.sin(index * step) * RING_RADIUS_PX, worldMin, worldMax)
+    outX[index] = clampToSpawnArea(
+      heroX + Math.cos(index * step) * RING_RADIUS_PX,
+      worldMin,
+      worldMax
+    )
+    outY[index] = clampToSpawnArea(
+      heroY + Math.sin(index * step) * RING_RADIUS_PX,
+      worldMin,
+      worldMax
+    )
   }
 }
 
 /**
  * A line of `count` points RUSH_SPACING_PX apart along one side of the view, just outside it.
- * `heading` gets the unit vector from the middle of the line to the hero. Draws 2 values: the
- * side and the shift along it.
+ * Each point is clamped to `[minCoordinate, maxCoordinate]` per axis (feature 034). `heading` gets
+ * the unit vector from the middle of the line, clamped the same way, to the hero. Draws 2 values:
+ * the side and the shift along it.
  */
 export const rushPositions = (
   count: number,
@@ -59,7 +66,9 @@ export const rushPositions = (
   rng: Rng,
   outX: Float32Array,
   outY: Float32Array,
-  heading: { x: number; y: number }
+  heading: { x: number; y: number },
+  minCoordinate: number,
+  maxCoordinate: number
 ): void => {
   const side = Math.floor(rng() * SIDE_COUNT)
   const shift = rng() - 0.5
@@ -78,11 +87,11 @@ export const rushPositions = (
   const firstAlong = middleAlong - ((count - 1) / 2) * RUSH_SPACING_PX
   for (let index = 0; index < count; index++) {
     const along = firstAlong + index * RUSH_SPACING_PX
-    outX[index] = horizontal ? along : fixed
-    outY[index] = horizontal ? fixed : along
+    outX[index] = clampToSpawnArea(horizontal ? along : fixed, minCoordinate, maxCoordinate)
+    outY[index] = clampToSpawnArea(horizontal ? fixed : along, minCoordinate, maxCoordinate)
   }
-  const middleX = horizontal ? middleAlong : fixed
-  const middleY = horizontal ? fixed : middleAlong
+  const middleX = clampToSpawnArea(horizontal ? middleAlong : fixed, minCoordinate, maxCoordinate)
+  const middleY = clampToSpawnArea(horizontal ? fixed : middleAlong, minCoordinate, maxCoordinate)
   const towardsX = heroX - middleX
   const towardsY = heroY - middleY
   const length = Math.hypot(towardsX, towardsY)
@@ -92,15 +101,18 @@ export const rushPositions = (
 
 /**
  * `count` points in a disc of SWARM_RADIUS_PX whose centre lies outside one view edge (a sunflower
- * pattern, so the spread needs no draw per point). Draws 3 values: the side, the shift along it
- * and the pattern's rotation.
+ * pattern, so the spread needs no draw per point). Each point is clamped to
+ * `[minCoordinate, maxCoordinate]` per axis (feature 034). Draws 3 values: the side, the shift
+ * along it and the pattern's rotation.
  */
 export const swarmPositions = (
   count: number,
   view: ViewRect,
   rng: Rng,
   outX: Float32Array,
-  outY: Float32Array
+  outY: Float32Array,
+  minCoordinate: number,
+  maxCoordinate: number
 ): void => {
   const side = Math.floor(rng() * SIDE_COUNT)
   const shift = rng() - 0.5
@@ -122,7 +134,7 @@ export const swarmPositions = (
   for (let index = 0; index < count; index++) {
     const radius = SWARM_RADIUS_PX * Math.sqrt((index + 0.5) / count)
     const angle = rotation + index * GOLDEN_ANGLE
-    outX[index] = centreX + Math.cos(angle) * radius
-    outY[index] = centreY + Math.sin(angle) * radius
+    outX[index] = clampToSpawnArea(centreX + Math.cos(angle) * radius, minCoordinate, maxCoordinate)
+    outY[index] = clampToSpawnArea(centreY + Math.sin(angle) * radius, minCoordinate, maxCoordinate)
   }
 }
