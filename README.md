@@ -2,28 +2,28 @@
 
 ## Continuous integration
 
-Every pull request into `dev` or `master` runs the quality checks on GitHub Actions (`.github/workflows/ci.yml`).
+Every pull request into `master` runs the quality checks on GitHub Actions (`.github/workflows/ci.yml`). Pull requests into `dev` don't, and neither do changes that touch only `docs/`, `specs/`, `.specify/` or Markdown files: the repository is private and has a monthly Actions minutes budget (decision of 2026-11-15). The checks run as steps of three jobs (`checks`, `e2e`, `server-checks`), each installing once, because GitHub bills every job rounded up to a whole minute. A run can also be started by hand ("Run workflow" on the Actions tab).
 
-**The rule: merge into `dev` or `master` only when `ci-ok` is green.** `ci-ok` is the single overall result. It fails when any other check fails, is cancelled or is skipped.
+**The rule: merge into `master` only when `ci-ok` is green. Before merging into `dev`, run the checks locally (below).** `ci-ok` is the single overall result. It fails when any other check fails, is cancelled or is skipped.
 
 ### Checks
 
-| Check               | What it runs                                                                                         | Run it locally                      |
+| Check (step)        | What it runs                                                                                         | Run it locally                      |
 | ------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| `lint`              | ESLint on `src` and `tests`                                                                          | `npm run lint`                      |
+| `lint`              | ESLint on `src` and `tests` (job `checks`, like the next four)                                       | `npm run lint`                      |
 | `build`             | `vue-tsc -b` and the Vite production build                                                           | `npm run build`                     |
 | `unit-tests`        | Vitest, including the CI contract test                                                               | `npm test`                          |
 | `typecheck-tests`   | TypeScript check of `tests/`                                                                         | `npm run typecheck:tests`           |
 | `typecheck-cypress` | TypeScript check of `cypress/`                                                                       | `npm run typecheck:cypress`         |
-| `e2e`               | Cypress end-to-end suite, headless (needs `npx cypress install` once); 4 shards `e2e (1/4)` … `(4/4)` in CI | `npm run test:e2e:ci`               |
+| `e2e`               | Cypress end-to-end suite, headless (needs `npx cypress install` once); the whole suite in one job in CI | `npm run test:e2e:ci`               |
 | `server-lint`       | ESLint on `server/src`, `server/test` and `server/test-pg` (job `server-checks`)                     | `npm --prefix server run lint`      |
 | `server-build`      | Nest build with SWC in `server/` (job `server-checks`)                                               | `npm --prefix server run build`     |
-| `server-test`       | Vitest in `server/` (job `server-checks`), split into 3 shards `server-test (1/3)` … `(3/3)` in CI   | `npm --prefix server test`          |
+| `server-test`       | Vitest in `server/` (job `server-checks`)                                                            | `npm --prefix server test`          |
 | `server-typecheck`  | `tsc --noEmit` in `server/` (job `server-checks`)                                                    | `npm --prefix server run typecheck` |
 | `server-test-pg`    | Row-lock tests against a real Postgres started by Testcontainers (job `server-checks`; needs Docker) | `npm --prefix server run test:pg`   |
 | `ci-ok`             | Fails unless every check above succeeded                                                             | none                                |
 
-`ci-ok` needs the `checks`, `e2e` and `server-checks` jobs, so a failing server check blocks the merge too.
+`ci-ok` needs the `checks`, `e2e` and `server-checks` jobs, so a failing server check blocks the merge too. Inside a job every check step runs even when an earlier one failed, so one run shows all failures; open the job and look for the red step.
 
 Before pushing, run everything locally: `npm run lint && npm run build && npm test && npm run typecheck:tests && npm run typecheck:cypress`, then `npm run test:e2e:ci`. When you changed anything under `server/`, also run `npm run verify:server` (server lint, typecheck, build and tests). `npm --prefix server run test:pg` needs Docker, so it is not part of `verify:server`; CI runs it as `server-test-pg`.
 
@@ -33,7 +33,7 @@ The check names are a contract. Changing one means updating `.github/workflows/c
 
 - Open the failed check on the pull request and read its log. The failing command is shown in the failed step.
 - Re-run: on the workflow run page, use "Re-run failed jobs" (or "Re-run all jobs").
-- When `e2e` fails, download the screenshots: open the workflow run summary and look under "Artifacts" for `cypress-screenshots-<shard>` (one per failed `e2e` shard). It is kept for 7 days.
+- When `e2e` fails, download the screenshots: open the workflow run summary and look under "Artifacts" for `cypress-screenshots`. It is kept for 7 days.
 
 ### Why merging is not enforced
 
