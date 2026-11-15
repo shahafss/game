@@ -5,6 +5,7 @@ import type { VueWrapper } from "@vue/test-utils"
 import { PauseOverlay } from "@/components/game/PauseOverlay"
 import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { setActiveRun } from "@/composables/useGameState"
+import { useRunSession } from "@/composables/useRunSession"
 import { resetPlayerState } from "../../helpers/playerStateFixture"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { nanoid } from "nanoid"
@@ -65,11 +66,15 @@ const mountPaused = async (): Promise<VueWrapper> => {
 beforeEach(() => {
   resetPlayerState()
   restartRunMock.mockReset()
+  // Feature 033: a paused overlay belongs to a live run (the restart error is set only while it lasts).
+  useRunSession().startRun()
 })
 
 afterEach(() => {
   mountedWrapper?.unmount()
   mountedWrapper = null
+  // The composable is a module singleton: leave no run behind.
+  useRunSession().endRun()
 })
 
 describe("PauseOverlay items collected", () => {
@@ -557,7 +562,7 @@ describe("PauseOverlay surrender confirmation (feature 032)", () => {
           bossesKilled: 0,
           kills: 0,
           rewards: { currency: {}, items: [], xp: 0 },
-          victory: false,
+          outcome: "death",
           stageId: null,
           killGold: 0,
           deathAnimMs: 0,
@@ -576,5 +581,69 @@ describe("PauseOverlay surrender confirmation (feature 032)", () => {
 
     expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(true)
     expect(wrapper.find(CONFIRM).exists()).toBe(false)
+  })
+})
+
+// Feature 033 (FR-009, FR-010, research R5, contract C6): the pause menu closes when the run is over,
+// also when the game leaves the run without run:ended (a failed restart, a run ended elsewhere).
+describe("PauseOverlay closes on run over (feature 033)", () => {
+  const CONFIRM = '[data-testid="pause-surrender-confirm"]'
+  const RESTART_ERROR = '[data-testid="pause-restart-error"]'
+
+  it("closes the menu and the Surrender question when inRun goes false", async () => {
+    const wrapper = await mountPaused()
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+    expect(wrapper.find(CONFIRM).exists()).toBe(true)
+
+    useRunSession().endRun()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(false)
+    expect(wrapper.find(CONFIRM).exists()).toBe(false)
+    useRunSession().startRun()
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+    expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(true)
+    expect(wrapper.find(CONFIRM).exists()).toBe(false)
+  })
+
+  it("closes the menu and the Surrender question on run:ended", async () => {
+    const wrapper = await mountPaused()
+    await wrapper.get('[data-testid="pause-surrender"]').trigger("click")
+
+    phaserBridge.emit("run:ended", {
+      stageTimeMs: 60_000,
+      bossesKilled: 0,
+      kills: 0,
+      rewards: { currency: {}, items: [], xp: 0 },
+      outcome: "death",
+      stageId: null,
+      killGold: 0,
+      deathAnimMs: 0,
+    })
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="pause-surrender"]').exists()).toBe(false)
+    expect(wrapper.find(CONFIRM).exists()).toBe(false)
+  })
+
+  it("does not show the old restart error in the pause menu of the next run", async () => {
+    // restartRun leaves the run (returnToLobby) before it reports that the new start failed.
+    restartRunMock.mockImplementation(async () => {
+      useRunSession().endRun()
+      return { ok: false, kind: "connection", message: "No connection." }
+    })
+    const wrapper = await mountPaused()
+
+    await wrapper.get('[data-testid="pause-restart"]').trigger("click")
+    await flushPromises()
+    expect(wrapper.find('[data-testid="pause-restart"]').exists()).toBe(false)
+
+    useRunSession().startRun()
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="pause-restart"]').exists()).toBe(true)
+    expect(wrapper.find(RESTART_ERROR).exists()).toBe(false)
   })
 })

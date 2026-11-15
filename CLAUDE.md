@@ -10,7 +10,7 @@
 - **Verification (must pass before a task is done):** `npm run lint && npm run build && npm test`
 - **Server verification:** `npm run verify:server` (server lint, typecheck, build, tests). Server tasks must pass it too. `npm --prefix server run test:pg` (real-Postgres lock tests, needs Docker) runs in CI as `server-test-pg`.
 - **Type checks:** `npm run typecheck:tests` (`tests/`), `npm run typecheck:cypress` (`cypress/`)
-- **CI:** Pull requests into `dev` and `master` run CI (lint, build, unit tests, both type checks, E2E, and the `server-checks` jobs: server lint, build, tests, typecheck and the Docker-based `server-test-pg`); merge only when `ci-ok` is green. See README.md#continuous-integration.
+- **CI:** Only pull requests into `master` run CI (three jobs: `checks`, `e2e`, `server-checks`; docs-only changes are skipped) to save Actions minutes on the private repo; merge into `master` only when `ci-ok` is green, and run the checks locally before merging into `dev`. See README.md#continuous-integration.
 
 ## Spec Kit
 

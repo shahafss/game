@@ -83,7 +83,6 @@ export interface RunSyncResult {
   /** Increments per run end so equal consecutive results still notify watchers. */
   seq: number
   phase: "saving" | "saved" | "unavailable"
-  victory: boolean
   /** Kills of the run from `run:ended` (display only; the server does not take them). */
   kills: number
   /**
@@ -649,8 +648,9 @@ const finishEndDelivered = (result: RunResultDto, request: EndRunRequest): void 
   clearActiveRun()
   clearEndWindow()
   const showing = lastRunResult.value
-  // The resume dialog's Surrender shows no result screen (it never did).
-  if (request.outcome !== "surrender" && showing?.phase === "saving") {
+  // Every outcome publishes its result, a pause-menu surrender too (feature 033, research R1).
+  // The resume dialog's Surrender never has a result in its saving phase, so it shows no screen.
+  if (showing?.phase === "saving" && !surrenderWaiting) {
     lastRunResult.value = { ...showing, phase: "saved", result }
     return
   }
@@ -759,7 +759,7 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
   liveRun = null
   const pendingEnd: EndRunRequest = {
     requestId: randomUuid(),
-    outcome: event.victory ? "victory" : "death",
+    outcome: event.outcome,
     stageTimeMs: event.stageTimeMs,
     bossesKilled: event.bossesKilled,
     killGold: event.killGold,
@@ -772,7 +772,6 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
   lastRunResult.value = {
     seq: (lastRunResult.value?.seq ?? 0) + 1,
     phase: "saving",
-    victory: event.victory,
     kills: event.kills,
     revealDelayMs: event.deathAnimMs,
     result: null,
@@ -1190,6 +1189,8 @@ export const abandonForAccountSwitch = async (): Promise<void> => {
   // A run paused for an ended session has no session left to send with.
   const pausedForEndedSession = sessionEndedAccountId !== null
   sessionEndedAccountId = null
+  // A live run is playing in the scene: the switch ends it too (feature 033, research R5).
+  const hadLiveRun = liveRun !== null
   liveRun = null
   // The recovery loop must not wait for its next wake-up to notice the switch.
   recoveryId += 1
@@ -1231,6 +1232,9 @@ export const abandonForAccountSwitch = async (): Promise<void> => {
       clearActiveRun()
       notifyClaimWaiters()
     }
+    // Not when a newer run started meanwhile (it owns `liveRun` now). It sits in the `finally`
+    // because the `try` has early returns.
+    if (hadLiveRun && liveRun === null) returnToLobby()
   }
 }
 

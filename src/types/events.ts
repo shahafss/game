@@ -7,7 +7,7 @@ import type { CharacterStats, RunEffects } from "@/types/character"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { GroundDropArt } from "@/types/itemArt"
 import type { MidRunSnapshot } from "@/types/save"
-import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
+import type { DevClaimDebugItemRequest, RunClaim, RunEndOutcome } from "@/types/api"
 import type { RegularArchetype } from "@/data/enemies.config"
 
 /**
@@ -120,13 +120,25 @@ export interface BridgeEventMap {
    * can rebuild its skill list without replaying individual levelup events.
    */
   "run:skills-restored": { cardKeys: ReadonlyArray<string> }
+  /**
+   * Whether the touch joystick may steer (feature 033). `enabled` is true while the scene has a
+   * live run (started, not ended) and no pause reason is set (player, level-up, skill chest,
+   * connection). Emitted right after `run:started` (when not paused), on every pause transition
+   * during a live run, and with `false` before `run:ended` and on scene shutdown.
+   * Never per frame. The same value may arrive twice; treat it as a level, not a toggle.
+   */
+  "run:joystick-enabled": { enabled: boolean }
+  /**
+   * The run is over. `outcome` says why (feature 033): `death` (hero HP 0), `victory` (last boss
+   * collected) or `surrender` (the pause menu's confirmed Surrender, `cmd:end-run`).
+   */
   "run:ended": {
     stageTimeMs: number
     bossesKilled: number
     /** Display only. */
     kills: number
     rewards: RunRewards
-    victory: boolean
+    outcome: RunEndOutcome
     stageId: StageId | null
     /**
      * Gold from enemy kills this run (incl. a resumed snapshot's collectedGold). Applied by Vue
@@ -208,6 +220,7 @@ export interface BridgeEventMap {
   }
   "cmd:sync-loadout": HeroLoadout
   "cmd:return-to-lobby": Record<string, never>
+  /** Sent only by the pause menu's confirmed Surrender; ends the run as `surrender`. */
   "cmd:end-run": Record<string, never>
   "cmd:select-levelup-card": { cardKey: string }
   /** Feature 028: the player closed the skill chest screen. */

@@ -5,6 +5,8 @@ import { useRunSession } from "@/composables/useRunSession"
 import { useRunSync } from "@/composables/useRunSync"
 import { itemNameWithLevel } from "@/components/game/itemNameWithLevel"
 import { materialChipLinesOf } from "@/components/game/materialChip"
+import { resultHeadingOf, SAVING_BADGE } from "@/components/game/resultHeading"
+import type { ResultHeading } from "@/components/game/resultHeading"
 import { formatStageTime } from "@/data/stageClock.rules"
 import { getStageById } from "@/data/stages.config"
 import {
@@ -24,7 +26,7 @@ import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
  *
  * Shows itself when `useRunSync` publishes a new `lastRunResult`, `revealDelayMs` later (after a
  * death the hero's fall plays first, feature 017; 0 for a quit or a victory). While the end report is on its
- * way it says "Saving your results…"; once the server answers it displays the server's numbers
+ * way it shows a neutral saving badge and says "Saving your results…"; once the server answers it displays the server's numbers
  * (`RunResultDto`):
  *   - Time survived badge, level-up and unlocked stages
  *   - The run's loot (`RunResultDto.loot`, rarity-coloured items)
@@ -119,11 +121,9 @@ export const RunResultModal = defineComponent({
           <div class={overlayStyle} data-testid="run-result-modal">
             <div class={panelStyle}>
               <div class={headerStyle}>
-                {published.victory ? (
-                  <div class={victoryBadgeStyle}>★ VICTORY!</div>
-                ) : (
-                  <div class={defeatedBadgeStyle}>☠ RUN ENDED</div>
-                )}
+                <div class={badgeStyleOf.saving} data-testid="run-result-badge" data-tone="saving">
+                  {SAVING_BADGE}
+                </div>
                 <p class={savingStyle} role="status" data-testid="run-result-saving">
                   Saving your results…
                 </p>
@@ -133,8 +133,9 @@ export const RunResultModal = defineComponent({
         )
       }
 
-      const { victory } = published
       const dto = published.result
+      // Feature 033: the header follows the server's outcome, never the device's guess.
+      const heading = resultHeadingOf(dto.outcome)
       const timeSurvived = formatStageTime(dto.stageTimeMs)
       const items = dto.loot.items
       // The run's gold: what the claims granted plus the kill gold the server paid at the end.
@@ -161,12 +162,16 @@ export const RunResultModal = defineComponent({
           <div class={panelStyle}>
             {/* ── Header ── */}
             <div class={headerStyle}>
-              {victory ? (
-                <div class={victoryBadgeStyle}>★ VICTORY!</div>
-              ) : (
-                <div class={defeatedBadgeStyle}>☠ RUN ENDED</div>
-              )}
-              <h2 class={titleStyle}>{victory ? "Stage Cleared" : "Battle Report"}</h2>
+              <div
+                class={badgeStyleOf[heading.tone]}
+                data-testid="run-result-badge"
+                data-tone={heading.tone}
+              >
+                {heading.badge}
+              </div>
+              <h2 class={titleStyle} data-testid="run-result-title">
+                {heading.title}
+              </h2>
 
               <div class={summaryRowStyle}>
                 <div class={timeBadgeStyle}>
@@ -374,6 +379,8 @@ const cappedStyle = css({
 const defeatedBadgeStyle = css({
   padding: `${spacing.xs} ${spacing.xl}`,
   background: `linear-gradient(135deg, #6b0f0f, #a01b1b)`,
+  // Same width as the saving and surrender badges, so the header does not shift when they swap.
+  border: "0.125rem solid transparent",
   borderRadius: radius.pill,
   fontSize: fontSize.xs,
   fontWeight: 900,
@@ -386,6 +393,8 @@ const defeatedBadgeStyle = css({
 const victoryBadgeStyle = css({
   padding: `${spacing.xs} ${spacing.xl}`,
   background: `linear-gradient(135deg, #8b4f10, ${colors.gold})`,
+  // Same width as the saving and surrender badges, so the header does not shift when they swap.
+  border: "0.125rem solid transparent",
   borderRadius: radius.pill,
   fontSize: fontSize.xs,
   fontWeight: 900,
@@ -394,6 +403,38 @@ const victoryBadgeStyle = css({
   boxShadow: `0 0 1.5rem rgba(212, 165, 72, 0.6)`,
   textTransform: "uppercase" as const,
 })
+
+const surrenderBadgeStyle = css({
+  padding: `${spacing.xs} ${spacing.xl}`,
+  background: colors.bgPanel,
+  border: `0.125rem solid ${colors.border}`,
+  borderRadius: radius.pill,
+  fontSize: fontSize.xs,
+  fontWeight: 900,
+  letterSpacing: "0.25em",
+  color: colors.parchment,
+  textTransform: "uppercase" as const,
+})
+
+const savingBadgeStyle = css({
+  padding: `${spacing.xs} ${spacing.xl}`,
+  background: "rgba(0, 0, 0, 0.3)",
+  border: `0.125rem solid ${colors.border}`,
+  borderRadius: radius.pill,
+  fontSize: fontSize.xs,
+  fontWeight: 900,
+  letterSpacing: "0.25em",
+  color: colors.textDim,
+  textTransform: "uppercase" as const,
+})
+
+// Typed on every tone, so a new tone fails the type check until it has a badge style.
+const badgeStyleOf: Record<ResultHeading["tone"] | "saving", string> = {
+  victory: victoryBadgeStyle,
+  defeat: defeatedBadgeStyle,
+  surrender: surrenderBadgeStyle,
+  saving: savingBadgeStyle,
+}
 
 const titleStyle = css({
   margin: 0,

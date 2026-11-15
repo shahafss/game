@@ -25,6 +25,12 @@ interface MatrixCheck {
   command: string
 }
 
+// A check step: a named step with a run command (the checks and server-checks jobs).
+interface CheckStep {
+  name: string
+  command: string
+}
+
 interface WorkflowJob {
   name?: string
   "runs-on"?: string
@@ -92,6 +98,20 @@ function runsCommand(command: string): (step: WorkflowStep) => boolean {
 }
 
 // Arguments passed through to the script (`npm test -- --shard=1/3`) are not part of its name.
+// The named check steps after `npm ci`, in order.
+function checkStepsOf(job: WorkflowJob): CheckStep[] {
+  const steps = getSteps(job)
+  const installIndex = indexOfStep(steps, runsCommand("npm ci"))
+  return steps
+    .slice(installIndex + 1)
+    .filter((step) => step.name !== undefined && step.run !== undefined)
+    .map((step) => ({ name: step.name ?? "", command: step.run?.trim() ?? "" }))
+}
+
+function stripExpression(condition: string | undefined): string {
+  return (condition ?? "").replace(/^\$\{\{\s*|\s*\}\}$/g, "").trim()
+}
+
 function scriptNameOf(command: string): string {
   return command
     .replace(/ -- .*$/, "")
@@ -100,18 +120,19 @@ function scriptNameOf(command: string): string {
 }
 
 describe("CI workflow (US1)", () => {
-  it("(a) is named CI and triggers on pull requests into dev and master plus manual runs", () => {
+  it("(a) is named CI and triggers on pull requests into master (not docs-only) plus manual runs", () => {
     const { workflow } = loadWorkflow()
 
     expect(workflow.name).toBe("CI")
     expect(Object.keys(workflow.on ?? {}).sort()).toEqual(["pull_request", "workflow_dispatch"])
 
+    // Pull requests into dev run no CI (Actions minutes on a private repository, 2026-11-15).
     const pullRequest = workflow.on?.pull_request
     if (!isRecord(pullRequest)) throw new Error("pull_request trigger must be a mapping")
-    expect(pullRequest.branches).toEqual(["dev", "master"])
+    expect(pullRequest.branches).toEqual(["master"])
     expect(pullRequest).not.toHaveProperty("types")
+    expect(pullRequest["paths-ignore"]).toEqual(["docs/**", "specs/**", ".specify/**", "**/*.md"])
   })
-
   it("(b) is read-only, cancels superseded runs and uses no secrets", () => {
     const { workflow, rawText } = loadWorkflow()
 
@@ -123,16 +144,16 @@ describe("CI workflow (US1)", () => {
     expect(rawText).not.toContain("secrets.")
   })
 
-  it("(c) defines the checks job as a matrix of the five static checks", () => {
+  it("(c) runs the five static checks as steps of one checks job", () => {
     const { workflow } = loadWorkflow()
     const checks = getJob(workflow, "checks")
 
     expect(checks["runs-on"]).toBe("ubuntu-latest")
-    expect(checks["timeout-minutes"]).toBe(10)
-    expect(checks.name).toBe("${{ matrix.check.name }}")
-    expect(checks.strategy?.["fail-fast"]).toBe(false)
+    expect(checks["timeout-minutes"]).toBe(20)
+    expect(checks.name).toBe("checks")
+    expect(checks.strategy).toBeUndefined()
     expect(String(checks.env?.CYPRESS_INSTALL_BINARY)).toBe("0")
-    expect(checks.strategy?.matrix?.check).toEqual([
+    expect(checkStepsOf(checks)).toEqual([
       { name: "lint", command: "npm run lint" },
       { name: "build", command: "npm run build" },
       { name: "unit-tests", command: "npm test" },
@@ -140,34 +161,44 @@ describe("CI workflow (US1)", () => {
       { name: "typecheck-cypress", command: "npm run typecheck:cypress" },
     ])
   })
-
-  it("(c2) defines the server-checks job as a matrix of the five server checks (feature 006)", () => {
+  it("(c2) runs the five server checks as steps of one server-checks job (feature 006)", () => {
     const { workflow } = loadWorkflow()
     const serverChecks = getJob(workflow, "server-checks")
 
     expect(serverChecks["runs-on"]).toBe("ubuntu-latest")
-    expect(serverChecks["timeout-minutes"]).toBe(10)
-    expect(serverChecks.name).toBe("${{ matrix.check.name }}")
-    expect(serverChecks.strategy?.["fail-fast"]).toBe(false)
+    expect(serverChecks["timeout-minutes"]).toBe(30)
+    expect(serverChecks.name).toBe("server-checks")
+    expect(serverChecks.strategy).toBeUndefined()
     expect(serverChecks.defaults?.run?.["working-directory"]).toBe("server")
-    expect(serverChecks.strategy?.matrix?.check).toEqual([
+    expect(checkStepsOf(serverChecks)).toEqual([
       { name: "server-lint", command: "npm run lint" },
-      { name: "server-build", command: "npm run build" },
-      { name: "server-test (1/3)", command: "npm test -- --shard=1/3" },
-      { name: "server-test (2/3)", command: "npm test -- --shard=2/3" },
-      { name: "server-test (3/3)", command: "npm test -- --shard=3/3" },
       { name: "server-typecheck", command: "npm run typecheck" },
+      { name: "server-build", command: "npm run build" },
+      { name: "server-test", command: "npm test" },
       { name: "server-test-pg", command: "npm run test:pg" },
     ])
   })
 
+  it("(c3) runs every check step even after an earlier check failed", () => {
+    const { workflow } = loadWorkflow()
+
+    for (const jobId of ["checks", "server-checks"]) {
+      const steps = getSteps(getJob(workflow, jobId))
+      const installIndex = indexOfStep(steps, runsCommand("npm ci"))
+      const checkSteps = steps.slice(installIndex + 1)
+      expect(checkSteps.length, `${jobId}: check steps`).toBe(5)
+      for (const step of checkSteps) {
+        expect(stripExpression(step.if), `${jobId}: ${step.name}`).toBe("!cancelled()")
+      }
+    }
+  })
   it("(d) defines the e2e job with a Cypress cache, verify step and failure screenshots", () => {
     const { workflow } = loadWorkflow()
     const e2e = getJob(workflow, "e2e")
     const steps = getSteps(e2e)
 
     expect(e2e["runs-on"]).toBe("ubuntu-latest")
-    expect(e2e["timeout-minutes"]).toBe(15)
+    expect(e2e["timeout-minutes"]).toBe(45)
 
     const setupNodeIndex = indexOfStep(steps, usesAction("actions/setup-node@v7"))
     const cacheIndex = indexOfStep(steps, usesAction("actions/cache@v6"))
@@ -190,32 +221,25 @@ describe("CI workflow (US1)", () => {
     expect(uploadIndex).toBeGreaterThan(suiteIndex)
     const uploadStep = steps[uploadIndex]
     expect(uploadStep.if).toBe("failure()")
-    // One artifact per shard: artifact names must be unique within a run.
-    expect(uploadStep.with?.name).toBe("cypress-screenshots-${{ matrix.shard }}")
+    expect(uploadStep.with?.name).toBe("cypress-screenshots")
     expect(uploadStep.with?.path).toBe("cypress/screenshots")
     expect(uploadStep.with?.["retention-days"]).toBe(7)
     expect(uploadStep.with?.["if-no-files-found"]).toBe("ignore")
   })
 
-  it("(d1) splits the e2e suite across parallel shards with cypress-split", () => {
+  it("(d1) runs the whole e2e suite in one job, without shards", () => {
     const { workflow } = loadWorkflow()
     const e2e = getJob(workflow, "e2e")
     const steps = getSteps(e2e)
 
-    expect(e2e.name).toBe("e2e (${{ matrix.shard }}/${{ strategy.job-total }})")
-    expect(e2e.strategy?.["fail-fast"]).toBe(false)
-    expect(e2e.strategy?.matrix?.shard).toEqual([1, 2, 3, 4])
+    expect(e2e.name).toBe("e2e")
+    expect(e2e.strategy).toBeUndefined()
 
+    // Without SPLIT / SPLIT_INDEX, cypress-split runs every spec.
     const suiteStep = steps[indexOfStep(steps, runsCommand("npm run test:e2e:ci"))]
-    expect(String(suiteStep.env?.SPLIT)).toBe("${{ strategy.job-total }}")
-    expect(String(suiteStep.env?.SPLIT_INDEX)).toBe("${{ strategy.job-index }}")
-
-    // Without the plugin the SPLIT variables do nothing and every shard runs the whole suite.
-    const cypressConfig = readRepoFile("cypress.config.ts")
-    expect(cypressConfig).toContain('import cypressSplit from "cypress-split"')
-    expect(cypressConfig).toContain("cypressSplit(on, config)")
+    expect(suiteStep.env ?? {}).not.toHaveProperty("SPLIT")
+    expect(suiteStep.env ?? {}).not.toHaveProperty("SPLIT_INDEX")
   })
-
   it("(d2) runs the e2e suite against a real server on Postgres 17 (feature 007, R14)", () => {
     const { workflow } = loadWorkflow()
     const e2e = getJob(workflow, "e2e")
@@ -302,10 +326,6 @@ describe("CI workflow (US1)", () => {
       }
     }
 
-    for (const jobId of ["checks", "server-checks"]) {
-      const jobSteps = getSteps(getJob(workflow, jobId))
-      expect(jobSteps[jobSteps.length - 1].run?.trim()).toBe("${{ matrix.check.command }}")
-    }
   })
 
   it("(f) runs only commands that exist as scripts in package.json", () => {
@@ -316,11 +336,9 @@ describe("CI workflow (US1)", () => {
     }
     const scriptNames = Object.keys(packageJson.scripts)
 
-    const matrixCommands = (getJob(workflow, "checks").strategy?.matrix?.check ?? []).map(
-      (check) => check.command
-    )
-    const commands = [...matrixCommands, "npm run test:e2e:ci"]
-    expect(matrixCommands.length).toBeGreaterThan(0)
+    const checkCommands = checkStepsOf(getJob(workflow, "checks")).map((check) => check.command)
+    const commands = [...checkCommands, "npm run test:e2e:ci"]
+    expect(checkCommands.length).toBeGreaterThan(0)
 
     const e2eCommands = getSteps(getJob(workflow, "e2e")).map((step) => step.run?.trim())
     expect(e2eCommands).toContain("npm run test:e2e:ci")
@@ -342,7 +360,7 @@ describe("CI workflow (US1)", () => {
     }
     const serverScriptNames = Object.keys(serverPackageJson.scripts)
 
-    const serverCommands = (getJob(workflow, "server-checks").strategy?.matrix?.check ?? []).map(
+    const serverCommands = checkStepsOf(getJob(workflow, "server-checks")).map(
       (check) => check.command
     )
     expect(serverCommands.length).toBeGreaterThan(0)

@@ -957,9 +957,8 @@ additive, so the browser game keeps working.
 | S8 | Admin panel as its own web page | When the browser game retires | Until then it stays where it is. |
 | S9 | (Only if answer 5 becomes B) store and return the run save | — | Section 4.8. |
 
-Not needed: any server change for decisions #3 (the client stores the loadout from the start answer), #4 (the server
-already accepts `surrender`), #5, #7, #8 (claims are unchanged), #12 (the server's level cap already assumes XP
-carries over) and #13.
+Not needed: any server change for decisions #3 (the client stores the loadout from the start answer), #5, #7, #8 (claims are unchanged), #12 (the server's level cap already assumes XP
+carries over) and #13. Decision #4's server change (a surrender counts like a death) is done by browser feature 033.
 
 ---
 
@@ -1023,7 +1022,7 @@ Every decision, the alternatives considered, and why. "Depends" names what could
 | — | No ECS/DOTS | Entities, Jobs and Burst throughout | Spike: plain arrays are fast enough; Burst only if measured. | ⚑ spike |
 | — | Run save stays on the device | Save on the server | Answer 5, option A, confirmed in the second round. | — |
 | — | Admin panel stays on the web | Rebuild in Unity | Answer 8. | — |
-| — | Surrender reports `surrender` from both buttons | Report a death | The label says surrender; the server supports it (decision #4, confirmed here). | — |
+| — | Surrender reports `surrender` from both buttons | Report a death | The label says surrender; the server accepts it (decision #4, confirmed here). Revised 2026-11-15 (feature 033): the server counts a surrender exactly like a death, and only the result badge differs; the server change is done in the browser game. | — |
 | — | Ground label stays mouse-only | Long-press on touch; focus on controller | A settled decision for touch; not reopened. | — |
 | — | A full enemy pool drops the spawn | Queue it | The code's behaviour; the RNG sequence and server caps assume it. | — |
 

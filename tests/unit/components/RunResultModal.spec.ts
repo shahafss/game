@@ -69,15 +69,10 @@ const makeDto = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
   ...overrides,
 })
 
-const publishSaved = (
-  overrides: Partial<RunResultDto> = {},
-  victory = false,
-  kills = 0
-): RunSyncResult => {
+const publishSaved = (overrides: Partial<RunResultDto> = {}, kills = 0): RunSyncResult => {
   const next: RunSyncResult = {
     seq: ++seq,
     phase: "saved",
-    victory,
     kills,
     revealDelayMs: 0,
     result: makeDto(overrides),
@@ -86,11 +81,10 @@ const publishSaved = (
   return next
 }
 
-const publishPhase = (phase: "saving" | "unavailable", victory = false): void => {
+const publishPhase = (phase: "saving" | "unavailable"): void => {
   published.lastRunResult.value = {
     seq: ++seq,
     phase,
-    victory,
     kills: 0,
     revealDelayMs: 0,
     result: null,
@@ -117,16 +111,17 @@ describe("RunResultModal saving state", () => {
 
   it("swaps to the server's numbers when the report arrives", async () => {
     const wrapper = await mountModal()
-    publishPhase("saving", true)
+    publishPhase("saving")
     await nextTick()
 
     published.lastRunResult.value = {
       seq,
       phase: "saved",
-      victory: true,
       kills: 0,
       revealDelayMs: 0,
       result: makeDto({
+        // feature 033: the header follows the server's outcome, not the device's flag
+        outcome: "victory",
         stageTimeMs: 900_000,
         bossesKilled: 3,
         loot: { items: [], gold: 12, diamonds: 1, materials: {} },
@@ -167,7 +162,7 @@ describe("RunResultModal server numbers", () => {
   it("shows the Kills value of the run:ended kills", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({}, false, 1234)
+    publishSaved({}, 1234)
     await nextTick()
 
     expect(wrapper.get('[data-testid="result-kills"]').text()).toBe("1234")
@@ -205,7 +200,7 @@ describe("RunResultModal server numbers", () => {
   it("lists the stages the server unlocked by name", async () => {
     const wrapper = await mountModal()
 
-    publishSaved({ newlyUnlockedStageIds: [STAGES[1].id] }, true)
+    publishSaved({ newlyUnlockedStageIds: [STAGES[1].id] })
     await nextTick()
 
     expect(wrapper.text()).toContain("New Stage Unlocked!")
@@ -476,7 +471,7 @@ describe("RunResultModal lists the run's loot", () => {
     const items = [...makeItems(2), ...makeItems(1, "epic")]
     const wrapper = await mountModal()
 
-    publishSaved({ loot: { items, gold: 250, diamonds: 4, materials: {} } }, true)
+    publishSaved({ loot: { items, gold: 250, diamonds: 4, materials: {} } })
     await nextTick()
 
     const text = wrapper.get('[data-testid="run-result-modal"]').text()
@@ -643,19 +638,16 @@ describe("RunResultModal shows the upgrade scrolls by rank", () => {
   })
 
   it.each([
-    ["won", true, "victory" as const],
-    ["lost", false, "death" as const],
-    ["quit", false, "surrender" as const],
-  ])("works for a %s result", async (_label, victory, outcome) => {
+    ["won", "victory" as const],
+    ["lost", "death" as const],
+    ["quit", "surrender" as const],
+  ])("works for a %s result", async (_label, outcome) => {
     const wrapper = await mountModal()
 
-    publishSaved(
-      {
-        outcome,
-        loot: { items: [], gold: 0, diamonds: 0, materials: { scroll_medium: 3 } },
-      },
-      victory
-    )
+    publishSaved({
+      outcome,
+      loot: { items: [], gold: 0, diamonds: 0, materials: { scroll_medium: 3 } },
+    })
     await nextTick()
 
     expect(wrapper.get('[data-testid="result-scroll-medium"]').text()).toContain("Medium scroll ×3")
@@ -668,7 +660,6 @@ describe("RunResultModal shows the upgrade scrolls by rank", () => {
     published.lastRunResult.value = {
       seq: ++seq,
       phase: "saved",
-      victory: false,
       kills: 0,
       revealDelayMs: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
@@ -735,7 +726,6 @@ describe("RunResultModal shows the stones", () => {
     published.lastRunResult.value = {
       seq: ++seq,
       phase: "saved",
-      victory: false,
       kills: 0,
       revealDelayMs: 0,
       result: { ...stored, loot: oldLoot as RunResultDto["loot"] },
@@ -753,10 +743,9 @@ describe("RunResultModal keeps a long loot list on screen", () => {
 
   const showManyItems = async (): Promise<VueWrapper> => {
     const wrapper = await mountModal(document.body)
-    publishSaved(
-      { loot: { items: makeItems(MANY_ITEMS), gold: 0, diamonds: 0, materials: {} } },
-      true
-    )
+    publishSaved({
+      loot: { items: makeItems(MANY_ITEMS), gold: 0, diamonds: 0, materials: {} },
+    })
     await nextTick()
     return wrapper
   }
@@ -792,7 +781,6 @@ describe("RunResultModal reveal delay (feature 017)", () => {
     const next: RunSyncResult = {
       seq: ++seq,
       phase,
-      victory: false,
       kills: 3,
       revealDelayMs,
       result: phase === "saved" ? makeDto() : null,
@@ -858,7 +846,6 @@ describe("RunResultModal reveal delay (feature 017)", () => {
     published.lastRunResult.value = {
       seq: resultSeq,
       phase: "saved",
-      victory: false,
       kills: 3,
       revealDelayMs: 1000,
       result: makeDto(),
@@ -880,7 +867,6 @@ describe("RunResultModal reveal delay (feature 017)", () => {
     published.lastRunResult.value = {
       seq: resultSeq,
       phase: "saved",
-      victory: false,
       kills: 3,
       revealDelayMs: 1500,
       result: makeDto({ loot: { items: [], gold: 8, diamonds: 0, materials: {} } }),
@@ -903,5 +889,84 @@ describe("RunResultModal reveal delay (feature 017)", () => {
     mountedWrapper = null
 
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+// Feature 033 T006 (FR-004–FR-006, contract C3): the header follows the server's outcome; the saving
+// phase shows a neutral badge whatever the device reported.
+describe("RunResultModal header (feature 033)", () => {
+  const badgeOf = (wrapper: VueWrapper) => wrapper.get('[data-testid="run-result-badge"]')
+
+  it("shows a neutral '⏳ SAVING' badge and no title while saving", async () => {
+    const wrapper = await mountModal()
+    publishPhase("saving")
+    await nextTick()
+
+    expect(badgeOf(wrapper).text()).toBe("⏳ SAVING")
+    expect(badgeOf(wrapper).attributes("data-tone")).toBe("saving")
+    const text = wrapper.get('[data-testid="run-result-modal"]').text()
+    expect(text).not.toContain("VICTORY")
+    expect(text).not.toContain("RUN ENDED")
+    expect(wrapper.find("h2").exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-result-saving"]').exists()).toBe(true)
+  })
+
+  it.each([
+    ["victory", "★ VICTORY!", "Stage Cleared", "victory"],
+    ["death", "☠ RUN ENDED", "Battle Report", "defeat"],
+    ["surrender", "🏳 SURRENDERED", "Battle Report", "surrender"],
+  ] as const)(
+    "shows the %s header of the server's outcome",
+    async (outcome, badge, title, tone) => {
+      const wrapper = await mountModal()
+      publishSaved({ outcome })
+      await nextTick()
+
+      expect(badgeOf(wrapper).text()).toBe(badge)
+      expect(badgeOf(wrapper).attributes("data-tone")).toBe(tone)
+      expect(wrapper.get('[data-testid="run-result-title"]').text()).toBe(title)
+    }
+  )
+
+  it("shows a refused victory as a death, with the 'couldn't be fully verified' line", async () => {
+    const wrapper = await mountModal()
+    // The device reported a victory; the server refuses it.
+    publishPhase("saving")
+    await nextTick()
+    expect(badgeOf(wrapper).text()).toBe("⏳ SAVING")
+
+    published.lastRunResult.value = {
+      seq,
+      phase: "saved",
+      kills: 5,
+      revealDelayMs: 0,
+      result: makeDto({ outcome: "death", capped: true }),
+    }
+    await nextTick()
+
+    expect(badgeOf(wrapper).text()).toBe("☠ RUN ENDED")
+    expect(wrapper.get('[data-testid="run-result-title"]').text()).toBe("Battle Report")
+    expect(wrapper.get('[data-testid="run-result-capped"]').text()).toContain(
+      "couldn't be fully verified"
+    )
+  })
+
+  it("updates the open panel in place when saving becomes saved", async () => {
+    const wrapper = await mountModal()
+    publishPhase("saving")
+    await nextTick()
+    const panel = wrapper.get('[data-testid="run-result-modal"]').element
+
+    published.lastRunResult.value = {
+      seq,
+      phase: "saved",
+      kills: 0,
+      revealDelayMs: 0,
+      result: makeDto({ outcome: "surrender" }),
+    }
+    await nextTick()
+
+    expect(wrapper.get('[data-testid="run-result-modal"]').element).toBe(panel)
+    expect(badgeOf(wrapper).text()).toBe("🏳 SURRENDERED")
   })
 })

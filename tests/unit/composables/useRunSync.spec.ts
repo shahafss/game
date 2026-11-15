@@ -240,7 +240,7 @@ const emitEnded = (overrides: Partial<BridgeEventMap["run:ended"]> = {}): void =
     bossesKilled: 0,
     kills: 80,
     rewards: { currency: {}, items: [], xp: 0 },
-    victory: false,
+    outcome: "death",
     stageId: toStageId("stage_1"),
     killGold: 25,
     // feature 017: US5 death (T027): the payload carries the delay before the result screen
@@ -1111,6 +1111,8 @@ describe("claims", () => {
       expect(ended).not.toHaveBeenCalled()
       expect(await storedRecord()).toBeNull()
       expect(useRunSync().notice.value).toBe(RUN_MESSAGES.endedElsewhere)
+      // feature 033 (SC-006): a forced end leaves the run, so the run screens close
+      expect(useRunSession().inRun.value).toBe(false)
       expect(useRunSync().notice.value).toBe("This run was ended on another device.")
       expect(useGameState().state.gold).toBe(gold)
       expect(runApi.endRun).not.toHaveBeenCalled()
@@ -1259,7 +1261,7 @@ describe("run end", () => {
     emitLoot([GEAR_0])
     await settle()
 
-    emitEnded({ victory: false, stageTimeMs: 360_000, bossesKilled: 2, killGold: 40 })
+    emitEnded({ outcome: "death", stageTimeMs: 360_000, bossesKilled: 2, killGold: 40 })
     await settle()
 
     const stored = await storedRecord()
@@ -1281,7 +1283,7 @@ describe("run end", () => {
     emitLoot([GEAR_0])
     await settle()
 
-    emitEnded({ victory: false, stageTimeMs: 360_000, bossesKilled: 0, killGold: 40 })
+    emitEnded({ outcome: "death", stageTimeMs: 360_000, bossesKilled: 0, killGold: 40 })
     await vi.advanceTimersByTimeAsync(2_999)
     expect(runApi.endRun).not.toHaveBeenCalled()
 
@@ -1320,21 +1322,33 @@ describe("run end", () => {
     expect(runApi.endRun).toHaveBeenCalledTimes(1)
   })
 
-  it.each([
-    [true, "victory"],
-    [false, "death"],
-  ] as const)(
-    "reports run:ended with victory %s as %s (the pause menu's Surrender is a death)",
-    async (victory, outcome) => {
+  it.each(["victory", "death", "surrender"] as const)(
+    "reports run:ended with outcome %s as the end request's outcome (feature 033)",
+    async (outcome) => {
       install()
       await startLiveRun()
 
-      emitEnded({ victory })
+      emitEnded({ outcome })
       await settle()
 
       expect(endCalls()[0].request.outcome).toBe(outcome)
     }
   )
+
+  it("a pause-menu surrender persists pendingEnd.outcome surrender and publishes saved without a notice (feature 033)", async () => {
+    install()
+    await startLiveRun()
+    const result = makeResult({ outcome: "surrender" })
+    runApi.endRun.mockResolvedValueOnce(endResponse(result, { gold: 5 }))
+
+    emitEnded({ outcome: "surrender", deathAnimMs: 0 })
+    expect(useRunSync().lastRunResult.value?.phase).toBe("saving")
+    await settle()
+
+    expect(endCalls()[0].request.outcome).toBe("surrender")
+    expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", result })
+    expect(useRunSync().notice.value).toBeNull()
+  })
 
   it("publishes lastRunResult from the server's RunResultDto, applies the state and deletes the record", async () => {
     install()
@@ -1400,20 +1414,21 @@ describe("run end", () => {
     install()
     await startLiveRun()
 
-    emitEnded({ victory: false, deathAnimMs: 1500 })
+    emitEnded({ outcome: "death", deathAnimMs: 1500 })
 
     expect(useRunSync().lastRunResult.value).toMatchObject({
       phase: "saving",
-      victory: false,
       revealDelayMs: 1500,
     })
+    // feature 033: the result carries no device victory flag; the header reads the server's outcome
+    expect(useRunSync().lastRunResult.value).not.toHaveProperty("victory")
   })
 
   it("reveals at once (0) for a quit or a victory", async () => {
     install()
     await startLiveRun()
 
-    emitEnded({ victory: true, deathAnimMs: 0 })
+    emitEnded({ outcome: "victory", deathAnimMs: 0 })
 
     expect(useRunSync().lastRunResult.value?.revealDelayMs).toBe(0)
   })
@@ -1423,7 +1438,7 @@ describe("run end", () => {
     await startLiveRun()
     runApi.endRun.mockResolvedValueOnce(endResponse(makeResult(), { gold: 1 }))
 
-    emitEnded({ victory: false, deathAnimMs: 1500 })
+    emitEnded({ outcome: "death", deathAnimMs: 1500 })
     await settle()
 
     expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", revealDelayMs: 1500 })
@@ -1437,7 +1452,7 @@ describe("run end", () => {
     expect(useGameState().state.activeRun).not.toBeNull()
     runApi.endRun.mockImplementation(() => new Promise(() => undefined))
 
-    emitEnded({ victory: false, deathAnimMs: 1500, stageTimeMs: 200_000 })
+    emitEnded({ outcome: "death", deathAnimMs: 1500, stageTimeMs: 200_000 })
     await settle()
 
     const stored = await storedRecord()
@@ -1781,6 +1796,9 @@ describe("surrenderRun (the resume dialog's Surrender)", () => {
       return endResponse(makeResult({ outcome: "surrender" }))
     })
 
+    // lastRunResult is module state that earlier tests leave behind: compare against it.
+    const resultBefore = useRunSync().lastRunResult.value
+
     const outcome = await surrenderRun()
 
     expect(outcome.ok).toBe(true)
@@ -1790,6 +1808,8 @@ describe("surrenderRun (the resume dialog's Surrender)", () => {
       request: { outcome: "surrender", stageTimeMs: 480_000, bossesKilled: 2, killGold: 140 },
     })
     expect(await storedRecord()).toBeNull()
+    // Feature 033: the Resume dialog's Surrender publishes no result (no result screen).
+    expect(useRunSync().lastRunResult.value).toBe(resultBefore)
   })
 
   it("keeps the report as an ending record when it cannot be delivered, and never offers it for resume", async () => {
@@ -1865,6 +1885,8 @@ describe("restartRun", () => {
     expect(returned).toHaveBeenCalledTimes(1)
     expect(useRunSync().notice.value).toBe(outcome.ok ? null : outcome.message)
     expect(useRunSync().notice.value).toBeTruthy()
+    // feature 033 (SC-006): the forced end leaves the run, so the run screens close
+    expect(useRunSession().inRun.value).toBe(false)
   })
 
   it("shows the generic text, not the other-device one, when the new start answers RUN_ACTIVE", async () => {
@@ -2233,6 +2255,7 @@ describe("late Surrender", () => {
   it("shows the saved notice when a deferred surrender is finally delivered", async () => {
     await saveActiveRunRecord(makeRecord())
     install()
+    const resultBefore = useRunSync().lastRunResult.value
     runApi.endRun.mockResolvedValueOnce(unreachable())
     await surrenderRun()
     useRunSync().clearNotice()
@@ -2242,15 +2265,18 @@ describe("late Surrender", () => {
 
     expect(await storedRecord()).toBeNull()
     expect(useRunSync().notice.value).toBe(RUN_MESSAGES.resultsSaved)
+    expect(useRunSync().lastRunResult.value).toBe(resultBefore)
   })
 
   it("shows no notice when the surrender is delivered at once", async () => {
     await saveActiveRunRecord(makeRecord())
     install()
+    const resultBefore = useRunSync().lastRunResult.value
 
     expect(await surrenderRun()).toMatchObject({ ok: true, saved: true })
 
     expect(useRunSync().notice.value).toBeNull()
+    expect(useRunSync().lastRunResult.value).toBe(resultBefore)
   })
 })
 
@@ -3021,14 +3047,70 @@ describe("session ended during a run", () => {
       expect(calls).toHaveLength(0)
     })
 
-    it("a run that was not paused for an ended session is not sent to the lobby by the switch (lock)", async () => {
+    // Feature 033 (research R5): an account switch ends a live run in every path. This replaces the
+    // old lock test, which expected a live run to be left playing without a lobby return.
+    it("a switch with a live run that is not paused for an ended session returns to the lobby", async () => {
       install()
       await startLiveRun()
+      expect(useRunSession().inRun.value).toBe(true)
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      await abandonForAccountSwitch()
+
+      expect(returned).toHaveBeenCalledTimes(1)
+      expect(useRunSession().inRun.value).toBe(false)
+      expect(await storedRecord()).toBeNull()
+    })
+
+    it("a switch without a live run (a record left by an earlier launch) does not return to the lobby", async () => {
+      install()
+      await settle()
+      disposeSync?.()
+      disposeSync = null
+      await saveActiveRunRecord(makeRecord())
       const returned = spyOnBridge("cmd:return-to-lobby")
 
       await abandonForAccountSwitch()
 
       expect(returned).not.toHaveBeenCalled()
+      expect(await storedRecord()).toBeNull()
+    })
+
+    it("a switch whose abandon fails still returns a live run to the lobby, once", async () => {
+      install()
+      await startLiveRun()
+      runApi.abandonRun.mockResolvedValue(unreachable())
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      await abandonForAccountSwitch()
+
+      expect(returned).toHaveBeenCalledTimes(1)
+      expect(useRunSession().inRun.value).toBe(false)
+    })
+
+    it("a switch does not send a run that started meanwhile to the lobby", async () => {
+      install()
+      await startLiveRun()
+      // The abandon is slow; a new run starts on the (new) account while it is on its way.
+      let finishAbandon: () => void = () => undefined
+      runApi.abandonRun.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishAbandon = () => resolve(ok({ state: buildPlayerStateDto() }))
+          })
+      )
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      const switching = abandonForAccountSwitch()
+      await settle()
+      runApi.startRun.mockResolvedValueOnce(startResponse("run-new"))
+      await startRun()
+      finishAbandon()
+      await switching
+      await settle()
+
+      expect(returned).not.toHaveBeenCalled()
+      expect(useRunSession().inRun.value).toBe(true)
     })
   })
 })

@@ -23,7 +23,10 @@ export const GuestReminder = defineComponent({
     // Set when a run is won; the reminder then shows as soon as the lobby is back.
     const victoryHappened = ref(false)
     watch(lastRunResult, (result) => {
-      if (result?.victory === true) victoryHappened.value = true
+      // Feature 033: only a victory the server confirmed counts (a refused one comes back as a death).
+      if (result?.phase === "saved" && result.result?.outcome === "victory") {
+        victoryHappened.value = true
+      }
     })
 
     const handleDismiss = (): void => {

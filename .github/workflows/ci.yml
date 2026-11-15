@@ -1,11 +1,22 @@
-# Runs the quality checks on every pull request into dev or master.
+# Runs the quality checks on pull requests into master (the release gate).
 # Docs: README.md#continuous-integration
 # Check names are a contract: see tests/unit/ci/ciConfig.spec.ts
+#
+# Minutes-saving layout (the repository is private and has a monthly Actions budget):
+# - only pull requests into master run CI; work merged into dev is checked locally first;
+# - changes that touch only docs, specs or Markdown start no run;
+# - three jobs, each installing once and running its checks one after another (GitHub bills every job
+#   rounded up to a whole minute, so many small parallel jobs cost far more than a few long ones).
 name: CI
 
 on:
   pull_request:
-    branches: [dev, master]
+    branches: [master]
+    paths-ignore:
+      - "docs/**"
+      - "specs/**"
+      - ".specify/**"
+      - "**/*.md"
   workflow_dispatch:
 
 permissions:
@@ -17,26 +28,14 @@ concurrency:
 
 jobs:
   checks:
-    name: ${{ matrix.check.name }}
+    # The five static checks, one step each. `!cancelled()` runs every check even after an earlier
+    # one fails, so one run reports all failures.
+    name: checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       # The static checks do not need the Cypress binary.
       CYPRESS_INSTALL_BINARY: 0
-    strategy:
-      fail-fast: false
-      matrix:
-        check:
-          - name: lint
-            command: npm run lint
-          - name: build
-            command: npm run build
-          - name: unit-tests
-            command: npm test
-          - name: typecheck-tests
-            command: npm run typecheck:tests
-          - name: typecheck-cypress
-            command: npm run typecheck:cypress
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -44,17 +43,27 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
-      - run: ${{ matrix.check.command }}
+      - name: lint
+        if: ${{ !cancelled() }}
+        run: npm run lint
+      - name: build
+        if: ${{ !cancelled() }}
+        run: npm run build
+      - name: unit-tests
+        if: ${{ !cancelled() }}
+        run: npm test
+      - name: typecheck-tests
+        if: ${{ !cancelled() }}
+        run: npm run typecheck:tests
+      - name: typecheck-cypress
+        if: ${{ !cancelled() }}
+        run: npm run typecheck:cypress
 
   e2e:
-    # The specs are split across parallel shards (cypress-split); each shard has its own server and database.
-    name: e2e (${{ matrix.shard }}/${{ strategy.job-total }})
+    # The whole Cypress suite in one job, against its own server and database.
+    name: e2e
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
+    timeout-minutes: 45
     services:
       # Real database for the server the E2E suite talks to (feature 007, research R14).
       postgres:
@@ -122,48 +131,26 @@ jobs:
           exit 1
       # The game forces Phaser.WEBGL; headless Electron renders it with software WebGL.
       - run: npm run test:e2e:ci
-        env:
-          SPLIT: ${{ strategy.job-total }}
-          SPLIT_INDEX: ${{ strategy.job-index }}
       - name: Print the server log
         if: failure()
         run: cat "$RUNNER_TEMP/server.log" || true
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: cypress-screenshots-${{ matrix.shard }}
+          name: cypress-screenshots
           path: cypress/screenshots
           retention-days: 7
           if-no-files-found: ignore
 
   server-checks:
-    # The backend in server/ is an independent npm project (feature 006).
-    name: ${{ matrix.check.name }}
+    # The backend in server/ is an independent npm project (feature 006). One step per check;
+    # `!cancelled()` runs every check even after an earlier one fails.
+    name: server-checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: server
-    strategy:
-      fail-fast: false
-      matrix:
-        check:
-          - name: server-lint
-            command: npm run lint
-          - name: server-build
-            command: npm run build
-          # The unit suite is split across shards (Vitest --shard) to stay within the time limit.
-          - name: server-test (1/3)
-            command: npm test -- --shard=1/3
-          - name: server-test (2/3)
-            command: npm test -- --shard=2/3
-          - name: server-test (3/3)
-            command: npm test -- --shard=3/3
-          - name: server-typecheck
-            command: npm run typecheck
-          # Real-Postgres lock tests (Testcontainers); the runner provides Docker.
-          - name: server-test-pg
-            command: npm run test:pg
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -172,7 +159,22 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
-      - run: ${{ matrix.check.command }}
+      - name: server-lint
+        if: ${{ !cancelled() }}
+        run: npm run lint
+      - name: server-typecheck
+        if: ${{ !cancelled() }}
+        run: npm run typecheck
+      - name: server-build
+        if: ${{ !cancelled() }}
+        run: npm run build
+      - name: server-test
+        if: ${{ !cancelled() }}
+        run: npm test
+      # Real-Postgres lock tests (Testcontainers); the runner provides Docker.
+      - name: server-test-pg
+        if: ${{ !cancelled() }}
+        run: npm run test:pg
 
   ci-ok:
     # The single overall result of the run (see README.md#continuous-integration).

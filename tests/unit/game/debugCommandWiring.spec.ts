@@ -26,6 +26,7 @@ type WiringProbe = {
     stageTimeMs: number
   }
   stageLook: { setShapeOutlines: ReturnType<typeof vi.fn> } | null
+  endRun: ReturnType<typeof vi.fn>
   wireCommands: () => void
   shutdown: () => void
 }
@@ -52,6 +53,7 @@ const createProbe = (): WiringProbe => {
     stageTimeMs: 123_456,
   }
   scene.stageLook = { setShapeOutlines: vi.fn() }
+  scene.endRun = vi.fn()
   return scene
 }
 
@@ -411,6 +413,21 @@ describe("RunScene cmd:debug-spawn-loot material wiring", () => {
       material: "scroll_high",
       stageTimeMs: scene.stageDir.stageTimeMs,
     })
+    scene.unsubs.forEach((unsubscribe) => unsubscribe())
+  })
+})
+
+// Feature 033 (research R1): the pause menu's confirmed Surrender (cmd:end-run) ends the run as a
+// surrender, not as a death.
+describe("RunScene cmd:end-run wiring", () => {
+  it("ends the run with the surrender outcome", () => {
+    const scene = createProbe()
+    scene.wireCommands()
+
+    phaserBridge.emit("cmd:end-run", {})
+
+    expect(scene.endRun).toHaveBeenCalledTimes(1)
+    expect(scene.endRun).toHaveBeenCalledWith("surrender")
     scene.unsubs.forEach((unsubscribe) => unsubscribe())
   })
 })

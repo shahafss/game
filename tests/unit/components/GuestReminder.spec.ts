@@ -5,6 +5,7 @@ import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
 import type { RunSyncResult } from "@/composables/useRunSync"
+import type { RunEndOutcome, RunResultDto } from "@/types/api"
 import { useRunSession } from "@/composables/useRunSession"
 import { zIndex } from "@/styles/tokens"
 import { layerOf } from "../../helpers/layerOf"
@@ -30,17 +31,33 @@ const GUEST_NOTICE =
   "Your progress is saved to your account. Until you add an email, it can only be used on this device."
 
 let seq = 0
-const publishResult = (victory: boolean): void => {
+const makeDto = (outcome: RunEndOutcome): RunResultDto => ({
+  outcome,
+  stageTimeMs: 60_000,
+  bossesKilled: 0,
+  heroXp: 0,
+  xpFactor: 1,
+  killGold: 0,
+  passivePointsEarned: 0,
+  levelBefore: 1,
+  levelAfter: 1,
+  newlyUnlockedStageIds: [],
+  loot: { items: [], gold: 0, diamonds: 0, materials: {} },
+  capped: false,
+})
+// Feature 033: the reminder follows the server's outcome of a saved result (RunSyncResult has no
+// device `victory` flag any more).
+const publish = (phase: RunSyncResult["phase"], outcome: RunEndOutcome | null): void => {
   ;(runSyncMock.lastRunResult as Ref<RunSyncResult | null>).value = {
     seq: ++seq,
     kills: 0,
-    phase: "saving",
-    victory,
+    phase,
     // feature 017: US5 death (T027): the published result carries the screen's delay
     revealDelayMs: 0,
-    result: null,
+    result: outcome === null ? null : makeDto(outcome),
   }
 }
+const publishResult = (victory: boolean): void => publish("saved", victory ? "victory" : "death")
 
 let wrapper: VueWrapper | null = null
 const mountReminder = (): VueWrapper => {
@@ -120,6 +137,37 @@ describe("GuestReminder", () => {
 
     useRunSession().startRun()
     publishResult(false)
+    await nextTick()
+    useRunSession().endRun()
+    await nextTick()
+
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+  })
+
+  // Feature 033: the device's victory flag no longer exists, so this only checks that a saving
+  // phase followed by a saved server death does not arm the reminder.
+  it("is not shown after saving, then a saved server death", async () => {
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    useRunSession().startRun()
+    publish("saving", null)
+    publish("saved", "death")
+    await nextTick()
+    useRunSession().endRun()
+    await nextTick()
+
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+  })
+
+  it("is not shown while a victory is still saving, nor when the report was deferred", async () => {
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    useRunSession().startRun()
+    publish("saving", null)
+    await nextTick()
+    publish("unavailable", null)
     await nextTick()
     useRunSession().endRun()
     await nextTick()

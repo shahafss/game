@@ -1,6 +1,8 @@
 import { defineComponent, ref, computed, onMounted, onUnmounted } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
+import { useRunSession } from "@/composables/useRunSession"
+import { onRunOver } from "@/composables/useRunOver"
 import { useGameState } from "@/composables/useGameState"
 import { restartRun } from "@/composables/useRunSync"
 import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
@@ -28,6 +30,7 @@ export const PauseOverlay = defineComponent({
   setup() {
     const bridge = useBridge()
     const gameState = useGameState()
+    const { inRun } = useRunSession()
     const collectedItems = computed(() => gameState.state.activeRun?.collectedLoot?.items ?? [])
     const collectedMaterials = computed(
       () => gameState.state.activeRun?.collectedLoot?.materials ?? {}
@@ -43,6 +46,14 @@ export const PauseOverlay = defineComponent({
     const confirmingSurrender = ref(false)
     const restarting = ref(false)
     const restartError = ref<string | null>(null)
+
+    // The run is over (run:ended, or the game left the run without it): close the menu and the
+    // Surrender question, and forget a failed restart's message (feature 033, research R5).
+    onRunOver(() => {
+      visible.value = false
+      confirmingSurrender.value = false
+      restartError.value = null
+    })
 
     onMounted(() => {
       bridge.on("run:paused", () => {
@@ -75,11 +86,6 @@ export const PauseOverlay = defineComponent({
       // here). A second pick of a skill raises its level; fallback cards are filtered by the view model.
       bridge.on("run:levelup-applied", (e) => {
         takenKeys.value = [...takenKeys.value, e.cardKey]
-      })
-
-      bridge.on("run:ended", () => {
-        visible.value = false
-        confirmingSurrender.value = false
       })
 
       document.addEventListener("keydown", handleEscapeKey)
@@ -118,7 +124,9 @@ export const PauseOverlay = defineComponent({
         const outcome = await restartRun()
         if (!outcome.ok) {
           // The run goes on and stays paused: say why, and let the player resume or try again.
-          restartError.value = outcome.message
+          // A failed start has already left the run (returnToLobby ran before restartRun returned,
+          // and onRunOver cleared the menu), so the message is set only while the run still lasts.
+          if (inRun.value) restartError.value = outcome.message
           return
         }
         // The overlay is hidden by the `run:started` handler above.

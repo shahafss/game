@@ -73,7 +73,8 @@ export class InputAdapter {
 
   /**
    * Returns a normalized movement vector in screen space (y down).
-   * Keyboard input additively combines with the joystick vector.
+   * The keys add to the joystick vector (opposite keys cancel); a sum longer than 1 is scaled
+   * back to length 1.
    */
   readVector(out: InputVector = { x: 0, y: 0 }): InputVector {
     let x = this.joystick.x
@@ -85,10 +86,8 @@ export class InputAdapter {
       const upDown = (this.cursor?.up?.isDown ?? false) || (this.wasd?.W.isDown ?? false)
       const downDown = (this.cursor?.down?.isDown ?? false) || (this.wasd?.S.isDown ?? false)
 
-      if (leftDown) x = -1
-      if (rightDown) x = 1
-      if (upDown) y = -1
-      if (downDown) y = 1
+      x += (rightDown ? 1 : 0) - (leftDown ? 1 : 0)
+      y += (downDown ? 1 : 0) - (upDown ? 1 : 0)
     }
 
     const magnitude = Math.hypot(x, y)

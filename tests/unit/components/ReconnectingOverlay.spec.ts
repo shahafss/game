@@ -71,4 +71,19 @@ describe("ReconnectingOverlay", () => {
 
     expect(wrapper.find('[data-testid="reconnecting-overlay"]').exists()).toBe(false)
   })
+
+  // Feature 033 (research R5, contract C6): no code change; a forced end of a run whose connection
+  // was lost (a failed restart, a run ended elsewhere) leaves no overlay over the lobby.
+  it("is gone when a live run whose connection was lost ends (feature 033)", async () => {
+    wrapper = mount(ReconnectingOverlay)
+    useRunSession().startRun()
+    useRunSession().setConnectionLost(true)
+    await nextTick()
+    expect(wrapper.find('[data-testid="reconnecting-overlay"]').exists()).toBe(true)
+
+    useRunSession().endRun()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="reconnecting-overlay"]').exists()).toBe(false)
+  })
 })
