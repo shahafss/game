@@ -59,6 +59,7 @@ These are the oddities that change behaviour a player can see, or the rules the 
    - **Decision:** the server's copy is the truth. Unity plays each run with the loadout (and `xpFactor`) the server returns at start, and saves it with the run so a resume uses the same one.
 4. **The two Surrender buttons differ.** The pause menu's Surrender is reported as a death, which can update the best time; the resume dialog's Surrender is reported as a surrender, which never does. The two also write different ledger rows (01 O1, 09 #4).
    - **Decision:** fix. Both Surrender buttons report the same outcome. `surrender`, which matches the label, is the natural one; confirm it in planning.
+   - **Revised 2026-11-15 (feature 033):** a surrender counts exactly like a death on the server; only the result badge differs.
 5. **The result screen shows "Victory" for a run the server turned into a death** (06 #1).
    - **Decision:** fix. The result screen shows the server's outcome.
 6. **Dying enemies are recycled mid-death.** A new spawn can take an enemy during its 1,000 ms death clip and cut it short (03 #1, 10 #1).

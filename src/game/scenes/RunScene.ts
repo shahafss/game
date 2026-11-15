@@ -2,6 +2,7 @@ import * as Phaser from "phaser"
 import { Player, PLAYER_BODY_RADIUS } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
+import type { RunEndOutcome } from "@/types/api"
 import type { StageId } from "@/types/ids"
 import type { DebugSpeed, Difficulty } from "@/types/stages"
 import { DEBUG_SPEEDS } from "@/data/stageClock.rules"
@@ -185,8 +186,8 @@ const HEARTBEAT_INTERVAL_MS = 3000
  *   in-run:  normal update loop
  *   pause:   cmd:pause → pause reason "player" + run:paused
  *   resume:  cmd:resume → clears "player" + run:resumed (ignored while the connection is lost)
- *   end:     player dies / cmd:end-run → endRun(false) → run:ended
- *   victory: last boss killed → victory collect (chests open, loot pulled) → endRun(true) → run:ended (victory=true)
+ *   end:     player dies / cmd:end-run → endRun("death" / "surrender") → run:ended
+ *   victory: last boss killed → victory collect (chests open, loot pulled) → endRun("victory") → run:ended (outcome "victory")
  *   restart: Vue abandons the server run and starts a new one (cmd:start-run with a new seed)
  *
  * Every `cmd:start-run` triggers a full `scene.restart()` so pools,
@@ -625,7 +626,7 @@ export class RunScene extends Phaser.Scene {
       xpSystem: this.xpSystem,
       bossDir: this.bossDir,
       gearDrops: this.gearDrops,
-      onDone: () => this.endRun(true),
+      onDone: () => this.endRun("victory"),
     })
 
     this.wireOverlaps()
@@ -780,6 +781,8 @@ export class RunScene extends Phaser.Scene {
     // constructor (XP, weapons) and the StageDirector (stage time) are
     // preserved without a 0→N visual jump.
     phaserBridge.emit("run:started", { isResume: !!resume, stageNumber: this.stageNumber })
+    // The joystick steers only in a live, unpaused run (feature 033, research R3).
+    if (!this.pauseReasons.paused) phaserBridge.emit("run:joystick-enabled", { enabled: true })
     // The clock goes out right after run:started with the restored (or zero) values, so a HUD that
     // resets on run:started gets the right time as its very next update.
     this.stageDir.broadcast()
@@ -978,7 +981,7 @@ export class RunScene extends Phaser.Scene {
     const unsubEnd = phaserBridge.on("cmd:end-run", () => {
       if (this.victoryCollector.isCollecting) return
       if (!this.waitingForStart && !this.runEnded) {
-        this.endRun(false)
+        this.endRun("surrender")
       }
     })
     this.unsubs.push(unsubEnd)
@@ -1274,7 +1277,7 @@ export class RunScene extends Phaser.Scene {
     }
 
     if (this.player.hp <= 0) {
-      this.endRun(false, true)
+      this.endRun("death", true)
     }
   }
 
@@ -1738,7 +1741,7 @@ export class RunScene extends Phaser.Scene {
 
   /**
    * Last boss killed: stop the combat side and hand over to the victory collector, which calls
-   * `endRun(true)` once every chest is open and every drop is credited.
+   * `endRun("victory")` once every chest is open and every drop is credited.
    */
   private handleVictory(): void {
     if (this.runEnded || this.victoryCollector.isCollecting) return
@@ -1768,7 +1771,7 @@ export class RunScene extends Phaser.Scene {
    * reached 0: then the Died clip plays before the pause and the result screen waits
    * DEATH_SCREEN_DELAY_MS. A quit or a victory pauses on the next frame and shows the screen at once.
    */
-  private endRun(victory: boolean, died = false): void {
+  private endRun(outcome: RunEndOutcome, died = false): void {
     if (this.runEnded) return
     this.runEnded = true
     this.input$.setCapture(false)
@@ -1793,15 +1796,17 @@ export class RunScene extends Phaser.Scene {
     // Hero XP for the run (XP per stage minute survived, doubled on a win; the server applies the
     // replay factor). Only reported here:
     // the Vue gameplay sync applies it, together with the kill gold, on run:ended.
-    const heroXp = heroXpForRun(stageTimeMs, victory)
+    const heroXp = heroXpForRun(stageTimeMs, outcome === "victory")
 
     // Close the ground tooltip first: no tooltip event may follow `run:ended` (contract T4).
     this.groundTooltip?.close()
+    // The joystick goes off before the run is reported over (feature 033, contract C1).
+    phaserBridge.emit("run:joystick-enabled", { enabled: false })
     phaserBridge.emit("run:ended", {
       stageTimeMs,
       bossesKilled: this.stageDir.bossesKilled,
       kills: this.kills,
-      victory,
+      outcome,
       stageId: this.currentStageId,
       killGold: this.runGold,
       rewards: buildRunRewards(this.ledger, this.runGold, heroXp),
@@ -1977,6 +1982,10 @@ export class RunScene extends Phaser.Scene {
   onPauseTransition(): void {
     this.groundTooltip?.close()
     this.resetAllInputs()
+    // The hook runs after the reason set changed: the joystick follows "unpaused" (feature 033).
+    if (!this.runEnded && !this.waitingForStart) {
+      phaserBridge.emit("run:joystick-enabled", { enabled: !this.pauseReasons.paused })
+    }
   }
 
   /**
@@ -2306,6 +2315,9 @@ export class RunScene extends Phaser.Scene {
     // Stop the stage director so no new enemies queue after teardown.
     this.stageDir?.stop()
     this.arena?.destroy()
+
+    // Restart or return to the lobby: the joystick stops steering (once per teardown, feature 033).
+    phaserBridge.emit("run:joystick-enabled", { enabled: false })
 
     // Destroy the input adapter (removes Phaser keyboard/pointer listeners).
     this.input$?.destroy()

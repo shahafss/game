@@ -29,7 +29,7 @@ import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 
 // Feature 007 T032 (contracts/player-api.md "POST /runs/:runId/end", research R5, R6): the end
-// report grants today's `applyRunOutcome` / `applySurrender` rewards, within what the stage,
+// report grants today's `applyRunOutcome` rewards (a surrender counts exactly like a death), within what the stage,
 // difficulty and server time allow. Feature 015 T015 (contracts/api.md, research R7): rewritten on
 // stage time and bosses, because waves no longer exist. The old wave-based cases are replaced by
 // the stage-time cases below (the wave caps by the time and boss caps, the victory speed rule by
@@ -609,7 +609,7 @@ describe("POST /runs/:runId/end", () => {
   })
 
   describe("surrender", () => {
-    it("grants only the kill gold and the XP of the stage time, and leaves the best time", async () => {
+    it("counts like a death: kill gold, XP, the best time and a run_end row", async () => {
       const run = await startRun()
       onTime(240_000)
 
@@ -630,7 +630,7 @@ describe("POST /runs/:runId/end", () => {
       })
       expect(state).toMatchObject({
         gold: 30,
-        bestStageTimeMs: 0,
+        bestStageTimeMs: 240_000,
         unlockedStages: [STAGE_1],
         activeRunRef: null,
         hasProgress: true,
@@ -639,14 +639,38 @@ describe("POST /runs/:runId/end", () => {
       const rows = (await ledgerOf()).filter((entry) => entry.reason !== "account_created")
       expect(rows).toHaveLength(1)
       expect(rows[0]).toMatchObject({
-        reason: "run_surrender",
+        reason: "run_end",
         goldDelta: 30,
         passivePointsDelta: 0,
+        details: { outcome: "surrender" },
       })
+      expect(rows.some((entry) => entry.reason === "run_surrender")).toBe(false)
       expect(await runRow(run.runId)).toMatchObject({ status: "ended", endReason: "surrender" })
     })
 
-    it("does not change the best stage time or unlock stages, even late in the stage", async () => {
+    it("with no kill gold and a second of stage time still writes the run_end row and gives progress", async () => {
+      const run = await startRun()
+      onTime(5_000)
+
+      const { result, state } = await ended(run.runId, {
+        outcome: "surrender",
+        stageTimeMs: 5_000,
+        killGold: 0,
+      })
+
+      expect(result).toMatchObject({ outcome: "surrender", killGold: 0 })
+      expect(state.hasProgress).toBe(true)
+      expect(state.bestStageTimeMs).toBe(5_000)
+      const rows = (await ledgerOf()).filter((entry) => entry.reason !== "account_created")
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        reason: "run_end",
+        goldDelta: 0,
+        details: { outcome: "surrender" },
+      })
+    })
+
+    it("raises the best stage time, keeps a higher one, and never unlocks a stage, even late in the stage", async () => {
       await testApp.db
         .update(playerStates)
         .set({ bestStageTimeMs: 100_000 })
@@ -660,8 +684,17 @@ describe("POST /runs/:runId/end", () => {
         bossesKilled: 2,
       })
 
-      expect(state.bestStageTimeMs).toBe(100_000)
+      expect(state.bestStageTimeMs).toBe(840_000)
       expect(state.unlockedStages).toEqual([STAGE_1])
+      expect(state.heroProgression[DEFAULT_HERO_ID].highestClearedStage ?? 0).toBe(0)
+
+      const shorter = await startRun()
+      onTime(60_000)
+      const { state: after } = await ended(shorter.runId, {
+        outcome: "surrender",
+        stageTimeMs: 60_000,
+      })
+      expect(after.bestStageTimeMs).toBe(840_000)
     })
   })
 
@@ -1113,7 +1146,7 @@ describe("POST /runs/:runId/end", () => {
       expect(await flagRules()).toEqual(["bosses_over_reached", "stage_time_not_reachable"])
     })
 
-    it("keeps a surrender a surrender when its stage time is cut", async () => {
+    it("keeps a surrender a surrender when its stage time is cut, and records the allowed time", async () => {
       const run = await startRun()
       onTime(120_000)
 
@@ -1131,7 +1164,7 @@ describe("POST /runs/:runId/end", () => {
         passivePointsEarned: heroLevelFromXp(heroXpForRun(allowed, false)) - 1,
         capped: true,
       })
-      expect(state.bestStageTimeMs).toBe(0)
+      expect(state.bestStageTimeMs).toBe(allowed)
     })
 
     it("computes the kill gold cap on the cut-back stage time", async () => {

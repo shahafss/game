@@ -8,6 +8,7 @@ import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { StageObstacles } from "@/game/systems/StageObstacles"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { createSceneStub } from "tests/helpers/phaserStub"
+import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { stageEdgeKey, stageGroundKey, stagePropsKey } from "@/game/stageArt/stageArtAssets"
 import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
@@ -494,6 +495,7 @@ const createBeginRunProbe = (field: ObstacleField | null, resume: object | null)
   const centerOn = vi.fn()
   const probe = createProbe({
     waitingForStart: true,
+    pauseReasons: { paused: false },
     input$: { setCapture: vi.fn() },
     runElapsedMs: 0,
     runGold: 0,
@@ -561,6 +563,30 @@ const resumeSnapshot = (overrides: Record<string, unknown> = {}) => ({
 })
 
 describe("RunScene.beginRun with obstacles (feature 021)", () => {
+  // Feature 033 (research R3): the joystick turns on right after run:started, when nothing pauses.
+  it("turns the joystick on right after run:started when no pause reason is set (feature 033)", () => {
+    const order: string[] = []
+    const startedSpy = spyOnBridge("run:started")
+    startedSpy.mockImplementation(() => order.push("started"))
+    const joystickSpy = spyOnBridge("run:joystick-enabled")
+    joystickSpy.mockImplementation((payload) => order.push(`joystick:${payload.enabled}`))
+    const { probe, sceneStub } = createBeginRunProbe(null, null)
+
+    runBeginRun(probe, sceneStub)
+
+    expect(order).toEqual(["started", "joystick:true"])
+  })
+
+  it("leaves the joystick off when a pause reason is already set at the start (feature 033)", () => {
+    const joystickSpy = spyOnBridge("run:joystick-enabled")
+    const { probe, sceneStub } = createBeginRunProbe(null, null)
+    probe.pauseReasons = { paused: true }
+
+    runBeginRun(probe, sceneStub)
+
+    expect(joystickSpy).not.toHaveBeenCalled()
+  })
+
   it("does not pass the obstacle field to the basic attack (shots are not blocked)", () => {
     const field = fieldAt(100, 0)
     const { probe, sceneStub } = createBeginRunProbe(field, null)

@@ -123,7 +123,7 @@ The main gameplay environment.
   - Chests open in place: `BossDirector` opens a chest when the hero comes within the pickup radius (no collision needed). Opening grants gold and diamonds and spills its gear items around the chest (`CHEST_SPILL_*` in `loot.config.ts`).
   - Pickup magnet: `GearDropSystem` pulls every grounded drop within `player.pickupRadius` toward the hero at `LOOT_MAGNET_SPEED`; a drop that gets within `LOOT_COLLECT_RADIUS` is collected. `XpSystem` still homes every gem unconditionally.
   - `createLootCollectedHandler` builds the `run:loot-collected` emit from the ledger and a fresh snapshot.
-- **Victory collect phase:** when the last wave is cleared `handleVictory()` hands over to `VictoryCollector`. It clears XP gems (no XP granted), opens every chest and pulls every gear drop to the hero, and calls `endRun(true)` once nothing is left. At `VICTORY_COLLECT_MAX_MS` it finishes any unopened chests (one `run:loot-collected` each) and force-credits all remaining drops in one `run:loot-collected`, so loot is never lost. During the phase, pause, ESC and `cmd:end-run` are ignored, and the level-up pause does not advance its timer.
+- **Victory collect phase:** when the last wave is cleared `handleVictory()` hands over to `VictoryCollector`. It clears XP gems (no XP granted), opens every chest and pulls every gear drop to the hero, and calls `endRun("victory")` once nothing is left. At `VICTORY_COLLECT_MAX_MS` it finishes any unopened chests (one `run:loot-collected` each) and force-credits all remaining drops in one `run:loot-collected`, so loot is never lost. During the phase, pause, ESC and `cmd:end-run` are ignored, and the level-up pause does not advance its timer.
 - **Key State:** `runEnded` (freezes gameplay when true), `runGold` (kill gold this run, reported as `run:ended.killGold`, also saved in the heartbeat snapshot as `collectedGold` and restored on resume). Kill gold reaches the player through the run end that `useRunSync` sends to the server; nothing applies it locally.
 
 ### `useGameState` (`src/composables/useGameState.ts`)
@@ -144,7 +144,7 @@ The Vue reactive store for meta-game elements (a copy of the server's state).
     - Emits `run:started`.
     - `update()` loop takes over physics and spawning.
 4.  **Game Over Condition**: Player HP reaches 0 OR final wave is cleared.
-    - Calls `endRun(victory)`.
+    - Calls `endRun(outcome)` (`"death"` at 0 HP, `"victory"` after the collect phase).
     - Pauses physics, halts spawning.
     - Emits `run:ended` with the summary payload. Phaser persists nothing: it reports through `run:ended`, `run:loot-collected` and `run:heartbeat`. `useRunSync` (Vue) claims loot from the server, keeps the mid-run snapshot in the device's run record, and sends the run end; the server grants the rewards (gold, items, XP) and the best wave.
 5.  **Results (`RunResultModal`)**: Displays the `lastRunResult` that `useRunSync` publishes after `run:ended` (first as saving, then the server's result) → User clicks "Return to Camp" → emits `cmd:return-to-lobby` → PhaserBridge completely stops the scene.
@@ -159,7 +159,8 @@ Managed primarily by the `PauseOverlay` component and the Bridge.
 - **Resume of a saved run:** `cmd:start-run` carries `resumeSnapshot`; the hero is restored at the saved `heroPosition`, and loot on the ground and the `collectedLoot` record are restored from the snapshot. Live enemies are restored too: regular enemies by `RunScene.hydrateEnemies`, and bosses (saved in `enemies` with `archetypeId: "boss"`) by `BossDirector.restoreBoss`, with their saved HP, so a boss wave stays active until the boss dies.
 - **Resume:** UI emits `cmd:resume` → `RunScene` calls `resetAllInputs()` and `scene.resume()` → emits `run:resumed`.
 - **Restart:** UI emits `cmd:restart-run` → `RunScene` calls `restartWithData()` for a fresh scene boot (progress lost, meta-rewards kept).
-- **Surrender:** UI emits `cmd:end-run` → triggers Game Over flow (`endRun(false)`).
+- **Surrender:** UI emits `cmd:end-run` → ends the run as a surrender (`endRun("surrender")`); `run:ended.outcome` is `victory`, `death` or `surrender`, and the server counts a surrender like a death.
+- **Joystick:** `run:joystick-enabled { enabled }` says whether the touch joystick may steer: only while a run is going and unpaused.
 
 ---
 

@@ -167,7 +167,7 @@ describe("HudLayer Mega flash queue (feature 032)", () => {
     bossesKilled: 0,
     kills: 0,
     rewards: { currency: {}, items: [], xp: 0 },
-    victory: false,
+    outcome: "death",
     stageId: null,
     killGold: 0,
     deathAnimMs: 0,

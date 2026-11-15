@@ -625,7 +625,7 @@ describe("Run loot — victory auto-collect", () => {
       if (ended === null || observation.startedAt === null || observation.endedAt === null) {
         throw new Error("victory did not complete")
       }
-      expect(ended.victory, "run:ended victory flag").to.equal(true)
+      expect(ended.outcome, "run:ended outcome").to.equal("victory")
       expect(
         observation.endedAt - observation.startedAt,
         "wall-clock ms to run:ended"

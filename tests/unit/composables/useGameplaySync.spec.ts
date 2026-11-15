@@ -57,7 +57,7 @@ const makeRunEnded = (overrides: Partial<RunEndedPayload> = {}): RunEndedPayload
   stageTimeMs: 180_000,
   bossesKilled: 0,
   kills: 0,
-  victory: false,
+  outcome: "death",
   stageId: null,
   killGold: 0,
   rewards: { currency: {}, items: [], xp: 0 },

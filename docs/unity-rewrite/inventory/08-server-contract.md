@@ -288,7 +288,7 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
     A dev run only cuts the stage time to the stage length. Other runs go through `capEndReport` (formula 33), and every violation writes a review flag. Then the server grants:
     - kill gold;
     - hero XP;
-    - the best stage time (not on surrender);
+    - the best stage time (a surrender counts like a death; feature 033);
     - the next stage, on a victory, and the selected stage becomes the newest unlocked one;
     - the highest cleared stage, on a victory.
 
@@ -428,10 +428,10 @@ Server (contract values):
 34. End rewards:
     - `heroXp = round(heroXpForRun(stageTimeMs, isVictory) × run.xpFactor)`, where `heroXpForRun = round(154.6 × stageTimeMs / 60_000) × (victory ? 2 : 1)`.
     - `passivePointsEarned = levelAfter − levelBefore`.
-    - `bestStageTimeMs = surrender ? old : max(old, stageTimeMs)`.
-    - A ledger row is written when `killGold ≠ 0 || (!surrender && stageTimeMs ≥ 1000)`; that row sets `hasProgress`.
+    - `bestStageTimeMs = max(old, stageTimeMs)`, also on a surrender (revised in feature 033: a surrender follows the death rules).
+    - A ledger row (`run_end`; `details.outcome` stays `surrender` for a surrender) is written when `killGold ≠ 0 || stageTimeMs ≥ 1000`; that row sets `hasProgress`. `run_surrender` is no longer written (old rows keep it).
 
-    server/src/runs/runs.service.ts:318-362; src/data/heroes.config.ts:34,164-165.
+    server/src/runs/runs.service.ts:315-359; src/data/heroes.config.ts:34,164-165.
 35. Admin limits:
     - Per change: `ADMIN_MAX_AMOUNT` gold 1 000 000, diamonds 10 000, each material 1 000; `ADMIN_MAX_COPIES = 10`; `ADMIN_MAX_GRANT_LINES = 10`; `ADMIN_MAX_REMOVALS = 50`; note 1 to 500 characters after trimming; `amount` an integer ≥ 1; `level` from 0 to 15.
     - `MAX_STORED_BALANCE = 2_147_483_647`.

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { RunEndOutcome } from "@/types/api"
 import type * as Phaser from "phaser"
 import { RunScene } from "@/game/scenes/RunScene"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
@@ -90,7 +91,7 @@ type DeathProbe = {
   emitDevTimings: Stub
   tickDevCombat: Stub
   update: (time: number, delta: number) => void
-  endRun: (victory: boolean, died?: boolean) => void
+  endRun: (outcome: RunEndOutcome, died?: boolean) => void
   groundTooltip?: { update: Stub; close: Stub }
   onPauseTransition: () => void
   resetAllInputs: Stub
@@ -164,6 +165,8 @@ const buildProbe = (hp = 100): DeathProbe => {
     emitDevTimings: vi.fn(),
     tickDevCombat: vi.fn(),
   })
+  // Feature 033: onPauseTransition reads the reason set to decide the joystick state.
+  scene.pauseReasons = scene.createPauseReasons()
   return scene
 }
 
@@ -191,7 +194,7 @@ describe("DEATH_SCREEN_DELAY_MS", () => {
 })
 
 describe("RunScene death: the frame HP reaches 0", () => {
-  it("emits run:ended in the same update with victory false and deathAnimMs = DEATH_SCREEN_DELAY_MS", () => {
+  it("emits run:ended in the same update with outcome death and deathAnimMs = DEATH_SCREEN_DELAY_MS", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(0)
 
@@ -199,7 +202,7 @@ describe("RunScene death: the frame HP reaches 0", () => {
 
     expect(endedSpy).toHaveBeenCalledTimes(1)
     expect(endedSpy.mock.calls[0][0]).toMatchObject({
-      victory: false,
+      outcome: "death",
       deathAnimMs: DEATH_SCREEN_DELAY_MS,
       stageTimeMs: 300_000,
       kills: 77,
@@ -259,14 +262,14 @@ describe("RunScene death: the frame HP reaches 0", () => {
   // feature 027 (FR-026): every ending clears the skill, not only the death.
   it("a quit and a victory clear the active skill too", () => {
     const quit = buildProbe(100)
-    quit.endRun(false)
+    quit.endRun("surrender")
     expect(quit.specialSkills.clear).toHaveBeenCalledTimes(1)
     expect(quit.specialSkills.destroy).not.toHaveBeenCalled()
     expect(quit.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
     expect(quit.skillChests.clear).toHaveBeenCalledTimes(1)
 
     const victory = buildProbe(100)
-    victory.endRun(true)
+    victory.endRun("victory")
     expect(victory.specialSkills.clear).toHaveBeenCalledTimes(1)
     expect(victory.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
     expect(victory.skillChests.clear).toHaveBeenCalledTimes(1)
@@ -316,8 +319,8 @@ describe("RunScene endings mid Arrow Storm", () => {
   }
 
   it.each([
-    ["victory", (probe: DeathProbe) => probe.endRun(true)],
-    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["victory", (probe: DeathProbe) => probe.endRun("victory")],
+    ["quit", (probe: DeathProbe) => probe.endRun("surrender")],
     ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
   ])("a %s mid-orbit hides the thrown bow and fires nothing after run:ended", (name, end) => {
     const { storm, projectile, firedBefore } = stormInOrbit()
@@ -355,8 +358,8 @@ describe("RunScene endings mid Titan's Cleave jump", () => {
   }
 
   it.each([
-    ["victory", (probe: DeathProbe) => probe.endRun(true)],
-    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["victory", (probe: DeathProbe) => probe.endRun("victory")],
+    ["quit", (probe: DeathProbe) => probe.endRun("surrender")],
     ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
   ])("a %s mid-jump lands no hit and ends the lift and the clip", (name, end) => {
     const { cleave, enemy } = cleaveInJump()
@@ -482,9 +485,9 @@ describe("RunScene quit and victory keep today's flow", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
-    expect(endedSpy.mock.calls[0][0]).toMatchObject({ victory: false, deathAnimMs: 0 })
+    expect(endedSpy.mock.calls[0][0]).toMatchObject({ outcome: "surrender", deathAnimMs: 0 })
     expect(scene.player.playDied).not.toHaveBeenCalled()
     expect(scene.anims.pauseAll).not.toHaveBeenCalled()
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
@@ -494,9 +497,9 @@ describe("RunScene quit and victory keep today's flow", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
-    expect(endedSpy.mock.calls[0][0]).toMatchObject({ victory: true, deathAnimMs: 0 })
+    expect(endedSpy.mock.calls[0][0]).toMatchObject({ outcome: "victory", deathAnimMs: 0 })
     expect(scene.player.playDied).not.toHaveBeenCalled()
     expect(scene.anims.pauseAll).not.toHaveBeenCalled()
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
@@ -504,7 +507,7 @@ describe("RunScene quit and victory keep today's flow", () => {
 
   it("a quit leaves no dying phase: the following updates do nothing", () => {
     const scene = buildProbe(100)
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     scene.update(0, FRAME_MS)
 
@@ -515,9 +518,9 @@ describe("RunScene quit and victory keep today's flow", () => {
   it("a death after the run already ended (a second call) changes nothing", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(0)
-    scene.endRun(false, true)
+    scene.endRun("death", true)
 
-    scene.endRun(false, true)
+    scene.endRun("death", true)
 
     expect(endedSpy).toHaveBeenCalledTimes(1)
     expect(scene.player.playDied).toHaveBeenCalledTimes(1)
@@ -571,7 +574,7 @@ describe("RunScene run end: the lightning effects", () => {
   it("a quit clears them (the scene is paused right after)", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
@@ -580,7 +583,7 @@ describe("RunScene run end: the lightning effects", () => {
   it("a victory clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
   })
@@ -607,7 +610,7 @@ describe("RunScene run end: the lightning effects", () => {
     const scene = buildProbe(100)
     scene.lightning = null
 
-    expect(() => scene.endRun(false)).not.toThrow()
+    expect(() => scene.endRun("surrender")).not.toThrow()
   })
 })
 
@@ -617,7 +620,7 @@ describe("RunScene run end: the hit sparks", () => {
   it("a quit clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
   })
@@ -625,7 +628,7 @@ describe("RunScene run end: the hit sparks", () => {
   it("a victory clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
     expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
   })
@@ -657,7 +660,7 @@ describe("RunScene run end: the hit sparks", () => {
     const scene = buildProbe(100)
     scene.hitSparks = null
 
-    expect(() => scene.endRun(false)).not.toThrow()
+    expect(() => scene.endRun("surrender")).not.toThrow()
   })
 })
 
@@ -667,7 +670,7 @@ describe("RunScene run end: the sword slashes", () => {
   it("a quit clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
   })
@@ -675,7 +678,7 @@ describe("RunScene run end: the sword slashes", () => {
   it("a victory clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
     expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
   })
@@ -707,7 +710,7 @@ describe("RunScene run end: the sword slashes", () => {
     const scene = buildProbe(100)
     scene.swordSlashes = null
 
-    expect(() => scene.endRun(false)).not.toThrow()
+    expect(() => scene.endRun("surrender")).not.toThrow()
   })
 })
 
@@ -759,7 +762,7 @@ describe("RunScene ground tooltip wiring (feature 025)", () => {
     const endedSpy = spyOnBridge("run:ended")
     endedSpy.mockImplementation(() => order.push("run:ended"))
 
-    scene.endRun(!died, died)
+    scene.endRun(died ? "death" : "surrender", died)
 
     expect(order).toEqual(["tooltip.close", "run:ended"])
   })

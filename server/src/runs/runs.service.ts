@@ -214,8 +214,8 @@ export class RunsService {
   }
 
   /**
-   * Ends the account's active run and grants its rewards by today's rules (`applyRunOutcome`,
-   * `applySurrender`), within what the stage, difficulty and server time allow. A repeat of the
+   * Ends the account's active run and grants its rewards by today's rules (`applyRunOutcome`; a
+   * surrender counts exactly like a death), within what the stage, difficulty and server time allow. A repeat of the
    * same `requestId` answers with the stored result and the current state.
    */
   async end(
@@ -312,21 +312,18 @@ export class RunsService {
       })
     }
 
-    // Rewards. A surrender is only kill gold and the XP of the stage time; the other two outcomes
-    // also record the best stage time and unlock stages. Passive points are not granted here: a hero
+    // Rewards. A death and a surrender are treated the same (kill gold, the XP of the stage time and
+    // the best stage time); only a victory unlocks stages. Passive points are not granted here: a hero
     // gets 1 per level (feature 014).
     const heroId = run.heroId
     const isVictory = outcome === "victory"
-    const isSurrender = outcome === "surrender"
     const stageNumber = stageNumberOf(run.stageId)
     // The factor was decided at the start and stored (feature 014, research R6).
     const xpFactor = run.xpFactor
     const heroXp = Math.round(heroXpForRun(stageTimeMs, isVictory) * xpFactor)
     const xpBefore = state.heroProgression[heroId]?.xp ?? 0
     const xpAfter = xpBefore + heroXp
-    const bestStageTimeMs = isSurrender
-      ? state.bestStageTimeMs
-      : Math.max(state.bestStageTimeMs, stageTimeMs)
+    const bestStageTimeMs = Math.max(state.bestStageTimeMs, stageTimeMs)
     const levelBefore = heroLevelFromXp(xpBefore)
     const levelAfter = heroLevelFromXp(xpAfter)
     // One point per level gained (FR-011); the points themselves are derived, never stored.
@@ -345,14 +342,14 @@ export class RunsService {
     // The lobby lands on the newly unlocked stage that comes last in stage order.
     const newestStage = STAGES.filter((stage) => newlyUnlockedStageIds.includes(stage.id)).at(-1)
 
-    // A death or victory with a second of stage time always leaves a run_end row (zero deltas when
+    // Any outcome with a second of stage time always leaves a run_end row (zero deltas when
     // there is no gold), which marks the account as having progress; this was the rule while the
     // run granted passive points (feature 014 keeps it; feature 015: the unit is a second of stage time).
-    if (killGold !== 0 || (!isSurrender && stageTimeMs >= 1000)) {
+    if (killGold !== 0 || stageTimeMs >= 1000) {
       await this.ledger.record(tx, [
         {
           accountId,
-          reason: isSurrender ? "run_surrender" : "run_end",
+          reason: "run_end",
           goldDelta: killGold,
           runId,
           requestId: body.requestId,

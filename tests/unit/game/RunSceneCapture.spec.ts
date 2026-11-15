@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest"
+import type { RunEndOutcome } from "@/types/api"
 import { RunScene } from "@/game/scenes/RunScene"
 import { goldForKill } from "@/data/loot.rules"
 import { ELITE_TINT } from "@/data/enemies.config"
@@ -19,6 +20,7 @@ import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
+import type { PauseReasons } from "@/game/systems/PauseReasons"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 
@@ -28,7 +30,7 @@ import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 type SceneProbe = {
   input$: { setCapture: ReturnType<typeof vi.fn> }
   beginRun: () => void
-  endRun: (victory: boolean) => void
+  endRun: (outcome: RunEndOutcome) => void
 }
 
 const callAndIgnoreLaterFailure = (action: () => void): void => {
@@ -57,7 +59,7 @@ describe("RunScene keyboard capture", () => {
   it("releases capture when a run ends", () => {
     const scene = createProbe()
 
-    callAndIgnoreLaterFailure(() => scene.endRun(false))
+    callAndIgnoreLaterFailure(() => scene.endRun("death"))
 
     expect(scene.input$.setCapture).toHaveBeenCalledWith(false)
   })
@@ -1026,7 +1028,7 @@ type EndProbe = {
   skillChests: { clear: ReturnType<typeof vi.fn> }
   basicAttack: { disable: ReturnType<typeof vi.fn> }
   scene: { pause: ReturnType<typeof vi.fn> }
-  endRun: (victory: boolean) => void
+  endRun: (outcome: RunEndOutcome) => void
 }
 
 describe("RunScene run end (feature 015)", () => {
@@ -1055,7 +1057,7 @@ describe("RunScene run end (feature 015)", () => {
   it("cancels a queued bow release and stops the basic attack when the run ends", () => {
     const scene = buildEndProbe()
 
-    scene.endRun(false)
+    scene.endRun("death")
 
     expect(scene.basicAttack.disable).toHaveBeenCalledTimes(1)
   })
@@ -1064,7 +1066,7 @@ describe("RunScene run end (feature 015)", () => {
   it("clears the skill chests when the run ends", () => {
     const scene = buildEndProbe()
 
-    scene.endRun(false)
+    scene.endRun("death")
 
     expect(scene.skillChests.clear).toHaveBeenCalledTimes(1)
   })
@@ -1073,7 +1075,7 @@ describe("RunScene run end (feature 015)", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildEndProbe()
 
-    scene.endRun(false)
+    scene.endRun("death")
 
     expect(endedSpy).toHaveBeenCalledTimes(1)
     const payload = endedSpy.mock.calls[0][0]
@@ -1081,11 +1083,36 @@ describe("RunScene run end (feature 015)", () => {
       stageTimeMs: 300_000,
       bossesKilled: 1,
       kills: 77,
-      victory: false,
+      outcome: "death",
       killGold: 12,
     })
     expect(payload.rewards.xp).toBe(heroXpForRun(300_000, false))
     expect(payload).not.toHaveProperty("survivedWaves")
+  })
+
+  it("a surrender reports outcome surrender with the same hero XP as a death (feature 033)", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildEndProbe()
+
+    scene.endRun("surrender")
+
+    const payload = endedSpy.mock.calls[0][0]
+    expect(payload.outcome).toBe("surrender")
+    expect(payload.rewards.xp).toBe(heroXpForRun(300_000, false))
+  })
+
+  // Feature 033 (research R3, contract C1): the joystick goes off before run:ended.
+  it("turns the joystick off before it emits run:ended (feature 033)", () => {
+    const order: string[] = []
+    const joystickSpy = spyOnBridge("run:joystick-enabled")
+    joystickSpy.mockImplementation((payload) => order.push(`joystick:${payload.enabled}`))
+    const endedSpy = spyOnBridge("run:ended")
+    endedSpy.mockImplementation(() => order.push("ended"))
+    const scene = buildEndProbe()
+
+    scene.endRun("death")
+
+    expect(order).toEqual(["joystick:false", "ended"])
   })
 
   it("doubles the hero XP on a victory", () => {
@@ -1094,8 +1121,9 @@ describe("RunScene run end (feature 015)", () => {
     scene.stageDir.stageTimeMs = 900_000
     scene.stageDir.bossesKilled = 3
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
+    expect(endedSpy.mock.calls[0][0].outcome).toBe("victory")
     expect(endedSpy.mock.calls[0][0].rewards.xp).toBe(heroXpForRun(900_000, true))
     expect(endedSpy.mock.calls[0][0].bossesKilled).toBe(3)
   })
@@ -1681,6 +1709,22 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
   })
 
+  // Feature 033 (research R3): a restart or a return to the lobby ends the joystick once.
+  it("turns the joystick off once on shutdown, before the input adapter is destroyed", () => {
+    const joystickSpy = spyOnBridge("run:joystick-enabled")
+    const scene = createEffectsProbe()
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+    joystickSpy.mockImplementation(() => {
+      expect(scene.input$.destroy).not.toHaveBeenCalled()
+    })
+
+    scene.shutdown()
+    scene.shutdown()
+
+    expect(joystickSpy).toHaveBeenCalledTimes(1)
+    expect(joystickSpy).toHaveBeenCalledWith({ enabled: false })
+  })
+
   // Feature 028 T023: the skill chests never tick in the dying or the victory-collect loop.
   it("does not tick the skill chests while the hero dies or the victory is collected", () => {
     const dying = createEffectsProbe()
@@ -1804,5 +1848,72 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.shutdown()
 
     expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Feature 033 (research R3, data-model §2): one rule, "a run is going and no pause reason is set".
+describe("RunScene joystick-enabled on pause transitions (feature 033)", () => {
+  type PauseProbe = {
+    runEnded: boolean
+    waitingForStart: boolean
+    input: { keyboard: null }
+    input$: { reset: ReturnType<typeof vi.fn> }
+    groundTooltip?: { close: ReturnType<typeof vi.fn> }
+    scene: { pause: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> }
+    pauseReasons: PauseReasons
+    createPauseReasons: () => PauseReasons
+  }
+
+  const buildPauseProbe = (): PauseProbe => {
+    const scene = Object.create(RunScene.prototype) as PauseProbe
+    scene.runEnded = false
+    scene.waitingForStart = false
+    scene.input = { keyboard: null }
+    scene.input$ = { reset: vi.fn() }
+    scene.groundTooltip = { close: vi.fn() }
+    scene.scene = { pause: vi.fn(), resume: vi.fn() }
+    scene.pauseReasons = scene.createPauseReasons()
+    return scene
+  }
+
+  it("sends false when a reason pauses the run and true when the last one clears", () => {
+    const joystickSpy = spyOnBridge("run:joystick-enabled")
+    const scene = buildPauseProbe()
+
+    scene.pauseReasons.set("player")
+    scene.pauseReasons.clear("player")
+    scene.pauseReasons.set("levelUp")
+    scene.pauseReasons.clear("levelUp")
+
+    expect(joystickSpy.mock.calls.map(([payload]) => payload.enabled)).toEqual([
+      false,
+      true,
+      false,
+      true,
+    ])
+  })
+
+  it("sends nothing while a second reason is added or one of two is cleared", () => {
+    const scene = buildPauseProbe()
+    scene.pauseReasons.set("levelUp")
+    const joystickSpy = spyOnBridge("run:joystick-enabled")
+
+    scene.pauseReasons.set("connection")
+    scene.pauseReasons.clear("levelUp")
+
+    expect(joystickSpy).not.toHaveBeenCalled()
+  })
+
+  it("sends nothing before the start or after the end", () => {
+    const joystickSpy = spyOnBridge("run:joystick-enabled")
+    const waiting = buildPauseProbe()
+    waiting.waitingForStart = true
+    waiting.pauseReasons.set("connection")
+    const ended = buildPauseProbe()
+    ended.runEnded = true
+    ended.pauseReasons.set("player")
+    ended.pauseReasons.clear("player")
+
+    expect(joystickSpy).not.toHaveBeenCalled()
   })
 })

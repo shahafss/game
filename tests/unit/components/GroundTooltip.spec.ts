@@ -198,7 +198,7 @@ describe("GroundTooltip hiding and cleanup", () => {
         stageTimeMs: 0,
         bossesKilled: 0,
         kills: 0,
-        victory: false,
+        outcome: "death",
         stageId: null,
         killGold: 0,
         rewards: { currency: { gold: 0, diamonds: 0 }, items: [], xp: 0 },
