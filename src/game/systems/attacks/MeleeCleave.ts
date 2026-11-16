@@ -3,6 +3,7 @@ import type { AttackContext, AttackStrategy } from "@/game/systems/attacks/Attac
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { WeaponType } from "@/types/item"
+import { skillHitDamage } from "@/data/specialSkills.rules"
 
 const VFX_DURATION_MS = 220
 const VFX_DEPTH = 12
@@ -34,7 +35,7 @@ export class MeleeCleave implements AttackStrategy {
     this.weaponType = weaponType
   }
 
-  execute(ctx: AttackContext): void {
+  execute(ctx: AttackContext): boolean {
     const { player, enemies, bosses, stats, scene, onEnemyKilled, onBossKilled, onDamageDealt } =
       ctx
     const origin = player.getWorldPosition()
@@ -44,12 +45,6 @@ export class MeleeCleave implements AttackStrategy {
     const rangeSq = stats.range * stats.range
     const halfArcRad = ((stats.arcDeg / 2) * Math.PI) / 180
     const cosHalf = Math.cos(halfArcRad)
-
-    const crit = ctx.random() < player.critChance
-    const damage = Math.max(
-      1,
-      Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))
-    )
 
     const cosBase = Math.cos(baseAngle)
     const sinBase = Math.sin(baseAngle)
@@ -67,6 +62,9 @@ export class MeleeCleave implements AttackStrategy {
       const distSq = dx * dx + dy * dy
       if (distSq > rangeSq) continue
       if (distSq < 1) {
+        // One crit roll per target hit (feature 036, FR-025)
+        const crit = ctx.random() < player.critRollChance
+        const damage = skillHitDamage(player.atk, stats.damageMultiplier, crit, player.critDmg)
         if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
         onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
         // On top of the hero: no bearing, so the splash sprays along the aim.
@@ -82,6 +80,8 @@ export class MeleeCleave implements AttackStrategy {
       const dot = nx * cosBase + ny * sinBase
       if (dot < cosHalf) continue
 
+      const crit = ctx.random() < player.critRollChance
+      const damage = skillHitDamage(player.atk, stats.damageMultiplier, crit, player.critDmg)
       if (stats.knockback > 0) enemy.applyKnockback(dx, dy, stats.knockback)
       if (enemy.applyDamage(damage)) killedEnemies.push(enemy)
       onDamageDealt?.(enemy.sprite.x, enemy.sprite.y, damage, crit)
@@ -110,6 +110,8 @@ export class MeleeCleave implements AttackStrategy {
           const dot = sprayX * cosBase + sprayY * sinBase
           if (dot < cosHalf) continue
         }
+        const crit = ctx.random() < player.critRollChance
+        const damage = skillHitDamage(player.atk, stats.damageMultiplier, crit, player.critDmg)
         if (boss.applyDamage(damage)) killedBosses.push(boss)
         onDamageDealt?.(boss.sprite.x, boss.sprite.y, damage, crit)
         hitSparks?.play(boss.sprite.x, boss.sprite.y, sprayX, sprayY)
@@ -133,6 +135,7 @@ export class MeleeCleave implements AttackStrategy {
     // Process kills after the iteration so we don't mutate pools mid-loop.
     for (const e of killedEnemies) onEnemyKilled(e)
     for (const b of killedBosses) onBossKilled(b)
+    return true
   }
 
   private playSweepVfx(

@@ -140,7 +140,12 @@ describe("Shuriken ricochet", () => {
 
   it("deals skillHitDamage with one crit roll and reports the damage and a kill", () => {
     const hit = makeTarget(100, 0, true)
-    const { skill, callbacks } = makeShuriken(1, { enemies: [hit], rolls: [0.1] })
+    const { skill, callbacks } = makeShuriken(1, {
+      enemies: [hit],
+      rolls: [0.1],
+      critChance: 0.5,
+      critRollChance: 0.5, // feature 036: the roll uses critRollChance, not critChance
+    })
     const shuriken = throwAt(hit, 0)
     shuriken.damageMultiplier = 0.9
 
@@ -149,6 +154,25 @@ describe("Shuriken ricochet", () => {
     expect(hit.applyDamage).toHaveBeenCalledWith(skillHitDamage(40, 0.9, true, 2))
     expect(callbacks.onDamageDealt).toHaveBeenCalledWith(100, 0, 72, true)
     expect(callbacks.onEnemyKilled).toHaveBeenCalledWith(hit)
+  })
+
+  it("rolls the crit at critRollChance, not at critChance (feature 036)", () => {
+    const hit = makeTarget(100, 0)
+    const { skill, callbacks } = makeShuriken(1, {
+      enemies: [hit],
+      rolls: [0.4, 0.2],
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+    const shuriken = throwAt(hit, 0)
+    shuriken.damageMultiplier = 1
+
+    resolve(skill, shuriken, hit)
+    resolve(skill, shuriken, hit)
+
+    expect(hit.applyDamage).toHaveBeenNthCalledWith(1, skillHitDamage(40, 1, false, 2))
+    expect(hit.applyDamage).toHaveBeenNthCalledWith(2, skillHitDamage(40, 1, true, 2))
+    expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([false, true])
   })
 
   it("ignores a target beyond the level's bounce range and releases the shuriken", () => {

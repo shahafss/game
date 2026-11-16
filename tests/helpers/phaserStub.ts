@@ -1,6 +1,7 @@
 import { vi } from "vitest"
 import type { WeaponType } from "@/types/item"
 import type { EquippedWeaponInfo } from "@/types/events"
+import { critRollChance as capCritChance } from "@/data/heroCombat.rules"
 
 // ─── Minimal Phaser object stubs ─────────────────────────────────────────────
 // These stubs cover only the Phaser surface actually touched by our systems.
@@ -621,6 +622,8 @@ export interface PlayerStub {
   atk: number
   attackSpeed: number
   critChance: number
+  /** Feature 036: the chance every crit roll uses (the capped crit chance). */
+  critRollChance: number
   critDmg: number
   heroId: string
   sprite: { x: number; y: number }
@@ -648,6 +651,7 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     atk: 10,
     attackSpeed: 1,
     critChance: 0,
+    critRollChance: 0,
     critDmg: 2,
     heroId: "warrior",
     sprite: { x: 0, y: 0 },
@@ -661,7 +665,16 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     writeArrowStart: vi.fn(() => false),
     getFacing: vi.fn((): 1 | -1 => 1),
   }
-  return { ...base, ...overrides }
+  // A key given as `undefined` keeps its default (a test helper may forward an unset option).
+  const definedOverrides = Object.fromEntries(
+    Object.entries(overrides).filter(([, value]) => value !== undefined)
+  ) as Partial<PlayerStub>
+  // The roll chance follows the stub's own crit chance unless a test sets it apart
+  return {
+    ...base,
+    critRollChance: capCritChance(definedOverrides.critChance ?? 0),
+    ...definedOverrides,
+  }
 }
 
 // ─── Enemy stub (minimal Targetable-compatible shape) ─────────────────────────

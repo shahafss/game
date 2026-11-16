@@ -14,7 +14,10 @@ import { createRunRandom } from "@/data/runRandom"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { SkillChestSystem } from "@/game/systems/SkillChestSystem"
-import type { MidRunSnapshot } from "@/types/save"
+import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
+import { normalizeActiveRunRecord } from "@/composables/usePersistence"
+import { runXpRequired } from "@/data/runLevel.rules"
+import { phaserBridge } from "@/game/PhaserBridge"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
@@ -781,5 +784,88 @@ describe("buildHeartbeatSnapshot skill chests", () => {
       "twin_fang",
       "twin_fang",
     ])
+  })
+})
+
+// Feature 036 (T006; FR-009, US2 AS4; research R6): XP above the level's need with a pending offer
+// is saved as it is in `currentXp`, passes the stored record's snapshot check unchanged (no format
+// change) and, restored, gives the carried XP after the pick.
+describe("buildHeartbeatSnapshot carried XP (feature 036)", () => {
+  const makeDirectorPlayer = (): Player =>
+    Object.assign(createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 }), {
+      setRunPassives: vi.fn(),
+      heal: vi.fn(() => true),
+      def: 0,
+      moveSpeed: 0,
+    }) as unknown as Player
+
+  const makeRunDirector = (
+    initialState: ConstructorParameters<typeof LevelUpDirector>[8],
+    onLevelUpTriggered?: () => void
+  ): LevelUpDirector =>
+    new LevelUpDirector(
+      createSceneStub() as unknown as Phaser.Scene,
+      makeDirectorPlayer(),
+      { addSkill: vi.fn(), setSkillLevel: vi.fn() },
+      () => 0,
+      1,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      initialState,
+      onLevelUpTriggered
+    )
+
+  it("saves XP above the need with the pending offer, and the record check keeps it unchanged", () => {
+    const need = runXpRequired(2, 1)
+    let saved: MidRunSnapshot | null = null
+    const holder: { director: LevelUpDirector | null } = { director: null }
+    holder.director = makeRunDirector({ level: 2, xp: 0, upgrades: ["twin_fang"] }, () => {
+      saved = buildHeartbeatSnapshot(
+        makeContext({ levelUpDir: holder.director as LevelUpDirector, enemies: { all: [] } })
+      )
+    })
+
+    holder.director.addXp(need + 5)
+
+    expect(saved).not.toBeNull()
+    const snapshot = saved as unknown as MidRunSnapshot
+    expect(snapshot.currentLevel).toBe(2)
+    expect(snapshot.currentXp).toBe(need + 5)
+    expect(snapshot.pendingLevelUpChoices).toEqual(holder.director.getPendingChoiceKeys())
+    expect(snapshot.pendingLevelUpChoices?.length).toBeGreaterThan(0)
+
+    const record: ActiveRunRecordV1 = {
+      version: 1,
+      accountId: "account-1",
+      runId: "run-1",
+      seed: TEST_RUN_SEED,
+      materialFactor: 1,
+      status: "running",
+      snapshot,
+      pendingClaims: [],
+      confirmedClaimKeys: [],
+      pendingEnd: null,
+    }
+    const checked = normalizeActiveRunRecord(JSON.parse(JSON.stringify(record)))
+    expect(checked).not.toBeNull()
+    expect(checked?.snapshot).toEqual(snapshot)
+
+    // A reload ends the first scene; restored as RunScene does, the offer comes back and the
+    // pick keeps the carried XP.
+    holder.director.destroy()
+    const restoredSnapshot = checked?.snapshot as MidRunSnapshot
+    const restored = makeRunDirector({
+      level: restoredSnapshot.currentLevel,
+      xp: restoredSnapshot.currentXp,
+      upgrades: restoredSnapshot.activeUpgrades,
+      pendingChoiceKeys: restoredSnapshot.pendingLevelUpChoices,
+    })
+    restored.restoreOffer()
+    expect(restored.isWaitingForChoice).toBe(true)
+    const [firstKey] = restoredSnapshot.pendingLevelUpChoices ?? []
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: firstKey })
+    expect(restored.getCurrentLevel()).toBe(3)
+    expect(restored.getCurrentXp()).toBe(5)
   })
 })

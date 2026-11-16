@@ -15,6 +15,7 @@ import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { makeTestRng } from "../../../helpers/runRandomFixture"
+import type { Rng } from "@/data/rng"
 
 // The stubs are not Enemy instances, so the strategy routes them as bosses.
 // These tests assert applyDamage and onDamageDealt only, not kill routing.
@@ -63,6 +64,43 @@ describe("HitscanLightning", () => {
     expect(farBoss.applyDamage).not.toHaveBeenCalled()
     expect(onDamageDealt.mock.calls[0][0]).toBe(100)
     expect(onDamageDealt.mock.calls[0][1]).toBe(0)
+  })
+})
+
+// Feature 036 T015 (FR-017, R7): the staff reports whether it attacked.
+describe("HitscanLightning execute return value (feature 036)", () => {
+  const makeContext = (targets: ReturnType<typeof createTargetStub>[], random: Rng) => {
+    const player = { ...createPlayerStub(), container: { x: 0, y: 0 } }
+    const ctx: AttackContext = {
+      scene: createSceneStub() as unknown as Phaser.Scene,
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub(targets) as unknown as EnemyPool,
+      projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+      stats,
+      random,
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+      onDamageDealt: vi.fn(),
+    }
+    return { ctx, player }
+  }
+
+  it("returns false, with no random draw and no animation, when no target is in range", () => {
+    const random = vi.fn(() => 0.5)
+    const { ctx, player } = makeContext([createTargetStub(900, 0)], random)
+
+    expect(new HitscanLightning().execute(ctx)).toBe(false)
+
+    expect(random).not.toHaveBeenCalled()
+    expect(player.playAttack).not.toHaveBeenCalled()
+    expect(ctx.onDamageDealt).not.toHaveBeenCalled()
+  })
+
+  it("returns true after a bolt", () => {
+    const { ctx, player } = makeContext([createTargetStub(100, 0)], makeTestRng("combat"))
+
+    expect(new HitscanLightning().execute(ctx)).toBe(true)
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -523,5 +561,98 @@ describe("HitscanLightning allocation guard", () => {
     expect(haloEntries.size).toBe(halosArray.length)
     for (const entry of beamsArray) expect(beamEntries.has(entry)).toBe(true)
     for (const entry of halosArray) expect(haloEntries.has(entry)).toBe(true)
+  })
+})
+
+// Feature 036 T008 (FR-011, FR-025, SC-004): one crit roll per bolt, at the capped chance.
+describe("HitscanLightning crit rolls (feature 036)", () => {
+  const BASE_ATK = 10
+  const CRIT_DMG = 3
+  const normalDamage = BASE_ATK
+  const critDamage = BASE_ATK * CRIT_DMG
+
+  const scriptedRandom = (values: number[]) => {
+    let next = 0
+    const draws: number[] = []
+    const random: Rng = () => {
+      const value = values[next++] ?? 0.99
+      draws.push(value)
+      return value
+    }
+    return { random, draws }
+  }
+
+  const buildContext = (
+    random: Rng,
+    targets: ReturnType<typeof createTargetStub>[],
+    count: number
+  ) => {
+    const player = {
+      // critChance is high on purpose: only the capped roll chance may decide a crit
+      ...createPlayerStub({ atk: BASE_ATK, critChance: 1, critDmg: CRIT_DMG, critRollChance: 0.5 }),
+      container: { x: 0, y: 0 },
+    }
+    const onDamageDealt = vi.fn()
+    const ctx: AttackContext = {
+      scene: createSceneStub() as unknown as Phaser.Scene,
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub(targets) as unknown as EnemyPool,
+      projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+      stats: { ...stats, count },
+      random,
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+      onDamageDealt,
+    }
+    return { ctx, onDamageDealt }
+  }
+
+  const strike = (random: Rng, targets: ReturnType<typeof createTargetStub>[], count = 1) => {
+    const { ctx, onDamageDealt } = buildContext(random, targets, count)
+    new HitscanLightning().execute(ctx)
+    return { onDamageDealt }
+  }
+
+  it("a one-target attack crits at a draw of 0.49 and not at 0.51", () => {
+    const hit = strike(scriptedRandom([0.49]).random, [createTargetStub(100, 0)])
+    const miss = strike(scriptedRandom([0.51]).random, [createTargetStub(100, 0)])
+
+    expect(hit.onDamageDealt).toHaveBeenCalledWith(100, 0, critDamage, true)
+    expect(miss.onDamageDealt).toHaveBeenCalledWith(100, 0, normalDamage, false)
+  })
+
+  it("a chain of three bolts draws three times and each bolt follows its own draw", () => {
+    const targets = [createTargetStub(100, 0), createTargetStub(150, 0), createTargetStub(200, 0)]
+    const { random, draws } = scriptedRandom([0.1, 0.9, 0.1])
+
+    const { onDamageDealt } = strike(random, targets, 3)
+
+    expect(draws).toHaveLength(3)
+    expect(onDamageDealt.mock.calls).toEqual([
+      [100, 0, critDamage, true],
+      [150, 0, normalDamage, false],
+      [200, 0, critDamage, true],
+    ])
+    expect(targets[1].applyDamage).toHaveBeenCalledWith(normalDamage)
+  })
+
+  it("draws nothing when no target is in range", () => {
+    const { random, draws } = scriptedRandom([0.1])
+
+    const { onDamageDealt } = strike(random, [createTargetStub(5000, 0)])
+
+    expect(draws).toHaveLength(0)
+    expect(onDamageDealt).not.toHaveBeenCalled()
+  })
+
+  it("SC-004: 10,000 one-target attacks crit half the time within 1.5 points", () => {
+    // One context and one strategy for all attacks; the target stays alive and in range
+    const strategy = new HitscanLightning()
+    const { ctx, onDamageDealt } = buildContext(makeTestRng("combat"), [createTargetStub(100, 0)], 1)
+    for (let attackIndex = 0; attackIndex < 10000; attackIndex++) strategy.execute(ctx)
+    expect(onDamageDealt).toHaveBeenCalledTimes(10000)
+    const crits = onDamageDealt.mock.calls.filter((call) => call[3] === true).length
+
+    expect(Math.abs(crits / 10000 - 0.5)).toBeLessThanOrEqual(0.015)
   })
 })

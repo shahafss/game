@@ -82,7 +82,7 @@ export interface BridgeEventMap {
     ttkMsByType: Partial<Record<RegularArchetype | "splitterCopy" | "elite", number>>
     /** Kills in the last 60 s of stage time. */
     killsPerMinute: number
-    /** Raw damage passed to Player.takeDamage in the last 60 s of stage time. */
+    /** Damage after Defense, passed to Player.takeDamage in the last 60 s of stage time. */
     damageTakenPerMinute: number
     boltsAlive: number
   }

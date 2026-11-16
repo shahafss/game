@@ -5,7 +5,7 @@ import { MAX_SKILL_LEVEL, getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { FALLBACK_HEAL_SHARE } from "@/data/fallbackCards.config"
 import { nextCardFor, rollChestUpgrades, rollOffer } from "@/data/skillOffers.rules"
 import type { RunSkillLevels } from "@/data/skillOffers.rules"
-import { runXpRequired } from "@/data/runLevel.rules"
+import { carriedXp, isLevelUpDue, runXpRequired } from "@/data/runLevel.rules"
 import { activeCooldownFactor } from "@/data/runStats.rules"
 import { toSkillCardId } from "@/types/ids"
 import type { Player } from "@/game/entities/Player"
@@ -22,8 +22,14 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
  *   XpSystem.collectGem → addXp(n) → threshold met → triggerLevelUp()
  *   → pause reason "levelUp" + run:levelup-offer (cards from `rollOffer`)
  *   → Vue LevelUpModal → cmd:select-levelup-card
- *   → applyPick() → level++ → clears "levelUp" (the scene resumes only if no other pause
- *     reason is set) + run:levelup-applied
+ *   → applyPick() → xp = carriedXp(xp, need) → level++ → run:levelup-applied
+ *   → the carried XP fills the next level too ? the next offer at once ("levelUp" stays set)
+ *     : clears "levelUp" (the scene resumes only if no other pause reason is set)
+ *
+ * XP carry-over (feature 036, FR-006–FR-008; research R6): `xp` is the XP collected toward the
+ * current level and may exceed its need. XP collected while an offer waits or the chest screen is
+ * open is added too; the level-up it makes due follows the pick or the close. A pick spends
+ * exactly the level's need, so no XP is ever lost (SC-003).
  *
  * Skills (feature 028): `pickedSkills` holds the level (1..5) of every owned active and passive;
  * `runLevels` is its read-only copy, rebuilt only when a level changes. Actives go to the
@@ -33,9 +39,11 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
  *
  * Skill chest (feature 028, research R9): `openSkillChest()` applies 3 upgrades of owned skills
  * at once (no XP, no run level change), saves a snapshot, pauses with reason "skillChest" and
- * emits `run:skill-chest-opened`; `cmd:close-skill-chest` resumes. While it is open no XP counts.
- * A Mega the chest reaches is held and announced (`run:skill-mega`) when the chest screen closes
- * (feature 032, research R4), so its flash is not hidden behind the chest screen.
+ * emits `run:skill-chest-opened`; `cmd:close-skill-chest` resumes. XP collected while it is open
+ * counts and waits for the close: if it makes a level-up due, the close opens the offer instead of
+ * resuming (feature 036). A Mega the chest reaches is held and announced (`run:skill-mega`) when
+ * the chest screen closes (feature 032, research R4), so its flash is not hidden behind the chest
+ * screen.
  */
 export class LevelUpDirector {
   private readonly pauseReasons: PauseReasons
@@ -131,10 +139,7 @@ export class LevelUpDirector {
     })
 
     this.unsubCloseChest = phaserBridge.on("cmd:close-skill-chest", () => {
-      this.chestScreenOpen = false
-      // Idempotent: a second close finds no reason to clear and no Mega to announce.
-      this.pauseReasons.clear("skillChest")
-      this.emitHeldChestMegas()
+      this.onChestClosed()
     })
 
     this.emitXpNow()
@@ -160,10 +165,13 @@ export class LevelUpDirector {
     return this.runLevels
   }
 
+  /**
+   * Adds collected XP. It always counts (feature 036, FR-007): while an offer waits or the chest
+   * screen is open it is only added, and the level-up it makes due follows the pick or the close.
+   */
   addXp(amount: number): void {
-    if (this.waitingForChoice || this.chestScreenOpen) return
     this.xp += amount
-    if (this.xp >= this.xpRequired) {
+    if (!this.waitingForChoice && !this.chestScreenOpen && isLevelUpDue(this.xp, this.xpRequired)) {
       this.triggerLevelUp()
     } else {
       this.emitXpNow()
@@ -171,12 +179,13 @@ export class LevelUpDirector {
   }
 
   /**
-   * Grants XP through the normal `addXp` flow so the usual level-up offer and the
-   * pending-choice guard apply. Backs the dev-only `cmd:debug-grant-xp` command.
-   * With no amount it grants exactly the XP missing for the next level. Non-finite values and values <= 0 are ignored.
+   * Grants XP through the normal `addXp` flow so the usual level-up offer applies: while an offer
+   * waits the XP is added and the next offer follows the pick. Backs the dev-only
+   * `cmd:debug-grant-xp` command. With no amount it grants exactly the XP missing for the next
+   * level (nothing when a level-up is already due). Non-finite values and values <= 0 are ignored.
    */
   grantXp(amount?: number): void {
-    const grantedAmount = amount ?? this.xpRequired - this.xp
+    const grantedAmount = amount ?? Math.max(0, this.xpRequired - this.xp)
     if (!Number.isFinite(grantedAmount) || grantedAmount <= 0) return
     this.addXp(grantedAmount)
   }
@@ -272,9 +281,12 @@ export class LevelUpDirector {
 
   // ─── private ────────────────────────────────────────────────────────────────
 
+  /**
+   * Opens a level-up offer. The XP is left as it is (feature 036): the part above the need is
+   * carried over at the pick.
+   */
   private triggerLevelUp(): void {
     this.waitingForChoice = true
-    this.xp = this.xpRequired - 1
     this.emitXpNow()
 
     const cards: SkillCard[] = []
@@ -283,8 +295,9 @@ export class LevelUpDirector {
       if (card) cards.push(card)
     }
     this.pendingChoiceKeys = cards.map((c) => c.cardKey)
-    // Save a snapshot while the scene is still running so the pending offer
-    // is persisted atomically with the correct game state.
+    // Save a snapshot with the pending offer and the XP (carried XP included, FR-009). The first
+    // offer is saved while the scene is still running; a chained offer or one opened by the chest
+    // close is saved while the scene stays paused (the save does not need a running scene).
     this.onLevelUpTriggered?.()
 
     this.pauseReasons.set("levelUp")
@@ -299,15 +312,41 @@ export class LevelUpDirector {
     this.applyPick(cardKey)
     this.pendingChoiceKeys = null
 
+    // Feature 036 (FR-006): the level spends exactly its need; the XP above it is carried over.
+    this.xp = carriedXp(this.xp, this.xpRequired)
     this.level++
-    this.xp = 0
     this.xpRequired = runXpRequired(this.level, this.xpScale)
     this.waitingForChoice = false
 
     phaserBridge.emit("run:levelup-applied", { cardKey })
+    if (isLevelUpDue(this.xp, this.xpRequired)) {
+      // FR-008: the carried XP fills the next level too, so its offer follows at once. "levelUp"
+      // stays set and the scene does not resume between the two offers (no onBeforeResume).
+      // triggerLevelUp emits the XP itself, so a pick emits it once.
+      this.triggerLevelUp()
+      return
+    }
     this.emitXpNow()
     this.onBeforeResume()
     this.pauseReasons.clear("levelUp")
+  }
+
+  /**
+   * The chest screen closed. When the XP collected while it was open made a level-up due (feature
+   * 036, FR-007), "levelUp" is set before "skillChest" is cleared, so the scene never resumes
+   * between the two screens; the held Megas are announced first, then the offer (the modal shows
+   * its cards after its entrance flash, so the Mega flash starts first). Otherwise the scene
+   * resumes as before. Idempotent: a second close finds no reason to clear, no Mega to announce
+   * and no level-up to open.
+   */
+  private onChestClosed(): void {
+    const wasOpen = this.chestScreenOpen
+    this.chestScreenOpen = false
+    const levelUpDue = wasOpen && !this.waitingForChoice && isLevelUpDue(this.xp, this.xpRequired)
+    if (levelUpDue) this.pauseReasons.set("levelUp")
+    this.pauseReasons.clear("skillChest")
+    this.emitHeldChestMegas()
+    if (levelUpDue) this.triggerLevelUp()
   }
 
   /** Applies a pick from an offer: a skill level, or a fallback reward. Emits what changed. */

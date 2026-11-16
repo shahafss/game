@@ -6,6 +6,7 @@ import {
   STORM_ARROW_SPEED,
   STORM_BOW_DAMAGE_MULT,
   STORM_BOW_HIT_RADIUS_PX,
+  STORM_DAMAGE_MULT,
   STORM_ORBITS,
   STORM_FLY_OUT_MS,
   STORM_ORBIT_MS,
@@ -34,7 +35,6 @@ interface ArrowShot {
   dirY: number
   speed: number
   damage: number
-  crit: boolean
   rangeMs: number
   look: string | undefined
   piercesRemaining: number | undefined
@@ -54,7 +54,7 @@ const castStorm = (
 ) => {
   const subject = makeSystem("archer", enemies, random, 0, bosses)
   Object.assign(subject.player.container, { x: 30, y: -5 })
-  Object.assign(subject.player, { atk: 40, critChance: 0.5, critDmg: 2 })
+  Object.assign(subject.player, { atk: 40, critChance: 0.5, critRollChance: 0.5, critDmg: 2 })
   const projectile = (subject.projectilePool.acquire as () => { fire: SpyFn })()
   subject.projectilePool.acquire.mockClear()
   const shots: ArrowShot[] = []
@@ -255,22 +255,25 @@ describe("Arrow Storm arrows", () => {
     for (const options of optionObjects) expect("tint" in options).toBe(false)
   })
 
-  // feature 027 T006 (US3 AS3): 4x atk damage and one crit roll per arrow.
-  it("rolls one crit per arrow and fires it with 4x atk damage", () => {
-    const rolls = [0.1, 0.9]
+  // feature 027 T006 (US3 AS3): 4x atk damage. Feature 036 (FR-025, research R11): the arrows no
+  // longer roll at fire (was one crit roll per arrow on the skills stream, stored in the arrow);
+  // each arrow hit rolls on the combat stream in the scene, so the fire carries the damage before
+  // the crit, unrounded, and no `crit`.
+  it("fires every arrow with 4x atk damage before the crit, unrounded, and makes no draw", () => {
     let rollCount = 0
-    const random: Rng = () => rolls[rollCount++ % rolls.length]
-    const { system, shots } = castStorm(random)
+    const random: Rng = () => {
+      rollCount++
+      return 0.1
+    }
+    const { system, shots, optionObjects, player } = castStorm(random)
+    Object.assign(player, { atk: 40.3 })
     run(system, TOTAL_MS)
 
-    expect(rollCount).toBe(ARROW_COUNT)
-    shots.forEach((shot, index) => {
-      const isCrit = index % 2 === 0
-      expect(shot.crit).toBe(isCrit)
-      expect(shot.damage).toBe(skillHitDamage(40, 4, isCrit, 2))
-    })
-    expect(skillHitDamage(40, 4, false, 2)).toBe(160)
-    expect(skillHitDamage(40, 4, true, 2)).toBe(320)
+    expect(STORM_DAMAGE_MULT).toBe(4)
+    expect(shots).toHaveLength(ARROW_COUNT)
+    expect(rollCount).toBe(0)
+    for (const shot of shots) expect(shot.damage).toBe(40.3 * STORM_DAMAGE_MULT)
+    for (const options of optionObjects) expect("crit" in options).toBe(false)
   })
 
   it("skips only the arrow that has no free projectile", () => {
@@ -475,8 +478,9 @@ describe("Arrow Storm bow contact damage", () => {
 
     system.update(1)
 
-    // One roll for arrow 0 and one for the bow hit.
-    expect(arrowRolls() - before).toBe(2)
+    // Only the bow hit rolls here. Feature 036: arrow 0, fired in this step, no longer rolls at
+    // fire (was a second roll); the arrows roll in the scene when they hit (research R11).
+    expect(arrowRolls() - before).toBe(1)
     expect(enemy.applyDamage).toHaveBeenCalledWith(skillHitDamage(40, 8, true, 2))
   })
 

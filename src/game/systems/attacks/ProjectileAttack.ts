@@ -12,6 +12,9 @@ const SPREAD_DEG = 14
 /** A bow start point closer than this to the target point is not used (the aim would be unstable). */
 const MIN_START_TO_TARGET_PX = 1
 
+/** Shared empty boss list, so a waiting bow allocates nothing when the run has no bosses. */
+const NO_BOSSES: readonly Targetable[] = []
+
 /** Places for the bow shots waiting for their release (an attack every frame at 120 fps needs 10). */
 const PENDING_SLOTS = 16
 
@@ -28,8 +31,8 @@ interface PendingShot {
   ctx: AttackContext | null
   targetX: number
   targetY: number
+  /** The damage before the crit roll (atk × multiplier, unrounded); each arrow hit rolls (036). */
   damage: number
-  crit: boolean
   count: number
   piercing: number
   /** Made on the shot's first use, then reset and re-added to the clock for every later shot. */
@@ -63,23 +66,26 @@ export class ProjectileAttack implements AttackStrategy {
     this.shots = Array.from({ length: PENDING_SLOTS }, () => this.createShot())
   }
 
-  execute(ctx: AttackContext): void {
+  execute(ctx: AttackContext): boolean {
     const { player, enemies, bosses, stats } = ctx
     const origin = player.container
     const rangeSq = stats.range * stats.range
 
-    const target = nearestTarget<Targetable>(origin, enemies.all, bosses?.allBosses ?? [], rangeSq)
-    if (!target) return
-
-    const crit = ctx.random() < player.critChance
-    const damage = Math.max(
-      1,
-      Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))
+    const target = nearestTarget<Targetable>(
+      origin,
+      enemies.all,
+      bosses?.allBosses ?? NO_BOSSES,
+      rangeSq
     )
+    if (!target) return false
+
+    // No crit roll here (feature 036, FR-025): each arrow hit rolls its own crit in RunScene, on the
+    // same combat stream, so the shot carries the damage before the crit, unrounded.
+    const damage = player.atk * stats.damageMultiplier
 
     // The bow's kick starts now and reaches its forward peak after BOW_KICK_TIMING.releaseMs: the
     // arrows leave then, so the animation and the shot are in sync (research R19.11). Everything
-    // that decides the shot (target, crit, damage, count, pierce) is fixed at the attack; only the
+    // that decides the shot (target, damage, count, pierce) is fixed at the attack; only the
     // moment the arrows appear moves, so fire rate, damage and arrow speed do not change.
     player.playAttack()
 
@@ -94,7 +100,6 @@ export class ProjectileAttack implements AttackStrategy {
     shot.targetX = target.sprite.x
     shot.targetY = target.sprite.y
     shot.damage = damage
-    shot.crit = crit
     shot.count = Math.max(1, stats.count)
     shot.piercing = stats.piercing
 
@@ -106,6 +111,7 @@ export class ProjectileAttack implements AttackStrategy {
     } else {
       shot.timer = ctx.scene.time.addEvent(shot.timerConfig)
     }
+    return true
   }
 
   /** Removes every bow shot that is still waiting for its release. */
@@ -133,7 +139,6 @@ export class ProjectileAttack implements AttackStrategy {
       targetX: 0,
       targetY: 0,
       damage: 0,
-      crit: false,
       count: 1,
       piercing: 0,
       timer: null,
@@ -200,7 +205,6 @@ export class ProjectileAttack implements AttackStrategy {
         dirY,
         speed: PROJECTILE_SPEED,
         damage: shot.damage,
-        crit: shot.crit,
         rangeMs: PROJECTILE_RANGE_MS,
         look: "arrow",
         piercesRemaining: shot.piercing,

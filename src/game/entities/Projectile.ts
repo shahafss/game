@@ -172,17 +172,21 @@ export interface ProjectileFireOptions {
   dirX: number
   dirY: number
   speed: number
+  /**
+   * For the bow and Storm arrows: the damage before the crit roll (attack × multiplier, unrounded);
+   * the hit rolls the crit and rounds (feature 036). Active projectiles pass 0 (their skill
+   * resolves each hit).
+   */
   damage: number
-  crit: boolean
   rangeMs: number
   /**
-   * "arrow": the effects atlas arrow, untinted, sized by ARROW_LENGTH_PX whether it crits or not
+   * "arrow": the effects atlas arrow, untinted, sized by ARROW_LENGTH_PX
    * (feature 019); `scale` and `tint` are ignored. "dot" (default): the golden bolt.
    */
   look?: ProjectileLook
   /**
-   * Visual scale override. Dot: defaults to crit ? 1.35 : 1 when omitted. Skill looks: used when
-   * `sizePx` is omitted (default 1). Ignored by the arrow.
+   * Visual scale override. Dot: default 1. Skill looks: used when `sizePx` is omitted (default 1).
+   * Ignored by the arrow.
    */
   scale?: number
   /** Phaser tint colour (0xRRGGBB, dot only). Omit for the default golden bolt. */
@@ -228,8 +232,11 @@ export interface ProjectileFireOptions {
 export class Projectile implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
+  /**
+   * For the bow and Storm arrows: the damage before the crit roll (attack × multiplier, unrounded);
+   * the hit rolls the crit and rounds (feature 036).
+   */
   damage = 0
-  crit = false
   /**
    * Remaining pierce budget.
    *  0  = standard (releases on first hit)
@@ -303,7 +310,7 @@ export class Projectile implements Poolable {
   /**
    * Activate and configure this projectile for firing. Owns the complete
    * initialization contract — callers can trust the entity is fully alive.
-   * `fire` itself sets every field a hit or `update` reads: damage, crit, the range, pierces,
+   * `fire` itself sets every field a hit or `update` reads: damage, the range, pierces,
    * `hitSprites` (cleared), the 028 fields (activeSkill, damageMultiplier, mode, bouncesLeft,
    * spinRadPerS, skillTag, phase, the boomerang timing and return point, the animation clock and frames), the
    * look, scale, tint, rotation and body. `reset()` only does the release part: alive, the sprite
@@ -312,7 +319,6 @@ export class Projectile implements Poolable {
   fire(opts: ProjectileFireOptions): void {
     this.alive = true
     this.damage = opts.damage
-    this.crit = opts.crit
     this.remainingMs = opts.rangeMs
     this.piercesRemaining = opts.piercesRemaining ?? 0
     this.hitSprites.clear()
@@ -355,7 +361,7 @@ export class Projectile implements Poolable {
   }
 
   /**
-   * Arrow: the atlas frame, centred, untinted, one size for every arrow (crit too). Arcade bodies
+   * Arrow: the atlas frame, centred, untinted, one size for every arrow. Arcade bodies
    * cannot rotate, so the body is a circle that encloses the drawn arrow at every angle (broad
    * phase) and RunScene tests the exact rectangle (arrowTouchesCircle) before a hit counts. Arcade
    * scales a body by the sprite scale, so the radius is given in texture px, centred on the frame.
@@ -435,7 +441,7 @@ export class Projectile implements Poolable {
     }
     this.hitHalfLength = 0
     this.hitHalfWidth = 0
-    sprite.setScale(opts.scale ?? (opts.crit ? 1.35 : 1))
+    sprite.setScale(opts.scale ?? 1)
     if (opts.tint !== undefined) {
       sprite.setTint(opts.tint)
     } else {
@@ -530,7 +536,6 @@ export class Projectile implements Poolable {
     }
     this.remainingMs = 0
     this.damage = 0
-    this.crit = false
     this.activeSkill = null
     this.damageMultiplier = 0
     this.mode = "pierce"

@@ -168,6 +168,24 @@ describe("Fireball levels 1-4", () => {
     expect(callbacks.onDamageDealt).toHaveBeenCalledTimes(2)
   })
 
+  it("rolls the explosion's crit once per target at critRollChance, not critChance (feature 036)", () => {
+    const enemies = [makeTarget(100, 0), makeTarget(110, 10), makeTarget(120, -10)]
+    const { skill, callbacks } = makeFireball(1, {
+      enemies,
+      rolls: [0.2, 0.4, 0.29],
+      atk: 40,
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+    const fireball = makeFakeProjectile(60, 0)
+    fireball.damageMultiplier = FIREBALL_LEVELS[0].multiplier
+    fireball.skillTag = FIREBALL_LEVELS[0].explosionRadius
+
+    skill.resolveHit(asProjectile(fireball), enemies[0] as never, false, false)
+
+    expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([true, false, true])
+  })
+
   it("a shield block explodes at the contact point (centre + direction x 42), the range end at the ball", () => {
     // Ball at (40, 0) flying right: contact (82, 0). The shield stands 80 px from the ball (out of
     // reach of an explosion at the ball, 60) and 38 px from the contact point.

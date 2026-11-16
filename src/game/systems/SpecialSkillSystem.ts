@@ -61,13 +61,13 @@ export class SpecialSkillSystem {
     this.cooldown = this.buildCooldown(skillCooldownReduction)
 
     const heroId = player.heroId
-    // The Cleave and the Blink hit an area; the Archer's arrows hit as projectiles and her
-    // spinning bow hits what it touches.
+    // The Cleave and the Blink hit an area; the Archer's arrows hit as projectiles (RunScene rolls
+    // their crits on the combat stream, feature 036) and her spinning bow hits what it touches.
     const buildHits = (): SkillHits =>
       new SkillHits(player, enemies, bosses, this.callbacks, random)
     this.titansCleave = heroId === "warrior" ? new TitansCleave(scene, player, buildHits()) : null
     this.arrowStorm =
-      heroId === "archer" ? new ArrowStorm(player, projectiles, buildHits(), random) : null
+      heroId === "archer" ? new ArrowStorm(player, projectiles, buildHits()) : null
     this.voidBlink =
       heroId === "mage"
         ? new VoidBlink(scene, player, enemies, projectiles, buildHits(), random, {

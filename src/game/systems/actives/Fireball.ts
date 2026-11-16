@@ -135,7 +135,6 @@ export class Fireball implements ActiveSkill {
     dirY: 0,
     speed: 0,
     damage: 0,
-    crit: false,
     rangeMs: 0,
     look: "fireball",
     mode: "explode",

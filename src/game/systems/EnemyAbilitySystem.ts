@@ -135,8 +135,9 @@ export class EnemyAbilitySystem {
   private queued = 0
 
   /**
-   * `hero` is read live (the player's sprite). `onHeroBlast(damage)` applies the raw damage; the
-   * scene decides about invulnerability and the victory collector.
+   * `hero` is read live (the player's sprite). `onHeroBlast(damage)` passes the damage before
+   * Defense (the scene applies it); the scene decides about invulnerability and the victory
+   * collector.
    */
   constructor(
     scene: Phaser.Scene,

@@ -102,7 +102,6 @@ export class WindBoomerang implements ActiveSkill {
       dirY: 0,
       speed: 0,
       damage: 0,
-      crit: false,
       rangeMs: MAX_FLIGHT_MS,
       look: "wind",
       mode: "boomerang",

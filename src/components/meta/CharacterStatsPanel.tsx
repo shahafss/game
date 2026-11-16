@@ -1,7 +1,9 @@
-import { defineComponent } from "vue"
+import { computed, defineComponent } from "vue"
 import { css } from "@emotion/css"
 import { useCharacterStats } from "@/composables/useCharacterStats"
 import { useGameState } from "@/composables/useGameState"
+import { CRIT_CHANCE_CAP } from "@/data/heroCombat.config"
+import { critRollChance, damageTakenReduction } from "@/data/heroCombat.rules"
 import { getHeroConfig } from "@/data/heroes.config"
 import { formatPercent, formatSignedPercent } from "@/data/statFormat"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
@@ -60,10 +62,21 @@ export const CharacterStatsPanel = defineComponent({
     const { stats, breakdown, effects } = useCharacterStats()
     const game = useGameState()
 
+    // Feature 036: the combat rules as the hero fights with them. `defenseReductionPercent` is the
+    // share of damage Defense removes, in whole percent (0 hides the text); `shownCritChance` is the
+    // crit chance capped at 50% and `isCritCapped` marks it `max`. The stats themselves (and the
+    // crit chance parts) stay uncapped (FR-015).
+    const combatView = computed(() => ({
+      defenseReductionPercent: Math.round(damageTakenReduction(stats.value.def) * 100),
+      shownCritChance: critRollChance(stats.value.critChance),
+      isCritCapped: stats.value.critChance > CRIT_CHANCE_CAP,
+    }))
+
     return () => {
       const hero = getHeroConfig(game.shownHeroId.value)
       const heroName = hero?.name ?? "Character"
       const accentColor = HERO_ACCENT[game.shownHeroId.value] ?? colors.accent
+      const view = combatView.value
 
       return (
         <div class={panelStyle}>
@@ -74,7 +87,8 @@ export const CharacterStatsPanel = defineComponent({
           <div class={gridStyle}>
             {STAT_ROWS.map((row) => {
               const contrib = breakdown.value.find((b) => b.key === row.key)
-              const total = stats.value[row.key]
+              const isCritChance = row.key === "critChance"
+              const total = isCritChance ? view.shownCritChance : stats.value[row.key]
               const fromGear = contrib ? contrib.fromGear : 0
               const fromLevel = contrib ? contrib.fromLevel : 0
               const fromTree = contrib ? contrib.fromPassiveTree : 0
@@ -86,6 +100,11 @@ export const CharacterStatsPanel = defineComponent({
                   <span class={labelStyle}>{row.label}</span>
                   <span class={valueStyle}>
                     <span data-testid={`stat-total-${row.key}`}>{row.format(total)}</span>
+                    {isCritChance && view.isCritCapped && (
+                      <span class={maxMarkerStyle} data-testid="stat-crit-max">
+                        max
+                      </span>
+                    )}
                     {fromGear !== 0 && (
                       <span
                         class={bonusStyle(fromGear > 0, "gear")}
@@ -116,6 +135,11 @@ export const CharacterStatsPanel = defineComponent({
                         data-testid={`stat-options-${row.key}`}
                       >
                         {formatPartOf(row, fromOptions)}✧
+                      </span>
+                    )}
+                    {row.key === "def" && view.defenseReductionPercent > 0 && (
+                      <span class={reductionStyle} data-testid="stat-def-reduction">
+                        {`\u2212${view.defenseReductionPercent}% damage taken`}
                       </span>
                     )}
                   </span>
@@ -226,6 +250,20 @@ const bonusStyle = (positive: boolean, source: "gear" | "level" | "tree" | "opti
     color: positive ? BONUS_COLORS[source] : colors.danger,
     fontWeight: 600,
   })
+
+const reductionStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textMuted,
+  fontWeight: 500,
+})
+
+const maxMarkerStyle = css({
+  fontSize: fontSize.xs,
+  fontWeight: 700,
+  color: colors.accent,
+  textTransform: "uppercase",
+  letterSpacing: "0.06em",
+})
 
 const effectsStyle = css({
   display: "flex",

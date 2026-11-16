@@ -16,6 +16,8 @@ import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
 import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
 import { shieldBlocks } from "@/data/enemyBehaviour.rules"
 import { arrowTouchesCircle } from "@/data/arrowHitbox.rules"
+import { damageTaken } from "@/data/heroCombat.rules"
+import { skillHitDamage } from "@/data/specialSkills.rules"
 import type { EnemyAbility } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { ActiveSkillSystem } from "@/game/systems/ActiveSkillSystem"
@@ -1407,7 +1409,10 @@ export class RunScene extends Phaser.Scene {
   /**
    * A projectile overlaps an enemy body. A dot hits on the overlap alone; an arrow's body is only
    * the circle that encloses the drawn arrow (broad phase), so it must also touch with its
-   * rectangle (feature 019, narrow phase) before a hit counts.
+   * rectangle (feature 019, narrow phase) before a hit counts. A basic projectile (the bow's and
+   * the Storm's arrows) carries the damage before the crit: each hit rolls its own crit on the
+   * combat stream with the hero's capped crit chance and crit damage of that moment, and rounds
+   * (feature 036, FR-022, FR-025). A blocked or skipped hit makes no roll.
    */
   private onProjectileHitEnemy(
     projectile: Projectile,
@@ -1439,12 +1444,14 @@ export class RunScene extends Phaser.Scene {
       )
       return
     }
-    // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill.
+    // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill, no roll.
     if (this.blockWithShield(projectile, enemy)) return
 
     projectile.hitSprites.add(enemySprite)
-    const lethal = enemy.applyDamage(projectile.damage)
-    this.damageNumbers.spawn(enemy.sprite.x, enemy.sprite.y, projectile.damage, projectile.crit)
+    const isCrit = this.runRandom.streams.combat() < this.player.critRollChance
+    const dealt = skillHitDamage(projectile.damage, 1, isCrit, this.player.critDmg)
+    const lethal = enemy.applyDamage(dealt)
+    this.damageNumbers.spawn(enemy.sprite.x, enemy.sprite.y, dealt, isCrit)
 
     if (projectile.piercesRemaining === 0) {
       // Standard — release on first contact
@@ -1483,8 +1490,11 @@ export class RunScene extends Phaser.Scene {
     const flightY = projectile.dirY
 
     projectile.hitSprites.add(bossSprite)
-    const lethal = boss.applyDamage(projectile.damage)
-    this.damageNumbers.spawn(boss.sprite.x, boss.sprite.y, projectile.damage, projectile.crit)
+    // One crit roll per hit, as for an enemy (feature 036, FR-025)
+    const isCrit = this.runRandom.streams.combat() < this.player.critRollChance
+    const dealt = skillHitDamage(projectile.damage, 1, isCrit, this.player.critDmg)
+    const lethal = boss.applyDamage(dealt)
+    this.damageNumbers.spawn(boss.sprite.x, boss.sprite.y, dealt, isCrit)
 
     if (projectile.piercesRemaining === 0) {
       this.projectiles.release(projectile)
@@ -1555,8 +1565,8 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Raw damage from a bolt or a blast (plan review W4): like touch and swing damage it skips the
-   * defense and, unlike them, the touch window and the hurt cooldown (each bolt hits once).
+   * Damage from a bolt or a blast (plan review W4): unlike touch and swing damage it skips the
+   * touch window and the hurt cooldown (each bolt hits once). Defense still applies, in hurtHero.
    */
   private damageHeroRaw(damage: number): void {
     if (this.debugInvulnerable) return
@@ -1566,10 +1576,14 @@ export class RunScene extends Phaser.Scene {
     this.emitHpNow()
   }
 
-  /** Every hit on the hero goes through here, so the DEV combat numbers see the raw amount. */
+  /**
+   * Every hit on the hero goes through here; Defense is applied once, here, so the DEV readout
+   * sees the damage taken (feature 036, FR-001).
+   */
   private hurtHero(amount: number): void {
-    this.player.takeDamage(amount)
-    if (import.meta.env.DEV) this.devCombat?.recordDamage(amount, this.stageDir.stageTimeMs)
+    const taken = damageTaken(amount, this.player.def)
+    this.player.takeDamage(taken)
+    if (import.meta.env.DEV) this.devCombat?.recordDamage(taken, this.stageDir.stageTimeMs)
   }
 
   /** A shaman fired or a bomber's flash ended (the enemy pool's ability listener). */

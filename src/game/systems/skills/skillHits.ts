@@ -83,7 +83,7 @@ export class SkillHits {
       if (!isInsideEllipse(dx, dy, radius, yScale)) continue
       hitEnemies?.add(enemy)
 
-      const isCrit = this.random() < player.critChance
+      const isCrit = this.random() < player.critRollChance
       const damage = skillHitDamage(player.atk, multiplier, isCrit, player.critDmg)
       if (knockback > 0) {
         const length = Math.sqrt(dx * dx + dy * dy) || 1
@@ -103,7 +103,7 @@ export class SkillHits {
         continue
       hitBosses?.add(boss)
 
-      const isCrit = this.random() < player.critChance
+      const isCrit = this.random() < player.critRollChance
       const damage = skillHitDamage(player.atk, multiplier, isCrit, player.critDmg)
       if (boss.applyDamage(damage)) this.killedBosses.push(boss)
       this.callbacks.onDamageDealt(boss.sprite.x, boss.sprite.y, damage, isCrit)

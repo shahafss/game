@@ -116,8 +116,11 @@ export interface AttackContext {
  */
 export interface AttackStrategy {
   readonly weaponType: WeaponType
-  /** Fired by BasicAttackSystem when the cooldown timer expires. */
-  execute(ctx: AttackContext): void
+  /**
+   * Fired by BasicAttackSystem when the cooldown timer expires. True when the attack was made;
+   * false when the bow or staff found no target, so the attack stays ready (feature 036).
+   */
+  execute(ctx: AttackContext): boolean
   /**
    * Removes any deferred release this strategy queued (a timer on the scene clock). Called when
    * combat ends: victory, or the hero's death.

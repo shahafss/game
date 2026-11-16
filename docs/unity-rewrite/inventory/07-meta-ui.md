@@ -248,6 +248,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     total and up to four signed contributions: gear (green `#6ea74a`), level ("+N Lv", `#5aa9d6`),
     passive tree ("+N✦", `#d4a548`) and item options ("+N✧", `#7dd3fc`); negative parts use
     `danger`. A "GEAR EFFECTS" list follows when the equipped items' effect options total > 0.
+    **Changed by 036:** the Defense row shows the reduction ("−X% damage taken", from `damageTakenReduction`; Warrior −21% on stage 10 and −30% on stage 50, the Mage 0), and the Crit Chance row shows the chance capped at 50% with a "max" marker when the stat is above the cap (the stat itself and its parts stay uncapped).
     — src/components/meta/CharacterStatsPanel.tsx:17-114, :199-211
 50. The contributions come from four `computeCharacterStats` passes (no level & no tree & no
     options; + level; + tree; + options) and are differences between consecutive passes.

@@ -9,6 +9,7 @@ import type { WeaponType } from "@/types/item"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 import { cloneBasicAttackStats } from "@/data/basicAttack.config"
+import { cooldownAfterAttempt } from "@/data/basicAttack.rules"
 import type {
   AttackContext,
   AttackStrategy,
@@ -57,6 +58,10 @@ export interface BasicAttackContext {
  *      cooldown and delegates to the resolved {@link AttackStrategy}.
  *
  * Cooldown scaling: effective = baseCooldown / attackSpeed.
+ *
+ * A bow or staff with no target in range keeps its attack ready: it attacks on the first update an
+ * enemy is in range, and at most one attack is held (feature 036). The sword and fists always
+ * attack, so their timing is unchanged.
  */
 export class BasicAttackSystem {
   private readonly ctx: BasicAttackContext
@@ -68,6 +73,8 @@ export class BasicAttackSystem {
   /** Whether the last update was suppressed: the first suppressed one cancels queued shots. */
   private wasSuppressed = false
   private readonly isDisabledFn = (): boolean => this.disabled
+  /** Built once: every member is fixed for the system's life, so an attempt allocates nothing. */
+  private readonly attackCtx: AttackContext
 
   constructor(weaponInfo: EquippedWeaponInfo, ctx: BasicAttackContext) {
     this.ctx = ctx
@@ -79,6 +86,22 @@ export class BasicAttackSystem {
     this.stats.cooldownMs = weaponInfo.cooldown
     this.stats.range = weaponInfo.range
     this.strategy = makeStrategy(this.weaponType)
+    this.attackCtx = {
+      scene: ctx.scene,
+      player: ctx.player,
+      enemies: ctx.enemies,
+      projectiles: ctx.projectiles,
+      bosses: ctx.bosses,
+      stats: this.stats,
+      random: ctx.random,
+      onEnemyKilled: ctx.onEnemyKilled,
+      onBossKilled: ctx.onBossKilled,
+      onDamageDealt: ctx.onDamageDealt,
+      lightning: ctx.lightning,
+      slashes: ctx.slashes,
+      hitSparks: ctx.hitSparks,
+      isDisabled: this.isDisabledFn,
+    }
   }
 
   update(deltaMs: number): void {
@@ -99,29 +122,9 @@ export class BasicAttackSystem {
 
     if (this.cooldownAccMs < effective) return
 
-    this.cooldownAccMs -= effective
-    if (this.cooldownAccMs > effective) {
-      // Cap the carry-over so a long pause/teardown can't fire a burst.
-      this.cooldownAccMs = effective
-    }
-
-    const attackCtx: AttackContext = {
-      scene: this.ctx.scene,
-      player: this.ctx.player,
-      enemies: this.ctx.enemies,
-      projectiles: this.ctx.projectiles,
-      bosses: this.ctx.bosses,
-      stats: this.stats,
-      random: this.ctx.random,
-      onEnemyKilled: this.ctx.onEnemyKilled,
-      onBossKilled: this.ctx.onBossKilled,
-      onDamageDealt: this.ctx.onDamageDealt,
-      lightning: this.ctx.lightning,
-      slashes: this.ctx.slashes,
-      hitSparks: this.ctx.hitSparks,
-      isDisabled: this.isDisabledFn,
-    }
-    this.strategy.execute(attackCtx)
+    // A bow or staff with no target reports false and keeps its attack ready (feature 036).
+    const attacked = this.strategy.execute(this.attackCtx)
+    this.cooldownAccMs = cooldownAfterAttempt(this.cooldownAccMs, effective, attacked)
   }
 
   /**

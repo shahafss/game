@@ -10,6 +10,18 @@ Entry numbers in the form "06 #6" point to the Oddities list of that area file.
 
 ## Entries
 
+### 036 Combat rules
+
+Affects: 02-hero-combat, 03-enemies (hero damage intake), 07-meta-ui (stats panel).
+
+- 02 #1 and 03 #4: Defense reduces every hit on the hero (enemy touch, axe swing, boss touch, shaman bolt, bomber blast) through one pure rule, `taken = max(1, round(raw × K / (K + def)))` with `K = 100` as a data value (architecture D11). Blocked hits (Blink landing shield, DEV invulnerable, victory collection, closed touch window) deal nothing, as before. The DEV combat readout counts damage after Defense. The Character stats panel shows the damage reduction next to Defense ("−21% damage taken" at Defense 27). Behaviours 74–76 and the "Hero defence: none" formula line change accordingly.
+- 02 #5: XP above the level's need, and XP collected after the trigger and before the pick, carries over to the next level; carried XP that fills the next level gives the next offer right after the pick, one at a time; a resume keeps it. The server's `maxRunLevelUpsBy` already counts every XP point, so no server change.
+- 02 #2: crit chance is capped at 50% where crits are rolled (every basic attack, the six actives, the three specials) and where the lobby shows it (`CRIT_CHANCE_CAP` in `heroCombat.config.ts`, `critRollChance` in `heroCombat.rules.ts`). Crit damage is untouched and nothing compensates the cap: the Mage hits less hard (its mean hit is about −14% on stage 10 and −37% on stage 50; the balance model's Blink value at 10x went from about 1,683 to 1,440). User decision 2026-11-16. The Warrior's and the Archer's crit chance is already at or below 50%. The stats sent to the run and the server's loadout stay uncapped. The balance model (`combatBalance.rules.ts`) uses the same cap. The stats panel shows a capped crit chance with a "max" marker and the Defense reduction as "−X% damage taken" (Warrior −21% on stage 10 and −30% on stage 50, the Mage 0).
+- 02 #1, #2 (new): the per-enemy crit roll. The sword, fists, staff chain, bow and Arrow Storm arrows now roll the crit once per target hit instead of once per attack; arrows roll at the hit, on the combat stream. The Storm arrows' rolls moved from the skills stream to the combat stream, and the Arrow Storm's `random` constructor parameter is gone. The projectile `crit` flag is gone: a projectile carries the damage before the crit, unrounded. `AttackStrategy.execute` returns a boolean (attacked or not). The six actives and the special area hits already rolled per target hit. User request 2026-11-16 (FR-025).
+- 02 #8: the bow and staff keep a ready attack when no target is in range and fire on the first step one is; at most one attack is held. Sword, fists and the Arrow Storm hold are unchanged. The readiness rule is pure: `cooldownAfterAttempt` in the new `src/data/basicAttack.rules.ts`.
+- Kept: 02 #6 (Focus floor) and #7 (Cleave knockback).
+- Rules pack: changed. New files: `src/data/heroCombat.config.ts` (`DEFENSE_K`, `CRIT_CHANCE_CAP`), `src/data/heroCombat.rules.ts` (`damageTaken`, `damageTakenReduction`, `critRollChance`) and `src/data/basicAttack.rules.ts` (`cooldownAfterAttempt`). Changed: `runLevel.rules.ts` (`carriedXp`, `isLevelUpDue`) and `combatBalance.rules.ts` (the capped crit chance). The rules are damage taken, the crit cap, XP carry-over and basic-attack readiness.
+
 ### 035 Lobby fixes and best time per stage
 
 Affects: 07-meta-ui, 08-server-contract, 09-state-persistence.

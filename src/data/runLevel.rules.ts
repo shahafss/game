@@ -22,6 +22,16 @@ export const baseXpRequired = (level: number): number => RUN_XP_BASE + RUN_XP_ST
 export const runXpRequired = (level: number, scale: number): number =>
   Math.round(baseXpRequired(level) * scale)
 
+/**
+ * XP above the level's need, kept for the next level: `Math.max(0, xp - required)` (feature 036,
+ * FR-006). XP is never lost: a level-up takes exactly its need.
+ */
+export const carriedXp = (xp: number, required: number): number => Math.max(0, xp - required)
+
+/** True when the XP reaches the level's need; never for a need of 0 or less (feature 036). */
+export const isLevelUpDue = (xp: number, required: number): boolean =>
+  required > 0 && xp >= required
+
 /** Mean XP of one scheduled slot at stage time `stageTimeMs` (a swarmer draw fills several slots). */
 const meanSlotXp = (stageNumber: number, stageTimeMs: number): number => {
   let weightedXp = 0

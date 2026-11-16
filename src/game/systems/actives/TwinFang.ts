@@ -30,7 +30,6 @@ export class TwinFang implements ActiveSkill {
     dirY: 0,
     speed: 0,
     damage: 0,
-    crit: false,
     rangeMs: 0,
     look: "dagger",
     mode: "pierce",
