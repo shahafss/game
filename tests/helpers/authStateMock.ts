@@ -24,7 +24,6 @@ export const authMock = {
   refreshAccount: vi.fn(async () => true),
   upgrade: vi.fn(async (_email: string, _password: string) => true),
   signIn: vi.fn(async (_email: string, _password: string) => true),
-  register: vi.fn(async (_email: string, _password: string) => true),
   requestPasswordReset: vi.fn(async (_email: string) => true),
   resendVerification: vi.fn(async () => true),
   signOut: vi.fn(async () => true),
@@ -65,8 +64,6 @@ export const resetAuthMock = (): void => {
   authMock.upgrade.mockResolvedValue(true)
   authMock.signIn.mockReset()
   authMock.signIn.mockResolvedValue(true)
-  authMock.register.mockReset()
-  authMock.register.mockResolvedValue(true)
   authMock.requestPasswordReset.mockReset()
   authMock.requestPasswordReset.mockResolvedValue(true)
   authMock.resendVerification.mockReset()

@@ -7,7 +7,7 @@ import type { CharacterStats, RunEffects } from "@/types/character"
 import type { HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { ActiveRunRefDto, PlayerStateDto } from "@/types/api"
-import type { Difficulty } from "@/types/stages"
+import type { BestStageTimes, Difficulty } from "@/types/stages"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import { MATERIAL_IDS } from "@/data/materials.config"
 import { ITEM_CATALOG } from "@/data/items.catalog"
@@ -35,8 +35,8 @@ interface GameStateContainer {
   heroProgression: Record<string, HeroProgressionEntry>
   /** heroId → nodeId → rank (feature 014) */
   skillTree: Record<string, Record<string, number>>
-  /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
-  bestStageTimeMs: number
+  /** Best time per stage and difficulty in ms; `{}` = none (feature 035). */
+  bestStageTimes: BestStageTimes
   unlockedStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
@@ -58,7 +58,6 @@ interface GameStateSnapshot {
   selectedHeroId: string
   heroProgression: Record<string, HeroProgressionEntry>
   skillTree: Record<string, Record<string, number>>
-  bestStageTimeMs: number
   stats: CharacterStats
   unlockedStages: StageId[]
   selectedStage: StageId
@@ -86,7 +85,7 @@ const createBlankState = (): GameStateContainer => ({
   selectedHeroId: DEFAULT_HERO_ID,
   heroProgression: {},
   skillTree: {},
-  bestStageTimeMs: 0,
+  bestStageTimes: {},
   unlockedStages: [DEFAULT_STAGE_ID],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
@@ -146,7 +145,6 @@ const toSnapshot = (): GameStateSnapshot => {
     selectedHeroId: state.selectedHeroId,
     heroProgression: { ...state.heroProgression },
     skillTree: { ...state.skillTree },
-    bestStageTimeMs: state.bestStageTimeMs,
     stats: computeCharacterStats({
       inventory,
       equipped,
@@ -319,7 +317,6 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
     // Idempotent: a repeat of the same state touches nothing (Reactivity Hygiene).
     if (state.materials[material] !== count) state.materials[material] = count
   }
-  state.bestStageTimeMs = dto.bestStageTimeMs
   state.hasProgress = dto.hasProgress
 
   serverSelections = {
@@ -334,6 +331,7 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
   replaceArrayIfChanged(state.unlockedStages, dto.unlockedStages)
   reconcileRecord(state.heroProgression, dto.heroProgression)
   reconcileRecord(state.skillTree, dto.skillTree)
+  reconcileRecord(state.bestStageTimes, dto.bestStageTimes)
   reconcileInventory(dto.inventory)
   serverEquipment = structuredClone(dto.heroEquipment)
   writeEquipmentChanges(dto.heroEquipment)

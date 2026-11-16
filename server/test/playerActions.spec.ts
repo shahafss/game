@@ -147,7 +147,7 @@ describe("GET /player/state and POST /player/actions", () => {
         diamonds: 0,
         // Feature 012 T005: scrolls and stones travel as one materials map.
         materials: {},
-        bestStageTimeMs: 0,
+        bestStageTimes: {},
         selectedHeroId: "warrior",
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",

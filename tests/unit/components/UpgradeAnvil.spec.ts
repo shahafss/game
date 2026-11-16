@@ -157,6 +157,23 @@ describe("UpgradeAnvil upgrade (server action)", () => {
     expect(useGameState().state.gold).toBe(0)
   })
 
+  it("names the item by its catalog name, not its id (feature 035)", async () => {
+    const dexSword: Item = { ...sword, baseId: "dex_sword" }
+    seedPlayerState({
+      gold: 280,
+      diamonds: 10,
+      materials: { scroll_low: 1 },
+      inventory: [dexSword],
+    })
+    const wrapper = mountAnvil(dexSword)
+    sendActionMock.mockResolvedValue(upgradeAnswer())
+
+    await buttonWithText(wrapper, "Upgrade")?.trigger("click")
+    await flushPromises()
+
+    expect(banners(wrapper)[0].subtitle).toBe("Sword of Dexterity ascended to +4.")
+  })
+
   // feature 032: a refusal shows once, as the upgrade notice (no error banner).
   it("reports the refusal's text from playerMessages", async () => {
     sendActionMock.mockResolvedValue({
@@ -287,7 +304,11 @@ describe("UpgradeAnvil preview", () => {
 
   // Feature 032 T015 (FR-013, research R10): at +15 the header reads "Max level", not "Success: 0%".
   it("shows 'Max level' in the header at the top level, with no Success text there", () => {
-    const wrapper = mountAt(MAX_ITEM_LEVEL, { gold: 9999, diamonds: 99, materials: { scroll_low: 9 } })
+    const wrapper = mountAt(MAX_ITEM_LEVEL, {
+      gold: 9999,
+      diamonds: 99,
+      materials: { scroll_low: 9 },
+    })
 
     const header = wrapper.get('[data-testid="anvil-header-status"]')
     expect(header.text()).toBe("Max level")
@@ -301,7 +322,12 @@ describe("UpgradeAnvil preview", () => {
       diamonds: 99,
       materials: { scroll_highest: 9 },
     })
-    const chance = Number(wrapper.get('[data-testid="anvil-success"]').text().match(/(\d+)%/)?.[1])
+    const chance = Number(
+      wrapper
+        .get('[data-testid="anvil-success"]')
+        .text()
+        .match(/(\d+)%/)?.[1]
+    )
 
     const header = wrapper.get('[data-testid="anvil-header-status"]')
     expect(header.text()).toBe(`Success: ${chance}%`)

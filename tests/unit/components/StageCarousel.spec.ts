@@ -11,7 +11,11 @@ import { STAGES } from "@/data/stages.config"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
 import type { StageId } from "@/types/ids"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 const sendActionMock = vi.hoisted(() => vi.fn())
 const getPlayerStateMock = vi.hoisted(() => vi.fn())
@@ -756,5 +760,78 @@ describe("StageCarousel jump bar", () => {
     await wrapper.get('[data-testid="stage-jump-frontier"]').trigger("click")
 
     expect(scrollTo).toHaveBeenCalledWith({ left: 20 * CARD_WIDTH, behavior: "instant" })
+  })
+})
+
+// Feature 035 T006 (contract C3, FR-004): each card shows its own stage's best time at the selected
+// difficulty, instead of the single account-wide best time on every unlocked card.
+describe("StageCarousel best time per stage", () => {
+  const BEST_TIMES = { stage_1: { normal: 130_000 }, stage_2: { hard: 240_000 } }
+  const UNLOCKED = [STAGES[0].id, STAGES[1].id]
+
+  const cardText = (wrapper: VueWrapper, stageIndex: number): string =>
+    wrapper.get(`[data-testid="stage-card-${STAGES[stageIndex].id}"]`).text()
+
+  it("shows each card's own Normal best time while Normal is selected", async () => {
+    seedPlayerState({
+      unlockedStages: UNLOCKED,
+      selectedDifficulty: "normal",
+      bestStageTimes: BEST_TIMES,
+    })
+
+    const wrapper = await mountCarousel(vi.fn())
+
+    expect(cardText(wrapper, 0)).toContain("Best: 02:10")
+    expect(cardText(wrapper, 1)).not.toContain("Best:")
+    for (let stageIndex = 2; stageIndex < STAGES.length; stageIndex++) {
+      expect(cardText(wrapper, stageIndex)).not.toContain("Best:")
+    }
+  })
+
+  it("shows each card's own Hard best time while Hard is selected", async () => {
+    seedPlayerState({
+      unlockedStages: UNLOCKED,
+      selectedDifficulty: "hard",
+      bestStageTimes: BEST_TIMES,
+    })
+
+    const wrapper = await mountCarousel(vi.fn())
+
+    expect(cardText(wrapper, 0)).not.toContain("Best:")
+    expect(cardText(wrapper, 1)).toContain("Best: 04:00")
+    for (let stageIndex = 2; stageIndex < STAGES.length; stageIndex++) {
+      expect(cardText(wrapper, stageIndex)).not.toContain("Best:")
+    }
+  })
+
+  it("updates the cards when the difficulty changes", async () => {
+    seedPlayerState({
+      unlockedStages: UNLOCKED,
+      selectedDifficulty: "normal",
+      bestStageTimes: BEST_TIMES,
+    })
+    const wrapper = await mountCarousel(vi.fn())
+
+    seedPlayerState({
+      unlockedStages: UNLOCKED,
+      selectedDifficulty: "hard",
+      bestStageTimes: BEST_TIMES,
+    })
+    await flushPromises()
+
+    expect(cardText(wrapper, 0)).not.toContain("Best:")
+    expect(cardText(wrapper, 1)).toContain("Best: 04:00")
+  })
+
+  it("shows no best time on a locked card, even with a stored time", async () => {
+    seedPlayerState({
+      unlockedStages: UNLOCKED,
+      selectedDifficulty: "normal",
+      bestStageTimes: { ...BEST_TIMES, [STAGES[2].id]: { normal: 90_000 } },
+    })
+
+    const wrapper = await mountCarousel(vi.fn())
+
+    expect(cardText(wrapper, 2)).not.toContain("Best:")
   })
 })

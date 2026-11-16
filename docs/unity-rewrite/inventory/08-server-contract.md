@@ -80,7 +80,7 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
     - A 401 during cleanup means the session is already gone. A network failure queues the refresh token as a pending logout. Any other failure falls back to a logout.
 
     src/composables/useAuth.ts:484-533,581-600.
-25. **Register (`POST /auth/register`).** It is allowed only with no session. If another tab stored a session meanwhile, the registered account wins, and the other session is cleaned up like on sign-in. src/composables/useAuth.ts:603-639.
+25. **Register (`POST /auth/register`).** It is allowed only with no session. If another tab stored a session meanwhile, the registered account wins, and the other session is cleaned up like on sign-in. src/composables/useAuth.ts:603-639. **Changed by 035:** this client flow is removed (`register` in `useAuth.ts`); only the server route stays.
 26. **Upgrade guest to email (`POST /auth/upgrade`, auth).** The server keeps the account id and the refresh token, so the response has no refresh token. The client stores `{...response, refreshToken: <currently stored one>}`, but only if all of these hold:
     - the install and the session generation are unchanged;
     - the stored set is not another account's;
@@ -288,7 +288,7 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
     A dev run only cuts the stage time to the stage length. Other runs go through `capEndReport` (formula 33), and every violation writes a review flag. Then the server grants:
     - kill gold;
     - hero XP;
-    - the best stage time (a surrender counts like a death; feature 033);
+    - the best stage time of the run's stage and difficulty (a surrender counts like a death; feature 033; per stage and difficulty since feature 035);
     - the next stage, on a victory, and the selected stage becomes the newest unlocked one;
     - the highest cleared stage, on a victory.
 
@@ -322,7 +322,7 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
 
 ### G. Account bootstrap and dev-only tools
 
-88. **Starting state of a new account.** Gold 0, diamonds 0, best stage time 0, hero `warrior`, stage `stage_1`, difficulty `normal`, unlocked `[stage_1]`, empty hero progression and skill tree, `progressedAt` null, version 0. It also gets one common starter weapon per hero, already equipped: warrior `dex_sword`, mage `dex_staff`, archer `dex_bow`. These are written with reason `account_created`, so they do not count as progress. `STARTER_WEAPONS=0`, allowed in development and test only, turns them off. server/src/player-core/player-state.service.ts:24-137; server/src/player-core/player-core.module.ts:17-22.
+88. **Starting state of a new account.** Gold 0, diamonds 0, no best stage times (`bestStageTimes` is `{}`; feature 035), hero `warrior`, stage `stage_1`, difficulty `normal`, unlocked `[stage_1]`, empty hero progression and skill tree, `progressedAt` null, version 0. It also gets one common starter weapon per hero, already equipped: warrior `dex_sword`, mage `dex_staff`, archer `dex_bow`. These are written with reason `account_created`, so they do not count as progress. `STARTER_WEAPONS=0`, allowed in development and test only, turns them off. server/src/player-core/player-state.service.ts:24-137; server/src/player-core/player-core.module.ts:17-22.
 89. **Dev routes exist only when `DEV_TOOLS=1` and `NODE_ENV` is development or test.** Otherwise there is no `/dev` controller, the routes answer 404, and `DEV_TOOLS=1` in production stops startup. They need an access token, but have no per-account limit and no idempotency. server/src/app.module.ts:41-47; server/src/common/dev-tools-flag.ts:12-14; server/src/config/config.ts:80-88.
 90. **`POST /dev/player/grant`.** It validates the hero XP (known heroes, whole numbers from 0 to 100 000 000), the stages (they must exist), the materials (the 6 ids, whole numbers from 0 to 100 000 000), and the items. Items must be in the catalog; their options must be known kinds, each kind once, with `0 < value ≤ cap`, only on slots that can be enhanced; drop options may number at most 3 and may not share a kind with the stone options. The server then adds the gold, diamonds and materials (ledger reason `dev`), creates the items (`source:"dev"`), adds the XP, unlocks the stages and bumps the version. It answers a `PlayerStateDto`. server/src/dev/dev.service.ts:38-103,230-293; server/src/dev/dev.dto.ts:22-75.
 91. **`POST /dev/player/reset`.** It writes reversing ledger entries, deletes all items, claims and runs, puts back the starting values, grants the starter weapons again (reason `dev`) and bumps the version. server/src/dev/dev.service.ts:106-154.
@@ -428,7 +428,7 @@ Server (contract values):
 34. End rewards:
     - `heroXp = round(heroXpForRun(stageTimeMs, isVictory) × run.xpFactor)`, where `heroXpForRun = round(154.6 × stageTimeMs / 60_000) × (victory ? 2 : 1)`.
     - `passivePointsEarned = levelAfter − levelBefore`.
-    - `bestStageTimeMs = max(old, stageTimeMs)`, also on a surrender (revised in feature 033: a surrender follows the death rules).
+    - `bestStageTimes[stageId][difficulty] = max(old, stageTimeMs)` for the run's stage and difficulty only (`withBestStageTime`), also on a surrender (revised in feature 033: a surrender follows the death rules; revised in feature 035: it was one account-wide `bestStageTimeMs`).
     - A ledger row (`run_end`; `details.outcome` stays `surrender` for a surrender) is written when `killGold ≠ 0 || stageTimeMs ≥ 1000`; that row sets `hasProgress`. `run_surrender` is no longer written (old rows keep it).
 
     server/src/runs/runs.service.ts:315-359; src/data/heroes.config.ts:34,164-165.
@@ -465,7 +465,7 @@ The DTOs are small and the port should copy them field for field. All shapes liv
 - **PlayerStateDto**:
   - `gold`, `diamonds`: integers.
   - `materials`: only the non-zero counts of the 6 ids `scroll_low`, `scroll_medium`, `scroll_high`, `scroll_highest`, `enhancement_stone`, `purity_stone`; a missing key means 0.
-  - `bestStageTimeMs`.
+  - `bestStageTimes`: `{stageId: {normal?, hard?}}` in ms (feature 035; it was `bestStageTimeMs`, one number).
   - `selectedHeroId`, `selectedStageId`, `selectedDifficulty`; `unlockedStages: StageId[]`.
   - `heroProgression: {heroId: {xp, level, passivePoints, highestClearedStage}}`. Only heroes with a stored row appear; `level` and `passivePoints` are derived on the server.
   - `skillTree: {heroId: {nodeId: rank}}`.
@@ -494,7 +494,7 @@ The DTOs are small and the port should copy them field for field. All shapes liv
   - `AdminHistoryResponse{changes: [{requestId, at, adminAccountId, note, currencies (signed), itemsGranted, itemsRemoved: [{itemId, baseId, rarity, level}]}], nextBefore: number|null}`.
 
   src/types/admin.ts:1-77.
-- **Client-only auth types**: `TokenSetV1{version:1, accessToken, accessTokenExpiresAt (ISO), refreshToken, accountId|null}`; `AuthRecordV1{version:1, guestReminderSeen, account|null, endedReason: "expired"|"invalid"|"guest"|null}`; `DeviceRecordV1{version:1, deviceKey (uuid)}`. `TokenStore` has `load`, `save`, `clear`, `addPendingRevocation` and `takePendingRevocations`. `AuthStatus` is "none" | "guest" | "email" | "unknown". `AuthAction` has the 8 user actions. src/types/auth.ts:1-68. Storage keys: `gem-survivor.auth.v1`, `gem-survivor.tokens.v1`, `gem-survivor.pending-logout.v1`, `gem-survivor.device.v1`, `gem-survivor.active-run.v1` (see 09-state-persistence). src/composables/usePersistence.ts:13-17,115-195.
+- **Client-only auth types**: `TokenSetV1{version:1, accessToken, accessTokenExpiresAt (ISO), refreshToken, accountId|null}`; `AuthRecordV1{version:1, guestReminderSeen, account|null, endedReason: "expired"|"invalid"|"guest"|null}`; `DeviceRecordV1{version:1, deviceKey (uuid)}`. `TokenStore` has `load`, `save`, `clear`, `addPendingRevocation` and `takePendingRevocations`. `AuthStatus` is "none" | "guest" | "email" | "unknown". `AuthAction` has the 8 user actions (**Changed by 035:** 7, `"register"` is removed). src/types/auth.ts:1-68. Storage keys: `gem-survivor.auth.v1`, `gem-survivor.tokens.v1`, `gem-survivor.pending-logout.v1`, `gem-survivor.device.v1`, `gem-survivor.active-run.v1` (see 09-state-persistence). src/composables/usePersistence.ts:13-17,115-195.
 
 ## Inputs and outputs
 
@@ -505,7 +505,7 @@ Abbreviations: **A** = Bearer access token (`auth:true`); **DK** = X-Device-Key 
 | # | Client fn (file) | Method + path | Auth / DK | Request body | Success | Main errors | Limits |
 |---|---|---|---|---|---|---|---|
 | 1 | `createGuest` (auth.ts:22) | POST /auth/guest | — / — | none | 201 TokenPair | 429 | IP 10/h |
-| 2 | `register` (auth.ts:25) | POST /auth/register | — / — | `{email, password}` | 201 TokenPair | 400, 409 EMAIL_TAKEN, 429 | IP 10/h |
+| 2 | `register` (auth.ts:25; **Changed by 035:** removed from the client, the route stays) | POST /auth/register | — / — | `{email, password}` | 201 TokenPair | 400, 409 EMAIL_TAKEN, 429 | IP 10/h |
 | 3 | `login` (auth.ts:28) | POST /auth/login | — / — | `{email, password}` | 200 TokenPair | 400, 401 INVALID_CREDENTIALS, 429 | IP 20/15 min; 5 failures/15 min per email |
 | 4 | `refresh` (auth.ts:32) and the internal refresh (http.ts:263) | POST /auth/refresh | — / — | `{refreshToken}` (43 chars) | 200 TokenPair (rotated) | 401 SESSION_INVALID / SESSION_EXPIRED, 429 | IP 30/min |
 | 5 | `upgrade` (auth.ts:37) | POST /auth/upgrade | A / — | `{email, password}` | 200 UpgradeResponse | 400, 401, 409 NOT_GUEST / EMAIL_TAKEN, 429 | IP 10/h; acct 5/h |
@@ -562,7 +562,7 @@ Abbreviations: **A** = Bearer access token (`auth:true`); **DK** = X-Device-Key 
    - `installAuth`: load the device key, then the auth record, then the tokens; then `ready`; then flush the pending logouts, `/auth/me`, or the auto-guest.
    - Then `/player/state` (09-state-persistence).
    - Then `processLaunchRecord`, once auth is ready, an account exists and the state is loaded. src/composables/useAuth.ts:300-325; src/composables/useRunSync.ts:1323-1334.
-4. **Sign-in, register and new-guest switch order.** Capture the old session; send the request; abandon the old run (≤ 5 000 ms) with the old tokens; save the new tokens; bump the generation (clearing the state and the admin state, refetching the state); write the record; resume the paused run if it is the same account; clean up the old session in the background. src/composables/useAuth.ts:181-199,581-600.
+4. **Sign-in, register and new-guest switch order.** Capture the old session; send the request; abandon the old run (≤ 5 000 ms) with the old tokens; save the new tokens; bump the generation (clearing the state and the admin state, refetching the state); write the record; resume the paused run if it is the same account; clean up the old session in the background. src/composables/useAuth.ts:181-199,581-600. **Changed by 035:** "register" is removed from the client; the order stays for sign-in and new guest.
 5. **Sign-out order.** Load the refresh token; abandon the run (≤ 5 000 ms); write the record (account null); clear the tokens; bump the generation; after `busy` clears, send the background logout and then the auto-guest. src/composables/useAuth.ts:537-553.
 6. **Run start order.** Settle the selections; deliver the earlier record (claims, then the end report); send `POST /runs`; apply the state; persist the record; start the 15 000 ms ping timer; `nextTick`; then `cmd:start-run`. src/composables/useRunSync.ts:963-1046.
 7. **Run end order.**

@@ -21,6 +21,7 @@ import type { AdminCurrency } from "@/types/admin"
 import type { HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
+import type { BestStageTimes } from "@/types/stages"
 import { toItemId, toStageId } from "@/types/ids"
 import type { ItemId } from "@/types/ids"
 
@@ -45,7 +46,7 @@ const playerState: PlayerStateDto = {
   gold: 10,
   materials: {},
   diamonds: 2,
-  bestStageTimeMs: 312_000,
+  bestStageTimes: { stage_1: { normal: 312_000 } },
   selectedHeroId: "warrior",
   selectedStageId: STAGE_1,
   selectedDifficulty: "normal",
@@ -77,6 +78,12 @@ describe("PlayerStateDto", () => {
       lockedItemIds: ItemId[]
     } | null>()
     expect(playerState.activeRunRef?.sameDevice).toBe(true)
+  })
+
+  it("has the per-stage best times and no single best time (feature 035)", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("bestStageTimes").toEqualTypeOf<BestStageTimes>()
+    expectTypeOf<PlayerStateDto>().not.toHaveProperty("bestStageTimeMs")
+    expect(playerState.bestStageTimes.stage_1?.normal).toBe(312_000)
   })
 
   it("has activeRunRef and no activeRun (the client keeps its own activeRun snapshot)", () => {

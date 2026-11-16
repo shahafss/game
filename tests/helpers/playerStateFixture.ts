@@ -41,7 +41,7 @@ export const buildPlayerStateDto = (overrides: PlayerStateOverrides = {}): Playe
     diamonds: 0,
     // Feature 012 T006: scrolls and stones are one materials map.
     materials: {},
-    bestStageTimeMs: 0,
+    bestStageTimes: {},
     selectedHeroId: DEFAULT_HERO_ID,
     selectedStageId: DEFAULT_STAGE_ID,
     selectedDifficulty: DEFAULT_DIFFICULTY,

@@ -24,6 +24,7 @@ export const StageCard = defineComponent({
       type: String as PropType<Difficulty>,
       default: undefined,
     },
+    /** This stage's best time at the selected difficulty in ms; 0 = none (feature 035). */
     bestStageTimeMs: {
       type: Number,
       default: 0,

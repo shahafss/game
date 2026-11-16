@@ -55,14 +55,6 @@ export interface TokenStore {
 export type AuthErrorKind = "disabled" | "offline" | "timeout" | "unreachable" | ApiErrorCode
 
 /** The user action in flight (`busy`). Background work never sets it. */
-export type AuthAction =
-  | "guest"
-  | "register"
-  | "signIn"
-  | "upgrade"
-  | "resend"
-  | "reset"
-  | "signOut"
-  | "delete"
+export type AuthAction = "guest" | "signIn" | "upgrade" | "resend" | "reset" | "signOut" | "delete"
 
 export type AuthStatus = "none" | "guest" | "email" | "unknown"

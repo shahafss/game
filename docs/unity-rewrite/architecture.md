@@ -945,7 +945,7 @@ additive, so the browser game keeps working.
 | S0d | The headless harness for sequence vectors: spawns, kill drops, chests, level-up offers | F12 (spawns), F17 (offers), F26a (loot) | Section 2.4. Sized as its own feature in this repo; may be delivered per system. |
 | S0b | Art scripts: the Unity art-drop output with frame sizes in its manifest (this repo) | F5 | Section 9. |
 | S0c | The delta log, and a step at each browser feature's final gate to update it (this repo) | From now | Section 10.5. |
-| S1 | Best time per stage (decision #15): stored per stage and difficulty, added to the player state as a map. The old single field stays for the browser game. | F29 | |
+| S1 | Best time per stage (decision #15): stored per stage and difficulty, added to the player state as a map. The browser game moved to the map too (feature 035); the old single field is gone. | F29 | |
 | S2 | Client version and rules headers, minimum-version check, `CLIENT_OUTDATED`, serving the hot tables by hash | Live before any outside tester gets a build (F36b) | Section 2.5. |
 | S3 | Steam sign-in and the identities table; linking an email account; delete and no-sign-out rules for Steam accounts | F34a | Section 7.4. |
 | S4 | Run start accepts the platform and view class and stores them on the run | With S5 at the latest | The server rejects unknown fields, so the field must exist before the client sends it. |

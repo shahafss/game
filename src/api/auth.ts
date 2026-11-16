@@ -22,9 +22,6 @@ const authFor = (options: ExplicitTokenOption) =>
 export const createGuest = (): Promise<ApiResult<TokenPairResponse>> =>
   apiRequest<TokenPairResponse>("POST", "/auth/guest")
 
-export const register = (credentials: CredentialsRequest): Promise<ApiResult<TokenPairResponse>> =>
-  apiRequest<TokenPairResponse>("POST", "/auth/register", { body: credentials })
-
 export const login = (credentials: CredentialsRequest): Promise<ApiResult<TokenPairResponse>> =>
   apiRequest<TokenPairResponse>("POST", "/auth/login", { body: credentials })
 

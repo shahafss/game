@@ -19,10 +19,9 @@ import {
   zIndex,
 } from "@/styles/tokens"
 
-const UNAVAILABLE_TEXT = "Accounts aren't available in this version."
-const EXPIRED_TEXT = "Your session expired. Sign in again."
 const UNKNOWN_NOTICE = "Signed in (account details load when you're online)"
-const DELETE_MESSAGE = "Permanently delete your account? Progress on this device stays."
+const DELETE_MESSAGE =
+  "Permanently delete your account? All your progress is deleted and you start again as a new guest."
 const RESEND_SENT_TEXT = "Verification email sent."
 const WAITING_TEXT = "Waiting for verification…"
 // FR-015a: poll while the screen shows an unverified email, for at most 10 minutes after mount.
@@ -38,16 +37,13 @@ export const AccountView = defineComponent({
       status,
       account,
       hasProgress,
-      endedReason,
       upgradeFormRequested,
       available,
       busy,
       lastError,
       closeAccountView,
-      continueAsGuest,
       upgrade,
       signIn,
-      register,
       refreshAccount,
       resendVerification,
       signOut,
@@ -137,7 +133,6 @@ export const AccountView = defineComponent({
 
     const upgradeFormOpen = ref(false)
     const signInFormOpen = ref(false)
-    const registerFormOpen = ref(false)
     // FR-022: where the guest warning was raised. "open" = before showing the sign-in form;
     // "submit" = on submitting it (reached through "Sign in instead").
     const warningContext = ref<"open" | "submit" | null>(null)
@@ -158,7 +153,6 @@ export const AccountView = defineComponent({
     const openUpgradeForm = (): void => {
       submittedSinceOpen.value = false
       signInFormOpen.value = false
-      registerFormOpen.value = false
       upgradeFormOpen.value = true
     }
     // "Add email" from the guest reminder opens the screen with this form already open (FR-019b).
@@ -177,21 +171,10 @@ export const AccountView = defineComponent({
       submittedSinceOpen.value = false
       guestWarned.value = warned
       upgradeFormOpen.value = false
-      registerFormOpen.value = false
       signInFormOpen.value = true
     }
     const closeSignInForm = (): void => {
       signInFormOpen.value = false
-    }
-    const openRegisterForm = (): void => {
-      formAttempted.value = false
-      submittedSinceOpen.value = false
-      upgradeFormOpen.value = false
-      signInFormOpen.value = false
-      registerFormOpen.value = true
-    }
-    const closeRegisterForm = (): void => {
-      registerFormOpen.value = false
     }
     const closeWarning = (): void => {
       warningContext.value = null
@@ -203,14 +186,6 @@ export const AccountView = defineComponent({
       formAttempted.value = true
       const succeeded = await upgrade(email, password)
       if (succeeded) closeUpgradeForm()
-      return succeeded
-    }
-
-    const handleRegister = async (email: string, password: string): Promise<boolean> => {
-      submittedSinceOpen.value = true
-      formAttempted.value = true
-      const succeeded = await register(email, password)
-      if (succeeded) closeRegisterForm()
       return succeeded
     }
 
@@ -257,11 +232,6 @@ export const AccountView = defineComponent({
       openUpgradeForm()
     }
 
-    const handleGuest = (): void => {
-      formAttempted.value = false
-      void continueAsGuest()
-    }
-
     // The delete dialog. An email account must type its password; a guest has none.
     const deleteDialogOpen = ref(false)
     const deletePassword = ref("")
@@ -299,7 +269,8 @@ export const AccountView = defineComponent({
       if (status.value === "guest") return "Guest"
       if (status.value === "unknown") return "Signed in"
       if (status.value === "email") return account.value?.email ?? "Signed in"
-      return "No account"
+      // The connection screen always covers the lobby while the device has no account.
+      return ""
     })
 
     // Every player has an account, so there is no notice without one (FR-019).
@@ -314,11 +285,7 @@ export const AccountView = defineComponent({
 
     const showUpgradeForm = computed(() => upgradeFormOpen.value && status.value === "guest")
     const showSignInForm = computed(() => signInFormOpen.value)
-    // A register only happens with no account, so the form follows the no-account state.
-    const showRegisterForm = computed(() => registerFormOpen.value && status.value === "none")
-    const anyFormOpen = computed(
-      () => showUpgradeForm.value || showSignInForm.value || showRegisterForm.value
-    )
+    const anyFormOpen = computed(() => showUpgradeForm.value || showSignInForm.value)
 
     return () => (
       <div class={overlayStyle} data-testid="account-view">
@@ -336,14 +303,6 @@ export const AccountView = defineComponent({
             <p class={noticeStyle} role="status" data-testid="account-waiting">
               {WAITING_TEXT}
             </p>
-          )}
-          {status.value === "none" && endedReason.value === "expired" && (
-            <p class={endedNoticeStyle} data-testid="account-ended-notice">
-              {EXPIRED_TEXT}
-            </p>
-          )}
-          {status.value === "none" && !available.value && (
-            <p class={noticeStyle}>{UNAVAILABLE_TEXT}</p>
           )}
           {!anyFormOpen.value && !formAttempted.value && !showDeleteDialog.value && (
             <AuthError kind={lastError.value} />
@@ -391,25 +350,6 @@ export const AccountView = defineComponent({
               Cancel
             </button>
           )}
-          {showRegisterForm.value && (
-            <AccountCredentialsForm
-              mode="register"
-              busy={busy.value === "register"}
-              errorKind={submittedSinceOpen.value ? lastError.value : null}
-              onSubmit={handleRegister}
-              onSwitchToSignIn={() => openSignInForm(false)}
-            />
-          )}
-          {showRegisterForm.value && (
-            <button
-              type="button"
-              class={closeButtonStyle}
-              onClick={closeRegisterForm}
-              data-testid="auth-cancel"
-            >
-              Cancel
-            </button>
-          )}
           {status.value === "email" && account.value?.emailVerified === false && (
             <button
               type="button"
@@ -429,32 +369,6 @@ export const AccountView = defineComponent({
               data-testid="account-upgrade"
             >
               Add email
-            </button>
-          )}
-          {/*
-            Reachable: App keeps this view open when its own sign out, delete or an ended session
-            leaves the device with no account (FR-019). Until the automatic guest exists, or if
-            creating it failed, these two entries are the player's way forward from here.
-          */}
-          {status.value === "none" && available.value && (
-            <button
-              type="button"
-              class={primaryButtonStyle}
-              disabled={busy.value === "guest"}
-              onClick={handleGuest}
-              data-testid="account-guest"
-            >
-              {busy.value === "guest" ? "Creating guest…" : "Continue as guest"}
-            </button>
-          )}
-          {status.value === "none" && available.value && !showRegisterForm.value && (
-            <button
-              type="button"
-              class={closeButtonStyle}
-              onClick={openRegisterForm}
-              data-testid="account-register"
-            >
-              Create account
             </button>
           )}
           {status.value === "email" && (
@@ -601,13 +515,6 @@ const noticeStyle = css({
   fontSize: fontSize.md,
   lineHeight: 1.5,
   color: colors.textMuted,
-})
-
-const endedNoticeStyle = css({
-  margin: 0,
-  fontSize: fontSize.md,
-  lineHeight: 1.5,
-  color: colors.warning,
 })
 
 const primaryButtonStyle = css({

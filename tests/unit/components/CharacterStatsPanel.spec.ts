@@ -2,9 +2,10 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest"
 import { nextTick } from "vue"
 import { mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { CharacterStatsPanel } from "@/components/meta/CharacterStatsPanel"
+import { CharacterStatsPanel, formatPartOf } from "@/components/meta/CharacterStatsPanel"
 import { useGameState } from "@/composables/useGameState"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import { formatPercent, formatSignedPercent } from "@/data/statFormat"
 import { xpForLevel } from "@/data/heroes.config"
 import { createItem } from "@/data/itemFactory"
 import { toItemId } from "@/types/ids"
@@ -85,7 +86,7 @@ describe("CharacterStatsPanel level contribution", () => {
     seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: xpForLevel(4) } })
     const wrapper = mountPanel()
 
-    expect(textOf(wrapper, "stat-total-attackSpeed")).toBe("1.65x")
+    expect(textOf(wrapper, "stat-total-attackSpeed")).toBe("165%")
   })
 
   it("formats the Mage level 4 crit chance total (5% base + 10% archetype + 3% level)", () => {
@@ -175,5 +176,111 @@ describe("CharacterStatsPanel item options", () => {
     const wrapper = mountPanel()
 
     expect(existsIn(wrapper, "hero-effects")).toBe(false)
+  })
+})
+
+// Feature 035 (FR-009): attack speed and crit damage read as percentages, like the item tooltip.
+describe("CharacterStatsPanel percent stats", () => {
+  const equipDexSword = (): void => {
+    const sword = createItem({
+      id: toItemId("pct-sword"),
+      baseId: "dex_sword",
+      rarity: "common",
+      level: 0,
+    })
+    seedPlayerState({
+      selectedHeroId: "warrior",
+      inventory: [sword],
+      heroEquipment: { warrior: { weapon: sword.id } },
+    })
+  }
+
+  it("shows the attack speed total and its level part as percentages", () => {
+    seedPlayerState({ selectedHeroId: "archer", heroXp: { archer: xpForLevel(4) } })
+    const wrapper = mountPanel()
+
+    expect(textOf(wrapper, "stat-total-attackSpeed")).toBe("165%")
+    expect(textOf(wrapper, "stat-level-attackSpeed")).toBe("+15% Lv")
+  })
+
+  it("shows the gear part of attack speed as a signed percentage", () => {
+    equipDexSword()
+    const wrapper = mountPanel()
+
+    expect(textOf(wrapper, "stat-gear-attackSpeed")).toBe("+25%")
+    expect(textOf(wrapper, "stat-total-attackSpeed")).toBe("125%")
+  })
+
+  it("shows the tree part of attack speed as a signed percentage with its mark", () => {
+    seedPlayerState({ selectedHeroId: "archer", skillTree: { archer: { rapid_fire: 2 } } })
+    const wrapper = mountPanel()
+
+    expect(textOf(wrapper, "stat-tree-attackSpeed")).toBe("+6%✦")
+  })
+
+  it("shows the option part of attack speed as a signed percentage with its mark", () => {
+    const sword = createItem({
+      id: toItemId("pct-opt-sword"),
+      baseId: "dex_sword",
+      rarity: "common",
+      level: 0,
+    })
+    const enhanced: Item = { ...sword, options: [{ kind: "attackSpeedPct", value: 10 }] }
+    seedPlayerState({
+      selectedHeroId: "warrior",
+      inventory: [enhanced],
+      heroEquipment: { warrior: { weapon: enhanced.id } },
+    })
+    const wrapper = mountPanel()
+
+    expect(textOf(wrapper, "stat-options-attackSpeed")).toBe("+13%✧")
+  })
+
+  it("shows the crit damage total and level part as percentages", () => {
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: xpForLevel(4) } })
+    const wrapper = mountPanel()
+
+    expect(textOf(wrapper, "stat-level-critDmg")).toBe("+15% Lv")
+    expect(textOf(wrapper, "stat-total-critDmg")).toBe("215%")
+  })
+
+  it("keeps the other rows in their old format, totals and parts", () => {
+    equipDexSword()
+    const wrapper = mountPanel()
+
+    expect(textOf(wrapper, "stat-total-atk")).toBe("22")
+    expect(textOf(wrapper, "stat-total-hp")).toBe("160")
+    expect(textOf(wrapper, "stat-total-def")).toBe("5")
+    expect(textOf(wrapper, "stat-total-moveSpeed")).toBe("220")
+    expect(textOf(wrapper, "stat-total-critChance")).toBe("5%")
+    expect(textOf(wrapper, "stat-total-pickupRadius")).toBe("80")
+    expect(textOf(wrapper, "stat-gear-atk")).toBe("+12")
+  })
+
+  it("shows a crit chance part as a rounded percentage", () => {
+    seedPlayerState({ selectedHeroId: "mage", heroXp: { mage: xpForLevel(4) } })
+    const wrapper = mountPanel()
+
+    expect(textOf(wrapper, "stat-level-critChance")).toBe("+3% Lv")
+  })
+
+  // No player state produces a negative part today, so the part formatter is tested directly.
+  it("formats a negative part with a minus sign", () => {
+    const attackSpeedRow = { key: "attackSpeed" } as const
+    expect(
+      formatPartOf(
+        {
+          ...attackSpeedRow,
+          label: "",
+          icon: "",
+          format: formatPercent,
+          formatPart: formatSignedPercent,
+        },
+        -0.05
+      )
+    ).toBe("-5%")
+    expect(formatPartOf({ key: "atk", label: "", icon: "", format: (v) => v.toFixed(0) }, -5)).toBe(
+      "-5"
+    )
   })
 })

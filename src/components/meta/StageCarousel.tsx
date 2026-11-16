@@ -6,6 +6,7 @@ import { usePlayerActions } from "@/composables/usePlayerActions"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { StageCard } from "@/components/meta/StageCard"
 import { StageJumpBar } from "@/components/meta/StageJumpBar"
+import { bestStageTimeFor } from "@/data/bestStageTimes.rules"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
@@ -230,7 +231,11 @@ export const StageCarousel = defineComponent({
                     stage={stage}
                     unlocked={stageManager.isStageUnlocked(stage.id)}
                     selectedDifficulty={selectedDifficulty.value}
-                    bestStageTimeMs={game.state.bestStageTimeMs}
+                    bestStageTimeMs={bestStageTimeFor(
+                      game.state.bestStageTimes,
+                      stage.id,
+                      selectedDifficulty.value
+                    )}
                     onDifficulty={handleDifficulty}
                   />
                 </div>

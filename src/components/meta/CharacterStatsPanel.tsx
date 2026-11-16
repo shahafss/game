@@ -3,6 +3,7 @@ import { css } from "@emotion/css"
 import { useCharacterStats } from "@/composables/useCharacterStats"
 import { useGameState } from "@/composables/useGameState"
 import { getHeroConfig } from "@/data/heroes.config"
+import { formatPercent, formatSignedPercent } from "@/data/statFormat"
 import { colors, fontSize, radius, spacing } from "@/styles/tokens"
 import type { StatKey } from "@/types/character"
 import { ItemOptionsList } from "@/components/meta/ItemOptionsList"
@@ -12,6 +13,8 @@ interface StatRow {
   label: string
   icon: string
   format: (v: number) => string
+  /** Text of one bonus part, sign included. Defaults to a plus sign for positive values plus `format`. */
+  formatPart?: (v: number) => string
 }
 
 const STAT_ROWS: StatRow[] = [
@@ -19,16 +22,31 @@ const STAT_ROWS: StatRow[] = [
   { key: "hp", label: "HP", icon: "❤", format: (v) => v.toFixed(0) },
   { key: "def", label: "Defense", icon: "🛡", format: (v) => String(Number(v.toFixed(1))) },
   { key: "moveSpeed", label: "Speed", icon: "💨", format: (v) => v.toFixed(0) },
-  { key: "attackSpeed", label: "Atk Speed", icon: "⚡", format: (v) => `${v.toFixed(2)}x` },
+  {
+    key: "attackSpeed",
+    label: "Atk Speed",
+    icon: "⚡",
+    format: formatPercent,
+    formatPart: formatSignedPercent,
+  },
   {
     key: "critChance",
     label: "Crit Chance",
     icon: "🎯",
     format: (v) => `${(v * 100).toFixed(0)}%`,
   },
-  { key: "critDmg", label: "Crit Dmg", icon: "💥", format: (v) => `${v.toFixed(2)}x` },
+  {
+    key: "critDmg",
+    label: "Crit Dmg",
+    icon: "💥",
+    format: formatPercent,
+    formatPart: formatSignedPercent,
+  },
   { key: "pickupRadius", label: "Pickup Radius", icon: "🧲", format: (v) => v.toFixed(0) },
 ]
+
+export const formatPartOf = (row: StatRow, value: number): string =>
+  row.formatPart ? row.formatPart(value) : `${value > 0 ? "+" : ""}${row.format(value)}`
 
 const HERO_ACCENT: Record<string, string> = {
   warrior: "#d4842a",
@@ -69,9 +87,11 @@ export const CharacterStatsPanel = defineComponent({
                   <span class={valueStyle}>
                     <span data-testid={`stat-total-${row.key}`}>{row.format(total)}</span>
                     {fromGear !== 0 && (
-                      <span class={bonusStyle(fromGear > 0, "gear")}>
-                        {fromGear > 0 ? "+" : ""}
-                        {row.format(fromGear)}
+                      <span
+                        class={bonusStyle(fromGear > 0, "gear")}
+                        data-testid={`stat-gear-${row.key}`}
+                      >
+                        {formatPartOf(row, fromGear)}
                       </span>
                     )}
                     {fromLevel !== 0 && (
@@ -79,8 +99,7 @@ export const CharacterStatsPanel = defineComponent({
                         class={bonusStyle(fromLevel > 0, "level")}
                         data-testid={`stat-level-${row.key}`}
                       >
-                        {fromLevel > 0 ? "+" : ""}
-                        {row.format(fromLevel)} Lv
+                        {formatPartOf(row, fromLevel)} Lv
                       </span>
                     )}
                     {fromTree !== 0 && (
@@ -88,8 +107,7 @@ export const CharacterStatsPanel = defineComponent({
                         class={bonusStyle(fromTree > 0, "tree")}
                         data-testid={`stat-tree-${row.key}`}
                       >
-                        {fromTree > 0 ? "+" : ""}
-                        {row.format(fromTree)}✦
+                        {formatPartOf(row, fromTree)}✦
                       </span>
                     )}
                     {fromOptions !== 0 && (
@@ -97,8 +115,7 @@ export const CharacterStatsPanel = defineComponent({
                         class={bonusStyle(fromOptions > 0, "options")}
                         data-testid={`stat-options-${row.key}`}
                       >
-                        {fromOptions > 0 ? "+" : ""}
-                        {row.format(fromOptions)}✧
+                        {formatPartOf(row, fromOptions)}✧
                       </span>
                     )}
                   </span>

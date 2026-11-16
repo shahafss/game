@@ -188,15 +188,13 @@ describe("player-state schema invariants (feature 007)", () => {
     overrides: {
       gold?: number
       diamonds?: number
-      bestStageTimeMs?: number
     } = {}
   ) {
     return testDb.db.execute(
-      sql`INSERT INTO player_states (account_id, gold, diamonds, best_stage_time_ms,
+      sql`INSERT INTO player_states (account_id, gold, diamonds,
             selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
             hero_progression, skill_tree, updated_at)
           VALUES (${accountId}, ${overrides.gold ?? 0}, ${overrides.diamonds ?? 0},
-            ${overrides.bestStageTimeMs ?? 0},
             'warrior', 'stage_1', 'normal', '["stage_1"]'::jsonb, '{}'::jsonb, '{}'::jsonb, ${NOW})`
     )
   }
@@ -277,10 +275,11 @@ describe("player-state schema invariants (feature 007)", () => {
       await expectViolation(insertState(accountId), UNIQUE_VIOLATION)
     })
 
+    // Feature 035: the best_stage_time_ms case is removed because the column and its check are
+    // dropped (migration 0011).
     it.each([
       ["gold", { gold: -1 }],
       ["diamonds", { diamonds: -1 }],
-      ["best_stage_time_ms", { bestStageTimeMs: -1 }],
     ])("rejects a negative %s", async (_column, overrides) => {
       const accountId = await insertGuest()
       await expectViolation(insertState(accountId, overrides), CHECK_VIOLATION)
@@ -323,10 +322,10 @@ describe("player-state schema invariants (feature 007)", () => {
       const accountId = await insertGuest()
       await expectViolation(
         testDb.db.execute(
-          sql`INSERT INTO player_states (account_id, gold, diamonds, best_stage_time_ms,
+          sql`INSERT INTO player_states (account_id, gold, diamonds,
                 selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
                 hero_progression, skill_tree, updated_at)
-              VALUES (${accountId}, 0, 0, 0, 'warrior', 'stage_1', 'nightmare',
+              VALUES (${accountId}, 0, 0, 'warrior', 'stage_1', 'nightmare',
                 '[]'::jsonb, '{}'::jsonb, '{}'::jsonb, ${NOW})`
         ),
         CHECK_VIOLATION
@@ -340,10 +339,10 @@ describe("player-state schema invariants (feature 007)", () => {
       expect((result.rows[0] as { progressed_at: Date | null }).progressed_at).toBeNull()
       await expectViolation(
         testDb.db.execute(
-          sql`INSERT INTO player_states (account_id, gold, diamonds, best_stage_time_ms,
+          sql`INSERT INTO player_states (account_id, gold, diamonds,
                 selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
                 hero_progression, skill_tree)
-              VALUES (${await insertGuest()}, 0, 0, 0, 'warrior', 'stage_1', 'normal',
+              VALUES (${await insertGuest()}, 0, 0, 'warrior', 'stage_1', 'normal',
                 '[]'::jsonb, '{}'::jsonb, '{}'::jsonb)`
         ),
         NOT_NULL_VIOLATION
@@ -668,7 +667,7 @@ describe("player-state schema invariants (feature 007)", () => {
     })
   })
 
-  describe("migration replay (features 012, 014 and 015)", () => {
+  describe("migration replay (features 012, 014, 015 and 035)", () => {
     const drizzleDirectory = join(__dirname, "..", "drizzle")
     // Database dumps taken right before 0004 and right before 0006, with no player data yet.
     let before0004: Blob
@@ -770,6 +769,54 @@ describe("player-state schema invariants (feature 007)", () => {
         await client.close()
       }
     })
+
+    // Feature 035 T004 (data-model.md "player_states"): the single best time is dropped and every
+    // row starts with an empty per-stage map; old best times are not carried over.
+    it("0011 replaces the best stage time with an empty per-stage map", async () => {
+      const client = await loadDump(before0008)
+      try {
+        for (const prefix of ["0008", "0009", "0010"]) await applyMigration(client, prefix)
+        const account = await client.query<{ id: string }>(
+          `INSERT INTO accounts (kind, created_at) VALUES ('guest', '${NOW}') RETURNING id`
+        )
+        await client.exec(
+          `INSERT INTO player_states (account_id, gold, diamonds, best_stage_time_ms,
+             selected_hero_id, selected_stage_id, selected_difficulty, unlocked_stages,
+             hero_progression, skill_tree, updated_at)
+           VALUES ('${account.rows[0].id}', 0, 0, 123456, 'warrior', 'stage_1', 'normal',
+             '["stage_1"]'::jsonb, '{}'::jsonb, '{}'::jsonb, '${NOW}')`
+        )
+
+        await applyMigration(client, "0011")
+
+        const states = await client.query<{ best_stage_times: unknown }>(
+          `SELECT best_stage_times FROM player_states`
+        )
+        expect(states.rows).toEqual([{ best_stage_times: {} }])
+        const oldColumn = await client.query(
+          `SELECT column_name FROM information_schema.columns
+           WHERE table_name = 'player_states' AND column_name = 'best_stage_time_ms'`
+        )
+        expect(oldColumn.rows).toHaveLength(0)
+        const oldCheck = await client.query(
+          `SELECT conname FROM pg_constraint WHERE conname = 'player_states_best_stage_time_check'`
+        )
+        expect(oldCheck.rows).toHaveLength(0)
+        const newColumn = await client.query<{
+          is_nullable: string
+          column_default: string | null
+        }>(
+          `SELECT is_nullable, column_default FROM information_schema.columns
+           WHERE table_name = 'player_states' AND column_name = 'best_stage_times'`
+        )
+        expect(newColumn.rows).toHaveLength(1)
+        expect(newColumn.rows[0].is_nullable).toBe("NO")
+        expect(newColumn.rows[0].column_default).not.toBeNull()
+      } finally {
+        await client.close()
+      }
+      // Four migrations replayed in one test: room on a loaded machine, like the hook above.
+    }, 30_000)
 
     it("writes off old balances with one materials_reset entry and starts materials empty", async () => {
       const client = await loadDump(before0004)

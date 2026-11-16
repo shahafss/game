@@ -44,13 +44,13 @@ App (fixed, inset 0, bg #14100a)
 │   │   ├─ Character ─ PaperDollView ─► SlotPickerModal (z 40, teleported) ─► TransferConfirmModal
 │   │   │              InventoryGrid ─► ItemTooltip(s) (z 41) / locked bubble (z 60) /
 │   │   │                               MaterialTooltip (z 41) / TransferConfirmModal (z 40)
-│   │   ├─ Shop ("Coming in M11")
+│   │   ├─ Shop ("Coming in M11") **Changed by 035:** the label is "Coming soon".
 │   │   ├─ Blacksmith ─ mode switch Upgrade|Enhance; InventoryGrid; UpgradeAnvil|EnhanceAnvil;
 │   │   │               ConfirmDialog (dismantle / reset); result banner (z 40); TransferConfirmModal
 │   │   └─ Skills ─ tree canvas; detail panel; fork confirmation (inline)
 │   └─ bottom tab bar (z 30): Home ⚔ · Character 👤 · Shop 🛒 · Blacksmith 🔨 · Skills ⭐
 ├─ AccountView (z 42) ................. while !inRun && accountViewOpen
-│   ├─ forms: Add email (upgrade) | Sign in (+ Forgot password) | Create account
+│   ├─ forms: Add email (upgrade) | Sign in (+ Forgot password) | Create account **Changed by 035:** the Create account form is removed (no-account parts, see oddity 2).
 │   ├─ ConfirmDialog: guest-leave warning, delete account
 │   └─ "Admin panel" (admins only) ─► closes AccountView, opens AdminView
 ├─ AdminView (z 42) ................... while !inRun && adminViewOpen
@@ -150,7 +150,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     (ignored while busy); Abandon → `abandonActiveRunAndStart`; a refusal of that retry is shown
     as the start error only if the dialog has closed. — src/components/meta/HomeView.tsx:64-84
 25. AccountButton label: "Guest" for a guest, "Signed in" for an unknown-kind session, the
-    upper-case first letter of the email for an email account, a cloud-off SVG icon for no session.
+    upper-case first letter of the email for an email account, a cloud-off SVG icon for no session. **Changed by 035:** the cloud-off icon is removed.
     An unverified email account gets a small warning-coloured dot. Tap → `openAccountView()`.
     — src/components/meta/AccountButton.tsx:28-51
 
@@ -211,7 +211,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     scroll settles. — src/components/meta/StageJumpBar.tsx:36-66, src/components/meta/StageCarousel.tsx:93-98,
     src/composables/useStageManager.ts:40-59
 41. StageCard (unlocked): ⚔ thumbnail, "Stage N", name, description (2-line clamp), stage length
-    pill `mm:ss`, "Best: mm:ss" pill when `bestStageTimeMs > 0`, an italic "Material drops N%" line
+    pill `mm:ss`, "Best: mm:ss" pill when the stage's best time for the selected difficulty is above 0 (changed by feature 035: it was `bestStageTimeMs > 0`, one account-wide number), an italic "Material drops N%" line
     when the stage's material factor is below 1, and one row per hero "<Name> [✓] XP N%" (✓ when the
     hero has cleared this stage). — src/components/meta/StageCard.tsx:42-111
 42. StageCard (locked): 🔒 thumbnail, opacity 0.6, the length pill, the hint "Clear <previous stage
@@ -366,7 +366,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     stay tappable. — src/components/meta/BlacksmithView.tsx:64-75, src/components/meta/InventoryGrid.tsx:370-375, :450-452
 77. Equip/unequip from the Blacksmith tooltip also shows a banner: "Equipped" / "<baseId> now in
     <slot> slot.", "Unequipped" / "<baseId> returned to inventory.", and after a transfer
-    "Transferred" / "<baseId> moved to <heroId>.". — src/components/meta/BlacksmithView.tsx:88-110, :266-283
+    "Transferred" / "<baseId> moved to <heroId>.". — src/components/meta/BlacksmithView.tsx:88-110, :266-283 **Changed by 035:** banners use item display names, slot names and hero names, not raw ids.
 78. Result banner: centred, drop-in animation 320 ms, auto-hides after 2200 ms (a new banner
     restarts the timer); flavours success (green), failure-demoted (red), failure-held (amber),
     error (panel). — src/components/meta/BlacksmithView.tsx:29, :77-85, :259-264, :432-494
@@ -383,7 +383,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     attempted (enough gold, diamonds and scrolls, not max). Dismantle is enabled for any unlocked
     item. Both show pending while an "upgrade"-scope action is in flight.
     — src/components/meta/UpgradeAnvil.tsx:283-304, src/composables/useUpgrade.ts:130-183
-82. Upgrade result banners: success "Upgrade Success!" / "<baseId> ascended to +N."; failure with
+82. Upgrade result banners: success "Upgrade Success!" / "<baseId> ascended to +N." (**Changed by 035:** the item display name); failure with
     level drop "Upgrade Failed" / "Level dropped to +N. Materials lost."; failure held "Upgrade
     Failed" / "Level held at +N. Materials lost."; error "Cannot Upgrade" / message. A success also
     plays a 900 ms glow burst in the new level's flash colour; every attempt plays a 700 ms plinth
@@ -424,7 +424,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
 
 90. Shop shows the title "Shop", two chips "⚙ <gold> Gold" and "◆ <diamonds> Diamonds" (raw
     numbers) and a placeholder "🛒 Coming in M11 — Buy items, open chests, and find rare treasures
-    with your hard-earned Gold and Diamonds." It has no actions. — src/components/meta/ShopView.tsx:11-38
+    with your hard-earned Gold and Diamonds." It has no actions. — src/components/meta/ShopView.tsx:11-38 **Changed by 035:** the placeholder says "Coming soon" with a line about cosmetics and inventory space.
 
 ### Skill tree
 
@@ -461,7 +461,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
 ### Account screen and auth flows
 
 98. AccountView is a full-screen opaque layer (z 42, pushed down by the run-elsewhere banner) with
-    a 26rem column: "ACCOUNT", the status line ("Guest" / "Signed in" / the email / "No account"),
+    a 26rem column: "ACCOUNT", the status line ("Guest" / "Signed in" / the email / "No account"), **Changed by 035:** "No account" is removed.
     a notice (guest: "Your progress is saved to your account. Until you add an email, it can only be
     used on this device."; unknown: "Signed in (account details load when you're online)"; email:
     "Verified" / "Not verified"), then the actions for the state. — src/components/meta/AccountView.tsx:298-510,
@@ -477,10 +477,10 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     "Continue as guest" ("Creating guest…") and "Create account"; email → "Sign out" ("Signing
     out…"); anything but email (accounts available, sign-in form closed) → "Sign in" or, for a guest
     or unknown session, "Sign in to another account"; guest/email/unknown → "Delete account"
-    (disabled for unknown); admin → "Admin panel"; always "Close".
+    (disabled for unknown); admin → "Admin panel"; always "Close". **Changed by 035:** "Continue as guest" and "Create account" are removed.
     — src/components/meta/AccountView.tsx:413-509
 102. Only one form is open at a time (upgrade / sign-in / register); each has its own "Cancel".
-    The upgrade form shows only for a guest; the register form only with no session. "Add email"
+    The upgrade form shows only for a guest; the register form only with no session. "Add email" **Changed by 035:** the register form is removed.
     from the guest reminder opens the screen with the upgrade form open. — src/components/meta/AccountView.tsx:138-195,
     :315-321, :356-412, src/composables/useAuth.ts:689-693
 103. Guest-leave warning: when a guest (or unknown session) that has progress (unknown progress
@@ -493,7 +493,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     stays." with a password field for email accounts (Delete disabled while empty); "Deleting…"
     while busy; an error shows inside the dialog ("The password is incorrect." for wrong
     credentials). Success ends the local session and a new guest is created automatically. The dialog
-    closes by itself if the session ends meanwhile. — src/components/meta/AccountView.tsx:265-296, :520-550,
+    closes by itself if the session ends meanwhile. **Changed by 035:** the text says all progress is deleted and a new guest follows. — src/components/meta/AccountView.tsx:265-296, :520-550,
     src/composables/useAuth.ts:557-579, src/data/authMessages.ts:40-43
 105. The screen-level error line (`AuthError`) shows the last auth error only when no form and no
     delete dialog is open and no form was submitted since the last form open.
@@ -504,7 +504,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     when invalid. Submit labels "Add email" / "Sign in" / "Create account", busy labels "Adding
     email…" / "Signing in…" / "Creating account…". An action error wins; otherwise a form opened
     offline shows the offline text. After EMAIL_TAKEN (not in sign-in mode) a "Sign in instead" link
-    switches to the sign-in form. Sign-in mode adds "Forgot password?".
+    switches to the sign-in form. Sign-in mode adds "Forgot password?". **Changed by 035:** the register mode, its "Create account" label and "Creating account…" busy label are removed.
     — src/components/meta/AccountCredentialsForm.tsx:20-185, src/data/authValidation.ts:4-34,
     src/data/authMessages.ts:45-51
 107. ForgotPasswordForm: prefilled with the typed email; validates the email; "Send reset link"
@@ -521,7 +521,7 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     ready — not while offline (retried on the `online` event), not while an ended reason is shown,
     not while a paused run waits for its session, not after a RATE_LIMITED refusal (waits for
     Retry). — src/composables/useAuth.ts:320-325, :347-352, :429-436
-111. Sign-in / register / upgrade / guest store the new session; switching to another account first
+111. Sign-in / register / upgrade / guest store the new session; switching to another account first **Changed by 035:** "register" is removed from the client.
     wraps up the old account's run (abandon, waited at most 5000 ms) and clears the game state, the
     admin state and fetches the new state; signing back in to the account of a paused run resumes
     it. The session the player left is cleaned up in the background (guest deleted, email logged
@@ -712,10 +712,10 @@ are exact CSS values.
 | Stage time | `mm:ss`, `floor(ms/1000)`, minutes and seconds zero-padded to 2 | src/data/stageClock.rules.ts:104-109 |
 | Percent displays (success, level-drop, material, XP, option count) | `Math.round(x*100)` + "%" | src/components/meta/UpgradeAnvil.tsx:196, :266, :270; src/components/meta/StageCard.tsx:51, :64; src/components/meta/EnhanceAnvil.tsx:55 |
 | Scroll rank odds | `p = round(share*1000)/10`; `p ≥ 10 → round(p)+"%"` else `p.toFixed(1)+"%"` | src/components/meta/MaterialTooltip.tsx:26-30 |
-| Stats panel | ATK, HP, Speed, Pickup `toFixed(0)`; DEF `String(Number(v.toFixed(1)))`; Atk Speed and Crit Dmg `toFixed(2)+"x"`; Crit Chance `(v*100).toFixed(0)+"%"` | src/components/meta/CharacterStatsPanel.tsx:17-31 |
+| Stats panel | ATK, HP, Speed, Pickup `toFixed(0)`; DEF `String(Number(v.toFixed(1)))`; Atk Speed and Crit Dmg `toFixed(2)+"x"` (**Changed by 035:** percentages, total `125%`, parts `+25%`); Crit Chance `(v*100).toFixed(0)+"%"` | src/components/meta/CharacterStatsPanel.tsx:17-31 |
 | Tooltip/card stat value | critChance, critDmg, attackSpeed: `round(v*100)` with sign + "%"; others `round(v*100)/100` with "+" when ≥ 0 | src/components/meta/ItemTooltip.tsx:178-192, src/components/meta/ItemCard.tsx:194-202 |
 | Tooltip deltas | shown when `|diff| > 0.001`; ▲ better (`#6dbb40`), ▼ worse (`#d94040`); a stat the compared item lacks counts as "new" (better colour) | src/components/meta/ItemTooltip.tsx:26-27, :65-73 |
-| Passive effect text | each value `round(v*1000)/1000`; "+N ATK", "+N HP", "+N DEF", "+N Speed", "+N× Atk Spd", "+(critChance×100)% Crit", "+N× Crit Dmg", "+N Pickup", joined by two spaces · two spaces | src/components/meta/SkillTreeView.tsx:24-38 |
+| Passive effect text | each value `round(v*1000)/1000`; "+N ATK", "+N HP", "+N DEF", "+N Speed", "+5% Atk Spd" style (**Changed by 035:** percent, was "+N× Atk Spd"), "+(critChance×100)% Crit", "+N× Crit Dmg" (**Changed by 035:** "+10% Crit Dmg"), "+N Pickup", joined by two spaces · two spaces | src/components/meta/SkillTreeView.tsx:24-38 |
 | Stat key label | camelCase split on capitals, first letter upper ("moveSpeed" → "Move Speed") | src/components/meta/ItemTooltip.tsx:172-176 |
 
 ### Game rules shown in the UI (owned elsewhere, used here)
@@ -928,7 +928,7 @@ The meta UI owns no big data tables; it reads these (convert them where their ow
   `baseStats`, `options?`, `dropOptions?`, `investedDiamonds`), `heroEquipment[heroId][slot]`,
   `selectedHeroId`, `selectedStage`, `selectedDifficulty` ("normal" | "hard"), `unlockedStages`,
   `heroProgression[heroId] = { xp, level, passivePoints, highestClearedStage }`,
-  `skillTree[heroId][nodeId] = rank`, `bestStageTimeMs` (one number), `activeRun` (local snapshot),
+  `skillTree[heroId][nodeId] = rank`, `bestStageTimes` (a map stage → { normal?, hard? }; changed by feature 035, it was `bestStageTimeMs`, one number), `activeRun` (local snapshot),
   `activeRunRef = { runId, sameDevice, lockedItemIds }`, `hasProgress`.
 - Admin view shape: `AdminPlayerView = { account: { id, kind, email|null }, gold, diamonds,
   materials (6 keys), items: (Item & { equippedHeroId|null, source })[], version }`; history entries
@@ -945,7 +945,7 @@ The meta UI owns no big data tables; it reads these (convert them where their ow
 | `GET /player/state` | App (on auth ready), useLobbyRefresh, refreshes after failures | → 09 |
 | `GET /health` | Retry buttons, gate health probe, offline action refusal | any answer = reachable |
 | `POST /runs`, `/runs/:id/resume`, `/runs/:id/end` (surrender), `/runs/:id/abandon` | Home (Start, Resume, Surrender, Abandon and start), RunElsewhereNotice | via useRunSync → 01-run-loop |
-| `POST /auth/guest`, `/auth/register`, `/auth/login`, `/auth/upgrade`, `/auth/logout`, `/auth/refresh`, `GET /auth/me`, `POST /auth/verification/resend`, `/auth/password-reset/request`, `/auth/account/delete` | useAuth | email normalised server-side |
+| `POST /auth/guest`, `/auth/register`, `/auth/login`, `/auth/upgrade`, `/auth/logout`, `/auth/refresh`, `GET /auth/me`, `POST /auth/verification/resend`, `/auth/password-reset/request`, `/auth/account/delete` | useAuth | email normalised server-side; **Changed by 035:** the client no longer calls `/auth/register`, the route stays on the server |
 | `GET /admin/status`, `POST /admin/players/find {query}`, `POST /admin/players/:id/changes`, `GET /admin/players/:id/history[?before=]` | useAdmin | query in the body, never the URL |
 | `POST /dev/player/grant` | DEV-only Blacksmith/Enhance buttons | server dev module only |
 
@@ -1012,7 +1012,7 @@ filter, Blacksmith mode) is persisted.
 8. **Background slide**: z-order set (incoming 2, outgoing 1), mask on, incoming at ±100% → next
    tick + reflow → 350 ms slide → `transitionend` (or 430 ms fallback) → double rAF → mask fades
    0.3 s → after 350 ms swap front/back and clear the mask. — src/components/meta/HeroEnvironment.tsx:257-334
-9. **Account switch** (sign-in/register/guest into another account): abandon the old account's run
+9. **Account switch** (sign-in/register/guest into another account): abandon the old account's run **Changed by 035:** "register" is removed from the client.
    (≤ 5000 ms) → save tokens → clear game state, reset admin, fetch the new state → update the auth
    record → session on → resume a paused run of the same account → clean up the left session in
    the background. — src/composables/useAuth.ts:181-199, :581-600
@@ -1104,11 +1104,11 @@ filter, Blacksmith mode) is persisted.
 
 ## Oddities
 
-1. **"Best" time is one global number.** `bestStageTimeMs` is a single account-wide value (the
+1. **"Best" time is one global number.** (Fixed by feature 035: a best time per stage and difficulty.) `bestStageTimeMs` is a single account-wide value (the
    longest stage time over all death and victory runs), but every unlocked StageCard shows it as
    "Best: mm:ss", so all stages show the same best time. — src/components/meta/StageCarousel.tsx:233,
    src/components/meta/StageCard.tsx:95-97, server/src/runs/runs.service.ts:327-329
-2. **No-account Account screen is unreachable.** AccountView (z 42) has "No account", "Continue as
+2. **No-account Account screen is unreachable.** (Fixed by feature 035: those parts and the client register path are removed.) AccountView (z 42) has "No account", "Continue as
    guest", "Create account", the expired text and the "Accounts aren't available" text for
    `status === "none"`, and a comment says this is reachable after sign out/delete. But App shows the
    opaque connection gate (z 46) whenever `status === "none"`, so those controls are always covered
@@ -1116,19 +1116,19 @@ filter, Blacksmith mode) is persisted.
    icon (no session) can never be seen on Home. The register form is therefore unreachable from the
    UI. — src/App.tsx:57-61, :118-121, src/components/meta/AccountView.tsx:434-459,
    src/components/meta/AccountButton.tsx:49
-3. **Stat units differ between screens.** ItemTooltip/ItemCard show `attackSpeed` and `critDmg` as
+3. **Stat units differ between screens.** (Fixed by feature 035: percentages everywhere.) ItemTooltip/ItemCard show `attackSpeed` and `critDmg` as
    percentages (`+25%`), while CharacterStatsPanel shows the same stats as multipliers (`+0.25x`,
    `1.25x`). — src/components/meta/ItemTooltip.tsx:178-186, src/components/meta/CharacterStatsPanel.tsx:22, :29
-4. **Delete-account text is stale.** "Permanently delete your account? Progress on this device
+4. **Delete-account text is stale.** (Fixed by feature 035.) "Permanently delete your account? Progress on this device
    stays." — progress lives on the server and is deleted with the account; a fresh guest follows.
    — src/components/meta/AccountView.tsx:25
-5. **Blacksmith banners use raw ids**: "dex_sword now in weapon slot.", "<baseId> returned to
+5. **Blacksmith banners use raw ids** (fixed by feature 035): "dex_sword now in weapon slot.", "<baseId> returned to
    inventory.", "<baseId> moved to warrior.", "<baseId> ascended to +N." instead of display names /
    hero names. — src/components/meta/BlacksmithView.tsx:94-107, :274-278, src/components/meta/UpgradeAnvil.tsx:102-106
 6. **Two currency bars on the Blacksmith tab** (the shell's and the Blacksmith header's), and the
    Shop shows a third, unformatted, currency display. — src/components/meta/NavigationShell.tsx:81-83,
    src/components/meta/BlacksmithView.tsx:169, src/components/meta/ShopView.tsx:17-28
-7. **Shop is a placeholder** with the stale milestone label "Coming in M11". — src/components/meta/ShopView.tsx:30-36
+7. **Shop is a placeholder** (Fixed by feature 035: "Coming soon" with a line matching the vision.) with the stale milestone label "Coming in M11". — src/components/meta/ShopView.tsx:30-36
 8. **Notices set but never shown**: the "upgrade" and "enhancement" scopes get refusal and "please
    wait" texts, but no PlayerActionNotice renders them (the anvils show their own banner/error from
    the return value instead), so these texts sit invisibly in the store until cleared.

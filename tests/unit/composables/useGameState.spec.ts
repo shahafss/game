@@ -115,7 +115,7 @@ describe("applyServerState", () => {
       gold: 120,
       diamonds: 7,
       materials: { scroll_low: 4 },
-      bestStageTimeMs: 432_000,
+      bestStageTimes: { stage_1: { normal: 432_000 } },
       selectedHeroId: "mage",
       selectedStageId: toStageId("stage_2"),
       selectedDifficulty: "hard",
@@ -136,7 +136,8 @@ describe("applyServerState", () => {
     expect(state.diamonds).toBe(7)
     expect(state.materials.scroll_low).toBe(4)
     expect(state).not.toHaveProperty("passivePoints")
-    expect(state.bestStageTimeMs).toBe(432_000)
+    expect(state.bestStageTimes).toEqual({ stage_1: { normal: 432_000 } })
+    expect(state).not.toHaveProperty("bestStageTimeMs")
     expect(state.selectedHeroId).toBe("mage")
     expect(state.selectedStage).toBe("stage_2")
     expect(state.selectedDifficulty).toBe("hard")
@@ -969,6 +970,81 @@ describe("materials", () => {
     expect(state.materials.scroll_low).toBe(3)
     expect(state.materials.enhancement_stone).toBe(2)
     expect(state.materials.purity_stone).toBe(0)
+  })
+})
+
+// ─── Best stage times (feature 035 T005, research R4) ─────────────────────────
+// The single best time is replaced by one per stage and difficulty.
+
+describe("best stage times", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("the blank state has no best time", () => {
+    expect(useGameState().state.bestStageTimes).toEqual({})
+  })
+
+  it("applyServerState applies the per-stage map", () => {
+    seedPlayerState({
+      bestStageTimes: { stage_1: { normal: 130_000 }, stage_2: { hard: 240_000 } },
+    })
+
+    expect(useGameState().state.bestStageTimes).toEqual({
+      stage_1: { normal: 130_000 },
+      stage_2: { hard: 240_000 },
+    })
+  })
+
+  it("an equal map keeps the same objects and notifies nobody", async () => {
+    const dto = seedPlayerState({ bestStageTimes: { stage_1: { normal: 130_000, hard: 60_000 } } })
+    const { state } = useGameState()
+    const mapBefore = toRaw(state.bestStageTimes)
+    const stageBefore = toRaw(state.bestStageTimes.stage_1)
+    const listener = vi.fn()
+    const unsubscribe = subscribe(listener)
+    await nextTick()
+    listener.mockClear()
+
+    applyServerState({ ...structuredClone(dto), version: dto.version + 1 })
+    await nextTick()
+
+    expect(toRaw(state.bestStageTimes)).toBe(mapBefore)
+    expect(toRaw(state.bestStageTimes.stage_1)).toBe(stageBefore)
+    expect(listener).not.toHaveBeenCalled()
+    unsubscribe()
+  })
+
+  it("a changed map is applied: raised, added and removed entries", () => {
+    seedPlayerState({
+      bestStageTimes: { stage_1: { normal: 130_000 }, stage_3: { normal: 5_000 } },
+    })
+
+    seedPlayerState({
+      bestStageTimes: { stage_1: { normal: 200_000 }, stage_2: { hard: 240_000 } },
+    })
+
+    expect(useGameState().state.bestStageTimes).toEqual({
+      stage_1: { normal: 200_000 },
+      stage_2: { hard: 240_000 },
+    })
+  })
+
+  it("clearState gives an empty map again", () => {
+    seedPlayerState({ bestStageTimes: { stage_1: { normal: 130_000 } } })
+
+    clearState()
+
+    expect(useGameState().state.bestStageTimes).toEqual({})
+  })
+
+  it("the snapshot carries no best time (no subscriber reads it)", () => {
+    seedPlayerState({ bestStageTimes: { stage_1: { normal: 130_000 } } })
+
+    const snapshot = useGameState().snapshot()
+
+    expect(snapshot).not.toHaveProperty("bestStageTimeMs")
+    expect(snapshot).not.toHaveProperty("bestStageTimes")
   })
 })
 

@@ -4,7 +4,7 @@ import type { HeroLoadout } from "@/types/events"
 import type { StageId, ItemId } from "@/types/ids"
 import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
-import type { Difficulty } from "@/types/stages"
+import type { BestStageTimes, Difficulty } from "@/types/stages"
 
 export type AccountKind = "guest" | "email"
 
@@ -185,8 +185,8 @@ export interface PlayerStateDto {
    * 0. The client derives inventory stacks from it (research R2).
    */
   materials: MaterialCounts
-  /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
-  bestStageTimeMs: number
+  /** Best time per stage and difficulty, `{}` when none (feature 035). */
+  bestStageTimes: BestStageTimes
   selectedHeroId: string
   selectedStageId: StageId
   selectedDifficulty: Difficulty
