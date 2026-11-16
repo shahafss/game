@@ -123,6 +123,20 @@ const sword = (level: number): Item => ({
 })
 
 describe("new Player(scene, ...)", () => {
+  it("keeps critChance and critDmg as given and caps critRollChance at 50% (feature 036)", () => {
+    const { scene } = createScene(allFiles())
+    const player = new Player(
+      scene as unknown as Phaser.Scene,
+      0,
+      0,
+      { ...STATS, critChance: 0.67, critDmg: 2.96 } as CharacterStats,
+    )
+
+    expect(player.critChance).toBe(0.67)
+    expect(player.critDmg).toBe(2.96)
+    expect(player.critRollChance).toBe(0.5)
+  })
+
   it("reads its hero's rig file and parts.json from the JSON cache, and no other hero's rig", () => {
     const { scene } = createScene(allFiles())
 

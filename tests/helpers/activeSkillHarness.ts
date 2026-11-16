@@ -8,6 +8,7 @@ import type { Projectile, ProjectileFireOptions } from "@/game/entities/Projecti
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { Rng } from "@/data/rng"
+import { critRollChance as capCritChance } from "@/data/heroCombat.rules"
 import { createSceneStub, createPlayerStub } from "./phaserStub"
 
 // Feature 028 T017+: the stub context shared by the specs of the active skill classes in
@@ -78,6 +79,8 @@ export interface HarnessOptions {
   rolls?: number[]
   atk?: number
   critChance?: number
+  /** Feature 036: the chance every crit roll uses; defaults to the cap applied to `critChance`. */
+  critRollChance?: number
   critDmg?: number
   cooldownFactor?: number
   /** How many projectiles `acquire` hands out before it returns null; default unlimited. */
@@ -94,6 +97,7 @@ export const makeActiveContext = (options: HarnessOptions = {}) => {
     ...createPlayerStub({
       atk: options.atk ?? 40,
       critChance: options.critChance ?? 0.5,
+      critRollChance: options.critRollChance ?? capCritChance(options.critChance ?? 0.5),
       critDmg: options.critDmg ?? 2,
     }),
     container: { x: 0, y: 0 },

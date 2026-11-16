@@ -62,7 +62,6 @@ const fireOptions = (overrides: Partial<ProjectileFireOptions> = {}): Projectile
   dirY: 1,
   speed: 540,
   damage: 7,
-  crit: false,
   rangeMs: 1400,
   ...overrides,
 })
@@ -109,22 +108,34 @@ describe("Projectile arrow look (feature 019)", () => {
     expect(lastCall?.[2]).toBeCloseTo(ARROW_FRAME_SIZE.sourceHeight / 2 - BODY_RADIUS, 10)
   })
 
-  it("draws a crit arrow at exactly the size of a normal one, with the same hit rectangle and body", () => {
-    const normal = makeProjectile()
-    normal.projectile.fire(fireOptions({ look: "arrow", crit: false }))
-    const crit = makeProjectile()
-    crit.projectile.fire(fireOptions({ look: "arrow", crit: true }))
+  // Feature 036 (FR-025, research R11): the crit is rolled at each hit, so a projectile has no
+  // `crit` field or fire option any more (was: "draws a crit arrow at exactly the size of a normal
+  // one"; every arrow is drawn one size, so there is no crit look left to compare).
+  it("has no crit field, and an arrow fired with the same options is drawn the same every time", () => {
+    const first = makeProjectile()
+    first.projectile.fire(fireOptions({ look: "arrow" }))
+    const second = makeProjectile()
+    second.projectile.fire(fireOptions({ look: "arrow", damage: 19.6 }))
 
-    expect(crit.sprite.scaleX).toBe(normal.sprite.scaleX)
-    expect(crit.sprite.scaleY).toBe(normal.sprite.scaleY)
-    expect(crit.projectile.hitHalfLength).toBe(normal.projectile.hitHalfLength)
-    expect(crit.projectile.hitHalfWidth).toBe(normal.projectile.hitHalfWidth)
-    const normalBody = normal.sprite.body as unknown as {
-      setCircle: { mock: { calls: unknown[][] } }
-    }
-    const critBody = crit.sprite.body as unknown as { setCircle: { mock: { calls: unknown[][] } } }
-    expect(critBody.setCircle.mock.calls.at(-1)).toEqual(normalBody.setCircle.mock.calls.at(-1))
-    expect(crit.projectile.crit).toBe(true)
+    expect("crit" in first.projectile).toBe(false)
+    expect(second.sprite.scaleX).toBe(first.sprite.scaleX)
+    expect(second.projectile.hitHalfLength).toBe(first.projectile.hitHalfLength)
+    expect(second.projectile.hitHalfWidth).toBe(first.projectile.hitHalfWidth)
+    // The damage is kept as given (the bow's damage before the crit is unrounded)
+    expect(second.projectile.damage).toBe(19.6)
+    second.projectile.reset()
+    expect("crit" in second.projectile).toBe(false)
+    expect(second.projectile.damage).toBe(0)
+  })
+
+  // Feature 036: the dot's default scale is 1 (was crit ? 1.35 : 1; no hero projectile uses the dot)
+  it("draws the dot at scale 1 unless the caller sets a scale", () => {
+    const { projectile, sprite } = makeProjectile()
+    projectile.fire(fireOptions({ scale: 2 }))
+    expect(sprite.scaleX).toBe(2)
+    projectile.reset()
+    projectile.fire(fireOptions())
+    expect(sprite.scaleX).toBe(1)
   })
 
   it("does not switch the texture again for a second arrow", () => {
@@ -139,12 +150,13 @@ describe("Projectile arrow look (feature 019)", () => {
     const { projectile, sprite } = makeProjectile()
     projectile.fire(fireOptions({ look: "arrow" }))
     projectile.reset()
-    projectile.fire(fireOptions({ crit: true, tint: 0xabcdef }))
+    // Feature 036: no crit option; the dot's default scale is 1 (was 1.35 for a crit)
+    projectile.fire(fireOptions({ tint: 0xabcdef }))
 
     expect(sprite.setTexture).toHaveBeenLastCalledWith(PROJECTILE_TEXTURE_KEY)
     const body = sprite.body as unknown as { setCircle: { mock: { calls: unknown[][] } } }
     expect(body.setCircle.mock.calls.at(-1)).toEqual([5, 0, 0])
-    expect(sprite.scaleX).toBe(1.35)
+    expect(sprite.scaleX).toBe(1)
     expect(sprite.setTint).toHaveBeenCalledWith(0xabcdef)
     expect(projectile.look).toBe("dot")
     expect(projectile.hitHalfLength).toBe(0)
@@ -165,16 +177,14 @@ describe("Projectile arrow look (feature 019)", () => {
     expect(projectile.dirY).toBe(0)
   })
 
-  it("keeps the look on reset and sets velocity, damage, crit, lifetime and pierce for both looks", () => {
+  // Feature 036: the crit option and field are gone (was "velocity, damage, crit, ...").
+  it("keeps the look on reset and sets velocity, damage, lifetime and pierce for both looks", () => {
     for (const look of ["arrow", "dot"] as const) {
       const { projectile, sprite } = makeProjectile()
-      projectile.fire(
-        fireOptions({ look, crit: true, damage: 11, rangeMs: 100, dirX: 1, dirY: 0, speed: 300 })
-      )
+      projectile.fire(fireOptions({ look, damage: 11, rangeMs: 100, dirX: 1, dirY: 0, speed: 300 }))
       const body = sprite.body as unknown as { setVelocity: { mock: { calls: unknown[][] } } }
       expect(body.setVelocity.mock.calls.at(-1)).toEqual([300, 0])
       expect(projectile.damage).toBe(11)
-      expect(projectile.crit).toBe(true)
       expect(projectile.alive).toBe(true)
       expect(projectile.update(99)).toBe(true)
       expect(projectile.update(2)).toBe(false)
@@ -255,8 +265,8 @@ describe("Projectile active skill seam (feature 028)", () => {
     expect(projectile.mode).toBe("pierce")
     expect(projectile.bouncesLeft).toBe(0)
 
-    // A later basic fire is today's dot
-    projectile.fire(fireOptions({ crit: true }))
+    // A later basic fire is today's dot (feature 036: no crit option; the dot's default scale is 1)
+    projectile.fire(fireOptions())
     expect(projectile.activeSkill).toBeNull()
     expect(projectile.damageMultiplier).toBe(0)
     expect(projectile.mode).toBe("pierce")
@@ -267,7 +277,7 @@ describe("Projectile active skill seam (feature 028)", () => {
     expect(projectile.damage).toBe(7)
     expect(projectile.hitSprites.size).toBe(0)
     expect(sprite.setTexture).toHaveBeenLastCalledWith(PROJECTILE_TEXTURE_KEY)
-    expect(sprite.scaleX).toBe(1.35)
+    expect(sprite.scaleX).toBe(1)
     // The spin and the animation of the earlier fire are gone
     projectile.update(100)
     expect(sprite.rotation).toBeCloseTo(Math.atan2(1, 0), 10)
@@ -297,7 +307,8 @@ describe("Projectile active skill seam (feature 028)", () => {
     sprite.setFrame.mockClear()
 
     // No reset() in between: the pool releases a projectile, but fire must not rely on it.
-    projectile.fire(fireOptions({ crit: true }))
+    // Feature 036: no crit option; the dot's default scale is 1 (was 1.35 for a crit).
+    projectile.fire(fireOptions())
 
     expect(projectile.activeSkill).toBeNull()
     expect(projectile.damageMultiplier).toBe(0)
@@ -309,7 +320,7 @@ describe("Projectile active skill seam (feature 028)", () => {
     expect(projectile.piercesRemaining).toBe(0)
     expect(projectile.hitSprites.size).toBe(0)
     expect(projectile.look).toBe("dot")
-    expect(sprite.scaleX).toBe(1.35)
+    expect(sprite.scaleX).toBe(1)
     // No spin, no animation and no boomerang steering left over
     projectile.update(100)
     expect(sprite.rotation).toBeCloseTo(Math.atan2(1, 0), 10)

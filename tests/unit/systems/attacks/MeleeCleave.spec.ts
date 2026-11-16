@@ -18,6 +18,7 @@ import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { makeTestRng } from "../../../helpers/runRandomFixture"
+import type { Rng } from "@/data/rng"
 import { SwordSlashSystem } from "@/game/systems/SwordSlashSystem"
 import { HitSparkSystem } from "@/game/systems/HitSparkSystem"
 
@@ -56,6 +57,33 @@ describe("sword config (feature 014 Phase D)", () => {
   it("keeps the fist unchanged", () => {
     expect(BASIC_ATTACK_CONFIG.none.range).toBe(70)
     expect(BASIC_ATTACK_CONFIG.none.arcDeg).toBe(90)
+  })
+})
+
+// Feature 036 T015 (FR-020): melee attacks always count as made, with or without a target.
+describe("MeleeCleave execute return value (feature 036)", () => {
+  const run = (weapon: "sword" | "none", targets: Target[]): boolean => {
+    const player = { ...createPlayerStub(), getAimDirection: vi.fn(() => ({ x: 1, y: 0 })) }
+    const ctx: AttackContext = {
+      scene: createSceneStub() as unknown as Phaser.Scene,
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub(targets) as unknown as EnemyPool,
+      projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+      stats: { ...BASIC_ATTACK_CONFIG[weapon] },
+      random: makeTestRng("combat"),
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+    }
+    return new MeleeCleave(weapon).execute(ctx)
+  }
+
+  it.each(["sword", "none"] as const)("returns true for the %s with a target in the wedge", (weapon) => {
+    expect(run(weapon, [createTargetStub(40, 0)])).toBe(true)
+  })
+
+  it.each(["sword", "none"] as const)("returns true for the %s with no target", (weapon) => {
+    expect(run(weapon, [])).toBe(true)
+    expect(run(weapon, [createTargetStub(900, 0)])).toBe(true)
   })
 })
 
@@ -216,6 +244,7 @@ describe("MeleeCleave sword fire slash (feature 023)", () => {
       aim?: { x: number; y: number }
       facing?: 1 | -1
       critChance?: number
+      critRollChance?: number
       range?: number
       slashes?: SlashesStub | null
       targets?: Target[]
@@ -223,7 +252,10 @@ describe("MeleeCleave sword fire slash (feature 023)", () => {
   ) => {
     const aim = options.aim ?? { x: 1, y: 0 }
     const player = {
-      ...createPlayerStub({ critChance: options.critChance ?? 0 }),
+      ...createPlayerStub({
+        critChance: options.critChance ?? 0,
+        critRollChance: options.critRollChance,
+      }),
       getAimDirection: vi.fn(() => aim),
       getFacing: vi.fn((): 1 | -1 => options.facing ?? 1),
     }
@@ -289,7 +321,8 @@ describe("MeleeCleave sword fire slash (feature 023)", () => {
 
   it("plays the same slash for a crit and a normal attack", () => {
     const normal = attack("sword", { critChance: 0 })
-    const crit = attack("sword", { critChance: 1 })
+    // Feature 036: the roll chance forces the crit; critChance alone is capped at 50%
+    const crit = attack("sword", { critChance: 1, critRollChance: 1 })
 
     expect(crit.slashes?.play.mock.calls).toEqual(normal.slashes?.play.mock.calls)
   })
@@ -538,5 +571,136 @@ describe("MeleeCleave sword allocation guard (feature 023)", () => {
 
     for (const target of targets) expect(target.applyDamage).toHaveBeenCalledTimes(1000)
     expect(countCreationCalls(scene)).toBe(creationCallsBefore)
+  })
+})
+
+// Feature 036 T008 (FR-011, FR-025, SC-009): one crit roll per target, at the capped chance.
+describe("MeleeCleave crit rolls (feature 036)", () => {
+  const BASE_ATK = 10
+  const CRIT_DMG = 3
+  const MULT = BASIC_ATTACK_CONFIG.sword.damageMultiplier
+
+  const scriptedRandom = (values: number[]) => {
+    let next = 0
+    const draws: number[] = []
+    const random: Rng = () => {
+      const value = values[next++] ?? 0.99
+      draws.push(value)
+      return value
+    }
+    return { random, draws }
+  }
+
+  const swingWith = (
+    random: Rng,
+    targets: Target[],
+    bosses: { alive: boolean; sprite: { x: number; y: number }; applyDamage: ReturnType<typeof vi.fn> }[] = []
+  ) => {
+    const player = {
+      // critChance is high on purpose: only the capped roll chance may decide a crit
+      ...createPlayerStub({ atk: BASE_ATK, critChance: 1, critDmg: CRIT_DMG, critRollChance: 0.5 }),
+      getAimDirection: vi.fn(() => ({ x: 1, y: 0 })),
+    }
+    const onDamageDealt = vi.fn()
+    const ctx: AttackContext = {
+      scene: createSceneStub() as unknown as Phaser.Scene,
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub(targets) as unknown as EnemyPool,
+      bosses: { allBosses: bosses } as unknown as AttackContext["bosses"],
+      projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+      stats: { ...BASIC_ATTACK_CONFIG.sword },
+      random,
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+      onDamageDealt,
+    }
+    new MeleeCleave("sword").execute(ctx)
+    return { onDamageDealt }
+  }
+
+  const normalDamage = Math.max(1, Math.round(BASE_ATK * MULT))
+  const critDamage = Math.max(1, Math.round(BASE_ATK * MULT * CRIT_DMG))
+
+  it("a one-target swing crits at a draw of 0.49 and not at 0.51", () => {
+    const hit = swingWith(scriptedRandom([0.49]).random, [createTargetStub(40, 0)])
+    const miss = swingWith(scriptedRandom([0.51]).random, [createTargetStub(40, 0)])
+
+    expect(hit.onDamageDealt).toHaveBeenCalledWith(40, 0, critDamage, true)
+    expect(miss.onDamageDealt).toHaveBeenCalledWith(40, 0, normalDamage, false)
+  })
+
+  it("draws once per target in hit order (enemies, then bosses) and each hit follows its own draw", () => {
+    const enemies = [createTargetStub(40, 0), createTargetStub(50, 5), createTargetStub(60, -5)]
+    const boss = { alive: true, sprite: { x: 70, y: 0 }, applyDamage: vi.fn(() => false) }
+    const { random, draws } = scriptedRandom([0.1, 0.9, 0.1, 0.9])
+
+    const { onDamageDealt } = swingWith(random, enemies, [boss])
+
+    expect(draws).toHaveLength(4)
+    expect(onDamageDealt.mock.calls).toEqual([
+      [40, 0, critDamage, true],
+      [50, 5, normalDamage, false],
+      [60, -5, critDamage, true],
+      [70, 0, normalDamage, false],
+    ])
+    expect(enemies[0].applyDamage).toHaveBeenCalledWith(critDamage)
+    expect(enemies[1].applyDamage).toHaveBeenCalledWith(normalDamage)
+    expect(boss.applyDamage).toHaveBeenCalledWith(normalDamage)
+  })
+
+  it("draws nothing for a target outside the range or the arc", () => {
+    const { random, draws } = scriptedRandom([0.1])
+
+    swingWith(random, [createTargetStub(500, 0), createTargetStub(-40, 0)])
+
+    expect(draws).toHaveLength(0)
+  })
+
+  // T007–T010 review carry-over: the enemy on top of the hero (no bearing) gets its own roll too.
+  it("rolls an enemy on top of the hero on its own: draws 0.1 then 0.9 give a crit, then a normal hit", () => {
+    const onTop = createTargetStub(0, 0)
+    const inArc = createTargetStub(40, 0)
+    const { random, draws } = scriptedRandom([0.1, 0.9])
+
+    const { onDamageDealt } = swingWith(random, [onTop, inArc])
+
+    expect(draws).toHaveLength(2)
+    expect(onDamageDealt.mock.calls).toEqual([
+      [0, 0, critDamage, true],
+      [40, 0, normalDamage, false],
+    ])
+    expect(onTop.applyDamage).toHaveBeenCalledWith(critDamage)
+    expect(inArc.applyDamage).toHaveBeenCalledWith(normalDamage)
+  })
+
+  // T007–T010 review carry-over: the fire-slash `attack()` helper above forwards an unset roll
+  // chance as `undefined`; the stub keeps its capped default then, instead of losing it.
+  it("createPlayerStub keeps the capped roll chance when an override is undefined", () => {
+    expect(createPlayerStub({ critChance: 0.67, critRollChance: undefined }).critRollChance).toBe(0.5)
+    expect(createPlayerStub({ critChance: 0.3, critRollChance: undefined }).critRollChance).toBe(0.3)
+    expect(createPlayerStub({ critChance: 0.67, critRollChance: 0.2 }).critRollChance).toBe(0.2)
+    expect(createPlayerStub({ atk: undefined }).atk).toBe(10)
+  })
+
+  it("SC-009: 1,000 swings over 10 enemies crit half the hits, and 90% of swings mix crits and normal hits", () => {
+    const random = makeTestRng("combat")
+    let hits = 0
+    let crits = 0
+    let mixedSwings = 0
+    for (let swingIndex = 0; swingIndex < 1000; swingIndex++) {
+      const targets = Array.from({ length: 10 }, (_, index) => createTargetStub(30 + index * 4, 0))
+      const { onDamageDealt } = swingWith(random, targets)
+      let swingCrits = 0
+      for (const call of onDamageDealt.mock.calls) {
+        hits++
+        if (call[3] === true) swingCrits++
+      }
+      crits += swingCrits
+      if (swingCrits > 0 && swingCrits < 10) mixedSwings++
+    }
+
+    expect(hits).toBe(10000)
+    expect(Math.abs(crits / hits - 0.5)).toBeLessThanOrEqual(0.015)
+    expect(mixedSwings).toBeGreaterThanOrEqual(900)
   })
 })

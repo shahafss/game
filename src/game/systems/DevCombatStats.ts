@@ -67,7 +67,10 @@ export class DevCombatStats {
     this.ttkMs[typeIndex][slot] = timeToKillMs
   }
 
-  /** The hero took `amount` raw damage (the amount passed to Player.takeDamage) at `stageTimeMs`. */
+  /**
+   * The hero took `amount` damage after Defense (the amount passed to Player.takeDamage) at
+   * `stageTimeMs`.
+   */
   recordDamage(amount: number, stageTimeMs: number): void {
     this.bucketDamage[this.bucketIndexAt(stageTimeMs)] += amount
   }

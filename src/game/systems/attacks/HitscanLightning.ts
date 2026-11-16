@@ -4,6 +4,7 @@ import type { Boss } from "@/game/entities/Boss"
 import type { Targetable } from "@/game/util/math"
 import type { WeaponType } from "@/types/item"
 import { nearestTarget } from "@/game/util/math"
+import { skillHitDamage } from "@/data/specialSkills.rules"
 
 const NO_BOSSES: readonly Targetable[] = []
 
@@ -31,7 +32,7 @@ export class HitscanLightning implements AttackStrategy {
   // Where the first beam starts: the staff's crystal as drawn (feature 018).
   private readonly beamStart = { x: 0, y: 0 }
 
-  execute(ctx: AttackContext): void {
+  execute(ctx: AttackContext): boolean {
     const {
       player,
       enemies,
@@ -53,13 +54,7 @@ export class HitscanLightning implements AttackStrategy {
       bosses?.allBosses ?? NO_BOSSES,
       rangeSq
     )
-    if (!firstTarget) return
-
-    const crit = ctx.random() < player.critChance
-    const damage = Math.max(
-      1,
-      Math.round(player.atk * stats.damageMultiplier * (crit ? player.critDmg : 1))
-    )
+    if (!firstTarget) return false
 
     const killedEnemies = this.killedEnemies
     const killedBosses = this.killedBosses
@@ -86,6 +81,9 @@ export class HitscanLightning implements AttackStrategy {
       if (!target) break
       hitSet.add(target)
 
+      // One crit roll per bolt (feature 036, FR-025)
+      const crit = ctx.random() < player.critRollChance
+      const damage = skillHitDamage(player.atk, stats.damageMultiplier, crit, player.critDmg)
       if (isEnemy(target)) {
         if (target.applyDamage(damage)) killedEnemies.push(target)
       } else {
@@ -110,6 +108,7 @@ export class HitscanLightning implements AttackStrategy {
 
     for (let index = 0; index < killedEnemies.length; index++) onEnemyKilled(killedEnemies[index])
     for (let index = 0; index < killedBosses.length; index++) onBossKilled(killedBosses[index])
+    return true
   }
 }
 

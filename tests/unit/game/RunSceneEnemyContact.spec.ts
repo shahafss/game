@@ -23,14 +23,19 @@ interface ContactProbe {
   debugInvulnerable: boolean
   specialSkills: { isHeroShielded: boolean }
   playerHurtCooldownMs: number
-  player: { takeDamage: ReturnType<typeof vi.fn>; container: { x: number; y: number } }
+  player: {
+    takeDamage: ReturnType<typeof vi.fn>
+    def: number
+    container: { x: number; y: number }
+  }
   emitHpNow: ReturnType<typeof vi.fn>
   hurtHero: (amount: number) => void
 }
 
 // Feature 016 T027 rewrite: every hit on the hero now goes through `RunScene.hurtHero` (the DEV
-// combat numbers see the raw amount). Reason: these probes are plain objects, so they need that
-// method; it is the real one, so the `player.takeDamage` expectations below still pin the same path.
+// combat numbers see the damage taken, after Defense; feature 036). Reason: these probes are plain
+// objects, so they need that method; it is the real one, so the `player.takeDamage` expectations
+// below still pin the same path.
 const realHurtHero = (
   RunScene.prototype as unknown as { hurtHero: (this: ContactProbe, amount: number) => void }
 ).hurtHero
@@ -41,7 +46,7 @@ const makeProbe = (): ContactProbe => ({
   debugInvulnerable: false,
   specialSkills: { isHeroShielded: false },
   playerHurtCooldownMs: 0,
-  player: { takeDamage: vi.fn(), container: { x: 0, y: 0 } },
+  player: { takeDamage: vi.fn(), def: 0, container: { x: 0, y: 0 } },
   emitHpNow: vi.fn(),
   hurtHero(amount: number) {
     realHurtHero.call(this, amount)
@@ -199,7 +204,7 @@ interface RangedDamageProbe {
   debugInvulnerable: boolean
   specialSkills: { isHeroShielded: boolean }
   victoryCollector: { isCollecting: boolean }
-  player: { takeDamage: ReturnType<typeof vi.fn> }
+  player: { takeDamage: ReturnType<typeof vi.fn>; def: number }
   emitHpNow: ReturnType<typeof vi.fn>
   hurtHero: (amount: number) => void
 }
@@ -209,7 +214,7 @@ describe("bolt and blast damage on the hero (feature 016, plan review W4)", () =
     debugInvulnerable: false,
     specialSkills: { isHeroShielded: false },
     victoryCollector: { isCollecting: false },
-    player: { takeDamage: vi.fn() },
+    player: { takeDamage: vi.fn(), def: 0 },
     emitHpNow: vi.fn(),
     // Feature 016 T027 rewrite: damageHeroRaw reaches the player through hurtHero (see makeProbe).
     hurtHero(amount: number) {
@@ -222,12 +227,15 @@ describe("bolt and blast damage on the hero (feature 016, plan review W4)", () =
     ).damageHeroRaw.call(probe, damage)
   }
 
-  it("passes the raw damage to the player, with no touch window or hurt cooldown", () => {
+  // Feature 036 (FR-001): bolts and blasts now go through Defense too, so this test uses a
+  // non-zero Defense and expects the damage after Defense (12 at Defense 27 is 9).
+  it("passes the damage after Defense to the player, with no touch window or hurt cooldown", () => {
     const probe = makeRangedProbe()
+    probe.player.def = 27
     damageHero(probe, 12)
     damageHero(probe, 12)
     expect(probe.player.takeDamage).toHaveBeenCalledTimes(2)
-    expect(probe.player.takeDamage).toHaveBeenCalledWith(12)
+    expect(probe.player.takeDamage).toHaveBeenCalledWith(9)
     expect(probe.emitHpNow).toHaveBeenCalledTimes(2)
   })
 
@@ -389,5 +397,116 @@ describe("blink landing shield (FR-015a)", () => {
     probe.specialSkills.isHeroShielded = false
     bossContact.call(probe, boss)
     expect(probe.player.takeDamage).toHaveBeenCalledWith(12)
+  })
+})
+
+// Feature 036 (FR-001-FR-005): every hit on the hero is reduced by Defense once, in hurtHero.
+describe("Defense on every hit on the hero (feature 036)", () => {
+  const HIT = 37
+  const bossContact = (
+    RunScene.prototype as unknown as {
+      onBossContact: (this: ContactProbe, boss: unknown) => void
+    }
+  ).onBossContact
+  const damageRaw = (
+    RunScene.prototype as unknown as {
+      damageHeroRaw: (this: ContactProbe, damage: number) => void
+    }
+  ).damageHeroRaw
+
+  /** Runs one hit of each type against a probe whose hero has `def`; returns what it took. */
+  const takenFromTouch = (def: number): ContactProbe => {
+    const probe = makeProbe()
+    probe.player.def = def
+    const { enemy } = makeEnemy(STOP_DISTANCE + 100)
+    enemy.damage = HIT
+    enemy.trackTarget(0, 0, 0, 0, 1 / 60)
+    contact(probe, enemy)
+    return probe
+  }
+
+  it("a touch hit of 37 costs 29 at Defense 27 and 37 at Defense 0", () => {
+    expect(takenFromTouch(27).player.takeDamage).toHaveBeenCalledWith(29)
+    expect(takenFromTouch(0).player.takeDamage).toHaveBeenCalledWith(37)
+  })
+
+  it("an axe swing of 37 costs 29 at Defense 27", () => {
+    const probe = makeProbe()
+    probe.player.def = 27
+    const { enemy, swingAxe } = makeEnemy(STOP_DISTANCE)
+    enemy.damage = HIT
+    enemy.trackTarget(0, 0, 0, 0, 1 / 60)
+    swingAxe()
+    contact(probe, enemy)
+    expect(probe.player.takeDamage).toHaveBeenCalledTimes(2)
+    expect(probe.player.takeDamage).toHaveBeenNthCalledWith(1, 29)
+    expect(probe.player.takeDamage).toHaveBeenNthCalledWith(2, 29)
+  })
+
+  it("a boss touch of 37 costs 29 at Defense 27 and 37 at Defense 0", () => {
+    const boss = { alive: true, damage: HIT }
+    const withDefense = makeProbe()
+    withDefense.player.def = 27
+    bossContact.call(withDefense, boss)
+    expect(withDefense.player.takeDamage).toHaveBeenCalledWith(29)
+    const bare = makeProbe()
+    bossContact.call(bare, boss)
+    expect(bare.player.takeDamage).toHaveBeenCalledWith(37)
+  })
+
+  it("a bolt or blast of 37 costs 29 at Defense 27 and 37 at Defense 0", () => {
+    const withDefense = makeProbe()
+    withDefense.player.def = 27
+    damageRaw.call(withDefense, HIT)
+    expect(withDefense.player.takeDamage).toHaveBeenCalledWith(29)
+    const bare = makeProbe()
+    damageRaw.call(bare, HIT)
+    expect(bare.player.takeDamage).toHaveBeenCalledWith(37)
+  })
+
+  it("a hit of 1 still costs 1 at Defense 192", () => {
+    const probe = makeProbe()
+    probe.player.def = 192
+    damageRaw.call(probe, 1)
+    expect(probe.player.takeDamage).toHaveBeenCalledWith(1)
+  })
+
+  it("blocked hits stay blocked at any Defense: shield, DEV invulnerable, victory collection", () => {
+    const shielded = makeProbe()
+    shielded.player.def = 27
+    shielded.specialSkills.isHeroShielded = true
+    damageRaw.call(shielded, HIT)
+    bossContact.call(shielded, { alive: true, damage: HIT })
+    expect(shielded.player.takeDamage).not.toHaveBeenCalled()
+
+    const invulnerable = makeProbe()
+    invulnerable.player.def = 27
+    invulnerable.debugInvulnerable = true
+    damageRaw.call(invulnerable, HIT)
+    expect(invulnerable.player.takeDamage).not.toHaveBeenCalled()
+
+    const collecting = makeProbe()
+    collecting.player.def = 27
+    collecting.victoryCollector.isCollecting = true
+    damageRaw.call(collecting, HIT)
+    expect(collecting.player.takeDamage).not.toHaveBeenCalled()
+  })
+
+  it("a closed touch window and a frozen enemy still deal nothing", () => {
+    const probe = takenFromTouch(27)
+    probe.player.takeDamage.mockClear()
+    const { enemy } = makeEnemy(STOP_DISTANCE + 100)
+    enemy.damage = HIT
+    enemy.trackTarget(0, 0, 0, 0, 1 / 60)
+    contact(probe, enemy) // window already spent by the first hit on this probe
+    expect(probe.player.takeDamage).not.toHaveBeenCalled()
+
+    const frozenProbe = makeProbe()
+    frozenProbe.player.def = 27
+    const { enemy: frozen } = makeEnemy(STOP_DISTANCE + 100)
+    frozen.damage = HIT
+    frozen.freeze()
+    contact(frozenProbe, frozen)
+    expect(frozenProbe.player.takeDamage).not.toHaveBeenCalled()
   })
 })

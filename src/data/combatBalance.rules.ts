@@ -14,6 +14,7 @@ import { computeHeroLevelBonus, getHeroConfig, MAX_HERO_LEVEL } from "@/data/her
 import { REGULAR_ARCHETYPES, balanceTier, scaleEnemyStats } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import { applyRunPassives } from "@/data/runStats.rules"
+import { critRollChance } from "@/data/heroCombat.rules"
 import { getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { bossTimesMs } from "@/data/stages.config"
 import type { EquipSlot } from "@/types/item"
@@ -253,7 +254,8 @@ export const heroCombatStats = (heroId: BalanceHeroId, power: HeroPower): HeroCo
   const stats = heroStats(heroId, power)
   const attack = BASIC_ATTACK_CONFIG[classWeaponType(heroId)]
   const nonCritHit = Math.round(stats.atk * attack.damageMultiplier)
-  const critChance = Math.min(1, Math.max(0, stats.critChance))
+  // The chance every crit roll uses in the run: capped at 50% (feature 036, research R8)
+  const critChance = critRollChance(stats.critChance)
   return {
     nonCritHit,
     expectedHit: nonCritHit * (1 + critChance * (stats.critDmg - 1)),
@@ -271,7 +273,8 @@ export const expectedSkillHit = (
   multiplier: number
 ): number => {
   const stats = heroStats(heroId, power)
-  const critChance = Math.min(1, Math.max(0, stats.critChance))
+  // Capped at 50% as in the run (feature 036); crit damage is used as it is
+  const critChance = critRollChance(stats.critChance)
   return stats.atk * multiplier * (1 + critChance * (stats.critDmg - 1))
 }
 

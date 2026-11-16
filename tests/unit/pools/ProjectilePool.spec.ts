@@ -14,7 +14,7 @@ const fireOptions = (overrides: Partial<ProjectileFireOptions> = {}): Projectile
   dirY: 0,
   speed: 100,
   damage: 5,
-  crit: false,
+  // Feature 036: no `crit` fire option any more (the crit is rolled at each hit)
   rangeMs: 100,
   ...overrides,
 })

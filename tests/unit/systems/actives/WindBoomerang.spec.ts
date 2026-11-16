@@ -137,7 +137,13 @@ describe("Wind Boomerang cast", () => {
 describe("Wind Boomerang hits", () => {
   it("deals skillHitDamage with one crit roll, reports the damage and the kill, and keeps flying", () => {
     const enemy = makeTarget(100, 0, true)
-    const { skill, callbacks } = makeWind(1, { enemies: [enemy], rolls: [0.1], atk: 50 })
+    const { skill, callbacks } = makeWind(1, {
+      enemies: [enemy],
+      rolls: [0.1],
+      atk: 50,
+      critChance: 0.5,
+      critRollChance: 0.5, // feature 036: the roll uses critRollChance, not critChance
+    })
     const crescent = makeFakeProjectile(100, 0)
     crescent.damageMultiplier = 0.8
 
@@ -148,6 +154,26 @@ describe("Wind Boomerang hits", () => {
     expect(enemy.applyDamage).toHaveBeenCalledWith(damage)
     expect(callbacks.onDamageDealt).toHaveBeenCalledWith(100, 0, damage, true)
     expect(callbacks.onEnemyKilled).toHaveBeenCalledWith(enemy)
+  })
+
+  it("rolls the crit at critRollChance, not at critChance (feature 036)", () => {
+    const enemy = makeTarget(100, 0)
+    const { skill, callbacks } = makeWind(1, {
+      enemies: [enemy],
+      rolls: [0.4, 0.2],
+      atk: 50,
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+    const crescent = makeFakeProjectile(100, 0)
+    crescent.damageMultiplier = 1
+
+    skill.resolveHit(asProjectile(crescent), asEnemy(enemy), false, false)
+    skill.resolveHit(asProjectile(crescent), asEnemy(enemy), false, false)
+
+    expect(enemy.applyDamage).toHaveBeenNthCalledWith(1, skillHitDamage(50, 1, false, 2))
+    expect(enemy.applyDamage).toHaveBeenNthCalledWith(2, skillHitDamage(50, 1, true, 2))
+    expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([false, true])
   })
 
   it("hits a boss like an enemy", () => {
@@ -296,7 +322,7 @@ describe("Wind Boomerang flight", () => {
       dirY: 0,
       speed: 600,
       damage: 0,
-      crit: false,
+      // Feature 036: no `crit` fire option any more (the crit is rolled at each hit)
       rangeMs: MAX_FLIGHT_MS,
       look: "wind",
       mode: "boomerang",

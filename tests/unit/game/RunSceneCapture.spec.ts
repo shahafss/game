@@ -1252,7 +1252,11 @@ describe("RunScene run end (feature 015)", () => {
 // `if (enemy.isFrozen) return` in the player-to-enemy overlap of `wireOverlaps`.
 type OverlapProbe = {
   physics: { add: { overlap: ReturnType<typeof vi.fn> } }
-  player: { container: { x: number; y: number }; takeDamage: ReturnType<typeof vi.fn> }
+  player: {
+    container: { x: number; y: number }
+    takeDamage: ReturnType<typeof vi.fn>
+    def: number
+  }
   enemies: { group: object; setAttackerListener: ReturnType<typeof vi.fn> }
   projectiles: { group: object }
   bossDir: { bossGroup: object }
@@ -1274,6 +1278,7 @@ describe("RunScene enemy overlap", () => {
     scene.player = {
       container: { x: 0, y: 0 },
       takeDamage: vi.fn(),
+      def: 0,
     }
     scene.enemies = { group: { name: "enemy group" }, setAttackerListener: vi.fn() }
     scene.projectiles = { group: { name: "projectile group" } }
@@ -1307,7 +1312,10 @@ describe("RunScene enemy overlap", () => {
 
   // Feature 016 (reviewer warning 2): the Projectile -> Enemy overlap asks the shield first.
   describe("projectile overlap with a shieldbearer", () => {
-    type ProjectileOverlapProbe = Omit<OverlapProbe, "projectiles"> & {
+    type ProjectileOverlapProbe = Omit<OverlapProbe, "projectiles" | "player"> & {
+      // Feature 036: a basic projectile's hit rolls its crit on the combat stream
+      player: OverlapProbe["player"] & { critRollChance: number; critDmg: number }
+      runRandom: { streams: { combat: () => number } }
       projectiles: { group: object; release: ReturnType<typeof vi.fn> }
       abilities: { playBlockSpark: ReturnType<typeof vi.fn> }
       damageNumbers: { spawn: ReturnType<typeof vi.fn> }
@@ -1316,7 +1324,14 @@ describe("RunScene enemy overlap", () => {
     const wireProjectileOverlap = () => {
       const scene = Object.create(RunScene.prototype) as unknown as ProjectileOverlapProbe
       scene.physics = { add: { overlap: vi.fn() } }
-      scene.player = { container: { x: 0, y: 0 }, takeDamage: vi.fn() }
+      scene.player = {
+        container: { x: 0, y: 0 },
+        takeDamage: vi.fn(),
+        def: 0,
+        critRollChance: 0,
+        critDmg: 2,
+      }
+      scene.runRandom = { streams: { combat: () => 0.99 } }
       scene.enemies = { group: { name: "enemy group" }, setAttackerListener: vi.fn() }
       scene.projectiles = { group: { name: "projectile group" }, release: vi.fn() }
       scene.bossDir = { bossGroup: { name: "boss group" } }
@@ -1341,7 +1356,7 @@ describe("RunScene enemy overlap", () => {
       const projectile = {
         alive: true,
         damage: 5,
-        crit: false,
+        // Feature 036: no `crit` on a projectile any more (the hit rolls it)
         piercesRemaining: -1,
         hitSprites: new Set<object>(),
         sprite: { x: 10, y: 0, body: { velocity: { x: velocityX, y: 0 } } },
@@ -1611,11 +1626,13 @@ describe("RunScene DEV combat recording", () => {
     expect(payload.killsPerMinute).toBe(2)
   })
 
-  it("records the raw amount of every hit on the hero (DEV)", () => {
+  // Feature 036: hurtHero applies Defense before the readout, so the DEV numbers count the damage
+  // taken (the old title said "raw amount"). The probe needs a `def` (undefined would give NaN).
+  it("records the damage taken by every hit on the hero (DEV)", () => {
     vi.stubEnv("DEV", true)
     const takeDamage = vi.fn()
     const scene = {
-      player: { takeDamage },
+      player: { takeDamage, def: 0 },
       stageDir: { stageTimeMs: STAGE_TIME_MS },
       devCombat: new DevCombatStats(),
     }
@@ -1631,11 +1648,33 @@ describe("RunScene DEV combat recording", () => {
     expect(scene.devCombat.snapshot(STAGE_TIME_MS, 0).damageTakenPerMinute).toBe(12)
   })
 
+  it("records the damage after Defense: a 37 hit at Defense 27 counts 29 (DEV)", () => {
+    vi.stubEnv("DEV", true)
+    const takeDamage = vi.fn()
+    const scene = {
+      player: { takeDamage, def: 27 },
+      stageDir: { stageTimeMs: STAGE_TIME_MS },
+      devCombat: new DevCombatStats(),
+    }
+    const hurtHero = (
+      RunScene.prototype as unknown as { hurtHero: (this: typeof scene, amount: number) => void }
+    ).hurtHero
+
+    hurtHero.call(scene, 37)
+
+    expect(takeDamage).toHaveBeenCalledWith(29)
+    expect(scene.devCombat.snapshot(STAGE_TIME_MS, 0).damageTakenPerMinute).toBe(29)
+  })
+
   it("records nothing outside DEV, and still hurts the hero", () => {
     vi.stubEnv("DEV", false)
     const takeDamage = vi.fn()
     const devCombat = new DevCombatStats()
-    const scene = { player: { takeDamage }, stageDir: { stageTimeMs: STAGE_TIME_MS }, devCombat }
+    const scene = {
+      player: { takeDamage, def: 0 },
+      stageDir: { stageTimeMs: STAGE_TIME_MS },
+      devCombat,
+    }
     const hurtHero = (
       RunScene.prototype as unknown as { hurtHero: (this: typeof scene, amount: number) => void }
     ).hurtHero

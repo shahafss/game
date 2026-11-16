@@ -17,6 +17,7 @@ import {
 } from "tests/helpers/phaserStub"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import type * as Phaser from "phaser"
+import type { AttackStrategy } from "@/game/systems/attacks/AttackStrategy"
 import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
@@ -61,5 +62,24 @@ describe("Attack strategy contract — every WeaponType has a strategy", () => {
     const system = new BasicAttackSystem(createWeaponInfo(wt), ctx)
     // Pass 2× cooldown to guarantee a fire attempt — should not throw even with empty pools
     expect(() => system.update(3000)).not.toThrow()
+  })
+
+  // Feature 036 T015: the return value says whether the attack was made. Only the bow and the staff
+  // wait for a target; the sword and the fists always attack.
+  it.each([
+    ["bow", false],
+    ["staff", false],
+    ["sword", true],
+    ["none", true],
+  ] as const)("WeaponType '%s' strategy returns %s with no target in range", (wt: WeaponType, expected: boolean) => {
+    const ctx = makeMinimalCtx()
+    const system = new BasicAttackSystem(createWeaponInfo(wt), ctx)
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute")
+
+    system.update(3000)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.results[0].value).toBe(expected)
   })
 })

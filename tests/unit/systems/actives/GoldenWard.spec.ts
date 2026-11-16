@@ -552,6 +552,8 @@ describe("Golden Ward spark hits (levels 1-4)", () => {
       bosses: [boss],
       rolls: [0.1, 0.9],
       atk: 40,
+      critChance: 0.5,
+      critRollChance: 0.5, // feature 036: the roll uses critRollChance, not critChance
     })
 
     // The enemy sits at angle 0: spark 0 is on it in the first frame. The boss takes its two hits then.
@@ -567,6 +569,29 @@ describe("Golden Ward spark hits (levels 1-4)", () => {
     expect(boss.applyDamage).toHaveBeenNthCalledWith(1, plain)
     expect(boss.applyDamage).toHaveBeenNthCalledWith(2, plain)
     expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([true, false, false])
+  })
+
+  it("rolls the crit at critRollChance, not at critChance (feature 036)", () => {
+    const noCrit = makeWard(1, {
+      enemies: [makeTarget(ORBIT, 0)],
+      rolls: [0.4],
+      atk: 40,
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+    const crit = makeWard(1, {
+      enemies: [makeTarget(ORBIT, 0)],
+      rolls: [0.2],
+      atk: 40,
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+
+    runSkill(noCrit.skill, 10)
+    runSkill(crit.skill, 10)
+
+    expect(noCrit.callbacks.onDamageDealt.mock.calls[0][3]).toBe(false)
+    expect(crit.callbacks.onDamageDealt.mock.calls[0][3]).toBe(true)
   })
 
   it.each([

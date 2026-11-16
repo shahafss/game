@@ -3,6 +3,8 @@ import {
   RUN_XP_BASE,
   RUN_XP_STEP,
   baseXpRequired,
+  carriedXp,
+  isLevelUpDue,
   runXpRequired,
   stageXpScale,
 } from "@/data/runLevel.rules"
@@ -41,6 +43,21 @@ describe("level curve", () => {
     expect(runXpRequired(5, 1)).toBe(baseXpRequired(5))
     expect(runXpRequired(3, 2)).toBe(120)
     expect(runXpRequired(2, 1.1)).toBe(Math.round(45 * 1.1))
+  })
+})
+
+// Feature 036 (T004; FR-006; research R6): XP above the need is kept for the next level.
+describe("XP carry-over", () => {
+  it("carriedXp keeps the XP above the level's need, and nothing below or at it", () => {
+    expect(carriedXp(35, 30)).toBe(5)
+    expect(carriedXp(29, 30)).toBe(0)
+    expect(carriedXp(30, 30)).toBe(0)
+  })
+
+  it("isLevelUpDue is true once the XP reaches the need, and never for a need of 0", () => {
+    expect(isLevelUpDue(30, 30)).toBe(true)
+    expect(isLevelUpDue(29, 30)).toBe(false)
+    expect(isLevelUpDue(5, 0)).toBe(false)
   })
 })
 

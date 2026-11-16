@@ -29,6 +29,7 @@ import {
 import { getItemClassHero } from "@/data/items.catalog"
 import { RARITY_CONFIG } from "@/data/rarity.config"
 import { SKILL_DEFINITIONS } from "@/data/skills.catalog"
+import { critRollChance, damageTakenReduction } from "@/data/heroCombat.rules"
 import type { PassiveStat } from "@/types/skills"
 import { bandGearedLevel } from "./helpers/frontierModel"
 
@@ -68,12 +69,15 @@ describe("heroCombatStats (base hero: level 1, common +0 class weapon, no passiv
     ).toBe(Math.round(32 * 1.5))
   })
 
-  it("expectedHit uses min(1, critChance)", () => {
+  it("expectedHit uses the crit cap, min(0.5, critChance)", () => {
     // Feature 028: Critical Eye is +3% crit chance a level; 5 levels cannot overshoot 100%, so the
     // clamp is checked with a huge level count (reason: the old card was +5% a pick).
+    // Feature 036 (research R8): crit chance is capped at 50% with no compensation, so the clamp
+    // is the cap (was min(1, critChance): 54 x 2.0 = 108; now 54 x (1 + 0.5 x 1.0) = 81).
     const power: HeroPower = { ...BASE_POWER, cards: { critical_eye: 40 } }
     const stats = heroCombatStats("mage", power)
-    expect(stats.expectedHit).toBeCloseTo(stats.nonCritHit * 2.0, 9)
+    expect(stats.nonCritHit).toBe(54)
+    expect(stats.expectedHit).toBeCloseTo(81, 9)
   })
 
   it("applies the passives as applyRunPassives does (feature 028: Might + Haste on the base hero)", () => {
@@ -265,8 +269,10 @@ describe("REFERENCE_CARD_BUILDS (T021, FR-025; feature 028)", () => {
             : sum,
         0
       )
+    // Feature 036 (research R8): the crit factor uses the capped chance (was min(1, critChance));
+    // crit chance is capped at 50% with no compensation, so the Mage's 3-minute ratio is lower.
     const critFactor = (critChance: number, critDmg: number): number =>
-      1 + Math.min(1, Math.max(0, critChance)) * (critDmg - 1)
+      1 + critRollChance(critChance) * (critDmg - 1)
 
     for (const hero of BALANCE_HEROES) {
       for (const minute of [3, 6, 9, 12] as const) {
@@ -394,8 +400,11 @@ describe("expectedSkillHit (feature 027, SC-001)", () => {
     within5Percent(expectedSkillHit("warrior", power, CLEAVE_DAMAGE_MULT), 502)
   })
 
-  it("gives about 1,683 for the mage's Blink at 10x", () => {
-    within5Percent(expectedSkillHit("mage", power, BLINK_DAMAGE_MULT), 1683)
+  // Feature 036 (research R8): crit chance is capped at 50% with no compensation, so the Mage's mean
+  // crit factor drops (crit 67%, crit damage 296%); the anchor is the capped model's value, 1,440.45
+  // (was 1,683 uncapped).
+  it("gives about 1,440 for the mage's Blink at 10x", () => {
+    within5Percent(expectedSkillHit("mage", power, BLINK_DAMAGE_MULT), 1440)
   })
 
   it("gives about 156 for one archer arrow at 4x", () => {
@@ -423,4 +432,72 @@ describe("expectedSkillHit (feature 027, SC-001)", () => {
     const single = expectedSkillHit("warrior", power, 1)
     expect(expectedSkillHit("warrior", power, 12)).toBeCloseTo(single * 12, 6)
   })
+})
+
+// Feature 036 T012 (FR-016, SC-005; research R3, R8): the balance model uses the crit cap. Only the
+// Mage's band-geared crit chance passes 50%, so the Warrior's and the Archer's mean hits do not
+// change; the Mage's mean hit is the capped one. The time-to-kill tests above still hold unchanged.
+describe("crit cap in the balance model (feature 036, SC-005)", () => {
+  const stages = Array.from({ length: 50 }, (_, index) => index + 1)
+  const meanHit = (nonCritHit: number, critChance: number, critDmg: number): number =>
+    nonCritHit * (1 + critChance * (critDmg - 1))
+
+  it.each(stages)(
+    "stage %i: the Warrior's and the Archer's crit chance is at most 50%, so their mean hit is unchanged",
+    (stage) => {
+      const power = bandGearedPower(stage, bandGearedLevel(stage))
+      for (const hero of ["warrior", "archer"] as const) {
+        const { critChance, critDmg } = heroStats(hero, power)
+        const { expectedHit, nonCritHit } = heroCombatStats(hero, power)
+        expect(critChance, hero).toBeLessThanOrEqual(0.5)
+        // The uncapped mean hit (critChance itself), as before the cap
+        expect(expectedHit, hero).toBeCloseTo(meanHit(nonCritHit, critChance, critDmg), 9)
+      }
+    }
+  )
+
+  it.each(stages)("stage %i: the Mage's mean hit uses min(0.5, crit chance)", (stage) => {
+    const power = bandGearedPower(stage, bandGearedLevel(stage))
+    const { critChance, critDmg } = heroStats("mage", power)
+    const { expectedHit, nonCritHit } = heroCombatStats("mage", power)
+    expect(expectedHit).toBeCloseTo(meanHit(nonCritHit, Math.min(0.5, critChance), critDmg), 9)
+  })
+
+  it("the Mage hits about 14% less on stage 10 and about 37% less on stage 50 than uncapped", () => {
+    const changeAt = (stage: number): number => {
+      const power = bandGearedPower(stage, bandGearedLevel(stage))
+      const { critChance, critDmg } = heroStats("mage", power)
+      const { expectedHit, nonCritHit } = heroCombatStats("mage", power)
+      const uncapped = meanHit(nonCritHit, Math.min(1, critChance), critDmg)
+      return Math.round((expectedHit / uncapped - 1) * 100)
+    }
+    expect(changeAt(10)).toBe(-14)
+    expect(changeAt(50)).toBe(-37)
+  })
+
+  it("the special-skill hit uses the same capped chance", () => {
+    const power = bandGearedPower(10, 15)
+    const { atk, critChance, critDmg } = heroStats("mage", power)
+    expect(critChance).toBeGreaterThan(0.5)
+    expect(expectedSkillHit("mage", power, 1)).toBeCloseTo(atk * (1 + 0.5 * (critDmg - 1)), 9)
+  })
+})
+
+// Feature 036 T012 (SC-002): with the band-geared gear, the Warrior takes 21% less damage on stage
+// 10 and 30% less on stage 50; the Mage (cloth, no Defense) takes the same damage as before.
+describe("damage taken by the band-geared hero (feature 036, SC-002)", () => {
+  const reductionAt = (hero: "warrior" | "mage", stage: number): number =>
+    damageTakenReduction(heroStats(hero, bandGearedPower(stage, bandGearedLevel(stage))).def)
+
+  it("the Warrior takes 21% less on stage 10 and 30% less on stage 50", () => {
+    expect(Math.round(reductionAt("warrior", 10) * 100) / 100).toBe(0.21)
+    expect(Math.round(reductionAt("warrior", 50) * 100) / 100).toBe(0.3)
+  })
+
+  it.each(Array.from({ length: 50 }, (_, index) => index + 1))(
+    "stage %i: the Mage's reduction is 0",
+    (stage) => {
+      expect(reductionAt("mage", stage)).toBe(0)
+    }
+  )
 })

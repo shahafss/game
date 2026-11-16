@@ -91,6 +91,7 @@ These are the oddities that change behaviour a player can see, or the rules the 
     - **Decision:**
       - XP above the threshold carries over to the next level.
       - Crit chance is capped at 50%. This is a new balance value: today it has no cap, and spec 028 notes the Mage reaching 100% around stage 30.
+      - **Changed by 036:** nothing compensates the cap: crit damage is unchanged and the Mage hits less hard (user decision 2026-11-16, feature 036). The browser game now applies the cap and Defense too.
       - The bow and staff shoot as soon as an enemy comes in range.
       - The Cleave knockback stays as it is.
       - The Focus floor was not raised; it is harmless.

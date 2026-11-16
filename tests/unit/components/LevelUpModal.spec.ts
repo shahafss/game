@@ -203,6 +203,34 @@ describe("LevelUpModal skill chest mode", () => {
     expect(mountedWrapper.find('[data-testid="levelup-card-twin_fang"]').exists()).toBe(true)
   })
 
+  // Feature 036 (FR-007, FR-008): XP collected while the chest was open makes a level-up due, so
+  // the director sends the offer from inside the close command, synchronously.
+  it("an offer sent from inside the close command shows its cards after the flash", async () => {
+    vi.useFakeTimers()
+    mountedWrapper = mount(LevelUpModal)
+    const offered = [upgradeCard("shuriken", 1), upgradeCard("haste", 1)]
+    phaserBridge.on("cmd:close-skill-chest", () => {
+      phaserBridge.emit("run:levelup-offer", {
+        cards: offered,
+        build: { actives: [], passives: [] },
+      })
+    })
+    await openChest()
+    await mountedWrapper.get('[data-testid="skill-chest-continue"]').trigger("click")
+
+    vi.advanceTimersByTime(CHEST_EXIT_MS)
+    await nextTick()
+    expect(mountedWrapper.find('[data-testid="skill-chest-modal"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="levelup-modal"]').exists()).toBe(false)
+
+    vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
+    await nextTick()
+    expect(mountedWrapper.find('[data-testid="skill-chest-modal"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="levelup-modal"]').exists()).toBe(true)
+    expect(mountedWrapper.find('[data-testid="levelup-card-shuriken"]').exists()).toBe(true)
+    expect(mountedWrapper.find('[data-testid="levelup-card-haste"]').exists()).toBe(true)
+  })
+
   // Feature 030 T015 (FR-017, FR-018; data-model.md section 6)
   describe("chest pops and exit", () => {
     it("gives each chest card its look and a gained pip with the card's pop index", async () => {
@@ -709,6 +737,41 @@ describe("LevelUpModal card data (feature 028)", () => {
       await nextTick()
       expect(selectSpy).toHaveBeenCalledTimes(1)
       expect(selectSpy).toHaveBeenCalledWith({ cardKey: "twin_fang" })
+    })
+
+    // Feature 036 (FR-008, US2 AS3): carried XP that fills the next level makes the director send
+    // the next offer from inside the pick command, synchronously.
+    it("a chained offer sent from inside the pick command shows its cards after the flash", async () => {
+      const wrapper = await openOffer(pickOffer())
+      const selectSpy = spyOnBridge("cmd:select-levelup-card")
+      phaserBridge.on("cmd:select-levelup-card", () => {
+        phaserBridge.emit("run:levelup-offer", {
+          cards: [skillCard("twin_fang", 1), skillCard("haste", 1)],
+          build: { actives: [{ cardKey: "fireball", level: 1 }], passives: [] },
+        })
+      })
+      await wrapper.get('[data-testid="levelup-card-fireball"]').trigger("click")
+
+      vi.advanceTimersByTime(PICK_ANIM_MS)
+      await nextTick()
+      expect(selectSpy).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(false)
+
+      vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
+      await nextTick()
+      expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="levelup-card-twin_fang"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="levelup-card-fireball"]').exists()).toBe(false)
+      expect(
+        wrapper.get('[data-testid="levelup-modal"]').attributes("data-picking")
+      ).toBeUndefined()
+
+      // The chained offer takes a pick of its own.
+      await wrapper.get('[data-testid="levelup-card-haste"]').trigger("click")
+      vi.advanceTimersByTime(PICK_ANIM_MS)
+      await nextTick()
+      expect(selectSpy).toHaveBeenCalledTimes(2)
+      expect(selectSpy).toHaveBeenLastCalledWith({ cardKey: "haste" })
     })
 
     it("a chest opening during the pick cancels the pending emit", async () => {

@@ -369,7 +369,7 @@ describe("Void Blink blast damage (feature 027)", () => {
     const boss = makeTarget(100, 100 - 150)
     // random() = 0.99 never crits at critChance 0.5.
     const subject = makeSystem("mage", [enemyInside, enemyOutside], () => 0.99, 0, [boss])
-    Object.assign(subject.player, { atk: 80, critChance: 0.5, critDmg: 2 })
+    Object.assign(subject.player, { atk: 80, critChance: 0.5, critRollChance: 0.5, critDmg: 2 })
     subject.useSkill()
 
     tap(subject, 100, 100)
@@ -389,7 +389,7 @@ describe("Void Blink blast damage (feature 027)", () => {
     const second = makeTarget(0, 20)
     const rolls = [0.1, 0.9]
     const subject = makeSystem("mage", [first, second], () => rolls.shift() ?? 0.99)
-    Object.assign(subject.player, { atk: 80, critChance: 0.5, critDmg: 2 })
+    Object.assign(subject.player, { atk: 80, critChance: 0.5, critRollChance: 0.5, critDmg: 2 })
     subject.useSkill()
 
     tap(subject, 0, 0)

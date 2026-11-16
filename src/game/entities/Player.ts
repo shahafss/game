@@ -20,6 +20,7 @@ import { THROWN_BOW_HEIGHT_PX } from "@/data/specialSkills.config"
 import { heroAuraStepFor } from "@/data/heroAura.rules"
 import { resolveMove } from "@/data/obstacleCollision.rules"
 import { applyRunPassives } from "@/data/runStats.rules"
+import { critRollChance as capCritChance } from "@/data/heroCombat.rules"
 import type { RunSkillLevels } from "@/data/skillOffers.rules"
 import type { ObstacleField } from "@/data/obstacleCollision.rules"
 
@@ -80,6 +81,11 @@ export class Player {
   atk: number
   attackSpeed: number
   critChance: number
+  /**
+   * The chance every crit roll uses: crit chance capped at 50% (`heroCombat.rules`, feature 036).
+   * `critChance` stays the uncapped stat.
+   */
+  critRollChance: number
   critDmg: number
   pickupRadius: number
 
@@ -165,6 +171,7 @@ export class Player {
     this.atk = stats.atk
     this.attackSpeed = stats.attackSpeed
     this.critChance = stats.critChance
+    this.critRollChance = capCritChance(stats.critChance)
     this.critDmg = stats.critDmg
     this.pickupRadius = stats.pickupRadius
 
@@ -386,6 +393,7 @@ export class Player {
     this.atk = stats.atk
     this.attackSpeed = stats.attackSpeed
     this.critChance = stats.critChance
+    this.critRollChance = capCritChance(stats.critChance)
     this.critDmg = stats.critDmg
     this.pickupRadius = stats.pickupRadius
     const nextMax = Math.round(stats.hp)

@@ -98,7 +98,7 @@ export const dealProjectileDamage = (
   isBoss: boolean
 ): boolean => {
   const { player, callbacks } = context
-  const isCrit = context.random() < player.critChance
+  const isCrit = context.random() < player.critRollChance
   const damage = skillHitDamage(player.atk, multiplier, isCrit, player.critDmg)
   const lethal = target.applyDamage(damage)
   callbacks.onDamageDealt(target.sprite.x, target.sprite.y, damage, isCrit)

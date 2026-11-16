@@ -80,6 +80,36 @@ describe("ProjectileAttack", () => {
     expect(strategy.weaponType).toBe("bow")
   })
 
+  // Feature 036 T015 (FR-017, R7): with no target in range the bow makes no attack and says so.
+  describe("execute return value (feature 036)", () => {
+    it("returns false and does nothing when no enemy is in range", () => {
+      const pool = createProjectilePoolStub()
+      const random = vi.fn(() => 0.5)
+      const ctx = { ...makeCtx({ enemies: [createEnemyStub(900, 0)], projectilePool: pool }), random }
+
+      expect(strategy.execute(ctx)).toBe(false)
+      release(ctx)
+
+      expect(random).not.toHaveBeenCalled()
+      expect((ctx.player as unknown as { playAttack: ReturnType<typeof vi.fn> }).playAttack).not.toHaveBeenCalled()
+      expect(pool.acquire).not.toHaveBeenCalled()
+    })
+
+    it("returns false with an empty enemy list", () => {
+      const ctx = makeCtx({ enemies: [] })
+      expect(strategy.execute(ctx)).toBe(false)
+    })
+
+    it("returns true after an attack at an enemy, and at a boss", () => {
+      expect(strategy.execute(makeCtx())).toBe(true)
+      const bossCtx = makeCtx({
+        enemies: [],
+        bosses: [{ alive: true, sprite: { x: 100, y: 0 } }],
+      })
+      expect(strategy.execute(bossCtx)).toBe(true)
+    })
+  })
+
   it("fires one projectile toward the nearest enemy", () => {
     const pool = createProjectilePoolStub()
     const ctx = makeCtx({ projectilePool: pool })
@@ -227,21 +257,38 @@ describe("ProjectileAttack release timing (T059)", () => {
     }
   })
 
-  it("fires arrows (look arrow, no tint or scale) for normal and crit shots alike", () => {
+  // Feature 036 (FR-025): the shot carries no crit any more (each arrow hit rolls it in the scene),
+  // so the fire options have no `crit`, whatever the hero's crit chance (was: `crit` followed the roll).
+  it("fires arrows (look arrow, no tint, scale or crit) whatever the crit chance", () => {
     for (const critChance of [0, 1]) {
       const pool = createProjectilePoolStub()
       const ctx = makeCtx({ projectilePool: pool })
-      ;(ctx.player as unknown as { critChance: number }).critChance = critChance
+      Object.assign(ctx.player, { critChance, critRollChance: Math.min(0.5, critChance) })
 
       strategy.execute(ctx)
       release(ctx)
 
       const args = pool.acquire.mock.results[0].value.fire.mock.calls[0][0]
-      expect(args.crit).toBe(critChance === 1)
+      expect("crit" in args).toBe(false)
       expect(args.look).toBe("arrow")
       expect("tint" in args).toBe(false)
       expect("scale" in args).toBe(false)
     }
+  })
+
+  // Feature 036 (research R11): the damage before the crit roll, unrounded; the hit rounds it.
+  it("fires every arrow of a volley with damage = atk x damageMultiplier, unrounded", () => {
+    const pool = createProjectilePoolStub()
+    const projs = Array.from({ length: 3 }, () => ({ fire: vi.fn() }))
+    let next = 0
+    ;(pool.acquire as ReturnType<typeof vi.fn>).mockImplementation(() => projs[next++])
+    const ctx = makeCtx({ stats: { count: 3, damageMultiplier: 1.15 }, projectilePool: pool })
+    Object.assign(ctx.player, { atk: 11, critChance: 1, critRollChance: 0.5, critDmg: 3 })
+
+    strategy.execute(ctx)
+    release(ctx)
+
+    for (const proj of projs) expect(proj.fire.mock.calls[0][0].damage).toBe(11 * 1.15)
   })
 
   it("keeps the direction chosen at the attack and the stats of that moment, even if they change before the release", () => {
@@ -279,14 +326,16 @@ describe("ProjectileAttack release timing (T059)", () => {
     expect(args.y).toBeCloseTo(10 + args.dirY * 18, 6)
   })
 
-  it("rolls the crit once at the attack, so the random stream is the same as before", () => {
+  // Feature 036 (FR-022, FR-025): the bow no longer rolls at the attack (was one roll here); each
+  // arrow hit rolls on the same combat stream in the scene, when it lands.
+  it("makes no random draw at the attack or the release", () => {
     const random = vi.fn(() => 0)
-    const ctx = { ...makeCtx(), random }
+    const ctx = { ...makeCtx({ stats: { count: 3 } }), random }
 
     strategy.execute(ctx)
-    expect(random).toHaveBeenCalledTimes(1)
     release(ctx)
-    expect(random).toHaveBeenCalledTimes(1)
+
+    expect(random).not.toHaveBeenCalled()
   })
 
   it("fires nothing for an attack with no target, and sets no timer", () => {

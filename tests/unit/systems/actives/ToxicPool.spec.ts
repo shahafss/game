@@ -127,6 +127,29 @@ describe("Toxic Pool placement", () => {
     expect(areaHits[0].centreY).toBeCloseTo(Math.sin(angle) * POOL_FALLBACK_DISTANCE_PX, 9)
   })
 
+  it("rolls the pool's crit at critRollChance, not critChance (feature 036)", () => {
+    const noCrit = makeToxic(1, {
+      enemies: [makeTarget(150, 0)],
+      rolls: [0.4],
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+    const crit = makeToxic(1, {
+      enemies: [makeTarget(150, 0)],
+      rolls: [0.2],
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+
+    for (const { skill } of [noCrit, crit]) {
+      const castAt = runSkill(skill, TOXIC_POOL_LEVELS[0].cooldownMs)
+      stepTo(skill, castAt, castAt + 500)
+    }
+
+    expect(noCrit.callbacks.onDamageDealt.mock.calls[0][3]).toBe(false)
+    expect(crit.callbacks.onDamageDealt.mock.calls[0][3]).toBe(true)
+  })
+
   it("a boss is a target like an enemy", () => {
     const boss = makeTarget(200, 0)
     const { skill, areaHits } = makeToxic(1, { bosses: [boss] })

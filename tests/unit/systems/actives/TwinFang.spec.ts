@@ -200,6 +200,7 @@ describe("Twin Fang hits", () => {
       rolls: [0.1, 0.9],
       atk: 40,
       critChance: 0.5,
+      critRollChance: 0.5, // feature 036: the roll uses critRollChance, not critChance
       critDmg: 2,
     })
     const dagger = makeFakeProjectile()
@@ -216,6 +217,26 @@ describe("Twin Fang hits", () => {
     expect(callbacks.onBossKilled).not.toHaveBeenCalled()
     expect(releasedOnEnemy).toBe(true)
     expect(releasedOnBoss).toBe(true)
+  })
+
+  it("rolls the crit at critRollChance, not at critChance (feature 036)", () => {
+    const enemy = makeTarget(50, 0)
+    const { skill, callbacks } = makeFang(1, {
+      rolls: [0.4, 0.2],
+      atk: 40,
+      critChance: 0.9,
+      critRollChance: 0.3,
+      critDmg: 2,
+    })
+    const dagger = makeFakeProjectile()
+    dagger.damageMultiplier = 1
+
+    skill.resolveHit(asProjectile(dagger), asEnemy(enemy), false, false)
+    skill.resolveHit(asProjectile(dagger), asEnemy(enemy), false, false)
+
+    expect(enemy.applyDamage).toHaveBeenNthCalledWith(1, skillHitDamage(40, 1, false, 2))
+    expect(enemy.applyDamage).toHaveBeenNthCalledWith(2, skillHitDamage(40, 1, true, 2))
+    expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([false, true])
   })
 
   it("reports a boss kill through onBossKilled", () => {

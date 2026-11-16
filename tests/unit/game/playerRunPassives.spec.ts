@@ -149,3 +149,42 @@ describe("Player.permanentStats and setRunPassives (feature 028)", () => {
     expect("addRunMultiplier" in Player.prototype).toBe(false)
   })
 })
+
+// Feature 036 T007 (FR-011, FR-015): the crit chance stat stays uncapped; `critRollChance` is the
+// capped chance every crit roll uses.
+describe("Player.critRollChance (feature 036)", () => {
+  const withCrit = (critChance: number): CharacterStats =>
+    ({ ...STATS, critChance, critDmg: 2.96 }) as CharacterStats
+
+  it("caps the roll chance at 50% and leaves the stats untouched", () => {
+    const player = createPlayer(withCrit(0.67))
+
+    expect(player.critChance).toBe(0.67)
+    expect(player.critDmg).toBe(2.96)
+    expect(player.critRollChance).toBe(0.5)
+  })
+
+  it("keeps a chance below the cap as it is", () => {
+    expect(createPlayer(withCrit(0.4)).critRollChance).toBe(0.4)
+  })
+
+  it("setRunPassives that lift the chance above the cap leave the roll chance at 50%", () => {
+    const player = createPlayer(withCrit(0.45))
+
+    player.setRunPassives({ critical_eye: 3 })
+
+    expect(player.critChance).toBeGreaterThan(0.5)
+    expect(player.critRollChance).toBe(0.5)
+  })
+
+  it("applyStats updates the roll chance", () => {
+    const player = createPlayer(withCrit(0.4))
+
+    player.applyStats(withCrit(0.9))
+    expect(player.critRollChance).toBe(0.5)
+
+    player.applyStats(withCrit(0.2))
+    expect(player.critRollChance).toBe(0.2)
+  })
+})
+

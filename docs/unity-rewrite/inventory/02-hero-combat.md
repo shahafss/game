@@ -8,7 +8,7 @@ item options), the always-on basic attack per weapon type (sword cleave, bow arr
 lightning, fist), the six in-run active skills and their level 5 "Mega" forms, the seven in-run
 passive cards, the level-up offer and its fallback cards, the boss skill chest, the three special
 skills (Titan's Cleave, Void Blink, Arrow Storm) with their cooldown, the run XP curve and XP gems,
-damage / crit / hero-damage-intake rules (there is no defence formula: see Oddities), floating
+damage / crit / hero-damage-intake rules (Defense reduces hits on the hero since 036: see Oddities #1), floating
 damage numbers, the hero aura (+11..+15 gear), the meta passive skill tree and hero levels, and the
 test-only balance model.
 
@@ -85,6 +85,7 @@ Pool sizes and caps → 10-performance-limits.
     `cooldownMs / max(0.1, player.attackSpeed)`. When the accumulator reaches it, one period is
     subtracted, the remainder is capped at one period, and the strategy executes — whether or not
     it finds a target (the period is spent either way). — src/game/systems/BasicAttackSystem.ts:84-125
+    **Changed by 036:** the bow and staff keep a ready attack when no target is in range (at most one held, `cooldownAfterAttempt`); `execute` returns whether it attacked (oddity #8).
 17. While suppressed (Archer's bow is out during Arrow Storm) no attack starts; on the first
     suppressed frame queued bow shots are cancelled; the accumulator is capped at one period so the
     first attack fires as soon as the bow is back. — src/game/systems/BasicAttackSystem.ts:90-98
@@ -95,6 +96,7 @@ Pool sizes and caps → 10-performance-limits.
     animation starts at once; the arrows are released 80 ms later (BOW_KICK_TIMING.releaseMs) through
     a fixed set of 16 reusable timer records (a 17th concurrent shot allocates a fallback timer that
     cannot be cancelled). — src/game/systems/attacks/ProjectileAttack.ts:66-109, src/data/heroArt.config.ts:118
+    **Changed by 036:** no crit is rolled at the attack; the shot carries `atk × damageMultiplier` unrounded and each arrow hit rolls its own crit (per enemy hit, combat stream), capped at 50%.
 20. Bow release: target position is the one captured at the attack; arrows start at the bow's drawn
     arrow point if available and ≥ 1 px from the target, else 18 px ahead of the hero along the
     direction. `count` arrows fan over 14° (count is always 1 today). Each arrow: speed 540 px/s,
@@ -106,11 +108,13 @@ Pool sizes and caps → 10-performance-limits.
     chained to). The first beam starts at the staff crystal and follows it. Kills are handed over
     after the loop; `playAttack` runs after damage. — src/game/systems/attacks/HitscanLightning.ts:34-113,
     src/game/systems/attacks/HitscanLightning.ts:118-140
+    **Changed by 036:** the crit is rolled once per target hit, not once per attack, capped at 50% (oddity #2).
 22. Sword / fist (MeleeCleave): aims along the hero's last movement direction (not at an enemy).
     Every alive regular enemy whose sprite centre is within `range` and whose bearing is within
     `arcDeg/2` of the aim (dot ≥ cos(half arc)) takes the damage (one crit roll per swing); enemies
     closer than 1 px are hit regardless of angle. Bosses use the same wedge test on their centre
     (no body radius). — src/game/systems/attacks/MeleeCleave.ts:37-117
+    **Changed by 036:** the crit is rolled once per target hit, not once per swing, capped at 50% (oddity #2).
 23. Sword knockback: each hit regular enemy gets `applyKnockback(dx, dy, 24)` — a 24 px slide over
     120 ms of game time during which it neither chases nor attacks (ignored while frozen). For
     in-arc enemies the knockback is applied before the damage; for the < 1 px case after it (the
@@ -146,7 +150,7 @@ Pool sizes and caps → 10-performance-limits.
     enemy is dead or the sprite is already in `hitSprites`; arrows need the narrow-phase test; a
     shieldbearer's front arc releases it with a spark (no damage, no hit effects). Otherwise the
     sprite is added to `hitSprites`, `applyDamage(projectile.damage)` (damage and crit fixed at fire
-    time), a damage number spawns, the pierce budget is spent (0 → release, >0 → decrement, −1 →
+    time; **Changed by 036:** bow and Storm arrows carry the damage before the crit and roll it here, per enemy hit, on the combat stream), a damage number spawns, the pierce budget is spent (0 → release, >0 → decrement, −1 →
     never), the kill is handled, and an arrow plays a hit spark at the contact point.
     — src/game/scenes/RunScene.ts:1401-1443
 30. Basic projectile hits a boss: the same without the shield step. — src/game/scenes/RunScene.ts:1452-1486
@@ -260,6 +264,7 @@ Pool sizes and caps → 10-performance-limits.
     requirement, the level-up triggers: XP is set to `required − 1` (overflow is discarded), an offer
     of 3 cards is rolled, a snapshot is saved, the scene pauses with reason "levelUp" and
     `run:levelup-offer {cards, build}` is emitted. Only one level-up per threshold crossing.
+    **Changed by 036:** the overflow is not discarded: XP above the need, and XP collected before the pick, carries over (`carriedXp`, `isLevelUpDue`); see oddity #5.
     — src/game/systems/LevelUpDirector.ts:156-164, src/game/systems/LevelUpDirector.ts:264-281
 52. Offer rules: a skill is offerable when below level 5; a new skill also needs a free slot (6
     actives, 6 passives); an active at level 4 needs its paired passive at level ≥ 1 for its Mega
@@ -323,6 +328,7 @@ Pool sizes and caps → 10-performance-limits.
     — src/game/systems/SpecialSkillSystem.ts:172-189
 66. Skill damage of every special hit: `max(1, round(atk × multiplier × (crit ? critDmg : 1)))`, one
     crit roll per target (skills RNG stream). — src/data/specialSkills.rules.ts:49-56, src/game/scenes/RunScene.ts:619
+    **Changed by 036:** the crit chance is capped at 50% (oddity #2); Storm arrows no longer roll on the skills stream (behaviour 68).
 67. Titan's Cleave: a 600 ms jump (JumpStart then JumpLoop clips; lift `55 × sin(π/2 × t/400)` while
     rising, `55 × (1 − f²)` while falling over the last 200 ms; a shadow ellipse 34 × 12 px at y + 22,
     scale 1 → 0.5 at apex). Nothing is dealt at the tap. At the landing: camera shake (250 ms,
@@ -339,6 +345,7 @@ Pool sizes and caps → 10-performance-limits.
     The spinning bow (4π rad/s) also hits every enemy and boss whose centre is within 35 px of it
     for 8 × atk, each target at most once per orbit turn (3 per cast). A long frame carries into the
     next phase. — src/game/systems/skills/ArrowStorm.ts:110-283, src/data/specialSkills.rules.ts:78-108
+    **Changed by 036:** the arrow carries pre-crit damage and the crit is rolled at each arrow hit, on the combat stream (moved from the skills stream); the Storm has no `random` parameter.
 69. Void Blink, aiming: world time scale 0.2 (all systems that take `effectiveDelta`), and every frame
     every alive regular enemy's and every alive projectile's body velocity is multiplied by 0.2. A
     cyan circle (radius 52, scale 1 → 0.25 over the window, alpha pulse 960 ms) and a lightning bolt
@@ -362,20 +369,23 @@ Pool sizes and caps → 10-performance-limits.
     after it; an open Blink restores time scale 1 and releases the hold; a Storm brings the bow back.
     — src/game/systems/SpecialSkillSystem.ts:196-200
 
-### G. Hero damage intake (no defence)
+### G. Hero damage intake (Defense since 036)
 
 74. Every hit on the hero goes through `takeDamage(amount)`: `hp = max(0, hp − amount)`, 90 ms of
     alpha 0.55, camera shake 60 ms at 0.002, a 100 ms white flash (restarted by overlapping hits).
     `def` is never read. — src/game/entities/Player.ts:346-352, src/game/scenes/RunScene.ts:1559-1562
+    **Changed by 036:** `def` is read: every hit goes through `damageTaken(raw, def) = max(1, round(raw × 100 / (100 + def)))` (`heroCombat.rules.ts`, `DEFENSE_K = 100`) before `takeDamage`; a raw hit of 0 or less costs no HP. Blocked hits deal nothing, as before.
 75. Touch damage: one 400 ms window shared by all enemies and bosses; a dead or frozen enemy, or the
     victory collection, never hits nor starts it; the window counts raw play time. Only melee
     regular enemies touch or swing: non-melee ones (`traits.melee` false: shaman, bomber) never do
     (added in verification).
     — src/game/util/touchDamage.ts:4-35, src/game/scenes/RunScene.ts:1581-1620, src/game/scenes/RunScene.ts:1249
+    **Changed by 036:** touch damage is reduced by Defense (behaviour 74).
 76. Axe swing damage (melee regular enemies only): once per swing while the swing window is active
     and the hero is in the axe circle, then a 50 ms hero hurt cooldown; both touch and swing can land
     in the same frame. Bolts and blasts apply raw damage with no window or cooldown.
     — src/game/scenes/RunScene.ts:1600-1629, src/game/scenes/RunScene.ts:1550-1557
+    **Changed by 036:** swing, bolt and blast damage are reduced by Defense (behaviour 74).
 77. Heal: `hp = min(maxHp, hp + amount)`; returns whether the rounded HP changed (drives the throttled
     `run:hp-changed`). — src/game/entities/Player.ts:358-362
 78. Death is checked at the end of each active frame: `hp ≤ 0` ends the run. — src/game/scenes/RunScene.ts:1276-1278
@@ -443,7 +453,7 @@ Pool sizes and caps → 10-performance-limits.
 
 93. `combatBalance.rules.ts` builds reference heroes (base: level 1, common +0 class weapon; band-geared:
     full 7-slot set of the stage's balance tier at +0, points spent along each class's damage order),
-    and computes expected hit `round(atk × weaponMult) × (1 + clamp(crit,0,1) × (critDmg − 1))`,
+    and computes expected hit `round(atk × weaponMult) × (1 + min(0.5, max(0, crit)) × (critDmg − 1))` (**Changed by 036:** was `clamp(crit,0,1)`),
     attacks/s `attackSpeed × 1000 / cooldownMs`, time to kill `enemyHp / (expectedHit × attacks/s)`,
     hits to kill, and a text report. — src/data/combatBalance.rules.ts:21-388
 
@@ -467,10 +477,10 @@ Pool sizes and caps → 10-performance-limits.
 
 ### Damage, crit
 
-- Crit: `rng() < critChance` (critChance can exceed 1 → always crit; no clamp in game code).
+- Crit: `rng() < critChance` (critChance can exceed 1 → always crit; no clamp in game code). **Changed by 036:** `rng() < critRollChance(critChance)`, kept between 0 and 0.5; crit damage unchanged; one roll per target hit.
 - Basic attack hit: `max(1, round(atk × damageMultiplier × (crit ? critDmg : 1)))`.
 - Skill hit (actives and specials): `max(1, round(atk × multiplier × (crit ? critDmg : 1)))`.
-- Enemy defence: none. Hero defence: none (def is never read).
+- Enemy defence: none. Hero defence: none (def is never read). **Changed by 036:** hero defence: `taken = max(1, round(raw × 100 / (100 + def)))`.
 - Lifesteal heal per hit: `damageDealt × lifesteal` accumulated; heal `floor(carry + 1e-9)` whole points.
 - Freeze: `rng(effects) < freezeChance`, regular enemies only, duration FREEZE_DURATION_MS = 1500 ms.
 
@@ -499,7 +509,7 @@ Pool sizes and caps → 10-performance-limits.
 - Arrow drawn length 36 px; scale `36 / sourceWidth`; hit half length/width = opaque size × scale / 2;
   body radius `ceil(√(hl² + hw²)) / scale` texture px.
 - Skill body radii: dagger 12, daggerMega 13.5, shuriken 12, fireball 42, wind 30 px.
-- Fireball drawn size 102 px. Dot: 10 px, radius 5, scale crit ? 1.35 : 1.
+- Fireball drawn size 102 px. Dot: 10 px, radius 5, scale crit ? 1.35 : 1 (**Changed by 036:** the projectile has no crit flag; the scale is `opts.scale ?? 1`).
 - Boomerang: out speed `speed × (1 − 0.7 × t/outMs)`; return speed `1.1 × speed`; catch 24 px;
   max flight 2500 ms.
 
@@ -663,7 +673,7 @@ Inputs (into this area):
 - Kill handler → `ActiveSkillSystem.onEnemyKilled` (Venom Bloom), `XpSystem.spawnGem`,
   `SkillChestSystem.dropForBoss`.
 - RNG streams: `combat` (basic crits, active crits, toxic fallback angle, typhoon direction), `skills`
-  (special crits, Storm arrow crits, auto-blink), `levelup` (offers, chest), `effects` (freeze). Visual
+  (special crits, Storm arrow crits, auto-blink; **Changed by 036:** Storm arrow crits moved to `combat`, and basic-attack crits there are rolled per target hit), `levelup` (offers, chest), `effects` (freeze). Visual
   jitter / blink bolts use `Math.random`.
 
 Outputs:
@@ -766,9 +776,11 @@ Within a skill:
    (def 5, +0.5/level), Guard/Juggernaut/Warden tree nodes and the def% item option have no combat
    effect. Already noted in specs/028-in-run-skills-rework/spec.md:17. — src/game/scenes/RunScene.ts:1546-1562,
    src/game/entities/Player.ts:78
+   **Changed by 036:** fixed in the browser: Defense reduces every hit on the hero (behaviour 74); the stats panel shows the reduction.
 2. **Crit chance is not clamped**: `rng() < critChance` means ≥ 1 always crits, so further crit
    chance is worthless (Mage reaches 100% around stage 30 per the 028 spec). Only the balance model
    clamps. — src/game/systems/attacks/ProjectileAttack.ts:74, src/data/combatBalance.rules.ts:256
+   **Changed by 036:** the crit chance is capped at 50% everywhere it is rolled and shown, with no compensation (crit damage unchanged; the Mage hits less hard: mean hit about −14% on stage 10, −37% on stage 50; user decision 2026-11-16). The roll is per target hit for every attack, and the projectile `crit` flag is gone.
 3. **Void Blink velocity scaling compounds on projectiles.** Each aiming frame multiplies every
    alive projectile's body velocity by 0.2, but projectile velocity is only set at fire (and at a
    ricochet turn / boomerang steer). Basic arrows, daggers, fireballs and shurikens in flight
@@ -781,6 +793,7 @@ Within a skill:
    it to 0; gems collected in the same frame after the trigger (and any XP while the offer or chest
    screen is open) are released without granting XP. — src/game/systems/LevelUpDirector.ts:156-164,
    src/game/systems/LevelUpDirector.ts:266
+   **Changed by 036:** XP above the level's need, and XP collected after the trigger and before the pick, carries over (`carriedXp`, `isLevelUpDue` in `runLevel.rules.ts`); carried XP that fills the next level gives the next offer right after the pick.
 6. **Focus floor 0.5 is unreachable**: one Focus at max level gives `1 − 0.3 = 0.7`; the
    TYPHOON_POOL_SIZE comment assumes 0.5. — src/data/runStats.rules.ts:10, src/data/activeSkills.config.ts:405
 7. **Cleave knockback lasts about one physics step**: SkillHits sets body velocity 500 px/s, but the
@@ -788,6 +801,7 @@ Within a skill:
    The comment calls it a knockback speed. — src/game/systems/skills/skillHits.ts:88-92
 8. **Basic attack wastes its period with no target** (bow/staff), while actives wait ready; an enemy
    entering range can wait up to a full period. — src/game/systems/BasicAttackSystem.ts:100-124
+   **Changed by 036:** the bow and staff keep a ready attack with no target and fire on the first step an enemy is in range, at most one attack held (`cooldownAfterAttempt` in `basicAttack.rules.ts`; `AttackStrategy.execute` returns whether it attacked).
 9. **Two different "vitality"**: the in-run passive card key `vitality` (+10% max HP) and the passive
    tree root node id `vitality` (+5 HP/rank) share an id in different systems.
    — src/data/skills.catalog.ts:212, src/data/passiveSkills.config.ts:16
