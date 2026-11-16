@@ -3,23 +3,6 @@ import { css } from "@emotion/css"
 import { useAuth } from "@/composables/useAuth"
 import { colors, fontSize, radius, spacing, transition } from "@/styles/tokens"
 
-const CloudOffIcon = () => (
-  <svg
-    class={iconStyle}
-    viewBox="0 0 24 24"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-  >
-    <path d="M18 18H7a4 4 0 0 1-.9-7.9A6 6 0 0 1 9 5.4" />
-    <path d="M13 5.1A6 6 0 0 1 17.7 9.5 4 4 0 0 1 18 18" />
-    <path d="M3 3l18 18" />
-  </svg>
-)
-
 export const AccountButton = defineComponent({
   name: "AccountButton",
   setup() {
@@ -31,7 +14,8 @@ export const AccountButton = defineComponent({
       if (status.value === "email") {
         return (account.value?.email ?? "?").charAt(0).toUpperCase()
       }
-      return null
+      // The connection screen always covers the lobby while the device has no account.
+      return ""
     })
     const showUnverifiedDot = computed(
       () => status.value === "email" && account.value?.emailVerified === false
@@ -46,7 +30,7 @@ export const AccountButton = defineComponent({
         data-testid="account-button"
         data-status={status.value}
       >
-        {label.value === null ? <CloudOffIcon /> : <span class={labelStyle}>{label.value}</span>}
+        <span class={labelStyle}>{label.value}</span>
         {showUnverifiedDot.value && <span class={dotStyle} data-testid="account-unverified-dot" />}
       </button>
     )
@@ -74,11 +58,6 @@ const buttonStyle = css({
   transform: "translateZ(0)",
   transition: `transform ${transition.fast}`,
   "&:active": { transform: "translateZ(0) scale(0.96)" },
-})
-
-const iconStyle = css({
-  width: "1.25rem",
-  height: "1.25rem",
 })
 
 const labelStyle = css({

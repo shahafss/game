@@ -63,11 +63,22 @@ describe("AccountButton", () => {
     expect(wrapper.find('[data-testid="account-unverified-dot"]').exists()).toBe(false)
   })
 
-  it("shows the cloud-off icon with no account", () => {
+  it("shows 'Signed in' for a session of unknown kind, without a dot", () => {
+    authMock.status.value = "unknown"
+    const wrapper = mountButton()
+
+    expect(wrapper.get('[data-testid="account-button"]').text()).toBe("Signed in")
+    expect(wrapper.find('[data-testid="account-unverified-dot"]').exists()).toBe(false)
+  })
+
+  // Feature 035 T014 (contract C7): the cloud-off icon test was removed: unreachable no-account
+  // screen (feature 035, architecture 6.4). The connection screen covers the lobby then.
+  it("shows an empty label and no icon with no account", () => {
+    authMock.status.value = "none"
     const wrapper = mountButton()
 
     expect(wrapper.get('[data-testid="account-button"]').text()).toBe("")
-    expect(wrapper.find("svg").exists()).toBe(true)
+    expect(wrapper.find("svg").exists()).toBe(false)
     expect(wrapper.find('[data-testid="account-unverified-dot"]').exists()).toBe(false)
   })
 

@@ -12,6 +12,7 @@ import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useDevTools } from "@/composables/useDevTools"
 import { listItemBases } from "@/data/items.catalog"
+import { heroDisplayName, itemDisplayName, slotDisplayName } from "@/data/displayNames"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { MaterialTooltip } from "@/components/meta/MaterialTooltip"
@@ -103,7 +104,7 @@ export const BlacksmithView = defineComponent({
           showBanner({
             flavor: "failure-held",
             title: "Unequipped",
-            subtitle: `${item.baseId} returned to inventory.`,
+            subtitle: `${itemDisplayName(item.baseId)} returned to inventory.`,
           })
         }
       } else {
@@ -112,7 +113,7 @@ export const BlacksmithView = defineComponent({
           showBanner({
             flavor: "success",
             title: "Equipped",
-            subtitle: `${item.baseId} now in ${item.slot} slot.`,
+            subtitle: `${itemDisplayName(item.baseId)} now in ${slotDisplayName(item.slot)} slot.`,
           })
         }
       }
@@ -286,7 +287,7 @@ export const BlacksmithView = defineComponent({
                   showBanner({
                     flavor: "success",
                     title: "Transferred",
-                    subtitle: `${item.baseId} moved to ${gameState.state.selectedHeroId}.`,
+                    subtitle: `${itemDisplayName(item.baseId)} moved to ${heroDisplayName(gameState.state.selectedHeroId)}.`,
                   })
                 }
               }}

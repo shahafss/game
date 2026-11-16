@@ -30,6 +30,8 @@ interface EndpointCase {
   authorization: string | undefined
 }
 
+// Feature 035 T015: the "register" case was removed: no caller after the unreachable register
+// form was removed (feature 035).
 const CASES: EndpointCase[] = [
   {
     name: "createGuest",
@@ -37,14 +39,6 @@ const CASES: EndpointCase[] = [
     method: "post",
     path: "/auth/guest",
     body: undefined,
-    authorization: undefined,
-  },
-  {
-    name: "register",
-    call: () => authApi.register(credentials),
-    method: "post",
-    path: "/auth/register",
-    body: credentials,
     authorization: undefined,
   },
   {

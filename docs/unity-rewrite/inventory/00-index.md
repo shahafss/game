@@ -112,7 +112,7 @@ These are the oddities that change behaviour a player can see, or the rules the 
 
     (07 #1–#5, #7)
 
-    - **Decision:** fix. Each stage card shows that stage's own best time. Note: the server stores only one best time per account today (`server/src/runs/runs.service.ts:327-329`), so this needs a server change.
+    - **Decision:** fix. Each stage card shows that stage's own best time. Note: the server stored only one best time per account (`server/src/runs/runs.service.ts:327-329`), so this needed a server change. Done in the browser game by feature 035.
 16. **Licences.** The held weapon art (`dex_*.png`) has an unknown source, and the licence for Lior's dagger icons (Twin Fang, Blade Fury) is unconfirmed. Clear both before copying them (11 #9).
     - **Decision:** the user will ask the asset owner for a licence, or switch to a different asset pack.
 17. **Tuning never finished.**

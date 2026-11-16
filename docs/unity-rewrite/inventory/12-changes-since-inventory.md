@@ -10,6 +10,19 @@ Entry numbers in the form "06 #6" point to the Oddities list of that area file.
 
 ## Entries
 
+### 035 Lobby fixes and best time per stage
+
+Affects: 07-meta-ui, 08-server-contract, 09-state-persistence.
+
+- 07 #1: each stage card shows its own best time for the selected difficulty. The player state has `bestStageTimes`, a map `stageId → { normal?, hard? }` (architecture S1), in place of the single account-wide `bestStageTimeMs`, which is gone from the server, the DTO and the client. Run end (death, surrender or victory) raises only the run's stage and difficulty entry with `withBestStageTime` (new time kept only when it is above the stored one; other stages and the other difficulty untouched). Migration `server/drizzle/0011_odd_overlord.sql` drops `best_stage_time_ms` and its check `player_states_best_stage_time_check` and adds `best_stage_times jsonb DEFAULT '{}'::jsonb NOT NULL`; there is no data step (old best times are dropped; data may be wiped). 08 behaviours 88 and the run-end formula, and the 09 state table, change accordingly. Each line that describes the old behaviour carries an inline "Changed by 035" note, or is rewritten in place: in 07 the tree lines, behaviours 25, 77, 82, 90, 102, 104, 106 and 111, the account screen lines, the stats and passive-text formula rows, the auth caller rows and oddities #1–#5 and #7; in 08 behaviours 25 and 88, the run-end formula, the `AuthAction` count, the client call table row for `register` and the sign-in switch order; in 09 the state table, snapshot and DTO lines are rewritten to `bestStageTimes`; the `gem-survivor.auth.v1` row carries a note.
+- New pure modules: `src/data/bestStageTimes.rules.ts` (`bestStageTimeFor`, `withBestStageTime`; shared with the server), `src/data/statFormat.ts` (percent display of attack speed and crit damage) and `src/data/displayNames.ts` (item, slot and hero names for texts).
+- 07 #2: the unreachable no-account parts of the Account screen (Continue as guest, Create account and its form, the expired and "not available" texts) and the Account button's cloud-off icon are removed, as in architecture 6.4 ("Not rebuilt"). The client's register path is gone too: `register` in `useAuth.ts` (with its helper `readOtherSession`), the `register` call in `src/api/auth.ts`, the "register" busy kind and the credentials form's register mode. The server's `POST /auth/register` stays. Sign out, delete and ended sessions behave as before.
+- 07 #3: the Character stats panel shows attack speed and crit damage as percentages (total 125%, parts +25%), like item tooltips and cards; skill-tree node texts do too ("+5% Atk Spd", "+10% Crit Dmg").
+- 07 #4: the delete-account question says all progress is deleted and a new guest follows.
+- 07 #5: Blacksmith banners use item display names, slot names and hero names.
+- 07 #7: the Shop says "Coming soon" with a line matching the vision (cosmetics and inventory space).
+- Rules pack: changed (new `bestStageTimes.rules.ts`, shared with the server).
+
 ### 034 Spawns and dying enemies
 
 Affects: 03-enemies, 10-performance-limits.

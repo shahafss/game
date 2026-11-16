@@ -7,6 +7,7 @@ import { BlacksmithView } from "@/components/meta/BlacksmithView"
 import { useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { usePlayerActions } from "@/composables/usePlayerActions"
+import { itemDisplayName } from "@/data/displayNames"
 import { playerMessageFor } from "@/data/playerMessages"
 import { getItemBase, listItemBases } from "@/data/items.catalog"
 import { createItem } from "@/data/itemFactory"
@@ -901,5 +902,113 @@ describe("BlacksmithView anvil notices (feature 032)", () => {
 
     expect(usePlayerActions().noticeFor("upgrade")).toBeNull()
     expect(usePlayerActions().noticeFor("enhancement")).toBeNull()
+  })
+})
+
+// Feature 035 (FR-013): banners name the item, slot and hero, never a raw id.
+describe("BlacksmithView banner texts", () => {
+  const dexSword: Item = { ...sword, id: toItemId("dex-1"), baseId: "dex_sword" }
+
+  it("says which item went into which slot", async () => {
+    seedPlayerState({ inventory: [dexSword] })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [dexSword],
+          heroEquipment: { warrior: { weapon: dexSword.id } },
+        }),
+        result: { kind: "equip" },
+      },
+    })
+    mountedWrapper = mount(BlacksmithView)
+
+    await mountedWrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.text()).toContain("Sword of Dexterity now in Weapon slot.")
+    expect(mountedWrapper.text()).not.toContain("dex_sword")
+  })
+
+  it("says which item returned to the inventory", async () => {
+    seedPlayerState({
+      inventory: [dexSword],
+      heroEquipment: { warrior: { weapon: dexSword.id } },
+    })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({ inventory: [dexSword], heroEquipment: { warrior: {} } }),
+        result: { kind: "unequip" },
+      },
+    })
+    mountedWrapper = mount(BlacksmithView)
+
+    await mountedWrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.text()).toContain("Sword of Dexterity returned to inventory.")
+    expect(mountedWrapper.text()).not.toContain("dex_sword")
+  })
+
+  it("says which item moved to which hero by name", async () => {
+    const ring: Item = {
+      ...sword,
+      id: toItemId("ring-2"),
+      baseId: "might_ring",
+      slot: "ring",
+      weaponType: undefined,
+    }
+    seedPlayerState({ inventory: [ring], heroEquipment: { mage: { ring: ring.id } } })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          inventory: [ring],
+          heroEquipment: { warrior: { ring: ring.id }, mage: {} },
+        }),
+        result: { kind: "equip" },
+      },
+    })
+    mountedWrapper = mount(BlacksmithView)
+    await mountedWrapper.get('[data-testid="tooltip-equip-first-item"]').trigger("click")
+    await flushPromises()
+
+    mountedWrapper.findComponent({ name: "TransferConfirmModalStub" }).vm.$emit("confirm")
+    await flushPromises()
+
+    expect(mountedWrapper.text()).toContain(`${itemDisplayName("might_ring")} moved to Warrior.`)
+    expect(mountedWrapper.text()).not.toContain("might_ring")
+    expect(mountedWrapper.text()).not.toContain("moved to warrior")
+  })
+
+  it("names the item in the upgrade banner", async () => {
+    const upgradedSword: Item = { ...dexSword, level: 5 }
+    seedPlayerState({
+      gold: 5000,
+      diamonds: 50,
+      materials: { scroll_low: 5 },
+      inventory: [upgradedSword],
+    })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({ inventory: [{ ...upgradedSword, level: 6 }] }),
+        result: {
+          kind: "upgrade",
+          success: true,
+          previousLevel: 5,
+          newLevel: 6,
+          leveledDown: false,
+          spent: { gold: 280, diamonds: 0, scrolls: 0, scrollMaterial: "scroll_low" },
+        },
+      },
+    })
+    mountedWrapper = mount(BlacksmithView)
+    await mountedWrapper.get('[data-testid="select-first-item"]').trigger("click")
+    await mountedWrapper.get('[data-testid="upgrade-button"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.text()).toContain("Sword of Dexterity ascended to +6.")
   })
 })

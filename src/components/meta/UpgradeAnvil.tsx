@@ -22,6 +22,7 @@ import { useGameState } from "@/composables/useGameState"
 import { useUpgrade } from "@/composables/useUpgrade"
 import type { UpgradeResult } from "@/composables/useUpgrade"
 import { usePlayerActions } from "@/composables/usePlayerActions"
+import { itemDisplayName } from "@/data/displayNames"
 import { formatItemOption } from "@/data/itemOptions.config"
 import { hasDropOptions, hasOptions } from "@/data/itemOptions.rules"
 import { scrollRankLabel, scrollRankRarity } from "@/data/materials.rules"
@@ -121,7 +122,7 @@ export const UpgradeAnvil = defineComponent({
         emit("banner", {
           flavor: "success",
           title: "Upgrade Success!",
-          subtitle: `${item.baseId} ascended to +${result.newLevel}.`,
+          subtitle: `${itemDisplayName(item.baseId)} ascended to +${result.newLevel}.`,
         })
         return
       }

@@ -3,6 +3,13 @@ import type { LookId } from "@/types/stageLooks"
 
 export type Difficulty = "normal" | "hard"
 
+/**
+ * Stage id → difficulty → best accepted stage time in ms; only positive times are stored, a
+ * missing key = no best time (feature 035). The key is a plain string because `StageId` is
+ * branded.
+ */
+export type BestStageTimes = Record<string, Partial<Record<Difficulty, number>>>
+
 export interface StageConfig {
   id: StageId
   /** 1-based position, 1..50 (feature 013). */

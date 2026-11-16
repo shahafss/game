@@ -952,8 +952,14 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
         { gold: 50, diamonds: 4, items: [{ baseId: weaponBaseId ?? "", rarity: "common" }] },
         time.clock
       )
+      // A stored best time makes the "abandon leaves best times alone" check meaningful.
+      await testApp.db
+        .update(playerStates)
+        .set({ bestStageTimes: { [STAGE_1]: { normal: 600_000 } } })
+        .where(eq(playerStates.accountId, session.accountId))
       const { runId } = await started()
       const before = await stateOf()
+      expect(before.bestStageTimes).toEqual({ [STAGE_1]: { normal: 600_000 } })
       const ledgerBefore = await ledgerOf()
       time.advanceMs(HOUR_MS)
 
@@ -963,11 +969,8 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       const after = (response.body as { state: PlayerStateDto }).state
       expect(after.activeRunRef).toBeNull()
       expect(after.version).toBe(before.version + 1)
-      expect(after).toMatchObject({
-        gold: before.gold,
-        diamonds: before.diamonds,
-        bestStageTimeMs: before.bestStageTimeMs,
-      })
+      expect(after).toMatchObject({ gold: before.gold, diamonds: before.diamonds })
+      expect(after.bestStageTimes).toEqual(before.bestStageTimes)
       expect(after.inventory).toEqual(before.inventory)
       expect(await ledgerOf()).toHaveLength(ledgerBefore.length)
       const row = await runRow(runId)

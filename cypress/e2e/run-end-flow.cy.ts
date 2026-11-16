@@ -6,7 +6,7 @@
  * `run:ended` payload, for a fresh run and for a resumed run that is surrendered.
  */
 
-import type { EndRunRequest, EndRunResponse } from "../../src/types/api"
+import type { EndRunRequest, EndRunResponse, StartRunRequest } from "../../src/types/api"
 import type { BridgeEventMap } from "../../src/types/events"
 import { getBridge } from "../support/bridge"
 import { buildSeedRunSnapshot, readActiveRunRecord } from "../support/storage"
@@ -83,14 +83,20 @@ describe("Run End Flow — surrender to lobby", () => {
   })
 
   it("the pause menu's Surrender is reported as a surrender and records the best time (feature 033)", () => {
+    cy.intercept("POST", `${API_BASE_URL}/runs`).as("startRunRequest")
     cy.intercept("POST", `${API_BASE_URL}/runs/*/end`).as("endRun")
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.playerState().then((state) => {
-      expect(state.bestStageTimeMs, "fresh guest has no best time").to.equal(0)
+      expect(state.bestStageTimes, "fresh guest has no best time").to.deep.equal({})
     })
 
     cy.startRun({ heroId: "warrior" })
+    // Feature 035: the best time belongs to the run's own stage and difficulty.
+    let startRequest: StartRunRequest
+    cy.wait("@startRunRequest").then((interception) => {
+      startRequest = interception.request.body as StartRunRequest
+    })
     cy.get('[data-testid="hud-timer"]', { timeout: RUN_ENDED_TIMEOUT_MS }).should(($timer) => {
       expect($timer.text().trim() >= MIN_STAGE_CLOCK_LABEL, "stage clock at 3 s or more").to.equal(
         true
@@ -113,9 +119,12 @@ describe("Run End Flow — surrender to lobby", () => {
       cy.get('[data-testid="run-result-return"]').click()
       cy.get('[data-testid="home-root"]').should("be.visible")
       cy.playerState().then((state) => {
-        expect(state.bestStageTimeMs, "best time like a death").to.equal(
-          response.result.stageTimeMs
-        )
+        expect(
+          state.bestStageTimes,
+          "best time like a death, on the run's stage only"
+        ).to.deep.equal({
+          [startRequest.stageId]: { [startRequest.difficulty]: response.result.stageTimeMs },
+        })
       })
     })
   })

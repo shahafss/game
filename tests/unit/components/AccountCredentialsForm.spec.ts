@@ -11,7 +11,9 @@ vi.mock("@/composables/useAuth", async () =>
 import { AccountCredentialsForm } from "@/components/meta/AccountCredentialsForm"
 import type { AuthErrorKind } from "@/types/auth"
 
-type FormMode = "upgrade" | "signin" | "register"
+// Feature 035 T015: the "register" mode cases were removed: no caller after the unreachable
+// register form was removed (feature 035).
+type FormMode = "upgrade" | "signin"
 
 let mountedWrapper: VueWrapper | null = null
 
@@ -56,56 +58,53 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe.each<FormMode>(["upgrade", "signin", "register"])(
-  "AccountCredentialsForm in %s mode",
-  (mode) => {
-    it("shows field errors and does not call the action for invalid input (FR-013)", async () => {
-      const onSubmit = vi.fn(async () => true)
-      const wrapper = mountForm({ mode, onSubmit })
+describe.each<FormMode>(["upgrade", "signin"])("AccountCredentialsForm in %s mode", (mode) => {
+  it("shows field errors and does not call the action for invalid input (FR-013)", async () => {
+    const onSubmit = vi.fn(async () => true)
+    const wrapper = mountForm({ mode, onSubmit })
 
-      await fill(wrapper, "not-an-email", "short")
-      await submit(wrapper)
+    await fill(wrapper, "not-an-email", "short")
+    await submit(wrapper)
 
-      expect(wrapper.find('[data-testid="auth-field-error-email"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="auth-field-error-password"]').exists()).toBe(true)
-      expect(onSubmit).not.toHaveBeenCalled()
-    })
+    expect(wrapper.find('[data-testid="auth-field-error-email"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="auth-field-error-password"]').exists()).toBe(true)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
 
-    it("calls the action with the raw values for valid input", async () => {
-      const onSubmit = vi.fn(async () => true)
-      const wrapper = mountForm({ mode, onSubmit })
+  it("calls the action with the raw values for valid input", async () => {
+    const onSubmit = vi.fn(async () => true)
+    const wrapper = mountForm({ mode, onSubmit })
 
-      await fill(wrapper, "New@Mail.com", "password1")
-      await submit(wrapper)
+    await fill(wrapper, "New@Mail.com", "password1")
+    await submit(wrapper)
 
-      expect(onSubmit).toHaveBeenCalledTimes(1)
-      expect(onSubmit).toHaveBeenCalledWith("New@Mail.com", "password1")
-      expect(wrapper.find('[data-testid="auth-field-error-email"]').exists()).toBe(false)
-      expect(wrapper.find('[data-testid="auth-field-error-password"]').exists()).toBe(false)
-    })
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledWith("New@Mail.com", "password1")
+    expect(wrapper.find('[data-testid="auth-field-error-email"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="auth-field-error-password"]').exists()).toBe(false)
+  })
 
-    it("disables auth-submit while busy", () => {
-      const wrapper = mountForm({ mode, busy: true })
+  it("disables auth-submit while busy", () => {
+    const wrapper = mountForm({ mode, busy: true })
 
-      expect(wrapper.get('[data-testid="auth-submit"]').attributes("disabled")).toBeDefined()
-    })
+    expect(wrapper.get('[data-testid="auth-submit"]').attributes("disabled")).toBeDefined()
+  })
 
-    it("shows the offline text immediately when opened offline (spec US3 AS4)", () => {
-      setOnline(false)
-      const wrapper = mountForm({ mode })
+  it("shows the offline text immediately when opened offline (spec US3 AS4)", () => {
+    setOnline(false)
+    const wrapper = mountForm({ mode })
 
-      expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
-        "You're offline. Connect to the internet and try again."
-      )
-    })
+    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
+      "You're offline. Connect to the internet and try again."
+    )
+  })
 
-    it("shows no error when opened online", () => {
-      const wrapper = mountForm({ mode })
+  it("shows no error when opened online", () => {
+    const wrapper = mountForm({ mode })
 
-      expect(wrapper.find('[data-testid="auth-error"]').exists()).toBe(false)
-    })
-  }
-)
+    expect(wrapper.find('[data-testid="auth-error"]').exists()).toBe(false)
+  })
+})
 
 describe("AccountCredentialsForm error handling", () => {
   it("shows the mapped text of the action error", () => {
@@ -162,7 +161,7 @@ describe("AccountCredentialsForm forgot password", () => {
     expect(wrapper.find('[data-testid="auth-password"]').exists()).toBe(true)
   })
 
-  it.each<FormMode>(["upgrade", "register"])("has no forgot link in %s mode", (mode) => {
+  it.each<FormMode>(["upgrade"])("has no forgot link in %s mode", (mode) => {
     const wrapper = mountForm({ mode })
 
     expect(wrapper.find('[data-testid="auth-forgot"]').exists()).toBe(false)

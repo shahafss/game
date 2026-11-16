@@ -226,8 +226,9 @@ describe("POST /runs/:runId/end", () => {
         loot: { items: [], gold: 0, diamonds: 0, materials: {} },
         capped: false,
       })
+      // Feature 035: only the run's stage and difficulty get a best time.
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: 300_000 } })
       expect(state).toMatchObject({
-        bestStageTimeMs: 300_000,
         gold: 100,
         heroProgression: {
           [DEFAULT_HERO_ID]: {
@@ -313,17 +314,18 @@ describe("POST /runs/:runId/end", () => {
       for (const row of rows) expect(row.passivePointsDelta).toBe(0)
     })
 
-    it("sets the best stage time to the larger of the old and the new, never lowering it", async () => {
-      await testApp.db
-        .update(playerStates)
-        .set({ bestStageTimeMs: 600_000 })
-        .where(eq(playerStates.accountId, session.accountId))
-      const run = await startRun()
+    // Feature 035 (FR-001, FR-002; contract C2): one best time per stage and difficulty, replacing
+    // the single account-wide best time these cases checked before.
+    it("keeps the stage's best time after a shorter run and raises it after a longer one", async () => {
+      const first = await startRun()
       onTime(300_000)
+      const { state } = await ended(first.runId, { outcome: "death", stageTimeMs: 300_000 })
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: 300_000 } })
 
-      const { state } = await ended(run.runId, { outcome: "death", stageTimeMs: 300_000 })
-
-      expect(state.bestStageTimeMs).toBe(600_000)
+      const shorter = await startRun()
+      onTime(120_000)
+      const { state: kept } = await ended(shorter.runId, { outcome: "death", stageTimeMs: 120_000 })
+      expect(kept.bestStageTimes).toEqual({ [STAGE_1]: { normal: 300_000 } })
 
       const longer = await startRun()
       onTime(660_000)
@@ -332,7 +334,54 @@ describe("POST /runs/:runId/end", () => {
         stageTimeMs: 660_000,
         bossesKilled: 1,
       })
-      expect(raised.bestStageTimeMs).toBe(660_000)
+      expect(raised.bestStageTimes).toEqual({ [STAGE_1]: { normal: 660_000 } })
+    })
+
+    it("never lowers a stored best time", async () => {
+      await testApp.db
+        .update(playerStates)
+        .set({ bestStageTimes: { [STAGE_1]: { normal: 600_000 } } })
+        .where(eq(playerStates.accountId, session.accountId))
+      const run = await startRun()
+      onTime(300_000)
+
+      const { state } = await ended(run.runId, { outcome: "death", stageTimeMs: 300_000 })
+
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: 600_000 } })
+    })
+
+    it("sets the hard best time of a hard run and leaves the normal one", async () => {
+      await testApp.db
+        .update(playerStates)
+        .set({ bestStageTimes: { [STAGE_1]: { normal: 600_000 } } })
+        .where(eq(playerStates.accountId, session.accountId))
+      const run = await startRun({ difficulty: "hard" })
+      onTime(180_000)
+
+      const { state } = await ended(run.runId, { outcome: "death", stageTimeMs: 180_000 })
+
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: 600_000, hard: 180_000 } })
+    })
+
+    it("sets the best time of the run's own stage and leaves other stages", async () => {
+      await setUnlocked([STAGE_1, STAGE_2])
+      await testApp.db
+        .update(playerStates)
+        .set({ bestStageTimes: { [STAGE_1]: { normal: 600_000 } } })
+        .where(eq(playerStates.accountId, session.accountId))
+      const run = await startRun({ stageId: STAGE_2 })
+      onTime(700_000)
+
+      const { state } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 700_000,
+        bossesKilled: 1,
+      })
+
+      expect(state.bestStageTimes).toEqual({
+        [STAGE_1]: { normal: 600_000 },
+        [STAGE_2]: { normal: 700_000 },
+      })
     })
 
     it("reports the hero level before and after when the XP crosses a level", async () => {
@@ -435,7 +484,9 @@ describe("POST /runs/:runId/end", () => {
         passivePointsEarned: 0,
         capped: false,
       })
-      expect(state).toMatchObject({ gold: 0, bestStageTimeMs: 0 })
+      expect(state).toMatchObject({ gold: 0 })
+      // A 0 s run never creates a best time (feature 035).
+      expect(state.bestStageTimes).toEqual({})
       expect(state.hasProgress).toBe(false)
       expect(state.activeRunRef).toBeNull()
     })
@@ -574,8 +625,8 @@ describe("POST /runs/:runId/end", () => {
       })
       // Doubled: a victory gives twice the XP of a death at the same stage time.
       expect(heroXpForRun(STAGE_LENGTH_MS, true)).toBe(2 * heroXpForRun(STAGE_LENGTH_MS, false))
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: STAGE_LENGTH_MS } })
       expect(state).toMatchObject({
-        bestStageTimeMs: STAGE_LENGTH_MS,
         gold: 25,
         unlockedStages: [STAGE_1, STAGE_2],
         selectedStageId: STAGE_2,
@@ -628,9 +679,9 @@ describe("POST /runs/:runId/end", () => {
         newlyUnlockedStageIds: [],
         capped: false,
       })
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: 240_000 } })
       expect(state).toMatchObject({
         gold: 30,
-        bestStageTimeMs: 240_000,
         unlockedStages: [STAGE_1],
         activeRunRef: null,
         hasProgress: true,
@@ -660,7 +711,7 @@ describe("POST /runs/:runId/end", () => {
 
       expect(result).toMatchObject({ outcome: "surrender", killGold: 0 })
       expect(state.hasProgress).toBe(true)
-      expect(state.bestStageTimeMs).toBe(5_000)
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: 5_000 } })
       const rows = (await ledgerOf()).filter((entry) => entry.reason !== "account_created")
       expect(rows).toHaveLength(1)
       expect(rows[0]).toMatchObject({
@@ -673,7 +724,7 @@ describe("POST /runs/:runId/end", () => {
     it("raises the best stage time, keeps a higher one, and never unlocks a stage, even late in the stage", async () => {
       await testApp.db
         .update(playerStates)
-        .set({ bestStageTimeMs: 100_000 })
+        .set({ bestStageTimes: { [STAGE_1]: { normal: 100_000 } } })
         .where(eq(playerStates.accountId, session.accountId))
       const run = await startRun()
       onTime(840_000)
@@ -684,7 +735,7 @@ describe("POST /runs/:runId/end", () => {
         bossesKilled: 2,
       })
 
-      expect(state.bestStageTimeMs).toBe(840_000)
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: 840_000 } })
       expect(state.unlockedStages).toEqual([STAGE_1])
       expect(state.heroProgression[DEFAULT_HERO_ID].highestClearedStage ?? 0).toBe(0)
 
@@ -694,7 +745,7 @@ describe("POST /runs/:runId/end", () => {
         outcome: "surrender",
         stageTimeMs: 60_000,
       })
-      expect(after.bestStageTimeMs).toBe(840_000)
+      expect(after.bestStageTimes).toEqual({ [STAGE_1]: { normal: 840_000 } })
     })
   })
 
@@ -1028,7 +1079,7 @@ describe("POST /runs/:runId/end", () => {
         capped: true,
       })
       expect(state.unlockedStages).toEqual([STAGE_1])
-      expect(state.bestStageTimeMs).toBe(STAGE_LENGTH_MS)
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: STAGE_LENGTH_MS } })
       expect(await runRow(run.runId)).toMatchObject({ status: "ended", endReason: "death" })
       expect(await flagRules()).toEqual(["victory_without_bosses"])
       expect((await flagsOf())[0].reason).toBe("end_rule")
@@ -1077,7 +1128,7 @@ describe("POST /runs/:runId/end", () => {
         heroXp: heroXpForRun(allowed, false),
         capped: true,
       })
-      expect(state.bestStageTimeMs).toBe(allowed)
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: allowed } })
       const flags = await flagsOf()
       expect(flags).toHaveLength(1)
       expect(flags[0]).toMatchObject({ reason: "duration", runId: run.runId })
@@ -1164,7 +1215,7 @@ describe("POST /runs/:runId/end", () => {
         passivePointsEarned: heroLevelFromXp(heroXpForRun(allowed, false)) - 1,
         capped: true,
       })
-      expect(state.bestStageTimeMs).toBe(allowed)
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: allowed } })
     })
 
     it("computes the kill gold cap on the cut-back stage time", async () => {
@@ -1257,7 +1308,7 @@ describe("POST /runs/:runId/end", () => {
         heroXp: heroXpForRun(STAGE_LENGTH_MS, false),
         capped: true,
       })
-      expect(state.bestStageTimeMs).toBe(STAGE_LENGTH_MS)
+      expect(state.bestStageTimes).toEqual({ [STAGE_1]: { normal: STAGE_LENGTH_MS } })
       expect(await flagsOf()).toHaveLength(0)
     })
 

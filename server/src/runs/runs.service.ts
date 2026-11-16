@@ -20,6 +20,7 @@ import type { CappedEndReport } from "./end-caps"
 import { loadoutEffects } from "./loadout-effects"
 import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
+import { withBestStageTime } from "@/data/bestStageTimes.rules"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import {
   getHeroConfig,
@@ -313,8 +314,8 @@ export class RunsService {
     }
 
     // Rewards. A death and a surrender are treated the same (kill gold, the XP of the stage time and
-    // the best stage time); only a victory unlocks stages. Passive points are not granted here: a hero
-    // gets 1 per level (feature 014).
+    // the best time of the run's stage and difficulty, feature 035); only a victory unlocks stages.
+    // Passive points are not granted here: a hero gets 1 per level (feature 014).
     const heroId = run.heroId
     const isVictory = outcome === "victory"
     const stageNumber = stageNumberOf(run.stageId)
@@ -323,7 +324,13 @@ export class RunsService {
     const heroXp = Math.round(heroXpForRun(stageTimeMs, isVictory) * xpFactor)
     const xpBefore = state.heroProgression[heroId]?.xp ?? 0
     const xpAfter = xpBefore + heroXp
-    const bestStageTimeMs = Math.max(state.bestStageTimeMs, stageTimeMs)
+    // Only this run's stage and difficulty can change, and only upward (contract C2).
+    const bestStageTimes = withBestStageTime(
+      state.bestStageTimes,
+      run.stageId,
+      run.difficulty,
+      stageTimeMs
+    )
     const levelBefore = heroLevelFromXp(xpBefore)
     const levelAfter = heroLevelFromXp(xpAfter)
     // One point per level gained (FR-011); the points themselves are derived, never stored.
@@ -365,7 +372,7 @@ export class RunsService {
     await tx
       .update(playerStates)
       .set({
-        bestStageTimeMs,
+        bestStageTimes,
         unlockedStages,
         ...(newestStage ? { selectedStageId: newestStage.id } : {}),
         ...(heroRowChanged

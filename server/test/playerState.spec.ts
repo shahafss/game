@@ -59,7 +59,6 @@ describe("PlayerStateService", () => {
       expect(row).toMatchObject({
         gold: 0,
         diamonds: 0,
-        bestStageTimeMs: 0,
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
@@ -68,6 +67,8 @@ describe("PlayerStateService", () => {
         skillTree: {},
         progressedAt: null,
       })
+      // Feature 035: a new account has no best time on any stage.
+      expect(row.bestStageTimes).toEqual({})
       expect(row.updatedAt).toEqual(START)
     })
 
@@ -128,7 +129,7 @@ describe("PlayerStateService", () => {
         gold: 0,
         diamonds: 0,
         materials: {},
-        bestStageTimeMs: 0,
+        bestStageTimes: {},
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",

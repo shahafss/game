@@ -30,9 +30,9 @@ export const formatPassiveEffect = (effect: StatBlock): string => {
   if (effect.hp) parts.push(`+${trimNumber(effect.hp)} HP`)
   if (effect.def) parts.push(`+${trimNumber(effect.def)} DEF`)
   if (effect.moveSpeed) parts.push(`+${trimNumber(effect.moveSpeed)} Speed`)
-  if (effect.attackSpeed) parts.push(`+${trimNumber(effect.attackSpeed)}× Atk Spd`)
+  if (effect.attackSpeed) parts.push(`+${trimNumber(effect.attackSpeed * 100)}% Atk Spd`)
   if (effect.critChance) parts.push(`+${trimNumber(effect.critChance * 100)}% Crit`)
-  if (effect.critDmg) parts.push(`+${trimNumber(effect.critDmg)}× Crit Dmg`)
+  if (effect.critDmg) parts.push(`+${trimNumber(effect.critDmg * 100)}% Crit Dmg`)
   if (effect.pickupRadius) parts.push(`+${trimNumber(effect.pickupRadius)} Pickup`)
   return parts.join("  ·  ")
 }

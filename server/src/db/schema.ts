@@ -24,7 +24,7 @@ import type { MaterialCounts } from "@/types/material"
 import { MATERIAL_IDS } from "@/data/materials.config"
 import type { EquipSlot, ItemOption, ItemSource, Rarity, WeaponType } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
-import type { Difficulty } from "@/types/stages"
+import type { BestStageTimes, Difficulty } from "@/types/stages"
 
 // Timestamps have no database default: services write every value from CLOCK (data-model.md).
 
@@ -160,8 +160,11 @@ export const playerStates = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     gold: integer("gold").notNull(),
     diamonds: integer("diamonds").notNull(),
-    /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
-    bestStageTimeMs: integer("best_stage_time_ms").notNull(),
+    /** Best time per stage and difficulty in ms, `{}` = none (feature 035). */
+    bestStageTimes: jsonb("best_stage_times")
+      .$type<BestStageTimes>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     selectedHeroId: text("selected_hero_id").notNull(),
     selectedStageId: text("selected_stage_id").$type<StageId>().notNull(),
     selectedDifficulty: text("selected_difficulty").$type<Difficulty>().notNull(),
@@ -182,7 +185,6 @@ export const playerStates = pgTable(
   (table) => [
     check("player_states_gold_check", sql`${table.gold} >= 0`),
     check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
-    check("player_states_best_stage_time_check", sql`${table.bestStageTimeMs} >= 0`),
     check(
       "player_states_selected_difficulty_check",
       sql`${table.selectedDifficulty} IN ('normal','hard')`

@@ -1,14 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { mount, flushPromises } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
-import { SkillTreeView } from "@/components/meta/SkillTreeView"
+import { SkillTreeView, formatPassiveEffect } from "@/components/meta/SkillTreeView"
 import { useGameState } from "@/composables/useGameState"
 import { TREE_CANVAS } from "@/data/passiveSkills.config"
 import { xpForLevel } from "@/data/heroes.config"
 import { playerMessageFor } from "@/data/playerMessages"
 import type { ApiResult } from "@/api/client"
 import type { PlayerActionResponse } from "@/types/api"
-import { buildPlayerStateDto, resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 
 // Feature 014 T010: the ranked tree. Ranking up is a server action; the button waits for the
 // server and a refusal shows its text. (Replaces the feature 007 T024 unlock cases:
@@ -89,7 +93,9 @@ describe("SkillTreeView header and canvas", () => {
     const canvas = wrapper.get('[data-testid="skill-tree-canvas"]')
     expect(TREE_CANVAS.height).toBeGreaterThan(TREE_CANVAS.width * 2)
     expect(canvas.attributes("style")).toContain(`width: ${TREE_CANVAS.width}px`)
-    expect(parseFloat((canvas.element as HTMLElement).style.height)).toBeGreaterThanOrEqual(TREE_CANVAS.height)
+    expect(parseFloat((canvas.element as HTMLElement).style.height)).toBeGreaterThanOrEqual(
+      TREE_CANVAS.height
+    )
     const buttons = wrapper.findAll('button[data-testid^="skill-node-"]')
     expect(buttons).toHaveLength(28)
     for (const button of buttons) {
@@ -186,7 +192,10 @@ describe("SkillTreeView detail and rank-up", () => {
     })
 
     answerRequest(
-      okAnswer({ heroXp: { warrior: xpForLevel(4), archer: xpForLevel(2) }, skillTree: { warrior: { vitality: 1 } } })
+      okAnswer({
+        heroXp: { warrior: xpForLevel(4), archer: xpForLevel(2) },
+        skillTree: { warrior: { vitality: 1 } },
+      })
     )
     await flushPromises()
     expect(useGameState().state.skillTree.warrior?.vitality).toBe(1)
@@ -311,5 +320,21 @@ describe("SkillTreeView fork confirmation", () => {
     await selectNode(wrapper, "vitality")
 
     expect(wrapper.find('[data-testid="skill-fork-confirm"]').exists()).toBe(false)
+  })
+})
+
+// Feature 035 (FR-010): attack speed and crit damage read as percentages on node texts.
+describe("formatPassiveEffect percent stats", () => {
+  it("writes attack speed as a percentage", () => {
+    expect(formatPassiveEffect({ attackSpeed: 0.05 })).toBe("+5% Atk Spd")
+    expect(formatPassiveEffect({ attackSpeed: 0.025 })).toBe("+2.5% Atk Spd")
+  })
+
+  it("writes crit damage as a percentage", () => {
+    expect(formatPassiveEffect({ critDmg: 0.1 })).toBe("+10% Crit Dmg")
+  })
+
+  it("keeps the other stats unchanged", () => {
+    expect(formatPassiveEffect({ atk: 2, critChance: 0.01 })).toBe("+2 ATK  ·  +1% Crit")
   })
 })
