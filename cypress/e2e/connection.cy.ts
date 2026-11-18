@@ -5,6 +5,7 @@
  */
 
 import type { RunClaim, RunClaimResponse } from "../../src/types/api"
+import type { BridgeEventMap } from "../../src/types/events"
 import { getBridge } from "../support/bridge"
 import { API_BASE_URL, waitForPlayerState } from "../support/server"
 
@@ -55,9 +56,13 @@ describe("Connection — lost during a run", () => {
     cy.newGuestSession()
   })
 
-  it("pauses the run when a claim cannot be sent and grants the queued claim once after recovery", () => {
+  // Feature 037 (FR-001, FR-003; reason: chest loot is owned on pickup): opening a chest sends no
+  // claim; each piece the hero pulls in after its 1 s rest sends one claim with its piece. Before,
+  // the opening sent one claim for the whole chest.
+  it("pauses the run when a chest piece claim cannot be sent and grants each picked piece once after recovery", () => {
     const down = { value: false }
     const claimResponses: Array<{ request: RunClaim; response: RunClaimResponse }> = []
+    const lootEvents: Array<BridgeEventMap["run:loot-collected"]> = []
     const bridgeEvents = { lost: 0, restored: 0 }
     stopServerWhile(down, "/health")
     cy.intercept("POST", `${API_BASE_URL}/runs/*/claims`, (request) => {
@@ -90,15 +95,33 @@ describe("Connection — lost during a run", () => {
       bridge.on("cmd:connection-restored", () => {
         bridgeEvents.restored += 1
       })
+      bridge.on("run:loot-collected", (payload) => lootEvents.push(payload))
       down.value = true
-      // A chest at the hero is opened at once; its claim hits the dead connection.
+      // A chest at the hero opens at once and grants nothing; after the rest the hero pulls its
+      // pieces in, and the first piece's claim hits the dead connection.
       bridge.emit("cmd:debug-spawn-loot", { kind: "chest", dx: 0, dy: 0 })
     })
+
+    const chestPieceClaims = (): RunClaim[] =>
+      lootEvents.flatMap((event) => event.claims).filter((claim) => claim.kind === "chest")
+    const pieceKey = (claim: RunClaim): string => `${claim.index}:${claim.piece}`
+    const answeredChestClaims = () =>
+      claimResponses.filter((claim) => claim.request.kind === "chest")
 
     cy.get('[data-testid="reconnecting-overlay"]', { timeout: CLAIM_WAIT_MS }).should("be.visible")
     cy.then(() => {
       expect(bridgeEvents.lost, "cmd:connection-lost events").to.equal(1)
       expect(claimResponses, "claims answered while the connection was down").to.have.length(0)
+      // Only picked pieces were reported, one claim each, every one naming its piece.
+      expect(chestPieceClaims().length, "chest pieces picked up").to.be.at.least(1)
+      lootEvents
+        .filter((event) => event.claims.some((claim) => claim.kind === "chest"))
+        .forEach((event) => {
+          expect(event.claims, "claims of one piece report").to.have.length(1)
+        })
+      chestPieceClaims().forEach((claim) => {
+        expect(Number.isInteger(claim.piece), `piece of ${JSON.stringify(claim)}`).to.equal(true)
+      })
     })
 
     cy.then(() => {
@@ -109,15 +132,27 @@ describe("Connection — lost during a run", () => {
     )
     cy.then(() => {
       expect(bridgeEvents.restored, "cmd:connection-restored events").to.equal(1)
-      const chestClaims = claimResponses.filter((claim) => claim.request.kind === "chest")
-      expect(chestClaims, "answered chest claims").to.have.length(1)
-      expect(chestClaims[0].response.repeat, "first answer to the claim").to.equal(false)
-      const grantedGold = chestClaims[0].response.gold
-      expect(grantedGold, "gold the chest granted").to.be.greaterThan(0)
-      waitForPlayerState(
-        (state) => state.gold === baseline.gold + grantedGold,
-        "the chest's gold granted exactly once"
-      )
     })
+    // Every picked piece is answered exactly once, as a first grant.
+    cy.wrap(claimResponses, { timeout: CLAIM_WAIT_MS }).should(() => {
+      expect(
+        answeredChestClaims()
+          .map((claim) => pieceKey(claim.request))
+          .sort()
+      ).to.deep.equal(chestPieceClaims().map(pieceKey).sort())
+    })
+    cy.then(() => {
+      answeredChestClaims().forEach((claim) => {
+        expect(claim.response.repeat, `first answer to piece ${pieceKey(claim.request)}`).to.equal(
+          false
+        )
+      })
+    })
+    waitForPlayerState(
+      (state) =>
+        state.gold ===
+        baseline.gold + answeredChestClaims().reduce((sum, claim) => sum + claim.response.gold, 0),
+      "the picked pieces' gold granted exactly once"
+    )
   })
 })

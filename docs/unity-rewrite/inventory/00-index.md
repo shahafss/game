@@ -68,6 +68,7 @@ These are the oddities that change behaviour a player can see, or the rules the 
    - **Decision:** fix. A resume brings the run back as it was, starting with the special skill's cooldown. Planning decides how much of the rest to save: skill cooldowns, enemy states, projectiles, the re-scaling and the drop scatter.
 8. **Loot you own but never saw.** The server grants a chest's gear when the chest opens, but the game records it only on pickup. When the 60-slot ground pool is full, kill drops are lost after their claim indices have advanced (04 #1, 04 edge cases, 10 behaviour 30).
    - **Decision:** fix both parts. What the player owns and what the game shows must match, and a drop is never lost, including when the ground is full.
+   - **Revised 2026-11-17 (feature 037):** chest loot is owned only once the hero picks it up, piece by piece; chest gold and diamonds spill as pickups too. Unpicked chest loot at a death is not owned. A drop with no room on a full ground is credited at once.
 9. **Drop design.**
    - Hard mode gives 0.659877× to 0.757762× normal's gear per kill (04 #7).
    - Kill drops ignore the hero's class, so most weapon and armor drops can't be worn by the current hero (04 #10, 11 #16).

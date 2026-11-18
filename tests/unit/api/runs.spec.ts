@@ -55,12 +55,14 @@ const CASES: EndpointCase[] = [
     path: "/runs",
     body: { requestId: "r-1", stageId: "stage_1", difficulty: "hard", dev: true },
   },
+  // Feature 037 T003: the whole claim is the body, so a chest claim's piece reaches the server.
   {
     name: "claimLoot",
-    call: () => runsApi.claimLoot(RUN_ID, { kind: "chest", index: 2, stageTimeMs: 300_000 }),
+    call: () =>
+      runsApi.claimLoot(RUN_ID, { kind: "chest", index: 2, piece: 3, stageTimeMs: 300_000 }),
     method: "post",
     path: `/runs/${RUN_ID}/claims`,
-    body: { kind: "chest", index: 2, stageTimeMs: 300_000 },
+    body: { kind: "chest", index: 2, piece: 3, stageTimeMs: 300_000 },
   },
   {
     name: "pingRun",

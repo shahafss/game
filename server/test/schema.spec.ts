@@ -238,12 +238,20 @@ describe("player-state schema invariants (feature 007)", () => {
   function insertClaim(
     runId: string,
     accountId: string,
-    overrides: { kind?: string; claimKey?: number; stageTimeMs?: number } = {}
+    overrides: { kind?: string; claimKey?: number; stageTimeMs?: number; piece?: number } = {}
   ) {
+    // Without a piece the row takes the column's default (feature 037).
+    if (overrides.piece === undefined) {
+      return testDb.db.execute(
+        sql`INSERT INTO run_claims (run_id, kind, claim_key, stage_time_ms, account_id, granted, created_at)
+            VALUES (${runId}, ${overrides.kind ?? "gear"}, ${overrides.claimKey ?? 0}, ${overrides.stageTimeMs ?? 0},
+              ${accountId}, '{"itemIds":[],"gold":0,"diamonds":0}'::jsonb, ${NOW})`
+      )
+    }
     return testDb.db.execute(
-      sql`INSERT INTO run_claims (run_id, kind, claim_key, stage_time_ms, account_id, granted, created_at)
-          VALUES (${runId}, ${overrides.kind ?? "gear"}, ${overrides.claimKey ?? 0}, ${overrides.stageTimeMs ?? 0},
-            ${accountId}, '{"itemIds":[],"gold":0,"diamonds":0}'::jsonb, ${NOW})`
+      sql`INSERT INTO run_claims (run_id, kind, claim_key, piece, stage_time_ms, account_id, granted, created_at)
+          VALUES (${runId}, ${overrides.kind ?? "gear"}, ${overrides.claimKey ?? 0}, ${overrides.piece},
+            ${overrides.stageTimeMs ?? 0}, ${accountId}, '{"itemIds":[],"gold":0,"diamonds":0}'::jsonb, ${NOW})`
     )
   }
 
@@ -525,7 +533,9 @@ describe("player-state schema invariants (feature 007)", () => {
       expect(await count("run_claims")).toBe(2)
     })
 
-    it("makes (run, kind, claim_key) unique, with its own counter per kind", async () => {
+    // Feature 037 T002 (reason: FR-007, research R3): the key gained the chest piece, so
+    // (run, kind, claim_key, piece) is unique; every other kind keeps piece 0.
+    it("makes (run, kind, claim_key, piece) unique, with its own counter per kind", async () => {
       const accountId = await insertGuest()
       const runId = await insertRun(accountId)
       await insertClaim(runId, accountId, { kind: "gear", claimKey: 0 })
@@ -537,6 +547,39 @@ describe("player-state schema invariants (feature 007)", () => {
       await insertClaim(runId, accountId, { kind: "chest", claimKey: 0 })
       await insertClaim(runId, accountId, { kind: "gear", claimKey: 1 })
       expect(await count("run_claims")).toBe(4)
+    })
+
+    it("keeps two pieces of one chest as two rows and refuses the same piece twice", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId, { kind: "chest", claimKey: 0, piece: 0 })
+      await insertClaim(runId, accountId, { kind: "chest", claimKey: 0, piece: 3 })
+      await insertClaim(runId, accountId, { kind: "miniChest", claimKey: 0, piece: 3 })
+      await expectViolation(
+        insertClaim(runId, accountId, { kind: "chest", claimKey: 0, piece: 3 }),
+        UNIQUE_VIOLATION
+      )
+      expect(await count("run_claims")).toBe(3)
+    })
+
+    it("defaults the piece to 0 (integer, not null)", async () => {
+      const accountId = await insertGuest()
+      const runId = await insertRun(accountId)
+      await insertClaim(runId, accountId, { kind: "gear", claimKey: 0 })
+      const column = await testDb.db.execute(
+        sql`SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_name = 'run_claims' AND column_name = 'piece'`
+      )
+      expect(column.rows[0]).toMatchObject({
+        data_type: "integer",
+        is_nullable: "NO",
+        column_default: "0",
+      })
+      const rows = await testDb.db.execute(sql`SELECT piece FROM run_claims`)
+      expect(rows.rows).toEqual([{ piece: 0 }])
+      await expectViolation(
+        insertClaim(runId, accountId, { kind: "gear", claimKey: 0, piece: 0 }),
+        UNIQUE_VIOLATION
+      )
     })
 
     it("is removed with its run", async () => {
@@ -667,7 +710,7 @@ describe("player-state schema invariants (feature 007)", () => {
     })
   })
 
-  describe("migration replay (features 012, 014, 015 and 035)", () => {
+  describe("migration replay (features 012, 014, 015, 035 and 037)", () => {
     const drizzleDirectory = join(__dirname, "..", "drizzle")
     // Database dumps taken right before 0004 and right before 0006, with no player data yet.
     let before0004: Blob
@@ -816,6 +859,57 @@ describe("player-state schema invariants (feature 007)", () => {
         await client.close()
       }
       // Four migrations replayed in one test: room on a loaded machine, like the hook above.
+    }, 30_000)
+
+    // Feature 037 T002 (research R3 "Migration"): no data step; a claim row written before keeps
+    // piece 0, and the key gains the piece.
+    it("0012 adds the piece to run_claims, keeps old rows at piece 0 and widens the key", async () => {
+      const client = await loadDump(before0008)
+      try {
+        for (const prefix of ["0008", "0009", "0010", "0011"]) await applyMigration(client, prefix)
+        const account = await client.query<{ id: string }>(
+          `INSERT INTO accounts (kind, created_at) VALUES ('guest', '${NOW}') RETURNING id`
+        )
+        const accountId = account.rows[0].id
+        const run = await client.query<{ id: string }>(
+          `INSERT INTO runs (account_id, status, hero_id, loadout, stage_id, difficulty, seed,
+             device_key, dev, started_at, last_activity_at)
+           VALUES ('${accountId}', 'active', 'warrior', '{}'::jsonb, 'stage_1', 'normal',
+             '00112233445566778899aabbccddeeff', '${randomUUID()}', false, '${NOW}', '${NOW}') RETURNING id`
+        )
+        const runId = run.rows[0].id
+        const insertChestClaim = (piece: number | null) =>
+          client.exec(
+            `INSERT INTO run_claims (run_id, kind, claim_key, ${piece === null ? "" : "piece, "}
+               stage_time_ms, account_id, granted, created_at)
+             VALUES ('${runId}', 'chest', 0, ${piece === null ? "" : `${piece}, `}300000,
+               '${accountId}', '{"itemIds":[],"gold":0,"diamonds":0}'::jsonb, '${NOW}')`
+          )
+        await insertChestClaim(null)
+
+        await applyMigration(client, "0012")
+
+        const rows = await client.query<{ piece: number }>(`SELECT piece FROM run_claims`)
+        expect(rows.rows).toEqual([{ piece: 0 }])
+        await insertChestClaim(1)
+        await expectViolation(insertChestClaim(1), UNIQUE_VIOLATION)
+        const key = await client.query<{ column_name: string }>(
+          `SELECT kcu.column_name FROM information_schema.table_constraints tc
+             JOIN information_schema.key_column_usage kcu
+               ON kcu.constraint_name = tc.constraint_name AND kcu.table_name = tc.table_name
+           WHERE tc.table_name = 'run_claims' AND tc.constraint_type = 'PRIMARY KEY'
+           ORDER BY kcu.ordinal_position`
+        )
+        expect(key.rows.map((row) => row.column_name)).toEqual([
+          "run_id",
+          "kind",
+          "claim_key",
+          "piece",
+        ])
+      } finally {
+        await client.close()
+      }
+      // Five migrations replayed in one test: room on a loaded machine, like the hook above.
     }, 30_000)
 
     it("writes off old balances with one materials_reset entry and starts materials empty", async () => {

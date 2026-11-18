@@ -24,15 +24,18 @@ import {
   GEAR_DROP_CHANCE_REGULAR,
   chestItems,
   chestMaterials,
+  chestPieces,
   expectedChestGear,
   gearDropChance,
   goldForKill,
   hardGearChanceFactor,
+  rollChestByIdentity,
   rollChestLoot,
   rollGearDrop,
   rollMiniChestLoot,
 } from "@/data/loot.rules"
 import type { ChestRoll } from "@/data/loot.rules"
+import type { MaterialCounts } from "@/types/material"
 import { CHEST_DROP_COUNT_ODDS } from "@/data/loot.config"
 import { gearRarityOdds, rollDropLevel, rollRarityFromOdds } from "@/data/gearRarity.rules"
 import type { GearDropSource } from "@/data/gearRarity.rules"
@@ -596,6 +599,302 @@ describe("chestItems and chestMaterials (feature 026)", () => {
     }
     expect(chestMaterials(roll)).toEqual({ scroll_highest: 1, enhancement_stone: 1 })
     expect(chestMaterials({ gold: 0, diamonds: 0, drops: [piece("dex_sword")] })).toEqual({})
+  })
+})
+
+// ─── Chest pieces and the chest roll by identity (feature 037 T001; R1, R2, FR-014, SC-005) ───
+
+describe("chestPieces (feature 037, research R1)", () => {
+  const itemOf = (baseId: string) => ({ baseId, rarity: "rare" as const, level: 1 })
+  const gear = (baseId: string) => ({ kind: "gear" as const, item: itemOf(baseId) })
+
+  it("lists the drops in roll order, then the gold, then the diamonds; a piece's number is its position", () => {
+    const roll: ChestRoll = {
+      gold: 184,
+      diamonds: 3,
+      drops: [
+        gear("plate_helm"),
+        { kind: "material", material: "scroll_medium" },
+        gear("dex_ring"),
+      ],
+    }
+
+    expect(chestPieces(roll)).toEqual([
+      { kind: "gear", item: itemOf("plate_helm") },
+      { kind: "material", material: "scroll_medium" },
+      { kind: "gear", item: itemOf("dex_ring") },
+      { kind: "gold", amount: 184 },
+      { kind: "diamonds", amount: 3 },
+    ])
+  })
+
+  it("makes every material unit its own piece (two scrolls of one rank are two pieces)", () => {
+    const roll: ChestRoll = {
+      gold: 10,
+      diamonds: 0,
+      drops: [
+        gear("dex_sword"),
+        { kind: "material", material: "scroll_low" },
+        { kind: "material", material: "scroll_low" },
+      ],
+    }
+
+    expect(chestPieces(roll).map((piece) => piece.kind)).toEqual([
+      "gear",
+      "material",
+      "material",
+      "gold",
+    ])
+  })
+
+  it("leaves out the diamonds when the chest has none, and the gold when it is 0", () => {
+    const noDiamonds: ChestRoll = { gold: 21, diamonds: 0, drops: [gear("dex_vest")] }
+    expect(chestPieces(noDiamonds)).toEqual([
+      { kind: "gear", item: itemOf("dex_vest") },
+      { kind: "gold", amount: 21 },
+    ])
+    const nothingButGear: ChestRoll = { gold: 0, diamonds: 0, drops: [gear("dex_vest")] }
+    expect(chestPieces(nothingButGear).map((piece) => piece.kind)).toEqual(["gear"])
+  })
+
+  it("holds the raw roll amounts: the gold bonus is applied by whoever grants or shows it", () => {
+    const roll: ChestRoll = { gold: 184, diamonds: 1, drops: [gear("dex_bow")] }
+    expect(chestPieces(roll).find((piece) => piece.kind === "gold")).toEqual({
+      kind: "gold",
+      amount: 184,
+    })
+  })
+
+  // Real boss and mini rolls: 1-3 drops, diamonds 0 and > 0. The pieces hold exactly what
+  // chestItems, chestMaterials, the gold and the diamonds of the same roll say.
+  it("holds exactly the roll's items, materials, gold and diamonds on seeded boss and mini rolls", () => {
+    const dropCounts = new Set<number>()
+    const diamondCases = new Set<boolean>()
+    for (const chest of CHEST_CASES) {
+      for (let index = 0; index < 400; index++) {
+        const { roll } = rollCase(chest, chestRng(SEEDS[index % SEEDS.length], index), 1, 20)
+        const pieces = chestPieces(roll)
+        dropCounts.add(roll.drops.length)
+        if (chest.kind === "mini") diamondCases.add(roll.diamonds > 0)
+
+        expect(pieces).toHaveLength(
+          roll.drops.length + (roll.gold > 0 ? 1 : 0) + (roll.diamonds > 0 ? 1 : 0)
+        )
+        const items = pieces.flatMap((piece) => (piece.kind === "gear" ? [piece.item] : []))
+        expect(items).toEqual(chestItems(roll))
+        const materials: MaterialCounts = {}
+        for (const piece of pieces) {
+          if (piece.kind === "material") {
+            materials[piece.material] = (materials[piece.material] ?? 0) + 1
+          }
+        }
+        expect(materials).toEqual(chestMaterials(roll))
+        const amountOf = (kind: "gold" | "diamonds"): number =>
+          pieces.reduce((total, piece) => total + (piece.kind === kind ? piece.amount : 0), 0)
+        expect(amountOf("gold")).toBe(roll.gold)
+        expect(amountOf("diamonds")).toBe(roll.diamonds)
+        // The drops come first, in roll order; the currencies close the list.
+        pieces.slice(0, roll.drops.length).forEach((piece, position) => {
+          expect(piece).toEqual(roll.drops[position])
+        })
+      }
+    }
+    expect([...dropCounts].sort()).toEqual([1, 2, 3])
+    expect([...diamondCases].sort()).toEqual([false, true])
+  })
+})
+
+// The server's `rollChestClaim` (`server/src/runs/claims.service.ts`, before feature 037) moved
+// here as `rollChestByIdentity`. These vectors were computed from that server function before the
+// move (20 seeds x both kinds x 3 indices, varied stage, factor and stage time) and frozen, so the
+// move kept every chest identical (FR-014, SC-005). Line: `#n kind:index sStage fFactor tTime =>
+// drops | gold | diamonds`, where n numbers the seed (`vectorSeed(n)`); a gear drop is
+// `base/rarity/level(option=value,...)`.
+const vectorSeed = (n: number): string =>
+  [1, 2, 3, 4]
+    .map((k) => (((n + 1) * 0x9e3779b1 + k * 0x85ebca6b) >>> 0).toString(16).padStart(8, "0"))
+    .join("")
+
+const VECTOR_STAGES = [1, 7, 15, 23, 30, 38, 44, 50]
+const VECTOR_FACTORS = [1, 0.3, 0.65]
+
+const encodeChestRoll = (roll: ChestRoll): string => {
+  const drops = roll.drops.map((drop) =>
+    drop.kind === "material"
+      ? drop.material
+      : `${drop.item.baseId}/${drop.item.rarity}/${drop.item.level}` +
+        (drop.item.dropOptions
+          ? `(${drop.item.dropOptions.map((option) => `${option.kind}=${option.value}`).join(",")})`
+          : "")
+  )
+  return `${drops.join(" ")} | ${roll.gold}g | ${roll.diamonds}d`
+}
+
+const ROLL_CHEST_CLAIM_VECTORS = [
+  "#0 chest:0 s1 f1 t60000 => reach_ring/common/3 | 327g | 6d",
+  "#0 chest:1 s1 f1 t97000 => plate_greaves/common/1 | 599g | 10d",
+  "#0 chest:2 s1 f1 t134000 => leather_boots/common/0 cloth_robe/common/2 enhancement_stone | 795g | 15d",
+  "#0 miniChest:0 s1 f1 t60000 => plate_cuirass/uncommon/0 dex_ring/common/1 | 21g | 0d",
+  "#0 miniChest:1 s1 f1 t97000 => leather_boots/common/0 scroll_low | 30g | 0d",
+  "#0 miniChest:2 s1 f1 t134000 => dex_vest/common/3 | 32g | 0d",
+  "#1 chest:0 s7 f0.3 t71000 => leather_gloves/uncommon/4 | 345g | 5d",
+  "#1 chest:1 s7 f0.3 t108000 => dex_staff/uncommon/1 plate_greaves/common/0 plate_gauntlets/uncommon/4 | 550g | 11d",
+  "#1 chest:2 s7 f0.3 t145000 => plate_greaves/common/0 dex_staff/common/1 | 828g | 17d",
+  "#1 miniChest:0 s7 f0.3 t71000 => might_ring/common/0 | 27g | 0d",
+  "#1 miniChest:1 s7 f0.3 t108000 => dex_bow/common/4 | 24g | 1d",
+  "#1 miniChest:2 s7 f0.3 t145000 => dex_bow/common/0 plate_helm/common/1 | 24g | 0d",
+  "#2 chest:0 s15 f0.65 t82000 => dex_ring/uncommon/4 | 341g | 5d",
+  "#2 chest:1 s15 f0.65 t119000 => vitality_amulet/rare/2 dex_vest/common/2 leather_cap/rare/3 | 586g | 12d",
+  "#2 chest:2 s15 f0.65 t156000 => leather_cap/uncommon/3 | 827g | 16d",
+  "#2 miniChest:0 s15 f0.65 t82000 => dex_ring/uncommon/1 | 28g | 0d",
+  "#2 miniChest:1 s15 f0.65 t119000 => cloth_hood/common/0 plate_gauntlets/common/0 | 32g | 0d",
+  "#2 miniChest:2 s15 f0.65 t156000 => might_ring/uncommon/0 | 26g | 0d",
+  "#3 chest:0 s23 f1 t93000 => leather_gloves/rare/2 | 330g | 5d",
+  "#3 chest:1 s23 f1 t130000 => reach_ring/uncommon/0 dex_bow/rare/1 leather_boots/common/1 | 550g | 11d",
+  "#3 chest:2 s23 f1 t167000 => vitality_amulet/rare/1 scroll_low leather_cap/uncommon/1 | 807g | 15d",
+  "#3 miniChest:0 s23 f1 t93000 => leather_boots/rare/0 scroll_low cloth_hood/rare/1 | 30g | 0d",
+  "#3 miniChest:1 s23 f1 t130000 => vitality_amulet/uncommon/0 | 29g | 0d",
+  "#3 miniChest:2 s23 f1 t167000 => plate_helm/rare/1 | 23g | 0d",
+  "#4 chest:0 s30 f0.3 t104000 => dex_staff/uncommon/0 scroll_low reach_ring/epic/1 | 312g | 7d",
+  "#4 chest:1 s30 f0.3 t141000 => dex_bow/epic/5 | 561g | 10d",
+  "#4 chest:2 s30 f0.3 t178000 => plate_greaves/rare/4 | 832g | 16d",
+  "#4 miniChest:0 s30 f0.3 t104000 => cloth_sandals/rare/0 might_ring/rare/0 | 13g | 0d",
+  "#4 miniChest:1 s30 f0.3 t141000 => vitality_amulet/rare/0 | 24g | 1d",
+  "#4 miniChest:2 s30 f0.3 t178000 => leather_boots/epic/0 | 15g | 1d",
+  "#5 chest:0 s38 f0.65 t115000 => dex_vest/rare/1 | 321g | 7d",
+  "#5 chest:1 s38 f0.65 t152000 => plate_helm/uncommon/0 scroll_low | 591g | 12d",
+  "#5 chest:2 s38 f0.65 t189000 => plate_greaves/epic/1 scroll_high | 814g | 15d",
+  "#5 miniChest:0 s38 f0.65 t115000 => might_ring/rare/1 | 16g | 0d",
+  "#5 miniChest:1 s38 f0.65 t152000 => cloth_hood/epic/0 | 31g | 0d",
+  "#5 miniChest:2 s38 f0.65 t189000 => cloth_hood/epic/3 | 32g | 0d",
+  "#6 chest:0 s44 f1 t126000 => plate_greaves/epic/0 dex_amulet/epic/1 scroll_low | 326g | 6d",
+  "#6 chest:1 s44 f1 t163000 => plate_cuirass/epic/0 dex_staff/epic/2 | 589g | 11d",
+  "#6 chest:2 s44 f1 t200000 => dex_staff/epic/1 | 830g | 15d",
+  "#6 miniChest:0 s44 f1 t126000 => cloth_hood/epic/1 | 12g | 0d",
+  "#6 miniChest:1 s44 f1 t163000 => plate_helm/uncommon/0 | 17g | 0d",
+  "#6 miniChest:2 s44 f1 t200000 => reach_ring/epic/1 scroll_medium cloth_wraps/rare/0 | 27g | 0d",
+  "#7 chest:0 s50 f0.3 t137000 => plate_greaves/epic/1(pickupRadiusPct=9) | 303g | 5d",
+  "#7 chest:1 s50 f0.3 t174000 => leather_gloves/epic/0 | 570g | 12d",
+  "#7 chest:2 s50 f0.3 t211000 => dex_amulet/legendary/4 dex_sword/epic/2 | 822g | 16d",
+  "#7 miniChest:0 s50 f0.3 t137000 => reach_ring/epic/0 | 19g | 0d",
+  "#7 miniChest:1 s50 f0.3 t174000 => dex_vest/rare/0 dex_vest/rare/0 | 26g | 0d",
+  "#7 miniChest:2 s50 f0.3 t211000 => cloth_wraps/epic/0 | 18g | 0d",
+  "#8 chest:0 s1 f0.65 t148000 => leather_cap/common/1 | 360g | 6d",
+  "#8 chest:1 s1 f0.65 t185000 => dex_sword/common/1 enhancement_stone | 600g | 11d",
+  "#8 chest:2 s1 f0.65 t222000 => plate_cuirass/uncommon/1 leather_boots/uncommon/3 dex_vest/common/1 | 814g | 16d",
+  "#8 miniChest:0 s1 f0.65 t148000 => dex_vest/uncommon/4 | 32g | 0d",
+  "#8 miniChest:1 s1 f0.65 t185000 => cloth_sandals/uncommon/0 plate_cuirass/common/2 | 31g | 1d",
+  "#8 miniChest:2 s1 f0.65 t222000 => cloth_robe/common/0 dex_ring/uncommon/0 | 22g | 1d",
+  "#9 chest:0 s7 f1 t159000 => cloth_hood/uncommon/3 plate_cuirass/common/4 | 318g | 7d",
+  "#9 chest:1 s7 f1 t196000 => cloth_hood/uncommon/1 dex_ring/common/3 | 591g | 11d",
+  "#9 chest:2 s7 f1 t233000 => plate_helm/uncommon/0 cloth_sandals/uncommon/0 dex_sword/common/3 | 786g | 15d",
+  "#9 miniChest:0 s7 f1 t159000 => reach_ring/common/1 dex_vest/uncommon/0 plate_greaves/uncommon/1 | 21g | 0d",
+  "#9 miniChest:1 s7 f1 t196000 => cloth_hood/common/1 | 20g | 0d",
+  "#9 miniChest:2 s7 f1 t233000 => cloth_sandals/uncommon/0 | 14g | 0d",
+  "#10 chest:0 s15 f0.3 t170000 => plate_greaves/rare/1 cloth_robe/uncommon/1 | 323g | 5d",
+  "#10 chest:1 s15 f0.3 t207000 => leather_boots/common/3 scroll_low | 584g | 11d",
+  "#10 chest:2 s15 f0.3 t244000 => dex_ring/common/1 | 838g | 15d",
+  "#10 miniChest:0 s15 f0.3 t170000 => cloth_sandals/rare/3 | 29g | 0d",
+  "#10 miniChest:1 s15 f0.3 t207000 => plate_gauntlets/uncommon/2 dex_staff/uncommon/1 | 26g | 0d",
+  "#10 miniChest:2 s15 f0.3 t244000 => cloth_robe/rare/0 | 30g | 1d",
+  "#11 chest:0 s23 f0.65 t181000 => vitality_amulet/rare/3 leather_gloves/rare/1 | 330g | 6d",
+  "#11 chest:1 s23 f0.65 t218000 => vitality_amulet/rare/1 cloth_sandals/common/2 | 575g | 10d",
+  "#11 chest:2 s23 f0.65 t255000 => reach_ring/rare/2 plate_greaves/uncommon/1 scroll_low | 832g | 15d",
+  "#11 miniChest:0 s23 f0.65 t181000 => plate_cuirass/rare/0 dex_bow/rare/3 purity_stone | 27g | 0d",
+  "#11 miniChest:1 s23 f0.65 t218000 => fury_amulet/rare/0 | 16g | 0d",
+  "#11 miniChest:2 s23 f0.65 t255000 => plate_greaves/rare/1 fury_amulet/rare/1 | 19g | 0d",
+  "#12 chest:0 s30 f1 t192000 => reach_ring/epic/2 | 324g | 6d",
+  "#12 chest:1 s30 f1 t229000 => cloth_hood/rare/1 plate_helm/epic/0 plate_helm/epic/0 | 558g | 12d",
+  "#12 chest:2 s30 f1 t266000 => cloth_sandals/epic/3 dex_staff/epic/2 | 807g | 15d",
+  "#12 miniChest:0 s30 f1 t192000 => leather_gloves/common/1 plate_gauntlets/epic/0 | 34g | 1d",
+  "#12 miniChest:1 s30 f1 t229000 => fury_amulet/rare/1 | 28g | 0d",
+  "#12 miniChest:2 s30 f1 t266000 => might_ring/rare/1 enhancement_stone plate_cuirass/epic/3 | 29g | 1d",
+  "#13 chest:0 s38 f0.3 t203000 => dex_staff/uncommon/1 enhancement_stone | 321g | 5d",
+  "#13 chest:1 s38 f0.3 t240000 => cloth_sandals/epic/1 | 598g | 11d",
+  "#13 chest:2 s38 f0.3 t277000 => plate_cuirass/rare/1 plate_gauntlets/rare/0 | 808g | 15d",
+  "#13 miniChest:0 s38 f0.3 t203000 => dex_bow/epic/1 | 27g | 0d",
+  "#13 miniChest:1 s38 f0.3 t240000 => cloth_sandals/epic/1 | 22g | 0d",
+  "#13 miniChest:2 s38 f0.3 t277000 => vitality_amulet/rare/3 | 19g | 1d",
+  "#14 chest:0 s44 f0.65 t214000 => plate_helm/epic/5 cloth_hood/epic/3 | 330g | 5d",
+  "#14 chest:1 s44 f0.65 t251000 => cloth_robe/rare/3(moveSpeedPct=2) leather_cap/epic/1 | 585g | 10d",
+  "#14 chest:2 s44 f0.65 t288000 => cloth_robe/epic/1 plate_cuirass/epic/2 enhancement_stone | 806g | 15d",
+  "#14 miniChest:0 s44 f0.65 t214000 => vitality_amulet/epic/4 | 33g | 0d",
+  "#14 miniChest:1 s44 f0.65 t251000 => plate_greaves/rare/1 scroll_medium dex_ring/rare/1 | 18g | 0d",
+  "#14 miniChest:2 s44 f0.65 t288000 => fury_amulet/epic/0 | 30g | 1d",
+  "#15 chest:0 s50 f1 t225000 => leather_boots/epic/1 plate_helm/rare/1 | 343g | 5d",
+  "#15 chest:1 s50 f1 t262000 => plate_helm/epic/2 | 568g | 11d",
+  "#15 chest:2 s50 f1 t299000 => dex_staff/epic/2 enhancement_stone | 786g | 16d",
+  "#15 miniChest:0 s50 f1 t225000 => fury_amulet/epic/2 | 30g | 0d",
+  "#15 miniChest:1 s50 f1 t262000 => cloth_robe/epic/0 plate_cuirass/epic/0 | 16g | 0d",
+  "#15 miniChest:2 s50 f1 t299000 => leather_gloves/epic/2 | 26g | 1d",
+  "#16 chest:0 s1 f0.3 t236000 => dex_sword/common/1 | 322g | 7d",
+  "#16 chest:1 s1 f0.3 t273000 => dex_vest/common/2 cloth_hood/common/3 | 595g | 12d",
+  "#16 chest:2 s1 f0.3 t310000 => cloth_hood/common/3 cloth_sandals/uncommon/1 cloth_robe/uncommon/3 | 813g | 16d",
+  "#16 miniChest:0 s1 f0.3 t236000 => leather_cap/uncommon/1 | 33g | 1d",
+  "#16 miniChest:1 s1 f0.3 t273000 => cloth_hood/common/1 | 25g | 0d",
+  "#16 miniChest:2 s1 f0.3 t310000 => leather_boots/common/0 | 28g | 0d",
+  "#17 chest:0 s7 f0.65 t247000 => leather_cap/uncommon/1 scroll_high plate_cuirass/uncommon/2 | 331g | 6d",
+  "#17 chest:1 s7 f0.65 t284000 => vitality_amulet/uncommon/0 dex_vest/common/1 dex_staff/uncommon/1 | 581g | 11d",
+  "#17 chest:2 s7 f0.65 t321000 => plate_cuirass/common/3 dex_vest/uncommon/2 | 809g | 15d",
+  "#17 miniChest:0 s7 f0.65 t247000 => leather_gloves/common/0 | 18g | 0d",
+  "#17 miniChest:1 s7 f0.65 t284000 => cloth_robe/common/1 leather_cap/uncommon/2 | 31g | 0d",
+  "#17 miniChest:2 s7 f0.65 t321000 => cloth_wraps/uncommon/0 cloth_sandals/common/2 | 22g | 0d",
+  "#18 chest:0 s15 f1 t258000 => dex_sword/common/1 | 348g | 7d",
+  "#18 chest:1 s15 f1 t295000 => dex_ring/rare/2 leather_cap/rare/0 | 584g | 11d",
+  "#18 chest:2 s15 f1 t332000 => reach_ring/rare/2 scroll_low | 796g | 15d",
+  "#18 miniChest:0 s15 f1 t258000 => fury_amulet/uncommon/3 | 30g | 0d",
+  "#18 miniChest:1 s15 f1 t295000 => cloth_hood/uncommon/2 | 22g | 0d",
+  "#18 miniChest:2 s15 f1 t332000 => leather_gloves/common/1 | 17g | 0d",
+  "#19 chest:0 s23 f0.3 t269000 => leather_cap/common/1 dex_staff/common/0 | 330g | 7d",
+  "#19 chest:1 s23 f0.3 t306000 => dex_ring/rare/2 | 549g | 12d",
+  "#19 chest:2 s23 f0.3 t343000 => fury_amulet/rare/0 | 807g | 17d",
+  "#19 miniChest:0 s23 f0.3 t269000 => plate_greaves/common/1 | 19g | 1d",
+  "#19 miniChest:1 s23 f0.3 t306000 => cloth_wraps/common/1 | 38g | 1d",
+  "#19 miniChest:2 s23 f0.3 t343000 => fury_amulet/rare/0 | 34g | 0d",
+]
+
+describe("rollChestByIdentity (feature 037, research R2)", () => {
+  it("equals the server's old rollChestClaim on 20 seeds x both kinds x 3 indices (fixed vectors, SC-005)", () => {
+    const lines: string[] = []
+    for (let n = 0; n < 20; n++) {
+      const seed = vectorSeed(n)
+      const stage = VECTOR_STAGES[n % VECTOR_STAGES.length]
+      const factor = VECTOR_FACTORS[n % VECTOR_FACTORS.length]
+      for (const kind of ["chest", "miniChest"] as const) {
+        for (const index of [0, 1, 2]) {
+          const stageTimeMs = 60_000 + 37_000 * index + 11_000 * n
+          const roll = rollChestByIdentity(seed, kind, index, stageTimeMs, factor, stage)
+          lines.push(
+            `#${n} ${kind}:${index} s${stage} f${factor} t${stageTimeMs} => ${encodeChestRoll(roll)}`
+          )
+        }
+      }
+    }
+
+    expect(lines).toEqual(ROLL_CHEST_CLAIM_VECTORS)
+  })
+
+  it("rolls boss index + 1's chest from the `chest:<index>` stream, at any stage time", () => {
+    const seed = SEEDS[1]
+    for (const index of [0, 1, 2, 5]) {
+      const expected = rollChestLoot(
+        index + 1,
+        createRng(deriveSeed(seed, `chest:${index}`)).next,
+        0.4,
+        30
+      )
+      expect(rollChestByIdentity(seed, "chest", index, 0, 0.4, 30)).toEqual(expected)
+      expect(rollChestByIdentity(seed, "chest", index, 777_000, 0.4, 30)).toEqual(expected)
+    }
+  })
+
+  it("rolls a mini chest from the `miniChest:<index>` stream at its own stage time", () => {
+    const seed = SEEDS[2]
+    for (const stageTimeMs of [60_000, 400_000]) {
+      expect(rollChestByIdentity(seed, "miniChest", 3, stageTimeMs, 1, 12)).toEqual(
+        rollMiniChestLoot(stageTimeMs, createRng(deriveSeed(seed, "miniChest:3")).next, 1, 12)
+      )
+    }
   })
 })
 

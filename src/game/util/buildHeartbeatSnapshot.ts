@@ -27,6 +27,10 @@ export interface HeartbeatSnapshotContext {
   difficulty: Difficulty
   elapsedTime: number
   runGold: number
+  /** Gold of the kill coin piles on the ground or flying (feature 037 Revision 2, FR-026). */
+  coinGold: number
+  /** Gold of the gold-giving kills since the last pile (feature 037 Revision 2, FR-026). */
+  purseGold: number
   currentWeaponInfo: EquippedWeaponInfo | null
 
   player: {
@@ -113,6 +117,17 @@ export interface HeartbeatSnapshotContext {
       cb: (
         material: MaterialId,
         chestIndex: number,
+        stageTimeMs: number,
+        x: number,
+        y: number
+      ) => void
+    ): void
+    /** Unpicked chest pieces, saved by identity only (feature 037). */
+    forEachAliveChestPiece(
+      cb: (
+        chestKind: ChestKind,
+        chestIndex: number,
+        piece: number,
         stageTimeMs: number,
         x: number,
         y: number
@@ -312,6 +327,9 @@ export const buildHeartbeatSnapshot = (
   ctx.gearDrops.forEachAliveSpilledMaterial((material, chestIndex, stageTimeMs, x, y) => {
     loot.push({ type: "spilledMaterial", material, chestIndex, stageTimeMs, x, y })
   })
+  ctx.gearDrops.forEachAliveChestPiece((chestKind, chestIndex, piece, stageTimeMs, x, y) => {
+    loot.push({ type: "chestPiece", chestKind, chestIndex, piece, stageTimeMs, x, y })
+  })
   ctx.bossDir.forEachAliveChest((x, y, chestIndex, stageTimeMs, chestKind) => {
     loot.push({ type: "chest", x, y, chestIndex, stageTimeMs, chestKind })
   })
@@ -328,7 +346,8 @@ export const buildHeartbeatSnapshot = (
     currentHp: ctx.player.hp,
     currentXp: ctx.levelUpDir.getCurrentXp(),
     currentLevel: ctx.levelUpDir.getCurrentLevel(),
-    collectedGold: ctx.runGold,
+    // A reload never loses kill gold: piles not yet arrived and the purse count as collected (R14).
+    collectedGold: ctx.runGold + ctx.coinGold + ctx.purseGold,
     activeUpgrades: ctx.levelUpDir.getActiveUpgradesSnapshot(),
     stageTimeMs: ctx.stageDir.stageTimeMs,
     phase:

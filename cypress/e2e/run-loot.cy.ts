@@ -5,14 +5,16 @@
  * lives on the server (feature 007): an item spawned with an explicit item is a debug drop, which
  * the server grants as a new item with its own id (`POST /dev/runs/:id/claim-debug-item`, not
  * idempotent), so the server side is matched by base and rarity. A drop spawned without an item
- * and a chest are claimed normally (`POST /runs/:id/claims`) and granted by the server from the
- * run's seed. Exactness comes from counting requests: `spyOnClaims` records every claim request
- * and response, so "granted once" means one request and the server holding what the responses
- * said, independent of natural drops.
+ * and a chest's pieces are claimed normally (`POST /runs/:id/claims`) and granted by the server
+ * from the run's seed. Feature 037: opening a chest grants nothing; each piece it spills (gear, a
+ * stone or scroll unit, the gold pile, the diamond) is claimed with its `piece` when the hero
+ * picks it up, after a 1 s rest on the ground. Exactness comes from counting requests:
+ * `spyOnClaims` records every claim request and response, so "granted once" means one request
+ * and the server holding what the responses said, independent of natural drops.
  */
 
 import type { BridgeEventMap } from "../../src/types/events"
-import type { MidRunSnapshot } from "../../src/types/save"
+import type { LootSnapshot, MidRunSnapshot } from "../../src/types/save"
 import { getBridge } from "../support/bridge"
 import { buildGearItem, buildSeedRunSnapshot, readActiveRunRecord } from "../support/storage"
 import type { DevClaimDebugItemRequest, RunClaim, RunClaimResponse } from "../../src/types/api"
@@ -84,8 +86,141 @@ const claimedItems = (spy: ClaimSpy): Item[] => {
   return [...byId.values()]
 }
 
+/** The answered claims of boss chest pieces (a dev chest is a boss chest; feature 037: one per piece). */
 const chestClaims = (spy: ClaimSpy): ClaimRecord[] =>
   spy.claims.filter((claim) => claim.request.kind === "chest")
+
+/** `index:piece` of a boss chest piece claim. */
+const pieceKey = (claim: RunClaim): string => `${claim.index}:${claim.piece}`
+
+type LootCollectedPayload = BridgeEventMap["run:loot-collected"]
+
+/** Records every `run:loot-collected` from now on. Register before the action that causes it. */
+const recordLootEvents = (): LootCollectedPayload[] => {
+  const recorded: LootCollectedPayload[] = []
+  cy.window().then((win) => {
+    getBridge(win).on("run:loot-collected", (payload) => recorded.push(payload))
+  })
+  return recorded
+}
+
+/** The boss chest piece claims the game reported (one per picked piece). */
+const reportedPieceClaims = (events: ReadonlyArray<LootCollectedPayload>): RunClaim[] =>
+  events.flatMap((event) => event.claims.filter((claim) => claim.kind === "chest"))
+
+/** The reports that carry a boss chest piece claim. */
+const pieceEvents = (events: ReadonlyArray<LootCollectedPayload>): LootCollectedPayload[] =>
+  events.filter((event) => event.claims.some((claim) => claim.kind === "chest"))
+
+// The hero's base pickup radius (a fresh warrior): a piece farther away is never pulled in while
+// the hero stands still (feature 037, research R10).
+const PICKUP_RADIUS_PX = 80
+// Heartbeats (one every 3 s) to wait for the pieces next to the hero to be pulled in.
+const SETTLE_HEARTBEATS = 4
+
+/**
+ * True when no chest and no chest piece lies within the pickup radius of the hero: every piece the
+ * standing hero can pull in was collected (a piece pushed farther away stays on the ground).
+ */
+const piecesSettled = (snapshot: MidRunSnapshot): boolean =>
+  snapshot.loot.every(
+    (entry) =>
+      (entry.type !== "chestPiece" && entry.type !== "chest") ||
+      Math.hypot(entry.x - snapshot.heroPosition.x, entry.y - snapshot.heroPosition.y) >
+        PICKUP_RADIUS_PX
+  )
+
+/** Waits (heartbeat by heartbeat, answering level-up offers) until the pieces have settled. */
+const waitForChestPiecesSettled = (attemptsLeft = SETTLE_HEARTBEATS): void => {
+  cy.answerLevelUpIfOpen()
+  cy.waitForHeartbeat()
+  cy.get<MidRunSnapshot>("@heartbeat").then((snapshot) => {
+    if (piecesSettled(snapshot)) return
+    if (attemptsLeft <= 1) throw new Error("chest pieces next to the hero were never picked up")
+    waitForChestPiecesSettled(attemptsLeft - 1)
+  })
+}
+
+/** Waits until the server answered every chest piece claim the game reported, exactly once each. */
+const waitForPieceClaimsAnswered = (spy: ClaimSpy, events: ReadonlyArray<LootCollectedPayload>) => {
+  cy.wrap(spy, { timeout: CLAIM_WAIT_MS }).should((recorded) => {
+    const reported = reportedPieceClaims(events).map(pieceKey).sort()
+    expect(reported.length, "chest pieces picked up").to.be.at.least(1)
+    expect(chestClaims(recorded).map((claim) => pieceKey(claim.request)).sort()).to.deep.equal(
+      reported
+    )
+  })
+}
+
+/** What the game-side drop pool shows of a chest piece (read through the dev bridge's game). */
+interface GroundPieceProbe {
+  alive: boolean
+  state: string
+  dropKind: string
+  dropIndex: number
+  piece: number
+  restRemainingMs: number
+  landingX: number
+  landingY: number
+  item: Item | null
+}
+interface RunSceneDropsProbe {
+  game: {
+    scene: {
+      getScene: (key: string) => { gearDrops: { drops: ReadonlyArray<GroundPieceProbe> } }
+    }
+  }
+}
+
+/** The chest pieces lying on the ground (or flying) right now, read from the running scene. */
+const chestPiecesOnGround = (win: Window): GroundPieceProbe[] =>
+  (win as unknown as { __bridge__: RunSceneDropsProbe }).__bridge__.game.scene
+    .getScene("RunScene")
+    .gearDrops.drops.filter(
+      (drop) => drop.alive && drop.dropKind === "chestPiece" && drop.state !== "collected"
+    )
+
+/** The scene's kill-coin purse: gold from kills that no pile has carried to the counter yet. */
+interface RunSceneKillPurseProbe {
+  game: { scene: { getScene: (key: string) => { killPurse: { gold: number } } } }
+}
+
+/** Gold waiting in the purse right now (not yet in a pile), read from the running scene. */
+const killPurseGold = (win: Window): number =>
+  (win as unknown as { __bridge__: RunSceneKillPurseProbe }).__bridge__.game.scene.getScene(
+    "RunScene"
+  ).killPurse.gold
+
+/** True while a piece flies out of the chest or rests after landing (it cannot be pulled yet). */
+const isBeforePull = (piece: GroundPieceProbe): boolean =>
+  piece.state === "spilling" || (piece.state === "grounded" && piece.restRemainingMs > 0)
+
+/** The pieces of the chest whose pieces are still flying or resting (a just-opened chest). */
+const piecesOfOpeningChest = (win: Window): GroundPieceProbe[] => {
+  const onGround = chestPiecesOnGround(win)
+  const waiting = onGround.find(isBeforePull)
+  return waiting === undefined
+    ? []
+    : onGround.filter((piece) => piece.dropIndex === waiting.dropIndex)
+}
+
+/**
+ * Waits until a just-opened chest's pieces lie on the ground inside their rest window (none of
+ * them pulled in yet), and yields them. Run right after the spawn: the window lasts about 1.35 s
+ * (a 350 ms flight, then a 1 s rest). Every chest spills at least 2 pieces (gear and gold).
+ */
+const waitForPiecesInRestWindow = (): Cypress.Chainable<{
+  win: Cypress.AUTWindow
+  pieces: GroundPieceProbe[]
+}> =>
+  cy
+    .window({ timeout: CLAIM_WAIT_MS })
+    .should((win) => {
+      const pieces = piecesOfOpeningChest(win)
+      expect(pieces.length, "pieces of the opened chest on the ground").to.be.at.least(2)
+      expect(pieces.every(isBeforePull), "every piece still flying or resting").to.equal(true)
+    })
+    .then((win) => ({ win, pieces: piecesOfOpeningChest(win) }))
 
 /** What the server must hold of this base and rarity: the baseline, one per debug request, plus claimed items. */
 const expectedServerCount = (
@@ -119,12 +254,6 @@ const waitForDebugRequests = (spy: ClaimSpy, count: number): void => {
   })
 }
 
-/** Waits for the chests' claims; yields nothing, read them with `chestClaims`. */
-const waitForChestClaims = (spy: ClaimSpy, count: number): void => {
-  cy.wrap(spy, { timeout: CLAIM_WAIT_MS }).should((recorded) => {
-    expect(chestClaims(recorded), "answered chest claims").to.have.length(count)
-  })
-}
 
 describe("Run loot — ledger and reload-safe grants", () => {
   beforeEach(() => {
@@ -158,30 +287,38 @@ describe("Run loot — ledger and reload-safe grants", () => {
     )
 
     // Only chests grant gold mid-run (kill gold is applied at run end), so a rise is the chest's.
-    // The chest claim grants the whole chest on opening: its gold and all of its spilled items.
+    // Feature 037 (FR-001, FR-003; reason: chest loot is owned on pickup): the opening grants
+    // nothing; each piece the hero pulls in after its 1 s rest is claimed on its own (before, one
+    // chest claim granted the whole chest when it opened). Only the pieces actually picked up are
+    // counted: one pushed outside the pickup radius stays on the ground.
+    const lootEvents = recordLootEvents()
     const before = { gold: 0 }
     const gold = { chest: 0 }
+    const pieces = { claimed: 0 }
     cy.playerState().then((state) => {
       before.gold = state.gold
     })
     cy.spawnLoot("chest", 0, 0)
-    waitForChestClaims(claimSpy, 1)
+    waitForChestPiecesSettled()
+    waitForPieceClaimsAnswered(claimSpy, lootEvents)
     cy.then(() => {
-      const [chestClaim] = chestClaims(claimSpy)
-      gold.chest = chestClaim.response.gold
-      expect(chestClaim.response.repeat, "the chest claim is the first of its kind").to.equal(false)
-      expect(chestClaim.response.items.length, "items the chest claim granted").to.be.within(
-        MIN_CHEST_ITEMS,
-        MAX_CHEST_ITEMS
-      )
-      expect(gold.chest, "gold the chest claim granted").to.be.greaterThan(0)
+      const claims = chestClaims(claimSpy)
+      pieces.claimed = claims.length
+      claims.forEach((claim) => {
+        expect(claim.response.repeat, `piece ${pieceKey(claim.request)} claimed first`).to.equal(
+          false
+        )
+      })
+      gold.chest = claims.reduce((sum, claim) => sum + claim.response.gold, 0)
       waitForPlayerState(
         (state) =>
-          state.gold === before.gold + chestClaim.response.gold &&
-          chestClaim.response.items.every((granted) =>
-            state.inventory.some((owned) => owned.id === granted.id)
+          state.gold === before.gold + gold.chest &&
+          claims.every((claim) =>
+            claim.response.items.every((granted) =>
+              state.inventory.some((owned) => owned.id === granted.id)
+            )
           ),
-        "the chest's gold and all of its items on the server"
+        "the picked pieces' gold and items on the server"
       )
     })
 
@@ -229,12 +366,14 @@ describe("Run loot — ledger and reload-safe grants", () => {
           expectedServerCount(claimSpy, baseline.inventory, ledgerItem),
       "no active run and exactly the granted ledger items"
     )
-    // Nothing was sent twice, not even on the resume.
+    // Nothing was sent twice, not even on the resume: each picked piece was claimed once.
     cy.then(() => {
       expect(claimSpy.debugRequests, "claim-debug-item requests in the whole test").to.have.length(
         1
       )
-      expect(chestClaims(claimSpy), "chest claims in the whole test").to.have.length(1)
+      const keys = chestClaims(claimSpy).map((claim) => pieceKey(claim.request))
+      expect(keys.length, "chest piece claims in the whole test").to.be.at.least(pieces.claimed)
+      expect(new Set(keys).size, "distinct chest piece claims").to.equal(keys.length)
     })
 
     // A new run starts with an empty ledger.
@@ -406,25 +545,15 @@ describe("Run loot — camera on resume", () => {
 
 describe("Run loot — pickup magnet", () => {
   const MAGNET_WAIT_MS = 2000
-  const PICKUP_RADIUS_PX = 80
   const NEAR_OFFSET_PX = 60
   const FAR_OFFSET_PX = 200
   // feature 026 (reason: "chests hold 1-3 gear pieces"): every gear piece of the developer chest
   // spills (FR-007), 1 to 3 of them
   const MIN_SPILLED_ITEMS = 1
   const MAX_SPILLED_ITEMS = 3
+  // A piece lands 40-80 px from the chest (CHEST_SPILL_MIN/MAX_DISTANCE), never inside a rock.
+  const SPILL_MAX_DISTANCE_PX = 80
   const SPILL_POSITION_TOLERANCE_PX = 1
-
-  type LootCollectedPayload = BridgeEventMap["run:loot-collected"]
-
-  /** Records every `run:loot-collected` from now on. Register before the action that causes it. */
-  const recordLootEvents = (): LootCollectedPayload[] => {
-    const recorded: LootCollectedPayload[] = []
-    cy.window().then((win) => {
-      getBridge(win).on("run:loot-collected", (payload) => recorded.push(payload))
-    })
-    return recorded
-  }
 
   const collectedIds = (events: LootCollectedPayload[]): string[] =>
     events.flatMap((event) => event.items.map((item) => item.id as string))
@@ -479,66 +608,49 @@ describe("Run loot — pickup magnet", () => {
     })
   })
 
-  it("opens a chest in range in place and spills 2-3 items around it", () => {
-    // Baseline before the chest exists: tells spilled drops apart from earlier ones.
+  // Feature 037 (FR-001, FR-002; reason: chest loot is owned on pickup): the chest opens in place
+  // and spills every piece (gear, materials, the gold pile, the diamond) around it, and nothing is
+  // granted or claimed at the opening. Before, the opening claimed and granted the whole chest.
+  it("opens a chest in range in place and spills its pieces around it, granting nothing at the opening", () => {
     cy.waitForHeartbeat()
-    const baseline: { gearIds: string[]; chestX: number; chestY: number } = {
-      gearIds: [],
-      chestX: 0,
-      chestY: 0,
-    }
+    const chestAt = { x: 0, y: 0 }
     cy.get<MidRunSnapshot>("@heartbeat").then((snapshot) => {
-      baseline.gearIds = gearIdsIn(snapshot)
-      baseline.chestX = snapshot.heroPosition.x + NEAR_OFFSET_PX
-      baseline.chestY = snapshot.heroPosition.y
+      chestAt.x = snapshot.heroPosition.x + NEAR_OFFSET_PX
+      chestAt.y = snapshot.heroPosition.y
     })
     const events = recordLootEvents()
-    const before = readBaseline()
-
-    cy.spawnLoot("chest", NEAR_OFFSET_PX, 0)
-    waitForChestClaims(claimSpy, 1)
-
-    cy.wrap(events, { timeout: MAGNET_WAIT_MS }).should((recorded) => {
-      expect(
-        recorded.some((event) => event.gold > 0),
-        "a chest run:loot-collected"
-      ).to.equal(true)
+    cy.answerLevelUpIfOpen()
+    cy.window().then((win) => {
+      getBridge(win).emit("cmd:debug-spawn-loot", { kind: "chest", dx: NEAR_OFFSET_PX, dy: 0 })
     })
-    cy.then(() => {
-      const chestEvent = events.find((event) => event.gold > 0)
-      if (chestEvent === undefined) throw new Error("chest event missing")
-      const chestEntries = chestEvent.snapshot.loot.filter((entry) => entry.type === "chest")
-      expect(chestEntries, "chest entries in the chest's snapshot").to.have.length(0)
 
-      const spilledGear = chestEvent.snapshot.loot.flatMap((entry) =>
-        entry.type === "gear" && !baseline.gearIds.includes(entry.item.id as string) ? [entry] : []
+    waitForPiecesInRestWindow().then(({ pieces }) => {
+      expect(reportedPieceClaims(events), "chest piece reports at the opening").to.have.length(0)
+      expect(chestClaims(claimSpy), "chest claims at the opening").to.have.length(0)
+      expect(
+        pieces.map((piece) => piece.piece).sort((first, second) => first - second),
+        "piece numbers"
+      ).to.deep.equal(pieces.map((_piece, position) => position))
+      const gearPieces = pieces.filter((piece) => piece.item !== null)
+      expect(gearPieces.length, "spilled gear pieces").to.be.within(
+        MIN_SPILLED_ITEMS,
+        MAX_SPILLED_ITEMS
       )
-      const spilledCount = spilledGear.length + chestEvent.items.length
-      expect(spilledCount, "spilled items").to.be.within(MIN_SPILLED_ITEMS, MAX_SPILLED_ITEMS)
-      spilledGear.forEach((entry) => {
-        const distance = Math.hypot(entry.x - baseline.chestX, entry.y - baseline.chestY)
-        expect(distance, `distance of ${entry.item.id} from the chest`).to.be.at.most(
-          PICKUP_RADIUS_PX + SPILL_POSITION_TOLERANCE_PX
+      pieces.forEach((piece) => {
+        const distance = Math.hypot(piece.landingX - chestAt.x, piece.landingY - chestAt.y)
+        expect(distance, `distance of piece ${piece.piece} from the chest`).to.be.at.most(
+          SPILL_MAX_DISTANCE_PX + SPILL_POSITION_TOLERANCE_PX
         )
       })
-
-      // The server granted the whole chest when it opened: its gold and every spilled item (the
-      // spill is visual only and is pulled to the hero without a claim of its own). Only chests
-      // grant gold mid-run, so the gold is exact.
-      const [chestClaim] = chestClaims(claimSpy)
-      expect(chestClaims(claimSpy), "chest claims").to.have.length(1)
-      expect(chestClaim.response.repeat, "the chest claim is the first of its kind").to.equal(false)
-      expect(chestClaim.response.items.length, "items the chest claim granted").to.equal(
-        spilledCount
-      )
-      waitForPlayerState(
-        (state) =>
-          state.gold === before.gold + chestEvent.gold &&
-          chestClaim.response.items.every((granted) =>
-            state.inventory.some((owned) => owned.id === granted.id)
-          ),
-        "the chest's gold and its spilled items on the server"
-      )
+    })
+    // The chest itself is gone: it opened in place.
+    cy.answerLevelUpIfOpen()
+    cy.waitForHeartbeat()
+    cy.get<MidRunSnapshot>("@heartbeat").then((snapshot) => {
+      expect(
+        snapshot.loot.filter((entry) => entry.type === "chest"),
+        "chest entries after the opening"
+      ).to.have.length(0)
     })
   })
 })
@@ -549,8 +661,6 @@ describe("Run loot — victory auto-collect", () => {
   const FAR_GEAR_DX = 400
   const FAR_GEAR_DY = 300
   const FAR_CHEST_DX = -400
-
-  type LootCollectedPayload = BridgeEventMap["run:loot-collected"]
 
   interface VictoryObservation {
     startedAt: number | null
@@ -631,22 +741,26 @@ describe("Run loot — victory auto-collect", () => {
         "wall-clock ms to run:ended"
       ).to.be.at.most(VICTORY_MAX_WALL_CLOCK_MS)
 
-      const chestEvent = observation.lootEvents.find((event) => event.gold > 0)
-      if (chestEvent === undefined) throw new Error("the chest never reported its gold")
-      const chestItemIds = [
-        ...chestEvent.snapshot.loot.flatMap((entry) =>
-          entry.type === "gear" && !baselineGearIds.includes(entry.item.id as string)
-            ? [entry.item.id as string]
-            : []
-        ),
-        ...chestEvent.items.map((item) => item.id as string),
-      ]
+      // Feature 037 (FR-005; reason: chest loot is owned on pickup): the victory opens the chest,
+      // its pieces are pulled in (or credited at the 2.5 s limit) and each is reported with its
+      // piece claim. Before, the opening reported the whole chest in one event with its gold.
+      const chestEvents = pieceEvents(observation.lootEvents)
+      expect(chestEvents.length, "reports with a chest piece").to.be.at.least(1)
+      const chestGold = chestEvents.reduce((sum, event) => sum + event.gold, 0)
+      expect(chestGold, "the chest's gold pile was credited").to.be.greaterThan(0)
+      const chestItemIds = chestEvents.flatMap((event) =>
+        event.items.map((item) => item.id as string)
+      )
+      expect(chestItemIds.length, "the chest's gear pieces").to.be.within(
+        MIN_CHEST_ITEMS,
+        MAX_CHEST_ITEMS
+      )
       const expectedIds = ["e2e-victory", ...chestItemIds]
       const rewardIds = ended.rewards.items.map((item) => item.id as string)
       expectedIds.forEach((expectedId) => {
         expect(rewardIds, `run:ended reward ids include ${expectedId}`).to.include(expectedId)
       })
-      expect(ended.rewards.currency.gold, "reward gold").to.be.at.least(chestEvent.gold)
+      expect(ended.rewards.currency.gold, "reward gold").to.be.at.least(chestGold)
 
       // A real pull credits the drop on its own; the 2.5 s cap would credit everything in one batch.
       const victoryItemReports = observation.lootEvents.filter((event) =>
@@ -665,10 +779,24 @@ describe("Run loot — victory auto-collect", () => {
       expect(claimSpy.debugRequests, "claim-debug-item requests").to.deep.equal([
         { baseId: victoryItem.baseId, rarity: victoryItem.rarity },
       ])
-      const [chestClaim] = chestClaims(claimSpy)
-      expect(chestClaims(claimSpy), "chest claims").to.have.length(1)
-      expect(chestClaim.response.repeat, "the chest claim is the first of its kind").to.equal(false)
-      expect(chestClaim.response.items.length, "items the chest claim granted").to.be.within(
+    })
+    // The pieces are claimed during the collect, right before run:ended: wait for the answers.
+    waitForPieceClaimsAnswered(claimSpy, observation.lootEvents)
+    cy.then(() => {
+      // Every piece of the chest is claimed exactly once (the victory credits every piece).
+      const claims = chestClaims(claimSpy)
+      const keys = claims.map((claim) => pieceKey(claim.request))
+      expect(keys.sort(), "chest piece claims").to.deep.equal(
+        reportedPieceClaims(observation.lootEvents).map(pieceKey).sort()
+      )
+      expect(new Set(keys).size, "distinct chest piece claims").to.equal(keys.length)
+      claims.forEach((claim) => {
+        expect(claim.response.repeat, `piece ${pieceKey(claim.request)} claimed first`).to.equal(
+          false
+        )
+      })
+      const chestGranted = claims.flatMap((claim) => claim.response.items)
+      expect(chestGranted.length, "items the chest piece claims granted").to.be.within(
         MIN_CHEST_ITEMS,
         MAX_CHEST_ITEMS
       )
@@ -679,7 +807,7 @@ describe("Run loot — victory auto-collect", () => {
             baseline.inventory.length +
               claimSpy.debugRequests.length +
               claimedItems(claimSpy).length &&
-          chestClaim.response.items.every((granted) =>
+          chestGranted.every((granted) =>
             state.inventory.some((owned) => owned.id === granted.id)
           ),
         "the run ended with the whole haul on the server"
@@ -903,7 +1031,8 @@ describe("Run loot — lists and whole-run result", () => {
 
 describe("Run loot — result with many items", () => {
   // Enough chests for 16 items (more than 15) (feature 026: a developer chest holds 1-3 gear pieces, so 16 chests give more than 15).
-  // The run's chest pool holds 10 chests at once, so they are opened in two rounds of 8.
+  // They are opened in two rounds of 8 next to the hero. Feature 037: their pieces are claimed when
+  // picked up; the victory pulls in (or credits) every piece left, so every chest is claimed.
   const CHEST_ROUND_SIZE = 8
   const CHEST_ROUNDS = 2
   const CHEST_COUNT = CHEST_ROUND_SIZE * CHEST_ROUNDS
@@ -927,9 +1056,10 @@ describe("Run loot — result with many items", () => {
       cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
 
       // The result screen shows what the server granted for the run's claims, so the items come
-      // from chests (claimed normally): they are opened in two rounds next to the hero.
-      cy.answerLevelUpIfOpen()
+      // from chests (their pieces claimed normally): they are opened in two rounds next to the
+      // hero, whose pickup radius pulls in most pieces; the victory takes the rest.
       for (let round = 1; round <= CHEST_ROUNDS; round++) {
+        cy.answerLevelUpIfOpen()
         cy.window().then((win) => {
           for (let chestIndex = 0; chestIndex < CHEST_ROUND_SIZE; chestIndex++) {
             getBridge(win).emit("cmd:debug-spawn-loot", {
@@ -939,24 +1069,32 @@ describe("Run loot — result with many items", () => {
             })
           }
         })
-        // A spawn that a pause swallowed would leave a chest claim missing and fail here, loudly.
-        waitForChestClaims(claimSpy, CHEST_ROUND_SIZE * round)
+        waitForChestPiecesSettled()
       }
+
+      cy.triggerVictory()
+
+      cy.get('[data-testid="run-result-modal"]').should("be.visible")
+      // A spawn that a pause swallowed would leave a chest without any claim and fail here, loudly.
+      cy.wrap(claimSpy, { timeout: CLAIM_WAIT_MS }).should((recorded) => {
+        const chestIndices = new Set(chestClaims(recorded).map((claim) => claim.request.index))
+        expect(chestIndices.size, "chests with a claimed piece").to.equal(CHEST_COUNT)
+      })
       cy.then(() => {
         const granted = chestClaims(claimSpy).flatMap((claim) => claim.response.items)
-        expect(granted.length, "items the chest claims granted").to.be.greaterThan(MANY_ITEMS)
+        expect(granted.length, "items the chest piece claims granted").to.be.greaterThan(
+          MANY_ITEMS
+        )
         chestClaims(claimSpy).forEach((claim) => {
-          expect(claim.response.repeat, "a chest claim made its grant before").to.equal(false)
+          expect(claim.response.repeat, "a chest piece claim made its grant before").to.equal(
+            false
+          )
         })
         waitForPlayerState(
           (state) => granted.every((item) => state.inventory.some((owned) => owned.id === item.id)),
           "every chest item on the server"
         )
       })
-
-      cy.triggerVictory()
-
-      cy.get('[data-testid="run-result-modal"]').should("be.visible")
       cy.contains("h2", "Stage Cleared")
         .should("be.visible")
         .should(($title) => {
@@ -1015,5 +1153,359 @@ describe("Run loot — scroll drop", () => {
     cy.get('[data-testid^="result-scroll-"]').should("have.length", 1).and("contain.text", "scroll ×1")
     cy.get('[data-testid="run-result-return"]').click()
     cy.get('[data-testid="home-root"]').should("be.visible")
+  })
+})
+
+// Feature 037 (T008; US1, FR-001 to FR-006, SC-001, SC-002): chest loot counts only when picked
+// up. A piece rests 1 s after it lands, then the hero standing at the chest pulls it in (research
+// R10); the tests act inside that rest window or let the pull happen, and never move the hero.
+describe("Run loot — chest pieces on pickup", () => {
+  let claimSpy: ClaimSpy
+
+  beforeEach(() => {
+    cy.newGuestSession()
+    claimSpy = spyOnClaims()
+  })
+
+  const startWarriorRun = (): void => {
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
+  }
+
+  const spawnChestAtHero = (): void => {
+    cy.answerLevelUpIfOpen()
+    cy.window().then((win) => {
+      getBridge(win).emit("cmd:debug-spawn-loot", { kind: "chest", dx: 0, dy: 0 })
+    })
+  }
+
+  it("grants nothing when a chest opens, then claims each piece once as the hero pulls it in", () => {
+    startWarriorRun()
+    const baseline = readBaseline()
+    const events = recordLootEvents()
+    const chestGearIds: string[] = []
+    spawnChestAtHero()
+
+    // Inside the rest window: the pieces lie on the ground and nothing of the chest is counted.
+    waitForPiecesInRestWindow().then(({ win, pieces }) => {
+      pieces.forEach((piece) => {
+        if (piece.item !== null) chestGearIds.push(piece.item.id as string)
+      })
+      expect(reportedPieceClaims(events), "chest piece reports at the opening").to.have.length(0)
+      expect(chestClaims(claimSpy), "chest claims at the opening").to.have.length(0)
+      const collected = readActiveRunRecord(win)?.snapshot?.collectedLoot
+      // Only chests add gold or diamonds to the run's loot mid-run (kill gold counts at the end).
+      expect(collected?.gold ?? 0, "run loot gold at the opening").to.equal(0)
+      expect(collected?.diamonds ?? 0, "run loot diamonds at the opening").to.equal(0)
+      const listedIds = (collected?.items ?? []).map((item) => item.id as string)
+      chestGearIds.forEach((gearId) => {
+        expect(listedIds, "run loot list at the opening").to.not.include(gearId)
+      })
+    })
+
+    // After the rest the hero pulls the pieces in: each adds itself and sends one claim.
+    waitForChestPiecesSettled()
+    waitForPieceClaimsAnswered(claimSpy, events)
+    cy.then(() => {
+      const reports = pieceEvents(events)
+      let gold = 0
+      let diamonds = 0
+      reports.forEach((report) => {
+        expect(report.claims, "claims of one piece report").to.have.length(1)
+        const [claim] = report.claims
+        const answer = chestClaims(claimSpy).find(
+          (candidate) => pieceKey(candidate.request) === pieceKey(claim)
+        )
+        if (answer === undefined) throw new Error(`no answer for piece ${pieceKey(claim)}`)
+        expect(answer.response.repeat, `piece ${pieceKey(claim)} claimed first`).to.equal(false)
+        // What the game showed and counted is what the server granted (gold with the bonus).
+        expect(report.gold, `gold of piece ${pieceKey(claim)}`).to.equal(answer.response.gold)
+        expect(report.diamonds, `diamonds of piece ${pieceKey(claim)}`).to.equal(
+          answer.response.diamonds
+        )
+        expect(report.materials ?? {}, `materials of piece ${pieceKey(claim)}`).to.deep.equal(
+          answer.response.materials
+        )
+        expect(
+          report.items.map((item) => `${item.baseId}:${item.rarity}:${item.level}`),
+          `items of piece ${pieceKey(claim)}`
+        ).to.deep.equal(
+          answer.response.items.map((item) => `${item.baseId}:${item.rarity}:${item.level}`)
+        )
+        gold += report.gold
+        diamonds += report.diamonds
+      })
+      // The run's own list holds exactly the picked pieces (the last report's snapshot counts all).
+      const lastReport = reports[reports.length - 1]
+      expect(lastReport.snapshot.collectedLoot?.gold ?? 0, "run loot gold").to.equal(gold)
+      expect(lastReport.snapshot.collectedLoot?.diamonds ?? 0, "run loot diamonds").to.equal(
+        diamonds
+      )
+      const pickedGearIds = reports.flatMap((report) =>
+        report.items.map((item) => item.id as string)
+      )
+      const listedIds = (lastReport.snapshot.collectedLoot?.items ?? []).map(
+        (item) => item.id as string
+      )
+      pickedGearIds.forEach((gearId) => {
+        expect(listedIds.filter((listed) => listed === gearId), `${gearId} listed once`).to.have.length(1)
+        expect(chestGearIds, "a picked gear piece came from the chest").to.include(gearId)
+      })
+      waitForPlayerState(
+        (state) =>
+          state.gold === baseline.gold + gold &&
+          chestClaims(claimSpy).every((claim) =>
+            claim.response.items.every((granted) =>
+              state.inventory.some((owned) => owned.id === granted.id)
+            )
+          ),
+        "the picked pieces on the server"
+      )
+    })
+  })
+
+  it("loses the pieces still on the ground when the hero dies in their rest window (FR-004)", () => {
+    startWarriorRun()
+    const events = recordLootEvents()
+    const chestGearIds: string[] = []
+    let ended: Promise<BridgeEventMap["run:ended"]>
+    cy.window().then((win) => {
+      ended = new Promise((resolve) => {
+        getBridge(win).once("run:ended", resolve)
+      })
+    })
+    spawnChestAtHero()
+
+    waitForPiecesInRestWindow().then(({ win, pieces }) => {
+      pieces.forEach((piece) => {
+        if (piece.item !== null) chestGearIds.push(piece.item.id as string)
+      })
+      getBridge(win).emit("cmd:debug-kill-hero", {})
+    })
+    cy.then(() =>
+      cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
+        timeout: RUN_ENDED_TIMEOUT_MS,
+      })
+    ).then((payload) => {
+      expect(payload.outcome, "run:ended outcome").to.equal("death")
+      expect(reportedPieceClaims(events), "chest piece reports").to.have.length(0)
+      // Nothing of the chest is in the result: no chest gold or diamonds, none of its gear.
+      expect(
+        (payload.rewards.currency.gold ?? 0) - payload.killGold,
+        "chest gold in the result"
+      ).to.equal(0)
+      expect(payload.rewards.currency.diamonds ?? 0, "diamonds in the result").to.equal(0)
+      const rewardIds = payload.rewards.items.map((item) => item.id as string)
+      chestGearIds.forEach((gearId) => {
+        expect(rewardIds, "result items").to.not.include(gearId)
+      })
+    })
+    cy.get('[data-testid="run-result-modal"]').should("be.visible")
+    // The run is over on the server and no piece of the chest was ever claimed.
+    waitForPlayerState((state) => state.activeRunRef === null, "the run ended on the server")
+    cy.then(() => {
+      expect(chestClaims(claimSpy), "chest piece claims").to.have.length(0)
+    })
+  })
+
+  it("restores a saved run's chest pieces on the ground and counts each picked piece once (FR-006)", () => {
+    const HERO = { x: 400, y: 300 }
+    const PIECE_OFFSET_PX = 30
+    const PIECE_SPACING_PX = 15
+    const savedPieces: LootSnapshot[] = [0, 1].map((piece) => ({
+      type: "chestPiece",
+      chestKind: "boss",
+      chestIndex: 0,
+      piece,
+      stageTimeMs: 0,
+      x: HERO.x + PIECE_OFFSET_PX + piece * PIECE_SPACING_PX,
+      y: HERO.y,
+    }))
+    seedResumableRun(buildSeedRunSnapshot({ heroPosition: HERO, loot: savedPieces }))
+    cy.visit("/")
+    cy.get('[data-testid="resume-run-modal"]').should("be.visible")
+    // None of the saved pieces is in the Resume dialog's list: they were never picked up.
+    cy.get('[data-testid="resume-run-modal"] [data-item-id]').should("have.length", 0)
+
+    const events = recordLootEvents()
+    const first: { snapshot: MidRunSnapshot | null } = { snapshot: null }
+    cy.window().then((win) => {
+      const stop = getBridge(win).on("run:heartbeat", ({ snapshot }) => {
+        if (first.snapshot === null) first.snapshot = snapshot
+        stop()
+      })
+    })
+    cy.get('[data-testid="resume-run-confirm"]').click()
+    cy.wrap(first, { timeout: HEARTBEAT_WAIT_MS })
+      .its("snapshot")
+      .should("not.equal", null)
+      .then((snapshotRaw) => {
+        const snapshot = snapshotRaw as unknown as MidRunSnapshot
+        // The pieces are back on the ground (and nothing of them counted yet).
+        const restored = snapshot.loot.flatMap((entry) =>
+          entry.type === "chestPiece" ? [entry.piece] : []
+        )
+        expect(restored.sort(), "restored chest pieces").to.deep.equal([0, 1])
+        expect(snapshot.collectedLoot?.gold ?? 0, "run loot gold after the resume").to.equal(0)
+      })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // FR-023: touch damage would end the run
+
+    // The hero stands next to them: a restored piece does not rest, so it is pulled in at once.
+    waitForChestPiecesSettled()
+    waitForPieceClaimsAnswered(claimSpy, events)
+    const picked: { gearIds: string[] } = { gearIds: [] }
+    cy.then(() => {
+      const keys = chestClaims(claimSpy).map((claim) => pieceKey(claim.request))
+      expect(new Set(keys).size, "each piece claimed once").to.equal(keys.length)
+      keys.forEach((key) => expect(["0:0", "0:1"], "a saved piece").to.include(key))
+      chestClaims(claimSpy).forEach((claim) => {
+        expect(claim.response.repeat, `piece ${pieceKey(claim.request)} claimed first`).to.equal(
+          false
+        )
+      })
+      picked.gearIds = pieceEvents(events).flatMap((event) =>
+        event.items.map((item) => item.id as string)
+      )
+    })
+
+    // The pause list holds each picked gear piece exactly once.
+    cy.answerLevelUpIfOpen()
+    cy.window().then((win) => {
+      getBridge(win).emit("cmd:pause", {})
+    })
+    cy.get('[data-testid="run-items-list"]').should("be.visible")
+    cy.then(() => {
+      picked.gearIds.forEach((gearId) => {
+        cy.get(`[data-testid="run-items-list"] [data-item-id="${gearId}"]`).should(
+          "have.length",
+          1
+        )
+      })
+    })
+    waitForPlayerState(
+      (state) =>
+        chestClaims(claimSpy).every((claim) =>
+          claim.response.items.every((granted) =>
+            state.inventory.filter((owned) => owned.id === granted.id).length === 1
+          )
+        ),
+      "each picked piece once on the server"
+    )
+  })
+})
+
+// Feature 037 Revision 2 T022 (FR-021, FR-022, FR-024; research R12–R14): kill gold waits in the
+// purse and reaches the counter only when its coin pile does, on every tenth gold-giving kill, after
+// a 1 s rest and a short flight. A death drops the purse (and any pile still out). Coins in flight
+// at a death and the full coin pool are covered by the unit tests (KillCoinSystem, RunScene).
+describe("Run loot — kill coins", () => {
+  type RunCounters = BridgeEventMap["run:run-counters"]
+
+  // Ten gold-giving kills make a pile (KILL_COIN_PILE_EVERY).
+  const PILE_EVERY_KILLS = 10
+  // How often the waits below look at the recorded events (answering level-up offers in between).
+  const COUNTERS_POLL_MS = 250
+  // Ten grunts from the edge reach the hero and die (about 2.5 s of game time per grunt at 00:00),
+  // plus the stage's own grunts; at x1 this took about 50 s, so the specs run the game at x2.
+  const KILLS_WAIT_MS = 60000
+  // The pile rests 1 s (game time) where the tenth grunt died next to the hero, then flies in.
+  const COIN_ARRIVAL_WAIT_MS = 4000
+  // The game runs at x2 (dev speed). The counters keep their 100 ms on the frame time, so the
+  // pile's rest (500 ms of frame time at x2) still outlasts the counters' wait plus one frame
+  // (Phaser caps a frame at 200 ms): the tenth kill is always reported before its pile arrives.
+  const GAME_SPEED = 2
+
+  beforeEach(() => {
+    cy.newGuestSession()
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.startRun({ heroId: "warrior" })
+  })
+
+  /**
+   * Only grunts from now on (so every kill gives gold and counts toward a pile), and ten at once.
+   * One synchronous step after any open offer is answered: the scene ignores the override and the
+   * spawn while paused.
+   */
+  const spawnTenGrunts = (): void => {
+    cy.answerLevelUpIfOpen()
+    cy.window().then((win) => {
+      const bridge = getBridge(win)
+      bridge.emit("cmd:debug-invulnerable", {}) // touch damage would end the run
+      bridge.emit("cmd:debug-set-speed", { speed: GAME_SPEED })
+      bridge.emit("cmd:debug-feature-override", { archetype: "grunt" })
+      bridge.emit("cmd:debug-spawn-type", { archetype: "grunt", count: 10 })
+    })
+  }
+
+  /**
+   * Polls until `isDone()` holds, answering level-up offers in between (an open offer pauses the
+   * run, the coins and the counters). Fails after `waitMs` of polling.
+   */
+  const waitUntil = (isDone: () => boolean, description: string, waitMs: number): void => {
+    cy.answerLevelUpIfOpen()
+    cy.then(() => {
+      if (isDone()) return
+      if (waitMs <= 0) throw new Error(`timed out waiting for ${description}`)
+      cy.wait(COUNTERS_POLL_MS)
+      waitUntil(isDone, description, waitMs - COUNTERS_POLL_MS)
+    })
+  }
+
+  it("leaves the gold counter at 0 for the tenth kill, then raises it when the pile arrives", () => {
+    const counters: RunCounters[] = []
+    cy.window().then((win) => {
+      getBridge(win).on("run:run-counters", (payload) => counters.push(payload))
+    })
+    spawnTenGrunts()
+
+    // The tenth gold-giving kill drops the pile: the kills move, the counted gold stays at 0.
+    const pileKill = (payload: RunCounters): boolean =>
+      payload.kills >= PILE_EVERY_KILLS && payload.killGold === 0
+    waitUntil(() => counters.some(pileKill), "ten kills with no gold counted", KILLS_WAIT_MS)
+    // After its rest the pile reaches the hero and the counter rises.
+    const arrivedAfterPile = (): boolean => {
+      const pileAt = counters.findIndex(pileKill)
+      return counters.slice(pileAt + 1).some((payload) => payload.killGold > 0)
+    }
+    waitUntil(arrivedAfterPile, "the coin pile to reach the hero", COIN_ARRIVAL_WAIT_MS)
+  })
+
+  it("counts none of the purse when the hero dies before the tenth kill (FR-024)", () => {
+    const death: {
+      trigger: RunCounters | null
+      purseGold: number
+      ended: BridgeEventMap["run:ended"] | null
+    } = { trigger: null, purseGold: 0, ended: null }
+    cy.window().then((win) => {
+      const bridge = getBridge(win)
+      // Synchronous, in the frame that counted the kill: the purse holds that kill's gold, no pile
+      // has dropped, and nothing has reached the counter.
+      bridge.on("run:run-counters", (payload) => {
+        if (death.trigger !== null) return
+        if (payload.kills < 1 || payload.kills >= PILE_EVERY_KILLS) return
+        death.trigger = payload
+        // Recorded before the kill, so the test proves there was unpiled gold to leave out.
+        death.purseGold = killPurseGold(win)
+        bridge.emit("cmd:debug-kill-hero", {})
+      })
+      bridge.once("run:ended", (payload) => {
+        death.ended = payload
+      })
+    })
+    spawnTenGrunts()
+
+    waitUntil(() => death.ended !== null, "the run to end", KILLS_WAIT_MS)
+    cy.then(() => {
+      const { trigger, ended, purseGold } = death
+      if (trigger === null || ended === null) throw new Error("the death was not recorded")
+      expect(purseGold, "gold in the purse when the hero died").to.be.greaterThan(0)
+      expect(trigger.killGold, "gold counted when the hero died").to.equal(0)
+      expect(ended.outcome, "run:ended outcome").to.equal("death")
+      expect(ended.killGold, "kill gold reported at the death").to.equal(0)
+    })
+    cy.get('[data-testid="run-result-modal"]').should("be.visible")
   })
 })

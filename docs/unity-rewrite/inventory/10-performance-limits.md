@@ -134,11 +134,12 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
     |---|---|---|---|---|---|
     | Enemies (`EnemyPool`, regular + elites + splitter copies) | 3,000 | 128 | +32 | spawn skipped (see 27) | src/game/scenes/RunScene.ts:474-481, src/data/crowd.config.ts:6-19 |
     | XP gems (`XpGemPool` via `XpSystem`) | 6,000 | 256 | +32 | XP granted at once (see 29) | src/game/scenes/RunScene.ts:568-574, src/game/systems/XpSystem.ts:62-73 |
+    | Kill coin piles (`KillCoinPool` via `KillCoinSystem`; **added by 037 Revision 2**) | 48 (`KILL_COIN_POOL_CAP`) | 48 (`KILL_COIN_POOL_INITIAL`) | none | the pile's gold is counted at once (no pickup line); it takes none of the 60 ground places | src/data/killCoins.rules.ts, src/game/pools/KillCoinPool.ts, src/game/systems/KillCoinSystem.ts |
     | Projectiles (`ProjectilePool`: hero shots, active-skill shots, Arrow Storm arrows) | 3,000 | 128 | +32 | that shot is not fired | src/game/scenes/RunScene.ts:482, src/game/systems/attacks/ProjectileAttack.ts:193-194, src/game/systems/actives/activeHelpers.ts:76-77, src/game/systems/skills/ArrowStorm.ts:252-253 |
-    | Gear / stone / scroll / spilled drops (`GearDropSystem`) | 60 | 60 | none | drop not spawned (see 30) | src/game/systems/GearDropSystem.ts:36, 176-180 |
+    | Gear / stone / scroll / chest-piece drops (`GearDropSystem`) | 60 | 60 | none | **Changed by 037:** the drop is credited at once with a pickup line (see 30); before 037 it was not spawned | src/game/systems/GearDropSystem.ts:40, 194-198 |
     | Corpses (`CorpsePool`, view-only death clips; added by 034) | 1,024 | 32 | +32 | the oldest corpse is restarted | src/game/pools/CorpsePool.ts:99-110, src/data/crowd.config.ts:24-28, src/game/scenes/RunScene.ts:487 |
-    | Bosses (`BossDirector`) | 5 | 5 | none | boss not spawned | src/game/systems/BossDirector.ts:61, 112-117, 194-195 |
-    | Boss / mini-boss chests | 20 | 20 | none | chest not dropped | src/game/systems/BossDirector.ts:62, 119, 155-156, 345-346, 488-489 |
+    | Bosses (`BossDirector`) | 5 | 5 | none | boss not spawned | src/game/systems/BossDirector.ts:57, 112-116, 191-192 |
+    | Boss / mini-boss chests | 20 | 20 | none | chest not dropped | src/game/systems/BossDirector.ts:58, 116, 152-153, 342-343, 456-457 |
     | Shieldbearer arcs (`ShieldArcPool`, free stack) | 300 | 300 | none | shieldbearer has no arc (visual only) | src/game/pools/ShieldArcPool.ts:34-57, src/data/enemyTypes.config.ts:42 |
     | Shaman bolts (`EnemyBoltSystem`, typed arrays + images) | 200 | 200 | none | shot skipped (timer already reset) | src/data/enemyTypes.config.ts:19, src/game/systems/EnemyBoltSystem.ts:37-58, src/game/scenes/RunScene.ts:1570 |
     | Bomber blast rings (`FlashPool`) | 16 | 16 | none | picture skipped | src/data/enemyTypes.config.ts:43, src/game/systems/EnemyAbilitySystem.ts:69-82 |
@@ -173,7 +174,7 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
 25. Anything applied to every pooled item reaches items built later: the enemy factory sets the
     current hit listener and shield-arc pool and adds the sprite to the physics group; the
     projectile factory adds to its group; the boss factory sets the hit listener.
-    — src/game/pools/EnemyPool.ts:65-87, src/game/pools/ProjectilePool.ts:34-43, src/game/systems/BossDirector.ts:108-117
+    — src/game/pools/EnemyPool.ts:65-87, src/game/pools/ProjectilePool.ts:34-43, src/game/systems/BossDirector.ts:107-116
 26. Lazily built pools stay built for the rest of the run (Meteor, Typhoon, Divine Halo); a new run
     rebuilds every pool from scratch because the whole scene is recreated. — src/game/systems/actives/Fireball.ts:327-329, src/game/systems/actives/WindBoomerang.ts:186-187
 
@@ -196,15 +197,8 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
     to the level-up director at once instead (no gem drawn). Gems have no physics body (plain
     sprites moved by hand). — src/data/crowd.config.ts:9, src/game/systems/XpSystem.ts:58-73,
     src/game/entities/XpGem.ts:65-84
-30. Ground drop cap: 60 drops (gear, stone, Purity Stone, scroll, chest spill, debug). A full pool:
-    a regular kill's gear, stone, Purity and scroll drops all still consume their drop index (the
-    `next…DropIndex++` is evaluated as the argument, before `spawnDrop` calls `acquire`) and are
-    lost; only the DEV hooks differ (`spawnNextRegularDropAt` increments before `acquire`,
-    `spawnNextStoneDropAt` / `spawnNextScrollDropAt` only after a successful one); a chest
-    item spill returns false and the chest report lists the item in `items` instead (granted with
-    the chest claim, not shown); a chest material spill is just not shown (the report grants it
-    anyway). Pointer: 04-loot-items. — src/game/systems/GearDropSystem.ts:277-319, 473-532,
-    570-586, 663-664, 748-749, src/game/systems/BossDirector.ts:447-483
+30. Ground drop cap: 60 drops (gear, stone, Purity Stone, scroll, chest piece, display, debug). **Changed by 037:** a regular kill rolls all four draws (gear chance, stone, Purity Stone, scroll) and takes every drop index first; a drop the full pool refuses is credited at once (ledger and claim at its in-order index, `direct: true`) and the HUD shows a pickup line, so nothing is lost. A chest piece the pool refuses is credited at once the same way. The DEV hooks (`spawnNextRegularDropAt`, `spawnNextStoneDropAt`, `spawnNextScrollDropAt`) advance their counter before placing and credit directly. The chest pool (20) is unchanged (a run cannot have 20 unopened chests). Pointer: 04-loot-items.
+    Before 037: the drops were lost after their indices advanced; a chest item went into the report's `items` and a chest material was not shown. — src/game/systems/GearDropSystem.ts:296-333, 497-540, 561-580, 705-750, 764-806, src/game/systems/BossDirector.ts:415-455, 485-492
 31. Splitter: a killed splitter pays nothing itself; its split goes to a queue of 256. A full queue
     drops the split (its XP and gold are lost). Each queued split spawns 3 copies on the next
     ability update; a copy that does not fit in the enemy pool is skipped.
@@ -420,9 +414,9 @@ a fixed cap whose numbers live in `src/data/`. The iPhone was the profiling targ
 | Built per growth | `max(1, min(growthChunk, capacity − size))` | items | src/game/pools/ObjectPool.ts:92 |
 | Most growths per run | `⌈(capacity − initial) / 32⌉` = 90 enemies, 180 gems, 90 projectiles | growths | derived from the two rows above |
 | `POOL_WARN_SHARE` | 0.9; threshold `floor(capacity × 0.9)` = 2,700 / 5,400 / 2,700 / 54 (drops) / 4 (bosses) / 18 (chests) | share | src/game/pools/ObjectPool.ts:18, 47 |
-| `GEAR_DROP_POOL_CAPACITY` | 60 | drops | src/game/systems/GearDropSystem.ts:36 |
-| `BOSS_POOL_CAPACITY` | 5 | bosses | src/game/systems/BossDirector.ts:61 |
-| `CHEST_POOL_CAPACITY` | 20 | chests | src/game/systems/BossDirector.ts:62 |
+| `GEAR_DROP_POOL_CAPACITY` | 60 | drops | src/game/systems/GearDropSystem.ts:40 |
+| `BOSS_POOL_CAPACITY` | 5 | bosses | src/game/systems/BossDirector.ts:57 |
+| `CHEST_POOL_CAPACITY` | 20 | chests | src/game/systems/BossDirector.ts:58 |
 | `SHIELD_ARC_POOL_SIZE` | 300 | images | src/data/enemyTypes.config.ts:42 |
 | `ENEMY_BOLT_POOL_SIZE` | 200 | bolts | src/data/enemyTypes.config.ts:19 |
 | `BLAST_RING_POOL_SIZE` / `BLOCK_SPARK_POOL_SIZE` | 16 / 16 | images | src/data/enemyTypes.config.ts:43-44 |
@@ -652,7 +646,7 @@ ran out, before release). — src/game/pools/EnemyPool.ts:79-102, src/game/pools
    claimed (pointer 04-loot-items / 08-server-contract).~~ Wrong for real play: those three are
    DEV hooks; the kill path `tryDropFromEnemy` increments all four indices before `spawnDrop`'s
    `acquire()`, so a full pool skips (never claims) the index of every kind alike; only the DEV
-   hooks are asymmetric. — src/game/systems/GearDropSystem.ts:277-319, 473-532, 748-749
+   hooks are asymmetric. — src/game/systems/GearDropSystem.ts:296-333, 497-540, 764-806
 6. **No device-pixel-ratio handling.** The canvas is rendered at CSS pixel size (1/3 of native per
    axis on a 3× iPhone) and nothing sets a camera zoom, so the world area a player sees depends on
    the device's CSS viewport. Unclear whether this is a deliberate performance choice.

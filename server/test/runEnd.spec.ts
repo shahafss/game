@@ -12,9 +12,10 @@ import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { DEFAULT_HERO_ID, heroLevelFromXp, heroXpForRun, xpForLevel } from "@/data/heroes.config"
 import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
-import { goldForKill } from "@/data/loot.rules"
+import { chestPieces, goldForKill, rollChestByIdentity } from "@/data/loot.rules"
+import { addMaterials } from "@/data/materials.rules"
 import { MAX_STAGE_TIME_MS, maxFallbackGold, maxKillGold, maxStageTimeFor } from "@/data/runLimits"
-import { STAGE_LENGTH_MS } from "@/data/stages.config"
+import { STAGE_LENGTH_MS, stageNumberOf } from "@/data/stages.config"
 import type {
   ApiErrorBody,
   EndRunResponse,
@@ -173,6 +174,49 @@ describe("POST /runs/:runId/end", () => {
   const runRow = async (runId: string) => {
     const [row] = await testApp.db.select().from(runs).where(eq(runs.id, runId))
     return row
+  }
+
+  /** How many pieces the run's chest holds, from its stored seed, stage and factor (feature 037). */
+  const pieceCountOf = async (
+    runId: string,
+    chest: { kind: "chest" | "miniChest"; index: number; stageTimeMs: number }
+  ): Promise<number> => {
+    const row = await runRow(runId)
+    return chestPieces(
+      rollChestByIdentity(
+        row.seed,
+        chest.kind,
+        chest.index,
+        chest.stageTimeMs,
+        row.materialFactor,
+        stageNumberOf(row.stageId)
+      )
+    ).length
+  }
+
+  /**
+   * Claims the given pieces of a chest (all of them by default) and adds the grants up (feature
+   * 037 T002, reason: FR-007, a chest is granted piece by piece).
+   */
+  const claimChest = async (
+    runId: string,
+    chest: { kind: "chest" | "miniChest"; index: number; stageTimeMs: number },
+    pieces?: number[]
+  ): Promise<RunClaimResponse> => {
+    const count = await pieceCountOf(runId, chest)
+    const wanted = pieces ?? Array.from({ length: count }, (_unused, piece) => piece)
+    const bodies: RunClaimResponse[] = []
+    for (const piece of wanted) bodies.push(await claim(runId, { ...chest, piece }))
+    return {
+      items: bodies.flatMap((body) => body.items),
+      gold: bodies.reduce((total, body) => total + body.gold, 0),
+      diamonds: bodies.reduce((total, body) => total + body.diamonds, 0),
+      materials: bodies.reduce<RunClaimResponse["materials"]>(
+        (total, body) => addMaterials(total, body.materials),
+        {}
+      ),
+      repeat: bodies.every((body) => body.repeat),
+    }
   }
 
   const ledgerOf = (who: TestSession = session) =>
@@ -754,7 +798,8 @@ describe("POST /runs/:runId/end", () => {
       const run = await startRun()
       onTime(600_000)
       const gear = await claim(run.runId, { kind: "gear", index: 0, stageTimeMs: 120_000 })
-      const chest = await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      // Feature 037 (reason: FR-007): the chest is claimed piece by piece; the result sums them.
+      const chest = await claimChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
       const before = await stateOf()
 
       const { result, state } = await ended(run.runId, {
@@ -778,7 +823,11 @@ describe("POST /runs/:runId/end", () => {
     it("totals a mini-boss chest with the others in the result", async () => {
       const run = await startRun()
       onTime(300_000)
-      const mini = await claim(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 60_000 })
+      const mini = await claimChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 60_000,
+      })
 
       const { result } = await ended(run.runId, {
         outcome: "death",
@@ -791,11 +840,38 @@ describe("POST /runs/:runId/end", () => {
       expect(result.loot.items.map((item) => item.id)).toEqual(mini.items.map((item) => item.id))
     })
 
+    // Feature 037 T002 (FR-003, FR-004, FR-007): the result sums the chest pieces that were
+    // claimed, one row each; a piece never picked up (never claimed) is not in it.
+    it("totals the claimed pieces of a chest and leaves out the pieces never claimed", async () => {
+      const run = await startRun()
+      onTime(300_000)
+      const chest = { kind: "chest", index: 0, stageTimeMs: 300_000 } as const
+      const count = await pieceCountOf(run.runId, chest)
+      // A boss chest's last two pieces are its gold and its diamonds; the first is gear.
+      const picked = await claimChest(run.runId, chest, [0, count - 2])
+
+      const { result } = await ended(run.runId, {
+        outcome: "death",
+        stageTimeMs: 300_000,
+        bossesKilled: 1,
+      })
+
+      expect(picked.items).toHaveLength(1)
+      expect(picked.gold).toBeGreaterThan(0)
+      expect(picked.diamonds).toBe(0)
+      expect(result.loot.items.map((item) => item.id)).toEqual(picked.items.map((item) => item.id))
+      expect(result.loot.gold).toBe(picked.gold)
+      expect(result.loot.diamonds).toBe(0)
+      expect(
+        await testApp.db.select().from(runClaims).where(eq(runClaims.runId, run.runId))
+      ).toHaveLength(2)
+    })
+
     // Feature 012 T005 (research R14): the result sums `granted.materials` over the run's claims.
     it("totals the materials of the run's claims in the result", async () => {
       const run = await startRun()
       onTime(300_000)
-      await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      await claimChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
       // Two chest claims with scrolls are written directly: stage 1 has only one chest at 5:00.
       const claimRowBase = {
         runId: run.runId,
@@ -890,7 +966,7 @@ describe("POST /runs/:runId/end", () => {
     it("flags claims made at a stage time above the accepted one, and takes nothing back", async () => {
       const run = await startRun()
       onTime(300_000)
-      const chest = await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const chest = await claimChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
       const { result } = await ended(run.runId, { outcome: "death", stageTimeMs: 240_000 })
 

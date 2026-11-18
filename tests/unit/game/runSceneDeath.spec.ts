@@ -7,6 +7,7 @@ import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
 import type { PauseReasons } from "@/game/systems/PauseReasons"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { createTouchWindowState } from "@/game/util/touchDamage"
+import type { KillCoinPurse } from "@/data/killCoins.rules"
 import { BOW_KICK_TIMING, DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import {
@@ -81,6 +82,15 @@ type DeathProbe = {
   activeSkills: { update: Stub; clear: Stub }
   skillChests: { update: Stub; clear: Stub } // feature 028
   xpSystem: { update: Stub }
+  // Feature 037 Revision 2: kill coin piles alive at the end and the unpiled kill gold.
+  killCoins: {
+    update: Stub
+    countAlive: Stub
+    aliveTotal: Stub
+    creditAllNow: Stub
+    releaseAll: Stub
+  }
+  killPurse: KillCoinPurse
   gearDrops: { update: Stub }
   stageDir: { stageTimeMs: number; bossesKilled: number; stop: Stub; update: Stub }
   physics: { world: { pause: Stub } }
@@ -156,6 +166,15 @@ const buildProbe = (hp = 100): DeathProbe => {
     activeSkills: { update: vi.fn(), clear: vi.fn() },
     skillChests: { update: vi.fn(), clear: vi.fn() },
     xpSystem: { update: vi.fn() },
+    // Two piles worth 40 gold on the ground or flying, and 30 gold of four kills not piled yet.
+    killCoins: {
+      update: vi.fn(),
+      countAlive: vi.fn(() => 2),
+      aliveTotal: vi.fn(() => 40),
+      creditAllNow: vi.fn(),
+      releaseAll: vi.fn(),
+    },
+    killPurse: { gold: 30, kills: 4 },
     gearDrops: { update: vi.fn() },
     stageDir: { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn(), update: vi.fn() },
     physics: { world: { pause: vi.fn() } },
@@ -183,6 +202,7 @@ const systemTicks = (scene: DeathProbe): Stub[] => [
   scene.activeSkills.update,
   scene.skillChests.update,
   scene.xpSystem.update,
+  scene.killCoins.update, // feature 037 Revision 2: no coin arrives while the hero dies
   scene.gearDrops.update,
   scene.bossDir.update,
   scene.stageDir.update,
@@ -898,5 +918,24 @@ describe("RunScene ground tooltip wiring (feature 025)", () => {
     scene.pauseReasons.set("player")
 
     expect(scene.canClickGroundDrop()).toBe(false)
+  })
+})
+
+// Feature 037 Revision 2 T018 (FR-024): a death or a surrender counts only the kill gold that reached
+// the hero. Coins on the ground or flying and the unpiled kill gold are not counted.
+describe("RunScene death and surrender with kill coins (feature 037 Revision 2)", () => {
+  it.each([
+    ["death", (probe: DeathProbe) => probe.endRun("death", true)],
+    ["surrender", (probe: DeathProbe) => probe.endRun("surrender")],
+  ])("a %s reports killGold = runGold with matching rewards", (_name, end) => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(0)
+
+    end(scene)
+
+    const payload = endedSpy.mock.calls[0][0]
+    expect(payload.killGold).toBe(12)
+    expect(payload.rewards.currency.gold).toBe(12)
+    expect(scene.killCoins.creditAllNow).not.toHaveBeenCalled()
   })
 })

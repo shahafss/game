@@ -412,8 +412,9 @@ Caps, kept from the browser game unless marked:
 | Corpses (new) | 4,096 | The oldest corpse is removed early. Reaching this needs more than 4,000 kills inside one second. |
 | XP gems | 6,000 | The XP is granted at once. |
 | Projectiles | 3,000 | The shot is not fired. |
-| Ground drops | 60 (a data value) | **Changed (#8):** the drop goes straight to the bag (section 4.6). |
-| Chests on the ground | 20 | **Changed (#8):** the chest opens at once into the bag. |
+| Ground drops | 60 (a data value) | **Changed (#8, feature 037):** a drop with no room is credited at once (ledger and claim) and a pickup line names it (section 4.6). |
+| Kill coin piles (new, feature 037 Revision 2) | 48, all built at run start | The pile's gold is counted at once; no pickup line. Coins take none of the 60 ground places. |
+| Chests on the ground | 20 | Unchanged (feature 037, user decision 2026-11-17): a run has at most 3 boss chests and about 10 to 14 mini-boss chests, so 20 unopened chests cannot happen. |
 | Bolts, shield arcs, split queue, effect pools | As in brief 10 | As today. |
 
 Note on a full enemy pool: the settled decision says "no enemy is skipped, it waits for room", while the code drops the
@@ -442,9 +443,12 @@ These are ports of the rules in briefs 03 and 04. Points where the Unity version
 - **Spawn draws** follow the recorded order exactly (brief 03); the `spawn` stream's state is part of the save.
 - **Spawns always land inside the map (#13):** edge and ring spawns keep today's 48 px inset from the world's edge. The same clamp is added to the three places that lack it: rush lines, swarms, and the push that keeps a spawn 220 px from the hero. The server does not run these shapes.
 - **Boss start and kill sequences** as recorded. Bosses stay as they are: straight chase, no obstacle collision.
-- **Loot (#8):**
-  - Chest gear is written to the run's loot ledger when the chest opens, which is when the server grants it. The pieces that spill on the ground are a picture of loot the player already owns; picking them up changes nothing but the picture.
-  - When the ground is full, a kill drop is credited to the ledger and claimed immediately, and the HUD shows a small pickup line for it. Its claim index is used in order, so the server sees nothing unusual.
+- **Loot (#8), as built by feature 037 in the browser game:**
+  - **Chest loot is owned when the hero picks it up, piece by piece.** Opening a chest grants and records nothing; it spills every piece on the ground: each gear piece, each stone or scroll unit, one gold pile and one diamond pile (when the chest has diamonds). A pickup writes that piece to the run's loot ledger and claims it; the server grants that piece only. Unpicked chest loot at a death or surrender is not owned; the victory collection credits it like other drops. This reverses the earlier plan ("written to the ledger when the chest opens").
+  - **A chest's pieces are one ordered list shared by the game and the server** (`chestPieces`, and `rollChestByIdentity` re-rolls a chest from its run seed, kind, index, stage time, the material factor and the stage number): drops in roll order, then gold, then diamonds; a piece's number is its position (0..15). The claim names it.
+  - **A drop with no room on a full ground is credited at once** (ledger and claim) and a pickup line names it (about 2 s, at most 4 lines). A kill takes all its drop indices before placing or crediting anything, so the claim order is the same whether or not the ground has room, and the server sees nothing unusual. Chest pieces refused by the full ground are credited the same way. The chest pool (20) stays as it is.
+  - **A resume restores unpicked chest pieces as real pickups**, rebuilt from the saved identity (chest, piece, position) with the same re-roll.
+  - **Kill gold arrives as coins (Revision 2 of feature 037):** a kill's gold (same amount) goes to a purse; every 10th gold-giving kill (a kill with gold 0 does not count) and every boss kill empties the purse into one coin pile at the kill (a mini-boss counts as a regular kill). The pile rests 1 s of game time, then homes to the hero at 420 px/s from any distance (no pickup radius, no claim, no tooltip), and the run's counted gold rises when it arrives. Piles live in their own pool of 48, all built at run start, never grown; they take none of the 60 ground places and are plain sprites with no glow. A full coin pool counts the gold at once with no pickup line. No random draw, so streams and indices are unchanged. A death or surrender reports only arrived gold (purse and piles are lost); a victory credits every pile and the purse exactly once, early finish included; a save counts piles and purse as collected gold and a resume starts with none. The server is unchanged: `killGold` is still reported once at the end and capped. The rules (`killCoins.rules.ts`: purse, pile every 10th kill, constants) port as plain C#.
   - So the pause menu's list, the result screen and the server always agree.
 - **Loot rules stay class-blind and hard mode keeps its factor (#9).**
 - **Victory collect** as today, on raw run time with the 2.5 s limit.
@@ -957,8 +961,8 @@ additive, so the browser game keeps working.
 | S8 | Admin panel as its own web page | When the browser game retires | Until then it stays where it is. |
 | S9 | (Only if answer 5 becomes B) store and return the run save | — | Section 4.8. |
 
-Not needed: any server change for decisions #3 (the client stores the loadout from the start answer), #5, #7, #8 (claims are unchanged), #12 (the server's level cap already assumes XP
-carries over) and #13. Decision #4's server change (a surrender counts like a death) is done by browser feature 033.
+Not needed: any server change for decisions #3 (the client stores the loadout from the start answer), #5, #7, #12 (the server's level cap already assumes XP
+carries over) and #13. Decision #4's server change (a surrender counts like a death) is done by browser feature 033. Decision #8's server change (a chest claim names one piece, `run_claims` keyed by piece) is done by browser feature 037; the Unity client sends the same claims.
 
 ---
 

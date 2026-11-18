@@ -59,7 +59,10 @@ export interface BridgeEventMap {
     /** The coming boss during playing and bossWarning (1..3), the current one in bossFight. */
     bossIndex: number
   }
-  /** Kills and kill gold of the run; at most every 100 ms, and only when a value changed. */
+  /**
+   * Kills and counted kill gold of the run; at most every 100 ms, and only when a value changed.
+   * Kill gold counts when its coin pile reaches the hero, not at the kill (feature 037 Revision 2).
+   */
   "run:run-counters": { kills: number; killGold: number }
   "run:combat-stats": { fps: number; enemyCount: number; projectileCount: number }
   /**
@@ -143,7 +146,9 @@ export interface BridgeEventMap {
     /**
      * Gold from enemy kills this run (incl. a resumed snapshot's collectedGold). Applied by Vue
      * at run end; chest and drop gold were already granted mid-run via run:loot-collected, so
-     * rewards.currency.gold is display-only.
+     * rewards.currency.gold is display-only. Only counted kill gold: piles that reached the hero
+     * (a victory also counts the rest); at a death or surrender, piles on the ground or flying and
+     * the gold of kills since the last pile are not counted (feature 037 Revision 2, FR-024).
      */
     killGold: number
     /**
@@ -179,18 +184,22 @@ export interface BridgeEventMap {
    */
   "run:special-cooldown": { remainingMs: number; cooldownMs: number }
   /**
-   * Loot just collected mid-run (a gear drop picked up, a chest opened, a chest spill picked up,
-   * or a victory force-credit).
-   * `claims` names what the server must be asked to grant: one claim for a gear or elite drop,
-   * one for a whole chest when it opens, none for a chest spill (its chest claim covered it).
-   * `items` is the display copy: the spilled item of a spill pickup, or the items the full drop
-   * pool refused when a chest opened. `snapshot` is taken AFTER the scene applied this
-   * collection, so `snapshot.collectedLoot` includes it and `snapshot.loot` no longer holds the
-   * collected drop or opened chest. `debugItems` is set only in DEV, for debug-spawned loot.
+   * Loot just collected mid-run (a ground drop or a chest piece picked up, or a victory
+   * force-credit).
+   * `claims` names what the server must be asked to grant: one claim per gear, stone, Purity
+   * Stone or scroll drop, and one per chest piece. A chest opening emits nothing; a chest piece
+   * pickup emits one claim with its `piece` and its content (feature 037): the item in `items`,
+   * the material in `materials`, or the amount in `gold` or `diamonds`. `items` is the display
+   * copy of the collected items. `snapshot` is taken AFTER the scene applied this collection, so
+   * `snapshot.collectedLoot` includes it and `snapshot.loot` no longer holds the collected drop.
+   * `debugItems` is set only in DEV, for debug-spawned loot. `direct` (feature 037) is set only
+   * when the game credited loot that had no room on the ground (a kill drop or a chest piece on a
+   * full ground): credited without a ground pickup, so Vue names it with a pickup line. Never set by
+   * a ground pickup or the victory force-credit.
    * Invariants: (I1) the Vue sync applies the grant and stores `snapshot` as the active run in one
    * synchronous handler, so the in-memory copy never shows the grant without the run that counts
-   * it; (I2) spilled chest items that did not fit in the drop pool are in `items` of the same
-   * event; (I3) never emitted before run:started or after run:ended for the same run.
+   * it; (I2) every claim is reported once, with the content it names; (I3) never emitted before
+   * run:started or after run:ended for the same run.
    */
   "run:loot-collected": {
     claims: RunClaim[]
@@ -201,6 +210,8 @@ export interface BridgeEventMap {
     materials?: MaterialCounts
     snapshot: MidRunSnapshot
     debugItems?: DevClaimDebugItemRequest[]
+    /** Credited without a ground pickup because the ground was full (feature 037). */
+    direct?: true
   }
   "cmd:pause": Record<string, never>
   "cmd:resume": Record<string, never>

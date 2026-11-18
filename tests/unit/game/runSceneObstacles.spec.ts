@@ -82,12 +82,14 @@ const createWiringProbe = (field: ObstacleField | null) => {
     bossDir: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
     gearDrops: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
     skillChests: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 028
+    killCoins: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 037 Revision 2
     arena: { setObstacleLink: vi.fn() },
   }) as Record<string, unknown> & {
     xpSystem: DropStub
     bossDir: DropStub
     gearDrops: DropStub
     skillChests: DropStub
+    killCoins: DropStub
     arena: { setObstacleLink: ReturnType<typeof vi.fn> }
     specialSkills: { setObstacles: ReturnType<typeof vi.fn> }
     events: { on: ReturnType<typeof vi.fn>; off: ReturnType<typeof vi.fn> }
@@ -156,7 +158,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     arenaLink,
   })
 
-  it("gives the XP, boss and gear systems the field", () => {
+  it("gives the XP, boss, gear and kill coin systems the field", () => {
     const field = fieldAt(100, 0)
     const probe = createWiringProbe(field)
 
@@ -166,6 +168,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.setObstacles).toHaveBeenCalledWith(field)
     expect(probe.gearDrops.setObstacles).toHaveBeenCalledWith(field)
     expect(probe.skillChests.setObstacles).toHaveBeenCalledWith(field)
+    expect(probe.killCoins.setObstacles).toHaveBeenCalledWith(field)
   })
 
   it("gives the arena the stage look's link and a callback that moves the loot", () => {
@@ -189,6 +192,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.gearDrops.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.skillChests.resolveObstacles).toHaveBeenCalledTimes(1)
+    expect(probe.killCoins.resolveObstacles).toHaveBeenCalledTimes(1)
   })
 
   it("gives null to everything with a null field or no stage look", () => {
@@ -202,6 +206,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.setObstacles).toHaveBeenCalledWith(null)
     expect(probe.gearDrops.setObstacles).toHaveBeenCalledWith(null)
     expect(probe.skillChests.setObstacles).toHaveBeenCalledWith(null)
+    expect(probe.killCoins.setObstacles).toHaveBeenCalledWith(null)
   })
 
   it("sets the link and the drops' field back to null on shutdown", () => {
@@ -217,6 +222,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.setObstacles).toHaveBeenLastCalledWith(null)
     expect(probe.gearDrops.setObstacles).toHaveBeenLastCalledWith(null)
     expect(probe.skillChests.setObstacles).toHaveBeenLastCalledWith(null)
+    expect(probe.killCoins.setObstacles).toHaveBeenLastCalledWith(null)
   })
 
   it("pushLootOutOfObstacles asks each drop system to resolve its drops", () => {
@@ -228,6 +234,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.gearDrops.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.skillChests.resolveObstacles).toHaveBeenCalledTimes(1)
+    expect(probe.killCoins.resolveObstacles).toHaveBeenCalledTimes(1)
   })
 
   it("wires the field and the link in create() before it calls beginRun()", () => {
@@ -426,6 +433,7 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     activeSkills: { update: vi.fn(), clear: vi.fn() },
     skillChests: { update: vi.fn() },
     xpSystem: { update: vi.fn() },
+    killCoins: { update: vi.fn() }, // feature 037 Revision 2
     gearDrops: { update: vi.fn() },
     stageDir: { update: vi.fn(), stageTimeMs: 0 },
     lightning: null,
@@ -516,6 +524,9 @@ const createBeginRunProbe = (field: ObstacleField | null, resume: object | null)
     stageLook: field === null ? null : { obstacles: field },
     runRandom: { streams: { combat: () => 0.5 } },
     xpSystem: { spawnGem: vi.fn() },
+    // Feature 037 Revision 2: a purse left from before the resume, and the run's coin piles.
+    killPurse: { gold: 30, kills: 4 },
+    killCoins: { spawn: vi.fn(), countAlive: vi.fn(() => 0) },
     gearDrops: {},
     bossDir: {},
     enemies: {},
@@ -630,6 +641,20 @@ describe("RunScene.beginRun with obstacles (feature 021)", () => {
     expect(centerOn).toHaveBeenCalledWith(-300, 200)
   })
 
+  // Feature 037 Revision 2 T019 (research R14; FR-026): the saved collectedGold already holds the
+  // coin piles and the purse of the saved run, so a resume restores it as counted gold, with an
+  // empty purse and no coin pile (nothing is counted twice).
+  it("restores collectedGold as runGold, with an empty purse and no coin pile", () => {
+    const { probe, sceneStub } = createBeginRunProbe(null, resumeSnapshot({ collectedGold: 250 }))
+
+    runBeginRun(probe, sceneStub)
+
+    expect(probe.runGold).toBe(250)
+    expect(probe.killPurse).toEqual({ gold: 0, kills: 0 })
+    const killCoins = probe.killCoins as { spawn: ReturnType<typeof vi.fn> }
+    expect(killCoins.spawn).not.toHaveBeenCalled()
+  })
+
   it("keeps the saved position with no field", () => {
     const { probe, sceneStub, container } = createBeginRunProbe(
       null,
@@ -667,6 +692,7 @@ describe("RunScene.beginRun with obstacles (feature 021)", () => {
       },
       gearDrops: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
       skillChests: { setObstacles: vi.fn(), resolveObstacles: vi.fn(), restore: vi.fn() },
+      killCoins: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 037 Revision 2
       specialSkills: { setObstacles: vi.fn(), emitCooldownNow: vi.fn() },
       events: { on: vi.fn(), off: vi.fn() },
       unsubs: [] as Array<() => void>,

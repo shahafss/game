@@ -27,6 +27,14 @@ import type { GlowFilterStub, SceneStub, createSpriteStub } from "../../helpers/
 
 const BASE_SCALE = LOOT_DISPLAY_PX / LOOT_TEXTURE_PX
 const GEAR_IDENTITY: GearDropIdentity = { dropKind: "gear", dropIndex: 3, stageTimeMs: 100 }
+// Feature 037: piece 2 of mini chest 1.
+const CHEST_PIECE_IDENTITY: GearDropIdentity = {
+  dropKind: "chestPiece",
+  dropIndex: 1,
+  chestKind: "mini",
+  piece: 2,
+  stageTimeMs: 1,
+}
 
 const makeItem = (baseId: string, rarity: Rarity, level = 0): Item =>
   createItem({ id: toItemId(nanoid(10)), baseId, rarity, level })
@@ -126,11 +134,13 @@ describe("GearDrop spawn", () => {
     expect(sprite.setFrame).toHaveBeenLastCalledWith("fallback")
   })
 
+  // Feature 037: the visual-only `chestSpill` kind is gone; a drop with nothing to show is still
+  // possible in principle, so the chest piece kind stands in for it here.
   it("shows the fallback frame, with no glow, for a reused drop spawned with no item and no material", () => {
     const { drop, sprite, glow } = makeDrop()
     drop.spawn(0, 0, makeItem("plate_helm", "legendary"), GEAR_IDENTITY, null)
     drop.reset()
-    drop.spawn(0, 0, null, { dropKind: "chestSpill", dropIndex: 1, stageTimeMs: 1 }, null)
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null)
     expect(sprite.frameName).toBe("fallback")
     expect(glow.active).toBe(false)
   })
@@ -139,7 +149,7 @@ describe("GearDrop spawn", () => {
     const { drop } = makeDrop()
     drop.spawn(0, 0, makeItem("plate_helm", "legendary"), GEAR_IDENTITY, null)
     drop.reset()
-    drop.spawn(0, 0, null, { dropKind: "chestSpill", dropIndex: 1, stageTimeMs: 1 }, null)
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null)
     expect(drop.art).toEqual({ kind: "item", baseId: "", rarity: "common", level: 0 })
     expect(drop.hasArt).toBe(false)
   })
@@ -162,7 +172,7 @@ describe("GearDrop spawn", () => {
     expect(drop.art).toBe(firstArt)
     expect(drop.art).toMatchObject({ rarity: "rare", level: 1 })
     drop.reset()
-    drop.spawn(0, 0, null, { dropKind: "chestSpill", dropIndex: 1, stageTimeMs: 1 }, null)
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null)
     expect(drop.art).toBe(firstArt)
     expect(drop.art).toMatchObject({ baseId: "", level: 0 })
   })
@@ -247,6 +257,102 @@ describe("GearDrop spawn", () => {
       drop.spawn(0, 0, null, identityOf(material), material)
       check({ kind: "material", material })
     }
+  })
+})
+
+// Feature 037 (T004; research R4, data-model "GearDrop"): a chest piece holds exactly one of an
+// item, a material or a currency (gold or diamonds with an amount), and carries its chest kind
+// and piece.
+describe("GearDrop chest pieces and currency (feature 037)", () => {
+  it("holds a gold pile: no item, no material, the currency and its amount", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "gold", 184)
+    expect(drop.item).toBeNull()
+    expect(drop.material).toBeNull()
+    expect(drop.currency).toBe("gold")
+    expect(drop.amount).toBe(184)
+  })
+
+  it("holds a diamond with its amount", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "diamonds", 3)
+    expect(drop.currency).toBe("diamonds")
+    expect(drop.amount).toBe(3)
+  })
+
+  it("shows a gold pile with its frame, gold glow and art, and a diamond likewise (feature 037 T011)", () => {
+    const { drop, sprite, glow } = makeDrop()
+    drop.spawn(0, 0, makeItem("plate_helm", "legendary"), GEAR_IDENTITY, null)
+    drop.reset()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "gold", 184)
+    expect(drop.hasArt).toBe(true)
+    expect(drop.art).toEqual({ kind: "currency", currency: "gold", amount: 184 })
+    expect(sprite.frameName).toBe("gold_pile")
+    expect(glow.active).toBe(true)
+    expect(glow.color).toBe(0xe8c33a)
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "diamonds", 3)
+    expect(drop.art).toEqual({ kind: "currency", currency: "diamonds", amount: 3 })
+    expect(sprite.frameName).toBe("diamond")
+    expect(glow.color).toBe(0xe05aa8)
+  })
+
+  it("reuses one currency art object across spawns (no allocation)", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "gold", 10)
+    const firstArt = drop.art
+    drop.reset()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "diamonds", 2)
+    expect(drop.art).toBe(firstArt)
+    expect(drop.art).toEqual({ kind: "currency", currency: "diamonds", amount: 2 })
+  })
+
+  it("holds exactly one content: an item or a material wins over a currency", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, makeItem("plate_helm", "rare"), CHEST_PIECE_IDENTITY, null, "gold", 9)
+    expect(drop.item).not.toBeNull()
+    expect(drop.currency).toBeNull()
+    expect(drop.amount).toBe(0)
+    drop.reset()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, "scroll_low", "diamonds", 2)
+    expect(drop.material).toBe("scroll_low")
+    expect(drop.currency).toBeNull()
+    expect(drop.amount).toBe(0)
+  })
+
+  it("resets the currency on every spawn and on reset", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "gold", 120)
+    drop.reset()
+    expect(drop.currency).toBeNull()
+    expect(drop.amount).toBe(0)
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "diamonds", 4)
+    drop.spawn(0, 0, makeItem("plate_helm", "rare"), GEAR_IDENTITY, null)
+    expect(drop.currency).toBeNull()
+    expect(drop.amount).toBe(0)
+  })
+
+  it("stores a chest piece's chest kind and piece; other drops get the defaults", () => {
+    const { drop } = makeDrop()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, null, "gold", 7)
+    expect(drop.dropKind).toBe("chestPiece")
+    expect(drop.dropIndex).toBe(1)
+    expect(drop.chestKind).toBe("mini")
+    expect(drop.piece).toBe(2)
+    expect(drop.stageTimeMs).toBe(1)
+    drop.reset()
+    drop.spawn(0, 0, makeItem("plate_helm", "rare"), GEAR_IDENTITY, null)
+    expect(drop.chestKind).toBe("boss")
+    expect(drop.piece).toBe(0)
+  })
+
+  it("keeps a material or an item chest piece like any drop of that content", () => {
+    const { drop, sprite } = makeDrop()
+    drop.spawn(0, 0, null, CHEST_PIECE_IDENTITY, "purity_stone")
+    expect(sprite.frameName).toBe("purity_stone")
+    expect(drop.art).toEqual({ kind: "material", material: "purity_stone" })
+    drop.reset()
+    drop.spawn(0, 0, makeItem("plate_helm", "rare"), CHEST_PIECE_IDENTITY, null)
+    expect(sprite.frameName).toBe("knight2-helmet")
   })
 })
 

@@ -181,7 +181,14 @@ let sessionEndedAccountId: string | null = null
 
 // ─── The record ──────────────────────────────────────────────────────────────
 
-export const claimKey = (claim: RunClaim): string => `${claim.kind}:${claim.index}`
+/**
+ * A claim's key: `kind:index`, or `kind:index:piece` for a chest piece (feature 037), so two
+ * pieces of one chest are two claims and a piece is never merged twice.
+ */
+export const claimKey = (claim: RunClaim): string =>
+  claim.kind === "chest" || claim.kind === "miniChest"
+    ? `${claim.kind}:${claim.index}:${claim.piece}`
+    : `${claim.kind}:${claim.index}`
 
 const currentAccountId = (): string | null => useAuth().account.value?.id ?? null
 

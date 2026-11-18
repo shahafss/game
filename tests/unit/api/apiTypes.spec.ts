@@ -184,10 +184,12 @@ describe("run types", () => {
   })
 
   it("RunClaim has a kind, an index and a stage time; RunClaimResponse says if it was a repeat", () => {
-    const claim: RunClaim = { kind: "chest", index: 0, stageTimeMs: 300_000 }
+    // Feature 037 T003: a chest claim names its piece (optional in the type, absent on other kinds).
+    const claim: RunClaim = { kind: "chest", index: 0, piece: 0, stageTimeMs: 300_000 }
     expectTypeOf(claim.kind).toEqualTypeOf<
       "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
     >()
+    expectTypeOf<RunClaim>().toHaveProperty("piece").toEqualTypeOf<number | undefined>()
     expectTypeOf<RunClaimResponse>().toEqualTypeOf<{
       items: Item[]
       gold: number

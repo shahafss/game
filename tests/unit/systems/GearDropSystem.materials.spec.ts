@@ -6,12 +6,13 @@ import type { Rng } from "@/data/rng"
 import { scrollRankOfDrop } from "@/data/materialDrops.rules"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 import {
-  SPILL_IDENTITY,
+  CHEST_PIECE_IDENTITY,
   FRAME_MS,
   MAX_FRAMES,
   DROP_POOL_CAPACITY,
   buildItem,
   createSystem,
+  gearPiece,
   runFrames,
 } from "./helpers/gearDropSystemHarness"
 
@@ -43,7 +44,7 @@ describe("GearDropSystem spawns drops holding their material (feature 025)", () 
       dropIndex: 7,
       stageTimeMs: 1,
     })
-    system.spawnSpilled(100, 100, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(100, 100, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
     expect(materialsSpawned(spy)).toEqual([null, null, null, null])
   })
 

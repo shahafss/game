@@ -332,6 +332,11 @@ export const runClaims = pgTable(
     kind: text("kind").$type<RunClaim["kind"]>().notNull(),
     /** The drop index within its kind; each kind counts on its own (research R3). */
     claimKey: integer("claim_key").notNull(),
+    /**
+     * The chest piece's position in `chestPieces` (feature 037, research R3); 0 for every other
+     * kind. A chest is granted piece by piece, one row each.
+     */
+    piece: integer("piece").notNull().default(0),
     /** The run's stage time in ms when the drop was created (for a chest, when its boss died). */
     stageTimeMs: integer("stage_time_ms").notNull(),
     accountId: uuid("account_id")
@@ -341,7 +346,10 @@ export const runClaims = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => [
-    primaryKey({ name: "run_claims_pkey", columns: [table.runId, table.kind, table.claimKey] }),
+    primaryKey({
+      name: "run_claims_pkey",
+      columns: [table.runId, table.kind, table.claimKey, table.piece],
+    }),
     check(
       "run_claims_kind_check",
       sql`${table.kind} IN ('gear','chest','miniChest','stone','purity','scroll')`

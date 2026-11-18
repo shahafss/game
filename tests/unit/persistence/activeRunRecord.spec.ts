@@ -166,13 +166,14 @@ describe("ActiveRunRecordV1 storage", () => {
     expect(await loadActiveRunRecord()).toBeNull()
   })
 
+  // Feature 037 T003 (reason: FR-003): a chest claim names its piece, and so does its key.
   it("round-trips a running record with pending claims and confirmed keys", async () => {
     const record = makeRecord({
       pendingClaims: [
         { kind: "gear", index: 3, stageTimeMs: 2000 },
-        { kind: "chest", index: 0, stageTimeMs: 5000 },
+        { kind: "chest", index: 0, piece: 2, stageTimeMs: 5000 },
       ],
-      confirmedClaimKeys: ["gear:0", "miniChest:1"],
+      confirmedClaimKeys: ["gear:0", "miniChest:1:0"],
     })
 
     await saveActiveRunRecord(record)
@@ -183,7 +184,7 @@ describe("ActiveRunRecordV1 storage", () => {
   it("round-trips an ending record with its end report", async () => {
     const record = makeRecord({
       status: "ending",
-      pendingClaims: [{ kind: "miniChest", index: 1, stageTimeMs: 4000 }],
+      pendingClaims: [{ kind: "miniChest", index: 1, piece: 0, stageTimeMs: 4000 }],
       pendingEnd: {
         requestId: "request-9",
         outcome: "death",
@@ -290,6 +291,21 @@ describe("ActiveRunRecordV1 storage", () => {
     })
   })
 
+  // Feature 037 T003 (data-model.md "RunClaim"): two pieces of one chest are two claims.
+  it("keeps pending chest piece claims with their pieces", async () => {
+    const record = makeRecord({
+      pendingClaims: [
+        { kind: "chest", index: 1, piece: 0, stageTimeMs: 600_000 },
+        { kind: "chest", index: 1, piece: 4, stageTimeMs: 600_000 },
+        { kind: "miniChest", index: 3, piece: 1, stageTimeMs: 250_000 },
+      ],
+    })
+
+    await saveActiveRunRecord(record)
+
+    expect((await loadActiveRunRecord())?.pendingClaims).toEqual(record.pendingClaims)
+  })
+
   it("accepts a mid-run snapshot with and without nextScrollDropIndex", async () => {
     const old = makeSnapshot()
     delete (old as Partial<MidRunSnapshot>).nextScrollDropIndex
@@ -342,7 +358,7 @@ describe("ActiveRunRecordV1 storage", () => {
     const record = makeRecord({
       status: "ending",
       snapshot,
-      pendingClaims: [{ kind: "miniChest", index: 2, stageTimeMs: 240_000 }],
+      pendingClaims: [{ kind: "miniChest", index: 2, piece: 1, stageTimeMs: 240_000 }],
       pendingEnd: {
         requestId: "request-1",
         outcome: "victory",
@@ -395,6 +411,46 @@ describe("ActiveRunRecordV1 validator: an invalid record is deleted and nothing 
     [
       "a claim with a wave instead of a stage time",
       () => ({ ...makeRecord(), pendingClaims: [{ kind: "gear", index: 0, wave: 3 }] }),
+    ],
+    // Feature 037 T003: a chest claim needs its piece (an integer >= 0); no other claim has one.
+    [
+      "a chest claim without a piece",
+      () => ({ ...makeRecord(), pendingClaims: [{ kind: "chest", index: 0, stageTimeMs: 1000 }] }),
+    ],
+    [
+      "a mini chest claim without a piece",
+      () => ({
+        ...makeRecord(),
+        pendingClaims: [{ kind: "miniChest", index: 0, stageTimeMs: 1000 }],
+      }),
+    ],
+    [
+      "a chest claim with a negative piece",
+      () => ({
+        ...makeRecord(),
+        pendingClaims: [{ kind: "chest", index: 0, piece: -1, stageTimeMs: 1000 }],
+      }),
+    ],
+    [
+      "a chest claim with a fractional piece",
+      () => ({
+        ...makeRecord(),
+        pendingClaims: [{ kind: "chest", index: 0, piece: 1.5, stageTimeMs: 1000 }],
+      }),
+    ],
+    [
+      "a chest claim with a piece that is not a number",
+      () => ({
+        ...makeRecord(),
+        pendingClaims: [{ kind: "miniChest", index: 0, piece: "1", stageTimeMs: 1000 }],
+      }),
+    ],
+    [
+      "a gear claim with a piece",
+      () => ({
+        ...makeRecord(),
+        pendingClaims: [{ kind: "gear", index: 0, piece: 0, stageTimeMs: 1000 }],
+      }),
     ],
     [
       "an end report with a survived-waves count instead of a stage time",

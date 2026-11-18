@@ -76,6 +76,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 13. On every enemy kill RunScene adds kill gold, spawns the XP gem and calls
     `gearDrops.tryDropFromEnemy(x, y, archetype, stageTimeMs)` — except a splitter, which pays
     nothing itself (its copies carry XP, gold and drops). `src/game/scenes/RunScene.ts:1653-1689`
+    **Changed by 037 (Revision 2):** the kill's gold no longer goes straight to `runGold`; it goes to a purse (`killCoins.rules.ts`) and reaches `runGold` only when a coin pile arrives (see 21). The XP gem and the drop roll are unchanged.
 14. `tryDropFromEnemy` returns at once for `elite`, `boss` and `splitter`: none of the streams moves
     for them. `src/game/systems/GearDropSystem.ts:277-280`
 15. Gear chance: one draw from the `dropChance` stream, hit when
@@ -102,6 +103,8 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 21. Kill gold: `goldForKill(goldValue, stage, t, goldBonus) = round(goldValue × goldTimeScale(stage, t)
     × (1 + goldBonus))`, accumulated per kill in `runGold` (also for bosses and the Gold Purse
     fallback card with base 40), reported once in `run:ended.killGold`. `src/data/loot.rules.ts:317-322`, `src/game/scenes/RunScene.ts:1669,1709,2077-2083`
+    **Changed by 037 (Revision 2):** the amount per kill is unchanged (gold bonus included), but it is no longer added to `runGold` at the kill. `addKillGold(purse, gold, isBoss)` (`src/data/killCoins.rules.ts`) adds it to a purse; every `KILL_COIN_PILE_EVERY = 10`th gold-giving kill (a kill with gold 0, such as a swarmer, does not count) and every boss kill empties the purse into one coin pile dropped at the kill's position. A mini-boss counts as a regular kill; a splitter's parent pays nothing and each copy's kill goes through the purse. No random draw, so no stream or drop index changes. The pile lands (out of any rock), rests `KILL_COIN_REST_MS = 1 000` ms of game time, then homes at `KILL_COIN_HOMING_SPEED = 420` px/s from any distance (no pickup radius, no tooltip, no claim) and adds its gold to `runGold` within `KILL_COIN_COLLECT_RADIUS = 18` px of the hero. Piles live in their own pool of 48 (`KILL_COIN_POOL_CAP`, all built at scene create, never grows) and never take one of the 60 ground places. A full coin pool counts the gold at once, with no pickup line. The Gold Purse fallback card still adds straight to `runGold`.
+    Death and surrender report only the gold that has arrived: gold still in the purse or in a pile is lost (a pile in flight is not counted), except what a resumed run's saved `collectedGold` already counted (FR-026). Total gold earned is unchanged, so the server's `maxKillGold` cap still holds and the server contract is unchanged.
 
 ### D. Material drop model (stage budget)
 
@@ -154,6 +157,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
     `items`; spill each material unit as a visual-only drop (a refused one is simply not shown);
     then report one claim (`chest` or `miniChest`, index, stage time), the refused items, gold
     with the gold bonus applied after the roll, diamonds, and materials. `src/game/systems/BossDirector.ts:418-485`
+    **Changed by 037:** opening a chest grants and records nothing and reports nothing. `BossDirector` rolls the chest with `rollChestByIdentity`, releases it and spills every piece of `chestPieces` (each gear piece, each material unit, one gold pile, one diamond pile when the chest has diamonds) as a `chestPiece` drop. A piece the full pool refuses is credited at once with its claim and `direct: true`.
 37. Boss chest roll, draw order: drop count (boss row `min(max(i,1),3)`), gold, diamonds, then the
     drops. Gold `round((20 + tier × 8 + draw × 20) × 3)`, diamonds `max(1, floor(tier × 0.5 + draw
     × 3))` with `tier = 10 × bossIndex` (not clamped). `src/data/loot.rules.ts:221-247`
@@ -186,6 +190,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 46. A drop holds either an item (gear, chest-spilled gear, debug) or a material (stone, purity,
     scroll, chest-spilled material); its identity is `{dropKind, dropIndex, stageTimeMs}` with
     kinds `gear | stone | purity | scroll | chestSpill | debug`. `src/game/entities/GearDrop.ts:49-76`, `src/types/save.ts:39-57`
+    **Changed by 037:** the kinds are now `gear | stone | purity | scroll | chestPiece | display | debug`. `chestPiece` replaces `chestSpill` and also carries `chestKind` and `piece` (`dropIndex` is the chest index); a drop can hold gold or diamonds (a pile with its amount). `display` is the DEV showcase's visual-only material.
 47. Spawn: sets state `grounded`, frame = the art key (fallback frame when the atlas lacks it),
     Glow colour by rarity/material (no glow for common items and Low scrolls), scale 0.5, then
     starts the bob. A drop with neither item nor material shows the fallback frame without glow.
@@ -194,6 +199,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 49. Chest spill: random angle and distance 40..80 px (`Math.random`, visual only), landing clamped
     to the world bounds then pushed out of obstacles, flight tween 350 ms `Quad.Out`; on landing
     the drop becomes `grounded`, gets a 1000 ms rest and starts bobbing. `src/game/systems/GearDropSystem.ts:656-683`, `src/game/entities/GearDrop.ts:196-216`
+    **Changed by 037:** the spill now covers every chest piece, gold and diamond piles included.
 50. Update (per frame, allocation-free): spilling and collected drops are skipped. A grounded drop
     counts its rest down; during a victory pull it enters the victory pull; else, not resting and
     within `pickupRadius` (read every frame) → `startPull`; else it stays and is hidden when its
@@ -201,18 +207,22 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
     always visible, collected at ≤ 18 px, otherwise moves `pullSpeed × dt` straight at the hero,
     snapping onto the hero (and collecting) when the step reaches the distance.
     `src/game/systems/GearDropSystem.ts:191-254`
+    **Changed by 037:** a chest piece rests and is pulled like any drop.
 51. Collecting: marks `collected` before reporting. A chest-spilled material only plays the flash
     (no report). Anything else reports its claim (none for `chestSpill` and `debug`), and either
     `items: [item]` (plus `debugItems` for a debug drop) or `materials: {id: 1}`. Then the 220 ms
     flash (scale ×1.8, alpha 0, `Cubic.Out`) and release. `src/game/systems/GearDropSystem.ts:691-722,793-801`, `src/game/entities/GearDrop.ts:249-260`
+    **Changed by 037:** a chest piece is collected like any claimable drop: it records that piece in the ledger and reports one claim `{kind: chest | miniChest, index, piece, stageTimeMs}` with its item, one material unit, gold or diamonds. Only `display` and `debug` drops send no claim.
 52. Snapshot iterators (for the heartbeat): items (including chest-spilled and debug items) at
     position or, while flying, at the landing point; stones (material as `enhancementStone` /
     `purityStone`); scrolls (no rank saved); chest-spilled materials (landing point while flying).
     `src/game/systems/GearDropSystem.ts:325-391,602-622`
+    **Changed by 037:** chest pieces are saved only as `chestPiece` entries (identity and landing point, no content); `forEachAliveDrop` skips them. Only `display` drops use the old spilled-material entries.
 53. Restore: saved gear, stones, scrolls and spilled materials are spawned again through
     `spawnDrop` (with a fresh ±12 px scatter), keeping their identity; a scroll's rank is
     recomputed from its index; restored chest spills do not rest; chests are re-spawned closed
     without pop-in. `src/game/util/hydrateRunLoot.ts:36-83`, `src/game/systems/GearDropSystem.ts:464-466,488-490,512-514,589-596`
+    **Changed by 037:** a saved chest piece is re-rolled with `rollChestByIdentity` + `chestPieces` and spawned again as a real pickup.
 54. Ground tooltip (mouse only): a left click (never touch, never the press that aims the Void
     Blink, only while interactive) picks the nearest drop within 18 px (ties: the later pool entry
     wins; spilling, collected, hidden, dead and art-less drops are skipped) and emits
@@ -245,6 +255,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
     claim re-rolls `rollChestLoot` / `rollMiniChestLoot` from `"chest:"`/`"miniChest:" + index` with
     the run's stored material factor, and grants **all** its gear pieces, gold (with the run
     loadout's gold bonus), diamonds and materials at once. `server/src/runs/claims.service.ts:55-65,252-361`
+    **Changed by 037:** a chest claim names one `piece` and grants only that piece (one item, one material unit, the gold with the bonus, or the diamonds). The `run_claims` key is (run, kind, claim_key, piece). Refusals `chest_piece_out_of_range` and `chest_piece_time_mismatch` (see 08).
 60. Claim acceptance: the run must be active, or ended less than 24 h ago (abandoned → refused);
     then refusals: an ended run's claim above its result's stage time; (non-dev only) stage time
     beyond the stage length, beyond `maxStageTimeFor(elapsed)`, or an index at or above the kind's
@@ -262,20 +273,25 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 63. Last boss killed: the stage stops, combat systems clear, then `VictoryCollector.begin()`
     releases all XP gems (no XP), starts opening every closed chest and pulls every grounded or
     pulled drop to the hero regardless of radius. `src/game/scenes/RunScene.ts:1743-1764`, `src/game/systems/VictoryCollector.ts:55-61`, `src/game/systems/BossDirector.ts:306-312`, `src/game/systems/GearDropSystem.ts:408-419`
+    **Changed by 037:** unpicked chest pieces on the ground are pulled like other drops, and `completeOpeningNow` opens every closed chest, so its pieces spill and join the pull.
 64. Victory pull speed per drop = `max(320, distance / 900 ms × 1000)` px/s, fixed when the drop
     enters the pull; drops still flying (or spawned later) join when they land, skipping the rest.
     `src/game/systems/GearDropSystem.ts:215-220,685-688`
+    **Changed by 037:** chest pieces that land during the victory join the pull like other drops.
 65. Each victory frame (unscaled delta): hero movement, drops, tooltip, BossDirector, effects,
     counters, collector. When no chest and no drop is alive → `endRun(true)`. At 2500 ms of
     accumulated delta: finish every chest, then `collectAllNow` (releases everything; spilled
     materials silently; reports all remaining items, claims, materials and debug items in one
     report with gold 0), then `endRun(true)`. `src/game/scenes/RunScene.ts:1306-1321`, `src/game/systems/VictoryCollector.ts:63-83`, `src/game/systems/GearDropSystem.ts:425-461`
+    **Changed by 037:** at the 2500 ms limit `collectAllNow` credits every remaining chest piece (claims included) like other drops; none of these reports is `direct`.
+    **Changed by 037 (Revision 2):** the victory collection also pulls every kill coin at once (`killCoins.startVictoryPull()`; piles dropped later, such as the final boss's, skip the rest) and the early finish waits until no coin is alive. `finish()` (early or at the 2500 ms limit) credits every alive coin and the purse's remaining gold to `runGold` exactly once, so the final boss's gold reaches `killGold` too. `updateVictoryCollect` updates the coin system.
 
 ### I. Run-end rewards
 
 66. `run:ended.rewards` = `{ currency: { gold: ledger.gold + killGold, diamonds: ledger.diamonds },
     items: copy of ledger items, xp: heroXpForRun(stageTimeMs, victory) }`. Vue does not read
     `rewards`; it sends `killGold` in the end report. `src/game/util/buildRunRewards.ts:8-16`, `src/game/scenes/RunScene.ts:1795-1808`
+    **Changed by 037 (Revision 2):** `killGold` (= `runGold`) now holds gold that arrived as coins, the victory credit and the Gold Purse fallback, not every kill's gold at the kill; at a death or surrender, un-arrived gold is not in it.
 67. `rewards.rules.ts` only re-exports `heroXpForRun` (`round(154.6 × t / 60000) × (2 on victory)`,
     02-hero-combat owns hero XP). `src/data/rewards.rules.ts:4`, `src/data/heroes.config.ts:164-165`
 68. Server end report: kill gold is capped to `floor(maxKillGold(stage, difficulty, t) × (1 +
@@ -367,6 +383,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
     Highest→legendary (used for colours). `src/data/materials.rules.ts:42-69`
 92. The server applies material deltas in `MATERIAL_IDS` order; a balance below 0 refuses the whole
     ledger entry. `server/src/player-core/ledger.service.ts:151-180`
+  **Changed by 037:** a chest opening records nothing; each chest piece pickup does (one claim per piece).
 
 ### N. Dev hooks and loot showcase
 
@@ -374,7 +391,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
     hero + (dx, dy): `chest` → dev boss chest; `gear` with an item → a `debug` drop (no claim,
     counter untouched; pickup sends `debugItems`); `gear` without item → the run's next real gear
     drop exactly there; `stone`/`purity`/`scroll` → the next real drop of that kind; `material` →
-    a display-only `chestSpill` drop (index 0). `src/game/util/spawnDebugGearDrop.ts:12-45`, `src/game/scenes/RunScene.ts:1002-1022`, `src/game/systems/GearDropSystem.ts:473-562`
+    a display-only drop (`display`, index 0; **Changed by 037:** no longer `chestSpill`). `src/game/util/spawnDebugGearDrop.ts:12-45`, `src/game/scenes/RunScene.ts:1002-1022`, `src/game/systems/GearDropSystem.ts:473-562`
 94. A picked-up debug item is granted by `POST /dev/runs/:runId/claim-debug-item` with only `baseId` and
     `rarity` (level 0, no options), fire-and-forget. `src/game/systems/GearDropSystem.ts:788-791`, `server/src/dev/dev.service.ts:156-180`
 95. Loot showcase (DevControls button): 11 drops on a 140 px ring around the hero, evenly spaced from
@@ -524,7 +541,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 - Arena obstacles returned → `resolveObstacles` on drops and chests.
 
 **Out (Phaser side)**
-- `run:loot-collected {claims: RunClaim[], items, gold, diamonds, materials?, snapshot, debugItems?}` — one per pickup, chest opening, or victory force-credit.
+- `run:loot-collected {claims: RunClaim[], items, gold, diamonds, materials?, snapshot, debugItems?}` — one per pickup, or victory force-credit. **Changed by 037:** not sent per chest opening; the payload also has `direct?: true` (credited without a ground pickup because the pool was full).
 - `run:ground-tooltip-opened {art, x, y}`, `run:ground-tooltip-moved {x, y}` (one reused object), `run:ground-tooltip-closed {}`.
 - `run:ended.rewards` and `run:ended.killGold`.
 - Heartbeat snapshot `loot[]` entries and counters (through the iterators).
@@ -570,11 +587,9 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 
 ## Edge cases
 
-- Pool full (60 drops): a kill's gear drop is lost after its index advanced (never claimed); stone
-  and scroll indices also advance. A chest's gear piece is put into the report's `items` instead;
-  a chest material is not shown (still granted). Dev `spawnNextRegularDropAt` advances the gear
-  counter before acquiring; the stone/scroll dev hooks acquire first. `src/game/systems/GearDropSystem.ts:283-318,473-532`, `src/game/systems/BossDirector.ts:458-476`
-- Chest pool full (20): a new chest is silently not dropped, but the boss/mini counter is not
+- Pool full (60 drops): **Changed by 037:** a kill rolls all four draws and takes every index before placing or crediting; a drop the pool refuses (gear, stone, Purity Stone, scroll, or a chest piece) is credited at once, with its claim at its in-order index and `direct: true`, and the HUD shows a pickup line (06). Nothing is lost. The DEV hooks `spawnNextRegularDropAt`, `spawnNextStoneDropAt` and `spawnNextScrollDropAt` advance their counter first and credit directly on a full ground.
+  Before 037: a kill's gear drop was lost after its index advanced (never claimed); stone and scroll indices also advanced. A chest's gear piece went into the report's `items`; a chest material was not shown (still granted).
+- Chest pool full (20): unchanged by 037 (user decision 2026-11-17: a run has at most 3 boss chests and about 10 to 14 mini-boss chests, so 20 unopened chests cannot happen). A new chest is silently not dropped, but the boss/mini counter is not
   advanced either (counter increments inside `spawn` args after acquire). `src/game/systems/BossDirector.ts:154-164,487-499`
 - A boss index above 3 (dev chest): drop-count row and boss time clamp to boss 3, but gold and
   diamonds use the unclamped tier (boss 4 → tier 40). `src/data/loot.rules.ts:80-81,227-236`
@@ -603,6 +618,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
    on the chest claim (when the chest opens); the client only records a spilled piece in the
    ledger (pause overlay, resume dialog) when it is picked up. If the hero dies before picking it
    up, the item is still owned, but the in-run lists never showed it. `server/src/runs/claims.service.ts:263-270`, `src/game/systems/BossDirector.ts:447-460`
+   **Changed by 037 (decision #8):** fixed. Chest loot is owned only once picked up, piece by piece; the in-run lists and the server agree. Unpicked chest loot at a death or surrender is not owned.
 2. **Client item copies have throw-away ids.** Kill and chest items are created with `nanoid(10)`
    ids that never match the server's UUIDs; only the server's items enter the inventory. The
    `items`, `gold`, `diamonds` and `materials` fields of `run:loot-collected`, and the whole

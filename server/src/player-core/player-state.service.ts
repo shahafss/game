@@ -174,7 +174,12 @@ export class PlayerStateService {
       .from(runClaims)
       .innerJoin(runs, eq(runs.id, runClaims.runId))
       .where(and(eq(runs.accountId, accountId), eq(runs.status, "active")))
-      .orderBy(asc(runClaims.createdAt), asc(runClaims.kind), asc(runClaims.claimKey))
+      .orderBy(
+        asc(runClaims.createdAt),
+        asc(runClaims.kind),
+        asc(runClaims.claimKey),
+        asc(runClaims.piece)
+      )
     const grantedIds = claims.flatMap((claim) => claim.granted.itemIds)
     if (grantedIds.length === 0) return []
     const existing = await executor

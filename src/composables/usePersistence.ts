@@ -250,16 +250,21 @@ const isSnapshotPhase = (value: unknown): value is SnapshotPhase => {
   )
 }
 
-const isRunClaim = (value: unknown): value is RunClaim =>
-  isRecord(value) &&
-  (value.kind === "gear" ||
-    value.kind === "chest" ||
-    value.kind === "miniChest" ||
-    value.kind === "stone" ||
-    value.kind === "purity" ||
-    value.kind === "scroll") &&
-  isNonNegativeInteger(value.index) &&
-  isNonNegativeInteger(value.stageTimeMs)
+/** A chest claim names its piece (an integer >= 0, feature 037); no other claim has one. */
+const isRunClaim = (value: unknown): value is RunClaim => {
+  if (!isRecord(value)) return false
+  const isChest = value.kind === "chest" || value.kind === "miniChest"
+  return (
+    (isChest ||
+      value.kind === "gear" ||
+      value.kind === "stone" ||
+      value.kind === "purity" ||
+      value.kind === "scroll") &&
+    isNonNegativeInteger(value.index) &&
+    isNonNegativeInteger(value.stageTimeMs) &&
+    (isChest ? isNonNegativeInteger(value.piece) : value.piece === undefined)
+  )
+}
 
 const isRunEndOutcome = (value: unknown): value is RunEndOutcome =>
   value === "victory" || value === "death" || value === "surrender"

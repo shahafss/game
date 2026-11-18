@@ -16,6 +16,7 @@ import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useRunSession } from "@/composables/useRunSession"
 import {
   abandonForAccountSwitch,
+  claimKey,
   endedSessionRunAccountId,
   installRunSync,
   pauseRunForEndedSession,
@@ -160,7 +161,8 @@ const makeResult = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
 
 const GEAR_0: RunClaim = { kind: "gear", index: 0, stageTimeMs: 60_000 }
 const GEAR_1: RunClaim = { kind: "gear", index: 1, stageTimeMs: 120_000 }
-const MINI_CHEST_0: RunClaim = { kind: "miniChest", index: 0, stageTimeMs: 180_000 }
+// Feature 037 T003 (reason: FR-003, a chest claim names its piece; one without is malformed).
+const MINI_CHEST_0: RunClaim = { kind: "miniChest", index: 0, piece: 0, stageTimeMs: 180_000 }
 
 const ok = <T>(data: T): ApiResult<T> => ({ ok: true, data })
 
@@ -863,6 +865,71 @@ describe("claims", () => {
 
     expect(storedAtRequest).toEqual([[GEAR_0]])
     expect(claimCalls()).toEqual([{ runId: RUN_ID, claim: GEAR_0 }])
+  })
+
+  // Feature 037 T003 (contracts/loot-claims.md, data-model.md "RunClaim"): a chest is claimed
+  // piece by piece, so a chest claim's key names its piece.
+  it("keys a claim kind:index, and a chest piece kind:index:piece", () => {
+    expect(claimKey(GEAR_0)).toBe("gear:0")
+    expect(claimKey({ kind: "scroll", index: 4, stageTimeMs: 1_000 })).toBe("scroll:4")
+    expect(claimKey({ kind: "chest", index: 2, piece: 3, stageTimeMs: 600_000 })).toBe("chest:2:3")
+    expect(claimKey({ kind: "miniChest", index: 0, piece: 0, stageTimeMs: 180_000 })).toBe(
+      "miniChest:0:0"
+    )
+  })
+
+  it("keeps two pieces of one chest as two pending claims and sends each with its piece", async () => {
+    install()
+    await startLiveRun()
+    const firstPiece: RunClaim = { kind: "chest", index: 0, piece: 0, stageTimeMs: 300_000 }
+    const goldPiece: RunClaim = { kind: "chest", index: 0, piece: 3, stageTimeMs: 300_000 }
+    const answers: Array<ReturnType<typeof deferred<ApiResult<RunClaimResponse>>>> = []
+    runApi.claimLoot.mockImplementation(() => {
+      const answer = deferred<ApiResult<RunClaimResponse>>()
+      answers.push(answer)
+      return answer.promise
+    })
+
+    emitLoot([firstPiece])
+    emitLoot([goldPiece])
+    await settle()
+
+    expect((await storedRecord())?.pendingClaims).toEqual([firstPiece, goldPiece])
+    expect(claimCalls()).toEqual([
+      { runId: RUN_ID, claim: firstPiece },
+      { runId: RUN_ID, claim: goldPiece },
+    ])
+
+    for (const answer of answers) answer.resolve(claimResponse())
+    await settle()
+    const stored = await storedRecord()
+    expect(stored?.pendingClaims).toEqual([])
+    expect(stored?.confirmedClaimKeys).toEqual(["chest:0:0", "chest:0:3"])
+  })
+
+  it("never sends a confirmed chest piece again, but sends another piece of the same chest", async () => {
+    install()
+    await startLiveRun()
+    const gold = useGameState().state.gold
+    const firstPiece: RunClaim = { kind: "miniChest", index: 1, piece: 0, stageTimeMs: 200_000 }
+    const goldPiece: RunClaim = { kind: "miniChest", index: 1, piece: 1, stageTimeMs: 200_000 }
+    runApi.claimLoot
+      .mockResolvedValueOnce(claimResponse({ items: [makeItem("chest-piece")] }))
+      .mockResolvedValueOnce(claimResponse({ gold: 24 }))
+
+    emitLoot([firstPiece])
+    await settle()
+    emitLoot([firstPiece])
+    await settle()
+    emitLoot([goldPiece])
+    await settle()
+
+    expect(claimCalls()).toEqual([
+      { runId: RUN_ID, claim: firstPiece },
+      { runId: RUN_ID, claim: goldPiece },
+    ])
+    expect(useGameState().state.inventory.map((item) => item.id)).toEqual(["chest-piece"])
+    expect(useGameState().state.gold).toBe(gold + 24)
   })
 
   it("sends at most 6 claims at a time", async () => {
