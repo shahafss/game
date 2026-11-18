@@ -26,6 +26,12 @@ const DEBUG_SPAWN_TYPE_CYCLE: readonly DebugSpawnType[] = [...REGULAR_ARCHETYPES
 const DEBUG_SPAWN_COUNTS = [1, 10, 50] as const
 
 /**
+ * Feature 037 Revision 2 (research R16; FR-028): the dev boss chest lands this far right of the
+ * hero, outside the 80 px pickup radius, so the player walks onto it.
+ */
+const DEV_CHEST_OFFSET_PX = 120
+
+/**
  * Collapsed to one small `DEV` button so it does not cover play. The jump targets come from the
  * pure rules and the stage time from `run:stage-clock`.
  */
@@ -136,6 +142,12 @@ export const DevControls = defineComponent({
       }
     }
 
+    // Feature 037 Revision 2: a boss chest beside the hero; it behaves like a real boss chest.
+    const spawnChest = (): void => {
+      if (paused.value) return
+      bridge.emit("cmd:debug-spawn-loot", { kind: "chest", dx: DEV_CHEST_OFFSET_PX, dy: 0 })
+    }
+
     const makeInvulnerable = (): void => {
       invulnerable.value = true
       bridge.emit("cmd:debug-invulnerable", {})
@@ -207,6 +219,15 @@ export const DevControls = defineComponent({
               onClick={spawnShowcase}
             >
               Loot showcase
+            </button>
+            <button
+              type="button"
+              class={buttonStyle}
+              data-testid="dev-spawn-chest"
+              disabled={paused.value}
+              onClick={spawnChest}
+            >
+              Spawn chest
             </button>
             <button
               type="button"

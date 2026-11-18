@@ -23,6 +23,10 @@ const LEVEL_UP_CARD_SELECTOR = `[data-testid^="${LEVEL_UP_CARD_PREFIX}"]:not([da
 
 /** Allowed distance between a spawned chest and the position it was asked for. */
 const CHEST_POSITION_TOLERANCE_PX = 1
+/** The hero's base pickup radius: a chest spawned closer than this opens at once. */
+const CHEST_OPEN_RADIUS_PX = 80
+/** Heartbeats (one every 3 s) `spawnLoot("chest")` waits for a chest at the hero to be opened. */
+const CHEST_OPEN_HEARTBEATS = 3
 
 /** Resolves with the payload of the next `event`. Registers the listener immediately. */
 const nextBridgeEvent = <K extends BridgeEventKey>(
@@ -291,16 +295,49 @@ const holdsScroll = (materials: Partial<Record<string, number>> | undefined): bo
 /** The material a `stone` or `purity` drop holds, as saved in the snapshot. */
 const STONE_MATERIALS = { stone: "enhancementStone", purity: "purityStone" } as const
 
+/** True when a snapshot holds a chest within the position tolerance of (x, y). */
+const holdsChestAt = (snapshot: MidRunSnapshot, x: number, y: number): boolean =>
+  snapshot.loot.some(
+    (entry) =>
+      entry.type === "chest" &&
+      Math.abs(entry.x - x) <= CHEST_POSITION_TOLERANCE_PX &&
+      Math.abs(entry.y - y) <= CHEST_POSITION_TOLERANCE_PX
+  )
+
+/**
+ * Resolves with the first of the next `heartbeatsLeft` heartbeats whose loot no longer holds a
+ * chest at (x, y), or with the last one. Listeners are registered one at a time, before each wait.
+ */
+const heartbeatWithoutChestAt = (
+  win: Window,
+  x: number,
+  y: number,
+  heartbeatsLeft: number
+): Promise<MidRunSnapshot> =>
+  nextBridgeEvent(win, "run:heartbeat").then(({ snapshot }) =>
+    !holdsChestAt(snapshot, x, y) || heartbeatsLeft <= 1
+      ? snapshot
+      : heartbeatWithoutChestAt(win, x, y, heartbeatsLeft - 1)
+  )
+
 /**
  * Emit the dev-only `cmd:debug-spawn-loot` (offset from the hero), then wait for the next
  * `run:heartbeat` and assert the spawned entry is in it: gear by `item.id`, a chest, a stone or a
  * Purity Stone by position (+-1 px of the hero position plus the offset; a stone also by its
- * material). Skipped when a `run:loot-collected` took it first (gear: the given item; chest: any
- * chest gold; stone and purity: a stone of that kind). An open level-up offer is answered first,
- * and the check and the emit run in one callback.
+ * material). Skipped when a `run:loot-collected` took it first (gear: the given item; stone and
+ * purity: a stone of that kind). A chest inside the pickup radius opens at once and, since
+ * feature 037 (FR-001), its opening reports nothing (each piece is claimed when it is picked up):
+ * instead of a gold > 0 event, the command waits for a heartbeat whose loot no longer holds the
+ * chest, and checks that the chest did open (its pieces are on the ground or a chest piece was
+ * already collected). An open level-up offer is answered first, and the check and the emit run in
+ * one callback.
  */
 Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, item?: Item) => {
-  return cy.window().then({ timeout: HEARTBEAT_TIMEOUT_MS + LEVEL_UP_TIMEOUT_MS }, (win) =>
+  const timeout =
+    kind === "chest"
+      ? HEARTBEAT_TIMEOUT_MS * CHEST_OPEN_HEARTBEATS + LEVEL_UP_TIMEOUT_MS
+      : HEARTBEAT_TIMEOUT_MS + LEVEL_UP_TIMEOUT_MS
+  return cy.window().then({ timeout }, (win) =>
     answerOpenOffer(win).then(() => {
       const bridge = getBridge(win)
       let collected = false
@@ -318,15 +355,38 @@ Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, 
           if ((event.materials?.purity_stone ?? 0) > 0) collected = true
         } else if (kind === "scroll") {
           if (holdsScroll(event.materials)) collected = true
-        } else if (event.gold > 0) {
+        } else if (event.claims.some((claim) => claim.kind === "chest")) {
+          // Feature 037: a piece of an opened chest was picked up.
           collected = true
         }
       })
+      const opensAtOnce = kind === "chest" && Math.hypot(dx, dy) < CHEST_OPEN_RADIUS_PX
       const nextHeartbeat = nextBridgeEvent(win, "run:heartbeat")
       bridge.emit(
         "cmd:debug-spawn-loot",
         item === undefined ? { kind, dx, dy } : { kind, dx, dy, item }
       )
+      if (opensAtOnce) {
+        return nextHeartbeat.then(({ snapshot: first }) => {
+          const expectedX = first.heroPosition.x + dx
+          const expectedY = first.heroPosition.y + dy
+          const settled = holdsChestAt(first, expectedX, expectedY)
+            ? heartbeatWithoutChestAt(win, expectedX, expectedY, CHEST_OPEN_HEARTBEATS - 1)
+            : Promise.resolve(first)
+          return settled.then((snapshot) => {
+            stopCollected()
+            expect(
+              holdsChestAt(snapshot, expectedX, expectedY),
+              "the chest at the hero is still closed after its heartbeats"
+            ).to.equal(false)
+            const piecesOnGround = snapshot.loot.some((entry) => entry.type === "chestPiece")
+            expect(
+              collected || piecesOnGround,
+              "the chest opened: its pieces lie on the ground or one was collected"
+            ).to.equal(true)
+          })
+        })
+      }
       return nextHeartbeat.then(({ snapshot }) => {
         stopCollected()
         if (collected) return
@@ -361,13 +421,10 @@ Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, 
           expect(foundStone, `spawned ${kind} in the next heartbeat`).to.equal(true)
           return
         }
-        const found = snapshot.loot.some(
-          (entry) =>
-            entry.type === "chest" &&
-            Math.abs(entry.x - expectedX) <= CHEST_POSITION_TOLERANCE_PX &&
-            Math.abs(entry.y - expectedY) <= CHEST_POSITION_TOLERANCE_PX
-        )
-        expect(found, "spawned chest in the next heartbeat").to.equal(true)
+        expect(
+          holdsChestAt(snapshot, expectedX, expectedY),
+          "spawned chest in the next heartbeat"
+        ).to.equal(true)
       })
     })
   )

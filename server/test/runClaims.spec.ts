@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { and, eq } from "drizzle-orm"
 import type { Test } from "supertest"
 import { loadoutEffects } from "../src/runs/loadout-effects"
-import { rollChestClaim } from "../src/runs/claims.service"
 import { AccessTokensService } from "../src/auth/access-tokens.service"
 import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
 import { items, ledgerEntries, playerStates, reviewFlags, runClaims, runs } from "../src/db/schema"
@@ -16,11 +15,14 @@ import { getItemBase } from "@/data/items.catalog"
 import {
   chestItems,
   chestMaterials,
+  chestPieces,
+  rollChestByIdentity,
   rollChestLoot,
   rollGearDrop,
   rollMiniChestLoot,
 } from "@/data/loot.rules"
-import type { ChestRoll } from "@/data/loot.rules"
+import type { ChestPiece, ChestRoll } from "@/data/loot.rules"
+import { addMaterials } from "@/data/materials.rules"
 import { gearRarityOdds } from "@/data/gearRarity.rules"
 import { rollScrollRank } from "@/data/materialDrops.rules"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
@@ -254,6 +256,46 @@ describe("POST /runs/:runId/claims", () => {
     return response.body as RunClaimResponse
   }
 
+  /** The pieces of a run's chest, from its stored seed, stage and factor (feature 037). */
+  const chestPiecesOf = async (
+    runId: string,
+    chest: { kind: "chest" | "miniChest"; index: number; stageTimeMs: number }
+  ): Promise<ChestPiece[]> => {
+    const [row] = await testApp.db.select().from(runs).where(eq(runs.id, runId))
+    return chestPieces(
+      chest.kind === "chest"
+        ? chestRoll(row.seed, row.stageId, row.materialFactor, chest.index)
+        : miniChestRoll(row.seed, chest.stageTimeMs, chest.index, row.stageId, row.materialFactor)
+    )
+  }
+
+  /**
+   * Claims every piece of a chest in order and adds the grants up (feature 037 T002, reason:
+   * FR-007, a chest is granted piece by piece; the whole-chest claim is gone). The sum is what a
+   * whole-chest claim answered before; `repeat` is true only when every piece was a repeat.
+   */
+  const grantedChest = async (
+    runId: string,
+    chest: { kind: "chest" | "miniChest"; index: number; stageTimeMs: number }
+  ): Promise<RunClaimResponse & { pieces: RunClaimResponse[] }> => {
+    const pieces: RunClaimResponse[] = []
+    const count = (await chestPiecesOf(runId, chest)).length
+    for (let piece = 0; piece < count; piece++) {
+      pieces.push(await granted(runId, { ...chest, piece }))
+    }
+    return {
+      items: pieces.flatMap((body) => body.items),
+      gold: pieces.reduce((total, body) => total + body.gold, 0),
+      diamonds: pieces.reduce((total, body) => total + body.diamonds, 0),
+      materials: pieces.reduce<RunClaimResponse["materials"]>(
+        (total, body) => addMaterials(total, body.materials),
+        {}
+      ),
+      repeat: pieces.every((body) => body.repeat),
+      pieces,
+    }
+  }
+
   const stateOf = async (who: TestSession = session): Promise<PlayerStateDto> => {
     const response = await authorized(testApp.http.get("/player/state"), who, DEVICE_KEY)
     expect(response.status).toBe(200)
@@ -412,7 +454,12 @@ describe("POST /runs/:runId/claims", () => {
       expect(Object.keys(chestMaterials(expected)).length).toBeGreaterThan(0)
       const before = await stateOf()
 
-      const body = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
+      // Feature 037 (reason: FR-007): the chest is claimed piece by piece; the sum is the chest.
+      const body = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 200_000,
+      })
 
       expect(body.repeat).toBe(false)
       expect(body.gold).toBe(expected.gold)
@@ -434,17 +481,27 @@ describe("POST /runs/:runId/claims", () => {
       const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
       expect(ledger.reduce((total, entry) => total + entry.goldDelta, 0)).toBe(expected.gold)
       expect(ledger[0].details).toMatchObject({ kind: "miniChest", index: 0, stageTimeMs: 200_000 })
-      expect(await claimRows(run.runId)).toMatchObject([
-        { kind: "miniChest", claimKey: 0, stageTimeMs: 200_000 },
-      ])
+      const rows = (await claimRows(run.runId)).sort((left, right) => left.piece - right.piece)
+      expect(rows).toMatchObject(
+        Array.from({ length: chestPieces(expected).length }, (_unused, piece) => ({
+          kind: "miniChest",
+          claimKey: 0,
+          piece,
+          stageTimeMs: 200_000,
+        }))
+      )
     })
 
     it("rolls a small chest at its own stage time: gold grows with it", async () => {
       const run = await startRun()
       advanceTo(STAGE_LENGTH_MS)
 
-      const early = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 60_000 })
-      const late = await granted(run.runId, {
+      const early = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 60_000,
+      })
+      const late = await grantedChest(run.runId, {
         kind: "miniChest",
         index: 1,
         stageTimeMs: STAGE_LENGTH_MS,
@@ -459,7 +516,11 @@ describe("POST /runs/:runId/claims", () => {
       advanceTo(200_000)
 
       const gear = await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 200_000 })
-      const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
+      const mini = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 200_000,
+      })
 
       // feature 026: unlock bands, the rarity is the shared roll's for the same seed and index
       expect(gear.items[0].rarity).toBe(
@@ -467,7 +528,8 @@ describe("POST /runs/:runId/claims", () => {
       )
       expect(gear.items[0].baseId).not.toBeUndefined()
       expect(mini.repeat).toBe(false)
-      expect(await claimRows(run.runId)).toHaveLength(2)
+      // Feature 037: one row for the gear drop and one per piece of the small chest.
+      expect(await claimRows(run.runId)).toHaveLength(1 + mini.pieces.length)
     })
 
     // Feature 013 T008 (FR-008, FR-010, FR-011, research R3, R4): the rarity follows the run's stage.
@@ -500,7 +562,11 @@ describe("POST /runs/:runId/claims", () => {
         // gear is the same at every material factor (replay rule), so the roll at factor 1 names it
         const expected = miniChestRoll(run.seed, 200_000, 0, STAGE_20)
 
-        const body = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
+        const body = await grantedChest(run.runId, {
+          kind: "miniChest",
+          index: 0,
+          stageTimeMs: 200_000,
+        })
 
         expect(body.items.length).toBeGreaterThanOrEqual(1)
         expect(body.items).toHaveLength(chestItems(expected).length)
@@ -523,7 +589,11 @@ describe("POST /runs/:runId/claims", () => {
           expect(chestItems(expected)).toHaveLength(gearPieces)
           const before = await stateOf()
 
-          const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+          const body = await grantedChest(run.runId, {
+            kind: "chest",
+            index: 0,
+            stageTimeMs: 300_000,
+          })
 
           expect(body.items).toHaveLength(gearPieces)
           body.items.forEach((item, position) => {
@@ -554,7 +624,11 @@ describe("POST /runs/:runId/claims", () => {
           (item) => item.dropOptions
         )?.dropOptions
 
-        const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const body = await grantedChest(run.runId, {
+          kind: "chest",
+          index: 0,
+          stageTimeMs: 300_000,
+        })
 
         expect(expected?.length).toBeGreaterThan(0)
         const withOptions = body.items.find((item) => item.dropOptions)
@@ -582,7 +656,11 @@ describe("POST /runs/:runId/claims", () => {
         const expected = chestItems(miniChestRoll(seed, 200_000, 0, STAGE_20))
 
         const gear = await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 120_000 })
-        const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
+        const mini = await grantedChest(run.runId, {
+          kind: "miniChest",
+          index: 0,
+          stageTimeMs: 200_000,
+        })
 
         expect(mini.items).toHaveLength(expected.length)
         mini.items.forEach((item, position) => {
@@ -645,8 +723,12 @@ describe("POST /runs/:runId/claims", () => {
       const expected = chestRoll(run.seed)
       const expectedGold = applyGoldBonus(expected.gold, 0.4)
 
-      const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
-      const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const body = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const repeat = await grantedChest(run.runId, {
+        kind: "chest",
+        index: 0,
+        stageTimeMs: 300_000,
+      })
 
       expect(body.gold).toBe(expectedGold)
       expect(body.diamonds).toBe(expected.diamonds)
@@ -656,13 +738,15 @@ describe("POST /runs/:runId/claims", () => {
       expect(ledger.reduce((total, entry) => total + entry.goldDelta, 0)).toBe(expectedGold)
     })
 
-    it("grants the whole chest at once: all its items, gold and diamonds", async () => {
+    // Feature 037 (reason: FR-007): "at once" became "piece by piece"; the pieces add up to the
+    // whole chest, and each piece is its own grant (one state version each).
+    it("grants the whole chest piece by piece: all its items, gold and diamonds", async () => {
       const run = await startRun()
       advanceTo(300_000)
       const before = await stateOf()
       const expected = chestRoll(run.seed)
 
-      const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const body = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
       expect(body.repeat).toBe(false)
       expect(body.gold).toBe(expected.gold)
@@ -676,7 +760,7 @@ describe("POST /runs/:runId/claims", () => {
       expect(after.gold).toBe(before.gold + expected.gold)
       expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
       expect(after.inventory).toHaveLength(chestItems(expected).length)
-      expect(after.version).toBe(before.version + 1)
+      expect(after.version).toBe(before.version + chestPieces(expected).length)
       expect((await itemsOf()).every((row) => row.source === "chest")).toBe(true)
       const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
       expect(ledger.filter((entry) => entry.itemChange === "created")).toHaveLength(
@@ -717,35 +801,58 @@ describe("POST /runs/:runId/claims", () => {
         return run
       }
 
+      // Feature 037 (reason: FR-002, FR-007): the scroll is a piece of its own, with its own
+      // ledger entry; the gold and the diamonds are pieces of their own.
       it.each(["low", "medium", "high"] as const)(
-        "grants the scroll_%s the roll drew with the chest's gold and diamonds in one ledger entry",
+        "grants the scroll_%s the roll drew as its own piece, with its own ledger entry",
         async (rank) => {
           const seed = seedWithScroll(true, rank)
           const run = await startStage41Run(seed)
           const expected = chestRoll(seed, STAGE_41)
           expect(chestScrollRank(expected)).toBe(rank)
           const material = `scroll_${rank}` as const
+          const piece = chestPieces(expected).findIndex(
+            (content) => content.kind === "material" && content.material === material
+          )
           const before = await stateOf()
 
-          const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+          const body = await granted(run.runId, {
+            kind: "chest",
+            index: 0,
+            stageTimeMs: 300_000,
+            piece,
+          })
 
-          expect(body.materials).toEqual(chestMaterials(expected))
-          expect(body.materials[material]).toBe(1)
-          expect(body.gold).toBe(expected.gold)
-          expect(body.diamonds).toBe(expected.diamonds)
+          expect(body).toEqual({
+            items: [],
+            gold: 0,
+            diamonds: 0,
+            materials: { [material]: 1 },
+            repeat: false,
+          })
           const after = await stateOf()
           expect(after.materials[material] ?? 0).toBe((before.materials[material] ?? 0) + 1)
-          const currencyEntries = (await ledgerOf()).filter(
-            (entry) => entry.reason === "run_loot" && entry.itemChange === null
-          )
-          expect(currencyEntries).toHaveLength(1)
-          expect(currencyEntries[0]).toMatchObject({
-            goldDelta: expected.gold,
-            diamondsDelta: expected.diamonds,
+          const entries = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+          expect(entries).toHaveLength(1)
+          expect(entries[0]).toMatchObject({
+            itemChange: null,
+            goldDelta: 0,
+            diamondsDelta: 0,
+            details: { kind: "chest", index: 0, piece },
           })
-          expect(currencyEntries[0].materialDeltas[material]).toBe(1)
+          expect(entries[0].materialDeltas[material]).toBe(1)
           const [stored] = await claimRows(run.runId)
-          expect(stored.granted.materials?.[material]).toBe(1)
+          expect(stored).toMatchObject({ piece, granted: { materials: { [material]: 1 } } })
+
+          // The other pieces complete the chest: its materials, gold and diamonds.
+          const whole = await grantedChest(run.runId, {
+            kind: "chest",
+            index: 0,
+            stageTimeMs: 300_000,
+          })
+          expect(whole.materials).toEqual(chestMaterials(expected))
+          expect(whole.gold).toBe(expected.gold)
+          expect(whole.diamonds).toBe(expected.diamonds)
         }
       )
 
@@ -755,7 +862,11 @@ describe("POST /runs/:runId/claims", () => {
         await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
         advanceTo(300_000)
 
-        const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const body = await grantedChest(run.runId, {
+          kind: "chest",
+          index: 0,
+          stageTimeMs: 300_000,
+        })
 
         expect(body.materials).toEqual(chestMaterials(chestRoll(seed)))
         expect(Object.keys(body.materials).some((key) => key.startsWith("scroll_"))).toBe(true)
@@ -784,7 +895,11 @@ describe("POST /runs/:runId/claims", () => {
           .where(eq(runs.id, run.runId))
         advanceTo(300_000)
 
-        const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const body = await grantedChest(run.runId, {
+          kind: "chest",
+          index: 0,
+          stageTimeMs: 300_000,
+        })
 
         expect(body.materials).toEqual(chestMaterials(chestRoll(hitAtOneOnly, STAGE_1, 0.1)))
         expect(Object.keys(body.materials).some((key) => key.startsWith("scroll_"))).toBe(false)
@@ -792,11 +907,19 @@ describe("POST /runs/:runId/claims", () => {
 
       it("answers a repeat with the stored value and grants nothing more", async () => {
         const run = await startStage41Run(seedWithScroll(true))
-        const first = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const first = await grantedChest(run.runId, {
+          kind: "chest",
+          index: 0,
+          stageTimeMs: 300_000,
+        })
         const stateAfterFirst = await stateOf()
         const ledgerCount = (await ledgerOf()).length
 
-        const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const repeat = await grantedChest(run.runId, {
+          kind: "chest",
+          index: 0,
+          stageTimeMs: 300_000,
+        })
 
         expect(repeat.repeat).toBe(true)
         expect(repeat.materials).toEqual(first.materials)
@@ -807,7 +930,11 @@ describe("POST /runs/:runId/claims", () => {
       it("grants no scroll when the seeded roll says none", async () => {
         const run = await startStage41Run(seedWithScroll(false))
 
-        const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const body = await grantedChest(run.runId, {
+          kind: "chest",
+          index: 0,
+          stageTimeMs: 300_000,
+        })
 
         expect(Object.keys(body.materials).some((key) => key.startsWith("scroll_"))).toBe(false)
         expect(
@@ -815,9 +942,11 @@ describe("POST /runs/:runId/claims", () => {
         ).toBe(false)
       })
 
+      // Feature 037: one piece stands for the chest (each piece is its own claim row).
       it("answers a repeat of a claim written before 012 (old counters only) with no materials", async () => {
         const run = await startStage41Run(seedWithScroll(true))
-        await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const piece = { kind: "chest", index: 0, stageTimeMs: 300_000, piece: 0 } as const
+        await granted(run.runId, piece)
         const [row] = await claimRows(run.runId)
         const { itemIds, gold, diamonds } = row.granted
         await testApp.db
@@ -827,7 +956,7 @@ describe("POST /runs/:runId/claims", () => {
           })
           .where(eq(runClaims.runId, run.runId))
 
-        const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const repeat = await granted(run.runId, piece)
 
         expect(repeat.repeat).toBe(true)
         expect(repeat.materials).toEqual({})
@@ -932,48 +1061,51 @@ describe("POST /runs/:runId/claims", () => {
       const seedWhere = (material: "enhancement_stone" | "purity_stone"): string =>
         findSeed((seed) => chestMaterials(chestRoll(seed))[material] === 1)
 
+      // Feature 037 (reason: FR-002, FR-007): the stone is a piece of its own with its own ledger
+      // entry, apart from the chest's gold.
       it.each([
         ["enhancement_stone", "enhancement_stone"],
         ["purity_stone", "purity_stone"],
-      ] as const)(
-        "grants a chest's %s with its gold in the same ledger entry",
-        async (field, material) => {
-          const seed = seedWhere(field)
-          const run = await startRun()
-          await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
-          advanceTo(300_000)
-          const expected = chestRoll(seed)
-          const before = await stateOf()
+      ] as const)("grants a chest's %s as its own piece", async (field, material) => {
+        const seed = seedWhere(field)
+        const run = await startRun()
+        await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
+        advanceTo(300_000)
+        const expected = chestRoll(seed)
+        const piece = chestPieces(expected).findIndex(
+          (content) => content.kind === "material" && content.material === material
+        )
+        const stonePiece = { kind: "chest", index: 0, stageTimeMs: 300_000, piece } as const
+        const before = await stateOf()
 
-          const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const body = await granted(run.runId, stonePiece)
 
-          expect(body.materials[material]).toBe(1)
-          expect(body.gold).toBe(expected.gold)
-          const after = await stateOf()
-          expect(after.materials[material]).toBe((before.materials[material] ?? 0) + 1)
-          const currencyEntries = (await ledgerOf()).filter(
-            (entry) => entry.reason === "run_loot" && entry.itemChange === null
-          )
-          expect(currencyEntries).toHaveLength(1)
-          expect(currencyEntries[0]).toMatchObject({
-            goldDelta: expected.gold,
-            diamondsDelta: expected.diamonds,
-          })
-          expect(currencyEntries[0].materialDeltas.enhancement_stone ?? 0).toBe(
-            chestMaterials(expected).enhancement_stone ?? 0
-          )
-          expect(currencyEntries[0].materialDeltas.purity_stone ?? 0).toBe(
-            chestMaterials(expected).purity_stone ?? 0
-          )
-          const [stored] = await claimRows(run.runId)
-          expect(stored.granted.materials?.[material]).toBe(1)
+        expect(body).toEqual({
+          items: [],
+          gold: 0,
+          diamonds: 0,
+          materials: { [material]: 1 },
+          repeat: false,
+        })
+        const after = await stateOf()
+        expect(after.materials[material]).toBe((before.materials[material] ?? 0) + 1)
+        const entries = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+        expect(entries).toHaveLength(1)
+        expect(entries[0]).toMatchObject({
+          itemChange: null,
+          goldDelta: 0,
+          diamondsDelta: 0,
+          details: { kind: "chest", index: 0, piece },
+        })
+        expect(entries[0].materialDeltas).toEqual({ [material]: 1 })
+        const [stored] = await claimRows(run.runId)
+        expect(stored.granted.materials?.[material]).toBe(1)
 
-          const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
-          expect(repeat.repeat).toBe(true)
-          expect(repeat.materials[material]).toBe(1)
-          expect((await stateOf()).materials[material]).toBe(after.materials[material])
-        }
-      )
+        const repeat = await granted(run.runId, stonePiece)
+        expect(repeat.repeat).toBe(true)
+        expect(repeat.materials[material]).toBe(1)
+        expect((await stateOf()).materials[material]).toBe(after.materials[material])
+      })
 
       it("grants no stone for a chest whose roll holds none", async () => {
         // The run's seed is random; pick one whose chest roll holds no stone.
@@ -985,7 +1117,11 @@ describe("POST /runs/:runId/claims", () => {
         await testApp.db.update(runs).set({ seed }).where(eq(runs.id, run.runId))
         advanceTo(300_000)
 
-        const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+        const body = await grantedChest(run.runId, {
+          kind: "chest",
+          index: 0,
+          stageTimeMs: 300_000,
+        })
 
         expect(body.materials.enhancement_stone).toBeUndefined()
         expect(body.materials.purity_stone).toBeUndefined()
@@ -1145,7 +1281,7 @@ describe("POST /runs/:runId/claims", () => {
       await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 300_000 })
       const expected = chestRoll(run.seed)
 
-      const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const body = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
       expect(body.gold).toBe(expected.gold)
       expect(body.items.map((item) => item.baseId)).toEqual(
@@ -1165,14 +1301,19 @@ describe("POST /runs/:runId/claims", () => {
   })
 
   describe("repeats", () => {
+    // Feature 037: a chest's repeat is the repeat of each of its pieces (kind, index and piece).
     it("answers a repeat of the same kind and index with the stored grant and grants nothing new", async () => {
       const run = await startRun()
       advanceTo(300_000)
-      const first = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const first = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
       const stateAfterFirst = await stateOf()
       const ledgerCount = (await ledgerOf()).length
 
-      const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const repeat = await grantedChest(run.runId, {
+        kind: "chest",
+        index: 0,
+        stageTimeMs: 300_000,
+      })
 
       expect(repeat.repeat).toBe(true)
       expect(repeat.gold).toBe(first.gold)
@@ -1183,7 +1324,7 @@ describe("POST /runs/:runId/claims", () => {
       expect(after.gold).toBe(stateAfterFirst.gold)
       expect(after.inventory).toHaveLength(stateAfterFirst.inventory.length)
       expect(await ledgerOf()).toHaveLength(ledgerCount)
-      expect(await claimRows(run.runId)).toHaveLength(1)
+      expect(await claimRows(run.runId)).toHaveLength(first.pieces.length)
     })
 
     // Items dismantled since the grant are gone, so a repeat leaves them out. The gold and diamonds
@@ -1197,7 +1338,7 @@ describe("POST /runs/:runId/claims", () => {
         .set({ seed: seedWithChestGear(1) })
         .where(eq(runs.id, run.runId))
       advanceTo(300_000)
-      const first = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const first = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
       // feature 026: every chest holds gear; the seed is replaced by one whose chest has exactly one
       expect(first.items.length).toBe(1)
       const ended = await authorized(
@@ -1224,7 +1365,11 @@ describe("POST /runs/:runId/claims", () => {
       expect(dismantle.status, JSON.stringify(dismantle.body)).toBe(200)
       const ledgerCount = (await ledgerOf()).length
 
-      const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const repeat = await grantedChest(run.runId, {
+        kind: "chest",
+        index: 0,
+        stageTimeMs: 300_000,
+      })
 
       expect(repeat.repeat).toBe(true)
       expect(repeat.items.map((item) => item.id)).toEqual(kept.map((item) => item.id))
@@ -1251,7 +1396,12 @@ describe("POST /runs/:runId/claims", () => {
       advanceTo(200_000)
 
       await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 200_000 })
-      const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
+      const mini = await granted(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 200_000,
+        piece: 0,
+      })
 
       expect(mini.repeat).toBe(false)
       expect(await claimRows(run.runId)).toHaveLength(2)
@@ -1386,7 +1536,7 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefusedBy(
         run.runId,
-        { kind: "chest", index: 0, stageTimeMs: 240_000 },
+        { kind: "chest", index: 0, stageTimeMs: 240_000, piece: 0 },
         "claim_over_limit",
         "chest_index_over_bosses",
         { limit: 0 }
@@ -1399,10 +1549,10 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefused(
         run.runId,
-        { kind: "chest", index: 0, stageTimeMs: 299_999 },
+        { kind: "chest", index: 0, stageTimeMs: 299_999, piece: 0 },
         "claim_over_limit"
       )
-      const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const body = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
       expect(body.repeat).toBe(false)
     })
@@ -1415,10 +1565,14 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefused(
         run.runId,
-        { kind: "miniChest", index: 0, stageTimeMs: 59_999 },
+        { kind: "miniChest", index: 0, stageTimeMs: 59_999, piece: 0 },
         "claim_over_limit"
       )
-      const body = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 60_000 })
+      const body = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 60_000,
+      })
 
       expect(body.repeat).toBe(false)
     })
@@ -1431,7 +1585,7 @@ describe("POST /runs/:runId/claims", () => {
       expect(limit).toBeGreaterThan(1)
       expect(maxMiniChests(STAGE_1, "normal", 200_000)).toBe(limit)
 
-      const accepted = await granted(run.runId, {
+      const accepted = await grantedChest(run.runId, {
         kind: "miniChest",
         index: limit - 1,
         stageTimeMs: 200_000,
@@ -1440,7 +1594,7 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefusedBy(
         run.runId,
-        { kind: "miniChest", index: limit, stageTimeMs: 200_000 },
+        { kind: "miniChest", index: limit, stageTimeMs: 200_000, piece: 0 },
         "claim_over_limit",
         "mini_chest_index_over_limit",
         { limit }
@@ -1604,12 +1758,12 @@ describe("POST /runs/:runId/claims", () => {
       const run = await startRun()
       await expectRefused(
         run.runId,
-        { kind: "chest", index: 0, stageTimeMs: 300_000 },
+        { kind: "chest", index: 0, stageTimeMs: 300_000, piece: 0 },
         "claim_rule"
       )
       advanceTo(300_000)
 
-      const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const body = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
       expect(body.repeat).toBe(false)
     })
@@ -1624,7 +1778,11 @@ describe("POST /runs/:runId/claims", () => {
       await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 840_000 })
       await granted(run.runId, { kind: "gear", index: 1, stageTimeMs: 840_000 })
       const third = await granted(run.runId, { kind: "gear", index: 2, stageTimeMs: 840_000 })
-      const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 840_000 })
+      const mini = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 840_000,
+      })
 
       expect(third.repeat).toBe(false)
       expect(mini.repeat).toBe(false)
@@ -1640,7 +1798,11 @@ describe("POST /runs/:runId/claims", () => {
         await granted(run.runId, { kind: "gear", index, stageTimeMs: 840_000 })
       }
 
-      const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 840_000 })
+      const mini = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 840_000,
+      })
 
       expect(mini.repeat).toBe(false)
     })
@@ -1651,7 +1813,7 @@ describe("POST /runs/:runId/claims", () => {
       const total = miniBossesBy(1, "hard", STAGE_LENGTH_MS)
       expect(total).toBe(10)
       for (let index = 0; index < total; index++) {
-        const body = await granted(run.runId, {
+        const body = await grantedChest(run.runId, {
           kind: "miniChest",
           index,
           stageTimeMs: STAGE_LENGTH_MS,
@@ -1661,7 +1823,7 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefusedBy(
         run.runId,
-        { kind: "miniChest", index: total, stageTimeMs: STAGE_LENGTH_MS },
+        { kind: "miniChest", index: total, stageTimeMs: STAGE_LENGTH_MS, piece: 0 },
         "claim_over_limit",
         "mini_chest_index_over_limit",
         { limit: total }
@@ -1685,13 +1847,13 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefusedBy(
         run.runId,
-        { kind: "chest", index: 1, stageTimeMs: 300_000 },
+        { kind: "chest", index: 1, stageTimeMs: 300_000, piece: 0 },
         "claim_over_limit",
         "chest_index_over_bosses",
         { limit: 1 }
       )
       expect(
-        (await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })).repeat
+        (await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })).repeat
       ).toBe(false)
     })
 
@@ -1701,14 +1863,15 @@ describe("POST /runs/:runId/claims", () => {
 
       for (const index of [0, 1, 2]) {
         expect(
-          (await granted(run.runId, { kind: "chest", index, stageTimeMs: STAGE_LENGTH_MS })).repeat
+          (await grantedChest(run.runId, { kind: "chest", index, stageTimeMs: STAGE_LENGTH_MS }))
+            .repeat
         ).toBe(false)
       }
 
       for (const index of [3, 1_000]) {
         await expectRefusedBy(
           run.runId,
-          { kind: "chest", index, stageTimeMs: STAGE_LENGTH_MS },
+          { kind: "chest", index, stageTimeMs: STAGE_LENGTH_MS, piece: 0 },
           "claim_over_limit",
           "chest_index_over_bosses",
           { limit: 3 }
@@ -1721,13 +1884,14 @@ describe("POST /runs/:runId/claims", () => {
       advanceTo(STAGE_LENGTH_MS)
       for (const index of [0, 1, 2]) {
         expect(
-          (await granted(run.runId, { kind: "chest", index, stageTimeMs: STAGE_LENGTH_MS })).repeat
+          (await grantedChest(run.runId, { kind: "chest", index, stageTimeMs: STAGE_LENGTH_MS }))
+            .repeat
         ).toBe(false)
       }
 
       await expectRefusedBy(
         run.runId,
-        { kind: "chest", index: 3, stageTimeMs: STAGE_LENGTH_MS },
+        { kind: "chest", index: 3, stageTimeMs: STAGE_LENGTH_MS, piece: 0 },
         "claim_over_limit",
         "chest_index_over_bosses",
         { limit: 3 }
@@ -1740,7 +1904,7 @@ describe("POST /runs/:runId/claims", () => {
       advanceTo(STAGE_LENGTH_MS)
 
       for (const index of [1, 2]) {
-        const body = await granted(run.runId, {
+        const body = await grantedChest(run.runId, {
           kind: "chest",
           index,
           stageTimeMs: STAGE_LENGTH_MS,
@@ -1755,13 +1919,17 @@ describe("POST /runs/:runId/claims", () => {
     it("does not count a repeated claim twice: it returns the stored grant", async () => {
       const run = await startRun()
       advanceTo(600_000)
-      const first = await granted(run.runId, { kind: "chest", index: 1, stageTimeMs: 600_000 })
-      const repeat = await granted(run.runId, { kind: "chest", index: 1, stageTimeMs: 600_000 })
+      const first = await grantedChest(run.runId, { kind: "chest", index: 1, stageTimeMs: 600_000 })
+      const repeat = await grantedChest(run.runId, {
+        kind: "chest",
+        index: 1,
+        stageTimeMs: 600_000,
+      })
       expect(repeat.repeat).toBe(true)
       expect(repeat.items).toEqual(first.items)
 
       expect(
-        (await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 600_000 })).repeat
+        (await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 600_000 })).repeat
       ).toBe(false)
     })
 
@@ -1770,7 +1938,7 @@ describe("POST /runs/:runId/claims", () => {
       await open(true)
       const run = await startRun({ dev: true })
 
-      const body = await granted(run.runId, { kind: "chest", index: 1_000, stageTimeMs: 0 })
+      const body = await grantedChest(run.runId, { kind: "chest", index: 1_000, stageTimeMs: 0 })
 
       expect(body.repeat).toBe(false)
       expect(await flagsOf()).toHaveLength(0)
@@ -1786,9 +1954,17 @@ describe("POST /runs/:runId/claims", () => {
     it("skip every limit: any stage time, any index, any kind, at any time", async () => {
       const run = await startRun({ dev: true })
 
-      const chestBeforeBoss = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 0 })
-      const secondChest = await granted(run.runId, { kind: "chest", index: 1, stageTimeMs: 0 })
-      const miniChest = await granted(run.runId, { kind: "miniChest", index: 5, stageTimeMs: 0 })
+      const chestBeforeBoss = await grantedChest(run.runId, {
+        kind: "chest",
+        index: 0,
+        stageTimeMs: 0,
+      })
+      const secondChest = await grantedChest(run.runId, { kind: "chest", index: 1, stageTimeMs: 0 })
+      const miniChest = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 5,
+        stageTimeMs: 0,
+      })
       const hugeIndex = await granted(run.runId, { kind: "gear", index: 500_000, stageTimeMs: 0 })
       const beyondStage = await granted(run.runId, {
         kind: "gear",
@@ -1809,7 +1985,7 @@ describe("POST /runs/:runId/claims", () => {
       const run = await startRun({ dev: true })
 
       for (let index = 0; index < 20; index++) {
-        const body = await granted(run.runId, { kind: "chest", index, stageTimeMs: 0 })
+        const body = await grantedChest(run.runId, { kind: "chest", index, stageTimeMs: 0 })
         const expected = chestRoll(run.seed, STAGE_1, 1, index)
         expect(body.items).toHaveLength(chestItems(expected).length)
         expect(body.items.length).toBeGreaterThanOrEqual(1)
@@ -1823,7 +1999,7 @@ describe("POST /runs/:runId/claims", () => {
     it("grants a chest within the bosses reached the same rolls, and always some gear", async () => {
       const run = await startRun({ dev: true })
 
-      const body = await granted(run.runId, {
+      const body = await grantedChest(run.runId, {
         kind: "chest",
         index: 0,
         stageTimeMs: STAGE_LENGTH_MS,
@@ -1893,7 +2069,7 @@ describe("POST /runs/:runId/claims", () => {
       await endRunDirectly(run.runId, { endedAt, stageTimeMs: 300_000 })
       time.set(new Date(endedAt.getTime() + DAY_MS - 1))
 
-      const body = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const body = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
       expect(body.repeat).toBe(false)
     })
@@ -1945,7 +2121,7 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefused(
         run.runId,
-        { kind: "chest", index: 0, stageTimeMs: 300_000 },
+        { kind: "chest", index: 0, stageTimeMs: 300_000, piece: 0 },
         "claim_rule"
       )
     })
@@ -1958,7 +2134,7 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefusedBy(
         run.runId,
-        { kind: "chest", index: 0, stageTimeMs: 300_000 },
+        { kind: "chest", index: 0, stageTimeMs: 300_000, piece: 0 },
         "claim_rule",
         "stage_time_above_result",
         { stageTimeMs: 120_000 }
@@ -2105,7 +2281,7 @@ describe("POST /runs/:runId/claims", () => {
         .set({ seed: seedWithChestGear(2) })
         .where(eq(runs.id, run.runId))
       advanceTo(300_000)
-      const chest = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const chest = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
       const gear = await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 300_000 })
 
       const ids = await lockedIds()
@@ -2120,7 +2296,7 @@ describe("POST /runs/:runId/claims", () => {
       const run = await startRun()
       const first = await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 0 })
       await granted(run.runId, { kind: "gear", index: 0, stageTimeMs: 0 })
-      await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      await claim(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000, piece: 0 })
 
       expect(await lockedIds()).toEqual([first.items[0].id])
     })
@@ -2195,7 +2371,7 @@ describe("POST /runs/:runId/claims", () => {
         const expected = chestRoll(run.seed, STAGE_1, 0.5, index)
         const before = await stateOf()
 
-        const body = await granted(run.runId, { kind: "chest", index, stageTimeMs })
+        const body = await grantedChest(run.runId, { kind: "chest", index, stageTimeMs })
 
         gearMatches(body, expected)
         expect(body.materials).toEqual(chestMaterials(expected))
@@ -2205,13 +2381,20 @@ describe("POST /runs/:runId/claims", () => {
         expect(after.gold).toBe(before.gold + expected.gold)
         expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
         expect(after.inventory).toHaveLength(before.inventory.length + body.items.length)
-        // one ledger row per item (with its level and options), one for gold, diamonds, materials
+        // Feature 037 (reason: FR-007): one ledger row per piece, naming it: one per item (with
+        // its level and options), one per material unit, one for the gold, one for the diamonds.
         const rows = (await ledgerOf()).filter(
           (entry) =>
             entry.reason === "run_loot" &&
             (entry.details as { kind?: string; index?: number }).kind === "chest" &&
             (entry.details as { index?: number }).index === index
         )
+        expect(rows).toHaveLength(chestPieces(expected).length)
+        expect(
+          rows
+            .map((entry) => (entry.details as { piece: number }).piece)
+            .sort((left, right) => left - right)
+        ).toEqual(chestPieces(expected).map((_content, piece) => piece))
         const created = rows.filter((entry) => entry.itemChange === "created")
         expect(created).toHaveLength(chestItems(expected).length)
         created.forEach((entry, position) => {
@@ -2224,11 +2407,10 @@ describe("POST /runs/:runId/claims", () => {
           })
         })
         const currency = rows.filter((entry) => entry.itemChange === null)
-        expect(currency).toHaveLength(1)
-        expect(currency[0]).toMatchObject({
-          goldDelta: expected.gold,
-          diamondsDelta: expected.diamonds,
-        })
+        expect(currency.reduce((total, entry) => total + entry.goldDelta, 0)).toBe(expected.gold)
+        expect(currency.reduce((total, entry) => total + entry.diamondsDelta, 0)).toBe(
+          expected.diamonds
+        )
       }
     })
 
@@ -2239,7 +2421,7 @@ describe("POST /runs/:runId/claims", () => {
       const stageTimeMs = 200_000
       const expected = miniChestRoll(run.seed, stageTimeMs, 0, STAGE_1, 0.5)
 
-      const body = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs })
+      const body = await grantedChest(run.runId, { kind: "miniChest", index: 0, stageTimeMs })
 
       gearMatches(body, expected)
       expect(body.materials).toEqual(chestMaterials(expected))
@@ -2252,9 +2434,13 @@ describe("POST /runs/:runId/claims", () => {
     it("answers a repeat of a chest claim with the stored grant, items and materials included", async () => {
       const run = await startRun()
       advanceTo(300_000)
-      const first = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const first = await grantedChest(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
 
-      const repeat = await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 300_000 })
+      const repeat = await grantedChest(run.runId, {
+        kind: "chest",
+        index: 0,
+        stageTimeMs: 300_000,
+      })
 
       expect(repeat.repeat).toBe(true)
       expect(repeat.items).toEqual(first.items)
@@ -2269,12 +2455,16 @@ describe("POST /runs/:runId/claims", () => {
         const stageTimeMs = bossTimesMs(1)[index]
         const expected = chestRoll(run.seed, STAGE_1, 1, index)
 
-        const body = await granted(run.runId, { kind: "chest", index, stageTimeMs })
+        const body = await grantedChest(run.runId, { kind: "chest", index, stageTimeMs })
 
         gearMatches(body, expected)
         expect(body.materials).toEqual(chestMaterials(expected))
       }
-      const mini = await granted(run.runId, { kind: "miniChest", index: 0, stageTimeMs: 200_000 })
+      const mini = await grantedChest(run.runId, {
+        kind: "miniChest",
+        index: 0,
+        stageTimeMs: 200_000,
+      })
       gearMatches(mini, miniChestRoll(run.seed, 200_000, 0, STAGE_1, 1))
     })
 
@@ -2293,7 +2483,7 @@ describe("POST /runs/:runId/claims", () => {
         const full = chestRoll(seed, STAGE_1, 1, index)
         const cut = chestRoll(seed, STAGE_1, 0.3, index)
 
-        const body = await granted(run.runId, { kind: "chest", index, stageTimeMs })
+        const body = await grantedChest(run.runId, { kind: "chest", index, stageTimeMs })
 
         gearMatches(body, full)
         expect(body.materials).toEqual(chestMaterials(cut))
@@ -2309,7 +2499,7 @@ describe("POST /runs/:runId/claims", () => {
 
       await expectRefusedBy(
         run.runId,
-        { kind: "chest", index: 3, stageTimeMs: STAGE_LENGTH_MS },
+        { kind: "chest", index: 3, stageTimeMs: STAGE_LENGTH_MS, piece: 0 },
         "claim_over_limit",
         "chest_index_over_bosses",
         { limit: 3 }
@@ -2369,7 +2559,8 @@ describe("POST /runs/:runId/claims", () => {
                       stageNumber
                     )
 
-              const body = await granted(run.runId, {
+              // Feature 037: every piece is claimed; the pieces add up to the chest.
+              const body = await grantedChest(run.runId, {
                 kind: chest.kind,
                 index: chest.index,
                 stageTimeMs,
@@ -2395,15 +2586,15 @@ describe("POST /runs/:runId/claims", () => {
 
     // The claim calls the shared rule with the game's arguments: the stream key `<kind>:<index>`,
     // boss `index + 1` (or the mini-boss's start time), the stage and the run's stored factor.
+    // Feature 037 (research R2): the server's `rollChestClaim` moved into the shared rules as
+    // `rollChestByIdentity`, which the game calls too.
     it("calls the shared rule with the game's arguments over 200 seeds of the same matrix", () => {
       for (let candidate = 1; candidate <= 200; candidate++) {
         const seed = (candidate * 104729).toString(16).padStart(32, "0")
         for (const stage of [1, 15, 30, 50]) {
           for (const factor of [1, 0.3]) {
-            const stageId = toStageId(`stage_${stage}`)
-            const run = { seed, stageId, materialFactor: factor }
             for (const index of [0, 1, 2]) {
-              expect(rollChestClaim(run, { kind: "chest", index, stageTimeMs: 0 })).toEqual(
+              expect(rollChestByIdentity(seed, "chest", index, 0, factor, stage)).toEqual(
                 rollChestLoot(
                   index + 1,
                   createRng(deriveSeed(seed, "chest:" + index)).next,
@@ -2412,9 +2603,7 @@ describe("POST /runs/:runId/claims", () => {
                 )
               )
             }
-            expect(
-              rollChestClaim(run, { kind: "miniChest", index: 3, stageTimeMs: 123_000 })
-            ).toEqual(
+            expect(rollChestByIdentity(seed, "miniChest", 3, 123_000, factor, stage)).toEqual(
               rollMiniChestLoot(
                 123_000,
                 createRng(deriveSeed(seed, "miniChest:3")).next,
@@ -2425,6 +2614,349 @@ describe("POST /runs/:runId/claims", () => {
           }
         }
       }
+    })
+  })
+
+  // Feature 037 T002 (contracts/loot-claims.md "POST /runs/:runId/claims"; research R3, R9;
+  // FR-003, FR-007): a chest is granted piece by piece. `piece` is the position in
+  // `chestPieces(rollChestByIdentity(...))`; a claim is keyed by run, kind, index and piece.
+  describe("chest piece claims (feature 037)", () => {
+    const setRun = (runId: string, fields: Partial<typeof runs.$inferInsert>) =>
+      testApp.db.update(runs).set(fields).where(eq(runs.id, runId))
+
+    const BOSS_CHEST = { kind: "chest", index: 0, stageTimeMs: 300_000 } as const
+    const MINI_CHEST = { kind: "miniChest", index: 0, stageTimeMs: 200_000 } as const
+
+    /** A stage-1 run at material factor 1 (and the given seed), its clock at 05:00. */
+    const startChestRun = async (seed?: string): Promise<StartRunResponse> => {
+      const run = await startRun()
+      await setRun(run.runId, { materialFactor: 1, ...(seed === undefined ? {} : { seed }) })
+      advanceTo(300_000)
+      return run
+    }
+
+    describe("validation", () => {
+      it.each(["chest", "miniChest"] as const)(
+        "refuses a %s claim without a piece with VALIDATION_FAILED",
+        async (kind) => {
+          const run = await startChestRun()
+
+          const response = await claim(run.runId, { kind, index: 0, stageTimeMs: 200_000 })
+
+          expect(response.status).toBe(400)
+          expect(errorOf(response).code).toBe("VALIDATION_FAILED")
+          expect(await claimRows(run.runId)).toHaveLength(0)
+        }
+      )
+
+      it.each(["gear", "stone", "purity", "scroll"] as const)(
+        "refuses a %s claim with a piece with VALIDATION_FAILED",
+        async (kind) => {
+          const run = await startChestRun()
+
+          const response = await claim(run.runId, { kind, index: 0, stageTimeMs: 0, piece: 0 })
+
+          expect(response.status).toBe(400)
+          expect(errorOf(response).code).toBe("VALIDATION_FAILED")
+          expect(await claimRows(run.runId)).toHaveLength(0)
+        }
+      )
+
+      it.each([
+        ["a negative piece", -1],
+        ["a fractional piece", 0.5],
+        ["a piece above 15", 16],
+        ["a piece sent as a string", "1"],
+        ["a null piece", null],
+      ])("refuses %s with VALIDATION_FAILED", async (_name, piece) => {
+        const run = await startChestRun()
+
+        const response = await claim(run.runId, { ...BOSS_CHEST, piece })
+
+        expect(response.status).toBe(400)
+        expect(errorOf(response).code).toBe("VALIDATION_FAILED")
+      })
+    })
+
+    it("grants a gear piece as one item from the chest, naming the piece in the ledger and the claim row", async () => {
+      const run = await startChestRun()
+      // A chest's first drop is always a gear piece (feature 026).
+      const [first] = chestPieces(chestRoll(run.seed))
+      if (first.kind !== "gear") throw new Error("a chest's first piece is gear")
+      const before = await stateOf()
+
+      const body = await granted(run.runId, { ...BOSS_CHEST, piece: 0 })
+
+      expect(body).toMatchObject({ gold: 0, diamonds: 0, materials: {}, repeat: false })
+      expect(body.items).toHaveLength(1)
+      const [item] = body.items
+      expect(item).toEqual(createItem({ id: item.id, ...first.item }))
+      const after = await stateOf()
+      expect(after.inventory.map((owned) => owned.id)).toEqual([item.id])
+      expect(after.gold).toBe(before.gold)
+      expect(after.diamonds).toBe(before.diamonds)
+      expect(after.version).toBe(before.version + 1)
+      expect((await itemsOf()).map((row) => row.source)).toEqual(["chest"])
+      const ledger = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+      expect(ledger).toHaveLength(1)
+      expect(ledger[0]).toMatchObject({
+        itemId: item.id,
+        itemChange: "created",
+        goldDelta: 0,
+        diamondsDelta: 0,
+        runId: run.runId,
+      })
+      expect(ledger[0].details).toMatchObject({
+        kind: "chest",
+        index: 0,
+        stageTimeMs: 300_000,
+        piece: 0,
+        baseId: first.item.baseId,
+      })
+      expect(await claimRows(run.runId)).toMatchObject([
+        {
+          kind: "chest",
+          claimKey: 0,
+          piece: 0,
+          stageTimeMs: 300_000,
+          granted: { itemIds: [item.id], gold: 0, diamonds: 0, materials: {} },
+        },
+      ])
+    })
+
+    it("grants a material piece as one unit of its material", async () => {
+      const seed = findSeed((candidate) =>
+        chestPieces(chestRoll(candidate)).some((content) => content.kind === "material")
+      )
+      const run = await startChestRun(seed)
+      const pieces = chestPieces(chestRoll(seed))
+      const piece = pieces.findIndex((content) => content.kind === "material")
+      const content = pieces[piece]
+      if (content.kind !== "material") throw new Error("the seed's chest holds a material")
+      const before = await stateOf()
+
+      const body = await granted(run.runId, { ...BOSS_CHEST, piece })
+
+      expect(body).toEqual({
+        items: [],
+        gold: 0,
+        diamonds: 0,
+        materials: { [content.material]: 1 },
+        repeat: false,
+      })
+      expect((await stateOf()).materials[content.material] ?? 0).toBe(
+        (before.materials[content.material] ?? 0) + 1
+      )
+      const entries = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+      expect(entries).toHaveLength(1)
+      expect(entries[0]).toMatchObject({
+        itemChange: null,
+        goldDelta: 0,
+        diamondsDelta: 0,
+        materialDeltas: { [content.material]: 1 },
+        details: { kind: "chest", index: 0, stageTimeMs: 300_000, piece },
+      })
+    })
+
+    it("grants the gold piece with the run's gold bonus and the diamond piece as rolled", async () => {
+      const run = await startChestRun()
+      const [row] = await testApp.db.select().from(runs).where(eq(runs.id, run.runId))
+      await setRun(run.runId, {
+        loadout: { ...row.loadout, effects: { ...loadoutEffects(row), goldBonus: 0.4 } },
+      })
+      const expected = chestRoll(run.seed)
+      const pieces = chestPieces(expected)
+      // A boss chest always holds gold and at least one diamond, after its drops.
+      const goldPiece = expected.drops.length
+      const diamondPiece = goldPiece + 1
+      expect(pieces[goldPiece]).toEqual({ kind: "gold", amount: expected.gold })
+      expect(pieces[diamondPiece]).toEqual({ kind: "diamonds", amount: expected.diamonds })
+      const bonusGold = applyGoldBonus(expected.gold, 0.4)
+      const before = await stateOf()
+
+      const gold = await granted(run.runId, { ...BOSS_CHEST, piece: goldPiece })
+      const diamonds = await granted(run.runId, { ...BOSS_CHEST, piece: diamondPiece })
+
+      expect(gold).toEqual({
+        items: [],
+        gold: bonusGold,
+        diamonds: 0,
+        materials: {},
+        repeat: false,
+      })
+      expect(diamonds).toEqual({
+        items: [],
+        gold: 0,
+        diamonds: expected.diamonds,
+        materials: {},
+        repeat: false,
+      })
+      const after = await stateOf()
+      expect(after.gold).toBe(before.gold + bonusGold)
+      expect(after.diamonds).toBe(before.diamonds + expected.diamonds)
+      const entries = (await ledgerOf()).filter((entry) => entry.reason === "run_loot")
+      expect(entries).toHaveLength(2)
+      expect(entries.find((entry) => entry.goldDelta !== 0)).toMatchObject({
+        goldDelta: bonusGold,
+        diamondsDelta: 0,
+        details: { kind: "chest", index: 0, piece: goldPiece },
+      })
+      expect(entries.find((entry) => entry.diamondsDelta !== 0)).toMatchObject({
+        goldDelta: 0,
+        diamondsDelta: expected.diamonds,
+        details: { kind: "chest", index: 0, piece: diamondPiece },
+      })
+    })
+
+    it("has no diamond piece in a small chest without diamonds: the piece after its gold is refused", async () => {
+      const seed = findSeed((candidate) => miniChestRoll(candidate, 200_000).diamonds === 0)
+      const run = await startChestRun(seed)
+      const expected = miniChestRoll(seed, 200_000)
+      const pieces = chestPieces(expected)
+      expect(pieces.at(-1)).toEqual({ kind: "gold", amount: expected.gold })
+
+      const gold = await granted(run.runId, { ...MINI_CHEST, piece: pieces.length - 1 })
+
+      expect(gold).toMatchObject({ gold: expected.gold, diamonds: 0, repeat: false })
+      await expectRefusedBy(
+        run.runId,
+        { ...MINI_CHEST, piece: pieces.length },
+        "claim_over_limit",
+        "chest_piece_out_of_range",
+        { pieces: pieces.length }
+      )
+    })
+
+    it("refuses a piece at or past the chest's piece count with chest_piece_out_of_range", async () => {
+      const run = await startChestRun()
+      const count = chestPieces(chestRoll(run.seed)).length
+
+      for (const piece of [count, 15]) {
+        await expectRefusedBy(
+          run.runId,
+          { ...BOSS_CHEST, piece },
+          "claim_over_limit",
+          "chest_piece_out_of_range",
+          { pieces: count }
+        )
+      }
+      expect((await granted(run.runId, { ...BOSS_CHEST, piece: count - 1 })).repeat).toBe(false)
+    })
+
+    it("still checks the chest index limits first", async () => {
+      const run = await startChestRun()
+
+      await expectRefusedBy(
+        run.runId,
+        { kind: "chest", index: 1, stageTimeMs: 300_000, piece: 15 },
+        "claim_over_limit",
+        "chest_index_over_bosses",
+        { limit: 1 }
+      )
+    })
+
+    it("refuses an out-of-range piece on a dev run without a review flag", async () => {
+      await testApp.close()
+      await open(true)
+      const run = await startRun({ dev: true })
+      const count = chestPieces(chestRoll(run.seed)).length
+
+      await expectRefused(
+        run.runId,
+        { kind: "chest", index: 0, stageTimeMs: 0, piece: count },
+        null
+      )
+    })
+
+    it("answers a repeat of the same piece with the stored grant and grants nothing more", async () => {
+      const run = await startChestRun()
+      const first = await granted(run.runId, { ...BOSS_CHEST, piece: 0 })
+      const stateAfterFirst = await stateOf()
+      const ledgerCount = (await ledgerOf()).length
+
+      const repeat = await granted(run.runId, { ...BOSS_CHEST, piece: 0 })
+
+      expect(repeat).toEqual({ ...first, repeat: true })
+      expect((await stateOf()).version).toBe(stateAfterFirst.version)
+      expect(await ledgerOf()).toHaveLength(ledgerCount)
+      expect(await itemsOf()).toHaveLength(1)
+      expect(await claimRows(run.runId)).toHaveLength(1)
+    })
+
+    it("grants two pieces of one chest as two grants, and the same piece of another chest apart", async () => {
+      const run = await startChestRun()
+      const expected = chestRoll(run.seed)
+      const goldPiece = expected.drops.length
+
+      const item = await granted(run.runId, { ...BOSS_CHEST, piece: 0 })
+      const gold = await granted(run.runId, { ...BOSS_CHEST, piece: goldPiece })
+      const mini = await granted(run.runId, { ...MINI_CHEST, piece: 0 })
+
+      expect([item.repeat, gold.repeat, mini.repeat]).toEqual([false, false, false])
+      expect(item.items).toHaveLength(1)
+      expect(gold.gold).toBe(expected.gold)
+      expect(mini.items).toHaveLength(1)
+      const rows = await claimRows(run.runId)
+      expect(rows).toHaveLength(3)
+      expect(
+        rows
+          .map((row) => `${row.kind}:${row.claimKey}:${row.piece}`)
+          .sort((left, right) => left.localeCompare(right))
+      ).toEqual(["chest:0:0", `chest:0:${goldPiece}`, "miniChest:0:0"])
+    })
+
+    // Research R9: the pieces of one chest come from one roll, so they carry one stage time.
+    it("refuses a piece whose stage time differs from a claimed piece of the same chest", async () => {
+      const run = await startChestRun()
+      await granted(run.runId, { ...MINI_CHEST, piece: 0 })
+
+      await expectRefusedBy(
+        run.runId,
+        { ...MINI_CHEST, stageTimeMs: 210_000, piece: 1 },
+        "claim_rule",
+        "chest_piece_time_mismatch",
+        { stageTimeMs: 200_000 }
+      )
+      expect((await granted(run.runId, { ...MINI_CHEST, piece: 1 })).repeat).toBe(false)
+    })
+
+    it("pins the stage time per chest: another index or kind keeps its own time", async () => {
+      const run = await startChestRun()
+      await granted(run.runId, { ...MINI_CHEST, piece: 0 })
+
+      const otherMini = await granted(run.runId, {
+        kind: "miniChest",
+        index: 1,
+        stageTimeMs: 250_000,
+        piece: 0,
+      })
+      const boss = await granted(run.runId, { ...BOSS_CHEST, piece: 0 })
+
+      expect([otherMini.repeat, boss.repeat]).toEqual([false, false])
+      expect(await flagsOf()).toHaveLength(0)
+    })
+
+    it("refuses a stage time mismatch on a dev run without a review flag", async () => {
+      await testApp.close()
+      await open(true)
+      const run = await startRun({ dev: true })
+      await granted(run.runId, { kind: "chest", index: 0, stageTimeMs: 0, piece: 0 })
+
+      await expectRefused(
+        run.runId,
+        { kind: "chest", index: 0, stageTimeMs: 5_000, piece: 1 },
+        null
+      )
+    })
+
+    it("answers a repeat of a claimed piece as a repeat even when its stage time differs", async () => {
+      const run = await startChestRun()
+      const first = await granted(run.runId, { ...MINI_CHEST, piece: 0 })
+
+      const repeat = await granted(run.runId, { ...MINI_CHEST, stageTimeMs: 250_000, piece: 0 })
+
+      expect(repeat).toEqual({ ...first, repeat: true })
+      expect(await flagsOf()).toHaveLength(0)
     })
   })
 

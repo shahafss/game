@@ -274,6 +274,11 @@ export interface RunClaim {
   kind: "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
   /** The drop's index within its kind (each kind counts on its own). */
   index: number
+  /**
+   * Required for chest and miniChest claims: the piece's position in `chestPieces` (feature 037);
+   * absent for other kinds.
+   */
+  piece?: number
   /** The run's stage time in ms when the drop was created (feature 015). */
   stageTimeMs: number
 }

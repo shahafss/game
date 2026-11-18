@@ -389,3 +389,45 @@ describe("DevControls loot showcase", () => {
     expect(lootSpy).not.toHaveBeenCalled()
   })
 })
+
+// Feature 037 Revision 2 T021 (research R16; FR-028): one button drops a boss chest beside the hero,
+// outside the pickup radius, so the player walks onto it. The panel is mounted only in DEV.
+describe("DevControls spawn chest", () => {
+  it("shows Spawn chest right after Loot showcase, in the same style", async () => {
+    const panel = await mountPanel()
+
+    const button = panel.get('[data-testid="dev-spawn-chest"]')
+    const showcase = panel.get('[data-testid="dev-spawn-showcase"]')
+
+    expect(button.text()).toBe("Spawn chest")
+    expect(showcase.element.nextElementSibling).toBe(button.element)
+    expect(button.classes()).toEqual(showcase.classes())
+    expect(button.attributes("disabled")).toBeUndefined()
+  })
+
+  it("emits one boss chest 120 px to the right of the hero", async () => {
+    const panel = await mountPanel()
+    const lootSpy = spyOnBridge("cmd:debug-spawn-loot")
+
+    await panel.get('[data-testid="dev-spawn-chest"]').trigger("click")
+
+    expect(lootSpy).toHaveBeenCalledTimes(1)
+    expect(lootSpy).toHaveBeenCalledWith({ kind: "chest", dx: 120, dy: 0 })
+  })
+
+  it("is disabled while paused and sends nothing, like the showcase", async () => {
+    const panel = await mountPanel()
+    phaserBridge.emit("run:paused", {})
+    await nextTick()
+    const button = panel.get('[data-testid="dev-spawn-chest"]')
+    expect(button.attributes("disabled")).toBeDefined()
+    const lootSpy = spyOnBridge("cmd:debug-spawn-loot")
+
+    await button.trigger("click")
+
+    expect(lootSpy).not.toHaveBeenCalled()
+    phaserBridge.emit("run:resumed", {})
+    await nextTick()
+    expect(panel.get('[data-testid="dev-spawn-chest"]').attributes("disabled")).toBeUndefined()
+  })
+})

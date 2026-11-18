@@ -20,6 +20,7 @@ import type { RawImage } from "../hero-art/raw.ts"
 import { budgetReport, formatBudgetLine } from "./budget.ts"
 import {
   ARMOR_ICONS,
+  CURRENCY_SOURCES,
   GEM_SOURCES,
   ICONS_DIR,
   ICON_PADDING,
@@ -322,7 +323,7 @@ async function main(): Promise<void> {
   for (const weapon of WEAPON_ICONS) {
     pictures.set(weapon.key, await readPicture(join(PROJECT_ROOT, weapon.file)))
   }
-  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES]) {
+  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES, ...CURRENCY_SOURCES]) {
     pictures.set(source.key, await readPicture(`${packsDir}/${source.packFolder}/${source.file}`))
   }
   const scroll = await readPicture(`${packsDir}/${SCROLL_SOURCE.packFolder}/${SCROLL_SOURCE.file}`)

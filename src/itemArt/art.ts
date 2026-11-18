@@ -7,7 +7,7 @@ import { MATERIAL_IDS } from "@/data/materials.config"
 import { CHARACTER_IDS, lookForItem } from "@/heroArt/looks"
 import type { RigSlot } from "@/types/heroArt"
 import type { Rarity } from "@/types/item"
-import type { ArmorIconKey, ArmorLikeSlot, ItemArtKey } from "@/types/itemArt"
+import type { ArmorIconKey, ArmorLikeSlot, DropCurrency, ItemArtKey } from "@/types/itemArt"
 import type { MaterialId } from "@/types/material"
 
 const ARMOR_LIKE_SLOTS: readonly ArmorLikeSlot[] = ["helmet", "armor", "gloves", "boots"]
@@ -32,8 +32,8 @@ const JEWELRY_KEYS: readonly ItemArtKey[] = [
   "fury_amulet",
 ]
 
-// All 52 keys in a fixed order: the armor-like ones by look then slot, the weapons, the jewelry,
-// the materials, the fallback. It is the build's output list.
+// All 54 keys in a fixed order: the armor-like ones by look then slot, the weapons, the jewelry,
+// the materials, the gold pile and the diamond, the fallback. It is the build's output list.
 export const ITEM_ART_KEYS: readonly ItemArtKey[] = [
   ...CHARACTER_IDS.flatMap((look) =>
     ARMOR_LIKE_SLOTS.map((slot): ArmorIconKey => `${look}-${slot}`)
@@ -41,6 +41,8 @@ export const ITEM_ART_KEYS: readonly ItemArtKey[] = [
   ...WEAPON_KEYS,
   ...JEWELRY_KEYS,
   ...MATERIAL_IDS,
+  "gold_pile",
+  "diamond",
   "fallback",
 ]
 
@@ -67,4 +69,9 @@ export function itemArtKey(baseId: string, rarity: Rarity): ItemArtKey {
 
 export function materialArtKey(material: MaterialId): ItemArtKey {
   return material
+}
+
+// The picture of a chest's gold pile or diamond (feature 037).
+export function currencyArtKey(currency: DropCurrency): ItemArtKey {
+  return currency === "gold" ? "gold_pile" : "diamond"
 }

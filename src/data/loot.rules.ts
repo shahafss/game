@@ -17,6 +17,7 @@ import {
   rollScrollRank,
 } from "@/data/materialDrops.rules"
 import type { ChestKey } from "@/data/materialDrops.rules"
+import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
 import { scheduledSpawnsBy } from "@/data/spawnSchedule.rules"
 import { BOSS_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
@@ -293,6 +294,55 @@ export const chestMaterials = (roll: ChestRoll): MaterialCounts => {
     if (drop.kind === "material") counts[drop.material] = (counts[drop.material] ?? 0) + 1
   }
   return counts
+}
+
+/**
+ * One thing a chest spills on the ground (feature 037, research R1): a gear piece, one material
+ * unit, the gold pile or the diamond. Gold and diamonds are the raw roll amounts; whoever grants or
+ * shows the gold applies the gold bonus (`applyGoldBonus`).
+ */
+export type ChestPiece =
+  | { kind: "gear"; item: ItemRoll }
+  | { kind: "material"; material: MaterialId }
+  | { kind: "gold"; amount: number }
+  | { kind: "diamonds"; amount: number }
+
+/**
+ * The pieces of a chest roll (feature 037, research R1): the chest's drops in roll order (each
+ * gear piece or material unit is one piece), then the gold (when > 0), then the diamonds (when
+ * > 0). A piece's number is its position in this list, so the game and the server give "piece p
+ * of chest i" the same meaning without storing anything.
+ */
+export const chestPieces = (roll: ChestRoll): ChestPiece[] => {
+  const pieces: ChestPiece[] = roll.drops.map((drop) =>
+    drop.kind === "gear"
+      ? { kind: "gear", item: drop.item }
+      : { kind: "material", material: drop.material }
+  )
+  if (roll.gold > 0) pieces.push({ kind: "gold", amount: roll.gold })
+  if (roll.diamonds > 0) pieces.push({ kind: "diamonds", amount: roll.diamonds })
+  return pieces
+}
+
+/**
+ * The chest a run's seed gives for a chest identity (feature 026, FR-013; moved from the server's
+ * claim service by feature 037, research R2): the stream key `<kind>:<index>`; chest index k of
+ * kind `chest` is boss k + 1's chest, and a mini chest is rolled at its mini-boss's stage time
+ * `stageTimeMs` (a boss chest ignores it). The game (opening and restore) and the server (claims)
+ * call it with the same arguments, so both see the same chest.
+ */
+export const rollChestByIdentity = (
+  seed: string,
+  kind: "chest" | "miniChest",
+  index: number,
+  stageTimeMs: number,
+  materialFactor: number,
+  stageNumber: number
+): ChestRoll => {
+  const rng = createRng(deriveSeed(seed, `${kind}:${index}`)).next
+  return kind === "chest"
+    ? rollChestLoot(index + 1, rng, materialFactor, stageNumber)
+    : rollMiniChestLoot(stageTimeMs, rng, materialFactor, stageNumber)
 }
 
 /**

@@ -16,14 +16,8 @@ import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
 import { createItem } from "@/data/itemFactory"
 import { applyGoldBonus } from "@/data/itemOptions.rules"
-import {
-  chestItems,
-  chestMaterials,
-  rollChestLoot,
-  rollGearDrop,
-  rollMiniChestLoot,
-} from "@/data/loot.rules"
-import type { ChestRoll, ItemRoll } from "@/data/loot.rules"
+import { chestPieces, rollChestByIdentity, rollGearDrop } from "@/data/loot.rules"
+import type { ChestPiece, ItemRoll } from "@/data/loot.rules"
 import { addMaterials } from "@/data/materials.rules"
 import { rollScrollRank } from "@/data/materialDrops.rules"
 import { createRng, deriveSeed } from "@/data/rng"
@@ -46,23 +40,32 @@ type RunRow = typeof runs.$inferSelect
 
 const DAY_MS = 24 * 3_600_000
 
+type ChestClaimKind = "chest" | "miniChest"
+
+const isChestKind = (kind: string): kind is ChestClaimKind =>
+  kind === "chest" || kind === "miniChest"
+
 /**
- * The roll of a chest claim (feature 026, FR-013, SC-006): the shared rule with the run's seed,
- * the claim's kind and index as the stream key, boss `index + 1` (or the mini-boss's start time),
- * the run's stage and its stored material factor. The game calls the same rule with the same
- * arguments. A dev run's chest beyond the bosses reached is rolled like any chest (FR-015).
+ * The pieces of a chest claim's chest (feature 026, FR-013, SC-006; feature 037, research R1,
+ * R2): the shared rule `rollChestByIdentity` with the run's seed, the claim's kind, index and
+ * stage time, the run's stored material factor and its stage, listed by `chestPieces`. The game
+ * calls the same rules with the same arguments. A dev run's chest beyond the bosses reached is
+ * rolled like any chest (FR-015).
  */
-export const rollChestClaim = (
-  run: Pick<RunRow, "seed" | "stageId" | "materialFactor">,
-  claim: { kind: "chest" | "miniChest"; index: number; stageTimeMs: number }
-): ChestRoll => {
-  const rng = createRng(deriveSeed(run.seed, `${claim.kind}:${claim.index}`)).next
-  const stageNumber = stageNumberOf(run.stageId)
-  // Chest index k is boss k + 1's chest (research R6).
-  return claim.kind === "chest"
-    ? rollChestLoot(claim.index + 1, rng, run.materialFactor, stageNumber)
-    : rollMiniChestLoot(claim.stageTimeMs, rng, run.materialFactor, stageNumber)
-}
+const chestPiecesOfClaim = (
+  run: RunRow,
+  claim: RunClaimDto & { kind: ChestClaimKind }
+): ChestPiece[] =>
+  chestPieces(
+    rollChestByIdentity(
+      run.seed,
+      claim.kind,
+      claim.index,
+      claim.stageTimeMs,
+      run.materialFactor,
+      stageNumberOf(run.stageId)
+    )
+  )
 
 /** What a claim decided: a grant (maybe a repeat), or a refusal that was written to the flags. */
 type ClaimOutcome = { refused: false; response: RunClaimResponse } | { refused: true }
@@ -76,7 +79,9 @@ interface Refusal {
 
 // Loot claims (contracts/player-api.md "POST /runs/:runId/claims", research R3, R5, R6). The game
 // reports what it collected; the server derives the contents from the run's seed, kind and index,
-// checks that the run could have dropped it, and grants it once per (run, kind, index).
+// checks that the run could have dropped it, and grants it once per (run, kind, index, piece).
+// A chest is granted piece by piece (feature 037, contracts/loot-claims.md): `piece` names one
+// entry of `chestPieces`; every other kind has piece 0.
 @Injectable()
 export class ClaimsService {
   constructor(
@@ -134,14 +139,20 @@ export class ClaimsService {
         and(
           eq(runClaims.runId, runId),
           eq(runClaims.kind, claim.kind),
-          eq(runClaims.claimKey, claim.index)
+          eq(runClaims.claimKey, claim.index),
+          eq(runClaims.piece, claim.piece ?? 0)
         )
       )
     if (existing) {
       return { refused: false, response: await this.storedGrant(tx, existing.granted, accountId) }
     }
 
-    const refusal = this.findRefusal(run, claim, now)
+    const chest = isChestKind(claim.kind)
+      ? chestPiecesOfClaim(run, { ...claim, kind: claim.kind })
+      : null
+    const refusal =
+      this.findRefusal(run, claim, now) ??
+      (chest ? await this.findChestPieceRefusal(tx, run, claim, chest) : null)
     if (refusal) {
       // A dev run is refused like any other, but never flagged for review (research R13).
       if (!run.dev) {
@@ -159,7 +170,7 @@ export class ClaimsService {
       return { refused: true }
     }
 
-    return { refused: false, response: await this.grant(tx, run, claim, now) }
+    return { refused: false, response: await this.grant(tx, run, claim, now, chest) }
   }
 
   // An active run, or a run that ended less than 24 hours ago (loot collected offline and sent
@@ -249,34 +260,81 @@ export class ClaimsService {
     }
   }
 
+  // A chest piece's own rules, checked for every run (a dev run too, unflagged) after the limits
+  // (feature 037, contracts/loot-claims.md). The pieces of one chest come from one roll, so they
+  // carry one stage time (research R9); and the piece must be one the chest holds.
+  private async findChestPieceRefusal(
+    tx: Database,
+    run: RunRow,
+    claim: RunClaimDto,
+    chest: ChestPiece[]
+  ): Promise<Refusal | null> {
+    const [claimed] = await tx
+      .select({ stageTimeMs: runClaims.stageTimeMs })
+      .from(runClaims)
+      .where(
+        and(
+          eq(runClaims.runId, run.id),
+          eq(runClaims.kind, claim.kind),
+          eq(runClaims.claimKey, claim.index)
+        )
+      )
+      .limit(1)
+    if (claimed && claimed.stageTimeMs !== claim.stageTimeMs) {
+      return {
+        reason: "claim_rule",
+        rule: "chest_piece_time_mismatch",
+        limits: { stageTimeMs: claimed.stageTimeMs },
+      }
+    }
+    if ((claim.piece ?? 0) >= chest.length) {
+      return {
+        reason: "claim_over_limit",
+        rule: "chest_piece_out_of_range",
+        limits: { pieces: chest.length },
+      }
+    }
+    return null
+  }
+
   private async grant(
     tx: Database,
     run: RunRow,
     claim: RunClaimDto,
-    now: Date
+    now: Date,
+    chest: ChestPiece[] | null
   ): Promise<RunClaimResponse> {
-    let rolls: ItemRoll[]
+    let rolls: ItemRoll[] = []
     let gold = 0
     let diamonds = 0
     let materials: MaterialCounts = {}
     let source: ItemSource = "gear_drop"
-    if (claim.kind === "chest" || claim.kind === "miniChest") {
-      const chest = rollChestClaim(run, { ...claim, kind: claim.kind })
-      rolls = chestItems(chest)
-      // The bonus comes after the roll, so the roll itself is unchanged (research R4).
-      gold = applyGoldBonus(chest.gold, loadoutEffects(run).goldBonus)
-      diamonds = chest.diamonds
-      materials = chestMaterials(chest)
+    if (chest) {
+      // One piece of the chest (feature 037, research R3); its position was checked above.
+      const piece = chest[claim.piece ?? 0]
       source = "chest"
+      switch (piece.kind) {
+        case "gear":
+          rolls = [piece.item]
+          break
+        case "material":
+          materials = { [piece.material]: 1 }
+          break
+        case "gold":
+          // The bonus comes after the roll, so the roll itself is unchanged (research R4).
+          gold = applyGoldBonus(piece.amount, loadoutEffects(run).goldBonus)
+          break
+        case "diamonds":
+          diamonds = piece.amount
+          break
+      }
     } else if (claim.kind === "scroll") {
       // A scroll claim grants exactly one scroll; its rank is the server's draw (research R9).
-      rolls = []
       const rng = createRng(deriveSeed(run.seed, `${claim.kind}:${claim.index}`)).next
       const rank = rollScrollRank(rng, stageNumberOf(run.stageId))
       materials = { [`scroll_${rank}`]: 1 }
     } else if (claim.kind === "stone" || claim.kind === "purity") {
       // A stone claim grants exactly one stone of its kind and needs no roll (research R6).
-      rolls = []
       materials = claim.kind === "stone" ? { enhancement_stone: 1 } : { purity_stone: 1 }
     } else {
       const rng = createRng(deriveSeed(run.seed, `${claim.kind}:${claim.index}`)).next
@@ -287,6 +345,8 @@ export class ClaimsService {
     const claimDetails = {
       kind: claim.kind,
       index: claim.index,
+      // A chest piece names its piece (feature 037).
+      ...(chest ? { piece: claim.piece ?? 0 } : {}),
       stageTimeMs: claim.stageTimeMs,
       // A scroll claim names the scroll it granted (contracts/player-api.md).
       ...(claim.kind === "scroll" ? { material: Object.keys(materials)[0] } : {}),
@@ -345,6 +405,7 @@ export class ClaimsService {
       runId: run.id,
       kind: claim.kind,
       claimKey: claim.index,
+      piece: claim.piece ?? 0,
       stageTimeMs: claim.stageTimeMs,
       accountId: run.accountId,
       granted: {
@@ -370,13 +431,18 @@ export class ClaimsService {
     runId: string
   ): Promise<{
     loot: RunResultDto["loot"]
-    claims: { kind: string; index: number; stageTimeMs: number }[]
+    claims: { kind: string; index: number; piece?: number; stageTimeMs: number }[]
   }> {
     const rows = await tx
       .select()
       .from(runClaims)
       .where(eq(runClaims.runId, runId))
-      .orderBy(asc(runClaims.createdAt), asc(runClaims.kind), asc(runClaims.claimKey))
+      .orderBy(
+        asc(runClaims.createdAt),
+        asc(runClaims.kind),
+        asc(runClaims.claimKey),
+        asc(runClaims.piece)
+      )
     const itemIds = rows.flatMap((row) => row.granted.itemIds)
     const owned =
       itemIds.length === 0
@@ -403,6 +469,8 @@ export class ClaimsService {
       claims: rows.map((row) => ({
         kind: row.kind,
         index: row.claimKey,
+        // A chest's claims are its pieces (feature 037).
+        ...(isChestKind(row.kind) ? { piece: row.piece } : {}),
         stageTimeMs: row.stageTimeMs,
       })),
     }

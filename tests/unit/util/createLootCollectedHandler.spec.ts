@@ -89,27 +89,33 @@ describe("createLootCollectedHandler", () => {
     expect(deps.emit).not.toHaveBeenCalled()
   })
 
+  // Feature 037 (reason: a chest claim names its piece, FR-007): the chest claims carry `piece`.
   it("emits the claim list as a copy, and an empty list when the report has no claims", () => {
     const deps = makeDeps(true)
     const claims = [
-      { kind: "chest", index: 0, stageTimeMs: 10_000 },
-      { kind: "miniChest", index: 1, stageTimeMs: 11_000 },
+      { kind: "chest", index: 0, piece: 2, stageTimeMs: 10_000 },
+      { kind: "miniChest", index: 1, piece: 0, stageTimeMs: 11_000 },
     ] as const
 
-    createLootCollectedHandler(deps)({ claims: [...claims], items: [], gold: 90, diamonds: 3 })
+    createLootCollectedHandler(deps)({ claims: [...claims], items: [], gold: 90, diamonds: 0 })
     createLootCollectedHandler(deps)({ claims: [], items: [makeItem("s")], gold: 0, diamonds: 0 })
 
     expect(deps.emit.mock.calls[0][0].claims).toEqual(claims)
+    expect(deps.emit.mock.calls[0][0].claims).not.toBe(claims)
     expect(deps.emit.mock.calls[1][0].claims).toEqual([])
   })
 
-  it("still records the display items of a report with no claims (chest spill pickup)", () => {
+  // Feature 037 (reason: the visual-only chest spill is gone, FR-003): a chest's gear piece is
+  // reported with its piece claim and its item, like any picked-up drop.
+  it("records the item of a picked-up chest gear piece and emits its piece claim", () => {
     const deps = makeDeps(true)
-    const spillItem = makeItem("spill")
+    const pieceItem = makeItem("piece")
+    const claim = { kind: "chest", index: 0, piece: 1, stageTimeMs: 10_000 } as const
 
-    createLootCollectedHandler(deps)({ claims: [], items: [spillItem], gold: 0, diamonds: 0 })
+    createLootCollectedHandler(deps)({ claims: [claim], items: [pieceItem], gold: 0, diamonds: 0 })
 
-    expect(deps.ledger.recordItem).toHaveBeenCalledWith(spillItem)
+    expect(deps.ledger.recordItem).toHaveBeenCalledWith(pieceItem)
+    expect(deps.emit.mock.calls[0][0]).toMatchObject({ claims: [claim], items: [pieceItem] })
   })
 
   it("passes debug items through, and omits the field when there are none", () => {
@@ -121,6 +127,88 @@ describe("createLootCollectedHandler", () => {
 
     expect(deps.emit.mock.calls[0][0].debugItems).toEqual([{ baseId: "iron_sword", rarity: "rare" }])
     expect(deps.emit.mock.calls[1][0]).not.toHaveProperty("debugItems")
+  })
+})
+
+// Feature 037 T012 (FR-011, FR-012, contract "Bridge: run:loot-collected"): loot credited without a
+// ground pickup because the ground was full carries `direct: true`; the handler copies it so Vue can
+// show the pickup line. Every other report emits no `direct` field.
+describe("createLootCollectedHandler direct credit", () => {
+  it("records a direct report like a pickup and emits it with direct: true", () => {
+    const deps = makeDeps(true)
+    const item = makeItem("direct")
+
+    createLootCollectedHandler(deps)({
+      claims: [{ kind: "gear", index: 4, stageTimeMs: 9_000 }],
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+      direct: true,
+    })
+
+    expect(deps.ledger.recordItem).toHaveBeenCalledWith(item)
+    expect(deps.ledger.recordItem.mock.invocationCallOrder[0]).toBeLessThan(
+      deps.buildSnapshot.mock.invocationCallOrder[0]
+    )
+    expect(deps.emit).toHaveBeenCalledWith({
+      claims: [{ kind: "gear", index: 4, stageTimeMs: 9_000 }],
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+      snapshot,
+      direct: true,
+    })
+  })
+
+  it("copies direct with materials and currency of a refused chest piece", () => {
+    const deps = makeDeps(true)
+
+    createLootCollectedHandler(deps)({
+      claims: [{ kind: "miniChest", index: 2, piece: 1, stageTimeMs: 40_000 }],
+      items: [],
+      gold: 0,
+      diamonds: 0,
+      materials: { scroll_low: 1 },
+      direct: true,
+    })
+    createLootCollectedHandler(deps)({
+      claims: [{ kind: "chest", index: 0, piece: 3, stageTimeMs: 300_000 }],
+      items: [],
+      gold: 184,
+      diamonds: 0,
+      direct: true,
+    })
+
+    expect(deps.emit.mock.calls[0][0]).toMatchObject({ materials: { scroll_low: 1 }, direct: true })
+    expect(deps.emit.mock.calls[1][0]).toMatchObject({ gold: 184, direct: true })
+  })
+
+  it("emits no direct field for a report without it (a pickup or the victory force-credit)", () => {
+    const deps = makeDeps(true)
+
+    createLootCollectedHandler(deps)({
+      claims: [{ kind: "gear", index: 0, stageTimeMs: 1_000 }],
+      items: [makeItem("a")],
+      gold: 0,
+      diamonds: 0,
+    })
+
+    expect(deps.emit.mock.calls[0][0]).not.toHaveProperty("direct")
+  })
+
+  it("records and emits nothing for a direct report while the run is not live", () => {
+    const deps = makeDeps(false)
+
+    createLootCollectedHandler(deps)({
+      claims: [{ kind: "gear", index: 0, stageTimeMs: 1_000 }],
+      items: [makeItem("a")],
+      gold: 0,
+      diamonds: 0,
+      direct: true,
+    })
+
+    expect(deps.ledger.recordItem).not.toHaveBeenCalled()
+    expect(deps.emit).not.toHaveBeenCalled()
   })
 })
 

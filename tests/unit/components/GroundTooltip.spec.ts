@@ -95,6 +95,16 @@ describe("GroundTooltip content", () => {
     expect(colorOfLabel()).toBe("#b5a992")
   })
 
+  it("shows a gold pile as 'Gold ×184' in gold and a diamond as 'Diamonds ×3' in pink (feature 037)", async () => {
+    mountTooltip()
+    await open({ kind: "currency", currency: "gold", amount: 184 }, 100, 100)
+    expect(label()?.text()).toBe("Gold ×184")
+    expect(colorOfLabel()).toBe("#e8c33a")
+    await open({ kind: "currency", currency: "diamonds", amount: 3 }, 100, 100)
+    expect(label()?.text()).toBe("Diamonds ×3")
+    expect(colorOfLabel()).toBe("#e05aa8")
+  })
+
   it("shows a Purity Stone in its lilac (#c4b5fd)", async () => {
     mountTooltip()
     await open({ kind: "material", material: "purity_stone" }, 100, 100)

@@ -16,6 +16,7 @@ import {
   ITEM_ART_KEYS,
   isItemArtKey,
   itemArtKey,
+  currencyArtKey,
   materialArtKey,
 } from "@/itemArt/art"
 
@@ -37,20 +38,22 @@ const armorLikeBases = listItemBases().filter((base) =>
 )
 
 describe("ITEM_ART_KEYS", () => {
-  it("holds 52 unique keys", () => {
-    expect(ITEM_ART_KEYS).toHaveLength(52)
-    expect(new Set(ITEM_ART_KEYS).size).toBe(52)
+  it("holds 54 unique keys", () => {
+    expect(ITEM_ART_KEYS).toHaveLength(54)
+    expect(new Set(ITEM_ART_KEYS).size).toBe(54)
   })
 
-  it("holds the 36 armor-like keys, the weapons, the jewelry, the materials and the fallback", () => {
+  it("holds the 36 armor-like keys, the weapons, the jewelry, the materials, the two currency piles and the fallback", () => {
     const expected = new Set<string>([
       ...CHARACTER_IDS.flatMap((look) => ARMOR_SLOTS.map((slot) => `${look}-${slot}`)),
       ...WEAPON_IDS,
       ...JEWELRY_IDS,
       ...MATERIAL_IDS,
+      "gold_pile",
+      "diamond",
       "fallback",
     ])
-    expect(expected.size).toBe(52)
+    expect(expected.size).toBe(54)
     expect(new Set<string>(ITEM_ART_KEYS)).toEqual(expected)
   })
 
@@ -119,6 +122,15 @@ describe("itemArtKey", () => {
 describe("materialArtKey", () => {
   it("gives the material id", () => {
     for (const material of MATERIAL_IDS) expect(materialArtKey(material)).toBe(material)
+  })
+})
+
+describe("currency art keys (feature 037)", () => {
+  it("are ordinary art keys", () => {
+    expect(isItemArtKey("gold_pile")).toBe(true)
+    expect(isItemArtKey("diamond")).toBe(true)
+    expect(currencyArtKey("gold")).toBe("gold_pile")
+    expect(currencyArtKey("diamonds")).toBe("diamond")
   })
 })
 

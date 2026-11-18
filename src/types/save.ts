@@ -31,12 +31,20 @@ export interface XpLootSnapshot {
  * What kind of drop a ground item is. `gear`, `stone`, `purity` and `scroll` drops are
  * claimed on pickup (a `stone`, `purity` or `scroll` drop carries no item: it is an Enhancement
  * Stone, a Purity Stone (feature 011) or an upgrade scroll whose rank is derived at spawn from
- * the run seed and the drop's index (feature 012), so the picture shows it before the pickup); a
- * `chestSpill` is visual only (its chest claim already granted it) and rests on the ground like any drop. A
- * `debug` drop (DEV only, an explicit item) sends no run claim and has no index in the run's
- * sequence: picking it up reports it in `debugItems` instead.
+ * the run seed and the drop's index (feature 012), so the picture shows it before the pickup).
+ * `chestPiece`: one piece of a chest, claimed on pickup with its chest kind, chest index and
+ * piece (feature 037). `display`: a DEV showcase material, visual only, no claim. A `debug` drop
+ * (DEV only, an explicit item) sends no run claim and has no index in the run's sequence: picking
+ * it up reports it in `debugItems` instead.
  */
-export type GearDropKind = "gear" | "stone" | "purity" | "scroll" | "chestSpill" | "debug"
+export type GearDropKind =
+  | "gear"
+  | "stone"
+  | "purity"
+  | "scroll"
+  | "chestPiece"
+  | "display"
+  | "debug"
 
 /** The drop kinds that carry a stone instead of an item. */
 export type StoneDropKind = "stone" | "purity"
@@ -50,10 +58,17 @@ export type StoneMaterial = "enhancementStone" | "purityStone"
  */
 export interface GearDropIdentity {
   dropKind: GearDropKind
-  /** Index of the drop within its kind; for a chest spill, the index of the chest it came from. */
+  /** Index of the drop within its kind; for a chest piece, the index of the chest it came from. */
   dropIndex: number
   /** The stage time (ms) the drop was created at (not the time it is picked up at). */
   stageTimeMs: number
+  /** Set only for `chestPiece`: the kind of chest it came from; `dropIndex` is then the chest index. */
+  chestKind?: ChestKind
+  /**
+   * Set only for `chestPiece`: its position in `chestPieces` of its chest (feature 037);
+   * `dropIndex` is then the chest index.
+   */
+  piece?: number
 }
 
 /** Which kind of chest: a boss chest or the small chest of a mini-boss (feature 015). */
@@ -105,15 +120,33 @@ export interface ScrollLootSnapshot {
 }
 
 /**
- * A chest's stone or scroll lying on the ground as a visual-only drop (feature 025): the chest
- * report already granted it, so restoring it grants nothing. The dev loot showcase drops ride this
- * list too (chest index 0).
+ * A DEV loot showcase material lying on the ground as a visual-only `display` drop (feature 025;
+ * feature 037: only display drops are saved this way, chest pieces have their own entry):
+ * restoring it grants nothing.
  */
 export interface SpilledMaterialLootSnapshot {
   type: "spilledMaterial"
   material: MaterialId
-  /** The chest the material came from (the drop's dropIndex). */
+  /** The drop's dropIndex (0 for a display drop). */
   chestIndex: number
+  stageTimeMs: number
+  /** The landing point while it is still flying. */
+  x: number
+  y: number
+}
+
+/**
+ * One unpicked piece of an opened chest (feature 037, research R7): only its identity is saved; the
+ * content is rebuilt on restore with `rollChestByIdentity` + `chestPieces`, so it always equals
+ * what the server grants for the piece's claim. A picked piece is never saved.
+ */
+export interface ChestPieceLootSnapshot {
+  type: "chestPiece"
+  chestKind: ChestKind
+  chestIndex: number
+  /** The piece's position in `chestPieces` of its chest. */
+  piece: number
+  /** The stage time the chest's boss or mini-boss died at (every piece of a chest has the same). */
   stageTimeMs: number
   /** The landing point while it is still flying. */
   x: number
@@ -137,6 +170,7 @@ export type LootSnapshot =
   | StoneLootSnapshot
   | ScrollLootSnapshot
   | SpilledMaterialLootSnapshot
+  | ChestPieceLootSnapshot
   | SkillChestLootSnapshot
 
 /** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
@@ -154,12 +188,17 @@ export interface RunLootSnapshot {
 
 /**
  * Reports loot that was just collected: the ledger's shape plus the claims the server must be
- * asked to grant. A chest spill picked up later has no claim (the chest claim covered it).
+ * asked to grant. A chest piece's report holds one chest claim with its piece (feature 037).
  */
 export interface LootReport extends Omit<RunLootSnapshot, "enhancementStones" | "purityStones"> {
   claims: ReadonlyArray<RunClaim>
   /** DEV only: items of picked-up debug drops, granted through the dev endpoint (not a claim). */
   debugItems?: ReadonlyArray<DevClaimDebugItemRequest>
+  /**
+   * Credited without a ground pickup because the ground was full (feature 037, FR-011, FR-012);
+   * never set by a pickup or the victory force-credit.
+   */
+  direct?: true
 }
 
 export type LootCollectedCallback = (loot: LootReport) => void
@@ -177,6 +216,11 @@ export interface MidRunSnapshot {
   currentHp: number
   currentXp: number
   currentLevel: number
+  /**
+   * Kill gold the run counts as collected: piles that reached the hero and the Gold Purse card, plus
+   * the gold of kill coin piles still on the ground or flying and of the kills since the last pile
+   * (feature 037 Revision 2, FR-026). A resume restores it all as counted, with no coins.
+   */
   collectedGold: number
   activeUpgrades: ReadonlyArray<string>
   /** Stage time in ms, 0..stage length (feature 015). */
@@ -234,7 +278,10 @@ export interface ActiveRunRecordV1 {
   status: "running" | "ending"
   snapshot: MidRunSnapshot | null
   pendingClaims: RunClaim[]
-  /** Keys (`kind:index`) of claims the server confirmed, so a re-sent claim is never merged twice. */
+  /**
+   * Keys (`kind:index`, or `kind:index:piece` for a chest piece, feature 037) of claims the server
+   * confirmed, so a re-sent claim is never merged twice.
+   */
   confirmedClaimKeys: string[]
   pendingEnd: EndRunRequest | null
 }

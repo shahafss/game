@@ -94,6 +94,12 @@ export const materialPalette = {
   { fg: string; bg: string; glow: string }
 >
 
+/** Ground glow of chest gold and diamond piles, feature 037. */
+export const currencyAuraColor = {
+  gold: "#e8c33a",
+  diamonds: "#e05aa8",
+} as const
+
 export const spacing = {
   xxs: "0.125rem",
   xs: "0.25rem",

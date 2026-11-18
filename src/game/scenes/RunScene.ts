@@ -33,6 +33,7 @@ import {
 } from "@/data/crowd.config"
 import { ArenaSystem } from "@/game/systems/ArenaSystem"
 import { XpSystem } from "@/game/systems/XpSystem"
+import { KillCoinSystem } from "@/game/systems/KillCoinSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
@@ -51,6 +52,8 @@ import type { BridgeEventMap } from "@/types/events"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { StageLookSystem } from "@/game/systems/StageLookSystem"
 import { goldForKill } from "@/data/loot.rules"
+import { addKillGold, createKillCoinPurse, takePurse } from "@/data/killCoins.rules"
+import type { KillCoinPurse } from "@/data/killCoins.rules"
 import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
 import { stageXpScale } from "@/data/runLevel.rules"
 import type { Rng } from "@/data/rng"
@@ -223,6 +226,13 @@ export class RunScene extends Phaser.Scene {
   private stageDir!: StageDirector
   private arena!: ArenaSystem
   private xpSystem!: XpSystem
+  /** Kill gold piles on the ground or flying to the hero (feature 037 Revision 2, research R13). */
+  private killCoins!: KillCoinSystem
+  /**
+   * Gold of the gold-giving kills since the last pile (feature 037 Revision 2, research R12): it
+   * drops with the next pile. Emptied at every run start and resume.
+   */
+  private killPurse: KillCoinPurse = createKillCoinPurse()
   private levelUpDir!: LevelUpDirector
   /** The boss skill chests on the ground (feature 028); built after the director. */
   private skillChests!: SkillChestSystem
@@ -233,6 +243,12 @@ export class RunScene extends Phaser.Scene {
   // The loadout's more-gold bonus for kill gold (feature 011 T013).
   private goldBonus = 0
   private gearDrops!: GearDropSystem
+  /**
+   * The chest roll's run seed and material factor from the wiring (feature 037): a resumed chest
+   * piece is rebuilt from them with its chest's identity, as the opening rolled it.
+   */
+  private chestRollSeed = ""
+  private chestRollMaterialFactor = 1
   /** The mouse-only ground tooltip (feature 025); absent before `create` builds it. */
   private groundTooltip?: GroundTooltipSystem
   private specialSkills!: SpecialSkillSystem
@@ -441,6 +457,7 @@ export class RunScene extends Phaser.Scene {
 
     this.runEnded = false
     this.runGold = 0
+    this.killPurse = createKillCoinPurse()
     this.kills = 0
     this.counterEmitElapsedMs = 0
     this.lastEmittedKills = 0
@@ -513,6 +530,8 @@ export class RunScene extends Phaser.Scene {
     }
     this.ledger.seed(this.currentResumeSnapshot?.collectedLoot)
     const { runSeed } = wiring
+    this.chestRollSeed = runSeed
+    this.chestRollMaterialFactor = wiring.materialFactor
     this.runRandom = wiring.runRandom
     const streams = this.runRandom.streams
     const onLootCollected: LootCollectedCallback = createLootCollectedHandler({
@@ -552,9 +571,8 @@ export class RunScene extends Phaser.Scene {
       materialFactor: wiring.materialFactor,
       initialChestIndex: wiring.chestIndex,
       initialMiniChestIndex: wiring.miniChestIndex,
-      spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
-      spawnSpilledMaterial: (x, y, material, identity) =>
-        this.gearDrops.spawnSpilledMaterial(x, y, material, identity),
+      spawnChestPiece: (x, y, content, identity) =>
+        this.gearDrops.spawnChestPiece(x, y, content, identity),
     })
 
     // Lifesteal and freeze. The enemy pool was built before the streams existed, so it gets its
@@ -579,6 +597,10 @@ export class RunScene extends Phaser.Scene {
       this.levelUpDir,
       GEM_POOL_CAPACITY,
       GEM_POOL_INITIAL
+    )
+    // Feature 037 Revision 2: a pile's gold reaches runGold (and the HUD counter) on arrival.
+    this.killCoins = new KillCoinSystem(this, this.player, (amount) =>
+      this.onKillCoinCollected(amount)
     )
 
     this.arena = new ArenaSystem(this, {
@@ -633,6 +655,9 @@ export class RunScene extends Phaser.Scene {
       xpSystem: this.xpSystem,
       bossDir: this.bossDir,
       gearDrops: this.gearDrops,
+      // Feature 037 Revision 2 (FR-025): the piles still alive and the purse count at the end.
+      killCoins: this.killCoins,
+      creditPurse: () => this.onKillCoinCollected(takePurse(this.killPurse)),
       onDone: () => this.endRun("victory"),
     })
 
@@ -701,7 +726,10 @@ export class RunScene extends Phaser.Scene {
     const resume = this.currentResumeSnapshot
     if (resume) {
       this.runElapsedMs = resume.elapsedTime
+      // The saved gold already holds the saved run's coin piles and purse (feature 037 Revision 2,
+      // research R14): it is all counted now, with an empty purse and no pile, so none counts twice.
       this.runGold = resume.collectedGold
+      this.killPurse = createKillCoinPurse()
 
       // Restore saved weapon — overrides what was resolved at scene start.
       if (resume.equippedWeapon) {
@@ -735,13 +763,24 @@ export class RunScene extends Phaser.Scene {
       this.kills = resume.kills
       this.restoreEnemies(resume)
 
-      // Re-place XP gems, uncollected gear drops and unopened chests from the saved loot array.
-      hydrateRunLoot(resume.loot, {
-        xpSystem: this.xpSystem,
-        gearDrops: this.gearDrops,
-        bossDir: this.bossDir,
-        skillChest: this.skillChests,
-      })
+      // Re-place XP gems, uncollected gear drops, chest pieces and unopened chests from the saved
+      // loot array. The gold bonus was set by applyRunEffects in create(), so a restored gold pile
+      // shows the same amount as the one the chest spilled (feature 037, research R7).
+      hydrateRunLoot(
+        resume.loot,
+        {
+          xpSystem: this.xpSystem,
+          gearDrops: this.gearDrops,
+          bossDir: this.bossDir,
+          skillChest: this.skillChests,
+        },
+        {
+          runSeed: this.chestRollSeed,
+          materialFactor: this.chestRollMaterialFactor,
+          stageNumber: this.stageNumber,
+          goldBonus: this.goldBonus,
+        }
+      )
 
       // After the loot is back, so the collector finds the final boss's chest.
       this.resumeIntoVictory(resume)
@@ -960,6 +999,8 @@ export class RunScene extends Phaser.Scene {
       difficulty: this.currentDifficulty,
       elapsedTime: this.runElapsedMs,
       runGold: this.runGold,
+      coinGold: this.killCoins.aliveTotal(),
+      purseGold: this.killPurse.gold,
       currentWeaponInfo: this.currentWeaponInfo,
       player: this.player,
       levelUpDir: this.levelUpDir,
@@ -1249,6 +1290,7 @@ export class RunScene extends Phaser.Scene {
     this.basicAttack?.update(effectiveDelta)
     this.activeSkills.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
+    this.killCoins.update(effectiveDelta)
     this.gearDrops.update(effectiveDelta)
     // Main update only: never in the victory-collect or dying loops (a chest opens a screen).
     this.skillChests.update()
@@ -1321,6 +1363,8 @@ export class RunScene extends Phaser.Scene {
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
 
     this.gearDrops.update(delta)
+    // Feature 037 Revision 2: the kill coin piles fly in too (XP gems are gone; coins must move).
+    this.killCoins.update(delta)
     this.groundTooltip?.update()
     this.bossDir.update(delta)
     this.lightning?.update(delta)
@@ -1328,7 +1372,7 @@ export class RunScene extends Phaser.Scene {
     this.swordSlashes?.update(delta)
     this.damageNumbers.update(delta)
     this.stageLook?.update(delta)
-    // The final boss's kills and gold still reach the HUD (FR-032).
+    // The final boss's kill still reaches the HUD (FR-032), and every pile's gold on arrival.
     this.tickRunCounters(delta)
     this.victoryCollector.update(delta)
   }
@@ -1691,7 +1735,9 @@ export class RunScene extends Phaser.Scene {
       // rolls no drop. The copies appear on the next ability update.
       this.abilities.queueSplit(x, y, enemy.maxHp, enemy.xpValue, enemy.goldValue)
     } else {
-      this.runGold += goldForKill(enemy.goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+      // Feature 037 Revision 2 (FR-021): the gold waits in the purse and drops with the next pile.
+      const gold = goldForKill(enemy.goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+      this.dropKillGold(x, y, gold, false)
       this.xpSystem.spawnGem(x, y, xp)
       // Gear drop chance: 1% per regular kill; plus the two stone draws (feature 011) and the
       // scroll draw (012). A mini-boss kill rolls nothing here (feature 015).
@@ -1708,6 +1754,21 @@ export class RunScene extends Phaser.Scene {
     // then frees the enemy's slot at once, so the next spawn takes the same slot as before.
     this.corpses.spawnFrom(enemy)
     enemy.die()
+  }
+
+  /**
+   * Feature 037 Revision 2 (research R12; FR-021): a kill's gold goes to the purse; every tenth
+   * gold-giving kill and every boss kill drops the purse as one coin pile at (x, y). The counter
+   * rises when the pile reaches the hero (`onKillCoinCollected`). No random draw.
+   */
+  private dropKillGold(x: number, y: number, gold: number, isBoss: boolean): void {
+    const pile = addKillGold(this.killPurse, gold, isBoss)
+    if (pile > 0) this.killCoins.spawn(x, y, pile)
+  }
+
+  /** A kill coin pile reached the hero, or found no room in the coin pool (FR-022, FR-023). */
+  private onKillCoinCollected(amount: number): void {
+    this.runGold += amount
   }
 
   /**
@@ -1730,7 +1791,9 @@ export class RunScene extends Phaser.Scene {
     this.skillChests.dropForBoss(bossIndex, x, y)
     // Spawn XP gems at the boss's death position
     this.xpSystem.spawnGem(x, y, xp)
-    this.runGold += goldForKill(goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+    // Feature 037 Revision 2 (FR-021): a boss drops the purse and its own gold as one pile.
+    const gold = goldForKill(goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+    this.dropKillGold(x, y, gold, true)
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
     // The wall opens first, so the hero is free whether the clock resumes or the stage is won.
     this.arena.open()
@@ -1763,7 +1826,8 @@ export class RunScene extends Phaser.Scene {
 
   /**
    * Last boss killed: stop the combat side and hand over to the victory collector, which calls
-   * `endRun("victory")` once every chest is open and every drop is credited.
+   * `endRun("victory")` once every chest is open, every drop is credited and every kill coin pile
+   * and the purse are counted (feature 037 Revision 2).
    */
   private handleVictory(): void {
     if (this.runEnded || this.victoryCollector.isCollecting) return
@@ -1783,8 +1847,9 @@ export class RunScene extends Phaser.Scene {
     // (feature 027; safe to call again, shutdown() destroys it).
     this.specialSkills.clear()
     this.victoryCollector.begin()
-    // The final boss's kill and gold reach the HUD at once (FR-032): update() stops ticking the
-    // throttled counters of the fight, and the collection may be over in a moment.
+    // The final boss's kill reaches the HUD at once (FR-032): update() stops ticking the throttled
+    // counters of the fight, and the collection may be over in a moment. Its gold (feature 037
+    // Revision 2) arrives with its coin pile in the collect frames, or in the collector's finish().
     this.broadcastRunCounters()
   }
 
@@ -2227,6 +2292,7 @@ export class RunScene extends Phaser.Scene {
     const field = this.stageLook?.obstacles ?? null
     this.specialSkills.setObstacles(field)
     this.xpSystem.setObstacles(field)
+    this.killCoins.setObstacles(field)
     this.bossDir.setObstacles(field)
     this.gearDrops.setObstacles(field)
     this.skillChests.setObstacles(field)
@@ -2239,6 +2305,7 @@ export class RunScene extends Phaser.Scene {
       this.events.off(Phaser.Scenes.Events.POST_UPDATE, this.resolveObstaclesAfterStep, this)
       this.specialSkills?.setObstacles(null)
       this.xpSystem?.setObstacles(null)
+      this.killCoins?.setObstacles(null)
       this.bossDir?.setObstacles(null)
       this.gearDrops?.setObstacles(null)
       this.skillChests?.setObstacles(null)
@@ -2247,11 +2314,12 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * The arena gave its obstacles back (its `onObstaclesReturned`): moves every alive gem, unopened
-   * chest and gear drop out of them, so no loot sits inside a rock.
+   * The arena gave its obstacles back (its `onObstaclesReturned`): moves every alive gem, kill coin
+   * pile, unopened chest and gear drop out of them, so no loot sits inside a rock.
    */
   private pushLootOutOfObstacles(): void {
     this.xpSystem.resolveObstacles()
+    this.killCoins.resolveObstacles()
     this.bossDir.resolveObstacles()
     this.gearDrops.resolveObstacles()
     this.skillChests.resolveObstacles()
@@ -2354,6 +2422,7 @@ export class RunScene extends Phaser.Scene {
     this.activeSkills?.clear()
     this.skillChests?.clear()
     this.xpSystem?.releaseAll()
+    this.killCoins?.releaseAll()
     this.bossDir?.releaseAll()
     this.gearDrops?.releaseAll()
     this.lightning?.clear()

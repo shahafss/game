@@ -21,6 +21,13 @@ import { phaserBridge } from "@/game/PhaserBridge"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
+import {
+  CHEST_PIECE_IDENTITY,
+  buildItem,
+  createSystem,
+  gearPiece,
+  materialPiece,
+} from "../systems/helpers/gearDropSystemHarness"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -31,6 +38,9 @@ const makeContext = (
   difficulty: "normal",
   elapsedTime: 30000,
   runGold: 75,
+  // Feature 037 Revision 2: no kill coin pile alive and an empty purse unless a test sets them.
+  coinGold: 0,
+  purseGold: 0,
   currentWeaponInfo: { weaponType: "bow", damage: 12, cooldown: 800, range: 300 },
 
   player: {
@@ -94,6 +104,7 @@ const makeContext = (
     forEachAliveStoneDrop: vi.fn(),
     forEachAliveScrollDrop: vi.fn(),
     forEachAliveSpilledMaterial: vi.fn(),
+    forEachAliveChestPiece: vi.fn(),
     forEachAliveDrop: vi.fn(
       (
         cb: (
@@ -365,6 +376,7 @@ describe("buildHeartbeatSnapshot", () => {
           forEachAliveStoneDrop: vi.fn(),
           forEachAliveScrollDrop: vi.fn(),
           forEachAliveSpilledMaterial: vi.fn(),
+          forEachAliveChestPiece: vi.fn(),
         },
         bossDir: {
           getNextChestIndex: vi.fn(() => 0),
@@ -396,6 +408,14 @@ describe("buildHeartbeatSnapshot", () => {
     expect(snap.difficulty).toBe("normal")
     expect(snap.elapsedTime).toBe(30000)
     expect(snap.collectedGold).toBe(75)
+  })
+
+  // Feature 037 Revision 2 T019 (research R14; FR-026): a reload never loses kill gold. The gold of
+  // the piles on the ground or flying and of the kills since the last pile is saved as collected.
+  it("saves collectedGold = runGold + the alive coin piles' gold + the purse's gold", () => {
+    const snap = buildHeartbeatSnapshot(makeContext({ runGold: 75, coinGold: 40, purseGold: 13 }))
+
+    expect(snap.collectedGold).toBe(75 + 40 + 13)
   })
 })
 
@@ -499,8 +519,10 @@ describe("buildHeartbeatSnapshot scrolls", () => {
   })
 })
 
-// Feature 025 T019 (research R9): a chest-spilled stone or scroll on the ground is saved, so a
-// resume shows it again; it is written next to the stones and scrolls, which stay as they were.
+// Feature 025 T019 (research R9): a spilled stone or scroll on the ground is saved, so a resume
+// shows it again; it is written next to the stones and scrolls, which stay as they were. Feature
+// 037: only the DEV showcase's `display` drops are saved this way (chest pieces have their own
+// entries).
 describe("buildHeartbeatSnapshot spilled materials", () => {
   const spilledContext = (): HeartbeatSnapshotContext => {
     const base = makeContext()
@@ -552,6 +574,96 @@ describe("buildHeartbeatSnapshot spilled materials", () => {
     expect(buildHeartbeatSnapshot(makeContext()).loot.some((entry) => entry.type === "spilledMaterial")).toBe(false)
     const snap = buildHeartbeatSnapshot(spilledContext())
     expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
+  })
+})
+
+// Feature 037 (T007; FR-006, research R7): an unpicked chest piece is saved once, by its identity
+// only, as a `chestPiece` entry (its landing point while it flies); never as a gear, stone or
+// scroll entry. A picked piece is not in the snapshot.
+describe("buildHeartbeatSnapshot chest pieces (feature 037)", () => {
+  const MINI_PIECE = { ...CHEST_PIECE_IDENTITY, chestKind: "mini", dropIndex: 6, piece: 2 } as const
+
+  /** A context whose drop iterators are a real GearDropSystem's. */
+  const contextWith = (gearDrops: HeartbeatSnapshotContext["gearDrops"]) =>
+    makeContext({ gearDrops })
+
+  it("saves a chest gear piece exactly once, as a chestPiece entry and never as a gear entry", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system } = createSystem()
+    const item = buildItem()
+    system.spawnChestPiece(100, 100, gearPiece(item), CHEST_PIECE_IDENTITY)
+    const [drop] = system.drops.filter((candidate) => candidate.alive)
+
+    const snap = buildHeartbeatSnapshot(contextWith(system))
+
+    expect(snap.loot.filter((entry) => entry.type === "gear")).toEqual([])
+    expect(snap.loot.filter((entry) => entry.type === "chestPiece")).toEqual([
+      {
+        type: "chestPiece",
+        chestKind: "boss",
+        chestIndex: 4,
+        piece: 0,
+        stageTimeMs: 10,
+        x: drop.landingX,
+        y: drop.landingY,
+      },
+    ])
+    expect(JSON.stringify(snap.loot)).not.toContain(item.id)
+    vi.restoreAllMocks()
+  })
+
+  it("saves material, gold and diamond pieces as chestPiece entries, not as stones, scrolls or display drops", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system } = createSystem()
+    system.spawnChestPiece(0, 0, materialPiece("enhancement_stone"), MINI_PIECE)
+    system.spawnChestPiece(0, 0, materialPiece("scroll_high"), { ...MINI_PIECE, piece: 3 })
+    system.spawnChestPiece(0, 0, { kind: "gold", amount: 50 }, { ...MINI_PIECE, piece: 4 })
+    system.spawnChestPiece(0, 0, { kind: "diamonds", amount: 2 }, { ...MINI_PIECE, piece: 5 })
+    scene.tweens.__completeHeld()
+
+    const snap = buildHeartbeatSnapshot(contextWith(system))
+
+    expect(
+      snap.loot.filter((entry) => ["stone", "scroll", "spilledMaterial", "gear"].includes(entry.type))
+    ).toEqual([])
+    const pieces = snap.loot.flatMap((entry) => (entry.type === "chestPiece" ? [entry] : []))
+    expect(pieces.map((entry) => entry.piece)).toEqual([2, 3, 4, 5])
+    for (const entry of pieces) {
+      expect(entry).toMatchObject({ chestKind: "mini", chestIndex: 6, stageTimeMs: 10 })
+    }
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
+    vi.restoreAllMocks()
+  })
+
+  it("leaves a picked piece out of the snapshot", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, player } = createSystem()
+    system.spawnChestPiece(0, 0, { kind: "gold", amount: 50 }, CHEST_PIECE_IDENTITY)
+    system.spawnChestPiece(1000, 0, materialPiece("purity_stone"), {
+      ...CHEST_PIECE_IDENTITY,
+      piece: 1,
+    })
+    const [picked] = system.drops.filter((candidate) => candidate.alive)
+    scene.tweens.__completeHeld()
+    system.update(1_001)
+    player.container.x = picked.sprite.x
+    player.container.y = picked.sprite.y
+    player.pickupRadius = 1
+    system.update(16)
+
+    const snap = buildHeartbeatSnapshot(contextWith(system))
+
+    expect(picked.state).toBe("collected")
+    expect(
+      snap.loot.flatMap((entry) => (entry.type === "chestPiece" ? [entry.piece] : []))
+    ).toEqual([1])
+    vi.restoreAllMocks()
+  })
+
+  it("writes no chestPiece entry when no chest piece is on the ground", () => {
+    expect(buildHeartbeatSnapshot(makeContext()).loot.some((entry) => entry.type === "chestPiece")).toBe(
+      false
+    )
   })
 })
 

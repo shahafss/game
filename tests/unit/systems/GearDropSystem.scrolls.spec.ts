@@ -11,14 +11,16 @@ import { SPLITTER_COPIES } from "@/data/enemyTypes.config"
 import { materialDropChance, rollScrollRank } from "@/data/materialDrops.rules"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 import {
-  SPILL_IDENTITY,
+  CHEST_PIECE_IDENTITY,
   FRAME_MS,
   MAX_FRAMES,
   buildItem,
+  gearPiece,
   scalesAt,
   createSystem,
   readDrops,
   readDropIdentities,
+  readPool,
   runFrames,
 } from "./helpers/gearDropSystemHarness"
 
@@ -557,9 +559,9 @@ describe("GearDropSystem and obstacles", () => {
     const { system } = createSystem()
     system.setObstacles(rockField())
 
-    system.spawnSpilled(950, 1000, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(950, 1000, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
 
-    const [drop] = readDrops(system)
+    const [drop] = readPool(system)
     expect(distanceToRock(drop)).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX - 0.01)
   })
 
@@ -567,13 +569,13 @@ describe("GearDropSystem and obstacles", () => {
     vi.spyOn(Math, "random").mockReturnValue(0)
     const { system } = createSystem()
     system.setObstacles(rockField())
-    system.spawnSpilled(100, 100, buildItem(), SPILL_IDENTITY)
-    const withField = readDrops(system)[0]
+    system.spawnChestPiece(100, 100, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
+    const withField = readPool(system)[0]
 
     const { system: plain } = createSystem()
-    plain.spawnSpilled(100, 100, buildItem(), SPILL_IDENTITY)
+    plain.spawnChestPiece(100, 100, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
 
-    expect(withField).toMatchObject({ x: readDrops(plain)[0].x, y: readDrops(plain)[0].y })
+    expect(withField).toMatchObject({ x: readPool(plain)[0].x, y: readPool(plain)[0].y })
   })
 
   it("resolveObstacles() moves a grounded drop out of an obstacle that came back", () => {
@@ -613,7 +615,7 @@ describe("GearDropSystem and obstacles", () => {
     const { scene, system } = createSystem()
     // The chest sits inside the rock, so the flying sprite starts inside it (the held tween does
     // not move it). A skipped drop is not touched.
-    system.spawnSpilled(1004, 1003, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(1004, 1003, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
     system.setObstacles(rockField())
 
     system.resolveObstacles()

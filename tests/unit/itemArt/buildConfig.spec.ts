@@ -12,6 +12,7 @@ import {
 } from "../../../scripts/hero-art/config.ts"
 import {
   ARMOR_ICONS,
+  CURRENCY_SOURCES,
   GEM_SOURCES,
   GLOVES_OVERLAP,
   ICON_PADDING,
@@ -47,7 +48,7 @@ function allPaths(): Set<string> {
   ]) {
     paths.add(`${DIR}/${folder}`)
   }
-  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES, SCROLL_SOURCE]) {
+  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES, ...CURRENCY_SOURCES, SCROLL_SOURCE]) {
     paths.add(`${DIR}/${source.packFolder}/${source.file}`)
   }
   for (const icon of ARMOR_ICONS) {
@@ -115,12 +116,14 @@ describe("sources (T005's answers)", () => {
   const jewelryFolder = "craftpix-net-991553-50-rpg-jewelry-icons"
   const gemsFolder = "craftpix-net-668473-rpg-gems-icons-pack"
   const scrollFolder = "craftpix-net-435936-scroll-rpg-icons"
+  const coinsFolder = "craftpix-net-606038-100-rpg-game-icons"
 
-  it("names the three new pack folders", () => {
+  it("names the four new pack folders", () => {
     expect(ITEM_PACK_FOLDERS).toEqual({
       jewelry: jewelryFolder,
       gems: gemsFolder,
       scrolls: scrollFolder,
+      coins: coinsFolder,
     })
   })
 
@@ -139,6 +142,13 @@ describe("sources (T005's answers)", () => {
     expect(GEM_SOURCES).toEqual([
       { key: "enhancement_stone", packFolder: gemsFolder, file: "PNG/16.png" },
       { key: "purity_stone", packFolder: gemsFolder, file: "PNG/27.png" },
+    ])
+  })
+
+  it("holds the gold pile and diamond files (feature 037)", () => {
+    expect(CURRENCY_SOURCES).toEqual([
+      { key: "gold_pile", packFolder: coinsFolder, file: "PNG/without background/4.png" },
+      { key: "diamond", packFolder: gemsFolder, file: "PNG/3.png" },
     ])
   })
 

@@ -194,7 +194,9 @@ describe("Multi-device — one account on two devices", () => {
       apiRequest<unknown>({
         method: "POST",
         path: `/runs/${runId}/claims`,
-        body: { kind: "chest", index: 0, stageTimeMs: 300_000 },
+        // Feature 037: a chest claim names its piece, else it is refused as malformed (400)
+        // before the run check this test is about.
+        body: { kind: "chest", index: 0, piece: 0, stageTimeMs: 300_000 },
         session: sessionA,
         deviceKey: DEVICE_KEY_A,
         failOnStatusCode: false,

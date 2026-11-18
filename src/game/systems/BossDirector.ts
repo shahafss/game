@@ -1,44 +1,40 @@
 import type * as Phaser from "phaser"
-import { nanoid } from "nanoid"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { Boss } from "@/game/entities/Boss"
 import type { HitListener } from "@/game/entities/HitListener"
 import { Chest } from "@/game/entities/Chest"
-import { createItem } from "@/data/itemFactory"
-import { chestItems, chestMaterials, rollChestLoot, rollMiniChestLoot } from "@/data/loot.rules"
-import { applyGoldBonus } from "@/data/itemOptions.rules"
-import { createRng, deriveSeed } from "@/data/rng"
+import { chestPieceContent } from "@/game/util/chestPieceContent"
+import type { ChestPieceContent } from "@/game/util/chestPieceContent"
+import { chestPieces, rollChestByIdentity } from "@/data/loot.rules"
 import { bossStats } from "@/data/enemies.config"
 import { resolveDropPoint } from "@/data/obstacleCollision.rules"
 import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import type { Player } from "@/game/entities/Player"
-import { toItemId } from "@/types/ids"
-import type { Item } from "@/types/item"
-import type { MaterialId } from "@/types/material"
+import type { RunClaim } from "@/types/api"
 import type { Difficulty } from "@/types/stages"
 import type {
   ChestIdentity,
   ChestKind,
   GearDropIdentity,
   LootCollectedCallback,
+  LootReport,
 } from "@/types/save"
 
 export interface BossDirectorOptions {
   /**
-   * Called after a chest finished opening and was released; reports the chest's one claim, its
-   * gold, diamonds and any item that was not spilled.
+   * Called only for a chest piece the full drop pool refused (feature 037, FR-012): that piece is
+   * credited at once with its claim and content, flagged `direct`. An opening reports nothing
+   * else. BossDirector is the only owner of this report (the pool only says it refused).
    */
   onLootCollected: LootCollectedCallback
-  /** Spawns a chest item as a ground drop at (x, y); false when the drop pool is full. */
-  spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean
   /**
-   * Spawns a chest material as a visual-only ground drop at (x, y); false when the drop pool is
-   * full. Picking it up reports nothing: the chest report already granted it (feature 025).
+   * Spawns one chest piece as a ground drop that flies out of the chest at (x, y) (feature 037);
+   * false when the drop pool is full. Picking it up claims that piece.
    */
-  spawnSpilledMaterial: (
+  spawnChestPiece: (
     x: number,
     y: number,
-    material: MaterialId,
+    content: ChestPieceContent,
     identity: GearDropIdentity
   ) => boolean
   /** The run's seed: the k-th chest is rolled from it and k (research R3). */
@@ -70,7 +66,8 @@ const FX_PARTICLE_KEY = "fx_particle"
  *   - Track boss movement toward the player each frame
  *   - On boss death: fire a death burst, drop a chest
  *   - Each frame, open chests whose position is within the hero's pickup radius: play the open
- *     animation in place, roll loot, spill the items, report the rest via onLootCollected
+ *     animation in place, roll the chest and spill every piece (feature 037: nothing is granted at
+ *     the opening; each piece is claimed when picked up)
  *
  * RunScene wires:
  *   projectiles.group  ↔  bossGroup   (damage boss)
@@ -171,8 +168,8 @@ export class BossDirector {
   }
 
   /**
-   * The hero's more-gold bonus. Chest gold shown in the run gets it after the roll (research R4),
-   * so the roll itself is unchanged; the server applies the same bonus when it grants the claim.
+   * The hero's more-gold bonus. A chest's gold pile gets it after the roll (research R4), so the
+   * roll itself is unchanged; the server applies the same bonus when it grants the gold piece.
    */
   setGoldBonus(goldBonus: number): void {
     this.goldBonus = goldBonus
@@ -313,7 +310,7 @@ export class BossDirector {
 
   /**
    * Victory cap: finishes every alive chest immediately. A chest whose open animation is playing
-   * has that animation cancelled; either way its rewards are granted exactly once, now.
+   * has that animation cancelled; either way its pieces spill exactly once, now.
    */
   completeOpeningNow(): void {
     const chests = this.chestPool.all
@@ -322,7 +319,7 @@ export class BossDirector {
       if (!chest.alive) continue
       this.scene.tweens.killTweensOf(chest.sprite)
       chest.isOpen = true
-      this.grantChestRewards(chest)
+      this.spillChest(chest)
     }
   }
 
@@ -400,88 +397,59 @@ export class BossDirector {
     return point
   }
 
-  /** Starts the open animation of a closed chest; the rewards are granted when it ends. */
+  /** Starts the open animation of a closed chest; the pieces spill when it ends. */
   private openChest(chest: Chest): void {
     if (chest.isOpen) return
     // A chest from a boss death may still be playing its pop-in tween.
     this.scene.tweens.killTweensOf(chest.sprite)
-    chest.open(() => this.grantChestRewards(chest))
+    chest.open(() => this.spillChest(chest))
   }
 
   /**
-   * Rolls loot, releases the chest, spills each item and reports the loot through
-   * `onLootCollected` (every gear piece of the chest spills; items that `spawnSpilled` refused are
-   * granted at once; the chest's materials are always in the report and also spill, one drop per
-   * unit, as visual-only drops). Runs at most once
-   * per chest: a chest that was already finished is no longer alive.
+   * Rolls the chest, releases it and spills every piece (feature 037, FR-001, FR-002): the pieces of
+   * `chestPieces` in order, each its own ground drop named by the chest and its position. Nothing
+   * is reported at the opening; a piece the full drop pool refuses is credited at once in its own
+   * report (FR-012). Runs at most once per chest: a chest that was already spilled is no longer
+   * alive.
    */
-  private grantChestRewards(chest: Chest): void {
+  private spillChest(chest: Chest): void {
     if (!chest.alive) return
     // The chest keeps the index and stage time it got when its boss died (research R3). Chest
     // index k is boss k + 1's chest; a dev chest beyond the bosses reached is rolled like any
     // chest of its index (feature 026, FR-015), the same rule the server applies.
-    const { chestIndex, stageTimeMs } = chest
-    const isMini = chest.chestKind === "mini"
-    const chestRng = createRng(
-      deriveSeed(this.options.runSeed, (isMini ? "miniChest:" : "chest:") + chestIndex)
+    const { chestIndex, stageTimeMs, chestKind } = chest
+    const claimKind = chestKind === "mini" ? "miniChest" : "chest"
+    const pieces = chestPieces(
+      rollChestByIdentity(
+        this.options.runSeed,
+        claimKind,
+        chestIndex,
+        stageTimeMs,
+        this.options.materialFactor,
+        this.options.stageNumber
+      )
     )
-    const rewards = isMini
-      ? rollMiniChestLoot(
-          stageTimeMs,
-          chestRng.next,
-          this.options.materialFactor,
-          this.options.stageNumber
-        )
-      : rollChestLoot(
-          chestIndex + 1,
-          chestRng.next,
-          this.options.materialFactor,
-          this.options.stageNumber
-        )
     const chestX = chest.sprite.x
     const chestY = chest.sprite.y
 
-    // Release first: the report snapshots the pools, which must no longer hold this chest.
+    // Release first: a refused piece's report snapshots the pools, which must not hold this chest.
     this.chestPool.release(chest)
 
-    const refusedItems: Item[] = []
-    for (const roll of chestItems(rewards)) {
-      const item = createItem({
-        id: toItemId(nanoid(10)),
-        baseId: roll.baseId,
-        rarity: roll.rarity,
-        level: roll.level,
-        dropOptions: roll.dropOptions,
-      })
-      const spillIdentity: GearDropIdentity = {
-        dropKind: "chestSpill",
+    for (let piece = 0; piece < pieces.length; piece++) {
+      const content = chestPieceContent(pieces[piece], this.goldBonus)
+      const identity: GearDropIdentity = {
+        dropKind: "chestPiece",
         dropIndex: chestIndex,
+        chestKind,
+        piece,
         stageTimeMs,
       }
-      if (!this.options.spawnSpilled(chestX, chestY, item, spillIdentity)) refusedItems.push(item)
+      if (this.options.spawnChestPiece(chestX, chestY, content, identity)) continue
+      // No room on the ground: the piece is credited now, with its own claim (FR-012).
+      this.options.onLootCollected(
+        refusedPieceReport({ kind: claimKind, index: chestIndex, piece, stageTimeMs }, content)
+      )
     }
-    // The chest's materials (feature 012, 026): its scrolls as scroll_<rank> and its stones. The server
-    // grants them with the chest claim; the report lists them for the run ledger and the bridge.
-    const materials = chestMaterials(rewards)
-    // Feature 025 (FR-015): each unit also spills as a visual-only drop, before the report so the
-    // report's snapshot holds it. A refused spill is simply not shown; the report grants it anyway.
-    const materialSpillIdentity: GearDropIdentity = {
-      dropKind: "chestSpill",
-      dropIndex: chestIndex,
-      stageTimeMs,
-    }
-    for (const [materialId, count] of Object.entries(materials) as Array<[MaterialId, number]>) {
-      for (let unit = 0; unit < count; unit++) {
-        this.options.spawnSpilledMaterial(chestX, chestY, materialId, materialSpillIdentity)
-      }
-    }
-    this.options.onLootCollected({
-      claims: [{ kind: isMini ? "miniChest" : "chest", index: chestIndex, stageTimeMs }],
-      items: refusedItems,
-      gold: applyGoldBonus(rewards.gold, this.goldBonus),
-      diamonds: rewards.diamonds,
-      ...(Object.keys(materials).length > 0 ? { materials } : {}),
-    })
   }
 
   private dropChest(x: number, y: number): void {
@@ -509,3 +477,16 @@ export class BossDirector {
     })
   }
 }
+
+/**
+ * The report of a chest piece credited without a ground pickup: its claim, its one content and the
+ * `direct` flag, so Vue names it with a pickup line (feature 037, FR-015).
+ */
+const refusedPieceReport = (claim: RunClaim, content: ChestPieceContent): LootReport => ({
+  claims: [claim],
+  items: content.kind === "gear" ? [content.item] : [],
+  gold: content.kind === "gold" ? content.amount : 0,
+  diamonds: content.kind === "diamonds" ? content.amount : 0,
+  ...(content.kind === "material" ? { materials: { [content.material]: 1 } } : {}),
+  direct: true,
+})

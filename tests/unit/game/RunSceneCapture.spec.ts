@@ -16,8 +16,18 @@ import {
   createWeaponInfo,
 } from "tests/helpers/phaserStub"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
+import { KillCoinSystem } from "@/game/systems/KillCoinSystem"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
+import {
+  KILL_COIN_PILE_EVERY,
+  KILL_COIN_REST_MS,
+  createKillCoinPurse,
+  type KillCoinPurse,
+} from "@/data/killCoins.rules"
 import { makeTestRng } from "../../helpers/runRandomFixture"
+import { toStageId } from "@/types/ids"
+import type { MidRunSnapshot } from "@/types/save"
+import type { VictoryCollectorOptions } from "@/game/systems/VictoryCollector"
 import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { PauseReasons } from "@/game/systems/PauseReasons"
@@ -109,13 +119,20 @@ type KillProbe = {
     spawnBoss: ReturnType<typeof vi.fn>
     dropMiniChest: ReturnType<typeof vi.fn>
   }
+  // Feature 037 Revision 2: kill gold waits in the purse and arrives with a coin pile.
+  killCoins: KillCoinSystem
+  killPurse: KillCoinPurse
+  onKillCoinCollected: (amount: number) => void
   onEnemyKilled: (enemy: unknown) => void
   onBossKilled: (boss: unknown) => void
   bossPoint: { x: number; y: number }
   handleBossStart: (bossIndex: 1 | 2 | 3) => void
 }
 
-const createKillProbe = (goldBonus: number): KillProbe => {
+/** The coin pool of the kill probe: small, so a test can fill it. */
+const KILL_PROBE_COIN_CAPACITY = 4
+
+const createKillProbe = (goldBonus: number, coinCapacity = KILL_PROBE_COIN_CAPACITY): KillProbe => {
   const scene = Object.create(RunScene.prototype) as KillProbe
   scene.goldBonus = goldBonus
   scene.runGold = 0
@@ -144,9 +161,28 @@ const createKillProbe = (goldBonus: number): KillProbe => {
     dropMiniChest: vi.fn(),
   }
   scene.bossPoint = { x: 0, y: 0 }
+  // A real coin system on a scene stub; the hero stands at (0, 0) and a pile's arrival calls the
+  // scene's own collect handler, as create() wires it.
+  scene.killPurse = createKillCoinPurse()
+  scene.killCoins = new KillCoinSystem(
+    createSceneStub() as unknown as Phaser.Scene,
+    { container: { x: 0, y: 0 } },
+    (amount) => scene.onKillCoinCollected(amount),
+    coinCapacity,
+    coinCapacity
+  )
   return scene
 }
 
+/** Ends every coin's rest, then flies each one to the hero (the probe's hero is at the origin). */
+const flyKillCoinsHome = (scene: KillProbe): void => {
+  scene.killCoins.update(KILL_COIN_REST_MS)
+  for (let frame = 0; frame < 100; frame++) scene.killCoins.update(100)
+}
+
+// Feature 037 Revision 2 (FR-021): the gold of a kill no longer reaches runGold at the kill. It
+// waits in the purse and arrives with a coin pile; the tests below that expected runGold to rise at
+// the kill now read the purse, or let the pile arrive first.
 describe("RunScene kill gold", () => {
   const ENEMY_GOLD = 4
   const enemy = {
@@ -158,12 +194,13 @@ describe("RunScene kill gold", () => {
   }
   const boss = { sprite: { x: 0, y: 0 }, xpValue: 1, goldValue: ENEMY_GOLD }
 
-  it("adds the bonus to an enemy kill, scaled by the stage time", () => {
+  it("puts the bonus of an enemy kill, scaled by the stage time, in the purse (FR-021)", () => {
     const scene = createKillProbe(0.4)
 
     scene.onEnemyKilled(enemy)
 
-    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS, 0.4))
+    expect(scene.killPurse.gold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS, 0.4))
+    expect(scene.runGold).toBe(0)
   })
 
   it("tells the active skills about a regular kill (Venom Bloom, feature 028)", () => {
@@ -183,10 +220,12 @@ describe("RunScene kill gold", () => {
     expect(scene.gearDrops.tryDropFromEnemy).toHaveBeenCalledWith(12, 34, "brute", STAGE_TIME_MS)
   })
 
-  it("adds the bonus to a boss kill", () => {
+  it("adds the bonus to a boss kill once its pile arrives", () => {
     const scene = createKillProbe(0.4)
 
     scene.onBossKilled(boss)
+    expect(scene.runGold).toBe(0)
+    flyKillCoinsHome(scene)
 
     expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS, 0.4))
   })
@@ -196,7 +235,294 @@ describe("RunScene kill gold", () => {
 
     scene.onEnemyKilled(enemy)
 
-    expect(scene.runGold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS))
+    expect(scene.killPurse.gold).toBe(goldForKill(ENEMY_GOLD, 1, STAGE_TIME_MS))
+  })
+})
+
+// Feature 037 Revision 2 T018 (research R12, R14; FR-021 to FR-023): kill gold arrives as coin piles.
+describe("RunScene kill coins (feature 037 Revision 2)", () => {
+  const killedEnemy = (archetypeId: string, goldValue: number, x = 0, y = 0) => ({
+    sprite: { x, y },
+    archetypeId,
+    xpValue: 1,
+    goldValue,
+    maxHp: 10,
+    isElite: archetypeId === "elite",
+    die: vi.fn(),
+  })
+  const gruntGold = goldForKill(4, 1, STAGE_TIME_MS)
+
+  it("drops no pile and leaves the counter for nine regular kills", () => {
+    const scene = createKillProbe(0)
+
+    for (let kill = 0; kill < KILL_COIN_PILE_EVERY - 1; kill++) {
+      scene.onEnemyKilled(killedEnemy("grunt", 4))
+    }
+
+    expect(scene.killCoins.countAlive()).toBe(0)
+    expect(scene.killPurse).toEqual({ gold: 9 * gruntGold, kills: 9 })
+    expect(scene.runGold).toBe(0)
+  })
+
+  it("drops a pile with the gold of ten regular kills where the tenth enemy died", () => {
+    const scene = createKillProbe(0)
+    for (let kill = 0; kill < KILL_COIN_PILE_EVERY - 1; kill++) {
+      scene.onEnemyKilled(killedEnemy("grunt", 4))
+    }
+    const spawn = vi.spyOn(scene.killCoins, "spawn")
+
+    scene.onEnemyKilled(killedEnemy("grunt", 4, 120, -60))
+
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledWith(120, -60, 10 * gruntGold)
+    expect(scene.killCoins.aliveTotal()).toBe(10 * gruntGold)
+    expect(scene.killPurse).toEqual({ gold: 0, kills: 0 })
+    expect(scene.runGold).toBe(0)
+  })
+
+  it("raises runGold only when the pile reaches the hero, and the counters with it", () => {
+    const countersSpy = spyOnBridge("run:run-counters")
+    const scene = createKillProbe(0) as KillProbe & {
+      counterEmitElapsedMs: number
+      lastEmittedKills: number
+      lastEmittedGold: number
+      tickRunCounters: (deltaMs: number) => void
+    }
+    Object.assign(scene, { counterEmitElapsedMs: 0, lastEmittedKills: 0, lastEmittedGold: 0 })
+    for (let kill = 0; kill < KILL_COIN_PILE_EVERY; kill++) {
+      scene.onEnemyKilled(killedEnemy("grunt", 4))
+    }
+
+    scene.tickRunCounters(100)
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 10, killGold: 0 })
+
+    scene.killCoins.update(KILL_COIN_REST_MS - 1)
+    expect(scene.runGold).toBe(0)
+    flyKillCoinsHome(scene)
+    expect(scene.runGold).toBe(10 * gruntGold)
+
+    scene.tickRunCounters(100)
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 10, killGold: 10 * gruntGold })
+  })
+
+  it("counts a splitter copy's kill and gold toward the next pile", () => {
+    const scene = createKillProbe(0)
+    for (let kill = 0; kill < KILL_COIN_PILE_EVERY - 1; kill++) {
+      scene.onEnemyKilled(killedEnemy("grunt", 4))
+    }
+
+    scene.onEnemyKilled(killedEnemy("splitterCopy", 2))
+
+    expect(scene.killCoins.aliveTotal()).toBe(9 * gruntGold + goldForKill(2, 1, STAGE_TIME_MS))
+  })
+
+  it("counts a splitter (the parent) neither in the gold nor in the kills toward a pile", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled(killedEnemy("splitter", 6))
+
+    expect(scene.killPurse).toEqual({ gold: 0, kills: 0 })
+  })
+
+  it("never counts a swarmer (no gold) toward a pile", () => {
+    const scene = createKillProbe(0)
+    for (let kill = 0; kill < KILL_COIN_PILE_EVERY - 1; kill++) {
+      scene.onEnemyKilled(killedEnemy("grunt", 4))
+    }
+
+    scene.onEnemyKilled(killedEnemy("swarmer", 0))
+
+    expect(scene.killCoins.countAlive()).toBe(0)
+    expect(scene.killPurse.kills).toBe(9)
+  })
+
+  it("counts a mini-boss kill like a regular gold-giving kill", () => {
+    const scene = createKillProbe(0)
+
+    scene.onEnemyKilled(killedEnemy("elite", 12))
+
+    expect(scene.killPurse).toEqual({ gold: goldForKill(12, 1, STAGE_TIME_MS), kills: 1 })
+    expect(scene.killCoins.countAlive()).toBe(0)
+  })
+
+  it("drops the purse plus the boss's gold as one pile where the boss died", () => {
+    const scene = createKillProbe(0)
+    scene.onEnemyKilled(killedEnemy("grunt", 4))
+    scene.onEnemyKilled(killedEnemy("grunt", 4))
+    const spawn = vi.spyOn(scene.killCoins, "spawn")
+
+    scene.onBossKilled({ sprite: { x: BOSS_X, y: BOSS_Y }, xpValue: 5, goldValue: 30 })
+
+    const bossGold = goldForKill(30, 1, STAGE_TIME_MS)
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledWith(BOSS_X, BOSS_Y, 2 * gruntGold + bossGold)
+    expect(scene.killPurse).toEqual({ gold: 0, kills: 0 })
+    expect(scene.runGold).toBe(0)
+  })
+
+  it("adds a pile's gold at once when the coin pool is full (FR-023)", () => {
+    const scene = createKillProbe(0, 1)
+    for (let kill = 0; kill < 2 * KILL_COIN_PILE_EVERY; kill++) {
+      scene.onEnemyKilled(killedEnemy("grunt", 4))
+    }
+
+    expect(scene.killCoins.countAlive()).toBe(1)
+    expect(scene.runGold).toBe(10 * gruntGold)
+    flyKillCoinsHome(scene)
+    expect(scene.runGold).toBe(20 * gruntGold)
+  })
+})
+
+/**
+ * A stand-in for any engine object: every member is another stand-in (created once, then kept),
+ * every call and `new` returns a new one, it reads as 0 in arithmetic and iterates as empty.
+ * `preset` gives members fixed values.
+ */
+const createEngineStandIn = (preset: Record<string, unknown> = {}): unknown => {
+  const members = new Map<PropertyKey, unknown>(Object.entries(preset))
+  const target = function () {} as unknown as object
+  return new Proxy(target, {
+    get: (_target, key) => {
+      if (key === Symbol.toPrimitive) return () => 0
+      if (key === Symbol.iterator) return function* () {}
+      if (key === "then") return undefined
+      if (!members.has(key)) members.set(key, createEngineStandIn())
+      return members.get(key)
+    },
+    set: (_target, key, value) => {
+      members.set(key, value)
+      return true
+    },
+    apply: () => createEngineStandIn(),
+    construct: () => createEngineStandIn() as object,
+  })
+}
+
+/** Thrown by the create() probe's wireOverlaps, which create() calls right after the collector. */
+class CreateStoppedAfterCollector extends Error {}
+
+/** The scene engine members create() reaches before it builds the victory collector. */
+const CREATE_ENGINE_MEMBERS = [
+  "add",
+  "anims",
+  "cache",
+  "cameras",
+  "events",
+  "input",
+  "make",
+  "physics",
+  "scene",
+  "sys",
+  "time",
+  "tweens",
+] as const
+
+type CreateProbe = {
+  runGold: number
+  killPurse: KillCoinPurse
+  killCoins: KillCoinSystem
+  victoryCollector: object
+  input$: { destroy: () => void }
+  create: () => void
+}
+
+/**
+ * Runs the scene's own create() on stand-in engine objects up to the victory collector, then stops
+ * it (its wireOverlaps throws), so the collector holds the options create() built. The level-up
+ * code is skipped (it wires bridge listeners); the input adapter is destroyed by the caller.
+ */
+const runCreateUpToVictoryCollector = (): CreateProbe => {
+  const scene = new RunScene() as unknown as CreateProbe & Record<string, unknown>
+  for (const member of CREATE_ENGINE_MEMBERS) scene[member] = createEngineStandIn()
+  scene.textures = createEngineStandIn({
+    // create() refuses to run when the old procedural orc texture exists.
+    exists: () => false,
+    get: () => createEngineStandIn({ customData: { meta: { scale: 1 } } }),
+  })
+  scene.currentSeed = "0123456789abcdef0123456789abcdef"
+  scene.createSkillProgression = vi.fn()
+  scene.wireOverlaps = () => {
+    throw new CreateStoppedAfterCollector()
+  }
+  expect(() => scene.create()).toThrow(CreateStoppedAfterCollector)
+  return scene
+}
+
+// Feature 037 Revision 2 (review of T016–T020): the scene's own wiring of the kill coins into the
+// saved gold and the victory credit. The systems are tested on their own; these probes fail when
+// RunScene passes a zero, a no-op credit or another coin system.
+describe("RunScene kill coin wiring (feature 037 Revision 2)", () => {
+  it("saves runGold, the coins still alive and the purse as collectedGold (FR-026)", () => {
+    const scene = createKillProbe(0) as KillProbe &
+      Record<string, unknown> & { buildSnapshot: () => MidRunSnapshot }
+    Object.assign(scene, {
+      currentStageId: toStageId("stage-1"),
+      currentDifficulty: "normal",
+      runElapsedMs: 5_000,
+      currentWeaponInfo: null,
+      player: { hp: 50, getWorldPosition: () => ({ x: 0, y: 0 }) },
+      levelUpDir: {
+        getCurrentXp: () => 0,
+        getCurrentLevel: () => 1,
+        getActiveUpgradesSnapshot: () => [],
+        getPendingChoiceKeys: () => null,
+      },
+      enemies: { all: [] },
+      xpSystem: { forEachAliveGem: vi.fn() },
+      gearDrops: {
+        getDropIndices: () => ({
+          nextGearDropIndex: 0,
+          nextStoneDropIndex: 0,
+          nextPurityDropIndex: 0,
+          nextScrollDropIndex: 0,
+        }),
+        forEachAliveDrop: vi.fn(),
+        forEachAliveStoneDrop: vi.fn(),
+        forEachAliveScrollDrop: vi.fn(),
+        forEachAliveSpilledMaterial: vi.fn(),
+        forEachAliveChestPiece: vi.fn(),
+      },
+      bossDir: {
+        getNextChestIndex: () => 0,
+        getNextMiniChestIndex: () => 0,
+        forEachAliveChest: vi.fn(),
+        forEachAliveBoss: vi.fn(),
+      },
+      skillChests: { snapshot: () => [] },
+      ledger: new RunLootLedger(),
+      runRandom: { snapshot: () => ({}) },
+    })
+    Object.assign(scene.stageDir, { bossesKilled: 0, spawnedRegular: 0, forcedEntryCount: 0 })
+    scene.runGold = 100
+    scene.killCoins.spawn(200, 0, 40)
+    scene.killCoins.spawn(-200, 0, 25)
+    scene.killPurse = { gold: 7, kills: 2 }
+
+    const snapshot = scene.buildSnapshot()
+
+    expect(snapshot.collectedGold).toBe(100 + 40 + 25 + 7)
+    // A save counts the coins and the purse without taking them: the run goes on.
+    expect(scene.killCoins.countAlive()).toBe(2)
+    expect(scene.killPurse).toEqual({ gold: 7, kills: 2 })
+    expect(scene.runGold).toBe(100)
+  })
+
+  it("gives the victory collector the scene's coins and a purse credit into runGold (FR-025)", () => {
+    const scene = runCreateUpToVictoryCollector()
+    try {
+      const options = (scene.victoryCollector as unknown as { options: VictoryCollectorOptions })
+        .options
+      expect(options.killCoins).toBe(scene.killCoins)
+      scene.runGold = 100
+      scene.killPurse = { gold: 35, kills: 6 }
+
+      options.creditPurse()
+
+      expect(scene.runGold).toBe(135)
+      expect(scene.killPurse).toEqual({ gold: 0, kills: 0 })
+    } finally {
+      scene.input$.destroy()
+    }
   })
 })
 
@@ -364,13 +690,15 @@ describe("RunScene splitter kills (feature 016)", () => {
     expect(killedSpy).toHaveBeenLastCalledWith({ x: 50, y: 60, xp: 3 })
   })
 
+  // Feature 037 Revision 2 (FR-021): the copy's gold goes to the purse, not to runGold at the kill.
   it("adds a copy's own gold and XP share, and never splits again", () => {
     const scene = createKillProbe(0)
 
     scene.onEnemyKilled({ ...splitter, archetypeId: "splitterCopy", xpValue: 3, goldValue: 2 })
 
     expect(scene.kills).toBe(1)
-    expect(scene.runGold).toBe(goldForKill(2, 1, STAGE_TIME_MS, 0))
+    expect(scene.killPurse.gold).toBe(goldForKill(2, 1, STAGE_TIME_MS, 0))
+    expect(scene.runGold).toBe(0)
     expect(scene.xpSystem.spawnGem).toHaveBeenCalledWith(50, 60, 3)
     expect(scene.abilities.queueSplit).not.toHaveBeenCalled()
   })
@@ -463,8 +791,10 @@ describe("RunScene run counters (feature 015 T027)", () => {
   })
 })
 
-// Feature 015 T027 review W2 (FR-032, US5 AS4): the final boss's kill and gold reach the HUD even
-// though the frame loop leaves the normal path once the victory collection starts.
+// Feature 015 T027 review W2 (FR-032, US5 AS4): the final boss's kill reaches the HUD even though the
+// frame loop leaves the normal path once the victory collection starts. Feature 037 Revision 2: its
+// gold now reaches the HUD with its coin pile (the collect frames update the coins) or in the
+// collector's finish(), which counts the piles still alive and the purse.
 describe("RunScene counters at victory", () => {
   type VictoryProbe = {
     kills: number
@@ -477,6 +807,8 @@ describe("RunScene counters at victory", () => {
     vectorScratch: { x: number; y: number }
     player: { move: ReturnType<typeof vi.fn> }
     gearDrops: { update: ReturnType<typeof vi.fn> }
+    killCoins: { update: ReturnType<typeof vi.fn> } // feature 037 Revision 2
+    killPurse: KillCoinPurse
     damageNumbers: { update: ReturnType<typeof vi.fn> } // feature 027
     bolts: { clearAll: ReturnType<typeof vi.fn> }
     bossDir: { update: ReturnType<typeof vi.fn> }
@@ -510,6 +842,8 @@ describe("RunScene counters at victory", () => {
     scene.vectorScratch = { x: 0, y: 0 }
     scene.player = { move: vi.fn() }
     scene.gearDrops = { update: vi.fn() }
+    scene.killCoins = { update: vi.fn() }
+    scene.killPurse = createKillCoinPurse()
     scene.damageNumbers = { update: vi.fn() }
     scene.bossDir = { update: vi.fn() }
     scene.victoryCollector = { update: vi.fn(), begin: vi.fn(), isCollecting: false }
@@ -559,6 +893,26 @@ describe("RunScene counters at victory", () => {
     expect(countersSpy).toHaveBeenCalledTimes(1)
     expect(countersSpy).toHaveBeenLastCalledWith({ kills: 120, killGold: 900 })
   })
+
+  // Feature 037 Revision 2 T020 (research R14): the coins fly in the collect frames, and a pile that
+  // arrives in a frame is in that frame's counters (the coins update before tickRunCounters).
+  it("updates the kill coins with the raw delta before the counters tick", () => {
+    const countersSpy = spyOnBridge("run:run-counters")
+    const scene = createVictoryProbe()
+    scene.killCoins.update.mockImplementation(() => {
+      scene.runGold += 50
+    })
+
+    scene.updateVictoryCollect(60)
+    scene.updateVictoryCollect(60)
+
+    expect(scene.killCoins.update).toHaveBeenCalledTimes(2)
+    expect(scene.killCoins.update).toHaveBeenCalledWith(60)
+    expect(countersSpy).toHaveBeenLastCalledWith({ kills: 120, killGold: 1000 })
+    expect(scene.killCoins.update.mock.invocationCallOrder[1]).toBeLessThan(
+      scene.victoryCollector.update.mock.invocationCallOrder[1]
+    )
+  })
 })
 
 // Feature 015 T032 (research R14; FR-047a): the dev speed multiplies the simulation delta only.
@@ -607,6 +961,7 @@ describe("RunScene debug speed", () => {
     activeSkills: { update: ReturnType<typeof vi.fn> }
     skillChests: { update: ReturnType<typeof vi.fn> }
     xpSystem: { update: ReturnType<typeof vi.fn> }
+    killCoins: { update: ReturnType<typeof vi.fn> } // feature 037 Revision 2
     gearDrops: { update: ReturnType<typeof vi.fn> }
     stageDir: { update: ReturnType<typeof vi.fn> }
     physics: { world: { timeScale: number } }
@@ -652,6 +1007,7 @@ describe("RunScene debug speed", () => {
     scene.activeSkills = { update: vi.fn() }
     scene.skillChests = { update: vi.fn() }
     scene.xpSystem = { update: vi.fn() }
+    scene.killCoins = { update: vi.fn() }
     scene.gearDrops = { update: vi.fn() }
     scene.stageDir = { update: vi.fn() }
     scene.physics = { world: { timeScale: 1 } }
@@ -672,6 +1028,8 @@ describe("RunScene debug speed", () => {
     // Feature 028: the skill chests tick once in the main update.
     expect(scene.skillChests.update).toHaveBeenCalledTimes(1)
     expect(scene.xpSystem.update).toHaveBeenCalledWith(64)
+    // Feature 037 Revision 2: the kill coins step with the XP gems, on the effective delta.
+    expect(scene.killCoins.update).toHaveBeenCalledWith(64)
     expect(scene.specialSkills.update).toHaveBeenCalledWith(64)
     expect(scene.runElapsedMs).toBe(16)
     expect(scene.physics.world.timeScale).toBe(0.25)
@@ -1796,6 +2154,7 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     victoryCollector: { isCollecting: boolean; update: ReturnType<typeof vi.fn> }
     player: { move: ReturnType<typeof vi.fn> }
     gearDrops: { update: ReturnType<typeof vi.fn> }
+    killCoins: { update: ReturnType<typeof vi.fn>; releaseAll: ReturnType<typeof vi.fn> }
     bossDir: { update: ReturnType<typeof vi.fn> }
     tickRunCounters: ReturnType<typeof vi.fn>
     activeSkills?: { clear: ReturnType<typeof vi.fn> }
@@ -1821,6 +2180,8 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.victoryCollector = { isCollecting: false, update: vi.fn() }
     scene.player = { move: vi.fn() }
     scene.gearDrops = { update: vi.fn() }
+    // Feature 037 Revision 2: the coins fly in the victory collect and go at the teardown.
+    scene.killCoins = { update: vi.fn(), releaseAll: vi.fn() }
     scene.bossDir = { update: vi.fn() }
     scene.tickRunCounters = vi.fn()
     scene.activeSkills = { clear: vi.fn() }
@@ -1878,6 +2239,16 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
 
     expect(dying.corpses.update).not.toHaveBeenCalled()
     expect(collecting.corpses.update).not.toHaveBeenCalled()
+  })
+
+  // Feature 037 Revision 2: kill coin piles left on the ground go with the run, uncounted.
+  it("releases the kill coins on shutdown", () => {
+    const scene = createEffectsProbe()
+    Object.assign(scene, { bossDir: undefined, gearDrops: undefined })
+
+    scene.shutdown()
+
+    expect(scene.killCoins.releaseAll).toHaveBeenCalledTimes(1)
   })
 
   it("clears the corpses on shutdown", () => {
