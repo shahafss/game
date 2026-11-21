@@ -5,7 +5,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { installGameplaySync } from "@/composables/useGameplaySync"
 import { nextTick } from "vue"
-import { useGameState } from "@/composables/useGameState"
+import { mergeRunGrant, useGameState } from "@/composables/useGameState"
+import { useRunSession } from "@/composables/useRunSession"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
 import { phaserBridge } from "@/game/PhaserBridge"
 import { toItemId, toStageId } from "@/types/ids"
@@ -213,6 +214,72 @@ describe("installGameplaySync: loadout push", () => {
     seedPlayerState({ selectedHeroId: "mage" })
     await nextTick()
 
+    expect(loadoutSpy.mock.calls.length).toBe(callsBefore)
+  })
+})
+
+// ─── No push during a run (feature 038 T004, research R4 layer 1; FR-005) ─────
+
+describe("installGameplaySync: no loadout push during a run", () => {
+  /** Re-installs the sync with a loadout spy registered first, so the install push is seen. */
+  const installWithSpy = () => {
+    dispose()
+    const loadoutSpy = vi.fn()
+    phaserBridge.on("cmd:sync-loadout", loadoutSpy)
+    dispose = installGameplaySync()
+    return loadoutSpy
+  }
+
+  afterEach(() => {
+    useRunSession().resetRunState()
+  })
+
+  it("pushes nothing for an equip, a refresh or a loot grant while a run is active", async () => {
+    const loadoutSpy = installWithSpy()
+    const callsBefore = loadoutSpy.mock.calls.length
+    useRunSession().startRun()
+
+    // An equip.
+    const weapon = makeItem("gear-1")
+    seedPlayerState({ inventory: [weapon], heroEquipment: { warrior: { weapon: weapon.id } } })
+    await nextTick()
+    // A refresh with another state.
+    seedPlayerState({ inventory: [weapon], heroEquipment: {}, gold: 40 })
+    await nextTick()
+    // A loot grant.
+    mergeRunGrant([makeItem("loot-1")], 30, 2, {})
+    await nextTick()
+
+    expect(useGameState().state.gold).toBe(70)
+    expect(loadoutSpy.mock.calls.length).toBe(callsBefore)
+  })
+
+  it("pushes again on the next state change after the run ended", async () => {
+    const loadoutSpy = installWithSpy()
+    useRunSession().startRun()
+    seedPlayerState({ selectedHeroId: "mage" })
+    await nextTick()
+    const callsDuringRun = loadoutSpy.mock.calls.length
+
+    useRunSession().endRun()
+    seedPlayerState({ selectedHeroId: "archer" })
+    await nextTick()
+
+    expect(loadoutSpy.mock.calls.length).toBe(callsDuringRun + 1)
+    const lastLoadout = loadoutSpy.mock.lastCall?.[0] as BridgeEventMap["cmd:sync-loadout"]
+    expect(lastLoadout.heroId).toBe("archer")
+  })
+
+  it("pushes nothing on a Restart, which starts a run while one is going", async () => {
+    const loadoutSpy = installWithSpy()
+    useRunSession().startRun()
+    const callsBefore = loadoutSpy.mock.calls.length
+
+    useRunSession().startRun()
+    seedPlayerState({ selectedHeroId: "mage", gold: 5 })
+    await nextTick()
+
+    expect(useRunSession().inRun.value).toBe(true)
     expect(loadoutSpy.mock.calls.length).toBe(callsBefore)
   })
 })

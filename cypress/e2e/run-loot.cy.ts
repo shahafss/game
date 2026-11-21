@@ -1509,3 +1509,132 @@ describe("Run loot — kill coins", () => {
     cy.get('[data-testid="run-result-modal"]').should("be.visible")
   })
 })
+
+// Feature 038 (US4, FR-010 to FR-012, SC-005): a resume keeps every saved enemy's own strength (set
+// when it spawned, not re-scaled to the save time) and every saved drop exactly where it lay.
+describe("Run loot — resume keeps enemy strength and drop positions", () => {
+  const CROWD_SIZE = 8
+  // Before the first boss at 05:00, whose fight would clear the regular enemies.
+  const JUMP_TIME_MS = 240_000
+  // Outside the pickup radius, so no drop is taken while the spec runs.
+  const DROP_OFFSETS: ReadonlyArray<{ dx: number; dy: number }> = [
+    { dx: 220, dy: 0 },
+    { dx: -220, dy: 40 },
+    { dx: 0, dy: 240 },
+    { dx: 0, dy: -240 },
+  ]
+
+  beforeEach(() => {
+    cy.newGuestSession()
+  })
+
+  /** `archetypeId|maxHp|damage|moveSpeed` of every enemy that saved its spawn-time strength, sorted. */
+  const strengthMultiset = (snapshot: MidRunSnapshot): string[] =>
+    snapshot.enemies
+      .filter((enemy) => enemy.maxHp !== undefined)
+      .map((enemy) => `${enemy.archetypeId}|${enemy.maxHp}|${enemy.damage}|${enemy.moveSpeed}`)
+      .sort()
+
+  /** Position of every drop that has an identity (regular, stone, scroll, debug gear), by that identity. */
+  const dropPositions = (snapshot: MidRunSnapshot): Map<string, { x: number; y: number }> => {
+    const positions = new Map<string, { x: number; y: number }>()
+    snapshot.loot.forEach((entry) => {
+      if (entry.type === "gear") {
+        // A regular drop is named by kind and index; a debug drop has no index, so by its item id.
+        const name =
+          entry.dropKind === "debug" ? `debug:${entry.item.id}` : `gear:${entry.dropIndex}`
+        positions.set(name, { x: entry.x, y: entry.y })
+      } else if (entry.type === "stone") {
+        positions.set(`stone:${entry.material}:${entry.dropIndex}`, {
+          x: entry.x,
+          y: entry.y,
+        })
+      } else if (entry.type === "scroll") {
+        positions.set(`scroll:${entry.dropIndex}`, { x: entry.x, y: entry.y })
+      }
+    })
+    return positions
+  }
+
+  it("restores each enemy with its spawn-time strength and each drop at its saved position", () => {
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.startRun({ heroId: "warrior" })
+    cy.bridgeEmit("cmd:debug-invulnerable", {}) // touch damage would end the run
+
+    // Early enemies, then a jump forward: the strength at the save differs from the spawn-time one.
+    cy.answerLevelUpIfOpen()
+    cy.bridgeEmit("cmd:debug-spawn-crowd", { count: CROWD_SIZE })
+    cy.answerLevelUpIfOpen()
+    cy.bridgeEmit("cmd:debug-jump-to-time", { stageTimeMs: JUMP_TIME_MS })
+    cy.answerLevelUpIfOpen()
+    cy.bridgeEmit("cmd:debug-spawn-crowd", { count: CROWD_SIZE })
+
+    // One of each drop kind, away from the hero. The saved drops are checked below by identity, not
+    // by the spawn offset: a rock can push a drop out of its spot.
+    cy.answerLevelUpIfOpen()
+    cy.window().then((win) => {
+      const bridge = getBridge(win)
+      const [regular, stone, scroll, debug] = DROP_OFFSETS
+      bridge.emit("cmd:debug-spawn-loot", { kind: "gear", ...regular })
+      bridge.emit("cmd:debug-spawn-loot", { kind: "stone", ...stone })
+      bridge.emit("cmd:debug-spawn-loot", { kind: "scroll", ...scroll })
+      bridge.emit("cmd:debug-spawn-loot", {
+        kind: "gear",
+        ...debug,
+        item: buildGearItem("e2e-resume-debug"),
+      })
+    })
+    cy.waitForHeartbeat()
+
+    cy.reload()
+    cy.get('[data-testid="resume-run-modal"]').should("be.visible")
+
+    // The record the resume reads, taken while the modal is open: no later save can race it.
+    const saved: { snapshot: MidRunSnapshot | null } = { snapshot: null }
+    cy.window().then((win) => {
+      saved.snapshot = readActiveRunRecord(win)?.snapshot ?? null
+      expect(saved.snapshot, "saved run snapshot").to.not.equal(null)
+    })
+    cy.then(() => {
+      const snapshot = saved.snapshot as MidRunSnapshot
+      expect(snapshot.stageTimeMs, "saved stage time").to.be.at.least(JUMP_TIME_MS)
+      const grunts = snapshot.enemies.filter(
+        (enemy) => enemy.archetypeId === "grunt" && enemy.maxHp !== undefined
+      )
+      // Spawned before and after the jump: two strengths, so a re-scaling resume would change some.
+      expect(
+        new Set(grunts.map((enemy) => enemy.maxHp)).size,
+        "distinct saved grunt max HP values"
+      ).to.be.at.least(2)
+      expect(dropPositions(snapshot).size, "saved drops with an identity").to.be.at.least(
+        DROP_OFFSETS.length
+      )
+    })
+
+    // The first heartbeat of a resumed run is saved by beginRun() before any play, so nothing has
+    // moved, died or spawned yet: it must equal the record.
+    const resumed: { snapshot: MidRunSnapshot | null } = { snapshot: null }
+    cy.window().then((win) => {
+      const stop = getBridge(win).on("run:heartbeat", ({ snapshot }) => {
+        if (resumed.snapshot === null) resumed.snapshot = snapshot
+        stop()
+      })
+    })
+    cy.get('[data-testid="resume-run-confirm"]').click()
+    cy.wrap(resumed, { timeout: HEARTBEAT_WAIT_MS })
+      .its("snapshot")
+      .should("not.equal", null)
+      .then(() => {
+        const before = saved.snapshot as MidRunSnapshot
+        const after = resumed.snapshot as MidRunSnapshot
+        expect(strengthMultiset(after), "enemy strength after the resume").to.deep.equal(
+          strengthMultiset(before)
+        )
+        const afterDrops = dropPositions(after)
+        dropPositions(before).forEach((position, name) => {
+          expect(afterDrops.get(name), `drop ${name} after the resume`).to.deep.equal(position)
+        })
+      })
+  })
+})

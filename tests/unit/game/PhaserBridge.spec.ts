@@ -84,10 +84,43 @@ describe("PhaserBridge.startRun seed", () => {
       difficulty: "normal",
       seed: RUN_SEED,
       equippedWeapon: { weaponType: "bow", damage: 1, cooldown: 1000, range: 300 },
+      loadout: makeLoadout("archer"),
     })
 
     expect(start).toHaveBeenCalledWith("RunScene", expect.objectContaining({ seed: RUN_SEED }))
     bridgeWithGame.game = null
+  })
+
+  // Feature 038 T002 (FR-001, research R1): the run's loadout rides cmd:start-run into the scene.
+  it("passes the loadout on to the scene data", () => {
+    const start = vi.fn()
+    const bridgeWithGame = phaserBridge as unknown as {
+      game: {
+        anims: { removeAllListeners: (event: string) => void }
+        scene: { stop: (key: string) => void; start: (key: string, data: unknown) => void }
+      } | null
+    }
+    bridgeWithGame.game = {
+      anims: { removeAllListeners: vi.fn() },
+      scene: { stop: vi.fn(), start },
+    }
+    // The bridge cache holds another hero: the scene data carries the run's own loadout.
+    phaserBridge.emit("cmd:sync-loadout", makeLoadout("warrior"))
+    const loadout = makeLoadout("mage")
+
+    try {
+      phaserBridge.startRun({
+        stageId: toStageId("stage_1"),
+        difficulty: "normal",
+        seed: RUN_SEED,
+        equippedWeapon: { weaponType: "staff", damage: 1, cooldown: 1000, range: 300 },
+        loadout,
+      })
+
+      expect(start).toHaveBeenCalledWith("RunScene", expect.objectContaining({ loadout }))
+    } finally {
+      bridgeWithGame.game = null
+    }
   })
 })
 
@@ -99,6 +132,7 @@ describe("PhaserBridge stops RunScene", () => {
     difficulty: "normal" as const,
     seed: RUN_SEED,
     equippedWeapon: { weaponType: "bow" as const, damage: 1, cooldown: 1000, range: 300 },
+    loadout: makeLoadout("archer"),
   }
 
   const installGame = (calls: string[]) => {

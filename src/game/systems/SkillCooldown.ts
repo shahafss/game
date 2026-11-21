@@ -54,6 +54,17 @@ export class SkillCooldown {
     this.held = false
   }
 
+  /**
+   * Puts a saved remaining time back (a run save, feature 038): rounded and clamped to
+   * [0, cooldownMs]; a value that is not a finite number is 0 (ready). Never held.
+   */
+  restore(remainingMs: number): void {
+    this.remaining = Number.isFinite(remainingMs)
+      ? Math.min(this.cooldownMs, Math.max(0, Math.round(remainingMs)))
+      : 0
+    this.held = false
+  }
+
   /** Back to ready and not held. */
   reset(): void {
     this.remaining = 0

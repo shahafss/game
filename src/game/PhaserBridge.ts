@@ -82,10 +82,10 @@ class PhaserBridge {
   }
 
   /**
-   * Latest hero loadout pushed by Vue; RunScene reads it in create(), which runs synchronously
-   * and cannot wait for an event (research R4). It reflects useGameState after Vue's watcher
-   * flush (a microtask later), so never change hero/gear/XP and emit cmd:start-run in the same
-   * tick. Survives scene restarts and clear(event); only clear() with no argument resets it.
+   * Latest hero loadout pushed by Vue (cmd:sync-loadout). Read only by RunScene's idle cold boot,
+   * whose create() runs synchronously and cannot wait for an event; a run gets its loadout on
+   * cmd:start-run (feature 038). Survives scene restarts and clear(event); only clear() with no
+   * argument resets it.
    */
   getLoadout(): HeroLoadout | null {
     return this.latestLoadout
@@ -162,6 +162,7 @@ class PhaserBridge {
     materialFactor?: number
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
+    loadout: HeroLoadout
   }): void {
     if (!this.game) return
     const stage = getStageById(event.stageId)
@@ -173,6 +174,7 @@ class PhaserBridge {
       stageLengthMs: stage?.stageLengthMs,
       resumeSnapshot: event.resumeSnapshot,
       equippedWeapon: event.equippedWeapon,
+      loadout: event.loadout,
     }
 
     console.log("PHASER: Bridge startRun", {

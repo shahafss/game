@@ -17,6 +17,7 @@ import type {
 } from "../../src/types/api"
 import type { AuthRecordV1, DeviceRecordV1, TokenSetV1 } from "../../src/types/auth"
 import type { ActiveRunRecordV1, MidRunSnapshot } from "../../src/types/save"
+import type { HeroLoadout } from "../../src/types/events"
 import {
   ACTIVE_RUN_STORAGE_KEY,
   AUTH_STORAGE_KEY,
@@ -308,12 +309,22 @@ Cypress.Commands.add("pingRun", (runId: string, options?: ApiRequestOptions) =>
 
 Cypress.Commands.add(
   "seedActiveRunRecord",
-  (options: { runId: string; seed: string; snapshot: MidRunSnapshot | null }) => {
+  (options: {
+    runId: string
+    seed: string
+    snapshot: MidRunSnapshot | null
+    loadout?: HeroLoadout
+    xpFactor?: number
+  }) => {
     const record: ActiveRunRecordV1 = {
       version: 1,
       accountId: requireSession().accountId,
       runId: options.runId,
       seed: options.seed,
+      // Feature 038: a record with a loadout takes the 038 path; without one the resume falls back
+      // to the pre-038 live loadout.
+      ...(options.loadout !== undefined ? { loadout: options.loadout } : {}),
+      ...(options.xpFactor !== undefined ? { xpFactor: options.xpFactor } : {}),
       status: "running",
       snapshot: options.snapshot,
       pendingClaims: [],
@@ -334,7 +345,13 @@ export const seedResumableRun = (snapshot: MidRunSnapshot): Cypress.Chainable<St
       .startServerRun({ stageId: snapshot.stageId, difficulty: snapshot.difficulty, dev: true })
       .then((started) => {
         const run = started as StartRunResponse
-        cy.seedActiveRunRecord({ runId: run.runId, seed: run.seed, snapshot })
+        cy.seedActiveRunRecord({
+          runId: run.runId,
+          seed: run.seed,
+          snapshot,
+          loadout: run.loadout,
+          xpFactor: run.xpFactor,
+        })
         return cy.wrap(run, { log: false })
       })
   )
@@ -385,6 +402,8 @@ declare global {
         runId: string
         seed: string
         snapshot: MidRunSnapshot | null
+        loadout?: HeroLoadout
+        xpFactor?: number
       }): Chainable<void>
     }
   }

@@ -54,7 +54,7 @@ These are the oddities that change behaviour a player can see, or the rules the 
      - Void Blink's slowdown ends when the Blink does and applies to bosses too.
 
      Tweens and scenery weren't asked about; they follow whatever clock policy planning picks.
-3. **Which loadout is authoritative.** The client ignores the server's start `loadout` and `xpFactor`, while the server uses its own copy for its gold caps. A resumed run mixes today's gear with the saved weapon. The loadout is re-pushed to Phaser every 3 s (01 O5–O6, 08 #5, 09 #1, #5).
+3. **Which loadout is authoritative.** The client ignores the server's start `loadout` and `xpFactor`, while the server uses its own copy for its gold caps. A resumed run mixes today's gear with the saved weapon. The loadout is re-pushed to Phaser every 3 s (01 O5–O6, 08 #5, 09 #1, #5). Done in the browser game by feature 038.
    - **How rare the mismatch is:** in today's UI the two copies differ only in rare cases. One is Start pressed while an equip is still on its way to the server. The other is gear changed by an admin during an active run, which the player then resumes. Players can't change gear between a reload and Resume, because the resume dialog covers the lobby, tab bar included (`src/components/meta/ResumeRunModal.tsx:148-150`, `src/components/meta/NavigationShell.tsx:132-139`, `:150`).
    - **Decision:** the server's copy is the truth. Unity plays each run with the loadout (and `xpFactor`) the server returns at start, and saves it with the run so a resume uses the same one.
 4. **The two Surrender buttons differ.** The pause menu's Surrender is reported as a death, which can update the best time; the resume dialog's Surrender is reported as a surrender, which never does. The two also write different ledger rows (01 O1, 09 #4).
@@ -64,7 +64,7 @@ These are the oddities that change behaviour a player can see, or the rules the 
    - **Decision:** fix. The result screen shows the server's outcome.
 6. **Dying enemies are recycled mid-death.** A new spawn can take an enemy during its 1,000 ms death clip and cut it short (03 #1, 10 #1).
    - **Decision:** fix. An enemy returns to the pool only after its death animation ends.
-7. **A reload changes the run.** It re-arms the special skill and drops cooldowns, projectiles and enemy states. Restored enemies are re-scaled to the save time, and restored drops get a fresh ±12 px scatter (01 O7, 03 #10, 04 #4).
+7. **A reload changes the run.** It re-arms the special skill and drops cooldowns, projectiles and enemy states. Restored enemies are re-scaled to the save time, and restored drops get a fresh ±12 px scatter (01 O7, 03 #10, 04 #4). Done in the browser game by feature 038.
    - **Decision:** fix. A resume brings the run back as it was, starting with the special skill's cooldown. Planning decides how much of the rest to save: skill cooldowns, enemy states, projectiles, the re-scaling and the drop scatter.
 8. **Loot you own but never saw.** The server grants a chest's gear when the chest opens, but the game records it only on pickup. When the 60-slot ground pool is full, kill drops are lost after their claim indices have advanced (04 #1, 04 edge cases, 10 behaviour 30).
    - **Decision:** fix both parts. What the player owns and what the game shows must match, and a drop is never lost, including when the ground is full.

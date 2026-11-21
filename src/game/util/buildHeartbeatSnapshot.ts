@@ -16,6 +16,7 @@ import type { Difficulty, StagePhase } from "@/types/stages"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { MaterialId } from "@/types/material"
+import type { ActiveSkillId } from "@/types/skills"
 
 /**
  * Context object passed to buildHeartbeatSnapshot.
@@ -73,6 +74,10 @@ export interface HeartbeatSnapshotContext {
       isElite: boolean
       sprite: { x: number; y: number }
       hp: number
+      /** Spawn-time strength, saved for every enemy so a resume restores it (feature 038, FR-010). */
+      maxHp: number
+      damage: number
+      moveSpeed: number
       /** Written for a splitter copy only (feature 016). */
       xpValue?: number
       goldValue?: number
@@ -161,6 +166,16 @@ export interface HeartbeatSnapshotContext {
 
   runRandom: {
     snapshot(): MidRunSnapshot["rngState"]
+  }
+
+  /** The special skill's remaining cooldown, the full one while held (feature 038, FR-008). */
+  specialSkills: {
+    readonly savedCooldownMs: number
+  }
+
+  /** Each active skill's progress toward its next cast (feature 038, FR-009). */
+  activeSkills: {
+    forEachCooldown(callback: (skillId: ActiveSkillId, progressMs: number) => void): void
   }
 }
 
@@ -279,6 +294,11 @@ export const buildHeartbeatSnapshot = (
       x: enemy.sprite.x,
       y: enemy.sprite.y,
       hp: enemy.hp,
+      // The strength it spawned with: a resume restores it instead of re-scaling to the save time
+      // (feature 038, FR-010). Bosses are written below without it: theirs follows their index.
+      maxHp: enemy.maxHp,
+      damage: enemy.damage,
+      moveSpeed: enemy.moveSpeed,
     }
     // A copy carries its share of the parent's rewards (feature 016); no other type does.
     if (archetypeId === "splitterCopy") {
@@ -338,6 +358,12 @@ export const buildHeartbeatSnapshot = (
 
   const dropIndices = ctx.gearDrops.getDropIndices()
 
+  // Only skills that cast on a cooldown have an entry; Golden Ward has none (research R7).
+  const activeCooldowns: Partial<Record<ActiveSkillId, number>> = {}
+  ctx.activeSkills.forEachCooldown((skillId, progressMs) => {
+    activeCooldowns[skillId] = progressMs
+  })
+
   return {
     stageId: ctx.stageId,
     difficulty: ctx.difficulty,
@@ -368,6 +394,8 @@ export const buildHeartbeatSnapshot = (
     enemies,
     loot,
     pendingLevelUpChoices: ctx.levelUpDir.getPendingChoiceKeys(),
+    specialCooldownMs: ctx.specialSkills.savedCooldownMs,
+    activeCooldowns,
     equippedWeapon: ctx.currentWeaponInfo ?? undefined,
     collectedLoot: ctx.ledger.toSnapshot(),
     rngState: ctx.runRandom.snapshot(),

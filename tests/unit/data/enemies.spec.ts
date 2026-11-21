@@ -32,9 +32,11 @@ import {
   stageSpeedMultiplier,
   BALANCE_TIER_ENTRY_STAGE,
   balanceTier,
+  restoredEnemyStats,
 } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
+import type { EnemySnapshot } from "@/types/save"
 
 // Feature 015 T008 (research R2; FR-007, FR-009, FR-015, FR-016): feature 015: waves replaced by
 // stage time. This file replaces tests/unit/data/waves.spec.ts (FR-049): the wave-definition,
@@ -476,5 +478,124 @@ describe("elite HP is 50% of the boss (T034)", () => {
       Math.round(0.5 * scaleEnemyStats("boss", stageTimeMs, 1).hp)
     )
     expect(bossStats(1, 1, "normal").hp).toBe(scaleEnemyStats("boss", bossTimesMs(1)[0], 1).hp)
+  })
+})
+
+// Feature 038 T009 (US4, FR-010; research R8; data-model section 3): a saved enemy comes back with
+// the strength it spawned with, not re-scaled to the save time. An entry without it (a save made
+// before 038) or with a broken one (the record check does not look at it, research R2) re-scales
+// all three to the save time, as before.
+describe("restoredEnemyStats (feature 038)", () => {
+  const STAGE = 1
+  const ONE_MINUTE_MS = 60_000
+  const FIVE_MINUTES_MS = 5 * 60_000
+  const spawnedAtOneMinute = scaleEnemyStats("grunt", ONE_MINUTE_MS, STAGE)
+  const scaledAtSaveTime = scaleEnemyStats("grunt", FIVE_MINUTES_MS, STAGE)
+
+  /** US4 scenario 1: a grunt from 1:00 with 40 max HP and 20 HP left, saved at 5:00. */
+  const savedGrunt = (overrides: Partial<Record<keyof EnemySnapshot, unknown>> = {}) =>
+    ({
+      archetypeId: "grunt",
+      isElite: false,
+      x: 0,
+      y: 0,
+      hp: 20,
+      maxHp: 40,
+      damage: spawnedAtOneMinute.damage,
+      moveSpeed: spawnedAtOneMinute.moveSpeed,
+      ...overrides,
+    }) as EnemySnapshot
+
+  it("returns the saved max HP (as hp), damage and speed, with the type's XP and gold", () => {
+    expect(restoredEnemyStats(savedGrunt(), FIVE_MINUTES_MS, STAGE)).toEqual({
+      hp: 40,
+      damage: spawnedAtOneMinute.damage,
+      moveSpeed: spawnedAtOneMinute.moveSpeed,
+      xpValue: scaledAtSaveTime.xpValue,
+      goldValue: scaledAtSaveTime.goldValue,
+    })
+  })
+
+  it("differs from the save-time strength, so a re-scale would show", () => {
+    expect(scaledAtSaveTime.damage).not.toBe(spawnedAtOneMinute.damage)
+    expect(scaledAtSaveTime.moveSpeed).not.toBe(spawnedAtOneMinute.moveSpeed)
+  })
+
+  it("re-scales all three to the save time for an entry saved before 038", () => {
+    const before038: EnemySnapshot = { archetypeId: "grunt", isElite: false, x: 0, y: 0, hp: 20 }
+
+    expect(restoredEnemyStats(before038, FIVE_MINUTES_MS, STAGE)).toEqual(scaledAtSaveTime)
+  })
+
+  it.each([
+    ["maxHp", undefined],
+    ["maxHp", null],
+    ["maxHp", 0],
+    ["damage", -3],
+    ["damage", Number.NaN],
+    ["moveSpeed", Number.POSITIVE_INFINITY],
+    ["moveSpeed", "72"],
+  ])("re-scales all three, never a mix, when %s is %s", (field, value) => {
+    const saved = savedGrunt({ [field]: value })
+
+    expect(restoredEnemyStats(saved, FIVE_MINUTES_MS, STAGE)).toEqual(scaledAtSaveTime)
+  })
+
+  it("keeps an elite's saved strength", () => {
+    const spawned = scaleEnemyStats("elite", 2 * ONE_MINUTE_MS, 4)
+    const saved: EnemySnapshot = {
+      archetypeId: "elite",
+      isElite: true,
+      x: 0,
+      y: 0,
+      hp: 10,
+      maxHp: spawned.hp,
+      damage: spawned.damage,
+      moveSpeed: spawned.moveSpeed,
+    }
+
+    expect(restoredEnemyStats(saved, 11 * ONE_MINUTE_MS, 4)).toEqual(spawned)
+  })
+
+  it("keeps a splitter copy's saved strength and its share of the parent's XP and gold", () => {
+    const saved: EnemySnapshot = {
+      archetypeId: "splitterCopy",
+      isElite: false,
+      x: 0,
+      y: 0,
+      hp: 5,
+      xpValue: 2,
+      goldValue: 3,
+      maxHp: 70,
+      damage: 9,
+      moveSpeed: 101,
+    }
+
+    expect(restoredEnemyStats(saved, FIVE_MINUTES_MS, STAGE)).toEqual({
+      hp: 70,
+      damage: 9,
+      moveSpeed: 101,
+      xpValue: 2,
+      goldValue: 3,
+    })
+  })
+
+  it("takes a copy's XP and gold from the table when the entry has none", () => {
+    const saved: EnemySnapshot = { archetypeId: "splitterCopy", isElite: false, x: 0, y: 0, hp: 5 }
+
+    expect(restoredEnemyStats(saved, FIVE_MINUTES_MS, STAGE)).toEqual(
+      scaleEnemyStats("splitterCopy", FIVE_MINUTES_MS, STAGE)
+    )
+  })
+
+  it("ignores XP and gold on an entry that is not a splitter copy", () => {
+    const stats = restoredEnemyStats(
+      savedGrunt({ xpValue: 99, goldValue: 99 }),
+      FIVE_MINUTES_MS,
+      STAGE
+    )
+
+    expect(stats.xpValue).toBe(ENEMY_ARCHETYPE_STATS.grunt.xpValue)
+    expect(stats.goldValue).toBe(ENEMY_ARCHETYPE_STATS.grunt.goldValue)
   })
 })

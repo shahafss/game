@@ -1,4 +1,5 @@
 import type { Difficulty } from "@/types/stages"
+import type { EnemySnapshot } from "@/types/save"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 
 // Feature 015 T008 (research R2): enemy types and their strength. Renamed from the old
@@ -290,6 +291,34 @@ export const scaleEnemyStats = (
     xpValue: base.xpValue,
     goldValue: base.goldValue,
   }
+}
+
+/** A saved spawn stat a resume can use: a finite number above 0 (JSON stores NaN as null). */
+const isSavedSpawnStat = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0
+
+/**
+ * The stats a saved enemy comes back with on a resume (feature 038, FR-010; research R8). It keeps
+ * the strength it spawned with: the saved `maxHp` (as `hp`), `damage` and `moveSpeed` when all
+ * three are finite and above 0. An entry without them (a save made before 038) or with a broken one
+ * (the record check does not look at them) re-scales all three to the save time, never a mix. XP
+ * and gold are the type's base values (kill gold scales at the kill), except a splitter copy's saved
+ * share of its parent's. Bosses do not come here: their strength depends only on their index.
+ */
+export const restoredEnemyStats = (
+  saved: EnemySnapshot,
+  stageTimeMs: number,
+  stageNumber: number
+): EnemyArchetypeStats => {
+  const scaled = scaleEnemyStats(saved.archetypeId, stageTimeMs, stageNumber)
+  const isCopy = saved.archetypeId === "splitterCopy"
+  const xpValue = isCopy ? (saved.xpValue ?? scaled.xpValue) : scaled.xpValue
+  const goldValue = isCopy ? (saved.goldValue ?? scaled.goldValue) : scaled.goldValue
+  const { maxHp, damage, moveSpeed } = saved
+  if (isSavedSpawnStat(maxHp) && isSavedSpawnStat(damage) && isSavedSpawnStat(moveSpeed)) {
+    return { hp: maxHp, damage, moveSpeed, xpValue, goldValue }
+  }
+  return { hp: scaled.hp, damage: scaled.damage, moveSpeed: scaled.moveSpeed, xpValue, goldValue }
 }
 
 /**

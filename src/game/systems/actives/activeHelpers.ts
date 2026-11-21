@@ -42,6 +42,16 @@ export class ActiveCooldown {
   reset(): void {
     this.accMs = 0
   }
+
+  /** The play time gathered toward the next cast. */
+  get progressMs(): number {
+    return this.accMs
+  }
+
+  /** Puts a saved accumulator back; a value that is not a finite number >= 0 becomes 0. */
+  restore(progressMs: number): void {
+    this.accMs = Number.isFinite(progressMs) && progressMs > 0 ? progressMs : 0
+  }
 }
 
 /** The nearest alive enemy or boss within the target range of the hero, or null. */

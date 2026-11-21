@@ -170,6 +170,15 @@ export class WindBoomerang implements ActiveSkill {
     return false
   }
 
+  /** The play time gathered toward the next cast (saved by a run save, feature 038). */
+  get cooldownProgressMs(): number {
+    return this.cooldown.progressMs
+  }
+
+  restoreCooldownProgress(progressMs: number): void {
+    this.cooldown.restore(progressMs)
+  }
+
   clear(): void {
     this.cooldown.reset()
     const typhoons = this.typhoons

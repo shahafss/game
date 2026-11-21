@@ -2,9 +2,12 @@ import { describe, it, expect } from "vitest"
 import { Preferences } from "@capacitor/preferences"
 import {
   clearActiveRunRecord,
+  isHeroLoadout,
   loadActiveRunRecord,
   saveActiveRunRecord,
 } from "@/composables/usePersistence"
+import { STAT_KEYS } from "@/types/character"
+import type { HeroLoadout } from "@/types/events"
 import { ENEMY_ARCHETYPES } from "@/data/enemies.config"
 import { toStageId } from "@/types/ids"
 import type { ActiveRunRecordV1, EnemySnapshot, MidRunSnapshot } from "@/types/save"
@@ -637,5 +640,158 @@ describe("ActiveRunRecordV1 validator: an invalid record is deleted and nothing 
 
     expect(await loadActiveRunRecord()).toBeNull()
     expect(await getRaw()).toBeNull()
+  })
+})
+
+// Feature 038 T001 (research R2, R8): the record carries the server's loadout and the XP share. A
+// malformed new field is dropped, never the record (pending claims live there).
+const makeLoadout = (): HeroLoadout => ({
+  heroId: "warrior",
+  stats: {
+    atk: 10,
+    hp: 100,
+    def: 1,
+    moveSpeed: 220,
+    attackSpeed: 1,
+    critChance: 0.05,
+    critDmg: 1.5,
+    pickupRadius: 80,
+  },
+  inventory: [{ id: "item-1" } as never],
+  equipped: { weapon: "item-1" } as HeroLoadout["equipped"],
+  effects: { lifesteal: 0, freezeChance: 0, goldBonus: 0.1, skillCooldownReduction: 0 },
+})
+
+describe("isHeroLoadout", () => {
+  it("accepts a full loadout", () => {
+    expect(isHeroLoadout(makeLoadout())).toBe(true)
+  })
+
+  it("rejects non-objects", () => {
+    expect(isHeroLoadout(null)).toBe(false)
+    expect(isHeroLoadout("x")).toBe(false)
+    expect(isHeroLoadout({})).toBe(false)
+  })
+
+  it("rejects an empty hero id", () => {
+    expect(isHeroLoadout({ ...makeLoadout(), heroId: "" })).toBe(false)
+  })
+
+  it("rejects empty stats", () => {
+    expect(isHeroLoadout({ ...makeLoadout(), stats: {} })).toBe(false)
+  })
+
+  it.each(STAT_KEYS.map((key) => [key]))("rejects stats missing %s", (key) => {
+    const loadout = makeLoadout()
+    const stats: Record<string, unknown> = { ...loadout.stats }
+    delete stats[key]
+    expect(isHeroLoadout({ ...loadout, stats })).toBe(false)
+  })
+
+  it("rejects a non-finite stat", () => {
+    const loadout = makeLoadout()
+    expect(isHeroLoadout({ ...loadout, stats: { ...loadout.stats, atk: null } })).toBe(false)
+  })
+
+  it("rejects an inventory that is not an array of items with a string id", () => {
+    expect(isHeroLoadout({ ...makeLoadout(), inventory: {} })).toBe(false)
+    expect(isHeroLoadout({ ...makeLoadout(), inventory: [{ id: 3 }] })).toBe(false)
+    expect(isHeroLoadout({ ...makeLoadout(), inventory: [null] })).toBe(false)
+  })
+
+  it("rejects equipped values that are not strings", () => {
+    expect(isHeroLoadout({ ...makeLoadout(), equipped: { weapon: 1 } })).toBe(false)
+    expect(isHeroLoadout({ ...makeLoadout(), equipped: null })).toBe(false)
+  })
+
+  it("rejects empty effects and a missing effect key", () => {
+    expect(isHeroLoadout({ ...makeLoadout(), effects: {} })).toBe(false)
+    const { goldBonus: _omitted, ...rest } = makeLoadout().effects
+    expect(isHeroLoadout({ ...makeLoadout(), effects: rest })).toBe(false)
+  })
+})
+
+describe("ActiveRunRecordV1 loadout and xpFactor (feature 038)", () => {
+  it("round-trips both fields", async () => {
+    await saveActiveRunRecord(makeRecord({ loadout: makeLoadout(), xpFactor: 0.5 }))
+
+    const loaded = await loadActiveRunRecord()
+
+    expect(loaded?.loadout).toEqual(makeLoadout())
+    expect(loaded?.xpFactor).toBe(0.5)
+  })
+
+  it("keeps a record without them", async () => {
+    await storeRaw(makeRecord())
+
+    const loaded = await loadActiveRunRecord()
+
+    expect(loaded).not.toBeNull()
+    expect(loaded?.loadout).toBeUndefined()
+    expect(loaded?.xpFactor).toBeUndefined()
+  })
+
+  // A pending claim in the record, so a version that cleared the claims would fail.
+  const pendingClaims: ActiveRunRecordV1["pendingClaims"] = [
+    { kind: "gear", index: 3, stageTimeMs: 4000 },
+  ]
+
+  it("drops a malformed loadout and keeps the record and its claims", async () => {
+    await storeRaw({
+      ...makeRecord({ pendingClaims }),
+      loadout: { ...makeLoadout(), stats: {} },
+    })
+
+    const loaded = await loadActiveRunRecord()
+
+    expect(loaded).not.toBeNull()
+    expect(loaded?.loadout).toBeUndefined()
+    expect(loaded?.runId).toBe("run-1")
+    expect(loaded?.pendingClaims).toEqual(pendingClaims)
+  })
+
+  it.each([[0], [-1], [1.5], [null], ["1"], [Number.NaN]])(
+    "drops xpFactor %s and keeps the record and its claims",
+    async (xpFactor) => {
+      await storeRaw({ ...makeRecord({ pendingClaims }), xpFactor })
+
+      const loaded = await loadActiveRunRecord()
+
+      expect(loaded).not.toBeNull()
+      expect(loaded?.xpFactor).toBeUndefined()
+      expect(loaded?.pendingClaims).toEqual(pendingClaims)
+    }
+  )
+
+  it("accepts xpFactor 1 and 0.1", async () => {
+    await storeRaw({ ...makeRecord(), xpFactor: 1 })
+    expect((await loadActiveRunRecord())?.xpFactor).toBe(1)
+    await storeRaw({ ...makeRecord(), xpFactor: 0.1 })
+    expect((await loadActiveRunRecord())?.xpFactor).toBe(0.1)
+  })
+
+  it("still loads a snapshot with null or malformed new fields (never checked by the guards)", async () => {
+    const enemy = {
+      archetypeId: ENEMY_ARCHETYPES[0],
+      isElite: false,
+      x: 1,
+      y: 2,
+      hp: 5,
+      maxHp: null,
+    }
+    await storeRaw({
+      ...makeRecord(),
+      snapshot: {
+        ...makeSnapshot(),
+        specialCooldownMs: null,
+        activeCooldowns: "x",
+        enemies: [enemy],
+      },
+    })
+
+    const loaded = await loadActiveRunRecord()
+
+    expect(loaded).not.toBeNull()
+    expect(loaded?.snapshot?.enemies).toHaveLength(1)
   })
 })

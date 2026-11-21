@@ -100,6 +100,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
 20. Every drop spawned through `spawnDrop` gets a visual-only random scatter of ±12 px on x and y
     (`(Math.random() - 0.5) × 24`), then is pushed out of obstacles (`resolveDropPoint`, 05-stages-visuals).
     `src/game/systems/GearDropSystem.ts:741-763,779-785`
+    **Changed by 038:** the scatter is skipped for a restored drop (the exact saved point is kept); the push out of obstacles still runs and leaves an already pushed point where it is.
 21. Kill gold: `goldForKill(goldValue, stage, t, goldBonus) = round(goldValue × goldTimeScale(stage, t)
     × (1 + goldBonus))`, accumulated per kill in `runGold` (also for bosses and the Gold Purse
     fallback card with base 40), reported once in `run:ended.killGold`. `src/data/loot.rules.ts:317-322`, `src/game/scenes/RunScene.ts:1669,1709,2077-2083`
@@ -222,6 +223,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
     `spawnDrop` (with a fresh ±12 px scatter), keeping their identity; a scroll's rank is
     recomputed from its index; restored chest spills do not rest; chests are re-spawned closed
     without pop-in. `src/game/util/hydrateRunLoot.ts:36-83`, `src/game/systems/GearDropSystem.ts:464-466,488-490,512-514,589-596`
+    **Changed by 038:** a restored drop keeps its saved position (no new scatter), so the restore no longer calls `spawnDrop`'s scatter step; the push out of rocks stays.
     **Changed by 037:** a saved chest piece is re-rolled with `rollChestByIdentity` + `chestPieces` and spawned again as a real pickup.
 54. Ground tooltip (mouse only): a left click (never touch, never the press that aims the Void
     Blink, only while interactive) picks the nearest drop within 18 px (ties: the later pool entry
@@ -628,6 +630,7 @@ so the client and the server run the same functions. The RNG (`sfc32` + `deriveS
    in a dev run, create real items; the showcase materials grant nothing. `src/game/systems/GearDropSystem.ts:788-791`, `server/src/dev/dev.service.ts:169`
 4. **Restored drops move.** Every restore goes through `spawnDrop`, which adds a new ±12 px
    scatter, so each resume shifts saved drops slightly. `src/game/systems/GearDropSystem.ts:464-466,751-753`
+    **Changed by 038:** a restore keeps the exact saved position; only the ±12 px scatter is skipped. The push out of rocks stays and does not move an already pushed point.
 5. **`PURITY_CHANCE_DIVISOR = 5` is unused** in code: the purity budget is a hard-coded
    0.001971 (one fifth of the stone budget). `src/data/materialDrops.config.ts:21-28`
 6. **Dead or test-only exports**: `isItemMaxLevel`, `isValidItem` (`src/types/item.ts:112-115`),

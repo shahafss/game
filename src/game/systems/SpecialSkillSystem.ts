@@ -116,6 +116,20 @@ export class SpecialSkillSystem {
     this.cooldown = this.buildCooldown(skillCooldownReduction)
   }
 
+  /**
+   * The remaining cooldown for a run save (feature 038): the full cooldown while the Mage's Void
+   * Blink target is held (the target itself is not saved), else what is left.
+   */
+  get savedCooldownMs(): number {
+    return this.cooldown.isHeld ? this.cooldown.cooldownMs : this.cooldown.remainingMs
+  }
+
+  /** Puts a saved cooldown back; the next `emitCooldownNow()` reports it. */
+  restoreCooldown(remainingMs: number): void {
+    this.cooldown.restore(remainingMs)
+    this.progressSinceEmitMs = 0
+  }
+
   private buildCooldown(skillCooldownReduction: number): SkillCooldown {
     const baseMs = getHeroConfig(this.player.heroId)?.specialSkill.cooldownMs ?? DEFAULT_COOLDOWN_MS
     return new SkillCooldown(effectiveSkillCooldownMs(baseMs, skillCooldownReduction))

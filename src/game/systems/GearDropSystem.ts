@@ -485,7 +485,7 @@ export class GearDropSystem {
 
   /** Reconstructs a saved drop directly without re-rolling drop chance, keeping its identity. */
   spawnDropFromSave(x: number, y: number, item: Item, identity: GearDropIdentity): void {
-    this.spawnDrop(x, y, item, identity)
+    this.spawnDrop(x, y, item, identity, undefined, null, 0, false)
   }
 
   /**
@@ -505,7 +505,7 @@ export class GearDropSystem {
 
   /** Reconstructs a saved stone or Purity drop, keeping its identity (feature 011). */
   spawnStoneDropFromSave(x: number, y: number, identity: GearDropIdentity): void {
-    this.spawnDrop(x, y, null, identity)
+    this.spawnDrop(x, y, null, identity, undefined, null, 0, false)
   }
 
   /**
@@ -520,7 +520,7 @@ export class GearDropSystem {
 
   /** Reconstructs a saved scroll drop, keeping its identity (feature 012). */
   spawnScrollDropFromSave(x: number, y: number, identity: GearDropIdentity): void {
-    this.spawnDrop(x, y, null, identity)
+    this.spawnDrop(x, y, null, identity, undefined, null, 0, false)
   }
 
   /**
@@ -588,9 +588,13 @@ export class GearDropSystem {
     content: ChestPieceContent,
     identity: GearDropIdentity
   ): void {
-    if (content.kind === "gear") this.spawnDrop(x, y, content.item, identity)
-    else if (content.kind === "material") this.spawnDrop(x, y, null, identity, content.material)
-    else this.spawnDrop(x, y, null, identity, undefined, content.kind, content.amount)
+    if (content.kind === "gear") {
+      this.spawnDrop(x, y, content.item, identity, undefined, null, 0, false)
+    } else if (content.kind === "material") {
+      this.spawnDrop(x, y, null, identity, content.material, null, 0, false)
+    } else {
+      this.spawnDrop(x, y, null, identity, undefined, content.kind, content.amount, false)
+    }
   }
 
   /**
@@ -641,7 +645,7 @@ export class GearDropSystem {
     material: MaterialId,
     identity: GearDropIdentity
   ): void {
-    this.spawnDrop(x, y, null, identity, material)
+    this.spawnDrop(x, y, null, identity, material, null, 0, false)
   }
 
   /**
@@ -805,7 +809,10 @@ export class GearDropSystem {
     })
   }
 
-  /** Places a drop with a slight scatter; false (nothing placed) when the pool is full. */
+  /**
+   * Places a drop, with a slight scatter unless `scatter` is false (a restored drop lies exactly
+   * where it was saved); false (nothing placed) when the pool is full.
+   */
   private spawnDrop(
     x: number,
     y: number,
@@ -813,13 +820,14 @@ export class GearDropSystem {
     identity: GearDropIdentity,
     material?: MaterialId,
     currency: DropCurrency | null = null,
-    amount = 0
+    amount = 0,
+    scatter = true
   ): boolean {
     const drop = this.pool.acquire()
     if (!drop) return false
     // Slight random scatter so stacked drops are distinguishable
-    const offsetX = (Math.random() - 0.5) * 24 // visual-only random
-    const offsetY = (Math.random() - 0.5) * 24 // visual-only random
+    const offsetX = scatter ? (Math.random() - 0.5) * 24 : 0 // visual-only random
+    const offsetY = scatter ? (Math.random() - 0.5) * 24 : 0 // visual-only random
     const point = this.resolvePoint(x + offsetX, y + offsetY)
     drop.spawn(
       point.x,

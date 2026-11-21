@@ -20,10 +20,12 @@ import {
   XP_FOR_LEVEL_8,
 } from "../support/heroXp"
 import { getBridge } from "../support/bridge"
-import { buildSeedRunSnapshot } from "../support/storage"
+import { buildGearItem, buildSeedRunSnapshot } from "../support/storage"
 import { seedResumableRun, waitForPlayerState } from "../support/server"
 
 const RUN_START_TIMEOUT_MS = 15000
+/** Close enough to the hero for the pickup magnet to take a drop. */
+const PICKUP_NEAR_OFFSET_PX = 30
 const LEVEL_FOUR_WARRIOR_MAX_HP = 184
 /** Surrendering at 01:00 of stage time grants this much XP, enough to cross from one XP below level 2. */
 const MIN_SURRENDER_XP = HERO_XP_FOR_ONE_MINUTE
@@ -278,6 +280,66 @@ describe("Hero leveling", () => {
       openSkills()
       cy.get('[data-testid="skill-node-toughness"]').should("have.attr", "data-state", "waiting")
       cy.get('[data-testid="skill-node-strength"]').should("have.attr", "data-rank", "0")
+    })
+  })
+})
+
+// Feature 038 (FR-005, SC-006): the run plays with the loadout the server returned at start, so the
+// lobby's gear pushes (cmd:sync-loadout) stop for the whole run, and resume after it.
+describe("Lobby loadout pushes", () => {
+  beforeEach(() => {
+    cy.newGuestSession()
+  })
+
+  it("sends no cmd:sync-loadout during a run, and one after a gear change in the lobby", () => {
+    cy.devGrant({ items: [{ baseId: "plate_helm", rarity: "common", level: 0 }] })
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+
+    // The spy is registered before Start. A push while the start request is still in flight (before
+    // the run is active) is harmless: the run takes its loadout from cmd:start-run. So the count is
+    // taken again when the run has started, and must not grow from then on.
+    const pushes = { count: 0, atRunStart: 0, inLobby: 0 }
+    cy.window().then((win) => {
+      getBridge(win).on("cmd:sync-loadout", () => {
+        pushes.count += 1
+      })
+    })
+    cy.startRun({ heroId: "warrior" })
+    cy.then(() => {
+      pushes.atRunStart = pushes.count
+    })
+    cy.bridgeEmit("cmd:debug-invulnerable", {})
+
+    // Loot reports and saves are what used to refresh the lobby's state during a run.
+    cy.spawnLoot("gear", PICKUP_NEAR_OFFSET_PX, 0, buildGearItem("e2e-sync-gear"))
+    cy.waitForHeartbeat()
+    cy.waitForHeartbeat()
+    cy.then(() => {
+      // A burst before Start would be noticed here.
+      expect(pushes.atRunStart, "pushes before the run started").to.be.at.most(2)
+      expect(pushes.count, "cmd:sync-loadout pushes during the run").to.equal(pushes.atRunStart)
+    })
+
+    cy.get('[data-testid="hud-pause"]').click()
+    cy.surrenderFromPause()
+    cy.get('[data-testid="run-result-return"]').click()
+    cy.get('[data-testid="home-root"]').should("be.visible")
+
+    cy.then(() => {
+      pushes.inLobby = pushes.count
+    })
+
+    // Back in the lobby a gear change reaches the idle scene again.
+    cy.contains("nav button", "Character").click()
+    cy.get('[data-component="character-view"]').should("be.visible")
+    cy.get('[data-component="inventory-tiles"][data-pending="false"]').should("exist")
+    cy.get('button[title="Equip Helmet"]').click()
+    cy.contains("span", "Select Helmet").should("be.visible")
+    cy.contains("span", "Plate Helm").click()
+    cy.get('button[title="Equip Helmet"]').should("not.exist")
+    cy.wrap(pushes).should((recorded) => {
+      expect(recorded.count, "pushes after the lobby equip").to.be.greaterThan(recorded.inLobby)
     })
   })
 })

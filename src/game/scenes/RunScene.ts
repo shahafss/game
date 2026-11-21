@@ -72,7 +72,7 @@ import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandl
 import { VictoryCollector } from "@/game/systems/VictoryCollector"
 import { hydrateRunLoot } from "@/game/util/hydrateRunLoot"
 import { resolveResumePosition } from "@/game/util/resolveResumePosition"
-import { ELITE_TINT, REGULAR_ARCHETYPES, scaleEnemyStats } from "@/data/enemies.config"
+import { ELITE_TINT, REGULAR_ARCHETYPES, restoredEnemyStats } from "@/data/enemies.config"
 import type { RegularArchetype } from "@/data/enemies.config"
 import { DEFAULT_HERO_ID, heroXpForRun } from "@/data/heroes.config"
 import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
@@ -126,6 +126,8 @@ interface RunSceneData {
   seed?: string
   /** The run's material factor from cmd:start-run (feature 012). Missing: 1. */
   materialFactor?: number
+  /** The loadout the run plays with, from cmd:start-run (feature 038); absent on the cold boot. */
+  loadout?: HeroLoadout
 }
 
 /**
@@ -318,6 +320,8 @@ export class RunScene extends Phaser.Scene {
   private currentWeaponInfo: EquippedWeaponInfo | null = null
   private currentResumeSnapshot: MidRunSnapshot | null = null
   private currentSeed: string | null = null
+  /** The run's loadout from cmd:start-run (feature 038); null on the idle cold boot. */
+  private currentLoadout: HeroLoadout | null = null
   /** Share of the material drops this run keeps (feature 012, research R17). */
   private currentMaterialFactor = 1
   private runRandom!: RunRandom
@@ -421,6 +425,7 @@ export class RunScene extends Phaser.Scene {
       resumeSnapshot: data.resumeSnapshot,
       seed: data.seed,
       materialFactor: data.materialFactor,
+      loadout: data.loadout,
     }
 
     if (incoming.stageId && incoming.difficulty && incoming.stageLengthMs) {
@@ -431,9 +436,11 @@ export class RunScene extends Phaser.Scene {
       this.currentResumeSnapshot = incoming.resumeSnapshot ?? null
       this.currentSeed = incoming.seed ?? null
       this.currentMaterialFactor = incoming.materialFactor ?? 1
+      this.currentLoadout = incoming.loadout ?? null
       this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
+      this.currentLoadout = null
       this.shouldAutoStart = false
     }
   }
@@ -474,7 +481,16 @@ export class RunScene extends Phaser.Scene {
     this.registerOrcAnimations()
     this.setupStageLook()
 
-    const loadout = this.readLoadout()
+    // Feature 038 (research R1): a run plays only with the loadout it was started with. A run boot
+    // without one stays idle, like a run without a seed; the idle scene then shows the lobby's
+    // copy, as on the cold boot, and plays nothing.
+    const runLoadout = this.runLoadout()
+    if (runLoadout === null) {
+      console.error("PHASER: run requested without a loadout; staying idle")
+      this.shouldAutoStart = false
+      this.currentResumeSnapshot = null
+    }
+    const loadout = runLoadout ?? this.readLoadout()
     this.player = new Player(this, 0, 0, loadout.stats, loadout.heroId)
     this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
 
@@ -649,6 +665,8 @@ export class RunScene extends Phaser.Scene {
       streams.skills
     )
 
+    // The only place a run's effects are set (feature 038): kill gold, kill coin piles, chest and
+    // restored gold piles all read this gold bonus, the run loadout's (FR-003).
     this.applyRunEffects(loadout.effects)
 
     this.victoryCollector = new VictoryCollector({
@@ -673,20 +691,11 @@ export class RunScene extends Phaser.Scene {
     this.wireEscKey()
     this.wireSpaceKey()
 
-    // Apply the loadout's stats ONLY while waiting for start. Gear cannot change during a run,
-    // but Vue re-sends the loadout after every mid-run save and loot grant; those re-sends carry
-    // nothing new, so they are ignored once the run has started.
-    const unsubLoadout = phaserBridge.on("cmd:sync-loadout", (updatedLoadout) => {
-      if (this.waitingForStart && !this.currentResumeSnapshot) {
-        this.player.applyStats(updatedLoadout.stats)
-      }
-      // The effects follow the stats: fixed once the run has started.
-      if (this.waitingForStart) this.applyRunEffects(updatedLoadout.effects)
-      this.player.updateAppearance({
-        inventory: updatedLoadout.inventory,
-        equipped: updatedLoadout.equipped,
-      })
-    })
+    // Vue pushes the lobby's loadout only while no run is active (feature 038, FR-005); even so, a
+    // push reaches only the idle scene, never a running hero (onLoadoutSync).
+    const unsubLoadout = phaserBridge.on("cmd:sync-loadout", (updatedLoadout) =>
+      this.onLoadoutSync(updatedLoadout)
+    )
     this.unsubs.push(unsubLoadout)
 
     // Use .once() with explicit `this` binding — both SHUTDOWN (fires on
@@ -731,13 +740,7 @@ export class RunScene extends Phaser.Scene {
       this.runGold = resume.collectedGold
       this.killPurse = createKillCoinPurse()
 
-      // Restore saved weapon — overrides what was resolved at scene start.
-      if (resume.equippedWeapon) {
-        this.currentWeaponInfo = resume.equippedWeapon
-      }
-
-      // Clamp saved HP to maxHp in case gear was changed between sessions.
-      this.player.hp = Math.min(resume.currentHp, this.player.maxHp)
+      this.restoreSavedHeroState(resume)
 
       // Put the hero back where the run was saved, before loot is hydrated and before the first
       // heartbeat. The body follows the container on the next physics step.
@@ -782,6 +785,10 @@ export class RunScene extends Phaser.Scene {
         }
       )
 
+      // The skills were rebuilt from the saved upgrades in create(); their cooldowns come back now,
+      // before the first ring event and the first save (feature 038, FR-008, FR-009).
+      this.restoreSkillCooldowns(resume)
+
       // After the loot is back, so the collector finds the final boss's chest.
       this.resumeIntoVictory(resume)
     }
@@ -811,10 +818,6 @@ export class RunScene extends Phaser.Scene {
       isSuppressed: () => this.specialSkills.isWeaponOut,
     })
 
-    // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
-    const loadout = this.readLoadout()
-    this.applyRunEffects(loadout.effects)
-    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
     this.emitHpNow()
     this.emitStatsNow()
 
@@ -833,7 +836,8 @@ export class RunScene extends Phaser.Scene {
     // resets on run:started gets the right time as its very next update.
     this.stageDir.broadcast()
     this.broadcastRunCounters()
-    // A new, restarted or resumed run always starts with the special skill ready (FR-013).
+    // A new or restarted run starts with the special skill ready; a resumed run reports the
+    // cooldown restored above, so the ring shows the saved time left (feature 038, FR-008).
     this.specialSkills.emitCooldownNow()
 
     if (resume) {
@@ -859,6 +863,29 @@ export class RunScene extends Phaser.Scene {
 
       this.currentResumeSnapshot = null
     }
+  }
+
+  /**
+   * Puts back the weapon and HP of a saved run. The hero was built from the saved loadout and the
+   * run passives were replayed in create(), so the max HP is the saved run's; the clamp is only a
+   * guard against a corrupt save (feature 038, FR-006).
+   */
+  private restoreSavedHeroState(resume: MidRunSnapshot): void {
+    // Restore saved weapon — overrides what was resolved at scene start.
+    if (resume.equippedWeapon) {
+      this.currentWeaponInfo = resume.equippedWeapon
+    }
+    this.player.hp = Math.min(resume.currentHp, this.player.maxHp)
+  }
+
+  /**
+   * Puts back the saved special skill cooldown and the active skills' progress toward their next
+   * cast (feature 038, FR-008, FR-009). A save without them resumes with the skills ready, as
+   * before 038; the systems sanitise what a stored record may hold.
+   */
+  private restoreSkillCooldowns(resume: MidRunSnapshot): void {
+    this.specialSkills.restoreCooldown(resume.specialCooldownMs ?? 0)
+    this.activeSkills.restoreCooldowns(resume.activeCooldowns ?? {})
   }
 
   /**
@@ -925,10 +952,11 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Recreates enemies from a saved snapshot array.
-   * Each entry carries the archetype so we can recover the time-scaled stats
-   * (damage, moveSpeed, xpValue, goldValue) and then override HP with the
-   * exact saved value so damaged enemies are not fully healed on resume.
+   * Recreates enemies from a saved snapshot array. Each one comes back as its saved type with the
+   * strength it spawned with: max HP, damage and speed as saved, not re-scaled to the save time
+   * (feature 038, FR-010; `restoredEnemyStats`). Only an entry saved without them (before 038)
+   * re-scales to `stageTimeMs`. A splitter copy keeps its saved share of the parent's rewards
+   * (feature 016). The saved HP then replaces the full HP, so a damaged enemy is not healed.
    * A saved "boss" entry is skipped here: a boss lives in BossDirector and comes back through
    * `restoreEnemies`.
    */
@@ -939,16 +967,8 @@ export class RunScene extends Phaser.Scene {
       const enemy = this.enemies.acquire()
       if (!enemy) continue
 
-      const stats = scaleEnemyStats(snap.archetypeId, stageTimeMs, this.stageNumber)
+      const stats = restoredEnemyStats(snap, stageTimeMs, this.stageNumber)
       enemy.spawn({ archetypeId: snap.archetypeId, x: snap.x, y: snap.y, ...stats })
-      // A splitter copy comes back with its saved share of the parent's rewards (feature 016).
-      if (snap.archetypeId === "splitterCopy") {
-        enemy.xpValue = snap.xpValue ?? stats.xpValue
-        enemy.goldValue = snap.goldValue ?? stats.goldValue
-      }
-
-      // Override HP with the actual saved value — the enemy may have been
-      // damaged before the snapshot was taken.
       enemy.hp = Math.min(snap.hp, enemy.maxHp)
 
       // Re-apply elite visuals (tint + scale) if the snapshot flagged this enemy.
@@ -968,8 +988,10 @@ export class RunScene extends Phaser.Scene {
    *
    * Serialization coverage:
    *   - Player: hp, level, xp, gold, position, equipped weapon
-   *   - Skills: full LevelUpDirector state (picked keys + pending offer)
-   *   - Enemies: all alive pool entries (bosses included) with archetype, elite flag, current hp, position
+   *   - Skills: full LevelUpDirector state (picked keys + pending offer), the special skill's
+   *     remaining cooldown and the active skills' cast progress (feature 038)
+   *   - Enemies: all alive pool entries (bosses included) with archetype, elite flag, current hp, position;
+   *     every non-boss entry also its spawn-time max HP, damage and speed (feature 038)
    *   - XP gems: every alive gem with position and value
    *   - Gear drops: every uncollected drop with position and full Item
    *   - Chests: every alive chest with position
@@ -1015,6 +1037,8 @@ export class RunScene extends Phaser.Scene {
       skillChests: this.skillChests,
       ledger: this.ledger,
       runRandom: this.runRandom,
+      specialSkills: this.specialSkills,
+      activeSkills: this.activeSkills,
     })
   }
 
@@ -2093,9 +2117,21 @@ export class RunScene extends Phaser.Scene {
   // ─── Bridge helpers ───────────────────────────────────────────────────────
 
   /**
+   * The lobby's loadout push (cmd:sync-loadout). It is applied only while the scene idles in the
+   * lobby: a run plays with its own loadout, so a push never changes or redraws a running hero
+   * (feature 038, FR-004).
+   */
+  private onLoadoutSync(loadout: HeroLoadout): void {
+    if (!this.waitingForStart) return
+    if (!this.currentResumeSnapshot) this.player.applyStats(loadout.stats)
+    this.applyRunEffects(loadout.effects)
+    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
+  }
+
+  /**
    * Hands the loadout's effects to every system that acts on them: lifesteal and freeze, kill and
-   * chest gold, the special skill's cooldown. Called before the run starts and, while waiting for
-   * start, whenever Vue re-sends the loadout.
+   * chest gold, the special skill's cooldown. Called once in create() with the run's loadout and,
+   * while the scene idles in the lobby, whenever Vue re-sends the lobby's loadout.
    */
   private applyRunEffects(effects: RunEffects): void {
     this.hitEffects.setEffects(effects)
@@ -2263,8 +2299,19 @@ export class RunScene extends Phaser.Scene {
   // ─── State helpers ────────────────────────────────────────────────────────
 
   /**
-   * The hero data Vue pushed over the bridge. The fallback is only reachable when the engine
-   * boots without the Vue gameplay sync (some tests); the app installs the sync first.
+   * The loadout this boot plays with (feature 038, research R1): the run's own from cmd:start-run
+   * on a run boot, and the bridge cache only on the idle cold boot. A run boot without a loadout
+   * gets null, never the cache.
+   */
+  private runLoadout(): HeroLoadout | null {
+    if (this.shouldAutoStart) return this.currentLoadout
+    return this.readLoadout()
+  }
+
+  /**
+   * The lobby's hero data Vue pushed over the bridge, for the idle scene only. The fallback is only
+   * reachable when the engine boots without the Vue gameplay sync (some tests); the app installs
+   * the sync first.
    */
   private readLoadout(): HeroLoadout {
     const loadout = phaserBridge.getLoadout()

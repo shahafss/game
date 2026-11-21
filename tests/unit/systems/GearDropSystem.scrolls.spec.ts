@@ -525,18 +525,32 @@ describe("GearDropSystem and obstacles", () => {
     return Math.hypot(dx, dy) - 6
   }
 
-  it("lands a drop scattered into a rock outside it (spawnDrop)", () => {
-    // Random 0 scatters by -12 on both axes: (1040, 1000) is in the open, (1028, 988) is inside the
-    // rock, so the push-out must run after the scatter.
-    vi.spyOn(Math, "random").mockReturnValue(0)
+  // Updated by feature 038 T010 (reason: restored drops no longer scatter).
+  it("a restored drop near a rock is pushed out to the clearance", () => {
+    // A restored drop is placed exactly at its saved point; (1028, 988) is inside the rock, so
+    // the push-out still runs on the restore path.
     const { system } = createSystem()
     system.setObstacles(rockField())
 
-    system.spawnDropFromSave(1040, 1000, buildItem(), {
+    system.spawnDropFromSave(1028, 988, buildItem(), {
       dropKind: "gear",
       dropIndex: 0,
       stageTimeMs: 0,
     })
+
+    const drops = readDrops(system)
+    expect(drops).toHaveLength(1)
+    expect(distanceToRock(drops[0])).toBeGreaterThanOrEqual(DROP_CLEARANCE_PX - 0.01)
+  })
+
+  it("a kill drop scattered into a rock is pushed out after the scatter", () => {
+    // Random 0 scatters by -12 on both axes: (1040, 1000) is in the open, (1028, 988) is inside the
+    // rock, so the push-out must run after the scatter.
+    vi.spyOn(Math, "random").mockReturnValue(0)
+    const { system } = createSystem({ dropChance: () => 0 })
+    system.setObstacles(rockField())
+
+    system.tryDropFromEnemy(1040, 1000, "grunt", 1000)
 
     const drops = readDrops(system)
     expect(drops).toHaveLength(1)

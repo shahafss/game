@@ -2,7 +2,9 @@
  * Special skill cooldown at the Vue/Phaser seam (US3, FR-010 to FR-013, SC-004).
  *
  * The game owns the cooldown: it counts play time only, so it freezes while the game is
- * paused (pause menu or level-up offer), and every new, restarted or resumed run starts ready.
+ * paused (pause menu or level-up offer), and every new or restarted run starts ready. A resumed
+ * run keeps the cooldown it was saved with (feature 038, FR-008): a reload is no longer a free
+ * special skill refresh.
  *
  * Anti-flake rules: bridge listeners are registered before the action that triggers them, the
  * save is never written after boot, and every wait is a bridge event, a frame signal or a
@@ -29,6 +31,8 @@ const MIN_TARGETING_ELAPSED_MS = 1900
 const AUTO_BLINK_TIMEOUT_MS = 15000
 /** The idle hero can be nudged by enemy contact, so the landing distance bound is loose. */
 const MIN_AUTO_BLINK_DISTANCE_PX = 150
+/** How far the resumed run's first cooldown reading may be from the saved one (feature 038). */
+const RESTORED_COOLDOWN_TOLERANCE_MS = 1000
 
 interface CooldownRecorder {
   events: CooldownPayload[]
@@ -273,7 +277,10 @@ describe("Special skill cooldown", () => {
     })
   })
 
-  it("starts a resumed run ready (FR-013)", () => {
+  // Feature 038 (FR-008, US3 scenario 1): this test was "starts a resumed run ready (FR-013)". A
+  // resume now restores the saved cooldown, so the ring shows the saved time left and the skill
+  // cannot be used at once after Continue.
+  it("resumes the special skill with its saved cooldown (feature 038, FR-008)", () => {
     cy.startRun()
 
     // Make sure the skill is cooling down, and that the run has been saved after that.
@@ -282,6 +289,13 @@ describe("Special skill cooldown", () => {
       expect(cooling.remainingMs, "cooldown before the reload").to.be.greaterThan(0)
     })
     cy.waitForHeartbeat()
+    cy.get<MidRunSnapshot>("@heartbeat").then((snapshot) => {
+      expect(snapshot.specialCooldownMs, "cooldown in the save").to.be.greaterThan(0)
+    })
+    // Pause at once: the cooldown stops, and so does the heartbeat (it runs on game time), so no
+    // later save can store a ready skill before the reload.
+    cy.bridgeEmit("cmd:pause", {})
+    waitForTwoFrames()
     // The run is saved in the browser (the record resumes it) and is active on the server.
     cy.window().should((win) => {
       expect(readActiveRunRecord(win)?.snapshot, "saved run snapshot").to.not.equal(null)
@@ -295,7 +309,12 @@ describe("Special skill cooldown", () => {
     cy.get('[data-testid="resume-run-modal"]').should("be.visible")
     let recorder: CooldownRecorder
     let started: Promise<BridgeEventMap["run:started"]>
+    let savedCooldownMs = 0
     cy.window().then((win) => {
+      // The record the resume reads, taken while the modal is open: no later save can race it.
+      const saved = readActiveRunRecord(win)?.snapshot?.specialCooldownMs
+      expect(saved, "saved special cooldown").to.be.a("number").and.greaterThan(0)
+      savedCooldownMs = saved ?? 0
       recorder = recordCooldown(win)
       started = new Promise<BridgeEventMap["run:started"]>((resolve) => {
         getBridge(win).once("run:started", resolve)
@@ -303,12 +322,22 @@ describe("Special skill cooldown", () => {
     })
     cy.get('[data-testid="resume-run-confirm"]').click()
     cy.then(() => cy.wrap(started, { timeout: RUN_START_TIMEOUT_MS }))
-    cy.then(() => {
-      recorder.stop()
+    cy.window().then((win) => {
+      const first = firstEventAfterLatestStart(recorder)
+      expect(first, "first cooldown event of the resumed run").to.not.equal(undefined)
+      expect(first?.remainingMs, "restored time left").to.be.closeTo(
+        savedCooldownMs,
+        RESTORED_COOLDOWN_TOLERANCE_MS
+      )
+      // Right after Continue the saved time has not run out: the game rejects the activation (no
+      // event), as for a second activation back to back.
+      const eventsBefore = recorder.events.length
+      getBridge(win).emit("cmd:use-special-skill", {})
       expect(
-        firstEventAfterLatestStart(recorder),
-        "first cooldown event of the resumed run"
-      ).to.deep.include({ remainingMs: 0 })
+        recorder.events.slice(eventsBefore),
+        "events for an activation right after Continue"
+      ).to.have.length(0)
+      recorder.stop()
     })
   })
 

@@ -1,4 +1,4 @@
-import { nextTick, readonly, ref, watch } from "vue"
+import { readonly, ref, watch } from "vue"
 import {
   abandonRun,
   claimLoot,
@@ -23,8 +23,10 @@ import { useAuth } from "@/composables/useAuth"
 import { useConnection } from "@/composables/useConnection"
 import { useDevTools } from "@/composables/useDevTools"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
+import { lobbyLoadout } from "@/composables/useGameplaySync"
 import {
   clearActiveRunRecord,
+  isHeroLoadout,
   loadActiveRunRecord,
   saveActiveRunRecord,
 } from "@/composables/usePersistence"
@@ -1014,7 +1016,10 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       return startFailure(isNetworkFailure(error) ? "connection" : "refused", failureMessage(error))
     }
 
-    const { runId, seed, state, materialFactor } = result.data
+    const { runId, seed, state, materialFactor, loadout, xpFactor } = result.data
+    // Feature 038 (research R3): a new run plays only with the server's loadout, never the lobby's.
+    // The server run stays active; the next Start meets RUN_ACTIVE on this device.
+    if (!isHeroLoadout(loadout)) return startFailure("refused", GENERIC_MESSAGE)
     applyServerState(state)
     setRecord({
       version: 1,
@@ -1022,6 +1027,9 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       runId,
       seed,
       materialFactor,
+      // Feature 038 (FR-002): kept until the record is deleted; a resume plays with this loadout.
+      loadout,
+      xpFactor,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -1033,17 +1041,14 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
     clearActiveRun()
     beginLiveRun({ stageId, difficulty })
 
-    // Today `await persist()` already lets the loadout watcher flush; this tick keeps
-    // cmd:sync-loadout ahead of cmd:start-run (PhaserBridge.getLoadout()) even if that await moves.
-    await nextTick()
-    const snapshot = game.snapshot()
     useRunSession().startRun()
     phaserBridge.emit("cmd:start-run", {
       stageId,
       difficulty,
       seed,
       materialFactor,
-      equippedWeapon: resolveEquippedWeapon(snapshot.inventory, snapshot.equipped),
+      equippedWeapon: resolveEquippedWeapon(loadout.inventory, loadout.equipped),
+      loadout,
     })
     return { ok: true, runId, seed }
   } finally {
@@ -1091,7 +1096,9 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
   beginLiveRun({ stageId: snapshot.stageId, difficulty: snapshot.difficulty })
   // Claims of the resumed record go out again; confirmed ones are never merged twice.
   pumpClaims()
-  const gameSnapshot = useGameState().snapshot()
+  // Feature 038 (FR-006, FR-007): the loadout saved with the run, even when an item of it is no
+  // longer in the account. Only a record saved before 038 has none: it plays the lobby's copy.
+  const loadout = resumed.loadout ?? lobbyLoadout(useGameState().snapshot())
   useRunSession().startRun()
   phaserBridge.emit("cmd:start-run", {
     stageId: snapshot.stageId,
@@ -1100,8 +1107,8 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
     materialFactor,
     resumeSnapshot: snapshot,
     equippedWeapon:
-      snapshot.equippedWeapon ??
-      resolveEquippedWeapon(gameSnapshot.inventory, gameSnapshot.equipped),
+      snapshot.equippedWeapon ?? resolveEquippedWeapon(loadout.inventory, loadout.equipped),
+    loadout,
   })
   return { ok: true }
 }

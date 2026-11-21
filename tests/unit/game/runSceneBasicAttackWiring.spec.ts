@@ -17,8 +17,9 @@ describe("RunScene basic-attack wiring (feature 027)", () => {
       runRandom: { streams: { combat: () => 0.5 } },
       specialSkills,
       player: { heroId: "archer" },
-      // Stops beginRun right after the basic attack is built.
-      readLoadout: () => {
+      // Stops beginRun right after the basic attack is built. Feature 038 (research R1): beginRun
+      // no longer reads the bridge cache (readLoadout), so the stop is the next call, emitHpNow.
+      emitHpNow: () => {
         throw new Error("stop after the basic attack")
       },
     })

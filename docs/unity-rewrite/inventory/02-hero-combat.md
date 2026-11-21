@@ -58,6 +58,7 @@ Pool sizes and caps → 10-performance-limits.
 9. While the run waits for start (and is not a resume), a `cmd:sync-loadout` re-applies the stats via
    `applyStats`, which keeps the current HP ratio: `hp = min(maxHp, round(newMax × hp/oldMax))`. After
    the run has started, loadout re-sends change only the hero's appearance.
+   **Changed by 038:** while a run is in progress Vue sends no `cmd:sync-loadout`, so no re-send can change a running hero (stats, effects or appearance); only the idle lobby scene still applies it.
    — src/game/scenes/RunScene.ts:646-657, src/game/entities/Player.ts:368-371, src/game/entities/Player.ts:383-403
 10. On a resume, the saved HP is restored as `min(savedHp, maxHp)`. — src/game/scenes/RunScene.ts:704
 11. Hero movement: when the input vector is non-zero, the aim direction becomes the normalised
@@ -665,6 +666,7 @@ Inputs (into this area):
 - `cmd:start-run.equippedWeapon` → BasicAttackSystem seed; loadout (`phaserBridge.getLoadout()`:
   heroId, stats, inventory, equipped, effects) → Player, HitEffects, special cooldown.
 - `cmd:sync-loadout` → stats (before start only), effects (before start), appearance (always).
+  **Changed by 038:** the loadout now rides `cmd:start-run` (`data.loadout`, from the server's start answer or the saved run) and the run reads only that; `cmd:sync-loadout` reaches the idle lobby scene only, and Vue does not send it while a run is in progress.
 - `cmd:use-special-skill` (HUD button; SPACE key in RunScene) → SpecialSkillSystem.
 - Phaser `pointerdown` (once, while the Blink aims) → Blink target (pointer.worldX/Y, downTime).
 - `cmd:select-levelup-card {cardKey}` → LevelUpDirector pick.
@@ -753,7 +755,7 @@ Within a skill:
 - `rollOffer` with nothing offerable returns [heal, gold, heal]; chest with no owned skills likewise.
 - A Mega card for an active is only offered when its paired passive is owned; replaying a save skips
   that check.
-- Restored offers with a now-unknown key are dropped whole; `restoreOffer` also drops it if no card
+- Restored offers with a now-unknown key are dropped whole; `restoreOffer` also drops it if no card  **Changed by 038:** a new or restarted run starts with the special skill ready; a resume restores the saved remaining cooldown (the full cooldown while a Void Blink target is held).
   can be built.
 - The special skill is "ready" at every new, restarted or resumed run (cooldown not persisted).
 - Arrow Storm `start()` while running first clears the previous cast.
