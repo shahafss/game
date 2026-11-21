@@ -305,3 +305,83 @@ describe("SpecialSkillSystem.clear (feature 027)", () => {
     expect(system.timeScale).toBe(1)
   })
 })
+
+describe("SpecialSkillSystem cooldown save and restore (feature 038 T006, FR-008)", () => {
+  it("savedCooldownMs is 0 when ready and the remaining time while counting", () => {
+    const { system, useSkill } = makeSystem("warrior")
+    expect(system.savedCooldownMs).toBe(0)
+    useSkill()
+    system.update(1000)
+    expect(system.savedCooldownMs).toBe(WARRIOR_COOLDOWN_MS - 1000)
+  })
+
+  it("savedCooldownMs is the full cooldown while the Mage's Void Blink target is held", () => {
+    const { system, useSkill } = makeSystem("mage")
+    useSkill()
+    system.update(1000)
+    expect(system.savedCooldownMs).toBe(MAGE_COOLDOWN_MS)
+  })
+
+  it("restoreCooldown sets the remaining time and the next emitCooldownNow reports it", () => {
+    const { system, cooldownSpy } = makeSystem("warrior")
+    system.restoreCooldown(1800)
+    cooldownSpy.mockClear()
+    system.emitCooldownNow()
+    expect(cooldownSpy).toHaveBeenCalledWith({
+      remainingMs: 1800,
+      cooldownMs: WARRIOR_COOLDOWN_MS,
+    })
+  })
+
+  it("restoreCooldown clamps to the cooldown and treats a non-finite value as ready", () => {
+    const { system } = makeSystem("warrior")
+    system.restoreCooldown(99_999)
+    expect(system.savedCooldownMs).toBe(WARRIOR_COOLDOWN_MS)
+    system.restoreCooldown(Number.NaN)
+    expect(system.savedCooldownMs).toBe(0)
+  })
+
+  it("a restored cooldown counts down and then accepts the next command", () => {
+    const { system, useSkill, cooldownSpy } = makeSystem("warrior")
+    system.restoreCooldown(500)
+    cooldownSpy.mockClear()
+    useSkill()
+    expect(cooldownSpy).not.toHaveBeenCalled()
+
+    system.update(500)
+    cooldownSpy.mockClear()
+    useSkill()
+    expect(cooldownSpy).toHaveBeenCalledWith({
+      remainingMs: WARRIOR_COOLDOWN_MS,
+      cooldownMs: WARRIOR_COOLDOWN_MS,
+    })
+  })
+
+  it("restore after setCooldownReduction keeps the restored value", () => {
+    const { system } = makeSystem("warrior")
+    system.setCooldownReduction(0.25)
+    system.restoreCooldown(1000)
+    expect(system.savedCooldownMs).toBe(1000)
+  })
+
+  it("restoring resets the emit accumulator so the next emit is a full interval away", () => {
+    const { system, useSkill, cooldownSpy } = makeSystem("warrior")
+    useSkill()
+    system.update(60)
+    system.restoreCooldown(2000)
+    cooldownSpy.mockClear()
+
+    system.update(60)
+    expect(cooldownSpy).not.toHaveBeenCalled()
+    system.update(40)
+    expect(cooldownSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("restoring a Mage cooldown releases the hold, so it counts down", () => {
+    const { system, useSkill } = makeSystem("mage")
+    useSkill()
+    system.restoreCooldown(3000)
+    system.update(500)
+    expect(system.savedCooldownMs).toBe(2500)
+  })
+})

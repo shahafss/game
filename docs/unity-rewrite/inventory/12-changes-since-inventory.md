@@ -10,6 +10,19 @@ Entry numbers in the form "06 #6" point to the Oddities list of that area file.
 
 ## Entries
 
+### 038 Server loadout and true resume
+
+Affects: 01-run-loop, 02-hero-combat, 03-enemies (restore), 04-loot-items (restore), 08-server-contract, 09-state-persistence, 11-settled-decisions.
+
+- 01 O5, 08 #5, 09 #5 (decision #3): a run plays with the loadout and keeps the `xpFactor` of the server's start answer; both are kept in the active-run record, and the loadout rides `cmd:start-run`. A start answer without a valid loadout is a start failure (the run does not start). The server run stays active, so the next Start gets `RUN_ACTIVE`. Gold amounts that use the gold bonus (kill gold, kill coins, chest gold piles) use the run loadout's bonus, so a chest gold pile shows what the server grants (closes the 037 gap). The `xpFactor` is stored only; the browser does not use it.
+- 01 O13, 09 #1: the lobby stops sending `cmd:sync-loadout` to the game while a run is in progress; lobby gear changes do not change or redraw the running hero.
+- 01 O6: a resume rebuilds the hero from the saved loadout (stats, effects, weapon, look) and restores the saved HP. Saved gear that no longer exists in the account is still used (user-confirmed 2026-11-19). A run saved before 038 has no loadout and resumes with the lobby's current gear.
+- 01 O7 (decision #7, user scope 2026-11-12): the save keeps the special skill's cooldown as remaining ms (the full cooldown while the Mage's Void Blink target is held, so it resumes as a full cooldown counting down) and each active skill's progress toward its next cast; a resume restores them. Golden Ward has no cast cooldown, so nothing is saved for it. A save without these values reads as ready, as before.
+- 03 #10: the save keeps each regular enemy's spawn-time strength (max HP, damage, move speed); a resume restores it with no re-scaling. Bosses save nothing new, because their strength depends only on the boss index. A save written before 038 keeps the old re-scaling.
+- 04 #4: restored drops skip only the scatter and keep their exact saved position. The push out of rocks stays, and it does not move a point that is already pushed out.
+- Kept: enemy states, projectiles and bolts in flight, active effects in progress, pending splits, the 150 ms before a pending offer (01 O10), chest spill rest timers.
+- Server: unchanged. Rules pack: none (tables unchanged; the new pure resume helper `restoredEnemyStats` in `enemies.config.ts` is resume logic, not a server rule).
+
 ### 037 Loot
 
 Affects: 01-run-loop, 03-enemies (kill gold), 04-loot-items, 06-in-run-ui (pickup line, gold badge), 08-server-contract (chest claims), 09-state-persistence (saved chest pieces), 10-performance-limits.

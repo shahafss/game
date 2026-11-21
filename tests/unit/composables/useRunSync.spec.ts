@@ -10,7 +10,8 @@ import type {
 import type { ApiResult } from "@/api/client"
 import { useConnection } from "@/composables/useConnection"
 import { clearState, setActiveRun, useGameState } from "@/composables/useGameState"
-import { installGameplaySync } from "@/composables/useGameplaySync"
+import { installGameplaySync, lobbyLoadout } from "@/composables/useGameplaySync"
+import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { loadActiveRunRecord, saveActiveRunRecord } from "@/composables/usePersistence"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useRunSession } from "@/composables/useRunSession"
@@ -31,8 +32,9 @@ import {
 import { GENERIC_MESSAGE, playerMessageFor } from "@/data/playerMessages"
 import { RUN_MESSAGES } from "@/data/runMessages"
 import { phaserBridge } from "@/game/PhaserBridge"
+import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
 import { toItemId, toStageId } from "@/types/ids"
-import type { BridgeEventMap } from "@/types/events"
+import type { BridgeEventMap, HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
@@ -194,14 +196,38 @@ const claimResponse = (overrides: Partial<RunClaimResponse> = {}): ApiResult<Run
     ...overrides,
   })
 
+// Feature 038 T002 (research R3, R11): the start answer carries a full loadout and the XP share,
+// as the server sends them; `loadout: {}` would now fail the start's loadout check. The server's
+// loadout differs from the lobby's on purpose (other stats, another weapon, a gold bonus).
+const SERVER_BOW: Item = {
+  ...makeItem("server-bow"),
+  baseId: "dex_bow",
+  baseStats: { atk: 12, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0.25, critChance: 0, critDmg: 0 },
+}
+const SERVER_LOADOUT: HeroLoadout = {
+  heroId: "warrior",
+  stats: { ...BASE_CHARACTER_STATS, atk: 321, hp: 654 },
+  inventory: [SERVER_BOW],
+  equipped: { weapon: SERVER_BOW.id },
+  effects: { ...NO_RUN_EFFECTS, goldBonus: 0.2 },
+}
+
+const startResponseData = (
+  runId = RUN_ID,
+  seed = SEED,
+  stateOverrides = {},
+  materialFactor = 1
+) => ({
+  runId,
+  seed,
+  loadout: SERVER_LOADOUT,
+  state: buildPlayerStateDto({ gold: 77, ...stateOverrides }),
+  materialFactor,
+  xpFactor: 1,
+})
+
 const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}, materialFactor = 1) =>
-  ok({
-    runId,
-    seed,
-    loadout: {} as never,
-    state: buildPlayerStateDto({ gold: 77, ...stateOverrides }),
-    materialFactor,
-  })
+  ok(startResponseData(runId, seed, stateOverrides, materialFactor))
 
 const endResponse = (result: RunResultDto = makeResult(), stateOverrides = {}) =>
   ok({ result, state: buildPlayerStateDto({ gold: 500, ...stateOverrides }) })
@@ -422,20 +448,79 @@ describe("startRun", () => {
     expect(useGameState().state.gold).toBe(77)
   })
 
-  it("emits cmd:sync-loadout before cmd:start-run, with the real loadout sync installed", async () => {
+  // Feature 038 T002 (FR-001, research R1): replaces "emits cmd:sync-loadout before
+  // cmd:start-run" (reason: the loadout now rides cmd:start-run, so its order against the lobby's
+  // push no longer matters).
+  it("sends the server's loadout and its weapon on cmd:start-run, not the lobby's", async () => {
     install()
     const disposeGameplay = installGameplaySync()
-    const order: string[] = []
-    phaserBridge.on("cmd:sync-loadout", () => order.push("sync-loadout"))
-    phaserBridge.on("cmd:start-run", (payload) => {
-      order.push(`start-run:${payload.seed}`)
-    })
-    runApi.startRun.mockResolvedValueOnce(startResponse(RUN_ID, SEED))
+    const started = spyOnBridge("cmd:start-run")
+    const lobbySword: Item = {
+      ...makeItem("lobby-sword"),
+      baseId: "dex_sword",
+      baseStats: { atk: 50, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+    }
+    runApi.startRun.mockResolvedValueOnce(
+      startResponse(RUN_ID, SEED, {
+        inventory: [lobbySword],
+        heroEquipment: { warrior: { weapon: lobbySword.id } },
+      })
+    )
 
     await startRun()
     disposeGameplay()
 
-    expect(order).toEqual(["sync-loadout", `start-run:${SEED}`])
+    const lobby = lobbyLoadout(useGameState().snapshot())
+    const payload = started.mock.calls[0][0]
+    expect(started).toHaveBeenCalledTimes(1)
+    expect(payload.loadout).toEqual(SERVER_LOADOUT)
+    expect(payload.loadout).not.toEqual(lobby)
+    expect(payload.equippedWeapon).toEqual(
+      resolveEquippedWeapon(SERVER_LOADOUT.inventory, SERVER_LOADOUT.equipped)
+    )
+    expect(payload.equippedWeapon).not.toEqual(
+      resolveEquippedWeapon(lobby.inventory, lobby.equipped)
+    )
+  })
+
+  // Feature 038 T002 (FR-002, research R2).
+  it("keeps the answer's loadout and XP share in the record through later heartbeats and claims", async () => {
+    install()
+    runApi.startRun.mockResolvedValueOnce(ok({ ...startResponseData(), xpFactor: 0.5 }))
+
+    await startRun()
+    await settle()
+
+    expect((await storedRecord())?.loadout).toEqual(SERVER_LOADOUT)
+    expect((await storedRecord())?.xpFactor).toBe(0.5)
+
+    phaserBridge.emit("run:heartbeat", { snapshot: makeSnapshot({ stageTimeMs: 420_000 }) })
+    await settle()
+    emitLoot([GEAR_0])
+    await settle()
+
+    const record = await storedRecord()
+    expect(claimCalls().map((call) => call.claim)).toEqual([GEAR_0])
+    expect(record?.snapshot?.stageTimeMs).toBe(432_000)
+    expect(record?.loadout).toEqual(SERVER_LOADOUT)
+    expect(record?.xpFactor).toBe(0.5)
+  })
+
+  // Feature 038 T002 (spec Edge Cases, research R3): a new run never plays the lobby's copy.
+  it("refuses a start whose answer has no usable loadout: no record and no cmd:start-run", async () => {
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.startRun.mockResolvedValueOnce(
+      ok({ ...startResponseData(), loadout: { ...SERVER_LOADOUT, stats: {} } })
+    )
+
+    const outcome = await startRun()
+    await settle()
+
+    expect(outcome).toEqual({ ok: false, kind: "refused", message: GENERIC_MESSAGE })
+    expect(started).not.toHaveBeenCalled()
+    expect(await storedRecord()).toBeNull()
+    expect(useRunSession().inRun.value).toBe(false)
   })
 
   it("writes the running record and leaves no resume offer before the first heartbeat", async () => {
@@ -444,12 +529,15 @@ describe("startRun", () => {
 
     await startLiveRun()
 
+    // Feature 038 T002 (FR-002): the record also holds the answer's loadout and XP share.
     expect(await storedRecord()).toEqual({
       version: 1,
       accountId: ACCOUNT_ID,
       runId: RUN_ID,
       seed: SEED,
       materialFactor: 1,
+      loadout: SERVER_LOADOUT,
+      xpFactor: 1,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -1823,6 +1911,85 @@ describe("resumeRun", () => {
       message: "This run was ended on another device.",
     })
     expect(useRunSync().notice.value).toBe("This run was ended on another device.")
+  })
+
+  // Feature 038 T002 (FR-006, FR-007, research R1): the run plays with the loadout saved with it.
+  it("sends the record's loadout, even when an item of it is no longer in the account", async () => {
+    const lobbySword: Item = {
+      ...makeItem("lobby-sword"),
+      baseId: "dex_sword",
+      baseStats: { atk: 50, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+    }
+    seedPlayerState({
+      inventory: [lobbySword],
+      heroEquipment: { warrior: { weapon: lobbySword.id } },
+    })
+    await saveActiveRunRecord(
+      makeRecord({ loadout: SERVER_LOADOUT, xpFactor: 0.5, snapshot: makeSnapshot() })
+    )
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
+
+    await resumeRun()
+
+    const payload = started.mock.calls[0][0]
+    // The server bow is in no inventory of the account any more.
+    expect(useGameState().state.inventory.map((item) => item.id)).not.toContain(SERVER_BOW.id)
+    expect(payload.loadout).toEqual(SERVER_LOADOUT)
+    expect(payload.equippedWeapon).toEqual(
+      resolveEquippedWeapon(SERVER_LOADOUT.inventory, SERVER_LOADOUT.equipped)
+    )
+  })
+
+  it("keeps the weapon saved in the snapshot over the one of the record's loadout", async () => {
+    const savedWeapon = { weaponType: "staff" as const, damage: 7, cooldown: 900, range: 280 }
+    await saveActiveRunRecord(
+      makeRecord({ loadout: SERVER_LOADOUT, snapshot: makeSnapshot({ equippedWeapon: savedWeapon }) })
+    )
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
+
+    await resumeRun()
+
+    expect(started.mock.calls[0][0]).toMatchObject({
+      loadout: SERVER_LOADOUT,
+      equippedWeapon: savedWeapon,
+    })
+  })
+
+  // Feature 038 T002 (spec Edge Cases): a record saved before 038 resumes with the lobby's copy.
+  it("sends the lobby's loadout for a record without one", async () => {
+    const lobbySword: Item = {
+      ...makeItem("lobby-sword"),
+      baseId: "dex_sword",
+      baseStats: { atk: 50, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+    }
+    seedPlayerState({
+      inventory: [lobbySword],
+      heroEquipment: { warrior: { weapon: lobbySword.id } },
+    })
+    await saveActiveRunRecord(makeRecord({ snapshot: makeSnapshot() }))
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
+
+    await resumeRun()
+
+    const snapshot = useGameState().snapshot()
+    const payload = started.mock.calls[0][0]
+    expect(payload.loadout).toEqual({
+      heroId: snapshot.selectedHeroId,
+      stats: snapshot.stats,
+      inventory: snapshot.inventory,
+      equipped: snapshot.equipped,
+      effects: snapshot.effects,
+    })
+    expect(payload.loadout.equipped.weapon).toBe(lobbySword.id)
+    expect(payload.equippedWeapon).toEqual(
+      resolveEquippedWeapon(snapshot.inventory, snapshot.equipped)
+    )
   })
 
   it("re-sends the pending claims of a resumed record", async () => {

@@ -261,6 +261,32 @@ describe("BossDirector restoreBoss", () => {
 
     expect(director.countAlive()).toBe(0)
   })
+
+  // Feature 038 T009 (US4 scenario 3, FR-010; research R8): a boss's strength depends only on its
+  // index, so nothing new is saved for it and a restore at any later save time brings back the
+  // exact boss the fight spawned.
+  it.each([
+    [1, "normal"],
+    [2, "normal"],
+    [3, "hard"],
+  ] as const)(
+    "restores boss %i (%s) with the maxHp, damage and moveSpeed spawnBoss gave it",
+    (bossIndex, difficulty) => {
+      const spawner = createDirectorFor(difficulty)
+      spawner.setStageTime(bossTimesMs(STAGE_NUMBER)[bossIndex - 1])
+      spawner.spawnBoss(bossIndex, 0, 0)
+      const restorer = createDirectorFor(difficulty)
+      restorer.setStageTime(bossTimesMs(STAGE_NUMBER)[bossIndex - 1] + 40_000)
+
+      expect(restorer.restoreBoss(bossIndex, 0, 0, 1)).toBe(true)
+
+      const strength = (director: BossDirectorType) => {
+        const boss = director.allBosses.filter((candidate) => candidate.alive)[0]
+        return { maxHp: boss.maxHp, damage: boss.damage, moveSpeed: boss.moveSpeed }
+      }
+      expect(strength(restorer)).toEqual(strength(spawner))
+    }
+  )
 })
 
 const createHeldDirector = (

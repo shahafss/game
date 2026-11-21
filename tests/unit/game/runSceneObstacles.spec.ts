@@ -534,14 +534,16 @@ const createBeginRunProbe = (field: ObstacleField | null, resume: object | null)
     damageNumbers: { spawn: vi.fn() },
     lightning: null,
     stageDir: { broadcast: vi.fn() },
-    specialSkills: { emitCooldownNow: vi.fn() },
+    // Feature 038 (FR-008, FR-009): a resume now restores the skill cooldowns, so the probe holds
+    // the restore targets. beginRun() no longer reads the bridge cache nor applies the effects
+    // (research R1), so the readLoadout and applyRunEffects stubs are gone.
+    specialSkills: { emitCooldownNow: vi.fn(), restoreCooldown: vi.fn() },
+    activeSkills: { restoreCooldowns: vi.fn() },
     levelUpDir: { forceEmitCurrentState: vi.fn() },
     onEnemyKilled: vi.fn(),
     onBossKilled: vi.fn(),
     restoreEnemies: vi.fn(),
     resumeIntoVictory: vi.fn(),
-    readLoadout: () => ({ effects: {}, inventory: [], equipped: {} }),
-    applyRunEffects: vi.fn(),
     emitHpNow: vi.fn(),
     emitStatsNow: vi.fn(),
     saveHeartbeatSnapshot: vi.fn(),
@@ -693,7 +695,8 @@ describe("RunScene.beginRun with obstacles (feature 021)", () => {
       gearDrops: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
       skillChests: { setObstacles: vi.fn(), resolveObstacles: vi.fn(), restore: vi.fn() },
       killCoins: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 037 Revision 2
-      specialSkills: { setObstacles: vi.fn(), emitCooldownNow: vi.fn() },
+      // Feature 038 (FR-008): the resume restores the special skill cooldown too.
+      specialSkills: { setObstacles: vi.fn(), emitCooldownNow: vi.fn(), restoreCooldown: vi.fn() },
       events: { on: vi.fn(), off: vi.fn() },
       unsubs: [] as Array<() => void>,
       restoreEnemies: prototype.restoreEnemies,

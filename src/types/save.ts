@@ -1,7 +1,8 @@
 import type { Item } from "@/types/item"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
-import type { EquippedWeaponInfo } from "@/types/events"
+import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
+import type { ActiveSkillId } from "@/types/skills"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import type { RunStreamStates } from "@/data/runRandom"
 import type { MaterialCounts, MaterialId } from "@/types/material"
@@ -18,6 +19,12 @@ export interface EnemySnapshot {
   xpValue?: number
   /** Splitter copy only (feature 016): its share of the parent's gold. */
   goldValue?: number
+  /** Spawn-time strength (feature 038); absent on bosses and in saves written before 038. */
+  maxHp?: number
+  /** Spawn-time strength (feature 038); absent on bosses and in saves written before 038. */
+  damage?: number
+  /** Spawn-time strength (feature 038); absent on bosses and in saves written before 038. */
+  moveSpeed?: number
 }
 
 export interface XpLootSnapshot {
@@ -242,6 +249,16 @@ export interface MidRunSnapshot {
   loot: ReadonlyArray<LootSnapshot>
   /** cardKey array for the offer that was on-screen when the snapshot was taken; null otherwise. */
   pendingLevelUpChoices: ReadonlyArray<string> | null
+  /**
+   * Remaining special skill cooldown in ms; the full cooldown while the Mage's Void Blink target is
+   * held; missing: ready (feature 038).
+   */
+  specialCooldownMs?: number
+  /**
+   * Per active skill with a cast cooldown, the play time in ms gathered toward its next cast;
+   * Golden Ward has none (feature 038).
+   */
+  activeCooldowns?: Partial<Record<ActiveSkillId, number>>
   /** Weapon equipped at snapshot time — used to restore the BasicAttackSystem on resume. */
   equippedWeapon?: EquippedWeaponInfo
   /** Whole-run record of loot granted mid-run. A snapshot without it has collected nothing yet. */
@@ -275,6 +292,13 @@ export interface ActiveRunRecordV1 {
   seed: string
   /** The run's material factor from the server (feature 012). A record without it reads 1. */
   materialFactor?: number
+  /**
+   * The server's start answer loadout (feature 038); the only gear the run plays with; absent only
+   * in a record written before 038.
+   */
+  loadout?: HeroLoadout
+  /** The start answer's hero XP share, 1 down to 0.1; stored only (feature 038). */
+  xpFactor?: number
   status: "running" | "ending"
   snapshot: MidRunSnapshot | null
   pendingClaims: RunClaim[]

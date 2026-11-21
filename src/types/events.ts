@@ -32,8 +32,8 @@ export interface RunRewards {
 }
 
 /**
- * Hero data Phaser needs, sent by Vue on cmd:sync-loadout (Constitution I: Phaser never reads
- * useGameState).
+ * Hero data Phaser needs (Constitution I: Phaser never reads useGameState). A run's loadout rides
+ * cmd:start-run (feature 038); cmd:sync-loadout carries the lobby's copy for the idle scene.
  */
 export interface HeroLoadout {
   heroId: string
@@ -228,6 +228,11 @@ export interface BridgeEventMap {
     materialFactor?: number
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
+    /**
+     * Feature 038: the loadout the run plays with: the server's start answer, or the one saved with
+     * the run.
+     */
+    loadout: HeroLoadout
   }
   "cmd:sync-loadout": HeroLoadout
   "cmd:return-to-lobby": Record<string, never>

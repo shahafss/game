@@ -21,6 +21,12 @@ import { phaserBridge } from "@/game/PhaserBridge"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
+import { ActiveSkillSystem } from "@/game/systems/ActiveSkillSystem"
+import { makeActiveContext } from "../../helpers/activeSkillHarness"
+import {
+  MAGE_COOLDOWN_MS,
+  makeSystem as makeSpecialSkillSystem,
+} from "../../helpers/specialSkillHarness"
 import {
   CHEST_PIECE_IDENTITY,
   buildItem,
@@ -73,6 +79,7 @@ const makeContext = (
   kills: 96,
   firedEventCount: 3,
 
+  // Feature 038: every enemy carries its spawn-time strength (maxHp, damage, moveSpeed).
   enemies: {
     all: [
       {
@@ -81,9 +88,30 @@ const makeContext = (
         isElite: false,
         sprite: { x: 200, y: 150 },
         hp: 8,
+        maxHp: 12,
+        damage: 6,
+        moveSpeed: 70,
       },
-      { alive: false, archetypeId: "orc_warrior", isElite: false, sprite: { x: 0, y: 0 }, hp: 0 }, // dead — should be excluded
-      { alive: true, archetypeId: "orc_shaman", isElite: true, sprite: { x: 350, y: 250 }, hp: 20 },
+      {
+        alive: false,
+        archetypeId: "orc_warrior",
+        isElite: false,
+        sprite: { x: 0, y: 0 },
+        hp: 0,
+        maxHp: 12,
+        damage: 6,
+        moveSpeed: 70,
+      }, // dead — should be excluded
+      {
+        alive: true,
+        archetypeId: "orc_shaman",
+        isElite: true,
+        sprite: { x: 350, y: 250 },
+        hp: 20,
+        maxHp: 40,
+        damage: 22,
+        moveSpeed: 75,
+      },
     ],
   },
 
@@ -153,6 +181,11 @@ const makeContext = (
   },
 
   runRandom: createRunRandom(TEST_RUN_SEED),
+
+  // Feature 038: the special skill is ready and no active skill casts on a cooldown unless a test
+  // sets them.
+  specialSkills: { savedCooldownMs: 0 },
+  activeSkills: { forEachCooldown: vi.fn() },
 
   ...overrides,
 })
@@ -677,6 +710,9 @@ describe("buildHeartbeatSnapshot enemy and gem caps", () => {
     isElite,
     sprite: { x: 400 + distance, y: 300 },
     hp,
+    maxHp: hp,
+    damage: 6,
+    moveSpeed: 70,
   })
 
   it("keeps the nearest regular enemies when more than the maximum are alive", () => {
@@ -777,6 +813,9 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
     hp: 7,
     xpValue,
     goldValue,
+    maxHp: 9,
+    damage: 5,
+    moveSpeed: 100,
   })
 
   it("writes the archetype of each special type", () => {
@@ -806,6 +845,8 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
         },
       })
     )
+    // Updated by feature 038 T009 (reason: FR-010, every non-boss entry now also saves its
+    // spawn-time maxHp, damage and moveSpeed); the copy's XP and gold share is unchanged.
     expect(snap.enemies[0]).toEqual({
       archetypeId: "splitterCopy",
       isElite: false,
@@ -814,6 +855,9 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
       hp: 7,
       xpValue: 3,
       goldValue: 2,
+      maxHp: 9,
+      damage: 5,
+      moveSpeed: 100,
     })
     expect(snap.enemies[1]).not.toHaveProperty("xpValue")
     expect(snap.enemies[1]).not.toHaveProperty("goldValue")
@@ -979,5 +1023,182 @@ describe("buildHeartbeatSnapshot carried XP (feature 036)", () => {
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: firstKey })
     expect(restored.getCurrentLevel()).toBe(3)
     expect(restored.getCurrentXp()).toBe(5)
+  })
+})
+
+// Feature 038 T008 (FR-008, FR-009; research R6, R7; data-model section 2): the run save carries the
+// special skill's remaining cooldown and each active skill's progress toward its next cast, so a
+// reload does not refresh the skills.
+describe("buildHeartbeatSnapshot skill cooldowns (feature 038)", () => {
+  const buildActiveSkills = (): ActiveSkillSystem =>
+    new ActiveSkillSystem(makeActiveContext({ scene: createSceneStub() }).context)
+
+  it("saves the special skill's remaining cooldown", () => {
+    const snap = buildHeartbeatSnapshot(makeContext({ specialSkills: { savedCooldownMs: 2400 } }))
+
+    expect(snap.specialCooldownMs).toBe(2400)
+  })
+
+  it("saves a ready special skill as 0", () => {
+    const { system } = makeSpecialSkillSystem("warrior")
+
+    expect(buildHeartbeatSnapshot(makeContext({ specialSkills: system })).specialCooldownMs).toBe(0)
+  })
+
+  it("saves the full cooldown while the Mage's Void Blink target is held", () => {
+    const { system, useSkill } = makeSpecialSkillSystem("mage")
+    useSkill()
+    system.update(1000)
+
+    const snap = buildHeartbeatSnapshot(makeContext({ specialSkills: system }))
+
+    expect(snap.specialCooldownMs).toBe(MAGE_COOLDOWN_MS)
+  })
+
+  it("saves one entry per active skill with a cast cooldown and none for Golden Ward", () => {
+    const activeSkills = buildActiveSkills()
+    activeSkills.addSkill("twin_fang")
+    activeSkills.addSkill("golden_ward")
+    activeSkills.addSkill("toxic_pool")
+    activeSkills.update(200)
+
+    const snap = buildHeartbeatSnapshot(makeContext({ activeSkills }))
+
+    expect(snap.activeCooldowns).toEqual({ twin_fang: 200, toxic_pool: 200 })
+    expect(snap.activeCooldowns).not.toHaveProperty("golden_ward")
+  })
+
+  it("saves no entry when the run holds no active skill with a cast cooldown", () => {
+    const activeSkills = buildActiveSkills()
+    activeSkills.addSkill("golden_ward")
+
+    const snap = buildHeartbeatSnapshot(makeContext({ activeSkills }))
+
+    expect(snap.activeCooldowns).toEqual({})
+  })
+
+  it("keeps both through JSON and the stored record's check", () => {
+    const activeSkills = buildActiveSkills()
+    activeSkills.addSkill("shuriken")
+    activeSkills.update(350)
+    // No enemy: the default context's archetypes are not real ones and would fail the record check.
+    const snapshot = buildHeartbeatSnapshot(
+      makeContext({ specialSkills: { savedCooldownMs: 1800 }, activeSkills, enemies: { all: [] } })
+    )
+    const record: ActiveRunRecordV1 = {
+      version: 1,
+      accountId: "account-1",
+      runId: "run-1",
+      seed: TEST_RUN_SEED,
+      materialFactor: 1,
+      status: "running",
+      snapshot,
+      pendingClaims: [],
+      confirmedClaimKeys: [],
+      pendingEnd: null,
+    }
+
+    const checked = normalizeActiveRunRecord(JSON.parse(JSON.stringify(record)))
+
+    expect(checked?.snapshot?.specialCooldownMs).toBe(1800)
+    expect(checked?.snapshot?.activeCooldowns).toEqual({ shuriken: 350 })
+  })
+})
+
+// Feature 038 T009 (US4, FR-010; research R8; data-model section 3): every regular enemy, elite
+// and splitter copy saves the strength it spawned with, so a resume restores it instead of
+// re-scaling to the save time. A boss saves nothing new: its strength depends only on its index.
+describe("buildHeartbeatSnapshot enemy spawn strength (feature 038)", () => {
+  const spawned = (
+    archetypeId: string,
+    isElite: boolean,
+    strength: { maxHp: number; damage: number; moveSpeed: number },
+    rewards: { xpValue?: number; goldValue?: number } = {}
+  ) => ({
+    alive: true,
+    archetypeId,
+    isElite,
+    sprite: { x: 30, y: 40 },
+    hp: 1,
+    ...strength,
+    ...rewards,
+  })
+  const GRUNT = { maxHp: 40, damage: 7, moveSpeed: 72 }
+  const ELITE = { maxHp: 1103, damage: 22, moveSpeed: 75 }
+  const COPY = { maxHp: 70, damage: 5, moveSpeed: 100 }
+  const BOSS_ENTRY = { archetypeId: "boss", isElite: false, x: 640, y: -120, hp: 450 }
+
+  const contextWith = (all: ReadonlyArray<ReturnType<typeof spawned>>) =>
+    makeContext({
+      enemies: { all },
+      bossDir: {
+        getNextChestIndex: vi.fn(() => 0),
+        getNextMiniChestIndex: vi.fn(() => 0),
+        forEachAliveChest: vi.fn(),
+        forEachAliveBoss: vi.fn((cb: (x: number, y: number, hp: number) => void) => {
+          cb(BOSS_ENTRY.x, BOSS_ENTRY.y, BOSS_ENTRY.hp)
+        }),
+      },
+    })
+
+  it("writes maxHp, damage and moveSpeed on a regular enemy, an elite and a splitter copy", () => {
+    const snap = buildHeartbeatSnapshot(
+      contextWith([
+        spawned("grunt", false, GRUNT),
+        spawned("elite", true, ELITE),
+        spawned("splitterCopy", false, COPY, { xpValue: 1, goldValue: 2 }),
+      ])
+    )
+
+    expect(snap.enemies[0]).toMatchObject({ archetypeId: "grunt", ...GRUNT })
+    expect(snap.enemies[1]).toMatchObject({ archetypeId: "elite", isElite: true, ...ELITE })
+    expect(snap.enemies[2]).toMatchObject({ archetypeId: "splitterCopy", ...COPY })
+  })
+
+  it("writes them on the regular enemies kept by the nearest selection too", () => {
+    const snap = buildHeartbeatSnapshot(
+      contextWith([
+        spawned("grunt", false, GRUNT),
+        spawned("grunt", false, GRUNT),
+        spawned("elite", true, ELITE),
+      ]),
+      { maxRegularEnemies: 1, maxGems: 500 }
+    )
+
+    const grunts = snap.enemies.filter((enemy) => enemy.archetypeId === "grunt")
+    expect(grunts).toHaveLength(1)
+    expect(grunts[0]).toMatchObject(GRUNT)
+  })
+
+  it("writes none of them on a boss entry", () => {
+    const snap = buildHeartbeatSnapshot(contextWith([spawned("grunt", false, GRUNT)]))
+
+    expect(snap.enemies.find((enemy) => enemy.archetypeId === "boss")).toEqual(BOSS_ENTRY)
+  })
+
+  it("keeps them through JSON and the stored record's check", () => {
+    const snapshot = buildHeartbeatSnapshot(
+      contextWith([spawned("grunt", false, GRUNT), spawned("elite", true, ELITE)])
+    )
+    const record: ActiveRunRecordV1 = {
+      version: 1,
+      accountId: "account-1",
+      runId: "run-1",
+      seed: TEST_RUN_SEED,
+      materialFactor: 1,
+      status: "running",
+      snapshot,
+      pendingClaims: [],
+      confirmedClaimKeys: [],
+      pendingEnd: null,
+    }
+
+    const checked = normalizeActiveRunRecord(JSON.parse(JSON.stringify(record)))
+
+    expect(checked?.snapshot?.enemies).toEqual([
+      expect.objectContaining({ archetypeId: "grunt", ...GRUNT }),
+      expect.objectContaining({ archetypeId: "elite", ...ELITE }),
+      BOSS_ENTRY,
+    ])
   })
 })

@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from "vitest"
 import type { RunEndOutcome } from "@/types/api"
 import { RunScene } from "@/game/scenes/RunScene"
 import { goldForKill } from "@/data/loot.rules"
-import { ELITE_TINT } from "@/data/enemies.config"
+import { ELITE_TINT, ENEMY_ARCHETYPE_STATS } from "@/data/enemies.config"
 import { heroXpForRun } from "@/data/heroes.config"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { DevCombatStats } from "@/game/systems/DevCombatStats"
@@ -491,6 +491,9 @@ describe("RunScene kill coin wiring (feature 037 Revision 2)", () => {
       skillChests: { snapshot: () => [] },
       ledger: new RunLootLedger(),
       runRandom: { snapshot: () => ({}) },
+      // Feature 038 (FR-008, FR-009): the snapshot also reads the skill cooldowns.
+      specialSkills: { savedCooldownMs: 0 },
+      activeSkills: { onEnemyKilled: vi.fn(), forEachCooldown: vi.fn() },
     })
     Object.assign(scene.stageDir, { bossesKilled: 0, spawnedRegular: 0, forcedEntryCount: 0 })
     scene.runGold = 100
@@ -1877,10 +1880,15 @@ describe("RunScene.hydrateEnemies (feature 016)", () => {
     scene.currentStageId = "stage_1"
     scene.enemies = {
       acquire: () => {
+        // Updated by feature 038 T009 (reason: hydrateEnemies now passes a copy's saved XP and
+        // gold share through spawn(), as `restoredEnemyStats` returns it): the mock sets the
+        // rewards from the spawn options like Enemy.spawn, not only the HP.
         const enemy: SpawnedEnemy = {
-          spawn: vi.fn((options: { hp: number }) => {
+          spawn: vi.fn((options: { hp: number; xpValue: number; goldValue: number }) => {
             enemy.hp = options.hp
             enemy.maxHp = options.hp
+            enemy.xpValue = options.xpValue
+            enemy.goldValue = options.goldValue
           }),
           hp: 0,
           maxHp: 0,
@@ -1942,8 +1950,10 @@ describe("RunScene.hydrateEnemies (feature 016)", () => {
     )
     expect(spawned[0].xpValue).toBe(3)
     expect(spawned[0].goldValue).toBe(2)
-    expect(spawned[1].xpValue).toBe(0)
-    expect(spawned[1].goldValue).toBe(0)
+    // The grunt's saved 99 is ignored: it gets its type's table values (feature 038 T009: the mock
+    // now sets the spawn rewards, so these are the table values, not the mock's 0).
+    expect(spawned[1].xpValue).toBe(ENEMY_ARCHETYPE_STATS.grunt.xpValue)
+    expect(spawned[1].goldValue).toBe(ENEMY_ARCHETYPE_STATS.grunt.goldValue)
   })
 
   it("restores an elite with its tint as base tint", () => {

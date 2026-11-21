@@ -50,8 +50,8 @@ export const HomeView = defineComponent({
       starting.value = true
       startError.value = null
       try {
-        // The server run, its seed and the order of cmd:sync-loadout and cmd:start-run are
-        // useRunSync's. A run that is already going opens its dialog (below), not an error.
+        // The server run, its seed and the loadout the run plays with are useRunSync's. A run
+        // that is already going opens its dialog (below), not an error.
         const outcome = await startRun({
           stageId,
           difficulty: stageManager.selectedDifficulty.value,
