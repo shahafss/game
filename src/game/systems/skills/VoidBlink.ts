@@ -10,8 +10,6 @@ import { MANA_SHIELD_FRAME_COUNT, VOID_BLAST_FRAME_COUNT } from "@/data/effectAr
 import { EFFECTS_ATLAS_KEY } from "@/game/effects/effectAssets"
 import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
 import type { BeamAnchor } from "@/game/systems/attacks/AttackStrategy"
-import type { EnemyPool } from "@/game/pools/EnemyPool"
-import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { SkillRunner } from "@/game/systems/skills/SkillRunner"
 import type { AreaHit, SkillHits } from "@/game/systems/skills/skillHits"
 import {
@@ -59,13 +57,10 @@ export interface VoidBlinkHooks {
  *
  * PHASE 1 — Targeting Mode.
  *
- * Time is slowed to BLINK_TIME_SCALE (0.2) via two mechanisms working in
- * concert:
- *   a) RunScene.update() multiplies its `delta` by `this.specialSkills.timeScale`
- *      before passing it to the player, enemy, projectile, and combat systems.
- *   b) update() (called after enemies.update) multiplies every live physics
- *      body's current velocity by BLINK_TIME_SCALE each frame, overriding the
- *      full-speed setVelocity calls made by trackTarget.
+ * Time is slowed by one time scale on the run's game time; physics and every system move on it; no
+ * velocity is changed (feature 039). The Blink sets BLINK_TIME_SCALE (0.2) through
+ * `hooks.setTimeScale`; RunScene mirrors it into its game time (the physics step and every system,
+ * bosses included) and into its tweens and sprite animations.
  *
  * The charge art (feature 027): a pulsing cyan circle and short lightning bolts. All of it is built once with the skill and stepped in
  * update() on the raw delta, so it keeps normal speed while the world runs at 0.2x and stops on pause.
@@ -77,8 +72,6 @@ export interface VoidBlinkHooks {
 export class VoidBlink implements SkillRunner {
   private readonly scene: Phaser.Scene
   private readonly player: Player
-  private readonly enemies: EnemyPool
-  private readonly projectiles: ProjectilePool
   private readonly hits: SkillHits
   /** The run's skills stream (the auto-blink target). */
   private readonly random: Rng
@@ -133,16 +126,12 @@ export class VoidBlink implements SkillRunner {
   constructor(
     scene: Phaser.Scene,
     player: Player,
-    enemies: EnemyPool,
-    projectiles: ProjectilePool,
     hits: SkillHits,
     random: Rng,
     hooks: VoidBlinkHooks
   ) {
     this.scene = scene
     this.player = player
-    this.enemies = enemies
-    this.projectiles = projectiles
     this.hits = hits
     this.random = random
     this.hooks = hooks
@@ -230,9 +219,9 @@ export class VoidBlink implements SkillRunner {
    * Steps the departure flash, the landing art and the landing shield (the time scale is 1 whenever they play, so the
    * raw delta is the game-speed delta). While aiming: counts the targeting time. At
    * BLINK_TARGETING_LIMIT_MS without a tap, the Mage blinks automatically (FR-020) and this
-   * method returns, so the velocity scaling below does not run on a frame after the blink has
-   * ended. Steps the charge art (circle, bolts) on the raw delta, glued to the player
-   * as he drifts. Applies BLINK_TIME_SCALE to every live enemy and projectile body velocity.
+   * method returns, so the charge art is not stepped after the blink has ended. Steps the charge
+   * art (circle, bolts) on the raw delta, glued to the player as he drifts. Changes no body
+   * velocity: the slow motion reaches the world through the game time (feature 039).
    */
   update(deltaMs: number): void {
     this.stepDeparture(deltaMs)
@@ -247,20 +236,6 @@ export class VoidBlink implements SkillRunner {
     }
 
     this.stepCharge(deltaMs)
-
-    for (const enemy of this.enemies.all) {
-      if (!enemy.alive) continue
-      const body = enemy.sprite.body as Phaser.Physics.Arcade.Body
-      body.setVelocity(body.velocity.x * BLINK_TIME_SCALE, body.velocity.y * BLINK_TIME_SCALE)
-    }
-
-    const allProj = this.projectiles.pool.all
-    for (let i = 0; i < allProj.length; i++) {
-      const p = allProj[i]
-      if (!p.alive) continue
-      const body = p.sprite.body as Phaser.Physics.Arcade.Body
-      body.setVelocity(body.velocity.x * BLINK_TIME_SCALE, body.velocity.y * BLINK_TIME_SCALE)
-    }
   }
 
   /** Back to idle: the targeting torn down and every piece of art hidden (FR-026). */

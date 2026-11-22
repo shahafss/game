@@ -115,14 +115,19 @@ class PhaserBridge {
       },
       physics: {
         default: "arcade",
-        arcade: { debug: false, gravity: { x: 0, y: 0 } },
+        // Feature 039: RunScene steps the world itself, on the same game time as its systems.
+        // `customUpdate` stops the plugin's own per-frame step; `fixedStep: false` makes one call
+        // to `world.update` one step of the time it is given.
+        arcade: { debug: false, gravity: { x: 0, y: 0 }, fixedStep: false, customUpdate: true },
       },
       render: {
         pixelArt: false,
         antialias: true,
         roundPixels: false,
       },
-      fps: { target: 120, forceSetTimeOut: false },
+      // Feature 039: `smoothStep: false` hands scenes the raw frame time, with no 120-frame clamp or
+      // smoothing. RunScene caps it (`capFrameTime`) and steps the physics world itself.
+      fps: { smoothStep: false, forceSetTimeOut: false },
       scene: [RunScene],
     }
 

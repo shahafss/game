@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { makeSystem, MAGE_COOLDOWN_MS, WORLD_VIEW } from "tests/helpers/specialSkillHarness"
-import type { BlinkEnemyStub, SpyFn } from "tests/helpers/specialSkillHarness"
+import type { BlinkEnemyStub, BlinkProjectileStub, SpyFn } from "tests/helpers/specialSkillHarness"
 import type { Rng } from "@/data/rng"
 import { blinkCirclePulseAlpha, blinkCircleScale, skillHitDamage } from "@/data/specialSkills.rules"
 import {
@@ -919,5 +919,81 @@ describe("Void Blink landing shield (FR-015a)", () => {
   it("a Warrior or an Archer system is never shielded", () => {
     expect(makeSystem("warrior").system.isHeroShielded).toBe(false)
     expect(makeSystem("archer").system.isHeroShielded).toBe(false)
+  })
+})
+
+// Feature 039 T007 (research R3; inventory 02 #3): the Blink slows the world through the game time
+// that physics and every system step on, so it changes no body velocity. It used to multiply every
+// enemy's and projectile's velocity by 0.2 on each aiming frame: a projectile keeps the velocity it
+// was fired with, so it shrank to 0.2ⁿ of it and stayed slow after the Blink. Regression for that.
+describe("Void Blink changes no body velocity (feature 039)", () => {
+  type MovingBody = BlinkProjectileStub["sprite"]["body"]
+
+  /** A body whose setVelocity really sets the velocity, so a change would show. */
+  const createMovingBody = (velocityX: number, velocityY: number): MovingBody => {
+    const body: MovingBody = {
+      velocity: { x: velocityX, y: velocityY },
+      setVelocity: vi.fn((x: number, y: number) => {
+        body.velocity.x = x
+        body.velocity.y = y
+      }),
+    }
+    return body
+  }
+  // Far outside the blast around the tap at (10, 20).
+  const makeMovingEnemy = (): BlinkEnemyStub => ({
+    alive: true,
+    hp: 5,
+    takeDamage: vi.fn(() => false),
+    sprite: { x: 1000, y: 1000, body: createMovingBody(120, -80) },
+    applyDamage: vi.fn(() => false),
+  })
+  const makeFlyingProjectile = (velocityX: number, velocityY: number): BlinkProjectileStub => ({
+    alive: true,
+    sprite: { x: -1000, y: 1000, body: createMovingBody(velocityX, velocityY) },
+  })
+  const tap = (scene: ReturnType<typeof makeSystem>["scene"]): void => {
+    const handler = scene.input.once.mock.calls[0][1] as (pointer: {
+      worldX: number
+      worldY: number
+      downTime: number
+    }) => void
+    handler({ worldX: 10, worldY: 20, downTime: 1 })
+  }
+
+  it("changes no enemy or projectile velocity on the aiming frames", () => {
+    const enemy = makeMovingEnemy()
+    const projectile = makeFlyingProjectile(600, -300)
+    const { system, useSkill } = makeSystem("mage", [enemy], () => 0.9, 0, [], [projectile])
+    useSkill()
+
+    for (let frame = 0; frame < 10; frame++) system.update(16)
+
+    expect(system.isAimingBlink).toBe(true)
+    expect(enemy.sprite.body.setVelocity).not.toHaveBeenCalled()
+    expect(enemy.sprite.body.velocity).toEqual({ x: 120, y: -80 })
+    expect(projectile.sprite.body.setVelocity).not.toHaveBeenCalled()
+    expect(projectile.sprite.body.velocity).toEqual({ x: 600, y: -300 })
+  })
+
+  it("leaves a projectile flying at its fire velocity after the Blink", () => {
+    const projectile = makeFlyingProjectile(600, -300)
+    const { system, scene, player, useSkill } = makeSystem(
+      "mage",
+      [],
+      () => 0.9,
+      0,
+      [],
+      [projectile]
+    )
+    useSkill()
+    for (let frame = 0; frame < 10; frame++) system.update(16)
+
+    tap(scene)
+    system.update(16)
+
+    expect(player.container.setPosition).toHaveBeenCalledWith(10, 20)
+    expect(system.timeScale).toBe(1)
+    expect(projectile.sprite.body.velocity).toEqual({ x: 600, y: -300 })
   })
 })

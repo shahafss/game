@@ -377,10 +377,14 @@ describe("RunScene passes the obstacle field to Player.move", () => {
     const move = vi.fn()
     const probe = createUpdateProbe(move, { obstacles: field, update: vi.fn() })
 
-    ;(prototype.updateVictoryCollect as unknown as (this: object, delta: number) => void).call(
-      probe,
-      16
-    )
+    // Feature 039 T005: the collect frame takes the frame's timestamp too (for the world step).
+    ;(
+      prototype.updateVictoryCollect as unknown as (
+        this: object,
+        time: number,
+        delta: number
+      ) => void
+    ).call(probe, 0, 16)
 
     expect(move).toHaveBeenCalledWith(expect.anything(), 16, -1500, 1500, field)
   })
@@ -404,6 +408,7 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     runEnded: false,
     runElapsedMs: 0,
     debugSpeed: 1,
+    blinkScale: 1, // feature 039 T007: the scene's own Blink scale
     dyingRemainingMs: 0,
     lastHpEmit: 0,
     lastCombatEmit: 0,
@@ -419,7 +424,7 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     input$: { readVector: () => ({ x: 0, y: 0 }) },
     vectorScratch: { x: 0, y: 0 },
     victoryCollector: { isCollecting: false, update: vi.fn() },
-    specialSkills: { timeScale: 1, update: vi.fn() },
+    specialSkills: { update: vi.fn() },
     damageNumbers: { update: vi.fn() }, // feature 027: the labels step in the frame
     player: { hp: 10, move, getWorldPosition: () => ({ x: 0, y: 0 }) },
     arena: { constrain: vi.fn() },
@@ -441,6 +446,9 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     scene: { pause: vi.fn() },
     tickRunCounters: vi.fn(),
     stageLook,
+    // Feature 039 T005: the main and victory-collect frames step the world themselves.
+    physics: { world: { isPaused: false, update: vi.fn(), step: vi.fn() } },
+    physicsSlicesScratch: { count: 0, sliceMs: 0 },
   }) as Record<string, unknown> & { dyingRemainingMs: number }
 }
 

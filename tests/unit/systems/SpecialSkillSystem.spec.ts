@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { getHeroConfig } from "@/data/heroes.config"
 import { effectiveSkillCooldownMs } from "@/data/itemOptions.rules"
+import { BLINK_TARGETING_LIMIT_MS, BLINK_TIME_SCALE } from "@/data/specialSkills.config"
 import { makeSystem, MAGE_COOLDOWN_MS } from "tests/helpers/specialSkillHarness"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
@@ -303,6 +304,80 @@ describe("SpecialSkillSystem.clear (feature 027)", () => {
 
     expect(() => system.destroy()).not.toThrow()
     expect(system.timeScale).toBe(1)
+  })
+})
+
+// Feature 039 T007 (research R4; contracts/run-clock.md "SpecialSkillSystem / VoidBlink"): the scene
+// mirrors the Blink's time scale into its game time, tweens and sprite animations through
+// onTimeScaleChange, which hears only real changes. tearDownBlink() sets 1 on every clear(), Blink
+// open or not.
+describe("SpecialSkillSystem onTimeScaleChange (feature 039)", () => {
+  const tap = (scene: ReturnType<typeof makeSystem>["scene"]): void => {
+    const handler = scene.input.once.mock.calls[0][1] as (pointer: {
+      worldX: number
+      worldY: number
+      downTime: number
+    }) => void
+    handler({ worldX: 10, worldY: 20, downTime: 1 })
+  }
+
+  it("reports the Blink scale once at the Blink start and 1 once at the tapped blink", () => {
+    const { system, scene, useSkill, onTimeScaleChange } = makeSystem("mage")
+
+    useSkill()
+    expect(onTimeScaleChange.mock.calls).toEqual([[BLINK_TIME_SCALE]])
+    system.update(500)
+    tap(scene)
+
+    expect(onTimeScaleChange.mock.calls).toEqual([[BLINK_TIME_SCALE], [1]])
+  })
+
+  it("reports 1 once at the automatic blink", () => {
+    const { system, useSkill, onTimeScaleChange } = makeSystem("mage", [], () => 0.9)
+
+    useSkill()
+    system.update(BLINK_TARGETING_LIMIT_MS)
+    system.update(16)
+
+    expect(onTimeScaleChange.mock.calls).toEqual([[BLINK_TIME_SCALE], [1]])
+  })
+
+  it("reports 1 once at a clear() while aiming, and nothing on the clears after it", () => {
+    const { system, useSkill, onTimeScaleChange } = makeSystem("mage")
+
+    useSkill()
+    system.clear()
+    system.clear()
+    system.destroy()
+
+    expect(onTimeScaleChange.mock.calls).toEqual([[BLINK_TIME_SCALE], [1]])
+  })
+
+  it("a clear() with no Blink open does not call it", () => {
+    const { system, scene, useSkill, onTimeScaleChange } = makeSystem("mage")
+
+    system.clear()
+    expect(onTimeScaleChange).not.toHaveBeenCalled()
+
+    // After a finished Blink the scale is already 1.
+    useSkill()
+    tap(scene)
+    onTimeScaleChange.mockClear()
+    system.clear()
+    system.destroy()
+
+    expect(onTimeScaleChange).not.toHaveBeenCalled()
+  })
+
+  it.each(["warrior", "archer"])("is never called for the %s's skill", (heroId) => {
+    const { system, useSkill, onTimeScaleChange } = makeSystem(heroId)
+
+    useSkill()
+    system.update(1000)
+    system.clear()
+    system.destroy()
+
+    expect(onTimeScaleChange).not.toHaveBeenCalled()
   })
 })
 

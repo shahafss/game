@@ -30,6 +30,15 @@ export interface BlinkEnemyStub extends EnemyStub {
   applyDamage: SpyFn
 }
 
+/**
+ * A live projectile with a physics body (feature 039 T007): the Void Blink regression checks that
+ * nothing changes its velocity.
+ */
+export interface BlinkProjectileStub {
+  alive: boolean
+  sprite: { x: number; y: number; body: { velocity: { x: number; y: number }; setVelocity: SpyFn } }
+}
+
 /** A boss stub for the area hit: a sprite centre and a damage hook. */
 export interface BossHitStub {
   alive: boolean
@@ -128,7 +137,8 @@ export const makeSystem = (
   enemies: BlinkEnemyStub[] = [],
   random: Rng = makeTestRng("skills"),
   skillCooldownReduction = 0,
-  bosses: BossHitStub[] = []
+  bosses: BossHitStub[] = [],
+  projectiles: BlinkProjectileStub[] = []
 ) => {
   const sceneBase = createSceneStub()
   // Every graphics object the system creates, in creation order. The stub keeps the state the
@@ -184,10 +194,12 @@ export const makeSystem = (
     thrownWeapon: createThrownBowStub(),
   }
   const enemyPool = createEnemyPoolStub(enemies)
-  const projectilePool = { ...createProjectilePoolStub(), pool: { all: [] } }
+  const projectilePool = { ...createProjectilePoolStub(), pool: { all: projectiles } }
   const onEnemyKilled = vi.fn()
   const onBossKilled = vi.fn()
   const onDamageDealt = vi.fn()
+  // Feature 039 T007: RunScene mirrors the Blink's time scale through this (research R4).
+  const onTimeScaleChange = vi.fn()
 
   const system = new SpecialSkillSystem(
     scene as unknown as Phaser.Scene,
@@ -197,7 +209,8 @@ export const makeSystem = (
     projectilePool as unknown as ProjectilePool,
     { onEnemyKilled, onBossKilled, onDamageDealt },
     random,
-    skillCooldownReduction
+    skillCooldownReduction,
+    onTimeScaleChange
   )
   system.wireCommand()
   const cooldownSpy = spyOnBridge("run:special-cooldown")
@@ -215,5 +228,6 @@ export const makeSystem = (
     onEnemyKilled,
     onBossKilled,
     onDamageDealt,
+    onTimeScaleChange,
   }
 }

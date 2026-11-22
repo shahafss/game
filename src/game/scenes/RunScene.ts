@@ -101,6 +101,8 @@ import {
 } from "@/game/stageArt/stageArtAssets"
 
 import { DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
+import { capFrameTime, physicsSlices } from "@/data/runClock.rules"
+import type { PhysicsSlices } from "@/data/runClock.rules"
 import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 
 // ─── Orc sprite-sheet URLs (resolved by Vite at build time) ──────────────────
@@ -266,6 +268,8 @@ export class RunScene extends Phaser.Scene {
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
   private readonly vectorScratch = { x: 0, y: 0 }
+  /** The physics slices of the current frame (feature 039); scratch, so a step allocates nothing. */
+  private readonly physicsSlicesScratch: PhysicsSlices = { count: 0, sliceMs: 0 }
   /** Where the last arrow touched its target (feature 019); scratch, so a hit allocates nothing. */
   private readonly hitContact = { x: 0, y: 0 }
   /** Dev-only (T041): the dev Performance overlay frame timings; stays null in a production build. */
@@ -282,6 +286,12 @@ export class RunScene extends Phaser.Scene {
   private debugInvulnerable = false
   /** Dev-only (cmd:debug-set-speed): simulation speed multiplier; 1 on every run start. */
   private debugSpeed: DebugSpeed = 1
+  /**
+   * The Void Blink's time scale (feature 039, research R4): 0.2 while the Blink aims, 1 otherwise,
+   * set by SpecialSkillSystem's `onTimeScaleChange`. It scales the game time (physics and every
+   * system), the tweens and the sprite animations; it is never multiplied into a velocity.
+   */
+  private blinkScale = 1
   // Lifesteal heals: the HP event goes out at most every HEAL_EMIT_INTERVAL_MS.
   private healEmitPending = false
   private healEmitCooldownMs = 0
@@ -296,8 +306,9 @@ export class RunScene extends Phaser.Scene {
   private readonly ledger = new RunLootLedger()
   private runEnded = false
   /**
-   * Feature 017 (research R13, R19.11): the time left of the hero's Died clip after a death; the
-   * scene pauses when it runs out. 0 outside the dying phase (and for a quit or a victory).
+   * Feature 017 (research R13, R19.11), feature 039 (FR-013): the time left of the dying phase after a
+   * death, `max(Died clip, DEATH_SCREEN_DELAY_MS)`; the scene pauses when it runs out. 0 outside the
+   * dying phase (and for a quit, a victory, or a death with no clip).
    */
   private dyingRemainingMs = 0
   private waitingForStart = true
@@ -474,6 +485,8 @@ export class RunScene extends Phaser.Scene {
     this.playerHurtCooldownMs = 0
     this.touchWindow.windowMs = 0
     this.debugInvulnerable = false
+    // Before the first clock scales: the skill system that changes it is built further down.
+    this.blinkScale = 1
     this.applyDebugSpeed(1)
 
     this.buildParticleTexture()
@@ -662,7 +675,14 @@ export class RunScene extends Phaser.Scene {
         onBossKilled: (boss) => this.onBossKilled(boss),
         onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
       },
-      streams.skills
+      streams.skills,
+      // The cooldown reduction arrives with the run effects (applyRunEffects, below).
+      0,
+      // Feature 039: the Blink's time scale reaches the game time, the tweens and the animations.
+      (scale) => {
+        this.blinkScale = scale
+        this.applyClockScales()
+      }
     )
 
     // The only place a run's effects are set (feature 038): kill gold, kill coin piles, chest and
@@ -1188,19 +1208,34 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Dev only (research R14): runs the simulation at `speed` times normal. Arcade bodies, timers and
-   * tweens follow; the real-time run clock and the heartbeat interval stay on real time.
+   * Dev only (research R14): runs the simulation at `speed` times normal. Arcade bodies follow
+   * through the game time the scene steps them on (`stepPhysics`, feature 039: Arcade's own
+   * timeScale is not used); timers, tweens and sprite animations follow through their clocks' time
+   * scale (`applyClockScales`). The real-time run clock and the heartbeat interval stay on real time.
    */
   private applyDebugSpeed(speed: DebugSpeed): void {
     this.debugSpeed = speed
-    this.physics.world.timeScale = 1 / speed
-    this.time.timeScale = speed
-    this.tweens.timeScale = speed
+    this.applyClockScales()
     // The clock runs faster by `speed`, so the delay grows by the same factor to stay 3 s of real time.
     if (this.heartbeatTimer) {
       this.heartbeatTimer.destroy()
       this.startHeartbeatTimer()
     }
+  }
+
+  /**
+   * Feature 039 (research R4; contracts/run-clock.md step 7): the clocks Phaser steps on its own.
+   * Every scene tween and the sprite animations (the enemies' walk and attack clips, which time the
+   * axe window; bosses and corpses) draw the run's world, so they run on dev speed x Blink scale.
+   * The scene clock (heartbeat, bow release, hit flash, level-up re-show) keeps the dev speed only.
+   * Reads nothing from `specialSkills`: create() calls this before it builds them. Guarded, because
+   * the Blink's clear() also calls it during shutdown.
+   */
+  private applyClockScales(): void {
+    const worldScale = this.debugSpeed * this.blinkScale
+    if (this.tweens) this.tweens.timeScale = worldScale
+    if (this.anims) this.anims.globalTimeScale = worldScale
+    if (this.time) this.time.timeScale = this.debugSpeed
   }
 
   /**
@@ -1252,38 +1287,52 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
+   * Frame time (feature 039): `update` takes the raw delta from Phaser (no smoothing), pushes it to the dev
+   * `frame` timing, and uses it capped at 100 ms (`capFrameTime`) for everything else.
+   *
    * Frame loop order:
-   *   1. Apply input → player movement.
-   *   2. Drive enemy tracking + hit-flash decay.
-   *   3. Advance projectile lifetimes.
-   *   4. Tick the basic attack and the active skills.
-   *   5. Tick XP gem magnet + collect.
-   *   6. Tick gear drop magnet + collect.
-   *   7. Tick the skill chests (proximity opening; main update only).
-   *   8. Tick BossDirector (boss tracking, chest proximity opening).
-   *   9. Tick the stage director (clock, regular stream, boss phases) and the arena wall.
-   *  10. Emit throttled UI events.
-   *  11. Check player death → end run.
+   *   1. Step the physics world on the frame's game time (`stepPhysics`; feature 039: the config sets
+   *      `customUpdate`, so Arcade no longer steps on its own before this method).
+   *   2. Apply input → player movement.
+   *   3. Drive enemy tracking + hit-flash decay.
+   *   4. Advance projectile lifetimes.
+   *   5. Tick the basic attack and the active skills.
+   *   6. Tick XP gem magnet + collect.
+   *   7. Tick gear drop magnet + collect.
+   *   8. Tick the skill chests (proximity opening; main update only).
+   *   9. Tick BossDirector (boss tracking, chest proximity opening).
+   *  10. Tick the stage director (clock, regular stream, boss phases) and the arena wall.
+   *  11. Emit throttled UI events.
+   *  12. Check player death → end run.
+   * Arcade's own POST_UPDATE (after this method) still copies the body movement to the sprites.
    */
-  update(_time: number, delta: number): void {
+  update(time: number, delta: number): void {
+    // The dev overlay shows the real frame time, hitches included; everything else takes the capped one.
+    if (import.meta.env.DEV) this.devTimings?.frame.push(delta)
+    const frameMs = capFrameTime(delta)
     if (this.dyingRemainingMs > 0) {
-      this.updateDying(delta)
+      this.updateDying(frameMs)
       return
     }
     if (!this.isActive || this.waitingForStart || this.runEnded) return
 
-    this.runElapsedMs += delta
-    if (import.meta.env.DEV) this.devTimings?.frame.push(delta)
+    this.runElapsedMs += frameMs
 
     if (this.victoryCollector.isCollecting) {
-      this.updateVictoryCollect(delta)
+      this.updateVictoryCollect(time, frameMs)
       return
     }
 
     // debugSpeed is 1 outside the dev panel. Timers on play time (skill cooldown, hurt window) use
-    // `simDelta`; the blink slow-motion applies on top for the systems that already took it.
-    const simDelta = delta * this.debugSpeed
-    const effectiveDelta = simDelta * this.specialSkills.timeScale
+    // `simDelta`; the Blink's slow motion (`blinkScale`, the one source for it) applies on top for
+    // the game time: physics and every system, bosses included.
+    const simDelta = frameMs * this.debugSpeed
+    const effectiveDelta = simDelta * this.blinkScale
+
+    // Feature 039 (FR-005, FR-007): physics moves on the same game time as the systems, before the
+    // hero moves. A victory begun by an overlap inside this step lets the rest of the frame run once
+    // more, as a melee kill in the same frame already does (research R2).
+    this.stepPhysics(time, effectiveDelta)
 
     const vector = this.input$.readVector(this.vectorScratch)
     this.player.move(
@@ -1299,14 +1348,14 @@ export class RunScene extends Phaser.Scene {
     this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
     // Feature 034: the death clips' hit flash ticks where the enemies tick (frozen while the hero dies).
     this.corpses.update(effectiveDelta)
-    // The bolts and the ability system take the same (capped) frame delta as the other systems;
+    // The bolts and the ability system take the same frame time (capped at 100 ms, `FRAME_TIME_CAP_MS`) as the other systems;
     // a bolt's hit is checked at the end of each step.
     this.bolts.update(effectiveDelta, playerPos.x, playerPos.y)
     this.abilities.update(effectiveDelta, this.stageDir.stageTimeMs, this.stageNumber)
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update(simDelta)
-    // Feature 027: the numbers step on the raw frame delta, the clock the label tweens used.
-    this.damageNumbers.update(delta)
+    // Feature 027: the numbers step on the frame time, not the dev speed or the Blink scale (039: capped).
+    this.damageNumbers.update(frameMs)
     // Before the attack, so a beam played this frame is first drawn at frame 0 (feature 018)
     this.lightning?.update(effectiveDelta)
     this.hitSparks?.update(effectiveDelta)
@@ -1327,29 +1376,29 @@ export class RunScene extends Phaser.Scene {
     if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= simDelta
     tickTouchWindow(this.touchWindow, simDelta)
 
-    this.healEmitCooldownMs -= delta
+    this.healEmitCooldownMs -= frameMs
     if (this.healEmitPending && this.healEmitCooldownMs <= 0) {
       this.healEmitPending = false
       this.healEmitCooldownMs = HEAL_EMIT_INTERVAL_MS
       this.emitHpNow()
     }
 
-    this.lastHpEmit += delta
+    this.lastHpEmit += frameMs
     if (this.lastHpEmit >= HP_EMIT_INTERVAL_MS) {
       this.lastHpEmit = 0
       this.emitHpNow()
     }
 
-    this.tickRunCounters(delta)
+    this.tickRunCounters(frameMs)
 
-    this.lastCombatEmit += delta
+    this.lastCombatEmit += frameMs
     if (this.lastCombatEmit >= COMBAT_STATS_EMIT_INTERVAL_MS) {
       this.lastCombatEmit = 0
       this.emitCombatStats()
     }
     if (import.meta.env.DEV) {
-      this.emitDevTimings(delta)
-      this.tickDevCombat(delta)
+      this.emitDevTimings(frameMs)
+      this.tickDevCombat(frameMs)
     }
 
     if (this.player.hp <= 0) {
@@ -1358,12 +1407,14 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Dying phase (feature 017, research R13): the run is over and the world is stopped, so only the
-   * hero moves on, playing the Died clip in place (a zero vector; the rig ignores movement from
-   * then on and holds the end pose). The raw frame `delta` drives it: the dev speed must not
-   * stretch it. A Blink that was still targeting at death is torn down by `endRun` (it calls
-   * `specialSkills.clear()`, which restores `timeScale` to 1 and removes the tap handler), and
-   * the dying phase uses the raw delta anyway. The scene pauses once the clip has ended.
+   * Dying phase (feature 017, research R13; feature 039, research R5): the run is over and the world
+   * is stopped: no physics step, no enemy update, the enemies hold their frame. The hero plays the
+   * Died clip in place (a zero vector; the rig ignores movement from then on and holds the end pose),
+   * while the effects and the stage look's scenery keep moving until the result screen. The frame time
+   * (capped at 100 ms) drives it: the dev speed must not stretch it. A Blink that was still targeting
+   * at death is torn down by `endRun` (it calls `specialSkills.clear()`, which restores the time scale
+   * to 1 and removes the tap handler). The scene pauses once the phase has ended, at
+   * DEATH_SCREEN_DELAY_MS.
    */
   private updateDying(delta: number): void {
     this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
@@ -1372,6 +1423,8 @@ export class RunScene extends Phaser.Scene {
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
     this.damageNumbers.update(delta)
+    // 039 FR-013: the scenery moves until the result screen
+    this.stageLook?.update(delta)
     this.dyingRemainingMs -= delta
     if (this.dyingRemainingMs > 0) return
     this.dyingRemainingMs = 0
@@ -1379,10 +1432,12 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Victory collect frame: nothing is left to fight, so only the hero, the loot systems and the
-   * collector run, on the unscaled `delta` (the time cap must not depend on a slow-motion blink).
+   * Victory collect frame: nothing is left to fight, so only the physics, the hero, the loot systems
+   * and the collector run, on the unscaled capped frame time (the time cap must not depend on a
+   * slow-motion blink).
    */
-  private updateVictoryCollect(delta: number): void {
+  private updateVictoryCollect(time: number, delta: number): void {
+    this.stepPhysics(time, delta)
     const vector = this.input$.readVector(this.vectorScratch)
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
 
@@ -1399,6 +1454,28 @@ export class RunScene extends Phaser.Scene {
     // The final boss's kill still reaches the HUD (FR-032), and every pile's gold on arrival.
     this.tickRunCounters(delta)
     this.victoryCollector.update(delta)
+  }
+
+  /**
+   * Feature 039 (research R2; contracts/run-clock.md step 4): steps the Arcade world by `gameDeltaMs`
+   * of game time, in equal slices of at most PHYSICS_SLICE_MAX_MS. The first slice goes through
+   * `world.update` (body pre-update with the sprite sync, integration, colliders and overlaps), the
+   * others through `world.step` (integration, colliders and overlaps), as Arcade's fixed loop did
+   * for its extra steps. Nothing happens while the world is paused (`world.step` does not check it)
+   * or for a zero delta. The sprites take the movement in Arcade's own POST_UPDATE.
+   */
+  private stepPhysics(time: number, gameDeltaMs: number): void {
+    const world = this.physics.world
+    if (world.isPaused) return
+    const slices = physicsSlices(gameDeltaMs, this.physicsSlicesScratch)
+    if (slices.count === 0) return
+    // Folded away in a production build: no clock reads outside DEV.
+    const timings = import.meta.env.DEV ? this.devTimings : null
+    const stepStartMs = timings ? performance.now() : 0
+    world.update(time, slices.sliceMs)
+    const sliceSeconds = slices.sliceMs / 1000
+    for (let slice = 1; slice < slices.count; slice++) world.step(sliceSeconds)
+    if (timings) timings.recordPhysics(performance.now() - stepStartMs)
   }
 
   // ─── Collision wiring ─────────────────────────────────────────────────────
@@ -1937,9 +2014,12 @@ export class RunScene extends Phaser.Scene {
     this.skillChests.clear()
 
     if (died) {
-      // The scene stays running for the Died clip; update() advances only the hero and pauses the
-      // scene when the clip has ended. The enemies hold their current frame meanwhile.
-      this.dyingRemainingMs = this.player.playDied()
+      // The scene stays running until the result screen (039 FR-013: at least DEATH_SCREEN_DELAY_MS
+      // when there is a Died clip); update() advances the hero, the effects and the scenery, and pauses
+      // the scene when the phase has ended. The hero holds the end pose and the enemies hold their
+      // current frame meanwhile. A death with no clip (0) pauses at once.
+      const clipMs = this.player.playDied()
+      this.dyingRemainingMs = clipMs > 0 ? Math.max(clipMs, DEATH_SCREEN_DELAY_MS) : 0
       this.anims.pauseAll()
       if (this.dyingRemainingMs > 0) return
     }
@@ -2246,8 +2326,8 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Dev-only (T041): frame timings for the dev Performance overlay. The pool times its own passes, the
-   * scene times the Arcade physics step from the frame start to the end of the last step.
+   * Dev-only (T041): frame timings for the dev Performance overlay. The pool times its own passes,
+   * `stepPhysics` times the scene's physics step (feature 039) and `update` pushes the raw frame time.
    */
   private wireDevTimings(): void {
     const timings = new DevTimings()
@@ -2260,13 +2340,7 @@ export class RunScene extends Phaser.Scene {
       holdingEnemies: 0,
     }
     this.enemies.setDevTimings(timings)
-    const onFrameStart = (): void => timings.markFrameStart(performance.now())
-    const onPhysicsStep = (): void => timings.recordPhysicsStepEnd(performance.now())
-    this.events.on(Phaser.Scenes.Events.PRE_UPDATE, onFrameStart)
-    this.physics.world.on(Phaser.Physics.Arcade.Events.WORLD_STEP, onPhysicsStep)
     this.unsubs.push(() => {
-      this.events.off(Phaser.Scenes.Events.PRE_UPDATE, onFrameStart)
-      this.physics?.world?.off(Phaser.Physics.Arcade.Events.WORLD_STEP, onPhysicsStep)
       this.enemies?.setDevTimings(null)
       this.devTimings = null
     })

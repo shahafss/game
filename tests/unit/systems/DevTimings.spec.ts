@@ -26,22 +26,20 @@ describe("RollingAverage", () => {
 })
 
 describe("DevTimings", () => {
-  it("measures the physics step from the frame start to the last step end of that frame", () => {
+  // Feature 039 T005 (research R6): RunScene steps the physics world itself and times that step, so
+  // one recordPhysics per stepped frame replaces the PRE_UPDATE to WORLD_STEP span.
+  it("averages the physics step time recorded for each stepped frame", () => {
     const timings = new DevTimings()
-    timings.markFrameStart(100)
-    timings.recordPhysicsStepEnd(102)
-    // A second step in the same frame: the whole span counts, not the sum of both.
-    timings.recordPhysicsStepEnd(105)
-    timings.markFrameStart(200)
-    expect(timings.physics.count).toBe(1)
-    expect(timings.physics.mean).toBe(5)
+    timings.recordPhysics(2)
+    timings.recordPhysics(5)
+    expect(timings.physics.count).toBe(2)
+    expect(timings.physics.mean).toBe(3.5)
   })
 
-  it("records nothing for a frame without a physics step", () => {
+  it("has no physics sample before a step is recorded", () => {
     const timings = new DevTimings()
-    timings.markFrameStart(100)
-    timings.markFrameStart(200)
     expect(timings.physics.count).toBe(0)
+    expect(timings.physics.mean).toBe(0)
   })
 
   it("asks for a report at most every REPORT_INTERVAL_MS", () => {
