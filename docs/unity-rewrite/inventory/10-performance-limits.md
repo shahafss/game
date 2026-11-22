@@ -633,10 +633,12 @@ ran out, before release). — src/game/pools/EnemyPool.ts:79-102, src/game/pools
    for as long as the window is unfocused, the delta is clamped to 8.333 ms; on a 60 Hz display
    the game then runs at half speed (about 2 s after each focus). No code comment mentions it.
    — src/game/PhaserBridge.ts:125, node_modules/phaser/src/core/TimeStep.js:569-574
+   **Changed by 039:** fixed; `fps.target` is removed and `smoothStep` is false (no 120-frame clamp).
 3. **Comments promise a "(capped) frame delta" that the game never caps.** The only cap is
    Phaser's (200 ms + 10-frame smoothing); the dev overlay's FRM shows that smoothed delta
    averaged again over 30 frames, not the real frame time. — src/game/scenes/RunScene.ts:1224-1225,
    src/game/systems/EnemyBoltSystem.ts:7-10, src/game/systems/DevTimings.ts:53-54, src/game/scenes/RunScene.ts:1200
+   **Changed by 039:** fixed; the scene caps the frame time at 100 ms and the comments name that cap. The dev overlay's frame time is the real, uncapped time (30-frame average); the physics figure is the scene's own step (`DevTimings.recordPhysics`, all slices of a stepped frame).
 4. **Spawn-when-full comment contradicts the code.** `EnemyPool.freeSlots` says "the spawner waits
    for room instead of dropping one" (feature 013); `StageDirector.spawnDue` drops every due
    spawn when the pool is full ("no backlog"). — src/game/pools/EnemyPool.ts:283, src/game/systems/StageDirector.ts:300-312

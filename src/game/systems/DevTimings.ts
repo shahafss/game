@@ -45,32 +45,23 @@ export class DevTimings {
   /** The EnemyPool's whole enemy loop (separation included), ms per frame. */
   readonly enemyLoop = new RollingAverage(AVERAGE_WINDOW_FRAMES)
   /**
-   * From the PRE_UPDATE of the scene's frame to the end of the last Arcade physics step of that
-   * frame. It is the physics world's update (body pre-update, colliders and overlaps, steps) plus
-   * whatever other plugins run between the two events, so it is an upper bound of the step.
+   * The scene's own Arcade physics step of a frame (feature 039: every slice of it, so body
+   * integration, colliders and overlaps), ms per stepped frame. A frame without a step adds nothing.
    */
   readonly physics = new RollingAverage(AVERAGE_WINDOW_FRAMES)
-  /** The time between frames (the whole frame, drawing included), ms. */
+  /**
+   * The real time between frames (the whole frame, drawing included), uncapped so a hitch shows in
+   * full, averaged over 30 frames, ms.
+   */
   readonly frame = new RollingAverage(AVERAGE_WINDOW_FRAMES)
   /** Enemies holding their place after the last enemy loop. */
   holdingEnemies = 0
 
-  private frameStartMs = 0
-  private physicsEndMs = 0
-  private hasPhysicsStep = false
   private sinceReportMs = 0
 
-  /** Call at the start of every scene frame (before the physics world updates). */
-  markFrameStart(nowMs: number): void {
-    if (this.hasPhysicsStep) this.physics.push(this.physicsEndMs - this.frameStartMs)
-    this.hasPhysicsStep = false
-    this.frameStartMs = nowMs
-  }
-
-  /** Call after every Arcade physics step; the last step of a frame ends the measured span. */
-  recordPhysicsStepEnd(nowMs: number): void {
-    this.physicsEndMs = nowMs
-    this.hasPhysicsStep = true
+  /** Call once per stepped frame with the time the physics step took (all its slices), ms. */
+  recordPhysics(ms: number): void {
+    this.physics.push(ms)
   }
 
   /** True when a report is due after `deltaMs` more game time. */

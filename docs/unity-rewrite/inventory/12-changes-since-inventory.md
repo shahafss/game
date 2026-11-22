@@ -10,6 +10,21 @@ Entry numbers in the form "06 #6" point to the Oddities list of that area file.
 
 ## Entries
 
+### 039 One clock
+
+Affects: 01-run-loop, 02-hero-combat, 05-stages-visuals, 10-performance-limits.
+
+- 01 O2, 10 #2 (decision #2, part 1): no more half speed on 60 Hz screens after start, focus or visibility changes, or while the window is unfocused. A frame advances the game by the real time since the last frame, capped at 100 ms (no smoothing, `smoothStep: false`, no `fps.target`); time beyond the cap is dropped.
+- 10 #3: frame-time comments name the 100 ms cap; the DEV overlay's frame time is the real, uncapped one, and its physics figure is the scene's own step (`DevTimings.recordPhysics`).
+- 01 O3 (decision #2, part 2): the scene steps the physics world itself (Arcade `customUpdate`, `fixedStep: false`) on the same game time as every other system, in slices of at most 20 ms (one step on a 60 Hz frame); no new tunnelling at frame times up to the cap. Dev speed still speeds up every clock together. No fixed-step loop (user scope 2026-11-12; D22 stays Unity-only). The victory-collect frame steps the world too (`updateVictoryCollect(time, delta)`).
+- 02 #3, #4 (decision #2, part 3): Void Blink's 0.2 time scale applies to everything on game time, bosses included, and no body velocity is changed, so nothing stays slowed after the Blink ends. `SpecialSkillSystem` reports the scale through its last constructor parameter `onTimeScaleChange`; the scene keeps it as `blinkScale`.
+- 05 #2 (clock policy, architecture D20): the weapon swing, item glow pulse, hero aura and all scene tweens and sprite animations run on game time, so they slow with the Blink.
+- 05 #3 (architecture 4.1): scenery keeps moving on real time while the hero dies. The dying phase lasts `max(Died clip, DEATH_SCREEN_DELAY_MS)` = 1.5 s (when the clip is longer than 0 ms; a death with no clip still pauses at once) instead of the 500 ms Died clip; the hero holds the end pose and enemies stay frozen, with no physics step.
+- Planner defaults (from `plan.md`): (1) the scene clock (heartbeat, bow release, hit flash, 150 ms re-show) keeps the dev speed only and does not slow with the Blink; (2) all scene tweens follow game time (chest and drop pops, boss entry, arena wall fade, Cleave swing); (3) the death phase lasts until the result screen; (4) after a hitch over 100 ms, tweens and sprite clips catch up the full real time while the game drops what is over 100 ms; (5) only the physics is sliced (at most 20 ms), the other systems tick once per frame on the same total time; (6) the overlay's frame time is the real, uncapped time; (7) the dev speed now also reaches enemy sprite animations.
+- Kept: corpses freeze during the hero's death; damage numbers and victory collection on raw time; no save change.
+- Known, kept as is: the enemy and boss death-burst particle emitters (`RunScene.ts` death burst emitter, `BossDirector.ts` emitter) still run on Phaser's raw frame time, so they ignore the Void Blink and the dev speed; unchanged by 039, left for later.
+- Rules pack: unchanged (`runClock.rules.ts` holds frame-time helpers, not server rules).
+
 ### 038 Server loadout and true resume
 
 Affects: 01-run-loop, 02-hero-combat, 03-enemies (restore), 04-loot-items (restore), 08-server-contract, 09-state-persistence, 11-settled-decisions.

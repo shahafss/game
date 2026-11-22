@@ -6,13 +6,19 @@ import type * as PhaserModule from "phaser"
 // file has its own `phaser` mock override (a recording `Game`), so it stays apart from the other
 // bridge tests.
 
-const recorded = vi.hoisted(() => ({ globalSeenAtGameCreation: undefined as boolean | undefined }))
+const recorded = vi.hoisted(() => ({
+  globalSeenAtGameCreation: undefined as boolean | undefined,
+  config: undefined as
+    | { fps?: Record<string, unknown>; physics?: { arcade?: Record<string, unknown> } }
+    | undefined,
+}))
 
 vi.mock("phaser", async (importOriginal) => {
   const original = await importOriginal<typeof PhaserModule>()
   class RecordingGame extends original.Game {
-    constructor(_config: unknown) {
+    constructor(config: unknown) {
       super()
+      recorded.config = config as typeof recorded.config
       recorded.globalSeenAtGameCreation = (globalThis as { Phaser?: unknown }).Phaser !== undefined
     }
   }
@@ -38,6 +44,24 @@ describe("PhaserBridge.bootEngine", () => {
       bridgeWithGame.game = null
       if (hadGlobal) phaserGlobal.Phaser = previous
       else delete phaserGlobal.Phaser
+    }
+  })
+
+  // Feature 039 T002 (research R1, R2): the scene gets the raw frame time and steps the physics itself.
+  it("hands scenes the raw frame time and leaves physics stepping to the scene", async () => {
+    vi.resetModules()
+    const { phaserBridge } = await import("@/game/PhaserBridge")
+    const bridgeWithGame = phaserBridge as unknown as { game: unknown }
+    try {
+      phaserBridge.bootEngine("phaser-container")
+
+      const config = recorded.config
+      expect(config?.fps?.smoothStep).toBe(false)
+      expect(config?.fps).not.toHaveProperty("target")
+      expect(config?.physics?.arcade?.fixedStep).toBe(false)
+      expect(config?.physics?.arcade?.customUpdate).toBe(true)
+    } finally {
+      bridgeWithGame.game = null
     }
   })
 })

@@ -357,7 +357,7 @@ Each frame, `RunHost` (in `Game.App`) does, in order:
 5. Update the HUD from `HudState`.
 
 If a device cannot keep up, the game slows down instead of spiralling: time beyond 3 steps is dropped.
-On a 60 Hz screen that is one step per frame; nothing runs at half speed (the browser game's 120-frame clamp is gone).
+On a 60 Hz screen that is one step per frame; nothing runs at half speed (the browser game's 120-frame clamp was removed by 039).
 
 One `Sim.Step`:
 

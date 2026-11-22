@@ -40,8 +40,8 @@ export class SpecialSkillSystem {
   private progressSinceEmitMs = 0
 
   /**
-   * Applied to the delta passed into all RunScene systems.
-   * 1.0 normally; 0.2 during Void Blink targeting mode.
+   * The Void Blink's time scale: 1.0 normally; 0.2 during Void Blink targeting mode. RunScene keeps
+   * its own copy through `onTimeScaleChange` (feature 039) and scales the run's game time with it.
    */
   timeScale = 1
 
@@ -53,7 +53,13 @@ export class SpecialSkillSystem {
     projectiles: ProjectilePool,
     callbacks: SkillCallbacks,
     random: Rng,
-    skillCooldownReduction = 0
+    skillCooldownReduction = 0,
+    /**
+     * Feature 039 (research R4): hears every change of `timeScale` (Blink start → 0.2; blink,
+     * auto-blink or a clear() while aiming → 1), so the scene's game time, tweens and sprite
+     * animations follow it. Not part of the shared SkillCallbacks.
+     */
+    onTimeScaleChange?: (scale: number) => void
   ) {
     this.scene = scene
     this.player = player
@@ -70,9 +76,13 @@ export class SpecialSkillSystem {
       heroId === "archer" ? new ArrowStorm(player, projectiles, buildHits()) : null
     this.voidBlink =
       heroId === "mage"
-        ? new VoidBlink(scene, player, enemies, projectiles, buildHits(), random, {
+        ? new VoidBlink(scene, player, buildHits(), random, {
             setTimeScale: (scale) => {
+              // Only a real change goes out: tearDownBlink() sets 1 on every clear(), with or
+              // without an open Blink.
+              if (scale === this.timeScale) return
               this.timeScale = scale
+              onTimeScaleChange?.(scale)
             },
             releaseCooldown: () => this.cooldown.release(),
             isDisabled: () => this.disabled,
@@ -175,8 +185,7 @@ export class SpecialSkillSystem {
 
   /**
    * Called every active frame from RunScene.update() with the RAW frame delta (play time, not
-   * the slowed Void Blink delta) — AFTER enemies.update() and projectiles.update() so the Blink's
-   * velocity override wins for this tick.
+   * the slowed Void Blink delta).
    *
    * Advances the cooldown and emits `run:special-cooldown` at most once per
    * COOLDOWN_EMIT_INTERVAL_MS of cooldown progress, and exactly once on reaching 0, then steps

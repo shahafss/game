@@ -7,7 +7,7 @@ import { ENEMY_BOLT_POOL_SIZE, ENEMY_BOLT_RADIUS_PX } from "@/data/enemyTypes.co
 // Feature 016 T008 (research R6; FR-005, FR-020): the shaman bolts. State lives in typed arrays
 // (enemyBolts.rules.ts); a fixed set of images is created once from one texture. Bolts hurt the
 // hero only (no physics body) and each hits once. The hero is checked at the end of each step, so
-// the scene must pass its (capped) frame delta, like its other systems.
+// the scene must pass the frame time, capped at 100 ms (`FRAME_TIME_CAP_MS`), like its other systems.
 
 export const ENEMY_BOLT_TEXTURE = "enemy_bolt"
 const BOLT_TEXTURE_SIZE = ENEMY_BOLT_RADIUS_PX * 2

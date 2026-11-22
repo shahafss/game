@@ -830,8 +830,17 @@ describe("RunScene counters at victory", () => {
     }
     projectiles: { releaseAll: ReturnType<typeof vi.fn> }
     activeSkills: { clear: ReturnType<typeof vi.fn> }
+    // Feature 039 T005: the collect frame steps the world on the frame time first.
+    physics: {
+      world: {
+        isPaused: boolean
+        update: ReturnType<typeof vi.fn>
+        step: ReturnType<typeof vi.fn>
+      }
+    }
+    physicsSlicesScratch: { count: number; sliceMs: number }
     handleVictory: () => void
-    updateVictoryCollect: (delta: number) => void
+    updateVictoryCollect: (time: number, delta: number) => void
   }
   const createVictoryProbe = (): VictoryProbe => {
     const scene = Object.create(RunScene.prototype) as VictoryProbe
@@ -858,6 +867,8 @@ describe("RunScene counters at victory", () => {
     scene.projectiles = { releaseAll: vi.fn() }
     scene.activeSkills = { clear: vi.fn() }
     scene.skillChests = { clear: vi.fn() }
+    scene.physics = { world: { isPaused: false, update: vi.fn(), step: vi.fn() } }
+    scene.physicsSlicesScratch = { count: 0, sliceMs: 0 }
     return scene
   }
 
@@ -889,9 +900,9 @@ describe("RunScene counters at victory", () => {
     const countersSpy = spyOnBridge("run:run-counters")
     const scene = createVictoryProbe()
 
-    scene.updateVictoryCollect(60)
+    scene.updateVictoryCollect(0, 60)
     expect(countersSpy).not.toHaveBeenCalled()
-    scene.updateVictoryCollect(60)
+    scene.updateVictoryCollect(0, 60)
 
     expect(countersSpy).toHaveBeenCalledTimes(1)
     expect(countersSpy).toHaveBeenLastCalledWith({ kills: 120, killGold: 900 })
@@ -906,8 +917,8 @@ describe("RunScene counters at victory", () => {
       scene.runGold += 50
     })
 
-    scene.updateVictoryCollect(60)
-    scene.updateVictoryCollect(60)
+    scene.updateVictoryCollect(0, 60)
+    scene.updateVictoryCollect(0, 60)
 
     expect(scene.killCoins.update).toHaveBeenCalledTimes(2)
     expect(scene.killCoins.update).toHaveBeenCalledWith(60)
@@ -943,8 +954,8 @@ describe("RunScene debug speed", () => {
     saveHeartbeatSnapshot: () => void
     input$: { readVector: () => { x: number; y: number } }
     vectorScratch: { x: number; y: number }
-    victoryCollector: { isCollecting: boolean }
-    specialSkills: { timeScale: number; update: ReturnType<typeof vi.fn> }
+    victoryCollector: { isCollecting: boolean; update?: ReturnType<typeof vi.fn> }
+    specialSkills: { update: ReturnType<typeof vi.fn> }
     // feature 027: the labels step in every frame branch
     damageNumbers: { update: ReturnType<typeof vi.fn> }
     player: {
@@ -967,9 +978,21 @@ describe("RunScene debug speed", () => {
     killCoins: { update: ReturnType<typeof vi.fn> } // feature 037 Revision 2
     gearDrops: { update: ReturnType<typeof vi.fn> }
     stageDir: { update: ReturnType<typeof vi.fn> }
-    physics: { world: { timeScale: number } }
+    // Feature 039 T005: RunScene steps the world itself (customUpdate), on the frame's game time.
+    physics: {
+      world: {
+        isPaused: boolean
+        update: ReturnType<typeof vi.fn>
+        step: ReturnType<typeof vi.fn>
+      }
+    }
+    physicsSlicesScratch: { count: number; sliceMs: number }
     time: { timeScale: number; addEvent: ReturnType<typeof vi.fn> }
     tweens: { timeScale: number }
+    // Feature 039 T007: the Blink scale lives in the scene and reaches the sprite animations too.
+    anims: { globalTimeScale: number }
+    blinkScale: number
+    dyingRemainingMs?: number
     applyDebugSpeed: (speed: number) => void
     update: (time: number, delta: number) => void
   }
@@ -995,7 +1018,7 @@ describe("RunScene debug speed", () => {
     scene.input$ = { readVector: () => ({ x: 0, y: 0 }) }
     scene.vectorScratch = { x: 0, y: 0 }
     scene.victoryCollector = { isCollecting: false }
-    scene.specialSkills = { timeScale: 1, update: vi.fn() }
+    scene.specialSkills = { update: vi.fn() }
     scene.damageNumbers = { update: vi.fn() }
     scene.player = { hp: 10, move: vi.fn(), getWorldPosition: () => ({ x: 0, y: 0 }) }
     scene.arena = { constrain: vi.fn() }
@@ -1013,13 +1036,16 @@ describe("RunScene debug speed", () => {
     scene.killCoins = { update: vi.fn() }
     scene.gearDrops = { update: vi.fn() }
     scene.stageDir = { update: vi.fn() }
-    scene.physics = { world: { timeScale: 1 } }
+    scene.physics = { world: { isPaused: false, update: vi.fn(), step: vi.fn() } }
+    scene.physicsSlicesScratch = { count: 0, sliceMs: 0 }
     scene.time = { timeScale: 1, addEvent: vi.fn(() => ({ destroy: vi.fn() })) }
     scene.tweens = { timeScale: 1 }
+    scene.anims = { globalTimeScale: 1 }
+    scene.blinkScale = 1
     return scene
   }
 
-  it("at x4 one 16 ms frame steps the simulation 64 ms, the run clock 16 ms, physics at 0.25", () => {
+  it("at x4 one 16 ms frame steps the simulation 64 ms, the run clock 16 ms, physics 64 ms", () => {
     const scene = createSpeedProbe()
     scene.applyDebugSpeed(4)
 
@@ -1035,9 +1061,44 @@ describe("RunScene debug speed", () => {
     expect(scene.killCoins.update).toHaveBeenCalledWith(64)
     expect(scene.specialSkills.update).toHaveBeenCalledWith(64)
     expect(scene.runElapsedMs).toBe(16)
-    expect(scene.physics.world.timeScale).toBe(0.25)
+    // 039: physics steps on game time; Arcade's inverse timeScale is no longer used. 64 ms of game
+    // time in four 16 ms slices: one world update, then three steps (in seconds).
+    expect(scene.physics.world.update).toHaveBeenCalledTimes(1)
+    expect(scene.physics.world.update).toHaveBeenCalledWith(0, 16)
+    expect(scene.physics.world.step).toHaveBeenCalledTimes(3)
+    expect(scene.physics.world.step).toHaveBeenCalledWith(16 / 1000)
+    // 039 (research R4): the tweens and the sprite animations run on debugSpeed x blinkScale (4 x 1).
     expect(scene.time.timeScale).toBe(4)
     expect(scene.tweens.timeScale).toBe(4)
+    expect(scene.anims.globalTimeScale).toBe(4)
+  })
+
+  // Feature 039 T007 (research R3, R4; inventory 02 #4): one Blink scale, the scene's own, for the
+  // game time. Bosses are physics bodies with full velocity, so through the world step they crawl
+  // at 0.2x like the enemies.
+  it("hands the Blink-scaled game time to the world step, the bosses and the enemies alike", () => {
+    const scene = createSpeedProbe()
+    scene.blinkScale = 0.2
+
+    scene.update(0, 16)
+
+    expect(scene.physics.world.update).toHaveBeenCalledWith(0, 3.2)
+    expect(scene.bossDir.update).toHaveBeenCalledWith(3.2)
+    expect(scene.enemies.update.mock.calls[0][0]).toBe(3.2)
+    expect(scene.stageDir.update).toHaveBeenCalledWith(3.2)
+    // The skill's own timers stay on the unslowed run time.
+    expect(scene.specialSkills.update).toHaveBeenCalledWith(16)
+  })
+
+  it("keeps the Blink scale on the tweens and the sprite animations when the dev speed changes", () => {
+    const scene = createSpeedProbe()
+    scene.blinkScale = 0.5
+
+    scene.applyDebugSpeed(4)
+
+    expect(scene.tweens.timeScale).toBe(2)
+    expect(scene.anims.globalTimeScale).toBe(2)
+    expect(scene.time.timeScale).toBe(4)
   })
 
   it("keeps the heartbeat on real time and goes back to x1", () => {
@@ -1052,13 +1113,158 @@ describe("RunScene debug speed", () => {
 
     expect(scene.time.addEvent.mock.calls[1][0].delay).toBe(3_000)
     expect(scene.stageDir.update).toHaveBeenCalledWith(16)
-    expect(scene.physics.world.timeScale).toBe(1)
+    // 039: physics steps on game time; Arcade's inverse timeScale is no longer used. Back at x1 a
+    // 16 ms frame is one 16 ms step.
+    expect(scene.physics.world.update).toHaveBeenCalledTimes(1)
+    expect(scene.physics.world.update).toHaveBeenCalledWith(0, 16)
+    expect(scene.physics.world.step).not.toHaveBeenCalled()
   })
+
+  // Feature 039 T005 (research R2; FR-005, FR-007): physics steps in the frame, on the same game time
+  // as the systems, before the hero moves (where Arcade's own UPDATE step used to run).
+  it("steps physics on the Blink-scaled game time: 16 ms at a Blink scale of 0.2 is 3.2 ms", () => {
+    const scene = createSpeedProbe()
+    scene.blinkScale = 0.2
+
+    scene.update(500, 16)
+
+    expect(scene.physics.world.update).toHaveBeenCalledTimes(1)
+    expect(scene.physics.world.update).toHaveBeenCalledWith(500, 3.2)
+    expect(scene.physics.world.step).not.toHaveBeenCalled()
+  })
+
+  it("steps the world before the hero moves and before the systems tick", () => {
+    const scene = createSpeedProbe()
+
+    scene.update(0, 16)
+
+    const worldStepAt = scene.physics.world.update.mock.invocationCallOrder[0]
+    expect(worldStepAt).toBeLessThan(scene.player.move.mock.invocationCallOrder[0])
+    expect(worldStepAt).toBeLessThan(scene.enemies.update.mock.invocationCallOrder[0])
+  })
+
+  it("makes no world call in a dying frame", () => {
+    const scene = createSpeedProbe()
+    scene.dyingRemainingMs = 500
+
+    scene.update(0, 16)
+
+    expect(scene.player.move).toHaveBeenCalledTimes(1)
+    expect(scene.physics.world.update).not.toHaveBeenCalled()
+    expect(scene.physics.world.step).not.toHaveBeenCalled()
+  })
+
+  it("makes no world call while the scene does not run the frame", () => {
+    const scene = createSpeedProbe()
+
+    scene.waitingForStart = true
+    scene.update(0, 16)
+    scene.waitingForStart = false
+    scene.runEnded = true
+    scene.update(0, 16)
+    scene.runEnded = false
+    scene.isActive = false
+    scene.update(0, 16)
+
+    expect(scene.physics.world.update).not.toHaveBeenCalled()
+    expect(scene.physics.world.step).not.toHaveBeenCalled()
+  })
+
+  it("steps the victory-collect frame on the capped frame time, without dev speed or Blink, before the hero moves", () => {
+    const scene = createSpeedProbe()
+    scene.applyDebugSpeed(4)
+    scene.blinkScale = 0.2
+    scene.victoryCollector = { isCollecting: true, update: vi.fn() }
+
+    scene.update(700, 250)
+
+    // 100 ms (the cap) in five 20 ms slices.
+    expect(scene.physics.world.update).toHaveBeenCalledTimes(1)
+    expect(scene.physics.world.update).toHaveBeenCalledWith(700, 20)
+    expect(scene.physics.world.step).toHaveBeenCalledTimes(4)
+    expect(scene.physics.world.step).toHaveBeenCalledWith(20 / 1000)
+    expect(scene.physics.world.update.mock.invocationCallOrder[0]).toBeLessThan(
+      scene.player.move.mock.invocationCallOrder[0]
+    )
+  })
+
+  // Research R2, "One order change": a projectile that kills the last boss calls handleVictory()
+  // from an overlap callback inside the step; the rest of that frame still runs, as for a melee kill.
+  it("survives a victory begun inside the physics step: no death and no throw in that frame", () => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = createSpeedProbe()
+    const collector = {
+      isCollecting: false,
+      update: vi.fn(),
+      begin: vi.fn(() => {
+        collector.isCollecting = true
+      }),
+    }
+    Object.assign(scene, {
+      victoryCollector: collector,
+      stageDir: { update: vi.fn(), stop: vi.fn() },
+      arena: { constrain: vi.fn(), open: vi.fn() },
+      bolts: { update: vi.fn(), clearAll: vi.fn() },
+      specialSkills: { update: vi.fn(), disable: vi.fn(), clear: vi.fn() },
+      basicAttack: { update: vi.fn(), disable: vi.fn() },
+      projectiles: { update: vi.fn(), releaseAll: vi.fn() },
+      activeSkills: { update: vi.fn(), clear: vi.fn() },
+      skillChests: { update: vi.fn(), clear: vi.fn() },
+    })
+    const victoryProbe = scene as SpeedProbe & { handleVictory: () => void; runEnded: boolean }
+    scene.physics.world.update.mockImplementation(() => victoryProbe.handleVictory())
+    scene.applyDebugSpeed(4)
+
+    expect(() => scene.update(0, 16)).not.toThrow()
+
+    expect(collector.begin).toHaveBeenCalledTimes(1)
+    expect(endedSpy).not.toHaveBeenCalled()
+    expect(victoryProbe.runEnded).toBe(false)
+    // The remaining slices of that frame still run (64 ms at x4: one update, three steps).
+    expect(scene.physics.world.step).toHaveBeenCalledTimes(3)
+  })
+  // Feature 039 T003 (FR-001, FR-002): one frame advances by the real frame time, capped at 100 ms.
+  it("caps a 250 ms frame at 100 ms for the frame-time systems and at 100 x speed for the run-time ones", () => {
+    const scene = createSpeedProbe()
+    scene.applyDebugSpeed(2)
+
+    scene.update(0, 250)
+
+    expect(scene.runElapsedMs).toBe(100)
+    expect(scene.damageNumbers.update).toHaveBeenCalledWith(100)
+    expect(scene.stageDir.update).toHaveBeenCalledWith(200)
+    expect(scene.enemies.update.mock.calls[0][0]).toBe(200)
+  })
+
+  it("hands a 16 ms frame to the systems unchanged", () => {
+    const scene = createSpeedProbe()
+
+    scene.update(0, 16)
+
+    expect(scene.runElapsedMs).toBe(16)
+    expect(scene.damageNumbers.update).toHaveBeenCalledWith(16)
+    expect(scene.stageDir.update).toHaveBeenCalledWith(16)
+  })
+
+  it("hands the victory-collect frame 100 ms from a 250 ms frame", () => {
+    const scene = createSpeedProbe()
+    const collector = { isCollecting: true, update: vi.fn() }
+    scene.victoryCollector = collector
+
+    scene.update(0, 250)
+
+    expect(collector.update).toHaveBeenCalledWith(100)
+    expect(scene.gearDrops.update).toHaveBeenCalledWith(100)
+    expect(scene.killCoins.update).toHaveBeenCalledWith(100)
+    expect(scene.bossDir.update).toHaveBeenCalledWith(100)
+    expect(scene.player.move.mock.calls[0][1]).toBe(100)
+  })
+
   // Feature 034 T006 (research R2; FR-011): the corpses tick where the enemies tick, on the same delta.
   it("ticks the corpses once with the effective delta, like the enemies", () => {
     const scene = createSpeedProbe()
     scene.applyDebugSpeed(4)
-    scene.specialSkills.timeScale = 0.5
+    scene.blinkScale = 0.5
 
     scene.update(0, 16)
 
@@ -1089,7 +1295,7 @@ describe("RunScene debug speed", () => {
     const scene = createSpeedProbe()
     scene.lightning = { update: vi.fn(), clear: vi.fn() }
     scene.applyDebugSpeed(4)
-    scene.specialSkills.timeScale = 0.5
+    scene.blinkScale = 0.5
 
     scene.update(0, 16)
 
@@ -1111,7 +1317,7 @@ describe("RunScene debug speed", () => {
   it("steps the damage numbers with the raw delta in the main update", () => {
     const scene = createSpeedProbe()
     scene.applyDebugSpeed(4)
-    scene.specialSkills.timeScale = 0.5
+    scene.blinkScale = 0.5
 
     scene.update(0, 16)
 
@@ -1140,7 +1346,7 @@ describe("RunScene debug speed", () => {
     const scene = createSpeedProbe()
     scene.hitSparks = { update: vi.fn(), clear: vi.fn() }
     scene.applyDebugSpeed(4)
-    scene.specialSkills.timeScale = 0.5
+    scene.blinkScale = 0.5
 
     scene.update(0, 16)
 
@@ -1171,7 +1377,7 @@ describe("RunScene debug speed", () => {
     const scene = createSpeedProbe()
     scene.swordSlashes = { update: vi.fn(), clear: vi.fn() }
     scene.applyDebugSpeed(4)
-    scene.specialSkills.timeScale = 0.5
+    scene.blinkScale = 0.5
 
     scene.update(0, 16)
 
@@ -1621,7 +1827,7 @@ type OverlapProbe = {
   enemies: { group: object; setAttackerListener: ReturnType<typeof vi.fn> }
   projectiles: { group: object }
   bossDir: { bossGroup: object }
-  victoryCollector: { isCollecting: boolean }
+  victoryCollector: { isCollecting: boolean; update?: ReturnType<typeof vi.fn> }
   playerHurtCooldownMs: number
   touchWindow: { windowMs: number }
   debugInvulnerable?: boolean
@@ -2169,6 +2375,15 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     tickRunCounters: ReturnType<typeof vi.fn>
     activeSkills?: { clear: ReturnType<typeof vi.fn> }
     skillChests: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
+    // Feature 039 T005: the victory-collect frame steps the world first.
+    physics: {
+      world: {
+        isPaused: boolean
+        update: ReturnType<typeof vi.fn>
+        step: ReturnType<typeof vi.fn>
+      }
+    }
+    physicsSlicesScratch: { count: number; sliceMs: number }
     update: (time: number, delta: number) => void
     shutdown: () => void
   }
@@ -2196,6 +2411,8 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.tickRunCounters = vi.fn()
     scene.activeSkills = { clear: vi.fn() }
     scene.skillChests = { update: vi.fn(), clear: vi.fn() }
+    scene.physics = { world: { isPaused: false, update: vi.fn(), step: vi.fn() } }
+    scene.physicsSlicesScratch = { count: 0, sliceMs: 0 }
     return scene
   }
 

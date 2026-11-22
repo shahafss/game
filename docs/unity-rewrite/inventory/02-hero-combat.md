@@ -788,9 +788,11 @@ Within a skill:
    ricochet turn / boomerang steer). Basic arrows, daggers, fireballs and shurikens in flight
    therefore almost stop (0.2ⁿ) and stay nearly still after the Blink ends until their lifetime runs
    out. Enemies are re-set each frame (correct 0.2× speed). — src/game/systems/skills/VoidBlink.ts:257-263
+   **Changed by 039:** fixed; the Blink no longer touches any body velocity. Its 0.2 scale reaches projectiles through the game time the physics world is stepped on, so nothing stays slowed after the Blink ends.
 4. **Bosses are not slowed by Void Blink**: the override only walks `enemies.all`; bosses set full
    velocity every frame, so they move at full speed while the world is at 0.2×. — src/game/systems/skills/VoidBlink.ts:250-255,
    src/game/entities/Boss.ts:159
+   **Changed by 039:** fixed; the slow motion applies to the whole game time, so bosses move at 0.2× too.
 5. **XP overflow is discarded**: reaching the threshold sets XP to `required − 1` and the pick resets
    it to 0; gems collected in the same frame after the trigger (and any XP while the offer or chest
    screen is open) are released without granting XP. — src/game/systems/LevelUpDirector.ts:156-164,
