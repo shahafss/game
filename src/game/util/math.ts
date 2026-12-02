@@ -60,6 +60,13 @@ interface TargetLike {
  */
 export type Targetable = TargetLike
 
+/**
+ * Feature 040 Revision 3 (research R23): what a locked volley arrow holds, a target that also
+ * counts its spawns (pooled entities are reused, so the lock also stores the count at the attack
+ * and breaks when it changes). Satisfied by both Enemy and Boss.
+ */
+export type LockableTarget = Targetable & { readonly spawnCount: number }
+
 const isTargetAlive = (candidate: TargetLike): boolean => candidate.alive
 const targetPosition = (candidate: TargetLike): Point2 => candidate.sprite
 

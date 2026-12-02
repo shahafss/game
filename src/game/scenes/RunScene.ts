@@ -9,9 +9,13 @@ import { DEBUG_SPEEDS } from "@/data/stageClock.rules"
 import { EnemyPool } from "@/game/pools/EnemyPool"
 import { CorpsePool } from "@/game/pools/CorpsePool"
 import { ShieldArcPool } from "@/game/pools/ShieldArcPool"
-import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
+import {
+  LightningEffectSystem,
+  staffLightningPoolSizes,
+} from "@/game/systems/LightningEffectSystem"
 import { HitSparkSystem } from "@/game/systems/HitSparkSystem"
 import { SwordSlashSystem } from "@/game/systems/SwordSlashSystem"
+import { VolleyTrailSystem } from "@/game/systems/VolleyTrailSystem"
 import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
 import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
 import { shieldBlocks } from "@/data/enemyBehaviour.rules"
@@ -56,6 +60,7 @@ import { addKillGold, createKillCoinPurse, takePurse } from "@/data/killCoins.ru
 import type { KillCoinPurse } from "@/data/killCoins.rules"
 import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
 import { stageXpScale } from "@/data/runLevel.rules"
+import { runBasicCardKey, swordSlashPoolSizes } from "@/data/basicAttackCards.config"
 import type { Rng } from "@/data/rng"
 import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
 import { FALLBACK_LOOK, resolveStageLook } from "@/data/stageLayout.rules"
@@ -264,6 +269,9 @@ export class RunScene extends Phaser.Scene {
   private hitSparks: HitSparkSystem | null = null
   // The sword's fire slash (feature 023); built in create(), always called as `swordSlashes?.`
   private swordSlashes: SwordSlashSystem | null = null
+  // The Hunter's Volley glow, trail and sparkles (feature 040 Revision 1); built in create() on a
+  // Multishot run only, null otherwise; always called as `volleyTrails?.`
+  private volleyTrails: VolleyTrailSystem | null = null
   private damageNumbers!: DamageNumberSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
@@ -521,9 +529,10 @@ export class RunScene extends Phaser.Scene {
     this.input$ = new InputAdapter(this)
 
     this.shieldArcs = new ShieldArcPool(this)
-    this.lightning = new LightningEffectSystem(this)
+    this.lightning = this.createStaffLightning()
     this.hitSparks = new HitSparkSystem(this)
-    this.swordSlashes = new SwordSlashSystem(this)
+    this.swordSlashes = this.createSwordSlashes()
+    this.volleyTrails = this.createVolleyTrails()
     this.enemies = new EnemyPool(
       this,
       ENEMY_POOL_CAPACITY,
@@ -835,7 +844,10 @@ export class RunScene extends Phaser.Scene {
       lightning: this.lightning ?? undefined,
       slashes: this.swordSlashes ?? undefined,
       hitSparks: this.hitSparks ?? undefined,
+      volleyTrails: this.volleyTrails ?? undefined,
       isSuppressed: () => this.specialSkills.isWeaponOut,
+      // Feature 040 (research R7): read per attack, so the director's creation order is irrelevant.
+      cardLevel: () => this.levelUpDir?.basicCardLevel ?? 1,
     })
 
     this.emitHpNow()
@@ -1360,6 +1372,8 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.update(effectiveDelta)
     this.hitSparks?.update(effectiveDelta)
     this.swordSlashes?.update(effectiveDelta)
+    // After the projectiles, so an arrow that ran out this frame drops its trail at once
+    this.volleyTrails?.update(effectiveDelta)
     this.basicAttack?.update(effectiveDelta)
     this.activeSkills.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
@@ -1418,7 +1432,8 @@ export class RunScene extends Phaser.Scene {
    */
   private updateDying(delta: number): void {
     this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
-    // Beams in flight at the hero's death finish instead of freezing (feature 018); so do splashes and the sword's slash
+    // Beams in flight at the hero's death finish instead of freezing (feature 018); so do splashes and the sword's slash.
+    // The Hunter's Volley trails are not updated: the arrows freeze here, so their trails freeze with them.
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
@@ -1449,6 +1464,8 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
+    // The victory released the arrows: their trails go, the sparkles left fade out
+    this.volleyTrails?.update(delta)
     this.damageNumbers.update(delta)
     this.stageLook?.update(delta)
     // The final boss's kill still reaches the HUD (FR-032), and every pile's gold on arrival.
@@ -1557,7 +1574,9 @@ export class RunScene extends Phaser.Scene {
    * rectangle (feature 019, narrow phase) before a hit counts. A basic projectile (the bow's and
    * the Storm's arrows) carries the damage before the crit: each hit rolls its own crit on the
    * combat stream with the hero's capped crit chance and crit damage of that moment, and rounds
-   * (feature 036, FR-022, FR-025). A blocked or skipped hit makes no roll.
+   * (feature 036, FR-022, FR-025). A blocked or skipped hit makes no roll. A hit on the enemy a
+   * volley arrow is locked on ends the lock (feature 040 Revision 3, FR-015d); a hit on any other
+   * enemy keeps it.
    */
   private onProjectileHitEnemy(
     projectile: Projectile,
@@ -1593,6 +1612,8 @@ export class RunScene extends Phaser.Scene {
     if (this.blockWithShield(projectile, enemy)) return
 
     projectile.hitSprites.add(enemySprite)
+    // Feature 040 Revision 3 (FR-015d): a locked volley arrow flies straight on after its enemy
+    if (projectile.lockTarget === enemy) projectile.clearLock()
     const isCrit = this.runRandom.streams.combat() < this.player.critRollChance
     const dealt = skillHitDamage(projectile.damage, 1, isCrit, this.player.critDmg)
     const lethal = enemy.applyDamage(dealt)
@@ -1635,6 +1656,8 @@ export class RunScene extends Phaser.Scene {
     const flightY = projectile.dirY
 
     projectile.hitSprites.add(bossSprite)
+    // Feature 040 Revision 3 (FR-015d): a locked volley arrow flies straight on after its boss
+    if (projectile.lockTarget === boss) projectile.clearLock()
     // One crit roll per hit, as for an enemy (feature 036, FR-025)
     const isCrit = this.runRandom.streams.combat() < this.player.critRollChance
     const dealt = skillHitDamage(projectile.damage, 1, isCrit, this.player.critDmg)
@@ -2030,6 +2053,7 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.clear()
     this.hitSparks?.clear()
     this.swordSlashes?.clear()
+    this.volleyTrails?.clear()
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
@@ -2221,11 +2245,60 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
+   * The staff's lightning beams and halos (feature 018). Feature 040 Revision 1 (research
+   * "plan-review round 2"): the Void Storm shadow pools, and with them the void textures, are built
+   * only on a Chain Lightning run; the run's card is found as for the director (the resume
+   * snapshot's weapon wins over the start weapon).
+   */
+  private createStaffLightning(): LightningEffectSystem {
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+    return new LightningEffectSystem(this, staffLightningPoolSizes(basicCardKey))
+  }
+
+  /**
+   * The sword's fire slashes (feature 023). Feature 040 Revision 2 (research R20 "Pools"): the
+   * Trinity Slash embers and ground shadows, and with them the inferno textures, are built only on a
+   * Cleave run; the run's card is found as for the director (the resume snapshot's weapon wins over
+   * the start weapon).
+   */
+  private createSwordSlashes(): SwordSlashSystem {
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+    return new SwordSlashSystem(this, swordSlashPoolSizes(basicCardKey))
+  }
+
+  /**
+   * The Hunter's Volley glow, trail and sparkles (feature 040 Revision 1, research "plan-review
+   * round 2": only the run that needs them): built, with their textures and pools, only on a
+   * Multishot run; any other run gets null and its context no volley trails. The run's card is
+   * found as for the director (the resume snapshot's weapon wins over the start weapon).
+   */
+  private createVolleyTrails(): VolleyTrailSystem | null {
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+    return basicCardKey === "multishot" ? new VolleyTrailSystem(this) : null
+  }
+
+  /**
    * Feature 028: builds the active skill system and the LevelUpDirector that drives it. The
    * system's cooldown factor is the director's cached Focus factor, read through `this.levelUpDir`
    * because the director is built second. The director gets the XP scale of this run's stage and
    * difficulty (T015), a gold callback for the Gold Purse fallback and a heal callback so the HP bar
    * follows a Recovery pick at once.
+   *
+   * Feature 040: it also gets the run's basic-attack card. The director is built before
+   * `restoreSavedHeroState` puts a resumed run's weapon back, so the snapshot's weapon wins over
+   * the start weapon here (plan review).
    */
   private createSkillProgression(streams: { combat: Rng; levelup: Rng }): void {
     this.activeSkills = new ActiveSkillSystem({
@@ -2259,6 +2332,12 @@ export class RunScene extends Phaser.Scene {
         }
       : undefined
 
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+
     this.pauseReasons = this.createPauseReasons()
     this.levelUpDir = new LevelUpDirector(
       this,
@@ -2278,7 +2357,8 @@ export class RunScene extends Phaser.Scene {
       () => {
         this.saveHeartbeatSnapshot()
       },
-      this.pauseReasons
+      this.pauseReasons,
+      { basicCardKey }
     )
   }
 
@@ -2549,6 +2629,7 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.clear()
     this.hitSparks?.clear()
     this.swordSlashes?.clear()
+    this.volleyTrails?.clear()
 
     // Dispose systems that hold bridge subscriptions of their own.
     this.levelUpDir?.destroy()

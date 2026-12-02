@@ -83,3 +83,24 @@ describe("Attack strategy contract — every WeaponType has a strategy", () => {
     expect(execute.mock.results[0].value).toBe(expected)
   })
 })
+
+// Feature 040 T007 (research R7): every strategy's context carries the card level; the weapons
+// see the card's level, the fists always level 1.
+describe("Attack strategy contract — the card level on the context (feature 040)", () => {
+  it.each([
+    ["bow", 3],
+    ["staff", 3],
+    ["sword", 3],
+    ["none", 1],
+  ] as const)("WeaponType '%s' sees card level %s when the run's card is at 3", (wt: WeaponType, expected: number) => {
+    const ctx = { ...makeMinimalCtx(), cardLevel: () => 3 }
+    const system = new BasicAttackSystem(createWeaponInfo(wt), ctx)
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute")
+
+    system.update(3000)
+
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(execute.mock.calls[0][0].cardLevel()).toBe(expected)
+  })
+})

@@ -50,7 +50,10 @@ const offerCards = async () => {
       skillKind: "active",
     }
   })
-  phaserBridge.emit("run:levelup-offer", { cards, build: { actives: [], passives: [] } })
+  phaserBridge.emit("run:levelup-offer", {
+    cards,
+    build: { actives: [], passives: [], basicCardKey: null },
+  })
   await nextTick()
   return cards
 }
@@ -100,7 +103,8 @@ describe("LevelUpModal entrance delay", () => {
 describe("LevelUpModal skill chest mode", () => {
   const upgradeCard = (cardKey: string, level: number, isMega = false): SkillCard => {
     const definition = getSkillDefinitionByKey(cardKey)
-    if (!definition || definition.kind === "fallback") throw new Error(`${cardKey} is not a skill`)
+    if (!definition || definition.kind === "fallback" || definition.kind === "basic")
+      throw new Error(`${cardKey} is not a skill`)
     return {
       id: toSkillCardId(`${cardKey}-${level}`),
       cardKey,
@@ -127,7 +131,7 @@ describe("LevelUpModal skill chest mode", () => {
   const openChest = async () => {
     phaserBridge.emit("run:skill-chest-opened", {
       upgrades: UPGRADES,
-      build: { actives: [], passives: [] },
+      build: { actives: [], passives: [], basicCardKey: null },
     })
     await nextTick()
   }
@@ -212,7 +216,7 @@ describe("LevelUpModal skill chest mode", () => {
     phaserBridge.on("cmd:close-skill-chest", () => {
       phaserBridge.emit("run:levelup-offer", {
         cards: offered,
-        build: { actives: [], passives: [] },
+        build: { actives: [], passives: [], basicCardKey: null },
       })
     })
     await openChest()
@@ -241,7 +245,7 @@ describe("LevelUpModal skill chest mode", () => {
           upgradeCard("focus", 1),
           upgradeCard("fireball", 5, true),
         ],
-        build: { actives: [{ cardKey: "fireball", level: 5 }], passives: [] },
+        build: { actives: [{ cardKey: "fireball", level: 5 }], passives: [], basicCardKey: null },
       })
       await nextTick()
 
@@ -364,7 +368,8 @@ describe("LevelUpModal skill chest mode", () => {
 describe("LevelUpModal card data (feature 028)", () => {
   const skillCard = (cardKey: string, level: number, isMega = false): SkillCard => {
     const definition = getSkillDefinitionByKey(cardKey)
-    if (!definition || definition.kind === "fallback") throw new Error(`${cardKey} is not a skill`)
+    if (!definition || definition.kind === "fallback" || definition.kind === "basic")
+      throw new Error(`${cardKey} is not a skill`)
     return {
       id: toSkillCardId(`${cardKey}-${level}`),
       cardKey,
@@ -406,7 +411,10 @@ describe("LevelUpModal card data (feature 028)", () => {
     vi.useFakeTimers()
     const wrapper = mount(LevelUpModal)
     mountedWrapper = wrapper
-    phaserBridge.emit("run:levelup-offer", { cards, build: { actives: [], passives: [] } })
+    phaserBridge.emit("run:levelup-offer", {
+      cards,
+      build: { actives: [], passives: [], basicCardKey: null },
+    })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
     await nextTick()
     return wrapper
@@ -544,6 +552,7 @@ describe("LevelUpModal card data (feature 028)", () => {
       build: {
         actives: [{ cardKey: "fireball", level: 2 }],
         passives: [{ cardKey: "might", level: 1 }],
+        basicCardKey: null,
       },
     })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
@@ -566,7 +575,7 @@ describe("LevelUpModal card data (feature 028)", () => {
     mountedWrapper = wrapper
     phaserBridge.emit("run:skill-chest-opened", {
       upgrades: [skillCard("might", 2), skillCard("focus", 1), skillCard("fireball", 3)],
-      build: { actives: [{ cardKey: "fireball", level: 3 }], passives: [] },
+      build: { actives: [{ cardKey: "fireball", level: 3 }], passives: [], basicCardKey: null },
     })
     await nextTick()
 
@@ -609,6 +618,7 @@ describe("LevelUpModal card data (feature 028)", () => {
           { cardKey: "golden_ward", level: 2 },
           { cardKey: "swift_feet", level: 1 },
         ],
+        basicCardKey: null,
       },
     })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
@@ -648,6 +658,7 @@ describe("LevelUpModal card data (feature 028)", () => {
       build: {
         actives: [{ cardKey: "fireball", level: 1 }],
         passives: [{ cardKey: "might", level: 1 }],
+        basicCardKey: null,
       },
     })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
@@ -660,6 +671,7 @@ describe("LevelUpModal card data (feature 028)", () => {
           { cardKey: "twin_fang", level: 1 },
         ],
         passives: [{ cardKey: "might", level: 2 }],
+        basicCardKey: null,
       },
     })
     await nextTick()
@@ -719,7 +731,7 @@ describe("LevelUpModal card data (feature 028)", () => {
 
       phaserBridge.emit("run:levelup-offer", {
         cards: [skillCard("twin_fang", 1), skillCard("haste", 1)],
-        build: { actives: [], passives: [] },
+        build: { actives: [], passives: [], basicCardKey: null },
       })
       vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
       await nextTick()
@@ -747,7 +759,7 @@ describe("LevelUpModal card data (feature 028)", () => {
       phaserBridge.on("cmd:select-levelup-card", () => {
         phaserBridge.emit("run:levelup-offer", {
           cards: [skillCard("twin_fang", 1), skillCard("haste", 1)],
-          build: { actives: [{ cardKey: "fireball", level: 1 }], passives: [] },
+          build: { actives: [{ cardKey: "fireball", level: 1 }], passives: [], basicCardKey: null },
         })
       })
       await wrapper.get('[data-testid="levelup-card-fireball"]').trigger("click")
@@ -781,7 +793,7 @@ describe("LevelUpModal card data (feature 028)", () => {
 
       phaserBridge.emit("run:skill-chest-opened", {
         upgrades: [skillCard("fireball", 2)],
-        build: { actives: [], passives: [] },
+        build: { actives: [], passives: [], basicCardKey: null },
       })
       vi.advanceTimersByTime(PICK_ANIM_MS * 2)
       await nextTick()
@@ -962,7 +974,7 @@ describe("LevelUpModal closes on run over (feature 033)", () => {
       const cards = await offerCards()
       phaserBridge.emit("run:skill-chest-opened", {
         upgrades: cards,
-        build: { actives: [], passives: [] },
+        build: { actives: [], passives: [], basicCardKey: null },
       })
       await nextTick()
       await wrapper.get('[data-testid="skill-chest-continue"]').trigger("click")

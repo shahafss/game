@@ -16,6 +16,14 @@ import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { makeTestRng } from "../../../helpers/runRandomFixture"
 import type { Rng } from "@/data/rng"
+import { STAFF_SHAPES } from "@/data/basicAttackCards.config"
+
+// Feature 040 T009: the chain length comes from the card level (`STAFF_SHAPES`), not from
+// `stats.count` any more, so the chain tests below set `cardLevel` (level 2 = 2 hits, level 3 = 3
+// hits) where they used to set `count`.
+// Feature 040 Revision 1 (research R16): beams and halos pass the row's look as their last argument
+// instead of a tint, explicitly "plain" below level 5, so the exact-argument checks end with
+// "plain" where they used to end with an `undefined` tint.
 
 // The stubs are not Enemy instances, so the strategy routes them as bosses.
 // These tests assert applyDamage and onDamageDealt only, not kill routing.
@@ -28,8 +36,6 @@ const stats: BasicAttackStats = {
   cooldownMs: 1000,
   damageMultiplier: 1,
   range: 500,
-  count: 1,
-  piercing: 0,
   arcDeg: 0,
   knockback: 0,
 }
@@ -52,6 +58,7 @@ describe("HitscanLightning", () => {
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
       bosses: { allBosses: [farBoss] },
       stats,
+      cardLevel: () => 1,
       random: makeTestRng("combat"),
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),
@@ -77,6 +84,7 @@ describe("HitscanLightning execute return value (feature 036)", () => {
       enemies: createEnemyPoolStub(targets) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
       stats,
+      cardLevel: () => 1,
       random,
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),
@@ -113,7 +121,7 @@ describe("HitscanLightning visuals", () => {
       calls.push("playBeam")
       return true
     }),
-    playHalo: vi.fn((..._args: number[]) => {
+    playHalo: vi.fn((..._args: unknown[]) => {
       calls.push("playHalo")
       return true
     }),
@@ -121,7 +129,7 @@ describe("HitscanLightning visuals", () => {
 
   const makeContext = (options: {
     targets: ReturnType<typeof createTargetStub>[]
-    count?: number
+    level?: number
     lightning?: LightningEffects
     heroAt?: { x: number; y: number }
     onDamageDealt?: AttackContext["onDamageDealt"]
@@ -139,7 +147,8 @@ describe("HitscanLightning visuals", () => {
       player: player as unknown as Player,
       enemies: createEnemyPoolStub(options.targets) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
-      stats: { ...stats, count: options.count ?? 1 },
+      stats,
+      cardLevel: () => options.level ?? 1,
       random: makeTestRng("combat"),
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),
@@ -157,26 +166,26 @@ describe("HitscanLightning visuals", () => {
     new HitscanLightning().execute(ctx)
 
     expect(lightning.playBeam).toHaveBeenCalledTimes(1)
-    expect(lightning.playBeam).toHaveBeenCalledWith(10, 20, 100, 40, undefined)
+    expect(lightning.playBeam).toHaveBeenCalledWith(10, 20, 100, 40, undefined, "plain")
     expect(lightning.playHalo).toHaveBeenCalledTimes(1)
-    expect(lightning.playHalo).toHaveBeenCalledWith(100, 40)
+    expect(lightning.playHalo).toHaveBeenCalledWith(100, 40, "plain")
   })
 
   it("chains: the second beam starts at the first target, and every target gets a halo", () => {
     const lightning = makeLightning()
     const first = createTargetStub(100, 0)
     const second = createTargetStub(150, 30)
-    const { ctx } = makeContext({ targets: [first, second], count: 2, lightning })
+    const { ctx } = makeContext({ targets: [first, second], level: 2, lightning })
 
     new HitscanLightning().execute(ctx)
 
     expect(lightning.playBeam.mock.calls).toEqual([
-      [0, 0, 100, 0, undefined],
-      [100, 0, 150, 30, undefined],
+      [0, 0, 100, 0, undefined, "plain"],
+      [100, 0, 150, 30, undefined, "plain"],
     ])
     expect(lightning.playHalo.mock.calls).toEqual([
-      [100, 0],
-      [150, 30],
+      [100, 0, "plain"],
+      [150, 30, "plain"],
     ])
   })
 
@@ -185,7 +194,7 @@ describe("HitscanLightning visuals", () => {
     const second = createTargetStub(150, 30)
     const { ctx, scene } = makeContext({
       targets: [first, second],
-      count: 2,
+      level: 2,
       lightning: makeLightning(),
     })
 
@@ -205,7 +214,7 @@ describe("HitscanLightning visuals", () => {
       const onDamageDealt = vi.fn()
       const { ctx } = makeContext({
         targets: [first, second],
-        count: 2,
+        level: 2,
         lightning,
         onDamageDealt,
       })
@@ -300,7 +309,8 @@ describe("HitscanLightning reused state", () => {
       player: createPlayerStub() as unknown as Player,
       enemies: createEnemyPoolStub([first, second]) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
-      stats: { ...stats, count: 2 },
+      stats,
+      cardLevel: () => 2,
       random: makeTestRng("combat"),
       onEnemyKilled: vi.fn(),
       onBossKilled,
@@ -327,12 +337,12 @@ describe("HitscanLightning reused state", () => {
 describe("HitscanLightning beam start point", () => {
   const lightning = () => ({
     playBeam: vi.fn((..._args: unknown[]) => true),
-    playHalo: vi.fn((..._args: number[]) => true),
+    playHalo: vi.fn((..._args: unknown[]) => true),
   })
 
   const buildContext = (options: {
     targets: ReturnType<typeof createTargetStub>[]
-    count?: number
+    level?: number
     heroAt?: { x: number; y: number }
     beamStart: { x: number; y: number } | null
     effects: ReturnType<typeof lightning> | undefined
@@ -353,7 +363,8 @@ describe("HitscanLightning beam start point", () => {
       player: player as unknown as Player,
       enemies: createEnemyPoolStub(options.targets) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
-      stats: { ...stats, count: options.count ?? 1 },
+      stats,
+      cardLevel: () => options.level ?? 1,
       random: makeTestRng("combat"),
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),
@@ -374,7 +385,7 @@ describe("HitscanLightning beam start point", () => {
     new HitscanLightning().execute(ctx)
 
     expect(effects.playBeam).toHaveBeenCalledTimes(1)
-    expect(effects.playBeam).toHaveBeenCalledWith(5, -30, 100, 0, player)
+    expect(effects.playBeam).toHaveBeenCalledWith(5, -30, 100, 0, player, "plain")
   })
 
   it("still targets from the hero position, not from the beam start", () => {
@@ -393,14 +404,14 @@ describe("HitscanLightning beam start point", () => {
 
     expect(nearHero.applyDamage).toHaveBeenCalledTimes(1)
     expect(nearTip.applyDamage).not.toHaveBeenCalled()
-    expect(effects.playBeam).toHaveBeenCalledWith(400, 0, -100, 0, player)
+    expect(effects.playBeam).toHaveBeenCalledWith(400, 0, -100, 0, player, "plain")
   })
 
   it("starts chain hops at the previous target, not at the beam start", () => {
     const effects = lightning()
     const { ctx, player } = buildContext({
       targets: [createTargetStub(100, 0), createTargetStub(150, 30)],
-      count: 2,
+      level: 2,
       beamStart: { x: 5, y: -30 },
       effects,
     })
@@ -408,8 +419,8 @@ describe("HitscanLightning beam start point", () => {
     new HitscanLightning().execute(ctx)
 
     expect(effects.playBeam.mock.calls).toEqual([
-      [5, -30, 100, 0, player],
-      [100, 0, 150, 30, undefined],
+      [5, -30, 100, 0, player, "plain"],
+      [100, 0, 150, 30, undefined, "plain"],
     ])
   })
 
@@ -425,7 +436,7 @@ describe("HitscanLightning beam start point", () => {
     new HitscanLightning().execute(ctx)
 
     expect(player.writeBeamStart).toHaveBeenCalledTimes(1)
-    expect(effects.playBeam).toHaveBeenCalledWith(10, 20, 100, 0, undefined)
+    expect(effects.playBeam).toHaveBeenCalledWith(10, 20, 100, 0, undefined, "plain")
   })
 
   // Feature 018 T020 (user note 1): only the first beam follows the staff, and only when the
@@ -434,7 +445,7 @@ describe("HitscanLightning beam start point", () => {
     const effects = lightning()
     const { ctx, player } = buildContext({
       targets: [createTargetStub(100, 0), createTargetStub(150, 30), createTargetStub(200, 40)],
-      count: 3,
+      level: 3,
       beamStart: { x: 5, y: -30 },
       effects,
     })
@@ -517,7 +528,8 @@ describe("HitscanLightning allocation guard", () => {
       player: player as unknown as Player,
       enemies: createEnemyPoolStub([first, second]) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
-      stats: { ...stats, count: 2 },
+      stats,
+      cardLevel: () => 2,
       random: makeTestRng("combat"),
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),
@@ -529,7 +541,15 @@ describe("HitscanLightning allocation guard", () => {
     type Members = Record<string, unknown>
     const strategyMembers = strategy as unknown as Members
     const effectMembers = effects as unknown as { beams: object[]; halos: object[] } & Members
-    const collectionNames = ["hitSet", "killedEnemies", "killedBosses", "heroPosition", "beamStart"]
+    // Feature 040: plus the one-place array the next bolt's start target is written into
+    const collectionNames = [
+      "hitSet",
+      "boltStartTargets",
+      "killedEnemies",
+      "killedBosses",
+      "heroPosition",
+      "beamStart",
+    ]
     const collectionsBefore = collectionNames.map((name) => strategyMembers[name])
     const beamsArray = effectMembers.beams
     const halosArray = effectMembers.halos
@@ -585,7 +605,7 @@ describe("HitscanLightning crit rolls (feature 036)", () => {
   const buildContext = (
     random: Rng,
     targets: ReturnType<typeof createTargetStub>[],
-    count: number
+    level: number
   ) => {
     const player = {
       // critChance is high on purpose: only the capped roll chance may decide a crit
@@ -598,7 +618,8 @@ describe("HitscanLightning crit rolls (feature 036)", () => {
       player: player as unknown as Player,
       enemies: createEnemyPoolStub(targets) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
-      stats: { ...stats, count },
+      stats,
+      cardLevel: () => level,
       random,
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),
@@ -607,8 +628,8 @@ describe("HitscanLightning crit rolls (feature 036)", () => {
     return { ctx, onDamageDealt }
   }
 
-  const strike = (random: Rng, targets: ReturnType<typeof createTargetStub>[], count = 1) => {
-    const { ctx, onDamageDealt } = buildContext(random, targets, count)
+  const strike = (random: Rng, targets: ReturnType<typeof createTargetStub>[], level = 1) => {
+    const { ctx, onDamageDealt } = buildContext(random, targets, level)
     new HitscanLightning().execute(ctx)
     return { onDamageDealt }
   }
@@ -621,7 +642,7 @@ describe("HitscanLightning crit rolls (feature 036)", () => {
     expect(miss.onDamageDealt).toHaveBeenCalledWith(100, 0, normalDamage, false)
   })
 
-  it("a chain of three bolts draws three times and each bolt follows its own draw", () => {
+  it("a chain of three hits draws three times and each hit follows its own draw", () => {
     const targets = [createTargetStub(100, 0), createTargetStub(150, 0), createTargetStub(200, 0)]
     const { random, draws } = scriptedRandom([0.1, 0.9, 0.1])
 
@@ -636,6 +657,32 @@ describe("HitscanLightning crit rolls (feature 036)", () => {
     expect(targets[1].applyDamage).toHaveBeenCalledWith(normalDamage)
   })
 
+  // Feature 040 (contract "Attack behaviour", Mage): a crit roll per hit, across every bolt.
+  it("a level-4 cast of two bolts draws once per hit, the second bolt included", () => {
+    const targets = [
+      createTargetStub(100, 0),
+      createTargetStub(120, 0),
+      createTargetStub(140, 0),
+      createTargetStub(-100, 0),
+      createTargetStub(-120, 0),
+      createTargetStub(-140, 0),
+    ]
+    const { random, draws } = scriptedRandom([0.9, 0.9, 0.9, 0.1, 0.9, 0.1])
+
+    const { onDamageDealt } = strike(random, targets, 4)
+
+    expect(draws).toHaveLength(6)
+    expect(onDamageDealt.mock.calls.map((call) => call[3])).toEqual([
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+    ])
+    expect(targets[3].applyDamage).toHaveBeenCalledWith(critDamage)
+  })
+
   it("draws nothing when no target is in range", () => {
     const { random, draws } = scriptedRandom([0.1])
 
@@ -648,11 +695,402 @@ describe("HitscanLightning crit rolls (feature 036)", () => {
   it("SC-004: 10,000 one-target attacks crit half the time within 1.5 points", () => {
     // One context and one strategy for all attacks; the target stays alive and in range
     const strategy = new HitscanLightning()
-    const { ctx, onDamageDealt } = buildContext(makeTestRng("combat"), [createTargetStub(100, 0)], 1)
+    const { ctx, onDamageDealt } = buildContext(
+      makeTestRng("combat"),
+      [createTargetStub(100, 0)],
+      1
+    )
     for (let attackIndex = 0; attackIndex < 10000; attackIndex++) strategy.execute(ctx)
     expect(onDamageDealt).toHaveBeenCalledTimes(10000)
     const crits = onDamageDealt.mock.calls.filter((call) => call[3] === true).length
 
     expect(Math.abs(crits / 10000 - 0.5)).toBeLessThanOrEqual(0.015)
+  })
+})
+
+// Feature 040 T009 (spec FR-010 to FR-012, FR-024; contract "Attack behaviour", Mage; research R8):
+// the card level picks a row of STAFF_SHAPES: bolts per cast and hits per bolt, one hit set for
+// the whole cast, bounces to enemies only, extra bolts start at the nearest un-hit enemy or boss,
+// and Void Storm's beams and halos are purple.
+describe("HitscanLightning Chain Lightning levels (feature 040)", () => {
+  type TargetStub = ReturnType<typeof createTargetStub>
+
+  const stubLightning = () => ({
+    playBeam: vi.fn((..._args: unknown[]) => true),
+    playHalo: vi.fn((..._args: unknown[]) => true),
+  })
+
+  const buildContext = (options: {
+    level: number
+    enemies: TargetStub[]
+    bosses?: TargetStub[]
+    lightning?: LightningEffects
+    beamStart?: { x: number; y: number }
+  }) => {
+    const scene = createSceneStub()
+    const player = {
+      ...createPlayerStub(),
+      container: { x: 0, y: 0 },
+      writeBeamStart: vi.fn((out: { x: number; y: number }) => {
+        if (!options.beamStart) return false
+        out.x = options.beamStart.x
+        out.y = options.beamStart.y
+        return true
+      }),
+    }
+    const ctx: AttackContext = {
+      scene: scene as unknown as Phaser.Scene,
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub(options.enemies) as unknown as EnemyPool,
+      projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+      bosses: options.bosses ? { allBosses: options.bosses } : undefined,
+      stats,
+      cardLevel: () => options.level,
+      random: makeTestRng("combat"),
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+      onDamageDealt: vi.fn(),
+      lightning: options.lightning,
+    }
+    return { ctx, scene, player }
+  }
+
+  // A dense crowd: 6 × 5 enemies 20 px apart, all in range (500) and every one within the bounce
+  // reach (0.7 × 500) of the others.
+  const denseCrowd = (): TargetStub[] => {
+    const crowd: TargetStub[] = []
+    for (let row = 0; row < 5; row++) {
+      for (let column = 0; column < 6; column++) {
+        crowd.push(createTargetStub(80 + column * 20, -40 + row * 20))
+      }
+    }
+    return crowd
+  }
+
+  const hitsPerTarget = (targets: TargetStub[]): number[] =>
+    targets.map((target) => target.applyDamage.mock.calls.length)
+
+  const sum = (values: number[]): number => values.reduce((total, value) => total + value, 0)
+
+  it("the shape rows give 1, 2, 3, 6 and 12 hits", () => {
+    expect(STAFF_SHAPES.map((shape) => shape.bolts * shape.hitsPerBolt)).toEqual([1, 2, 3, 6, 12])
+  })
+
+  it.each([
+    [1, 1],
+    [2, 2],
+    [3, 3],
+    [4, 6],
+    [5, 12],
+  ])("level %i hits %i enemies of a dense crowd, none twice", (level, expectedHits) => {
+    const crowd = denseCrowd()
+    const { ctx } = buildContext({ level, enemies: crowd, lightning: stubLightning() })
+
+    expect(new HitscanLightning().execute(ctx)).toBe(true)
+
+    const hits = hitsPerTarget(crowd)
+    expect(sum(hits)).toBe(expectedHits)
+    expect(Math.max(...hits)).toBe(1)
+    expect(ctx.onDamageDealt).toHaveBeenCalledTimes(expectedHits)
+  })
+
+  it("plays the attack animation once per cast, whatever the level", () => {
+    const { ctx, player } = buildContext({ level: 5, enemies: denseCrowd() })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+  })
+
+  it("with 4 enemies at level 4, hits each of them once (4 hits) and stops", () => {
+    const enemies = [
+      createTargetStub(100, 0),
+      createTargetStub(130, 0),
+      createTargetStub(-100, 0),
+      createTargetStub(-130, 0),
+    ]
+    const lightning = stubLightning()
+    const { ctx } = buildContext({ level: 4, enemies, lightning })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(hitsPerTarget(enemies)).toEqual([1, 1, 1, 1])
+    expect(lightning.playBeam).toHaveBeenCalledTimes(4)
+    expect(lightning.playHalo).toHaveBeenCalledTimes(4)
+  })
+
+  it("bounces from the last enemy hit to the nearest one not yet hit, within 70% of the range", () => {
+    // 0.7 × 500 = 350: the enemy 340 px past the first is reached, the one 360 px past the second
+    // is not (the bounce reach is strict, as today)
+    const first = createTargetStub(100, 0)
+    const second = createTargetStub(440, 0)
+    const tooFar = createTargetStub(440, 360)
+    const { ctx } = buildContext({ level: 3, enemies: [first, second, tooFar] })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(hitsPerTarget([first, second, tooFar])).toEqual([1, 1, 0])
+  })
+
+  it("a boss as the first target is hit, then the bolt bounces on to enemies", () => {
+    const boss = createTargetStub(50, 0)
+    const enemies = [createTargetStub(100, 0), createTargetStub(150, 0)]
+    const { ctx } = buildContext({ level: 3, enemies, bosses: [boss] })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    expect(hitsPerTarget(enemies)).toEqual([1, 1])
+  })
+
+  it("never bounces to a boss, even the nearest one", () => {
+    const nearEnemy = createTargetStub(50, 0)
+    const boss = createTargetStub(80, 0)
+    const farEnemy = createTargetStub(250, 0)
+    const { ctx } = buildContext({ level: 5, enemies: [nearEnemy, farEnemy], bosses: [boss] })
+
+    new HitscanLightning().execute(ctx)
+
+    // Bolt 0 hits the near enemy and bounces past the boss to the far one; bolt 1 then starts at
+    // the boss (the only un-hit target in range), and bolt 2 finds nothing
+    expect(nearEnemy.applyDamage).toHaveBeenCalledTimes(1)
+    expect(farEnemy.applyDamage).toHaveBeenCalledTimes(1)
+    expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    expect(ctx.onDamageDealt).toHaveBeenCalledTimes(3)
+  })
+
+  it("starts an extra bolt at the nearest un-hit enemy or boss in range, measured from the hero", () => {
+    // Bolt 0: 50 → 60 → 70. Bolt 1: the boss (300 px) is nearer the hero than the enemy at -450;
+    // nothing is within bounce reach of the boss, so bolt 1 ends there
+    const close = [createTargetStub(50, 0), createTargetStub(60, 0), createTargetStub(70, 0)]
+    const boss = createTargetStub(300, 0)
+    const farEnemy = createTargetStub(-450, 0)
+    const { ctx } = buildContext({ level: 4, enemies: [...close, farEnemy], bosses: [boss] })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(hitsPerTarget(close)).toEqual([1, 1, 1])
+    expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    expect(farEnemy.applyDamage).not.toHaveBeenCalled()
+  })
+
+  it("ends the cast when no un-hit target is left in range for the next bolt", () => {
+    const inRange = createTargetStub(100, 0)
+    const outOfRange = createTargetStub(900, 0)
+    const lightning = stubLightning()
+    const { ctx } = buildContext({ level: 5, enemies: [inRange, outOfRange], lightning })
+
+    expect(new HitscanLightning().execute(ctx)).toBe(true)
+
+    expect(inRange.applyDamage).toHaveBeenCalledTimes(1)
+    expect(outOfRange.applyDamage).not.toHaveBeenCalled()
+    expect(lightning.playBeam).toHaveBeenCalledTimes(1)
+  })
+
+  it("returns false with nothing in range at level 5 (feature 036)", () => {
+    const { ctx, player } = buildContext({
+      level: 5,
+      enemies: [createTargetStub(900, 0)],
+      bosses: [createTargetStub(0, 800)],
+    })
+
+    expect(new HitscanLightning().execute(ctx)).toBe(false)
+    expect(player.playAttack).not.toHaveBeenCalled()
+  })
+
+  // Feature 040 Revision 1 (FR-011a, research R15): every bolt's first beam follows the staff, not
+  // only bolt 0's (the second bolt looked detached when the Mage moved), so bolt 1's first beam now
+  // gets the player as its anchor too.
+  it("starts every bolt's first beam at the staff crystal, and every one follows it", () => {
+    const enemies = [
+      createTargetStub(100, 0),
+      createTargetStub(120, 0),
+      createTargetStub(140, 0),
+      createTargetStub(-100, 0),
+      createTargetStub(-120, 0),
+      createTargetStub(-140, 0),
+    ]
+    const lightning = stubLightning()
+    const { ctx, player } = buildContext({
+      level: 4,
+      enemies,
+      lightning,
+      beamStart: { x: 5, y: -30 },
+    })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(lightning.playBeam.mock.calls).toEqual([
+      [5, -30, 100, 0, player, "plain"],
+      [100, 0, 120, 0, undefined, "plain"],
+      [120, 0, 140, 0, undefined, "plain"],
+      [5, -30, -100, 0, player, "plain"],
+      [-100, 0, -120, 0, undefined, "plain"],
+      [-120, 0, -140, 0, undefined, "plain"],
+    ])
+    // The crystal is looked up once per cast
+    expect(player.writeBeamStart).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 040 Revision 1 (FR-011a, research R15): in a dense crowd every bolt completes its hits,
+  // so the beams come in runs of `hitsPerBolt`: the first of each run is anchored, the hops are not.
+  it.each([
+    [4, 2, 3],
+    [5, 3, 4],
+  ])(
+    "level %i: the first beam of each of the %i bolts gets the staff anchor, its %i - 1 hops do not",
+    (level, bolts, hitsPerBolt) => {
+      const lightning = stubLightning()
+      const { ctx, player } = buildContext({
+        level,
+        enemies: denseCrowd(),
+        lightning,
+        beamStart: { x: 5, y: -30 },
+      })
+
+      new HitscanLightning().execute(ctx)
+
+      const expectedAnchors: unknown[] = []
+      for (let bolt = 0; bolt < bolts; bolt++) {
+        for (let hit = 0; hit < hitsPerBolt; hit++) {
+          expectedAnchors.push(hit === 0 ? player : undefined)
+        }
+      }
+      const calls = lightning.playBeam.mock.calls
+      expect(calls.map((call) => call[4])).toEqual(expectedAnchors)
+      // Each anchored beam starts at the crystal; each hop starts at the previous target
+      for (let index = 0; index < calls.length; index++) {
+        const startsAtCrystal = calls[index][0] === 5 && calls[index][1] === -30
+        expect(startsAtCrystal, `beam ${index}`).toBe(index % hitsPerBolt === 0)
+      }
+    }
+  )
+
+  it("level 5 without a crystal point anchors no beam", () => {
+    const lightning = stubLightning()
+    const { ctx } = buildContext({ level: 5, enemies: denseCrowd(), lightning })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(lightning.playBeam).toHaveBeenCalledTimes(12)
+    for (const call of lightning.playBeam.mock.calls) expect(call[4]).toBeUndefined()
+  })
+
+  it("starts every bolt at the hero when the staff has no crystal point", () => {
+    const enemies = [createTargetStub(100, 0), createTargetStub(-100, 0)]
+    const lightning = stubLightning()
+    const { ctx } = buildContext({ level: 4, enemies, lightning })
+
+    new HitscanLightning().execute(ctx)
+
+    // Bounce reach 350 covers the 200 px between them, so bolt 0 takes both and bolt 1 has none
+    expect(lightning.playBeam.mock.calls).toEqual([
+      [0, 0, 100, 0, undefined, "plain"],
+      [100, 0, -100, 0, undefined, "plain"],
+    ])
+  })
+
+  // Feature 040 Revision 1 (research R16): every cast passes its row's look explicitly; levels 1-4
+  // were checked for an undefined tint before.
+  it.each([1, 2, 3, 4])("level %i passes the plain look to every beam and halo", (level) => {
+    const lightning = stubLightning()
+    const { ctx } = buildContext({ level, enemies: denseCrowd(), lightning })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(lightning.playBeam.mock.calls.length).toBeGreaterThan(0)
+    for (const call of lightning.playBeam.mock.calls) {
+      expect(call).toHaveLength(6)
+      expect(call[5]).toBe("plain")
+    }
+    for (const call of lightning.playHalo.mock.calls) {
+      expect(call).toHaveLength(3)
+      expect(call[2]).toBe("plain")
+    }
+  })
+
+  // Feature 040 Revision 1 (FR-012a, research R16): Void Storm passes the "void" look (the dark void
+  // frames, halos and shadows) instead of the purple tint.
+  it("Void Storm (level 5) passes the void look to all 12 beams and 12 halos", () => {
+    const lightning = stubLightning()
+    const { ctx } = buildContext({ level: 5, enemies: denseCrowd(), lightning })
+
+    new HitscanLightning().execute(ctx)
+
+    expect(lightning.playBeam).toHaveBeenCalledTimes(12)
+    expect(lightning.playHalo).toHaveBeenCalledTimes(12)
+    for (const call of lightning.playBeam.mock.calls) expect(call[5]).toBe("void")
+    for (const call of lightning.playHalo.mock.calls) expect(call[2]).toBe("void")
+  })
+
+  it("Void Storm passes the void look on an anchored first beam too", () => {
+    const lightning = stubLightning()
+    const { ctx, player } = buildContext({
+      level: 5,
+      enemies: denseCrowd(),
+      lightning,
+      beamStart: { x: 5, y: -30 },
+    })
+
+    new HitscanLightning().execute(ctx)
+
+    const anchored = lightning.playBeam.mock.calls.filter((call) => call[4] === player)
+    expect(anchored).toHaveLength(3)
+    for (const call of anchored) expect(call[5]).toBe("void")
+  })
+
+  it("follows the card level read at each cast", () => {
+    let level = 1
+    const crowd = denseCrowd()
+    const { ctx } = buildContext({ level: 1, enemies: crowd })
+    const levelledCtx: AttackContext = { ...ctx, cardLevel: () => level }
+    const strategy = new HitscanLightning()
+
+    strategy.execute(levelledCtx)
+    level = 3
+    strategy.execute(levelledCtx)
+
+    expect(sum(hitsPerTarget(crowd))).toBe(1 + 3)
+  })
+
+  it("FR-024: repeated level-5 casts make no scene calls and reuse the working array and hit set", () => {
+    const CASTS = 200
+    const crowd = denseCrowd()
+    const lightning = stubLightning()
+    const { ctx, scene } = buildContext({
+      level: 5,
+      enemies: crowd,
+      lightning,
+      beamStart: { x: 5, y: -30 },
+    })
+    const strategy = new HitscanLightning()
+    const members = strategy as unknown as Record<string, unknown>
+    const boltStartTargets = members.boltStartTargets
+    const hitSet = members.hitSet
+    expect(boltStartTargets, "boltStartTargets").toBeInstanceOf(Array)
+    expect(hitSet, "hitSet").toBeInstanceOf(Set)
+
+    // Every mock under add, make, physics.add, time and tweens, plus texture creation
+    const mocksOf = (group: object) =>
+      Object.values(group).filter((member) => vi.isMockFunction(member))
+    const sceneCalls = () =>
+      [
+        ...mocksOf(scene.add),
+        ...mocksOf(scene.make),
+        ...mocksOf(scene.physics.add),
+        ...mocksOf(scene.time),
+        ...mocksOf(scene.tweens),
+        scene.textures.createCanvas,
+      ].map((mock) => mock.mock.calls.length)
+    const before = sceneCalls()
+
+    for (let cast = 0; cast < CASTS; cast++) strategy.execute(ctx)
+
+    expect(sceneCalls()).toEqual(before)
+    // Only the effect seams were called: 12 beams and 12 halos per cast
+    expect(lightning.playBeam).toHaveBeenCalledTimes(CASTS * 12)
+    expect(lightning.playHalo).toHaveBeenCalledTimes(CASTS * 12)
+    expect(members.boltStartTargets).toBe(boltStartTargets)
+    expect(members.hitSet).toBe(hitSet)
   })
 })

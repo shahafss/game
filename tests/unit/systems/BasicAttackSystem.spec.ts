@@ -19,6 +19,7 @@ import type {
   HitSplashEffects,
   LightningEffects,
   SwordSlashEffects,
+  VolleyTrailEffects,
 } from "@/game/systems/attacks/AttackStrategy"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 import type { Rng } from "@/data/rng"
@@ -36,7 +37,9 @@ const makeSystem = (
   slashes?: SwordSlashEffects,
   hitSparks?: HitSplashEffects,
   isSuppressed?: () => boolean,
-  random: Rng = makeTestRng("combat")
+  random: Rng = makeTestRng("combat"),
+  cardLevel?: () => number,
+  volleyTrails?: VolleyTrailEffects
 ) => {
   const scene = createSceneStub()
   const player = {
@@ -65,6 +68,8 @@ const makeSystem = (
     slashes,
     hitSparks,
     isSuppressed,
+    cardLevel,
+    volleyTrails,
   })
 
   return { system, scene, player, enemyPool, projectilePool, onEnemyKilled, onBossKilled }
@@ -280,6 +285,40 @@ describe("BasicAttackSystem — sword slash and hit splash effects", () => {
   })
 })
 
+// Feature 040 Revision 1 T020 (research R17): the Hunter's Volley glow and trail reach the bow
+// strategy through the attack context, as the lightning and the slashes do.
+describe("BasicAttackSystem — volley trails", () => {
+  const executedContext = (volleyTrails?: VolleyTrailEffects) => {
+    const { system } = makeSystem(
+      "bow",
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      volleyTrails
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it("hands the same volley trails object to the strategy", () => {
+    const volleyTrails: VolleyTrailEffects = { attach: vi.fn(() => true) }
+
+    expect(executedContext(volleyTrails).volleyTrails).toBe(volleyTrails)
+  })
+
+  it("leaves it absent when none was given", () => {
+    expect(executedContext(undefined).volleyTrails).toBeUndefined()
+  })
+})
+
 describe("BasicAttackSystem — no-target guard", () => {
   it("does not call onEnemyKilled when enemy pool is empty", () => {
     const { system, onEnemyKilled } = makeSystem("bow", {}, [])
@@ -396,8 +435,11 @@ describe("BasicAttackSystem — no hero-weapon bonus (feature 031)", () => {
     const stats = (system as unknown as { stats: BasicAttackStats }).stats
     const base = BASIC_ATTACK_CONFIG[weaponType]
 
-    expect(stats.piercing).toBe(base.piercing)
-    expect(stats.count).toBe(base.count)
+    // Feature 040 T011: `piercing` and `count` were removed from the stats (the card level gives
+    // them now), so the plain stats are checked through the fields that remain.
+    expect(stats.damageMultiplier).toBe(base.damageMultiplier)
+    expect(stats.arcDeg).toBe(base.arcDeg)
+    expect(stats.knockback).toBe(base.knockback)
     expect(stats.range).toBe(123)
     expect(stats.cooldownMs).toBe(777)
     expect(logSpy).not.toHaveBeenCalled()
@@ -589,5 +631,88 @@ describe("BasicAttackSystem — bow and staff wait ready (feature 036)", () => {
     system.update(0)
     system.update(FRAME_MS)
     expect(execute).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Feature 040 T007 (research R7; contracts/basic-attack-rules.md): the basic-attack card's level
+// reaches the strategies through the built-once attack context. The getter is read on every call,
+// clamped to 1..5, and the fists always see level 1.
+describe("BasicAttackSystem — card level on the attack context (feature 040)", () => {
+  /** The context the strategy got on its first attack, with the card level given by `cardLevel`. */
+  const executedContext = (weapon: WeaponType, cardLevel?: () => number) => {
+    const { system } = makeSystem(
+      weapon,
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeTestRng("combat"),
+      cardLevel
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it.each(["bow", "staff", "sword"] as const)(
+    "a %s reports the level the getter gives",
+    (weapon) => {
+      for (const level of [1, 2, 3, 4, 5]) {
+        expect(executedContext(weapon, () => level).cardLevel()).toBe(level)
+      }
+    }
+  )
+
+  it("reads the getter on every call (the level rises during the run)", () => {
+    const state = { level: 1 }
+    const context = executedContext("staff", () => state.level)
+    expect(context.cardLevel()).toBe(1)
+    state.level = 4
+    expect(context.cardLevel()).toBe(4)
+  })
+
+  it.each([
+    [0, 1],
+    [-3, 1],
+    [7, 5],
+    [Number.NaN, 1],
+    [Number.POSITIVE_INFINITY, 1],
+  ])("clamps a getter value of %s to %s", (given, expected) => {
+    expect(executedContext("bow", () => given).cardLevel()).toBe(expected)
+  })
+
+  it("reports 1 when no getter was given", () => {
+    expect(executedContext("sword").cardLevel()).toBe(1)
+  })
+
+  it("reports 1 for the fists, whatever the getter says", () => {
+    const getter = vi.fn(() => 4)
+    expect(executedContext("none", getter).cardLevel()).toBe(1)
+  })
+
+  it("keeps the same cardLevel function across attacks (no allocation per update)", () => {
+    const { system } = makeSystem(
+      "sword",
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeTestRng("combat"),
+      () => 3
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+    for (let attack = 0; attack < 3; attack++) system.update(1000)
+
+    expect(execute).toHaveBeenCalledTimes(3)
+    const first = execute.mock.calls[0][0].cardLevel
+    expect(first).toBeTypeOf("function")
+    for (const call of execute.mock.calls) expect(call[0].cardLevel).toBe(first)
   })
 })

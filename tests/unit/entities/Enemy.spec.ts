@@ -534,6 +534,37 @@ describe("Enemy.wardHitMs (feature 028)", () => {
   })
 })
 
+// Feature 040 Revision 3 T031 (research R23 "Spawn count"): a locked volley arrow stores its
+// enemy and the enemy's spawnCount; the pooled enemy counts every spawn, so a reused slot is never
+// chased by an arrow fired at its previous life.
+describe("Enemy.spawnCount (feature 040 Revision 3)", () => {
+  const spawnAgain = (enemy: Enemy): void =>
+    enemy.spawn({
+      archetypeId: "grunt",
+      x: 0,
+      y: 0,
+      hp: 10,
+      damage: 1,
+      moveSpeed: SPEED,
+      xpValue: 1,
+      goldValue: 1,
+    })
+
+  it("rises by 1 per spawn(), and a kill or reset keeps it", () => {
+    const { enemy } = makeEnemy(100)
+    const afterFirstSpawn = enemy.spawnCount
+    expect(afterFirstSpawn).toBe(1)
+
+    spawnAgain(enemy)
+    expect(enemy.spawnCount).toBe(afterFirstSpawn + 1)
+
+    enemy.die()
+    expect(enemy.spawnCount).toBe(afterFirstSpawn + 1)
+    spawnAgain(enemy)
+    expect(enemy.spawnCount).toBe(afterFirstSpawn + 2)
+  })
+})
+
 // Feature 034 T003 (contract C3; research R1): a kill frees the enemy at once. `die()` ends its
 // gameplay and hides its sprite; the death clip plays on a separate corpse (CorpsePool), so the
 // enemy has no clip, no callback and no dying state, and keeps its reward fields until re-spawned.

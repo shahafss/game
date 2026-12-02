@@ -17,8 +17,8 @@ const sourceOf = (key: string): string | undefined => {
 }
 
 describe("CARD_ICON_SOURCES", () => {
-  it("lists exactly 21 sources whose keys equal CARD_ICON_KEYS in order", () => {
-    expect(CARD_ICON_SOURCES).toHaveLength(21)
+  it("lists exactly 27 sources whose keys equal CARD_ICON_KEYS in order", () => {
+    expect(CARD_ICON_SOURCES).toHaveLength(27)
     expect(CARD_ICON_SOURCES.map((source) => source.key)).toEqual([...CARD_ICON_KEYS])
   })
 
@@ -49,11 +49,18 @@ describe("CARD_ICON_SOURCES", () => {
     expect(sourceOf("fallback_gold")).toBe(
       "craftpix-net-606038-100-rpg-game-icons/PNG/background/4.png"
     )
+    // Feature 040 (T013): the basic-attack icons, all unused elsewhere on the sheet
+    expect(sourceOf("cleave")).toBe(`${gameSkills}/PNG/skill 11.png`)
+    expect(sourceOf("multishot")).toBe(`${gameSkills}/PNG/skill 43.png`)
+    expect(sourceOf("chain_lightning")).toBe(`${gameSkills}/PNG/skill 6.png`)
+    expect(sourceOf("cleave_mega")).toBe(`${skills}/PNG/skill 14.png`)
+    expect(sourceOf("multishot_mega")).toBe(`${gameSkills}/PNG/skill 82.png`)
+    expect(sourceOf("chain_lightning_mega")).toBe(`${skills}/PNG/skill 12.png`)
   })
 
-  it("writes only under src/assets/cardIcons with a 102,400 byte budget", () => {
+  it("writes only under src/assets/cardIcons with a 131,072 byte budget", () => {
     expect(CARD_ICON_OUTPUT_DIR).toBe("src/assets/cardIcons")
-    expect(CARD_ICON_BUDGET_BYTES).toBe(102_400)
+    expect(CARD_ICON_BUDGET_BYTES).toBe(131_072)
   })
 })
 
@@ -68,7 +75,7 @@ describe("checkCardIconInputs", () => {
     expect(check.paths.fireball_mega).toBe(
       "/packs/craftpix-net-213946-100-rpg-skill-icons/PNG/skill 17.png"
     )
-    expect(Object.keys(check.paths)).toHaveLength(21)
+    expect(Object.keys(check.paths)).toHaveLength(27)
   })
 
   it("falls back to $HOME/Downloads", () => {

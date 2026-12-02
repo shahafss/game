@@ -428,7 +428,10 @@ describe("HudLayer XP bar (feature 015 T028)", () => {
     const wrapper = await mountRunningHud()
     expect(wrapper.get(BAR_SELECTOR).attributes("data-flashing")).toBe("false")
 
-    phaserBridge.emit("run:levelup-offer", { cards: [], build: { actives: [], passives: [] } })
+    phaserBridge.emit("run:levelup-offer", {
+      cards: [],
+      build: { actives: [], passives: [], basicCardKey: null },
+    })
     await nextTick()
     expect(wrapper.get(BAR_SELECTOR).attributes("data-flashing")).toBe("true")
 

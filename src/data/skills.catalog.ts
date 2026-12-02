@@ -2,6 +2,8 @@ import { FALLBACK_HEAL_SHARE } from "@/data/fallbackCards.config"
 import type {
   ActiveCardDefinition,
   ActiveSkillId,
+  BasicCardDefinition,
+  BasicCardId,
   PassiveCardDefinition,
   FallbackCardDefinition,
   SkillDefinition,
@@ -13,6 +15,12 @@ export const MAX_SKILL_LEVEL = 5
 export const ACTIVE_SLOTS = 6
 export const PASSIVE_SLOTS = 6
 export const OFFER_SIZE = 3
+/**
+ * Feature 040 Revision 2 (FR-005a, research R22): the share of level-up offers that put a ready
+ * Mega (an active or a basic-attack card at level 4 with its pair owned) in the first slot. The
+ * other offers leave every Mega out. A chance in 0..1.
+ */
+export const MEGA_OFFER_CHANCE = 0.8
 /** Upgrades a boss skill chest applies. */
 export const CHEST_UPGRADES = 3
 
@@ -117,6 +125,68 @@ const ACTIVE_SKILLS: readonly ActiveCardDefinition[] = [
       "+1 spark, faster.",
       "+1 spark, faster.",
       "MEGA Divine Halo: a dark energy ring that hurts all it touches, and its faster sparks hit too.",
+    ],
+  },
+]
+
+// Feature 040 (data-model §2): one card per hero that upgrades the basic attack. Level 1 is the
+// plain attack (free, no slot); the card is first offered as level 2. Numbers live in
+// `basicAttackCards.config.ts`; the texts here only describe them.
+const BASIC_CARDS: readonly BasicCardDefinition[] = [
+  {
+    kind: "basic",
+    cardKey: "cleave",
+    heroId: "warrior",
+    title: "Cleave",
+    // Feature 040 Revision 2 (FR-001a, research R19): a triple slash, not a spin (was "Whirlwind")
+    megaName: "Trinity Slash",
+    description: "Your sword swing gets wider, longer and hits behind you.",
+    pairKey: "haste",
+    rarity: "epic",
+    weight: 15,
+    levelDescriptions: [
+      "Your sword swings in front of you.",
+      "A wider, longer swing.",
+      "Also slash behind you.",
+      // Feature 040 Revision 1 (research R18): was "Longer reach and a harder push."
+      "Hits push enemies back more often.",
+      "MEGA Trinity Slash: three slashes hit everything around you.",
+    ],
+  },
+  {
+    kind: "basic",
+    cardKey: "multishot",
+    heroId: "archer",
+    title: "Multishot",
+    megaName: "Hunter's Volley",
+    description: "Your bow fires more arrows at different enemies.",
+    pairKey: "haste",
+    rarity: "epic",
+    weight: 15,
+    levelDescriptions: [
+      "Your bow fires one arrow.",
+      "2 arrows at different enemies.",
+      "3 arrows at different enemies.",
+      "Arrows pierce 1 enemy.",
+      "MEGA Hunter's Volley: 5 golden arrows that pierce 3 enemies.",
+    ],
+  },
+  {
+    kind: "basic",
+    cardKey: "chain_lightning",
+    heroId: "mage",
+    title: "Chain Lightning",
+    megaName: "Void Storm",
+    description: "Your staff bolt bounces between more enemies.",
+    pairKey: "haste",
+    rarity: "epic",
+    weight: 15,
+    levelDescriptions: [
+      "Your staff bolt hits one enemy.",
+      "The bolt bounces to 1 more enemy.",
+      "The bolt bounces to 2 more enemies.",
+      "A second bolt strikes another enemy and bounces too.",
+      "MEGA Void Storm: 3 purple bolts, each bouncing 3 times.",
     ],
   },
 ]
@@ -280,6 +350,7 @@ const FALLBACK_SKILLS: readonly FallbackCardDefinition[] = [
 
 export const SKILL_DEFINITIONS: readonly SkillDefinition[] = [
   ...ACTIVE_SKILLS,
+  ...BASIC_CARDS,
   ...PASSIVE_SKILLS,
   ...FALLBACK_SKILLS,
 ]
@@ -290,3 +361,13 @@ export const getSkillDefinitionByKey = (cardKey: string): SkillDefinition | unde
 /** True when `id` is one of the six active skill ids (a guard for ids that come from old data). */
 export const isActiveSkillId = (id: string): id is ActiveSkillId =>
   SKILL_DEFINITIONS.some((definition) => definition.kind === "active" && definition.cardKey === id)
+
+/** True when `id` is one of the three basic-attack card keys (feature 040). */
+export const isBasicCardId = (id: string): id is BasicCardId =>
+  BASIC_CARDS.some((definition) => definition.cardKey === id)
+
+export const getBasicCardDefinition = (key: BasicCardId): BasicCardDefinition => {
+  const definition = BASIC_CARDS.find((entry) => entry.cardKey === key)
+  if (!definition) throw new Error(`Unknown basic card: ${key}`)
+  return definition
+}

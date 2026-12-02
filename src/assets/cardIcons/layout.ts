@@ -28,6 +28,13 @@ export const CARD_ICON_KEYS = [
   // Fallback rewards
   "fallback_heal",
   "fallback_gold",
+  // Basic-attack cards (feature 040): the three cards, then their Megas
+  "cleave",
+  "multishot",
+  "chain_lightning",
+  "cleave_mega",
+  "multishot_mega",
+  "chain_lightning_mega",
 ] as const
 
 export type CardIconKey = (typeof CARD_ICON_KEYS)[number]
@@ -37,4 +44,4 @@ export const CARD_ICON_CELL_PX = 128
 /** Space between cells; the build extrudes 2 px of each icon's edge into it. */
 export const CARD_ICON_GUTTER_PX = 4
 export const CARD_ICON_COLUMNS = 7
-export const CARD_ICON_ROWS = 3
+export const CARD_ICON_ROWS = 4

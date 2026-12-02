@@ -19,6 +19,7 @@ const SETTLE_MS = 2_000
 
 const makeEnemy = (x: number, y: number): BlinkEnemyStub => ({
   alive: true,
+  spawnCount: 1,
   hp: 1000,
   takeDamage: vi.fn(() => false),
   sprite: { x, y, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },

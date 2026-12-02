@@ -4,18 +4,20 @@ import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
-import type { Targetable } from "@/game/util/math"
+import type { LockableTarget } from "@/game/util/math"
 import type { WeaponType } from "@/types/item"
 import type { EquippedWeaponInfo } from "@/types/events"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 import { cloneBasicAttackStats } from "@/data/basicAttack.config"
 import { cooldownAfterAttempt } from "@/data/basicAttack.rules"
+import { shapeLevel } from "@/data/basicAttackCards.config"
 import type {
   AttackContext,
   AttackStrategy,
   HitSplashEffects,
   LightningEffects,
   SwordSlashEffects,
+  VolleyTrailEffects,
 } from "@/game/systems/attacks/AttackStrategy"
 import { ProjectileAttack } from "@/game/systems/attacks/ProjectileAttack"
 import type { Rng } from "@/data/rng"
@@ -27,7 +29,8 @@ export interface BasicAttackContext {
   player: Player
   enemies: EnemyPool
   projectiles: ProjectilePool
-  bosses?: { allBosses: readonly Targetable[] }
+  /** Passed straight into the AttackContext (feature 040 Revision 3: LockableTarget). */
+  bosses?: { allBosses: readonly LockableTarget[] }
   onEnemyKilled: (enemy: Enemy) => void
   onBossKilled: (boss: Boss) => void
   /** The run's combat stream, forwarded to the strategies for crit rolls. */
@@ -40,11 +43,18 @@ export interface BasicAttackContext {
   slashes?: SwordSlashEffects
   /** Forwarded to the sword strategy: the blood splash on a hit (feature 023). */
   hitSparks?: HitSplashEffects
+  /** Forwarded to the bow strategy: the Hunter's Volley trails (feature 040 Revision 1). */
+  volleyTrails?: VolleyTrailEffects
   /**
    * True while basic attacks must not start (feature 027: the Arrow Storm's bow is out of the
    * Archer's hands). The cooldown still fills, up to one attack's worth.
    */
   isSuppressed?: () => boolean
+  /**
+   * The level of the run's basic-attack card (feature 040): RunScene reads the director's
+   * `basicCardLevel`. Absent: level 1 (the plain attack).
+   */
+  cardLevel?: () => number
 }
 
 /**
@@ -73,6 +83,9 @@ export class BasicAttackSystem {
   /** Whether the last update was suppressed: the first suppressed one cancels queued shots. */
   private wasSuppressed = false
   private readonly isDisabledFn = (): boolean => this.disabled
+  /** The card level the strategies read: the context's getter clamped to 1..5; 1 for the fists. */
+  private readonly cardLevelFn = (): number =>
+    this.weaponType === "none" ? 1 : shapeLevel(this.ctx.cardLevel?.() ?? 1)
   /** Built once: every member is fixed for the system's life, so an attempt allocates nothing. */
   private readonly attackCtx: AttackContext
 
@@ -93,6 +106,7 @@ export class BasicAttackSystem {
       projectiles: ctx.projectiles,
       bosses: ctx.bosses,
       stats: this.stats,
+      cardLevel: this.cardLevelFn,
       random: ctx.random,
       onEnemyKilled: ctx.onEnemyKilled,
       onBossKilled: ctx.onBossKilled,
@@ -100,6 +114,7 @@ export class BasicAttackSystem {
       lightning: ctx.lightning,
       slashes: ctx.slashes,
       hitSparks: ctx.hitSparks,
+      volleyTrails: ctx.volleyTrails,
       isDisabled: this.isDisabledFn,
     }
   }

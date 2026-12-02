@@ -7,8 +7,8 @@ import type { CardIconKey } from "../../src/assets/cardIcons/layout.ts"
 
 export const CARD_ICON_OUTPUT_DIR = "src/assets/cardIcons"
 export const CARD_ICON_OUTPUT_FILE = "card-icons.webp"
-// SC-004: the sheet stays within 100 KB
-export const CARD_ICON_BUDGET_BYTES = 102_400
+// SC-004 / feature 040 FR-020: the sheet stays within 128 KiB
+export const CARD_ICON_BUDGET_BYTES = 131_072
 export const CARD_ICON_WEBP_OPTIONS = { quality: 80, alphaQuality: 100, effort: 6 } as const
 
 export interface CardIconSource {
@@ -49,6 +49,13 @@ const SOURCES_BY_KEY: Record<CardIconKey, { packFolder: string; file: string }> 
   focus: { packFolder: BUFF_ICONS, file: "PNG/15.png" },
   fallback_heal: { packFolder: SKILL_ICONS, file: "PNG/skill 30.png" },
   fallback_gold: { packFolder: GAME_ICONS, file: "PNG/background/4.png" },
+  // Feature 040 (T013): basic-attack cards, picked by the implementer; swap here and rebuild
+  cleave: { packFolder: SKILL_GAME_ICONS, file: "PNG/skill 11.png" },
+  multishot: { packFolder: SKILL_GAME_ICONS, file: "PNG/skill 43.png" },
+  chain_lightning: { packFolder: SKILL_GAME_ICONS, file: "PNG/skill 6.png" },
+  cleave_mega: { packFolder: SKILL_ICONS, file: "PNG/skill 14.png" },
+  multishot_mega: { packFolder: SKILL_GAME_ICONS, file: "PNG/skill 82.png" },
+  chain_lightning_mega: { packFolder: SKILL_ICONS, file: "PNG/skill 12.png" },
 }
 
 export const CARD_ICON_SOURCES: CardIconSource[] = CARD_ICON_KEYS.map((key) => ({

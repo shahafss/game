@@ -28,7 +28,7 @@ import {
  */
 export const LEVEL_UP_FLASH_MS = 250
 
-const EMPTY_BUILD: RunBuild = { actives: [], passives: [] }
+const EMPTY_BUILD: RunBuild = { actives: [], passives: [], basicCardKey: null }
 
 /**
  * LevelUpModal — appears as a full-screen overlay when `run:levelup-offer` fires: a title plate,
