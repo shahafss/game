@@ -345,9 +345,13 @@ export class Player {
     this.swing.trigger(this.currentWeaponType, aimY)
   }
 
-  /** Exact (unsnapped) unit vector of the last movement; standing still keeps it. */
-  getAimDirection(): { x: number; y: number } {
-    return { x: this.aimX, y: this.aimY }
+  /**
+   * Writes the exact (unsnapped) unit vector of the last movement into `out`; standing still keeps
+   * it. Allocates nothing (feature 040: the sword reads it on every swing).
+   */
+  writeAimDirection(out: { x: number; y: number }): void {
+    out.x = this.aimX
+    out.y = this.aimY
   }
 
   takeDamage(amount: number): void {

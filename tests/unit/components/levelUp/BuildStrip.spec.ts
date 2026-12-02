@@ -22,6 +22,7 @@ const buildOf = (
 ): RunBuild => ({
   actives: actives.map(([cardKey, level]) => ({ cardKey: cardKey as ActiveSkillId, level })),
   passives: passives.map(([cardKey, level]) => ({ cardKey: cardKey as PassiveSkillId, level })),
+  basicCardKey: null,
 })
 
 const mountStrip = (build: RunBuild, offered: string[] = []) =>
@@ -30,9 +31,32 @@ const mountStrip = (build: RunBuild, offered: string[] = []) =>
 const slot = (wrapper: ReturnType<typeof mountStrip>, kind: "active" | "passive", index: number) =>
   wrapper.get(`[data-testid="build-slot-${kind}-${index}"]`)
 
+describe("BuildStrip basic-attack card", () => {
+  it("shows the owned basic card in the active row, with the Mega icon at level 5", () => {
+    const plain = mountStrip(buildOf([["cleave", 3]], []))
+    expect(slot(plain, "active", 0).attributes("data-card-key")).toBe("cleave")
+    expect(slot(plain, "active", 0).get("[data-icon-key]").attributes("data-icon-key")).toBe(
+      "cleave"
+    )
+    const mega = mountStrip(
+      buildOf(
+        [
+          ["fireball", 1],
+          ["chain_lightning", 5],
+        ],
+        []
+      )
+    )
+    expect(slot(mega, "active", 1).attributes("data-mega")).toBe("true")
+    expect(slot(mega, "active", 1).get("[data-icon-key]").attributes("data-icon-key")).toBe(
+      "chain_lightning_mega"
+    )
+  })
+})
+
 describe("BuildStrip", () => {
   it("renders 6 active and 6 passive slots with a divider between", () => {
-    const wrapper = mountStrip({ actives: [], passives: [] })
+    const wrapper = mountStrip({ actives: [], passives: [], basicCardKey: null })
     expect(wrapper.find('[data-testid="build-strip"]').exists()).toBe(true)
     for (let index = 0; index < 6; index++) {
       expect(wrapper.find(`[data-testid="build-slot-active-${index}"]`).exists()).toBe(true)
@@ -43,7 +67,7 @@ describe("BuildStrip", () => {
   })
 
   it("puts the divider between the active and the passive slots", () => {
-    const wrapper = mountStrip({ actives: [], passives: [] })
+    const wrapper = mountStrip({ actives: [], passives: [], basicCardKey: null })
     const order = Array.from(wrapper.get('[data-testid="build-strip"]').element.children).map(
       (child) => child.getAttribute("data-testid")
     )
@@ -146,7 +170,7 @@ describe("BuildStrip", () => {
   })
 
   it("updates when the build prop changes", async () => {
-    const wrapper = mountStrip({ actives: [], passives: [] })
+    const wrapper = mountStrip({ actives: [], passives: [], basicCardKey: null })
     expect(slot(wrapper, "active", 0).attributes("data-card-key")).toBe("")
     await wrapper.setProps({ build: buildOf([["fireball", 1]], []) })
     expect(slot(wrapper, "active", 0).attributes("data-card-key")).toBe("fireball")

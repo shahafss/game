@@ -3,7 +3,7 @@ import { CARD_ICON_KEYS } from "@/assets/cardIcons/layout"
 
 // Feature 030 (T004, contracts/card-icons.md): the CSS sprite helpers of the card icon sheet.
 
-const SIZE = "calc(var(--icon-size) * 7.1875) calc(var(--icon-size) * 3.0625)"
+const SIZE = "calc(var(--icon-size) * 7.1875) calc(var(--icon-size) * 4.09375)"
 const factor = (value: number): string => `calc(var(--icon-size) * ${value})`
 
 describe("cardIconStyle", () => {
@@ -39,10 +39,18 @@ describe("cardIconStyle", () => {
     })
   })
 
-  it("places the last key in column 6, row 2", async () => {
+  it("places the last fallback key in column 6, row 2", async () => {
     const { cardIconStyle } = await import("@/components/game/levelUp/cardIcon")
     expect(cardIconStyle(CARD_ICON_KEYS[20]).backgroundPosition).toBe(
       `${factor(-6.1875)} ${factor(-2.0625)}`
+    )
+  })
+
+  it("places the last key (a basic-attack Mega) in column 5, row 3", async () => {
+    const { cardIconStyle } = await import("@/components/game/levelUp/cardIcon")
+    expect(CARD_ICON_KEYS).toHaveLength(27)
+    expect(cardIconStyle(CARD_ICON_KEYS[26]).backgroundPosition).toBe(
+      `${factor(-5.15625)} ${factor(-3.09375)}`
     )
   })
 })

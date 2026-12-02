@@ -8,7 +8,9 @@ import type { WeaponType } from "@/types/item"
  * Effective values are derived at runtime:
  *   - Effective cooldown = cooldownMs / player.attackSpeed.
  *   - Damage             = round(player.atk × damageMultiplier × critMul).
- *   - count / piercing   = fixed per weapon (feature 031 removed the hero–weapon bonus).
+ *
+ * Arrows per shot, bolts per cast and pierce come from the run's basic-attack card level
+ * (feature 040, `basicAttackCards.config.ts`), not from these stats.
  */
 export interface BasicAttackStats {
   /** Base cooldown in ms, before player.attackSpeed scaling. */
@@ -17,10 +19,6 @@ export interface BasicAttackStats {
   damageMultiplier: number
   /** Effective range in pixels for target acquisition / arc / hitscan. */
   range: number
-  /** Number of projectiles, lightning bolts, or melee sweeps per tick. */
-  count: number
-  /** Bonus pierces (BOW). 0 = no pierce, -1 = infinite. Ignored by SWORD/STAFF. */
-  piercing: number
   /** Sweep arc in degrees (SWORD/PUNCH). 360 = full circle. Ignored by BOW/STAFF. */
   arcDeg: number
   /** Knockback distance in px for enemies hit by SWORD/PUNCH (0 = no push). Ignored by BOW/STAFF. */
@@ -42,17 +40,14 @@ export const BASIC_ATTACK_CONFIG: Readonly<Record<WeaponType, BasicAttackStats>>
     cooldownMs: 700,
     damageMultiplier: 1.5,
     range: 90,
-    count: 1,
-    piercing: 0,
     arcDeg: 90,
     knockback: SWORD_KNOCKBACK_DISTANCE_PX,
   },
   bow: {
-    cooldownMs: 1000,
-    damageMultiplier: 1.0,
+    // Feature 040 FR-016: slower, harder Archer shots (was 1000 ms, x1.0; x2.0 fails the grunt check).
+    cooldownMs: 1600,
+    damageMultiplier: 1.9,
     range: 520,
-    count: 1,
-    piercing: 0,
     arcDeg: 0,
     knockback: 0,
   },
@@ -60,8 +55,6 @@ export const BASIC_ATTACK_CONFIG: Readonly<Record<WeaponType, BasicAttackStats>>
     cooldownMs: 1100,
     damageMultiplier: 1.7,
     range: 480,
-    count: 1,
-    piercing: 0,
     arcDeg: 0,
     knockback: 0,
   },
@@ -69,8 +62,6 @@ export const BASIC_ATTACK_CONFIG: Readonly<Record<WeaponType, BasicAttackStats>>
     cooldownMs: 600,
     damageMultiplier: 0.6,
     range: 70,
-    count: 1,
-    piercing: 0,
     arcDeg: 90,
     knockback: 0,
   },

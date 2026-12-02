@@ -21,8 +21,15 @@ export interface PassiveSkillNode {
   pos: { x: number; y: number }
 }
 
-/** What a picked card does (feature 028): raise an active, raise a passive, or a fallback reward. */
-export type SkillEffect = ActiveSkillEffect | PassiveSkillEffect | FallbackEffect
+/**
+ * What a picked card does (feature 028): raise an active, raise a passive, or a fallback reward.
+ * Feature 040 adds the basic-attack card.
+ */
+export type SkillEffect =
+  | ActiveSkillEffect
+  | PassiveSkillEffect
+  | BasicAttackEffect
+  | FallbackEffect
 
 export interface SkillCard {
   id: SkillCardId
@@ -44,17 +51,19 @@ export interface SkillCard {
 
 /** One owned skill in the run build (feature 030). */
 export interface RunBuildSlot {
-  cardKey: ActiveSkillId | PassiveSkillId
+  cardKey: ActiveSkillId | BasicCardId | PassiveSkillId
   /** Current level, 1..5 (5 on an active = its Mega form). */
   level: number
 }
 
 /** The player's owned actives and passives in this run, each in first-pick order (feature 030). */
 export interface RunBuild {
-  /** At most 6. */
+  /** Normal actives and the owned basic-attack card, at most 6. */
   actives: ReadonlyArray<RunBuildSlot>
   /** At most 6. */
   passives: ReadonlyArray<RunBuildSlot>
+  /** The run's basic-attack card, owned or not (feature 040); null when the run has none. */
+  basicCardKey: BasicCardId | null
 }
 
 // Feature 028: the effects of the reworked cards.
@@ -74,6 +83,14 @@ export interface PassiveSkillEffect {
   level: number
 }
 
+/** A pick that raises the hero's basic attack (feature 040). */
+export interface BasicAttackEffect {
+  kind: "basic-attack"
+  cardKey: BasicCardId
+  /** The level the pick brings the card to (5 = its Mega form). */
+  level: number
+}
+
 /** A reward card that stands in when nothing else can be offered. */
 export interface FallbackEffect {
   kind: "fallback"
@@ -89,6 +106,9 @@ export type ActiveSkillId =
   | "toxic_pool"
   | "wind_boomerang"
   | "golden_ward"
+
+/** Feature 040: the three basic-attack upgrade cards, one per hero. */
+export type BasicCardId = "cleave" | "multishot" | "chain_lightning"
 
 export type PassiveSkillId =
   | "might"
@@ -143,6 +163,24 @@ export interface PassiveCardDefinition {
   levelDescriptions: SkillLevelTexts
 }
 
+/** A card that upgrades the hero's basic attack over levels 2..5 (feature 040). */
+export interface BasicCardDefinition {
+  kind: "basic"
+  cardKey: BasicCardId
+  heroId: "warrior" | "archer" | "mage"
+  title: string
+  /** Name of the level 5 form. */
+  megaName: string
+  /** One-line summary for the pause and resume screens. */
+  description: string
+  /** The passive that unlocks level 5. */
+  pairKey: "haste"
+  rarity: Rarity
+  weight: number
+  /** [0] describes the plain attack, [4] starts with "MEGA <megaName>: ". */
+  levelDescriptions: SkillLevelTexts
+}
+
 export interface FallbackCardDefinition {
   kind: "fallback"
   cardKey: "fallback_heal" | "fallback_gold"
@@ -151,4 +189,8 @@ export interface FallbackCardDefinition {
   rarity: Rarity
 }
 
-export type SkillDefinition = ActiveCardDefinition | PassiveCardDefinition | FallbackCardDefinition
+export type SkillDefinition =
+  | ActiveCardDefinition
+  | PassiveCardDefinition
+  | BasicCardDefinition
+  | FallbackCardDefinition

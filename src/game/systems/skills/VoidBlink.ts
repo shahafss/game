@@ -160,7 +160,13 @@ export class VoidBlink implements SkillRunner {
     this.drawDepartureFlash(this.departureFlash)
     this.departureFlash.setVisible(false)
 
-    this.bolts = new LightningEffectSystem(scene, { beams: BLINK_BOLT_POOL_SIZE, halos: 0 })
+    // The charge bolts keep today's cyan look: no Void Storm shadows (feature 040 Revision 1)
+    this.bolts = new LightningEffectSystem(scene, {
+      beams: BLINK_BOLT_POOL_SIZE,
+      halos: 0,
+      beamShadows: 0,
+      haloShadows: 0,
+    })
     this.boltAnchor = {
       writeBeamStart: (out) => {
         out.x = this.player.container.x

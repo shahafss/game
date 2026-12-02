@@ -47,11 +47,12 @@ describe("heroCombatStats (base hero: level 1, common +0 class weapon, no passiv
     expect(stats.attacksPerSecond).toBeCloseTo((1.25 * 1000) / 700, 9)
   })
 
-  it("Archer: atk 22 (hit 22), speed 1.75, crit 5% x1.5, bow cooldown 1000 ms", () => {
+  // Feature 040 FR-016: slower, harder Archer shots (old: hit 22, bow cooldown 1000 ms, 1.75/s).
+  it("Archer: atk 22 (hit 42), speed 1.75, crit 5% x1.5, bow cooldown 1600 ms", () => {
     const stats = heroCombatStats("archer", BASE_POWER)
-    expect(stats.nonCritHit).toBe(22)
-    expect(stats.expectedHit).toBeCloseTo(22 * (1 + 0.05 * 0.5), 9)
-    expect(stats.attacksPerSecond).toBeCloseTo(1.75, 9)
+    expect(stats.nonCritHit).toBe(Math.round(22 * 1.9))
+    expect(stats.expectedHit).toBeCloseTo(Math.round(22 * 1.9) * (1 + 0.05 * 0.5), 9)
+    expect(stats.attacksPerSecond).toBeCloseTo((1.75 * 1000) / 1600, 9)
   })
 
   it("Mage: atk 32 (hit 54), speed 1.25, crit 15% x2.0, staff cooldown 1100 ms", () => {
@@ -84,8 +85,9 @@ describe("heroCombatStats (base hero: level 1, common +0 class weapon, no passiv
     const power: HeroPower = { ...BASE_POWER, cards: { might: 2, haste: 1 } }
     const plain = heroCombatStats("archer", BASE_POWER)
     const stats = heroCombatStats("archer", power)
-    // atk 22 x 1.12 (rounded by the hit formula); attack speed x 1.05.
-    expect(stats.nonCritHit).toBe(Math.round(22 * 1.12))
+    // atk 22 x 1.12 x the bow's 1.9 (rounded by the hit formula; feature 040 FR-016: the bow was
+    // x1.0); attack speed x 1.05.
+    expect(stats.nonCritHit).toBe(Math.round(22 * 1.12 * 1.9))
     expect(stats.attacksPerSecond).toBeCloseTo(plain.attacksPerSecond * 1.05, 9)
   })
 })

@@ -12,7 +12,7 @@ import type { ActiveSkillId, PassiveSkillId, RunBuild, SkillCard } from "@/types
 // Feature 030 (T007, FR-008 to FR-013, contracts/ui-test-hooks.md): one card's body. Faces are
 // built with `cardFace` from real catalog cards.
 
-const EMPTY_BUILD: RunBuild = { actives: [], passives: [] }
+const EMPTY_BUILD: RunBuild = { actives: [], passives: [], basicCardKey: null }
 
 const cardAt = (cardKey: string, level: number): SkillCard => {
   const view = nextCardFor(level > 1 ? { [cardKey]: level - 1 } : {}, cardKey)
@@ -36,6 +36,7 @@ const cardAt = (cardKey: string, level: number): SkillCard => {
 const buildWith = (activeKeys: string[], passiveKeys: string[]): RunBuild => ({
   actives: activeKeys.map((cardKey) => ({ cardKey: cardKey as ActiveSkillId, level: 1 })),
   passives: passiveKeys.map((cardKey) => ({ cardKey: cardKey as PassiveSkillId, level: 1 })),
+  basicCardKey: null,
 })
 
 const mountCard = (
@@ -149,6 +150,28 @@ describe("OfferCard pair socket", () => {
     expect(socket.attributes("data-owned")).toBe("false")
     expect(socket.attributes("aria-label")).toBe("Pairs with Critical Eye")
     expect(socket.get("[data-icon-key]").attributes("data-icon-key")).toBe("critical_eye")
+  })
+
+  it("shows two sockets on Haste, in different corners with their own accessible names", () => {
+    const build: RunBuild = { actives: [], passives: [], basicCardKey: "multishot" }
+    const sockets = mountCard("haste", 1, build).findAll('[data-testid="card-pairs-with"]')
+    expect(sockets).toHaveLength(2)
+    expect(sockets[0].attributes("aria-label")).toBe("Pairs with Wind Boomerang")
+    expect(sockets[1].attributes("aria-label")).toBe("Pairs with Multishot")
+    expect(sockets[0].classes()).not.toEqual(sockets[1].classes())
+    expect(sockets[1].get("[data-icon-key]").attributes("data-icon-key")).toBe("multishot")
+  })
+
+  it("shows one socket on Haste when the run has no basic card", () => {
+    expect(mountCard("haste", 1).findAll('[data-testid="card-pairs-with"]')).toHaveLength(1)
+  })
+
+  it("shows a basic card's Haste socket and no New tag", () => {
+    const wrapper = mountCard("cleave", 2)
+    expect(wrapper.get('[data-testid="card-pairs-with"]').attributes("aria-label")).toBe(
+      "Pairs with Haste"
+    )
+    expect(wrapper.find('[data-testid="card-new-tag"]').exists()).toBe(false)
   })
 
   it("has no socket on Focus and on a fallback", () => {

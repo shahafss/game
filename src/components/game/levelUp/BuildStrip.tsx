@@ -20,7 +20,7 @@ interface BuildStripSlot {
 
 /**
  * Feature 030 (FR-004 to FR-007): the run build as 12 slots (6 actives, a divider, 6 passives) in
- * build order. Slots whose skill is in the current offer are outlined in gold; an active at level 5
+ * build order. Slots whose skill is in the current offer are outlined in gold; an active or basic card at level 5
  * (its Mega form) gets the mega icon and a gold frame. The slot view models are computed once per
  * change of `build` or `offeredKeys`, never in the render block.
  */

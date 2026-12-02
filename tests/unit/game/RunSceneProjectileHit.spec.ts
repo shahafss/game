@@ -797,3 +797,109 @@ describe("arrow crit rolled at each hit (feature 036)", () => {
     expect(boss.applyDamage).not.toHaveBeenCalled()
   })
 })
+
+// Feature 040 Revision 3 T031 (spec FR-015d, research R23): a volley arrow locked on a target flies
+// straight on after it hits that target, so the hit that touches the locked target ends the lock
+// (`clearLock()`); a hit on any other enemy or boss on the way keeps it.
+describe("locked volley arrow hits (feature 040 Revision 3)", () => {
+  /** A piercing arrow locked on `lockTarget` (pierce keeps it flying after the hit). */
+  const lockedArrow = (lockTarget: unknown) => {
+    const projectile = { ...makeProjectile({ piercesRemaining: 3 }), lockTarget }
+    const clearLock = vi.fn(() => {
+      projectile.lockTarget = null
+    })
+    return Object.assign(projectile, { clearLock })
+  }
+
+  it("a hit on the locked enemy clears the lock", () => {
+    const probe = makeProbe()
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(enemy)
+
+    hitEnemy(probe, projectile, enemy)
+
+    expect(enemy.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).toHaveBeenCalledTimes(1)
+    expect(projectile.lockTarget).toBeNull()
+    expect(projectile.piercesRemaining).toBe(2)
+  })
+
+  it("a hit on another enemy keeps the lock", () => {
+    const probe = makeProbe()
+    const lockedOn = makeTarget(300, 0)
+    const onTheWay = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(lockedOn)
+
+    hitEnemy(probe, projectile, onTheWay)
+
+    expect(onTheWay.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).not.toHaveBeenCalled()
+    expect(projectile.lockTarget).toBe(lockedOn)
+  })
+
+  it("an overlap with the locked enemy that the arrow's rectangle does not touch keeps the lock", () => {
+    const probe = makeProbe()
+    const enemy = makeTarget(BESIDE.x, BESIDE.y)
+    const projectile = lockedArrow(enemy)
+
+    hitEnemy(probe, projectile, enemy)
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(projectile.clearLock).not.toHaveBeenCalled()
+  })
+
+  it("a hit on the locked boss clears the lock", () => {
+    const probe = makeProbe()
+    const boss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(boss)
+
+    hitBoss(probe, projectile, boss)
+
+    expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).toHaveBeenCalledTimes(1)
+    expect(projectile.lockTarget).toBeNull()
+  })
+
+  it("a hit on a boss the arrow is not locked on keeps the lock", () => {
+    const probe = makeProbe()
+    const lockedOn = makeTarget(0, -300)
+    const boss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(lockedOn)
+
+    hitBoss(probe, projectile, boss)
+
+    expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).not.toHaveBeenCalled()
+    expect(projectile.lockTarget).toBe(lockedOn)
+  })
+
+  it("a real arrow hitting its locked enemy flies straight on afterwards", () => {
+    const scene = createSceneStub()
+    const pool = new ProjectilePool(scene as unknown as Phaser.Scene, 1)
+    const probe = makeProbe()
+    Object.assign(probe, { projectiles: pool })
+    const enemy = Object.assign(makeTarget(IN_FRONT.x, IN_FRONT.y), { spawnCount: 1 })
+    const projectile = pool.acquire()
+    expect(projectile).not.toBeNull()
+    if (!projectile) return
+    projectile.fire({
+      x: 0,
+      y: 0,
+      dirX: 1,
+      dirY: 0,
+      speed: 540,
+      damage: 9,
+      rangeMs: 1400,
+      look: "arrow",
+      piercesRemaining: 1,
+      lockTarget: enemy,
+      lockSpawnCount: 1,
+    })
+    Object.assign(projectile.sprite.body as object, { center: { x: 0, y: 0 } })
+
+    hitEnemy(probe, projectile as never, enemy)
+
+    expect(projectile.alive).toBe(true)
+    expect(projectile.lockTarget).toBeNull()
+  })
+})

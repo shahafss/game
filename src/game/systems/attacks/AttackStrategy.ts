@@ -2,13 +2,15 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
-import type { Targetable } from "@/game/util/math"
+import type { Projectile } from "@/game/entities/Projectile"
+import type { LockableTarget } from "@/game/util/math"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { WeaponType } from "@/types/item"
 import type { Rng } from "@/data/rng"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 import type { Facing } from "@/types/heroArt"
+import type { LightningLook, SlashLook } from "@/data/basicAttackCards.config"
 
 /**
  * Where a beam starts, read again every frame so the beam follows a moving source (feature 018
@@ -23,16 +25,25 @@ export interface BeamAnchor {
  * The visuals of the staff's lightning (feature 018, contracts/lightning-effects.md). A narrow
  * seam so the attack can be tested with a stub; the scene passes its LightningEffectSystem. Both
  * calls return false when the visual was skipped (pool full, beam too short); the caller ignores
- * that, because damage is already applied.
+ * that, because damage is already applied. Feature 040 Revision 1 (research R16): an optional look
+ * picks the art of one play, `"void"` for Void Storm's "Dark void"; without it (or with `"plain"`)
+ * the play shows today's cyan look.
  */
 export interface LightningEffects {
   /**
    * Shows one beam from (x1, y1) to (x2, y2). With an anchor, the start follows it on every update
    * while the beam plays; the end stays fixed.
    */
-  playBeam(x1: number, y1: number, x2: number, y2: number, anchor?: BeamAnchor): boolean
+  playBeam(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    anchor?: BeamAnchor,
+    look?: LightningLook
+  ): boolean
   /** Shows one impact halo at (x, y). */
-  playHalo(x: number, y: number): boolean
+  playHalo(x: number, y: number, look?: LightningLook): boolean
 }
 
 /**
@@ -40,7 +51,9 @@ export interface LightningEffects {
  * to the aim, mirrored with the hero's facing and fitted to the attack's reach and arc. A narrow
  * seam so the attack can be tested with a stub; the scene passes its SwordSlashSystem. Returns
  * false when the slash was skipped (pool full); the caller ignores that, because damage is already
- * applied.
+ * applied. Feature 040 Revision 2 (research R20): an optional look picks the art of one play,
+ * `"inferno"` for Trinity Slash's "Inferno + ember sparks"; without it (or with `"plain"`) the play
+ * shows today's fire slash.
  */
 export interface SwordSlashEffects {
   /** Shows one slash that follows `anchor` (the hero) while it plays. */
@@ -50,7 +63,8 @@ export interface SwordSlashEffects {
     aimY: number,
     facing: Facing,
     range: number,
-    arcDeg: number
+    arcDeg: number,
+    look?: SlashLook
   ): boolean
 }
 
@@ -61,6 +75,17 @@ export interface SwordSlashEffects {
 export interface HitSplashEffects {
   /** Shows one splash at (x, y), spraying along the unit vector (dirX, dirY). */
   play(x: number, y: number, dirX: number, dirY: number): boolean
+}
+
+/**
+ * The Hunter's Volley glow, light trail and sparkles (feature 040 Revision 1, research R17). A narrow
+ * seam so the bow can be tested with a stub; the scene passes its VolleyTrailSystem on a Multishot
+ * run. Same contract as {@link HitSplashEffects}: false when skipped (pools full), ignored by the
+ * caller, because the arrow flies and hits the same either way.
+ */
+export interface VolleyTrailEffects {
+  /** Follows `projectile`, just fired as a volley arrow, until it is released or fired again. */
+  attach(projectile: Projectile): boolean
 }
 
 /**
@@ -78,9 +103,19 @@ export interface AttackContext {
   readonly player: Player
   readonly enemies: EnemyPool
   readonly projectiles: ProjectilePool
-  readonly bosses?: { allBosses: readonly Targetable[] }
+  /**
+   * The run's bosses. LockableTarget (feature 040 Revision 3, research R23): a volley arrow may be
+   * locked on a boss, so the list carries their spawn counts.
+   */
+  readonly bosses?: { allBosses: readonly LockableTarget[] }
   readonly stats: BasicAttackStats
-  /** The run's combat stream (crit rolls). */
+  /**
+   * The level of the run's basic-attack card (feature 040, research R7): 1..5, already clamped;
+   * always 1 for the fists. Read per attack (the card rises during the run); each strategy indexes
+   * its shape table with it. Allocates nothing.
+   */
+  readonly cardLevel: () => number
+  /** The run's combat stream (crit rolls; the sword's push rolls, feature 040 Revision 1). */
   readonly random: Rng
   /** Reports a lethal enemy hit so RunScene can fire death VFX, gold, XP, drops. */
   readonly onEnemyKilled: (enemy: Enemy) => void
@@ -104,6 +139,11 @@ export interface AttackContext {
   readonly slashes?: SwordSlashEffects
   /** The blood splash on a sword hit (feature 023). Absent: no splash, damage unaffected. */
   readonly hitSparks?: HitSplashEffects
+  /**
+   * The Hunter's Volley trails (feature 040 Revision 1); present only on a Multishot run. Absent:
+   * the volley arrows fly without them, damage unaffected.
+   */
+  readonly volleyTrails?: VolleyTrailEffects
 }
 
 /**

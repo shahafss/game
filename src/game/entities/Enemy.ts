@@ -117,6 +117,12 @@ export class Enemy implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
   /**
+   * Feature 040 Revision 3 (research R23 "Spawn count"): how many times this pooled enemy was
+   * spawned; `spawn()` adds 1, nothing else changes it. A locked volley arrow stores it with the
+   * enemy and lets go when it changes, so it never chases the slot's next enemy.
+   */
+  spawnCount = 0
+  /**
    * Feature 021 (research R4): where the last obstacle pass left this enemy (the spawn position
    * until the first pass). `EnemyPool.resolveObstacles` resolves the move from here to the sprite.
    */
@@ -313,6 +319,7 @@ export class Enemy implements Poolable {
   }
 
   spawn(opts: EnemySpawnOptions): void {
+    this.spawnCount++
     this.isHolding = false
     this.alive = true
     this.archetypeId = opts.archetypeId

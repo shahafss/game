@@ -143,6 +143,7 @@ describe("Void Blink time limit", () => {
     const random: Rng = () => draws.shift() ?? 0
     const enemy: BlinkEnemyStub = {
       alive: true,
+      spawnCount: 1,
       hp: 50,
       takeDamage: vi.fn(() => false),
       sprite: { x: 0, y: -398, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
@@ -203,6 +204,7 @@ describe("Void Blink after the combat ended (feature 017: death review)", () => 
 
   const makeEnemyInBlast = (): BlinkEnemyStub => ({
     alive: true,
+    spawnCount: 1,
     hp: 5,
     takeDamage: vi.fn(() => true),
     sprite: { x: 10, y: 20, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
@@ -306,6 +308,7 @@ describe("Void Blink with obstacles (feature 021)", () => {
     // In the blast of the landing point (199 px), but outside the blast of the tapped point.
     const enemy: BlinkEnemyStub = {
       alive: true,
+      spawnCount: 1,
       hp: 50,
       takeDamage: vi.fn(() => false),
       sprite: {
@@ -350,6 +353,7 @@ describe("Void Blink with obstacles (feature 021)", () => {
 describe("Void Blink blast damage (feature 027)", () => {
   const makeTarget = (x: number, y: number, hp = 1000): BlinkEnemyStub => ({
     alive: true,
+    spawnCount: 1,
     hp,
     takeDamage: vi.fn(() => false),
     sprite: { x, y, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
@@ -499,6 +503,21 @@ describe("Void Blink charge art (feature 027)", () => {
     expect(scene.add.image).not.toHaveBeenCalled()
     // Only the landing sprite, the six charge beams and the shield (round 2) are sprites.
     expect(scene.add.sprite).toHaveBeenCalledTimes(8)
+  })
+
+  // Feature 040 Revision 1 (research R16): the Void Blink keeps today's cyan bolts. Its lightning
+  // instance has no Void Storm shadow pools (0 + 0), so it builds no shadow image and no void
+  // texture, and its bolts never switch to the void frames.
+  it("keeps the plain look: no void shadows, no void textures, atlas frames only", () => {
+    const { scene, beams, useSkill, system } = build(() => 0.25)
+
+    useSkill()
+    system.update(500)
+
+    expect(scene.add.image).not.toHaveBeenCalled()
+    expect(scene.textures.createCanvas).not.toHaveBeenCalled()
+    expect(visibleBeams(beams).length).toBeGreaterThan(0)
+    for (const beam of beams) expect(beam.setTexture).not.toHaveBeenCalled()
   })
 
   it("starts a bolt every 110 ms of raw time, ending 40 px outside the circle's radius", () => {
@@ -943,6 +962,7 @@ describe("Void Blink changes no body velocity (feature 039)", () => {
   // Far outside the blast around the tap at (10, 20).
   const makeMovingEnemy = (): BlinkEnemyStub => ({
     alive: true,
+    spawnCount: 1,
     hp: 5,
     takeDamage: vi.fn(() => false),
     sprite: { x: 1000, y: 1000, body: createMovingBody(120, -80) },

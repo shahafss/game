@@ -36,8 +36,6 @@ const stats: BasicAttackStats = {
   cooldownMs: 1000,
   damageMultiplier: 1,
   range: 600,
-  count: 1,
-  piercing: 0,
   arcDeg: 0,
   knockback: 0,
 }
@@ -122,6 +120,7 @@ describe("obstacle hot paths create nothing (feature 021)", () => {
       enemies: createEnemyPoolStub([target]) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
       stats,
+      cardLevel: () => 1,
       random: makeTestRng("combat"),
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),

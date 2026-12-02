@@ -6,6 +6,8 @@ import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
 import { goldForKill } from "@/data/loot.rules"
 import { stageXpScale } from "@/data/runLevel.rules"
 import type { Difficulty } from "@/types/stages"
+import type { WeaponType } from "@/types/item"
+import type { EquippedWeaponInfo } from "@/types/events"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
 // Feature 028 T015 (FR-018, FR-005a; research R8, R10) and the T013 review follow-ups: how
@@ -27,10 +29,11 @@ interface SkillWiringProbe {
   stageNumber: number
   currentDifficulty: Difficulty
   currentResumeSnapshot: unknown
+  currentWeaponInfo: EquippedWeaponInfo | null
   goldBonus: number
   runGold: number
   stageDir: { stageTimeMs: number }
-  player: { hp: number; maxHp: number }
+  player: { hp: number; maxHp: number; heroId: string }
   levelUpDir: { cooldownFactor: number }
   activeSkills: unknown
   projectiles: { setExpiredListener: ReturnType<typeof vi.fn> }
@@ -65,10 +68,11 @@ const makeProbe = (overrides: Partial<SkillWiringProbe> = {}): SkillWiringProbe 
     stageNumber: 1,
     currentDifficulty: "normal",
     currentResumeSnapshot: null,
+    currentWeaponInfo: null,
     goldBonus: 0,
     runGold: 0,
     stageDir: { stageTimeMs: 0 },
-    player: { hp: 120, maxHp: 500 },
+    player: { hp: 120, maxHp: 500, heroId: "warrior" },
     levelUpDir: { cooldownFactor: 1 },
     activeSkills: null,
     projectiles: { setExpiredListener: vi.fn() },
@@ -92,8 +96,8 @@ const build = (probe: SkillWiringProbe): void =>
 const directorArgs = () => {
   const call = vi.mocked(LevelUpDirector).mock.calls.at(-1)
   if (!call) throw new Error("the LevelUpDirector was not built")
-  const [, , , , xpScale, onGoldGranted, onHealed, onBeforeResume, initialState] = call
-  return { xpScale, onGoldGranted, onHealed, onBeforeResume, initialState }
+  const [, , , , xpScale, onGoldGranted, onHealed, onBeforeResume, initialState, , , options] = call
+  return { xpScale, onGoldGranted, onHealed, onBeforeResume, initialState, options }
 }
 
 beforeEach(() => {
@@ -220,5 +224,79 @@ describe("RunScene.createSkillProgression: the expired listener (T016)", () => {
     listener(projectile)
 
     expect(onProjectileExpired).toHaveBeenCalledWith(projectile)
+  })
+})
+
+// Feature 040 T007 (research R4, R7; plan review): the run's basic-attack card reaches the
+// director as `{ basicCardKey }`. The director is built before the saved weapon is put back, so a
+// resumed run's snapshot weapon must win over the start weapon.
+describe("RunScene.createSkillProgression: the run's basic-attack card (feature 040)", () => {
+  const weaponOf = (weaponType: WeaponType): EquippedWeaponInfo => ({
+    weaponType,
+    damage: 10,
+    cooldown: 1000,
+    range: 300,
+  })
+  const heroProbe = (heroId: string, overrides: Partial<SkillWiringProbe> = {}) =>
+    makeProbe({ player: { hp: 120, maxHp: 500, heroId }, ...overrides })
+
+  it.each([
+    ["warrior", "sword", "cleave"],
+    ["archer", "bow", "multishot"],
+    ["mage", "staff", "chain_lightning"],
+  ] as const)("a %s with its %s gets { basicCardKey: %s }", (heroId, weaponType, expected) => {
+    build(heroProbe(heroId, { currentWeaponInfo: weaponOf(weaponType) }))
+
+    expect(directorArgs().options).toEqual({ basicCardKey: expected })
+  })
+
+  it("fists get null: no weapon, or the weapon type none", () => {
+    build(heroProbe("mage", { currentWeaponInfo: null }))
+    expect(directorArgs().options).toEqual({ basicCardKey: null })
+
+    build(heroProbe("archer", { currentWeaponInfo: weaponOf("none") }))
+    expect(directorArgs().options).toEqual({ basicCardKey: null })
+  })
+
+  it("on resume the snapshot's weapon wins over the start weapon", () => {
+    const resumeWith = (weaponType: WeaponType) => ({
+      currentLevel: 4,
+      currentXp: 7,
+      activeUpgrades: [],
+      pendingLevelUpChoices: null,
+      equippedWeapon: weaponOf(weaponType),
+    })
+
+    build(
+      heroProbe("archer", {
+        currentWeaponInfo: weaponOf("none"),
+        currentResumeSnapshot: resumeWith("bow"),
+      })
+    )
+    expect(directorArgs().options).toEqual({ basicCardKey: "multishot" })
+
+    build(
+      heroProbe("mage", {
+        currentWeaponInfo: weaponOf("staff"),
+        currentResumeSnapshot: resumeWith("none"),
+      })
+    )
+    expect(directorArgs().options).toEqual({ basicCardKey: null })
+  })
+
+  it("a resume snapshot with no saved weapon uses the start weapon", () => {
+    build(
+      heroProbe("warrior", {
+        currentWeaponInfo: weaponOf("sword"),
+        currentResumeSnapshot: {
+          currentLevel: 2,
+          currentXp: 0,
+          activeUpgrades: [],
+          pendingLevelUpChoices: null,
+        },
+      })
+    )
+
+    expect(directorArgs().options).toEqual({ basicCardKey: "cleave" })
   })
 })

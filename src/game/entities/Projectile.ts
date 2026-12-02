@@ -11,10 +11,17 @@ import {
   WIND_FRAMES,
 } from "@/game/effects/skillAssets"
 import type { ActiveSkill } from "@/game/systems/ActiveSkillSystem"
-import { ARROW_LENGTH_PX } from "@/data/effectArt.config"
+import {
+  ARROW_LENGTH_PX,
+  TINT_MODE_FILL,
+  VOLLEY_ARROW_FILL,
+  VOLLEY_ARROW_SCALE,
+} from "@/data/effectArt.config"
 import { BOOMERANG_RETURN_SPEED_FACTOR, MAX_FLIGHT_MS } from "@/data/activeSkills.config"
 import { boomerangStep } from "@/data/activeSkills.rules"
 import type { BoomerangVelocity } from "@/data/activeSkills.rules"
+import { steerArrow } from "@/data/basicAttackTargeting.rules"
+import type { LockableTarget } from "@/game/util/math"
 import {
   DAGGER_ART_ANGLE_DEG,
   DAGGER_BODY_RADIUS_PX,
@@ -155,6 +162,9 @@ export class SkillFrameSizes {
 /** Scratch for the boomerang step; shared, so Projectile.update allocates nothing. */
 const boomerangVelocity: BoomerangVelocity = { vx: 0, vy: 0, returning: false, caught: false }
 
+/** Scratch for a locked arrow's new direction (feature 040 Revision 3); shared, like the above. */
+const steeredDirection = { x: 0, y: 0 }
+
 /**
  * Sizes of the arrow's atlas frame, in texture px (read once from the atlas by ProjectilePool).
  * The opaque size is the trimmed frame; the hit rectangle of an arrow is that part of the picture.
@@ -180,10 +190,16 @@ export interface ProjectileFireOptions {
   damage: number
   rangeMs: number
   /**
-   * "arrow": the effects atlas arrow, untinted, sized by ARROW_LENGTH_PX
-   * (feature 019); `scale` and `tint` are ignored. "dot" (default): the golden bolt.
+   * "arrow": the effects atlas arrow, sized by ARROW_LENGTH_PX (feature 019); `scale` and `tint`
+   * are ignored (`arrowLook` picks its look). "dot" (default): the golden bolt.
    */
   look?: ProjectileLook
+  /**
+   * The arrow only (feature 040 Revision 1, research R17): "volley" draws the Hunter's Volley
+   * arrow, filled gold and VOLLEY_ARROW_SCALE times bigger with the plain arrow's hit size. Omit
+   * for the plain arrow; a fire without it undoes an earlier volley fire.
+   */
+  arrowLook?: "volley"
   /**
    * Visual scale override. Dot: default 1. Skill looks: used when `sizePx` is omitted (default 1).
    * Ignored by the arrow.
@@ -218,6 +234,14 @@ export interface ProjectileFireOptions {
   outMs?: number
   /** Boomerang: a live reference to the hero position, read in `update`. */
   returnTo?: ReturnPoint | null
+  /**
+   * Feature 040 Revision 3 (spec FR-015c, research R23): the enemy or boss an arrow of a
+   * multi-arrow bow shot is locked on; `update` steers the arrow onto it (`steerArrow`). Omitted or
+   * null: no lock (a fire without one clears an earlier lock, so a pooled arrow never inherits one).
+   */
+  lockTarget?: LockableTarget | null
+  /** The locked target's `spawnCount` at the attack; the lock breaks when it changes. */
+  lockSpawnCount?: number
 }
 
 /**
@@ -258,6 +282,12 @@ export class Projectile implements Poolable {
   /** The arrow's hit rectangle in world px (0 for the dot). */
   hitHalfLength = 0
   hitHalfWidth = 0
+  /**
+   * How many times this projectile was fired (feature 040 Revision 1): `fire` adds 1, `reset`
+   * keeps it. A follower that stored it (the Hunter's Volley trail) can tell that the pooled
+   * projectile was fired again.
+   */
+  fireCount = 0
 
   // ─── Feature 028: active skill projectiles (all reset by `fire` and `reset`) ───
   /** The owning active skill; null for a basic attack. */
@@ -280,11 +310,18 @@ export class Projectile implements Poolable {
   private animFps = 0
   private animClockMs = 0
   private animIndex = 0
+  /**
+   * Flight time since the fire, ms: advanced by the boomerang's steering, or (never both) while an
+   * arrow is locked on a target (feature 040 Revision 3). Reset by `fire` and `reset`.
+   */
   private flightMs = 0
   private outMs = 0
   private flightSpeed = 0
   private returnSpeed = 0
   private returnTo: ReturnPoint | null = null
+  /** Feature 040 Revision 3: the target this arrow steers onto, and its spawnCount at the attack. */
+  private lockedOn: LockableTarget | null = null
+  private lockSpawnCount = 0
 
   constructor(
     scene: Phaser.Scene,
@@ -308,15 +345,35 @@ export class Projectile implements Poolable {
   }
 
   /**
+   * The target this arrow is locked on (feature 040 Revision 3), or null: none was given at the
+   * fire, or the lock ended (`clearLock`, the target dead or spawned again, `reset`).
+   */
+  get lockTarget(): LockableTarget | null {
+    return this.lockedOn
+  }
+
+  /**
+   * Ends the lock (feature 040 Revision 3, spec FR-015d): the arrow flies straight on in its
+   * current direction. RunScene calls it on the hit that touches the locked target.
+   */
+  clearLock(): void {
+    this.lockedOn = null
+    this.lockSpawnCount = 0
+  }
+
+  /**
    * Activate and configure this projectile for firing. Owns the complete
    * initialization contract — callers can trust the entity is fully alive.
    * `fire` itself sets every field a hit or `update` reads: damage, the range, pierces,
    * `hitSprites` (cleared), the 028 fields (activeSkill, damageMultiplier, mode, bouncesLeft,
    * spinRadPerS, skillTag, phase, the boomerang timing and return point, the animation clock and frames), the
-   * look, scale, tint, rotation and body. `reset()` only does the release part: alive, the sprite
-   * inactive and hidden, the body off and still, and the same fields back to basic.
+   * look, scale, tint, rotation and body, and the lock (feature 040 Revision 3: the given one, or
+   * none). `reset()` only does the release part: alive, the sprite inactive and hidden, the body
+   * off and still, and the same fields back to basic. Every fire adds 1 to `fireCount` (feature
+   * 040 Revision 1), which `reset()` keeps.
    */
   fire(opts: ProjectileFireOptions): void {
+    this.fireCount++
     this.alive = true
     this.damage = opts.damage
     this.remainingMs = opts.rangeMs
@@ -337,6 +394,8 @@ export class Projectile implements Poolable {
     this.flightSpeed = opts.speed
     this.returnSpeed = opts.speed * BOOMERANG_RETURN_SPEED_FACTOR
     this.returnTo = opts.returnTo ?? null
+    this.lockedOn = opts.lockTarget ?? null
+    this.lockSpawnCount = opts.lockSpawnCount ?? 0
     if (this.mode === "boomerang") this.remainingMs = MAX_FLIGHT_MS
 
     const sprite = this.sprite
@@ -349,7 +408,7 @@ export class Projectile implements Poolable {
 
     const body = sprite.body as Phaser.Physics.Arcade.Body
     if (opts.look === "arrow") {
-      this.applyArrowLook(sprite, body)
+      this.applyArrowLook(sprite, body, opts)
     } else if (isSkillLook(opts.look)) {
       this.applySkillLook(sprite, body, opts.look, opts)
     } else {
@@ -361,16 +420,22 @@ export class Projectile implements Poolable {
   }
 
   /**
-   * Arrow: the atlas frame, centred, untinted, one size for every arrow. Arcade bodies
+   * Arrow: the atlas frame, centred, untinted, one size for every plain arrow. Arcade bodies
    * cannot rotate, so the body is a circle that encloses the drawn arrow at every angle (broad
    * phase) and RunScene tests the exact rectangle (arrowTouchesCircle) before a hit counts. Arcade
    * scales a body by the sprite scale, so the radius is given in texture px, centred on the frame.
    * The world radius is rounded up to whole px: Arcade floors half the body width and would
    * otherwise shift the centre by about 1 px.
+   *
+   * Feature 040 Revision 1 (research R17): the Hunter's Volley arrow is filled gold and drawn
+   * VOLLEY_ARROW_SCALE times bigger; its hit rectangle and world body radius are the plain arrow's
+   * (the look does not change the hits), so its texture-px radius is divided by the bigger scale.
+   * A plain arrow clears the fill (Phaser 4's clearTint also sets the multiply mode back).
    */
   private applyArrowLook(
     sprite: Phaser.Physics.Arcade.Sprite,
-    body: Phaser.Physics.Arcade.Body
+    body: Phaser.Physics.Arcade.Body,
+    opts: ProjectileFireOptions
   ): void {
     if (this.look !== "arrow") {
       sprite.setTexture(EFFECTS_ATLAS_KEY, ARROW_FRAME)
@@ -379,14 +444,21 @@ export class Projectile implements Poolable {
     }
     const { sourceWidth, sourceHeight, opaqueWidth, opaqueHeight } = this.arrowFrame
     const scale = ARROW_LENGTH_PX / sourceWidth
-    sprite.setScale(scale)
-    sprite.clearTint()
+    const isVolley = opts.arrowLook === "volley"
+    const drawScale = isVolley ? scale * VOLLEY_ARROW_SCALE : scale
+    sprite.setScale(drawScale)
+    if (isVolley) {
+      sprite.setTint(VOLLEY_ARROW_FILL)
+      sprite.setTintMode(TINT_MODE_FILL)
+    } else {
+      sprite.clearTint()
+    }
     this.hitHalfLength = (opaqueWidth * scale) / 2
     this.hitHalfWidth = (opaqueHeight * scale) / 2
     const bodyRadius =
       Math.ceil(
         Math.sqrt(this.hitHalfLength * this.hitHalfLength + this.hitHalfWidth * this.hitHalfWidth)
-      ) / scale
+      ) / drawScale
     body.setCircle(bodyRadius, sourceWidth / 2 - bodyRadius, sourceHeight / 2 - bodyRadius)
   }
 
@@ -443,6 +515,9 @@ export class Projectile implements Poolable {
     this.hitHalfWidth = 0
     sprite.setScale(opts.scale ?? 1)
     if (opts.tint !== undefined) {
+      // setTint keeps the old tint mode: clearTint first, so a pooled volley arrow's fill mode
+      // does not make this dot a solid fill (feature 040 Revision 1)
+      sprite.clearTint()
       sprite.setTint(opts.tint)
     } else {
       sprite.clearTint()
@@ -462,6 +537,7 @@ export class Projectile implements Poolable {
       this.sprite.setRotation(this.sprite.rotation + (this.spinRadPerS * deltaMs) / MS_PER_SECOND)
     }
     if (this.mode === "boomerang" && this.returnTo !== null) return this.steerBoomerang(deltaMs)
+    if (this.lockedOn !== null) this.steerLocked(deltaMs)
     return true
   }
 
@@ -521,6 +597,44 @@ export class Projectile implements Poolable {
     return true
   }
 
+  /**
+   * Feature 040 Revision 3 (spec FR-015c, FR-015d, research R23): turns a locked arrow onto its
+   * target. The lock breaks when the target is dead or was spawned again (its `spawnCount` changed:
+   * a pooled slot that now holds another enemy), and the arrow keeps its current direction. The
+   * arrow's position is its own body's centre, because the sprite lags the body until Arcade's
+   * post-update; the target's is its sprite position (what the bow aims at). The new direction goes
+   * to `dirX`/`dirY` (the arrow's hit rectangle reads them), the rotation and the velocity.
+   * Allocates nothing (Principle V).
+   */
+  private steerLocked(deltaMs: number): void {
+    const target = this.lockedOn
+    if (target === null) return
+    if (!target.alive || target.spawnCount !== this.lockSpawnCount) {
+      this.clearLock()
+      return
+    }
+    this.flightMs += deltaMs
+    const sprite = this.sprite
+    const body = sprite.body as Phaser.Physics.Arcade.Body
+    const center = body.center
+    steerArrow(
+      this.dirX,
+      this.dirY,
+      center.x,
+      center.y,
+      target.sprite.x,
+      target.sprite.y,
+      this.flightMs,
+      deltaMs,
+      steeredDirection
+    )
+    if (steeredDirection.x === this.dirX && steeredDirection.y === this.dirY) return
+    this.dirX = steeredDirection.x
+    this.dirY = steeredDirection.y
+    sprite.setRotation(Math.atan2(this.dirY, this.dirX))
+    body.setVelocity(this.dirX * this.flightSpeed, this.dirY * this.flightSpeed)
+  }
+
   reset(): void {
     this.alive = false
     this.piercesRemaining = 0
@@ -546,5 +660,6 @@ export class Projectile implements Poolable {
     this.flightMs = 0
     this.animFrames = null
     this.returnTo = null
+    this.clearLock()
   }
 }
