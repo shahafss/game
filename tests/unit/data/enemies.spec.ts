@@ -11,6 +11,7 @@ import {
   ELITE_TINT,
   ENEMY_TRAITS,
   REGULAR_ARCHETYPES,
+  REGULAR_STRENGTH_STEPS,
   SPECIAL_ARCHETYPES,
   HARD_BOSS_DAMAGE_MULTIPLIER,
   HARD_BOSS_HP_MULTIPLIER,
@@ -32,11 +33,13 @@ import {
   stageSpeedMultiplier,
   BALANCE_TIER_ENTRY_STAGE,
   balanceTier,
+  regularStrengthAt,
   restoredEnemyStats,
 } from "@/data/enemies.config"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import { STAGE_COUNT, bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import type { EnemySnapshot } from "@/types/save"
+import { smoothRiseStats } from "./helpers/smoothRiseStats"
 
 // Feature 015 T008 (research R2; FR-007, FR-009, FR-015, FR-016): feature 015: waves replaced by
 // stage time. This file replaces tests/unit/data/waves.spec.ts (FR-049): the wave-definition,
@@ -64,14 +67,18 @@ const LENGTH = stageLengthMs(1)
 // speed are unchanged; HP is the band rule times ENEMY_HP_MULTIPLIER, the boss with BOSS_HP_FACTOR.
 // HP pins re-recorded (old multiplier 24.08: grunt 289 / 771 / 1,286, boss 2,731 / 7,289 / 12,147).
 // Reason: feature 031 re-fit (set bonus removed), multiplier 19.45.
+// HP pins of the regular types re-recorded (old: grunt 233 / 622 / 1,036, runner 156 / 416 / 694,
+// brute 778 / 2,077 / 3,461, shaman 389 / 1,038 / 1,730). Reason: feature 041, research R2: a
+// regular enemy's opening HP is 0.08 of the stage's start HP (the one-hit opening, FR-001). Damage
+// and speed are unchanged at stage time 0 (FR-004); the elite and the boss keep their pins (FR-009).
 const WAVE_1_STATS: Readonly<
   Record<PinnedArchetype, Readonly<Record<number, [number, number, number]>>>
 > = {
-  grunt: { 1: [233, 6, 70], 20: [622, 18, 77], 50: [1036, 104, 84] },
-  runner: { 1: [156, 4, 130], 20: [416, 12, 142], 50: [694, 70, 156] },
-  brute: { 1: [778, 14, 55], 20: [2077, 42, 60], 50: [3461, 243, 66] },
+  grunt: { 1: [19, 6, 70], 20: [50, 18, 77], 50: [83, 104, 84] },
+  runner: { 1: [12, 4, 130], 20: [33, 12, 142], 50: [56, 70, 156] },
+  brute: { 1: [62, 14, 55], 20: [166, 42, 60], 50: [277, 243, 66] },
   // feature 016: the caster is replaced by the Shaman (same HP, damage and speed, so the same pins)
-  shaman: { 1: [389, 10, 65], 20: [1038, 30, 71], 50: [1730, 174, 78] },
+  shaman: { 1: [31, 10, 65], 20: [83, 30, 71], 50: [138, 174, 78] },
   // feature 016 T034, user decision 2026-10-30: mini-boss = 50% of boss HP (was 2890 / 7714 / 12856)
   elite: { 1: [1103, 22, 75], 20: [2944, 67, 82], 50: [4906, 382, 90] },
   boss: { 1: [2206, 35, 60], 20: [5887, 106, 66], 50: [9811, 608, 72] },
@@ -200,31 +207,46 @@ describe("scaleEnemyStats", () => {
     )
   })
 
-  it("rises HP and damage x6.9 and speed x1.05^9 over the stage, the same on stages 1 and 50", () => {
+  // Rewritten (old: the grunt and the brute rose x6.9 in HP and damage over the stage). Reason:
+  // feature 041, research R2: regular enemies rise in steps (REGULAR_STRENGTH_STEPS, tested
+  // below); the boss and the elite keep the smooth x6.9 rise (FR-009). Speed still rises x1.05^9
+  // for every type.
+  it("rises boss HP and damage x6.9 and every type's speed x1.05^9 over the stage, the same on stages 1 and 50", () => {
     for (const stageNumber of [1, 50]) {
-      const start = scaleEnemyStats("grunt", 0, stageNumber)
-      const end = scaleEnemyStats("grunt", LENGTH, stageNumber)
-      // Two roundings around a x6.9 factor differ by at most floor(6.9 / 2 + 1) points at any HP.
+      for (const archetype of ["grunt", "boss"] as const) {
+        const start = scaleEnemyStats(archetype, 0, stageNumber)
+        const end = scaleEnemyStats(archetype, LENGTH, stageNumber)
+        expect(
+          Math.abs(end.moveSpeed - Math.round(start.moveSpeed * 1.05 ** 9))
+        ).toBeLessThanOrEqual(1)
+      }
+      const start = scaleEnemyStats("boss", 0, stageNumber)
+      const end = scaleEnemyStats("boss", LENGTH, stageNumber)
+      // Two roundings around a x6.9 factor differ by at most floor(6.9 / 2 + 1) points at any
+      // value (the boss's damage is large enough to show it, unlike the grunt's this test used).
+      const roundingGap = Math.floor(TIME_HP_DAMAGE_RISE / 2 + 1)
       expect(Math.abs(end.hp - Math.round(start.hp * TIME_HP_DAMAGE_RISE))).toBeLessThanOrEqual(
-        Math.floor(TIME_HP_DAMAGE_RISE / 2 + 1)
+        roundingGap
       )
       expect(
         Math.abs(end.damage - Math.round(start.damage * TIME_HP_DAMAGE_RISE))
-      ).toBeLessThanOrEqual(1)
-      expect(Math.abs(end.moveSpeed - Math.round(start.moveSpeed * 1.05 ** 9))).toBeLessThanOrEqual(
-        1
-      )
+      ).toBeLessThanOrEqual(roundingGap)
     }
     const ratio = (stageNumber: number): number =>
-      scaleEnemyStats("brute", LENGTH, stageNumber).hp / scaleEnemyStats("brute", 0, stageNumber).hp
+      scaleEnemyStats("boss", LENGTH, stageNumber).hp / scaleEnemyStats("boss", 0, stageNumber).hp
     expect(ratio(1)).toBeCloseTo(ratio(50), 2)
     expect(ratio(1)).toBeCloseTo(TIME_HP_DAMAGE_RISE, 2)
   })
 
-  it("rises exponentially in the stage fraction (half way is the square root)", () => {
-    const half = scaleEnemyStats("brute", LENGTH / 2, 1)
+  // Rewritten (old: the brute's HP half way was x sqrt(6.9)). Reason: feature 041, research R2:
+  // the brute is a regular enemy and takes the 7:30 step (x2.6); the boss keeps the smooth rise.
+  it("rises the boss exponentially in the stage fraction (half way is the square root)", () => {
+    const half = scaleEnemyStats("boss", LENGTH / 2, 1)
     expect(half.hp).toBe(
-      Math.round(ENEMY_ARCHETYPE_STATS.brute.hp * Math.sqrt(TIME_HP_DAMAGE_RISE))
+      Math.round(ENEMY_ARCHETYPE_STATS.boss.hp * Math.sqrt(TIME_HP_DAMAGE_RISE) * BOSS_HP_FACTOR)
+    )
+    expect(scaleEnemyStats("brute", LENGTH / 2, 1).hp).toBe(
+      Math.round(ENEMY_ARCHETYPE_STATS.brute.hp * 2.6)
     )
   })
 
@@ -303,6 +325,209 @@ describe("scaleEnemyStats", () => {
     expect(scaleEnemyStats("runner", 0, 21).moveSpeed).toBe(Math.round(130 * 1.1))
     expect(scaleEnemyStats("runner", 0, 41).moveSpeed).toBe(Math.round(130 * 1.2))
     expect(scaleEnemyStats("runner", 0, 50).moveSpeed).toBe(Math.round(130 * 1.2))
+  })
+})
+
+// Feature 041 T001 (US1, US2; FR-001 to FR-010; research R2, data-model "Strength step"):
+// regular enemies (every type except the boss and the elite) take their HP and damage from a
+// step table over stage time; the boss and the elite keep the smooth rise of feature 016.
+describe("regular strength steps (feature 041)", () => {
+  const STEPPED_ARCHETYPES = ENEMY_ARCHETYPES.filter(
+    (archetype) => archetype !== "boss" && archetype !== "elite"
+  )
+  const stepStartMs = (stageNumber: number, stepIndex: number): number =>
+    Math.round(REGULAR_STRENGTH_STEPS[stepIndex].fromFraction * stageLengthMs(stageNumber))
+
+  it("has the six rows of research R2, frozen", () => {
+    expect(REGULAR_STRENGTH_STEPS).toEqual([
+      { fromFraction: 0, hp: 0.08, damage: 1 },
+      { fromFraction: 2 / 15, hp: 0.6, damage: 1.3 },
+      { fromFraction: 1 / 3, hp: 1.5, damage: 1.9 },
+      { fromFraction: 1 / 2, hp: 2.6, damage: 2.7 },
+      { fromFraction: 2 / 3, hp: 3.8, damage: 3.9 },
+      { fromFraction: 5 / 6, hp: 6.5, damage: 6.5 },
+    ])
+    expect(Object.isFrozen(REGULAR_STRENGTH_STEPS)).toBe(true)
+    for (const step of REGULAR_STRENGTH_STEPS) expect(Object.isFrozen(step)).toBe(true)
+  })
+
+  it("starts the steps at 0:00, 2:00, 5:00, 7:30, 10:00 and 12:30 on stages 1 and 50 (FR-005)", () => {
+    for (const stageNumber of [1, 50]) {
+      expect(REGULAR_STRENGTH_STEPS.map((_, index) => stepStartMs(stageNumber, index))).toEqual([
+        0, 120_000, 300_000, 450_000, 600_000, 750_000,
+      ])
+    }
+  })
+
+  it("rises strictly in HP and damage from row to row (FR-006)", () => {
+    for (let index = 1; index < REGULAR_STRENGTH_STEPS.length; index++) {
+      const before = REGULAR_STRENGTH_STEPS[index - 1]
+      const step = REGULAR_STRENGTH_STEPS[index]
+      expect(step.fromFraction).toBeGreaterThan(before.fromFraction)
+      expect(step.hp).toBeGreaterThan(before.hp)
+      expect(step.damage).toBeGreaterThan(before.damage)
+    }
+  })
+
+  it("ends within 10% of TIME_HP_DAMAGE_RISE (FR-007)", () => {
+    const last = REGULAR_STRENGTH_STEPS[REGULAR_STRENGTH_STEPS.length - 1]
+    expect(Math.abs(last.hp - TIME_HP_DAMAGE_RISE) / TIME_HP_DAMAGE_RISE).toBeLessThanOrEqual(0.1)
+    expect(Math.abs(last.damage - TIME_HP_DAMAGE_RISE) / TIME_HP_DAMAGE_RISE).toBeLessThanOrEqual(
+      0.1
+    )
+  })
+
+  it("regularStrengthAt returns the shared row: the first below 0, the last at and past the stage length", () => {
+    const first = REGULAR_STRENGTH_STEPS[0]
+    const last = REGULAR_STRENGTH_STEPS[REGULAR_STRENGTH_STEPS.length - 1]
+    expect(regularStrengthAt(1, -5)).toBe(first)
+    expect(regularStrengthAt(1, 0)).toBe(first)
+    expect(regularStrengthAt(1, LENGTH)).toBe(last)
+    expect(regularStrengthAt(50, LENGTH * 3)).toBe(last)
+  })
+
+  it("changes exactly at each step time, in whole ms, on stages 1 and 50 (FR-005)", () => {
+    for (const stageNumber of [1, 50]) {
+      for (let index = 1; index < REGULAR_STRENGTH_STEPS.length; index++) {
+        const startMs = stepStartMs(stageNumber, index)
+        expect(regularStrengthAt(stageNumber, startMs - 1), `${stageNumber} ${startMs - 1}`).toBe(
+          REGULAR_STRENGTH_STEPS[index - 1]
+        )
+        expect(regularStrengthAt(stageNumber, startMs), `${stageNumber} ${startMs}`).toBe(
+          REGULAR_STRENGTH_STEPS[index]
+        )
+        for (const archetype of ["grunt", "runner"] as const) {
+          const before = scaleEnemyStats(archetype, startMs - 1, stageNumber)
+          const after = scaleEnemyStats(archetype, startMs, stageNumber)
+          expect(after.hp, `${archetype} ${stageNumber} ${startMs}`).toBeGreaterThan(before.hp)
+          expect(after.damage, `${archetype} ${stageNumber} ${startMs}`).toBeGreaterThan(
+            before.damage
+          )
+        }
+      }
+      expect(regularStrengthAt(stageNumber, 119_999)).toBe(REGULAR_STRENGTH_STEPS[0])
+      expect(regularStrengthAt(stageNumber, 120_000)).toBe(REGULAR_STRENGTH_STEPS[1])
+    }
+  })
+
+  it("keeps HP and damage constant between two step times on stages 1 and 50 (US2 scenario 2)", () => {
+    for (const stageNumber of [1, 50]) {
+      for (let index = 0; index < REGULAR_STRENGTH_STEPS.length; index++) {
+        const startMs = stepStartMs(stageNumber, index)
+        const endMs =
+          index + 1 < REGULAR_STRENGTH_STEPS.length
+            ? stepStartMs(stageNumber, index + 1) - 1
+            : LENGTH
+        for (const archetype of STEPPED_ARCHETYPES) {
+          const atStart = scaleEnemyStats(archetype, startMs, stageNumber)
+          for (const stageTimeMs of [startMs + 1, Math.round((startMs + endMs) / 2), endMs]) {
+            const stats = scaleEnemyStats(archetype, stageTimeMs, stageNumber)
+            expect([stats.hp, stats.damage], `${archetype} ${stageNumber} ${stageTimeMs}`).toEqual([
+              atStart.hp,
+              atStart.damage,
+            ])
+          }
+        }
+      }
+    }
+  })
+
+  it("scales every type but the boss and the elite by the step (splitter copy included)", () => {
+    expect(STEPPED_ARCHETYPES).toContain("splitterCopy")
+    expect(STEPPED_ARCHETYPES).toHaveLength(ENEMY_ARCHETYPES.length - 2)
+    for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
+      for (const stageTimeMs of [0, 119_999, 120_000, 300_000, 450_000, 600_000, 750_000, LENGTH]) {
+        const step = regularStrengthAt(stageNumber, stageTimeMs)
+        for (const archetype of STEPPED_ARCHETYPES) {
+          const base = ENEMY_ARCHETYPE_STATS[archetype]
+          const stats = scaleEnemyStats(archetype, stageTimeMs, stageNumber)
+          expect(stats.hp, `${archetype} ${stageNumber} ${stageTimeMs}`).toBe(
+            Math.max(1, Math.round(base.hp * step.hp * stageHpScale(stageNumber)))
+          )
+          expect(stats.damage, `${archetype} ${stageNumber} ${stageTimeMs}`).toBe(
+            Math.round(base.damage * step.damage * stageDamageScale(stageNumber))
+          )
+        }
+      }
+    }
+  })
+
+  it("gives the stage-1 grunt 19 HP in the opening and 140 HP from 2:00", () => {
+    expect(scaleEnemyStats("grunt", 0, 1).hp).toBe(19)
+    expect(scaleEnemyStats("grunt", 119_999, 1).hp).toBe(19)
+    expect(scaleEnemyStats("grunt", 120_000, 1).hp).toBe(140)
+    expect(scaleEnemyStats("grunt", 299_999, 1).hp).toBe(140)
+  })
+
+  it("keeps the opening damage of today at 00:00, round(base x stage damage scale) (FR-004)", () => {
+    for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
+      for (const archetype of STEPPED_ARCHETYPES) {
+        const expected = Math.round(
+          ENEMY_ARCHETYPE_STATS[archetype].damage * stageDamageScale(stageNumber)
+        )
+        for (const stageTimeMs of [0, 60_000, 119_999]) {
+          expect(
+            scaleEnemyStats(archetype, stageTimeMs, stageNumber).damage,
+            `${archetype} ${stageNumber} ${stageTimeMs}`
+          ).toBe(expected)
+        }
+        expect(scaleEnemyStats(archetype, 0, stageNumber).damage).toBe(
+          smoothRiseStats(archetype, 0, stageNumber).damage
+        )
+      }
+    }
+  })
+
+  it("keeps the boss's and the elite's HP and damage of the smooth rise (FR-009)", () => {
+    for (const stageNumber of [1, 20, 50]) {
+      for (const stageTimeMs of [0, 180_000, 300_000, 600_000, 900_000]) {
+        for (const archetype of ["boss", "elite"] as const) {
+          const stats = scaleEnemyStats(archetype, stageTimeMs, stageNumber)
+          const smooth = smoothRiseStats(archetype, stageTimeMs, stageNumber)
+          expect([stats.hp, stats.damage], `${archetype} ${stageNumber} ${stageTimeMs}`).toEqual([
+            smooth.hp,
+            smooth.damage,
+          ])
+        }
+      }
+    }
+  })
+
+  it("keeps bossStats of the smooth rise on both difficulties (FR-009)", () => {
+    for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
+      for (const bossIndex of [1, 2, 3] as const) {
+        const smooth = smoothRiseStats("boss", bossTimesMs(stageNumber)[bossIndex - 1], stageNumber)
+        expect(bossStats(bossIndex, stageNumber, "normal")).toEqual(smooth)
+        expect(bossStats(bossIndex, stageNumber, "hard")).toEqual({
+          ...smooth,
+          hp: Math.round(smooth.hp * HARD_BOSS_HP_MULTIPLIER),
+          damage: Math.round(smooth.damage * HARD_BOSS_DAMAGE_MULTIPLIER),
+        })
+      }
+    }
+  })
+
+  it("gives every type at least 1 HP at stage time 0 on stages 1 to 50", () => {
+    for (let stageNumber = 1; stageNumber <= STAGE_COUNT; stageNumber++) {
+      for (const archetype of ENEMY_ARCHETYPES) {
+        expect(scaleEnemyStats(archetype, 0, stageNumber).hp).toBeGreaterThanOrEqual(1)
+      }
+    }
+  })
+
+  it("keeps speed, XP and gold of every type as before (FR-009)", () => {
+    for (const stageNumber of [1, 20, 50]) {
+      for (const stageTimeMs of [0, 119_999, 120_000, 450_000, 750_000, LENGTH, LENGTH * 2]) {
+        for (const archetype of ENEMY_ARCHETYPES) {
+          const stats = scaleEnemyStats(archetype, stageTimeMs, stageNumber)
+          const smooth = smoothRiseStats(archetype, stageTimeMs, stageNumber)
+          expect(
+            [stats.moveSpeed, stats.xpValue, stats.goldValue],
+            `${archetype} ${stageNumber} ${stageTimeMs}`
+          ).toEqual([smooth.moveSpeed, smooth.xpValue, smooth.goldValue])
+        }
+      }
+    }
   })
 })
 

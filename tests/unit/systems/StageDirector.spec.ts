@@ -161,9 +161,11 @@ describe("StageDirector - the regular stream", () => {
 
   it("spawns on an edge outside the view with stats scaled by the stage time of the spawn", () => {
     const { director, pool } = makeDirector()
-    director.update(1_000)
+    // feature 041 (research R3): at 0.7 enemies a second the first stream enemy is due at about
+    // 1.43 s, not by 1 s as at feature 015's 1.2 a second, so the director runs 2 s
+    director.update(2_000)
     const first = pool.acquire.mock.results[0].value.spawn.mock.calls[0][0]
-    const expected = scaleEnemyStats("grunt", 1_000, 1)
+    const expected = scaleEnemyStats("grunt", 2_000, 1)
     expect(first.archetypeId).toBe("grunt")
     expect(first.hp).toBe(expected.hp)
     expect(first.moveSpeed).toBe(expected.moveSpeed)
@@ -835,7 +837,7 @@ describe("StageDirector - swarmer groups", () => {
     director.update(1_000)
     const acquiredAfterGroup = pool.acquire.mock.calls.length
 
-    // 11 slots ahead of the schedule at about 1.2 x the stage multiplier a second: still waiting.
+    // 11 slots ahead of the schedule at about 0.7 x the stage multiplier a second at this point (feature 041: it was 1.2 x): still waiting.
     runFor(director, 4_000)
     expect(pool.acquire.mock.calls.length).toBe(acquiredAfterGroup)
     expect(director.spawnedRegular).toBeGreaterThan(
@@ -1185,9 +1187,11 @@ describe("StageDirector - feature override", () => {
     // Stage 1 draws grunts only; the override turns the first stream draw into a whole group.
     const { director, pool } = makeDirector({ stageNumber: 1 })
     director.setOverride("swarmer")
-    const dueBefore = scheduledSpawnsBy(1, "normal", 1_000)
+    // feature 041 (research R3): the first stream draw is due at about 1.43 s at 0.7 enemies a
+    // second (none by 1 s), so the director runs 2 s
+    const dueBefore = scheduledSpawnsBy(1, "normal", 2_000)
 
-    director.update(1_000)
+    director.update(2_000)
 
     const spawns = spawnsOf(pool)
     expect(spawns.length).toBeGreaterThanOrEqual(8)
@@ -1226,6 +1230,11 @@ describe("StageDirector - feature override", () => {
 // records, which is enough to see what moved. The committed test only compares; regenerate with
 // UPDATE_FIXTURE=1 on the code you want to pin. Regenerating now needs code that clamps: the bounds
 // check in `harvest` fails on pre-034 code.
+// Feature 041 (research R3, R5): regenerated with UPDATE_FIXTURE=1 twice. T002, the new arrival
+// rate (0.7 a second for 30 s, 2 a second at 2:00): the stream records up to the first boss minute
+// moved (stage 1 normal 479 -> 526), the event records did not. T003, the first mini-boss at 3:00:
+// only the mini-boss records moved (stage 1 from 60, 150, ... 871 s to 180, 270, ... 810 s); the
+// stream and the rush, ring and swarm records did not.
 describe("StageDirector - spawn sequence fixture (feature 034)", () => {
   const FIXTURE_PATH = "tests/unit/systems/fixtures/stageDirectorSpawns034.json"
   const HEAD_RECORDS = 200

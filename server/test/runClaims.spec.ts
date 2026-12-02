@@ -492,6 +492,8 @@ describe("POST /runs/:runId/claims", () => {
       )
     })
 
+    // feature 041 T003 (research R5, FR-015): the first mini-boss is at 3:00, so the early chest
+    // is claimed at 180,000 ms (60,000 before)
     it("rolls a small chest at its own stage time: gold grows with it", async () => {
       const run = await startRun()
       advanceTo(STAGE_LENGTH_MS)
@@ -499,7 +501,7 @@ describe("POST /runs/:runId/claims", () => {
       const early = await grantedChest(run.runId, {
         kind: "miniChest",
         index: 0,
-        stageTimeMs: 60_000,
+        stageTimeMs: 180_000,
       })
       const late = await grantedChest(run.runId, {
         kind: "miniChest",
@@ -507,7 +509,7 @@ describe("POST /runs/:runId/claims", () => {
         stageTimeMs: STAGE_LENGTH_MS,
       })
 
-      expect(early.gold).toBe(miniChestRoll(run.seed, 60_000, 0).gold)
+      expect(early.gold).toBe(miniChestRoll(run.seed, 180_000, 0).gold)
       expect(late.gold).toBe(miniChestRoll(run.seed, STAGE_LENGTH_MS, 1).gold)
     })
 
@@ -1557,44 +1559,47 @@ describe("POST /runs/:runId/claims", () => {
       expect(body.repeat).toBe(false)
     })
 
+    // feature 041 T003 (research R5, FR-015): the first mini-boss moved from 1:00 to 3:00
     it("refuses a mini-boss chest before the first mini-boss and accepts it at its time", async () => {
       const run = await startRun()
-      advanceTo(60_000)
-      expect(miniBossesBy(1, "normal", 59_999)).toBe(0)
-      expect(miniBossesBy(1, "normal", 60_000)).toBe(1)
+      advanceTo(180_000)
+      expect(miniBossesBy(1, "normal", 179_999)).toBe(0)
+      expect(miniBossesBy(1, "normal", 180_000)).toBe(1)
 
       await expectRefused(
         run.runId,
-        { kind: "miniChest", index: 0, stageTimeMs: 59_999, piece: 0 },
+        { kind: "miniChest", index: 0, stageTimeMs: 179_999, piece: 0 },
         "claim_over_limit"
       )
       const body = await grantedChest(run.runId, {
         kind: "miniChest",
         index: 0,
-        stageTimeMs: 60_000,
+        stageTimeMs: 180_000,
       })
 
       expect(body.repeat).toBe(false)
     })
 
     // US2 AS5: an index over miniBossesBy is a 409.
+    // feature 041 T003 (research R5, FR-015): stage 1's mini-bosses start at 180 and 270 s, so the
+    // check runs at 280,000 ms (200,000 had 2 before and has 1 now)
     it("refuses a mini-boss chest index at or above miniBossesBy with a 409", async () => {
       const run = await startRun()
-      advanceTo(200_000)
-      const limit = miniBossesBy(1, "normal", 200_000)
+      advanceTo(280_000)
+      const limit = miniBossesBy(1, "normal", 280_000)
       expect(limit).toBeGreaterThan(1)
-      expect(maxMiniChests(STAGE_1, "normal", 200_000)).toBe(limit)
+      expect(maxMiniChests(STAGE_1, "normal", 280_000)).toBe(limit)
 
       const accepted = await grantedChest(run.runId, {
         kind: "miniChest",
         index: limit - 1,
-        stageTimeMs: 200_000,
+        stageTimeMs: 280_000,
       })
       expect(accepted.repeat).toBe(false)
 
       await expectRefusedBy(
         run.runId,
-        { kind: "miniChest", index: limit, stageTimeMs: 200_000, piece: 0 },
+        { kind: "miniChest", index: limit, stageTimeMs: 280_000, piece: 0 },
         "claim_over_limit",
         "mini_chest_index_over_limit",
         { limit }
@@ -1811,7 +1816,8 @@ describe("POST /runs/:runId/claims", () => {
       const run = await startRun({ difficulty: "hard" })
       advanceTo(STAGE_LENGTH_MS)
       const total = miniBossesBy(1, "hard", STAGE_LENGTH_MS)
-      expect(total).toBe(10)
+      // feature 041 T003 (research R5, FR-015): 8 mini-bosses from 3:00 (10 from 1:00 before)
+      expect(total).toBe(8)
       for (let index = 0; index < total; index++) {
         const body = await grantedChest(run.runId, {
           kind: "miniChest",
@@ -2924,10 +2930,12 @@ describe("POST /runs/:runId/claims", () => {
       const run = await startChestRun()
       await granted(run.runId, { ...MINI_CHEST, piece: 0 })
 
+      // feature 041 T003 (research R5, FR-015): the second mini-boss starts at 270 s (150 s before),
+      // so its chest is claimed at 280,000 ms (250,000 before)
       const otherMini = await granted(run.runId, {
         kind: "miniChest",
         index: 1,
-        stageTimeMs: 250_000,
+        stageTimeMs: 280_000,
         piece: 0,
       })
       const boss = await granted(run.runId, { ...BOSS_CHEST, piece: 0 })
