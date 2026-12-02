@@ -1407,7 +1407,7 @@ describe("Run loot — kill coins", () => {
   const PILE_EVERY_KILLS = 10
   // How often the waits below look at the recorded events (answering level-up offers in between).
   const COUNTERS_POLL_MS = 250
-  // Ten grunts from the edge reach the hero and die (about 2.5 s of game time per grunt at 00:00),
+  // Ten grunts from the edge reach the hero and die (feature 041: a grunt dies to one hit in the opening; the wait is set by how fast they arrive),
   // plus the stage's own grunts; at x1 this took about 50 s, so the specs run the game at x2.
   const KILLS_WAIT_MS = 60000
   // The pile rests 1 s (game time) where the tenth grunt died next to the hero, then flies in.

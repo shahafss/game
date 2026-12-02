@@ -710,6 +710,14 @@ describe("chestPieces (feature 037, research R1)", () => {
 // move kept every chest identical (FR-014, SC-005). Line: `#n kind:index sStage fFactor tTime =>
 // drops | gold | diamonds`, where n numbers the seed (`vectorSeed(n)`); a gear drop is
 // `base/rarity/level(option=value,...)`.
+// Feature 041 (research R3, R5): regenerated with the test's own loop, not by hand. The chest slot
+// material chances are fitted to the material budget over the stage's kill weight and chest
+// slots, so they moved when the arrival rate changed (T002: one line, #8 chest:1) and rose about
+// 10% when the first mini-boss moved to 3:00 (T003: fewer mini chests share the budget; six
+// lines). Only drops 2-3 changed, the slots that roll the material chances: four switched material
+// kind, and in three the last slot's draw now falls below the higher material chance, so a gear
+// piece became a Purity Stone (#6 miniChest:2, #12 miniChest:2) or a slot the factor cuts (#16
+// chest:2 at factor 0.3). Drop 1, the gold and the diamonds are unchanged on every line.
 const vectorSeed = (n: number): string =>
   [1, 2, 3, 4]
     .map((k) => (((n + 1) * 0x9e3779b1 + k * 0x85ebca6b) >>> 0).toString(16).padStart(8, "0"))
@@ -733,7 +741,7 @@ const encodeChestRoll = (roll: ChestRoll): string => {
 const ROLL_CHEST_CLAIM_VECTORS = [
   "#0 chest:0 s1 f1 t60000 => reach_ring/common/3 | 327g | 6d",
   "#0 chest:1 s1 f1 t97000 => plate_greaves/common/1 | 599g | 10d",
-  "#0 chest:2 s1 f1 t134000 => leather_boots/common/0 cloth_robe/common/2 enhancement_stone | 795g | 15d",
+  "#0 chest:2 s1 f1 t134000 => leather_boots/common/0 cloth_robe/common/2 scroll_low | 795g | 15d",
   "#0 miniChest:0 s1 f1 t60000 => plate_cuirass/uncommon/0 dex_ring/common/1 | 21g | 0d",
   "#0 miniChest:1 s1 f1 t97000 => leather_boots/common/0 scroll_low | 30g | 0d",
   "#0 miniChest:2 s1 f1 t134000 => dex_vest/common/3 | 32g | 0d",
@@ -772,7 +780,7 @@ const ROLL_CHEST_CLAIM_VECTORS = [
   "#6 chest:2 s44 f1 t200000 => dex_staff/epic/1 | 830g | 15d",
   "#6 miniChest:0 s44 f1 t126000 => cloth_hood/epic/1 | 12g | 0d",
   "#6 miniChest:1 s44 f1 t163000 => plate_helm/uncommon/0 | 17g | 0d",
-  "#6 miniChest:2 s44 f1 t200000 => reach_ring/epic/1 scroll_medium cloth_wraps/rare/0 | 27g | 0d",
+  "#6 miniChest:2 s44 f1 t200000 => reach_ring/epic/1 scroll_medium purity_stone | 27g | 0d",
   "#7 chest:0 s50 f0.3 t137000 => plate_greaves/epic/1(pickupRadiusPct=9) | 303g | 5d",
   "#7 chest:1 s50 f0.3 t174000 => leather_gloves/epic/0 | 570g | 12d",
   "#7 chest:2 s50 f0.3 t211000 => dex_amulet/legendary/4 dex_sword/epic/2 | 822g | 16d",
@@ -780,7 +788,7 @@ const ROLL_CHEST_CLAIM_VECTORS = [
   "#7 miniChest:1 s50 f0.3 t174000 => dex_vest/rare/0 dex_vest/rare/0 | 26g | 0d",
   "#7 miniChest:2 s50 f0.3 t211000 => cloth_wraps/epic/0 | 18g | 0d",
   "#8 chest:0 s1 f0.65 t148000 => leather_cap/common/1 | 360g | 6d",
-  "#8 chest:1 s1 f0.65 t185000 => dex_sword/common/1 enhancement_stone | 600g | 11d",
+  "#8 chest:1 s1 f0.65 t185000 => dex_sword/common/1 scroll_low | 600g | 11d",
   "#8 chest:2 s1 f0.65 t222000 => plate_cuirass/uncommon/1 leather_boots/uncommon/3 dex_vest/common/1 | 814g | 16d",
   "#8 miniChest:0 s1 f0.65 t148000 => dex_vest/uncommon/4 | 32g | 0d",
   "#8 miniChest:1 s1 f0.65 t185000 => cloth_sandals/uncommon/0 plate_cuirass/common/2 | 31g | 1d",
@@ -800,7 +808,7 @@ const ROLL_CHEST_CLAIM_VECTORS = [
   "#11 chest:0 s23 f0.65 t181000 => vitality_amulet/rare/3 leather_gloves/rare/1 | 330g | 6d",
   "#11 chest:1 s23 f0.65 t218000 => vitality_amulet/rare/1 cloth_sandals/common/2 | 575g | 10d",
   "#11 chest:2 s23 f0.65 t255000 => reach_ring/rare/2 plate_greaves/uncommon/1 scroll_low | 832g | 15d",
-  "#11 miniChest:0 s23 f0.65 t181000 => plate_cuirass/rare/0 dex_bow/rare/3 purity_stone | 27g | 0d",
+  "#11 miniChest:0 s23 f0.65 t181000 => plate_cuirass/rare/0 dex_bow/rare/3 enhancement_stone | 27g | 0d",
   "#11 miniChest:1 s23 f0.65 t218000 => fury_amulet/rare/0 | 16g | 0d",
   "#11 miniChest:2 s23 f0.65 t255000 => plate_greaves/rare/1 fury_amulet/rare/1 | 19g | 0d",
   "#12 chest:0 s30 f1 t192000 => reach_ring/epic/2 | 324g | 6d",
@@ -808,7 +816,7 @@ const ROLL_CHEST_CLAIM_VECTORS = [
   "#12 chest:2 s30 f1 t266000 => cloth_sandals/epic/3 dex_staff/epic/2 | 807g | 15d",
   "#12 miniChest:0 s30 f1 t192000 => leather_gloves/common/1 plate_gauntlets/epic/0 | 34g | 1d",
   "#12 miniChest:1 s30 f1 t229000 => fury_amulet/rare/1 | 28g | 0d",
-  "#12 miniChest:2 s30 f1 t266000 => might_ring/rare/1 enhancement_stone plate_cuirass/epic/3 | 29g | 1d",
+  "#12 miniChest:2 s30 f1 t266000 => might_ring/rare/1 enhancement_stone purity_stone | 29g | 1d",
   "#13 chest:0 s38 f0.3 t203000 => dex_staff/uncommon/1 enhancement_stone | 321g | 5d",
   "#13 chest:1 s38 f0.3 t240000 => cloth_sandals/epic/1 | 598g | 11d",
   "#13 chest:2 s38 f0.3 t277000 => plate_cuirass/rare/1 plate_gauntlets/rare/0 | 808g | 15d",
@@ -817,7 +825,7 @@ const ROLL_CHEST_CLAIM_VECTORS = [
   "#13 miniChest:2 s38 f0.3 t277000 => vitality_amulet/rare/3 | 19g | 1d",
   "#14 chest:0 s44 f0.65 t214000 => plate_helm/epic/5 cloth_hood/epic/3 | 330g | 5d",
   "#14 chest:1 s44 f0.65 t251000 => cloth_robe/rare/3(moveSpeedPct=2) leather_cap/epic/1 | 585g | 10d",
-  "#14 chest:2 s44 f0.65 t288000 => cloth_robe/epic/1 plate_cuirass/epic/2 enhancement_stone | 806g | 15d",
+  "#14 chest:2 s44 f0.65 t288000 => cloth_robe/epic/1 plate_cuirass/epic/2 scroll_medium | 806g | 15d",
   "#14 miniChest:0 s44 f0.65 t214000 => vitality_amulet/epic/4 | 33g | 0d",
   "#14 miniChest:1 s44 f0.65 t251000 => plate_greaves/rare/1 scroll_medium dex_ring/rare/1 | 18g | 0d",
   "#14 miniChest:2 s44 f0.65 t288000 => fury_amulet/epic/0 | 30g | 1d",
@@ -829,7 +837,7 @@ const ROLL_CHEST_CLAIM_VECTORS = [
   "#15 miniChest:2 s50 f1 t299000 => leather_gloves/epic/2 | 26g | 1d",
   "#16 chest:0 s1 f0.3 t236000 => dex_sword/common/1 | 322g | 7d",
   "#16 chest:1 s1 f0.3 t273000 => dex_vest/common/2 cloth_hood/common/3 | 595g | 12d",
-  "#16 chest:2 s1 f0.3 t310000 => cloth_hood/common/3 cloth_sandals/uncommon/1 cloth_robe/uncommon/3 | 813g | 16d",
+  "#16 chest:2 s1 f0.3 t310000 => cloth_hood/common/3 cloth_sandals/uncommon/1 | 813g | 16d",
   "#16 miniChest:0 s1 f0.3 t236000 => leather_cap/uncommon/1 | 33g | 1d",
   "#16 miniChest:1 s1 f0.3 t273000 => cloth_hood/common/1 | 25g | 0d",
   "#16 miniChest:2 s1 f0.3 t310000 => leather_boots/common/0 | 28g | 0d",
@@ -982,11 +990,14 @@ describe("hardGearChanceFactor and gearDropChance (feature 026 T009; FR-011, SC-
     }
   })
 
+  // feature 041 T003 (research R5): re-recorded after the first mini-boss moved to 3:00 (0.758,
+  // 0.704, 0.668 and 0.663 before): fewer mini chests leave more of the hard run's 1.5x gear to
+  // the kills, and the higher slot material chances leave fewer gear pieces in each chest
   it("equals research R6 on stages 1, 10, 30 and 50 (within 0.001)", () => {
-    expect(Math.abs(hardGearChanceFactor(1) - 0.758)).toBeLessThan(0.001)
-    expect(Math.abs(hardGearChanceFactor(10) - 0.704)).toBeLessThan(0.001)
-    expect(Math.abs(hardGearChanceFactor(30) - 0.668)).toBeLessThan(0.001)
-    expect(Math.abs(hardGearChanceFactor(50) - 0.663)).toBeLessThan(0.001)
+    expect(Math.abs(hardGearChanceFactor(1) - 0.735)).toBeLessThan(0.001)
+    expect(Math.abs(hardGearChanceFactor(10) - 0.696)).toBeLessThan(0.001)
+    expect(Math.abs(hardGearChanceFactor(30) - 0.659)).toBeLessThan(0.001)
+    expect(Math.abs(hardGearChanceFactor(50) - 0.655)).toBeLessThan(0.001)
   })
 
   it("gives a full hard run 1.5 times a full normal run's expected gear on every stage (SC-005)", () => {

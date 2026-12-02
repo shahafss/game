@@ -11,12 +11,19 @@ import { HERO_GEAR_THEME, listItemBasesBySlot, WEAPON_TYPE_HERO } from "@/data/i
 import { BASIC_ATTACK_CONFIG } from "@/data/basicAttack.config"
 import { computeCharacterStats } from "@/data/characterStats.rules"
 import { computeHeroLevelBonus, getHeroConfig, MAX_HERO_LEVEL } from "@/data/heroes.config"
-import { REGULAR_ARCHETYPES, balanceTier, scaleEnemyStats } from "@/data/enemies.config"
+import {
+  REGULAR_ARCHETYPES,
+  REGULAR_STRENGTH_STEPS,
+  balanceTier,
+  scaleEnemyStats,
+} from "@/data/enemies.config"
+import { spawnRateAt } from "@/data/spawnSchedule.rules"
+import type { Difficulty } from "@/types/stages"
 import type { EnemyArchetype } from "@/data/enemies.config"
 import { applyRunPassives } from "@/data/runStats.rules"
 import { critRollChance } from "@/data/heroCombat.rules"
 import { getSkillDefinitionByKey } from "@/data/skills.catalog"
-import { bossTimesMs } from "@/data/stages.config"
+import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import type { EquipSlot } from "@/types/item"
 
 export const BALANCE_HEROES = ["warrior", "archer", "mage"] as const
@@ -306,7 +313,31 @@ export const hitsToKill = (
     )
   )
 
-/** Mean of the three classes' time to kill: the FR-024 and FR-025 targets apply to this. */
+/** Enemies arriving per second at stage time `stageTimeMs` (feature 041 FR-016): the spawn schedule's rate. */
+export const arrivalRate = (
+  stageNumber: number,
+  difficulty: Difficulty,
+  stageTimeMs: number
+): number => spawnRateAt(stageNumber, difficulty, stageTimeMs)
+
+/**
+ * Enemies the hero kills per second with basic attacks only (feature 041 FR-016, research R6):
+ * attacks per second over the hits the stage's grunt takes at that time. One target per attack
+ * for every class (the Warrior's sweep is not counted), so the model is conservative.
+ */
+export const killCapacity = (
+  heroId: BalanceHeroId,
+  power: HeroPower,
+  stageNumber: number,
+  stageTimeMs: number
+): number =>
+  heroCombatStats(heroId, power).attacksPerSecond /
+  hitsToKill(heroId, power, "grunt", stageNumber, stageTimeMs)
+
+/** The stage times the crowd section lists (FR-017), in seconds. */
+export const CROWD_REPORT_SECONDS: readonly number[] = [30, 60, 120, 180, 360, 540, 720]
+
+/** Mean of the three classes' time to kill: the FR-024 boss-1 window and the FR-025 late-minute check apply to this (the grunt window is gone, feature 041). */
 export const meanTimeToKill = (
   power: HeroPower,
   archetype: EnemyArchetype,
@@ -321,6 +352,76 @@ export const meanTimeToKill = (
 const clock = (minutes: number): string => `${String(minutes).padStart(2, "0")}:00`
 
 const secondsText = (seconds: number): string => seconds.toFixed(2)
+
+const clockOf = (stageTimeMs: number): string => {
+  const totalSeconds = Math.round(stageTimeMs / MS_PER_SECOND)
+  const minutes = Math.floor(totalSeconds / 60)
+  return `${String(minutes).padStart(2, "0")}:${String(totalSeconds % 60).padStart(2, "0")}`
+}
+
+/**
+ * The crowd section of the report (feature 041 FR-017): per class and listed time, the arrival rate
+ * and the kill capacity in enemies a second. Band-geared hero up to 2:00, the reference card
+ * build of the minute from 3:00 (information only: active skills are not modelled).
+ */
+const crowdSection = (stageNumber: number, level: number): string[] => {
+  const lines = [
+    `Crowd, stage ${stageNumber} (normal): enemies a second arriving / killed by basic attacks only.`,
+    ["class".padEnd(10), "time".padStart(7), "arrive".padStart(8), "kill".padStart(8)].join(""),
+  ]
+  for (const heroId of BALANCE_HEROES) {
+    for (const seconds of CROWD_REPORT_SECONDS) {
+      const stageTimeMs = seconds * MS_PER_SECOND
+      // Map the listed time to a card minute instead of casting: a time that is not a card minute
+      // (3, 6, 9, 12) from 3:00 on would have no reference build.
+      const cardMinute = CARD_MINUTES.find((minute) => minute * 60 === seconds)
+      if (seconds >= 180 && cardMinute === undefined) {
+        throw new Error(`CROWD_REPORT_SECONDS: ${seconds} s has no reference card build`)
+      }
+      const power =
+        cardMinute === undefined
+          ? bandGearedPower(stageNumber, level)
+          : cardBuildPower(stageNumber, level, cardMinute)
+      lines.push(
+        [
+          heroId.padEnd(10),
+          clockOf(stageTimeMs).padStart(7),
+          secondsText(arrivalRate(stageNumber, "normal", stageTimeMs)).padStart(8),
+          secondsText(killCapacity(heroId, power, stageNumber, stageTimeMs)).padStart(8),
+        ].join("")
+      )
+    }
+  }
+  return lines
+}
+
+/**
+ * The step section of the report (feature 041 FR-017): for each row of `REGULAR_STRENGTH_STEPS`,
+ * the grunt's HP and damage and the non-crit hits the band-geared hero needs (Warrior / Archer / Mage).
+ */
+const stepSection = (stageNumber: number, geared: HeroPower): string[] => {
+  const lines = [
+    `Steps, stage ${stageNumber}: grunt strength per step, hits of the band-geared hero (W/A/M).`,
+    ["from".padEnd(8), "gruntHP".padStart(10), "damage".padStart(9), "  hits"].join(""),
+  ]
+  const lengthMs = stageLengthMs(stageNumber)
+  for (const step of REGULAR_STRENGTH_STEPS) {
+    const stageTimeMs = Math.round(step.fromFraction * lengthMs)
+    const grunt = scaleEnemyStats("grunt", stageTimeMs, stageNumber)
+    const hits = BALANCE_HEROES.map((heroId) =>
+      hitsToKill(heroId, geared, "grunt", stageNumber, stageTimeMs)
+    ).join("/")
+    lines.push(
+      [
+        clockOf(stageTimeMs).padEnd(8),
+        String(grunt.hp).padStart(10),
+        String(grunt.damage).padStart(9),
+        `  ${hits}`,
+      ].join("")
+    )
+  }
+  return lines
+}
 
 /**
  * The play-test report (FR-023, US4 AS5, SC-004): per stage, every type's HP and mean time to
@@ -385,6 +486,10 @@ export const balanceReport = (
     lines.push(
       `swarmer hits at 00:00 (W/A/M): base ${hitsText(BASE_POWER)}, geared ${hitsText(geared)}`
     )
+    lines.push("")
+    lines.push(...crowdSection(stageNumber, level))
+    lines.push("")
+    lines.push(...stepSection(stageNumber, geared))
     lines.push("")
   }
   return lines.join("\n")

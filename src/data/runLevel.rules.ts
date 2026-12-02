@@ -5,18 +5,32 @@ import { stageTimeline } from "@/data/timeline.rules"
 import type { Difficulty } from "@/types/stages"
 
 // Feature 028 (FR-018, FR-019; research R8): the in-run level curve. Pure, so the director and the
-// tests share the same numbers. The XP needed for a level grows linearly, and the whole curve is
-// scaled by how much XP the run's stage offers, so every stage levels at about the same pace.
+// tests share the same numbers. The whole curve is scaled by how much XP the run's stage offers, so
+// every stage levels at about the same pace.
+//
+// Feature 041 (research R4, FR-011): the curve has two straight parts. Levels 1 to 6 need little
+// XP and grow slowly (6, 14, 22, 30, 38, 46), so the first level-up comes at about 9 s and the run
+// reaches level 6 or 7 by 2:00; from level 7 each level adds RUN_XP_STEP, so the run still ends at
+// about level 20 as before (feature 028's curve was 30 + 15 a level).
 
 /** XP for level 1 -> 2 before the stage scale. */
-export const RUN_XP_BASE = 30
-/** XP each further level adds before the stage scale. */
-export const RUN_XP_STEP = 15
+export const RUN_XP_BASE = 6
+/** XP each level adds before the stage scale, for levels 2 to RUN_XP_EARLY_LEVELS. */
+export const RUN_XP_EARLY_STEP = 8
+/** The last level that uses the early step. */
+export const RUN_XP_EARLY_LEVELS = 6
+/** XP each level adds before the stage scale, from level RUN_XP_EARLY_LEVELS + 1 on. */
+export const RUN_XP_STEP = 27
 
 const MS_PER_SECOND = 1_000
+/** XP needed to leave the last early level (46). */
+const LAST_EARLY_XP = RUN_XP_BASE + RUN_XP_EARLY_STEP * (RUN_XP_EARLY_LEVELS - 1)
 
-/** XP needed to leave `level`, before the stage scale. */
-export const baseXpRequired = (level: number): number => RUN_XP_BASE + RUN_XP_STEP * (level - 1)
+/** XP needed to leave `level`, before the stage scale. Strictly rising. */
+export const baseXpRequired = (level: number): number =>
+  level <= RUN_XP_EARLY_LEVELS
+    ? RUN_XP_BASE + RUN_XP_EARLY_STEP * (level - 1)
+    : LAST_EARLY_XP + RUN_XP_STEP * (level - RUN_XP_EARLY_LEVELS)
 
 /** XP needed to leave `level` with the stage's scale. */
 export const runXpRequired = (level: number, scale: number): number =>

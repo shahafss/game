@@ -18,9 +18,10 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
 import type { PauseReason } from "@/game/systems/PauseReasons"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
-// The run level curve of feature 028: 30 XP for level 1, then +15 per level (scale 1).
-const XP_L1 = 30
-const XP_L2 = 45
+// The run level curve (scale 1). feature 041 T004 (research R4, FR-011): 6 XP for level 1 and 14
+// for level 2 (6 + 8 a level up to level 6); feature 028's curve needed 30 and 45.
+const XP_L1 = 6
+const XP_L2 = 14
 
 /** Picks the first offerable card of the pool every time (pool order: actives, then passives). */
 const FIRST: Rng = () => 0
@@ -198,18 +199,19 @@ describe("LevelUpDirector — XP threshold and scene pause", () => {
     expect(offerSpy).not.toHaveBeenCalled()
   })
 
-  it("uses runXpRequired(level, xpScale): scale 2 needs 60 XP for level 1", () => {
+  // feature 041 T004 (research R4): level 1 needs 6 XP at scale 1, so 12 at scale 2 (was 60)
+  it("uses runXpRequired(level, xpScale): scale 2 needs 12 XP for level 1", () => {
     const { director } = makeDirector({ xpScale: 2 })
     const offerSpy = spyOnBridge("run:levelup-offer")
     const xpSpy = spyOnBridge("run:xp-changed")
 
-    director.addXp(59)
+    director.addXp(11)
     expect(offerSpy).not.toHaveBeenCalled()
     director.addXp(1)
 
     expect(offerSpy).toHaveBeenCalledTimes(1)
-    expect(runXpRequired(1, 2)).toBe(60)
-    expect(xpSpy).toHaveBeenLastCalledWith(expect.objectContaining({ needed: 60, level: 1 }))
+    expect(runXpRequired(1, 2)).toBe(12)
+    expect(xpSpy).toHaveBeenLastCalledWith(expect.objectContaining({ needed: 12, level: 1 }))
   })
 
   it("getCurrentXp() and getCurrentLevel() report correct values after XP add", () => {
@@ -286,7 +288,8 @@ describe("LevelUpDirector — card selection and scene resume", () => {
     expect(director.getCurrentXp()).toBe(0)
   })
 
-  it("allows another level-up after the first is resolved (level 2 needs 45 XP)", () => {
+  // feature 041 T004 (research R4): level 2 needs 14 XP (was 45)
+  it("allows another level-up after the first is resolved (level 2 needs 14 XP)", () => {
     const { director } = makeDirector({ random: FIRST })
     const offerSpy = spyOnBridge("run:levelup-offer")
 
@@ -1318,19 +1321,21 @@ describe("LevelUpDirector — XP carry-over and chained offers (feature 036)", (
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: latestOfferKeys(offerSpy)[0] })
   }
 
-  it("25 of 30 XP plus 10 gives one offer, and 5 XP toward level 3 after the pick (US2 AS1)", () => {
+  // feature 041 T004 (research R4): level 1 needs 6 XP (was 30), so the grants are 5 and 6 (were
+  // 25 and 10); the carried 5 XP stays below level 2's need of 14
+  it("5 of 6 XP plus 6 gives one offer, and 5 XP toward level 3 after the pick (US2 AS1)", () => {
     const { director } = makeDirector({ random: FIRST })
     const offerSpy = spyOnBridge("run:levelup-offer")
     const xpSpy = spyOnBridge("run:xp-changed")
 
-    director.addXp(25)
+    director.addXp(5)
     expect(offerSpy).not.toHaveBeenCalled()
-    director.addXp(10)
+    director.addXp(6)
 
     expect(offerSpy).toHaveBeenCalledTimes(1)
-    expect(director.getCurrentXp()).toBe(35)
+    expect(director.getCurrentXp()).toBe(11)
     // The trigger no longer cuts the XP to the need minus 1.
-    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 35, needed: XP_L1, level: 1 })
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 11, needed: XP_L1, level: 1 })
 
     pickFirstOffered(offerSpy)
 
@@ -1546,18 +1551,20 @@ describe("LevelUpDirector — XP carry-over and chained offers (feature 036)", (
       }
       return spent + director.getCurrentXp()
     }
+    // feature 041 T004 (research R4): the amounts follow the new needs 6, 14, 22, 30, 38, 46 (they
+    // were picked for feature 028's 30, 45, 60, 75, 90); the same five offers and level 6 at the end
     const steps: Array<() => void> = [
-      () => addXp(12),
-      () => addXp(25), // offer (37 of 30)
-      () => addXp(8), // while the offer waits
-      () => pickFirstOffered(offerSpy), // 15 toward level 2
-      () => addXp(200), // offer
+      () => addXp(4),
+      () => addXp(5), // offer (9 of 6)
+      () => addXp(2), // while the offer waits
+      () => pickFirstOffered(offerSpy), // 5 toward level 2
+      () => addXp(60), // offer
       () => pickFirstOffered(offerSpy), // chained offer
       () => addXp(5), // while the chained offer waits
       () => pickFirstOffered(offerSpy), // chained offer
-      () => pickFirstOffered(offerSpy), // 40 toward level 5
+      () => pickFirstOffered(offerSpy), // 4 toward level 5
       () => director.openSkillChest(),
-      () => addXp(60), // while the chest is open: due, no offer yet
+      () => addXp(40), // while the chest is open: due, no offer yet
       () => phaserBridge.emit("cmd:close-skill-chest", {}), // offer
       () => addXp(3),
       () => pickFirstOffered(offerSpy),
@@ -1578,12 +1585,15 @@ describe("LevelUpDirector — XP carry-over and chained offers (feature 036)", (
 // Feature 036 (T006; FR-009, US2 AS4; research R6): a resume keeps the carried XP. The scene
 // calls restoreOffer() only for a saved offer; there is no other restore path.
 describe("LevelUpDirector — resume keeps the carried XP (feature 036)", () => {
+  // feature 041 T004 (research R4): the saved XP is 20 (was 50), above level 2's need of 14 (was
+  // 45), so the carried 6 stays below level 3's need of 22 and no second offer chains
   it("a restored offer with XP above the need comes back, and the pick carries the rest", () => {
     const need = runXpRequired(2, 1)
+    const savedXp = 20
     const { director, scene } = makeDirector({
       initialState: {
         level: 2,
-        xp: 50,
+        xp: savedXp,
         upgrades: [],
         pendingChoiceKeys: ["might", "swift_feet", "fireball"],
       },
@@ -1595,13 +1605,17 @@ describe("LevelUpDirector — resume keeps the carried XP (feature 036)", () => 
 
     expect(offerSpy).toHaveBeenCalledTimes(1)
     expect(director.isWaitingForChoice).toBe(true)
-    expect(director.getCurrentXp()).toBe(50)
+    expect(director.getCurrentXp()).toBe(savedXp)
 
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "might" })
 
     expect(director.getCurrentLevel()).toBe(3)
-    expect(director.getCurrentXp()).toBe(50 - need)
-    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 50 - need, needed: runXpRequired(3, 1), level: 3 })
+    expect(director.getCurrentXp()).toBe(savedXp - need)
+    expect(xpSpy).toHaveBeenLastCalledWith({
+      xp: savedXp - need,
+      needed: runXpRequired(3, 1),
+      level: 3,
+    })
     expect(offerSpy).toHaveBeenCalledTimes(1)
     expect(scene.scene.resume).toHaveBeenCalledTimes(1)
   })

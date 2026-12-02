@@ -820,13 +820,15 @@ describe("POST /runs/:runId/end", () => {
       expect(state.inventory).toHaveLength(before.inventory.length)
     })
 
+    // feature 041 T003 (research R5, FR-015): the first mini-boss is at 3:00, so its chest is
+    // claimed at 180,000 ms (60,000 before)
     it("totals a mini-boss chest with the others in the result", async () => {
       const run = await startRun()
       onTime(300_000)
       const mini = await claimChest(run.runId, {
         kind: "miniChest",
         index: 0,
-        stageTimeMs: 60_000,
+        stageTimeMs: 180_000,
       })
 
       const { result } = await ended(run.runId, {

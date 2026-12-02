@@ -87,7 +87,9 @@ export const balanceTier = (stageNumber: number): BalanceTier => {
  * feature 026) jumps in power at each balance-tier entry, so HP grows per tier and steps up at
  * each tier entry. Fitted by a search over the time-to-kill model
  * (`combatBalance.rules.ts`) so that hero kills the stage's grunt at 00:00 in 2.5 s +- 20% on every
- * stage. Feature 014's single 1.0372 per stage is gone.
+ * stage. Feature 014's single 1.0372 per stage is gone. Feature 041 (research R2): this is the
+ * stage's start strength; regular enemies take a step factor on top (`REGULAR_STRENGTH_STEPS`), and
+ * the 2.5 s target is replaced by the one-hit opening (spec FR-003).
  */
 export const BAND_HP_GROWTH: Readonly<Record<BalanceTier, number>> = {
   common: 1.0835,
@@ -195,7 +197,9 @@ export interface EnemyArchetypeStats {
  * 50%). Rounded per archetype below. Re-fit by feature 031 (24.08 to 19.45) after the class set
  * bonus was removed: the band-geared hero is weaker without it, so the grunt window (2.0 to 3.0 s)
  * and the boss-1 window hold again. 19.38 to 19.45 tie on the grunt midpoint (all give grunt HP
- * 233); 19.45 is the highest tied value, which keeps boss 1 closest to today.
+ * 233); 19.45 is the highest tied value, which keeps boss 1 closest to today. Feature 041
+ * (research R2): regular enemies spawn with this HP times their strength step (0.08 in the
+ * opening), so the 2.5 s grunt above is the stage's start strength, not the spawned grunt.
  */
 export const ENEMY_HP_MULTIPLIER = 19.45
 
@@ -237,10 +241,12 @@ export const ENEMY_ARCHETYPE_STATS: Record<EnemyArchetype, EnemyArchetypeStats> 
 }
 
 /**
- * HP and damage rise by this factor over the whole stage, on every stage (FR-007). Feature 016
- * T023 raised it from 1.15 ** 9 (3.518) to 6.9 (about 1.24 ** 9), the smallest 0.01-step
- * value for which the reference card build never makes 06:00, 09:00 or 12:00 easier than 03:00
- * on any stage (FR-025, FR-026). Stage time 0 is unaffected (the rise is raised to the stage fraction), so FR-024 does not move.
+ * The boss's and the elite's HP and damage rise by this factor over the whole stage, on every
+ * stage (FR-007). Feature 016 T023 raised it from 1.15 ** 9 (3.518) to 6.9 (about 1.24 ** 9), the
+ * smallest 0.01-step value for which the reference card build never makes 06:00, 09:00 or 12:00
+ * easier than 03:00 on any stage (FR-025, FR-026). Stage time 0 is unaffected (the rise is raised
+ * to the stage fraction). Feature 041 (research R2): it drives bosses and elites only; regular
+ * enemies rise in steps (`REGULAR_STRENGTH_STEPS`).
  */
 export const TIME_HP_DAMAGE_RISE = 6.9
 /** Speed rises by this factor over the whole stage. */
@@ -261,10 +267,63 @@ export const goldTimeScale = (stageNumber: number, stageTimeMs: number): number 
   Math.pow(TIME_GOLD_RISE, stageFraction(stageNumber, stageTimeMs))
 
 /**
- * Stat_New = Stat_Base x rise^f x stage scale, where f is the share of the stage that has passed
- * (0..1), HP uses the band rule (`stageHpScale`) and damage 1.06^(stage-1) (feature 014, FR-013). Speed is
- * softer: 1.05^9 over the stage x min(1.2, 1 + 0.005 (stage-1)), so enemies do not become
- * impossible to kite (feature 013, research R2). At stage time 0 this is the start strength.
+ * Feature 041 (research R2, data-model "Strength step"): one row of the regular enemies' strength
+ * table. From `fromFraction` of the stage length on, a regular enemy spawns with `hp` and `damage`
+ * times the stage's start strength.
+ */
+export interface StrengthStep {
+  /** Share of the stage length at which the step starts (inclusive), 0 to 1. */
+  fromFraction: number
+  /** Factor on the stage's start HP (`base.hp x stageHpScale`). */
+  hp: number
+  /** Factor on the stage's start damage (`base.damage x stageDamageScale`). */
+  damage: number
+}
+
+/**
+ * Feature 041 (research R2; FR-001 to FR-010): regular-enemy HP and damage change only at these
+ * stage times (2:00, 5:00, 7:30, 10:00 and 12:30 of a 15-minute stage) and stay constant between
+ * them. The opening's 0.08 HP makes every opening enemy die to one basic attack of the hero geared
+ * for the stage; damage keeps today's start value there (FR-004). The last row ends within 10% of
+ * today's 15:00 strength (FR-007). "Regular" here means every archetype except `boss` and `elite`,
+ * so it includes `splitterCopy`, unlike the `RegularArchetype` type; the boss and the elite keep
+ * the smooth `TIME_HP_DAMAGE_RISE`. Sorted by `fromFraction`, the first row at 0.
+ */
+export const REGULAR_STRENGTH_STEPS: readonly StrengthStep[] = Object.freeze([
+  Object.freeze({ fromFraction: 0, hp: 0.08, damage: 1 }),
+  Object.freeze({ fromFraction: 2 / 15, hp: 0.6, damage: 1.3 }),
+  Object.freeze({ fromFraction: 1 / 3, hp: 1.5, damage: 1.9 }),
+  Object.freeze({ fromFraction: 1 / 2, hp: 2.6, damage: 2.7 }),
+  Object.freeze({ fromFraction: 2 / 3, hp: 3.8, damage: 3.9 }),
+  Object.freeze({ fromFraction: 5 / 6, hp: 6.5, damage: 6.5 }),
+])
+
+/**
+ * The strength step of stage time `stageTimeMs`: the last row whose start time,
+ * `Math.round(fromFraction x stageLengthMs)`, is at or before it, compared in whole ms (119,999 ms
+ * is the first row, 120,000 ms the second). Below 0 it is the first row; at and past the stage
+ * length the last. Returns the shared frozen row, so per-spawn callers allocate nothing.
+ */
+export const regularStrengthAt = (stageNumber: number, stageTimeMs: number): StrengthStep => {
+  const lengthMs = stageLengthMs(stageNumber)
+  let current = REGULAR_STRENGTH_STEPS[0]
+  for (let index = 1; index < REGULAR_STRENGTH_STEPS.length; index++) {
+    const step = REGULAR_STRENGTH_STEPS[index]
+    if (Math.round(step.fromFraction * lengthMs) <= stageTimeMs) current = step
+  }
+  return current
+}
+
+/**
+ * The strength of an enemy that spawns at stage time `stageTimeMs`. HP uses the band rule
+ * (`stageHpScale`) and damage 1.06^(stage-1) (feature 014, FR-013) as the stage's start strength:
+ * - regular enemies (feature 041, research R2): Stat_New = Stat_Base x step factor x stage scale,
+ *   the step of `regularStrengthAt`; HP is at least 1;
+ * - the boss and the elite: Stat_New = Stat_Base x TIME_HP_DAMAGE_RISE^f x stage scale, where f is
+ *   the share of the stage that has passed (0..1), with `BOSS_HP_FACTOR` and `ELITE_BOSS_HP_SHARE`.
+ * Speed rises smoothly for every type and is softer: 1.05^9 over the stage x min(1.2, 1 + 0.005
+ * (stage-1)), so enemies do not become impossible to kite (feature 013, research R2). XP and gold
+ * are the type's base values.
  */
 export const scaleEnemyStats = (
   archetype: EnemyArchetype,
@@ -273,21 +332,26 @@ export const scaleEnemyStats = (
 ): EnemyArchetypeStats => {
   const base = ENEMY_ARCHETYPE_STATS[archetype]
   const fraction = stageFraction(stageNumber, stageTimeMs)
-  const timeAndStageHp = Math.pow(TIME_HP_DAMAGE_RISE, fraction) * stageHpScale(stageNumber)
-  const damageScale = Math.pow(TIME_HP_DAMAGE_RISE, fraction) * stageDamageScale(stageNumber)
   const speedScale = Math.pow(TIME_SPEED_RISE, fraction) * stageSpeedMultiplier(stageNumber)
-  // The boss HP is rounded once, here; the elite takes its share of that same value (T034).
-  const bossHp = Math.round(ENEMY_ARCHETYPE_STATS.boss.hp * timeAndStageHp * BOSS_HP_FACTOR)
-  const hp =
-    archetype === "boss"
-      ? bossHp
-      : archetype === "elite"
-        ? Math.round(ELITE_BOSS_HP_SHARE * bossHp)
-        : Math.round(base.hp * timeAndStageHp)
+  const moveSpeed = Math.round(base.moveSpeed * speedScale)
+  if (archetype === "boss" || archetype === "elite") {
+    const timeAndStageHp = Math.pow(TIME_HP_DAMAGE_RISE, fraction) * stageHpScale(stageNumber)
+    const damageScale = Math.pow(TIME_HP_DAMAGE_RISE, fraction) * stageDamageScale(stageNumber)
+    // The boss HP is rounded once, here; the elite takes its share of that same value (T034).
+    const bossHp = Math.round(ENEMY_ARCHETYPE_STATS.boss.hp * timeAndStageHp * BOSS_HP_FACTOR)
+    return {
+      hp: archetype === "boss" ? bossHp : Math.round(ELITE_BOSS_HP_SHARE * bossHp),
+      damage: Math.round(base.damage * damageScale),
+      moveSpeed,
+      xpValue: base.xpValue,
+      goldValue: base.goldValue,
+    }
+  }
+  const step = regularStrengthAt(stageNumber, stageTimeMs)
   return {
-    hp,
-    damage: Math.round(base.damage * damageScale),
-    moveSpeed: Math.round(base.moveSpeed * speedScale),
+    hp: Math.max(1, Math.round(base.hp * step.hp * stageHpScale(stageNumber))),
+    damage: Math.round(base.damage * step.damage * stageDamageScale(stageNumber)),
+    moveSpeed,
     xpValue: base.xpValue,
     goldValue: base.goldValue,
   }

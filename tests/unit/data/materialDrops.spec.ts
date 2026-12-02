@@ -372,27 +372,31 @@ describe("materialDropScales and materialDropChance", () => {
     expect(Math.abs(impliedScale / hardLowFactorKills.scroll - 1)).toBeGreaterThan(0.01)
   })
 
+  // feature 041 T003 (research R5): re-recorded after the first mini-boss moved to 3:00 (0.0165,
+  // 0.0193, 0.116, 0.135 and 0.616 before): fewer mini chests share the material budget, so the
+  // chest scale (and the per-kill scale on normal) rises 3-8%, and the first mini chest opens at
+  // 3:00 instead of 1:00 (stage 1) or 0:40 (stage 50), later on the time rise
   it("fits the research R5 spot values (within 2%)", () => {
     const near = (actual: number, expected: number): void => {
       expect(Math.abs(actual / expected - 1)).toBeLessThan(0.02)
     }
     // the scroll chance per mini chest = 0.38 x the slot chance
     const stage1Minis = stageTimeline(1, "normal").filter((event) => event.kind === "miniBoss")
-    near(0.38 * chestSlotMaterialChances("mini", 1, stage1Minis[0].startMs).scroll, 0.0165)
+    near(0.38 * chestSlotMaterialChances("mini", 1, stage1Minis[0].startMs).scroll, 0.0182)
     near(
       0.38 *
         chestSlotMaterialChances("mini", 1, stage1Minis[stage1Minis.length - 1].startMs).scroll,
-      0.0193
+      0.0206
     )
     const stage50Minis = stageTimeline(50, "normal").filter((event) => event.kind === "miniBoss")
-    near(0.38 * chestSlotMaterialChances("mini", 50, stage50Minis[0].startMs).scroll, 0.116)
+    near(0.38 * chestSlotMaterialChances("mini", 50, stage50Minis[0].startMs).scroll, 0.124)
     near(
       0.38 *
         chestSlotMaterialChances("mini", 50, stage50Minis[stage50Minis.length - 1].startMs).scroll,
-      0.135
+      0.141
     )
     const slot = chestSlotMaterialChances("boss", 50, bossTimesMs(50)[2])
-    near(slot.scroll + slot.stone + slot.purity, 0.616)
+    near(slot.scroll + slot.stone + slot.purity, 0.643)
   })
 
   it("orders scroll > stone > purity in every slot", () => {
