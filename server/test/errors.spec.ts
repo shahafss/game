@@ -149,6 +149,7 @@ describe("HTTP plumbing", () => {
     "ITEM_NOT_FOUND",
     "NODE_LOCKED",
     "STAGE_LOCKED",
+    "HARD_LOCKED", // feature 042
     "MAX_LEVEL",
     "INVALID_ACTION",
     // Feature 011 T005: without an entry in the filter's code list these would come out as INTERNAL.

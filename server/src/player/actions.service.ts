@@ -14,6 +14,7 @@ import { ROLL_SOURCE } from "./roll-source"
 import type { RollSource } from "./roll-source"
 import { applyEquip, applyUnequip, canHeroEquip } from "@/data/equipment.rules"
 import type { HeroEquipment } from "@/data/equipment.rules"
+import { isHardUnlocked } from "@/data/hardLock.rules"
 import { getHeroConfig, heroLevelFromXp } from "@/data/heroes.config"
 import { scrollMaterialFor } from "@/data/materials.rules"
 import { availablePassivePoints, canRankUpNode } from "@/data/passiveSkills.rules"
@@ -122,7 +123,7 @@ export class ActionsService {
       case "selectStage":
         return this.selectStage(tx, state, action.stageId)
       case "selectDifficulty":
-        return this.selectDifficulty(tx, state.accountId, action.difficulty)
+        return this.selectDifficulty(tx, state, action.difficulty)
       case "rankUpSkillNode":
         return this.rankUpSkillNode(tx, state, requestId, action.heroId, action.nodeId)
       case "upgradeItem":
@@ -234,23 +235,35 @@ export class ActionsService {
     if (!state.unlockedStages.includes(stage.id)) {
       return apiError(409, "STAGE_LOCKED", "The stage is locked.")
     }
+    // Feature 042 (FR-003, contract C4): a stored Hard stays only on a stage won on Normal; on any
+    // other stage the same write moves it back to Normal.
+    const dropsHard =
+      state.selectedDifficulty === "hard" && !isHardUnlocked(state.normalWonStages, stage.id)
     await tx
       .update(playerStates)
-      .set({ selectedStageId: stage.id })
+      .set({
+        selectedStageId: stage.id,
+        ...(dropsHard ? { selectedDifficulty: "normal" as const } : {}),
+      })
       .where(eq(playerStates.accountId, state.accountId))
     return { kind: "ok" }
   }
 
   private async selectDifficulty(
     tx: Database,
-    accountId: string,
+    state: StateRow,
     difficulty: string
   ): Promise<ActionResultDto> {
     if (!isDifficulty(difficulty)) return apiError(400, "INVALID_ACTION", "Unknown difficulty.")
+    // Feature 042 (FR-001, contract C4): Hard is choosable only on a selected stage won on Normal.
+    // Normal is always accepted.
+    if (difficulty === "hard" && !isHardUnlocked(state.normalWonStages, state.selectedStageId)) {
+      return apiError(409, "HARD_LOCKED", "Win this stage on Normal first.")
+    }
     await tx
       .update(playerStates)
       .set({ selectedDifficulty: difficulty })
-      .where(eq(playerStates.accountId, accountId))
+      .where(eq(playerStates.accountId, state.accountId))
     return { kind: "ok" }
   }
 

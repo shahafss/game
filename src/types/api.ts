@@ -108,6 +108,7 @@ export type ApiErrorCode =
   /** the node, or one above it, sits on a fork side the hero gave up (feature 014) */
   | "NODE_FORK_LOCKED"
   | "STAGE_LOCKED"
+  | "HARD_LOCKED"
   | "MAX_LEVEL"
   /** well-formed, but names something that does not exist in the game data */
   | "INVALID_ACTION"
@@ -191,6 +192,8 @@ export interface PlayerStateDto {
   selectedStageId: StageId
   selectedDifficulty: Difficulty
   unlockedStages: StageId[]
+  /** Stages won on Normal, only ever added to, `[]` for a new account; feature 042. */
+  normalWonStages: StageId[]
   /** heroId -> XP, derived level, derived passive points and highest cleared stage */
   heroProgression: Record<string, HeroProgressionDto>
   /** heroId -> nodeId -> rank (1 to the node's max rank; a missing node is rank 0) */
@@ -372,6 +375,8 @@ export interface DevGrantRequest {
     dropOptions?: ItemOption[]
   }[]
   unlockStages?: StageId[]
+  /** Stages to record as won on Normal (they are unlocked too); feature 042. */
+  winStagesOnNormal?: StageId[]
 }
 
 /** `POST /dev/runs/:runId/claim-debug-item` */

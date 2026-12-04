@@ -93,12 +93,87 @@ Cypress.Commands.add(
 
 /**
  * Select a hero in the lobby carousel. The carousel renders every hero three times (loop
- * illusion), so `hero-card-<id>` matches 3 buttons; click the first visible one and wait until
- * the copy at the centre reports aria-pressed="true".
+ * illusion), so `hero-card-<id>` matches 3 buttons; take the copy that overlaps the carousel the most and wait until
+ * the copy at the centre reports aria-pressed="true". Side cards are half hidden (feature 042),
+ * so the middle of a side card sits on the carousel's clipping edge: click the middle of the part
+ * of the card that is inside the carousel instead. The centre card needs no click.
  */
 Cypress.Commands.add("selectHero", (heroId: string) => {
   const cardSelector = `[data-testid="hero-card-${heroId}"]`
-  cy.get(`${cardSelector}:visible`).first().click()
+  // Cypress's :visible rejects a card clipped by the overflow-hidden carousel viewport, so the copy
+  // is chosen by geometry: the one whose box overlaps the carousel the most.
+  // A tap while the strip is still sliding (e.g. right after another selectHero) is ignored by the
+  // carousel, so first wait until the strip has stopped moving for several frames.
+  cy.get('[data-component="carousel-strip"]').then(($strip) => {
+    const strip = $strip[0]
+    const appWindow = strip.ownerDocument.defaultView
+    if (!appWindow) throw new Error("carousel strip has no window")
+    return new Cypress.Promise<void>((resolve, reject) => {
+      const startedAt = appWindow.performance.now()
+      let lastLeft = Number.NaN
+      let stillFrames = 0
+      const onFrame = () => {
+        const left = strip.getBoundingClientRect().left
+        stillFrames = left === lastLeft ? stillFrames + 1 : 0
+        lastLeft = left
+        if (stillFrames >= 3) {
+          resolve()
+        } else if (appWindow.performance.now() - startedAt > 2000) {
+          reject(new Error("selectHero: the hero carousel strip kept moving for 2 s"))
+        } else {
+          appWindow.requestAnimationFrame(onFrame)
+        }
+      }
+      appWindow.requestAnimationFrame(onFrame)
+    })
+  })
+  cy.get(cardSelector).then(($cards) => {
+    const carousel = $cards[0].closest('[data-component="hero-select-carousel"]')
+    if (!carousel) throw new Error("hero card is outside the hero carousel")
+    const carouselBox = carousel.getBoundingClientRect()
+    const overlapOf = (box: DOMRect) => {
+      const left = Math.max(box.left, carouselBox.left)
+      const right = Math.min(box.right, carouselBox.right)
+      const top = Math.max(box.top, carouselBox.top)
+      const bottom = Math.min(box.bottom, carouselBox.bottom)
+      return {
+        left,
+        right,
+        top,
+        bottom,
+        area: Math.max(0, right - left) * Math.max(0, bottom - top),
+      }
+    }
+    let bestCard: HTMLElement | null = null
+    let bestOverlap = { left: 0, right: 0, top: 0, bottom: 0, area: 0 }
+    $cards.each((_index, card) => {
+      const overlap = overlapOf(card.getBoundingClientRect())
+      if (overlap.area > bestOverlap.area) {
+        bestCard = card
+        bestOverlap = overlap
+      }
+    })
+    if (bestCard === null) throw new Error(`no ${heroId} hero card overlaps the carousel`)
+    const card: HTMLElement = bestCard
+    if (card.getAttribute("aria-pressed") === "true") return
+    const cardBox = card.getBoundingClientRect()
+    // scrollBehavior false: Cypress must not scroll the half-hidden card into view, which would
+    // leave the overflow-hidden carousel viewport scrolled sideways. force true: the actionability
+    // check treats the clipped card as hidden; the coordinates are inside its visible part.
+    const clickX = (bestOverlap.left + bestOverlap.right) / 2
+    const clickY = (bestOverlap.top + bestOverlap.bottom) / 2
+    // force skips Cypress's cover check, so check it here: the point must hit the card itself.
+    const hit = card.ownerDocument.elementFromPoint(clickX, clickY)
+    if (!hit || !card.contains(hit)) {
+      throw new Error(
+        `selectHero: the click point of hero card ${heroId} is covered by another element`
+      )
+    }
+    cy.wrap(card).click(clickX - cardBox.left, clickY - cardBox.top, {
+      scrollBehavior: false,
+      force: true,
+    })
+  })
   cy.get(`${cardSelector}[aria-pressed="true"]`).should("have.length", 1)
 })
 
@@ -290,7 +365,9 @@ type SpawnLootKind = "gear" | "chest" | "stone" | "purity" | "scroll"
 
 /** True when a collection event holds a scroll of any rank (feature 012). */
 const holdsScroll = (materials: Partial<Record<string, number>> | undefined): boolean =>
-  Object.entries(materials ?? {}).some(([material, count]) => material.startsWith("scroll_") && (count ?? 0) > 0)
+  Object.entries(materials ?? {}).some(
+    ([material, count]) => material.startsWith("scroll_") && (count ?? 0) > 0
+  )
 
 /** The material a `stone` or `purity` drop holds, as saved in the snapshot. */
 const STONE_MATERIALS = { stone: "enhancementStone", purity: "purityStone" } as const

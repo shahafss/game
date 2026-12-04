@@ -710,7 +710,7 @@ describe("player-state schema invariants (feature 007)", () => {
     })
   })
 
-  describe("migration replay (features 012, 014, 015, 035 and 037)", () => {
+  describe("migration replay (features 012, 014, 015, 035, 037 and 042)", () => {
     const drizzleDirectory = join(__dirname, "..", "drizzle")
     // Database dumps taken right before 0004 and right before 0006, with no player data yet.
     let before0004: Blob
@@ -910,6 +910,65 @@ describe("player-state schema invariants (feature 007)", () => {
         await client.close()
       }
       // Five migrations replayed in one test: room on a loaded machine, like the hook above.
+    }, 30_000)
+
+    // Feature 042 T002 (research R3): the Normal-wins column starts empty on every row and the
+    // stored Hard selections go back to Normal, with a version bump so an open client accepts them.
+    it("0013 adds an empty Normal-wins list and resets stored Hard selections to Normal", async () => {
+      const client = await loadDump(before0008)
+      try {
+        for (const prefix of ["0008", "0009", "0010", "0011", "0012"]) {
+          await applyMigration(client, prefix)
+        }
+        const insertPlayer = async (difficulty: string): Promise<string> => {
+          const account = await client.query<{ id: string }>(
+            `INSERT INTO accounts (kind, created_at) VALUES ('guest', '${NOW}') RETURNING id`
+          )
+          const id = account.rows[0].id
+          await client.exec(
+            `INSERT INTO player_states (account_id, gold, diamonds, selected_hero_id,
+               selected_stage_id, selected_difficulty, unlocked_stages, hero_progression,
+               skill_tree, version, updated_at)
+             VALUES ('${id}', 0, 0, 'warrior', 'stage_1', '${difficulty}', '["stage_1"]'::jsonb,
+               '{}'::jsonb, '{}'::jsonb, 5, '${NOW}')`
+          )
+          return id
+        }
+        const onHard = await insertPlayer("hard")
+        const onNormal = await insertPlayer("normal")
+
+        await applyMigration(client, "0013")
+
+        const rows = await client.query<{
+          account_id: string
+          normal_won_stages: unknown
+          selected_difficulty: string
+          version: number
+        }>(
+          `SELECT account_id, normal_won_stages, selected_difficulty, version FROM player_states`
+        )
+        const byAccount = new Map(rows.rows.map((row) => [row.account_id, row]))
+        expect(byAccount.get(onHard)).toMatchObject({
+          normal_won_stages: [],
+          selected_difficulty: "normal",
+          version: 6,
+        })
+        expect(byAccount.get(onNormal)).toMatchObject({
+          normal_won_stages: [],
+          selected_difficulty: "normal",
+          version: 5,
+        })
+        const column = await client.query<{ is_nullable: string; column_default: string | null }>(
+          `SELECT is_nullable, column_default FROM information_schema.columns
+           WHERE table_name = 'player_states' AND column_name = 'normal_won_stages'`
+        )
+        expect(column.rows).toHaveLength(1)
+        expect(column.rows[0].is_nullable).toBe("NO")
+        expect(column.rows[0].column_default).not.toBeNull()
+      } finally {
+        await client.close()
+      }
+      // Six migrations replayed in one test: room on a loaded machine, like the hook above.
     }, 30_000)
 
     it("writes off old balances with one materials_reset entry and starts materials empty", async () => {

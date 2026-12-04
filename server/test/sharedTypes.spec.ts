@@ -1,5 +1,5 @@
 import { describe, expectTypeOf, it } from "vitest"
-import type { ItemId } from "@/types/ids"
+import type { ItemId, StageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
 import type { BestStageTimes } from "@/types/stages"
 import type {
@@ -40,6 +40,8 @@ describe("shared client types", () => {
     expectTypeOf<RunResultDto>().not.toHaveProperty("survivedWaves")
     // Feature 035: the per-stage best times replace the single best time.
     expectTypeOf<PlayerStateDto>().toHaveProperty("bestStageTimes").toEqualTypeOf<BestStageTimes>()
+    // Feature 042: the Normal-wins list.
+    expectTypeOf<PlayerStateDto>().toHaveProperty("normalWonStages").toEqualTypeOf<StageId[]>()
     expectTypeOf<PlayerStateDto>().not.toHaveProperty("bestStageTimeMs")
     expectTypeOf<PlayerStateDto>().not.toHaveProperty("highestWave")
   })

@@ -11,6 +11,7 @@ import type {
   PlayerStateDto,
   StartRunResponse,
 } from "../../src/types/api"
+import type { StageId } from "../../src/types/ids"
 import { getBridge } from "../support/bridge"
 import { apiRequest } from "../support/server"
 import type { EmailAccountSession } from "../support/server"
@@ -19,6 +20,9 @@ const DEVICE_KEY_A = "00000000-0000-4000-8000-0000000000a1"
 const DEVICE_KEY_B = "00000000-0000-4000-8000-0000000000b2"
 const NO_START_WAIT_MS = 1000
 const CONFLICT_STATUS = 409
+// Feature 042 (FR-001, research R10): Hard is selectable only on a stage won on Normal, so the
+// tests that select Hard grant a Normal win on the selected stage first.
+const FIRST_STAGE_ID = "stage_1" as StageId
 
 /** The refused-action response: 409 RUN_ACTIVE, with the run on another device. */
 const expectRunActive = (response: Cypress.Response<unknown>, runId: string): void => {
@@ -54,7 +58,11 @@ describe("Multi-device — one account on two devices", () => {
       const sessionA = sessions.a as EmailAccountSession
       const sessionB = sessions.b as EmailAccountSession
       cy.devGrant(
-        { gold: 250, items: [{ baseId: "dex_sword", rarity: "common" }] },
+        {
+          gold: 250,
+          items: [{ baseId: "dex_sword", rarity: "common" }],
+          winStagesOnNormal: [FIRST_STAGE_ID],
+        },
         {
           session: sessionA,
           deviceKey: DEVICE_KEY_A,
@@ -93,7 +101,7 @@ describe("Multi-device — one account on two devices", () => {
       const sessionA = sessions.a as EmailAccountSession
       const sessionB = sessions.b as EmailAccountSession
       cy.devGrant(
-        { items: [{ baseId: "dex_sword", rarity: "common" }] },
+        { items: [{ baseId: "dex_sword", rarity: "common" }], winStagesOnNormal: [FIRST_STAGE_ID] },
         {
           session: sessionA,
           deviceKey: DEVICE_KEY_A,

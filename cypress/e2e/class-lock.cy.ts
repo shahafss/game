@@ -106,7 +106,7 @@ describe("Class-locked equipment", () => {
     cy.get('[data-testid="class-set-row"]').should("not.exist")
 
     // The Mage can wear the hood.
-    cy.contains("nav button", "Home").click()
+    cy.get('[data-testid="tab-battle"]').click()
     cy.selectHero("mage")
     openCharacter()
     cy.get('[data-component="inventory-tiles"][data-pending="false"]').should("exist")

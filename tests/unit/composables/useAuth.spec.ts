@@ -2350,6 +2350,7 @@ describe("useAuth game state on account change", () => {
       selectedStageId: toStageId("stage_1"),
       selectedDifficulty: "normal",
       unlockedStages: [toStageId("stage_1")],
+      normalWonStages: [],
       heroProgression: {},
       skillTree: {},
       inventory: [],

@@ -578,7 +578,7 @@ All screens, dialogs and notices in briefs 06 and 07 are rebuilt, with these cha
   | Restart has no busy state; the Resume dialog's buttons have none | Add busy states |
   | Surrender has no confirmation | Ask once |
   | Two currency bars on the Blacksmith tab | One |
-  | The Frontier chip is never highlighted | Highlight it when the frontier stage is shown |
+  | The Frontier chip is never highlighted | Moot: the jump chips are gone (feature 042 Revision 1) |
   | Scroll odds use the selected stage, not the one being viewed | Use the viewed stage |
   | Jewelry glow differs between the picker and the tiles | Same glow |
   | A max-level item's anvil shows "Success: 0%" | Show "Max level" |

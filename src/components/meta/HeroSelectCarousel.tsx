@@ -7,6 +7,12 @@ import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { HERO_CONFIGS, heroLevelProgress } from "@/data/heroes.config"
 import type { EquipSlot } from "@/types/item"
 import type { ItemId } from "@/types/ids"
+import {
+  HERO_CARD_BORDER_REM,
+  HERO_PORTRAIT_REM,
+  HERO_SLOT_FRACTION,
+  HERO_SLOT_GUTTER_REM,
+} from "@/components/meta/heroCardLayout"
 import { colors, radius, spacing, transition } from "@/styles/tokens"
 
 // A hero without any equipment entry yet
@@ -14,6 +20,10 @@ const EMPTY_EQUIPMENT: Partial<Record<EquipSlot, ItemId>> = {}
 
 const N = HERO_CONFIGS.length
 const TOTAL = N * 3
+
+// A swipe moves one hero when it travels at least 2.5 rem (40 px) sideways, more than it travels
+// up or down (feature 042, FR-014).
+const SWIPE_MIN_TRAVEL_PX = 40
 
 // ─── Per-hero theme data ──────────────────────────────────────────────────────
 
@@ -112,9 +122,14 @@ export const HeroSelectCarousel = defineComponent({
     const withTransition = ref(true)
     const stripRef = ref<HTMLElement | null>(null)
 
-    // translateX as % of strip's own width (300% of container)
-    // Derivation: center index i → translateX = (1 - i) / TOTAL * 100%
-    const translatePct = computed(() => `${((1 - currentIndex.value) / TOTAL) * 100}%`)
+    // translateX as % of the strip's own width (TOTAL × HERO_SLOT_FRACTION of the container).
+    // Derivation: with slot fraction f and centre index i the centre card's middle must sit at the
+    // container's middle: translateX = (0.5 - (i + 0.5) * f) / (TOTAL * f) * 100%
+    // (feature 042, research R4; at f = 1/3 this is the old (1 - i) / TOTAL).
+    const translatePct = computed(
+      () =>
+        `${((0.5 - (currentIndex.value + 0.5) * HERO_SLOT_FRACTION) / (TOTAL * HERO_SLOT_FRACTION)) * 100}%`
+    )
 
     // Moves the strip to the shown hero (the server's hero, or the browsed one while view-only)
     // with the normal transition. Does nothing when the strip is already on it (no transition
@@ -202,6 +217,32 @@ export const HeroSelectCarousel = defineComponent({
       }
     )
 
+    // Horizontal swipe on the viewport (feature 042, FR-014): the pointer's start is kept until it
+    // lifts. A left swipe shows the next hero, a right swipe the previous one, through the same
+    // goToIndex as a tap. A tap (travel under the threshold) is left to the card's click; after a
+    // swipe the card's click is ignored by goToIndex while the strip is moving.
+    let swipeStart: { x: number; y: number } | null = null
+
+    function onViewportPointerdown(event: PointerEvent): void {
+      // Only the first finger or the left mouse button starts a swipe.
+      if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return
+      swipeStart = { x: event.clientX, y: event.clientY }
+    }
+
+    function onViewportPointerup(event: PointerEvent): void {
+      const start = swipeStart
+      swipeStart = null
+      if (start === null) return
+      const travelX = event.clientX - start.x
+      const travelY = event.clientY - start.y
+      if (Math.abs(travelX) < SWIPE_MIN_TRAVEL_PX || Math.abs(travelX) <= Math.abs(travelY)) return
+      void goToIndex(currentIndex.value + (travelX < 0 ? 1 : -1))
+    }
+
+    function onViewportPointercancel(): void {
+      swipeStart = null
+    }
+
     function onStripTransitionEnd(e: TransitionEvent): void {
       // Ignore bubbled events from child transitions (scale/opacity on cards)
       if (e.target !== e.currentTarget) return
@@ -244,6 +285,9 @@ export const HeroSelectCarousel = defineComponent({
           class={viewportStyle}
           data-component="hero-select-carousel"
           data-pending={actions.isPending("hero")}
+          onPointerdown={onViewportPointerdown}
+          onPointerup={onViewportPointerup}
+          onPointercancel={onViewportPointercancel}
         >
           <div
             ref={stripRef}
@@ -339,29 +383,33 @@ export const HeroSelectCarousel = defineComponent({
 // ─── Styles ───────────────────────────────────────────────────────────────────
 
 // Outer clip + positioning context.
-// 1.5rem vertical padding gives the tight center glow (~1.125rem max spread) room to breathe.
+// 1rem vertical padding keeps the whole lobby on one phone screen (feature 042, research R4
+// fallback 1). The centre card's outer halo blurs 1.125rem, so the clip trims its outermost
+// 0.125rem; the tighter part of the glow fits.
+// pan-y: vertical drags still scroll the page, horizontal ones are the swipe.
 const viewportStyle = css({
   position: "relative",
   overflow: "hidden",
   width: "100%",
-  padding: "1.5rem 0",
+  padding: "1rem 0",
   boxSizing: "border-box",
+  touchAction: "pan-y",
 })
 
-// 300% wide → 9 items × (1/3 container) each
+// TOTAL items × HERO_SLOT_FRACTION of the container each
 const stripStyle = css({
   display: "flex",
-  width: "300%",
+  width: `${TOTAL * HERO_SLOT_FRACTION * 100}%`,
   willChange: "transform",
 })
 
-// Each slot = 1/9 of strip = 1/3 of container
+// Each slot = 1/TOTAL of the strip = HERO_SLOT_FRACTION of the container
 const itemSlotStyle = css({
-  width: "calc(100% / 9)",
+  width: `calc(100% / ${TOTAL})`,
   flexShrink: 0,
   display: "flex",
   alignItems: "stretch",
-  padding: `0 ${spacing.xs}`,
+  padding: `0 ${HERO_SLOT_GUTTER_REM}rem`,
   boxSizing: "border-box",
 })
 
@@ -375,7 +423,7 @@ const cardStyle = (theme: HeroTheme, isCenter: boolean, freeze: boolean) =>
     flexDirection: "column",
     padding: 0,
     borderRadius: radius.lg,
-    border: `0.1rem solid ${isCenter ? theme.borderActive : theme.borderIdle}`,
+    border: `${HERO_CARD_BORDER_REM}rem solid ${isCenter ? theme.borderActive : theme.borderIdle}`,
     background: "transparent",
     cursor: isCenter ? "default" : "pointer",
     overflow: "hidden",
@@ -392,7 +440,7 @@ const cardStyle = (theme: HeroTheme, isCenter: boolean, freeze: boolean) =>
 const portraitStyle = (gradient: string) =>
   css({
     position: "relative",
-    height: "4.5rem",
+    height: `${HERO_PORTRAIT_REM}rem`,
     background: gradient,
     display: "flex",
     alignItems: "center",

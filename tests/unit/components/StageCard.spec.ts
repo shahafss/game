@@ -172,3 +172,125 @@ describe("StageCard stage time", () => {
     expect(mountWithBest(432_000, false).text()).not.toContain("Best:")
   })
 })
+
+// Feature 042 (contract U2): the Hard button of a card whose stage is not won on Normal.
+describe("StageCard Hard lock", () => {
+  const mountWith = (props: Record<string, unknown>): VueWrapper => {
+    mountedWrapper = mount(StageCard, {
+      props: { stage: STAGES[0], unlocked: true, selectedDifficulty: "normal", ...props },
+    })
+    return mountedWrapper
+  }
+
+  it("locks Hard by default: aria-disabled, lock icon, hint, and a tap emits nothing", async () => {
+    const wrapper = mountWith({})
+    const hardButton = wrapper.get('[data-testid="difficulty-hard"]')
+
+    expect(hardButton.attributes("aria-disabled")).toBe("true")
+    expect(hardButton.attributes("data-locked")).toBe("true")
+    expect(hardButton.text()).toContain("🔒")
+    expect(wrapper.get('[data-testid="hard-locked-hint"]').text()).toBe("Win on Normal first")
+
+    await hardButton.trigger("click")
+    expect(wrapper.emitted("difficulty")).toBeUndefined()
+  })
+
+  it("opens Hard when hardUnlocked: no hint, no lock mark, a tap emits hard", async () => {
+    const wrapper = mountWith({ hardUnlocked: true })
+    const hardButton = wrapper.get('[data-testid="difficulty-hard"]')
+
+    expect(hardButton.attributes("data-locked")).toBeUndefined()
+    expect(hardButton.text()).toContain("💀")
+    expect(wrapper.find('[data-testid="hard-locked-hint"]').exists()).toBe(false)
+
+    await hardButton.trigger("click")
+    expect(wrapper.emitted("difficulty")).toEqual([["hard"]])
+  })
+
+  it("shows Normal pressed, not Hard, when Hard is passed as selected but locked", () => {
+    const wrapper = mountWith({ selectedDifficulty: "hard", hardUnlocked: false })
+
+    expect(wrapper.get('[data-testid="difficulty-normal"]').attributes("aria-pressed")).toBe("true")
+    expect(wrapper.get('[data-testid="difficulty-hard"]').attributes("aria-pressed")).toBe("false")
+  })
+
+  it("shows Hard pressed when Hard is selected and open", () => {
+    const wrapper = mountWith({ selectedDifficulty: "hard", hardUnlocked: true })
+
+    expect(wrapper.get('[data-testid="difficulty-hard"]').attributes("aria-pressed")).toBe("true")
+    expect(wrapper.get('[data-testid="difficulty-normal"]').attributes("aria-pressed")).toBe(
+      "false"
+    )
+  })
+
+  it("always lets Normal through", async () => {
+    const wrapper = mountWith({})
+
+    await wrapper.get('[data-testid="difficulty-normal"]').trigger("click")
+
+    expect(wrapper.emitted("difficulty")).toEqual([["normal"]])
+  })
+})
+
+// Feature 042 (contract U2, research R5): the card in the picker has no difficulty row; the lobby
+// card opens the picker.
+describe("StageCard picker and lobby modes", () => {
+  const mountWith = (props: Record<string, unknown>): VueWrapper => {
+    mountedWrapper = mount(StageCard, {
+      props: { stage: STAGES[0], unlocked: true, selectedDifficulty: "normal", ...props },
+    })
+    return mountedWrapper
+  }
+
+  it("shows the difficulty row by default and no row with showDifficulty false", () => {
+    expect(mountWith({}).find('[data-testid="difficulty-normal"]').exists()).toBe(true)
+    mountedWrapper?.unmount()
+
+    const wrapper = mountWith({ showDifficulty: false })
+    expect(wrapper.find('[data-testid="difficulty-normal"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="difficulty-hard"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hard-locked-hint"]').exists()).toBe(false)
+  })
+
+  it("is not a button and has no hint by default", async () => {
+    const wrapper = mountWith({})
+
+    expect(wrapper.get('[data-testid="stage-card-stage_1"]').attributes("role")).toBeUndefined()
+    expect(wrapper.find('[data-testid="stage-change-hint"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="stage-card-stage_1"]').trigger("click")
+    expect(wrapper.emitted("open")).toBeUndefined()
+  })
+
+  it("when openable: role button, focusable, hint, and emits open on click, Enter and Space", async () => {
+    const wrapper = mountWith({ openable: true })
+    const root = wrapper.get('[data-testid="stage-card-stage_1"]')
+
+    expect(root.attributes("role")).toBe("button")
+    expect(root.attributes("tabindex")).toBe("0")
+    expect(wrapper.get('[data-testid="stage-change-hint"]').text()).toContain("Change stage")
+
+    await root.trigger("click")
+    await root.trigger("keydown", { key: "Enter" })
+    await root.trigger("keydown", { key: " " })
+    await root.trigger("keydown", { key: "a" })
+    expect(wrapper.emitted("open")).toHaveLength(3)
+  })
+
+  it("a difficulty click never opens the picker", async () => {
+    const wrapper = mountWith({ openable: true, hardUnlocked: true })
+
+    await wrapper.get('[data-testid="difficulty-hard"]').trigger("click")
+    await wrapper.get('[data-testid="difficulty-normal"]').trigger("click")
+
+    expect(wrapper.emitted("open")).toBeUndefined()
+    expect(wrapper.emitted("difficulty")).toEqual([["hard"], ["normal"]])
+  })
+
+  it("a locked Hard click does not open the picker either", async () => {
+    const wrapper = mountWith({ openable: true })
+
+    await wrapper.get('[data-testid="difficulty-hard"]').trigger("click")
+
+    expect(wrapper.emitted("open")).toBeUndefined()
+  })
+})

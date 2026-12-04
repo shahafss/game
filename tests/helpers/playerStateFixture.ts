@@ -46,6 +46,7 @@ export const buildPlayerStateDto = (overrides: PlayerStateOverrides = {}): Playe
     selectedStageId: DEFAULT_STAGE_ID,
     selectedDifficulty: DEFAULT_DIFFICULTY,
     unlockedStages: [DEFAULT_STAGE_ID],
+    normalWonStages: [],
     heroProgression: heroProgression ?? derivedProgression,
     skillTree: {},
     inventory: [],

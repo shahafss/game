@@ -1144,3 +1144,55 @@ describe("options when an item moves between heroes", () => {
     expect(state.inventory[0].level).toBe(3)
   })
 })
+
+// ─── Normal wins (feature 042) ───────────────────────────────────────────────
+
+describe("normalWonStages (feature 042)", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("the blank state has no Normal win", () => {
+    expect(useGameState().state.normalWonStages).toEqual([])
+  })
+
+  it("applyServerState fills and replaces the list", () => {
+    seedPlayerState({ normalWonStages: [toStageId("stage_1")] })
+    expect(useGameState().state.normalWonStages).toEqual(["stage_1"])
+
+    seedPlayerState({ normalWonStages: [toStageId("stage_1"), toStageId("stage_2")] })
+    expect(useGameState().state.normalWonStages).toEqual(["stage_1", "stage_2"])
+  })
+
+  it("an answer without the field (a server from before the feature) gives an empty list", () => {
+    const dto = buildPlayerStateDto({ normalWonStages: [toStageId("stage_1")] })
+    const { normalWonStages: omitted, ...older } = dto
+    void omitted
+
+    applyServerState({ ...older, version: dto.version + 1 } as typeof dto)
+
+    expect(useGameState().state.normalWonStages).toEqual([])
+  })
+
+  it("the same list again notifies nobody", async () => {
+    const dto = seedPlayerState({ normalWonStages: [toStageId("stage_1")] })
+    const listener = vi.fn()
+    const unsubscribe = subscribe(listener)
+    await nextTick()
+    listener.mockClear()
+
+    applyServerState({ ...structuredClone(dto), version: dto.version + 1 })
+    await nextTick()
+
+    expect(listener).not.toHaveBeenCalled()
+    unsubscribe()
+  })
+
+  it("clearState empties it", () => {
+    seedPlayerState({ normalWonStages: [toStageId("stage_1")] })
+
+    clearState()
+
+    expect(useGameState().state.normalWonStages).toEqual([])
+  })
+})

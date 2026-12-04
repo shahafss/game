@@ -245,7 +245,7 @@ describe("Gear slots", () => {
     // The first run:stats-changed is emitted in RunScene.beginRun() before run:started, so the
     // listener must exist before the click.
     let firstRunStats: Promise<RunStatsPayload>
-    cy.contains("nav button", "Home").click()
+    cy.get('[data-testid="tab-battle"]').click()
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.window().then((win) => {
       firstRunStats = new Promise((resolve) => {

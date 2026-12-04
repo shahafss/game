@@ -33,7 +33,6 @@ const MIN_SURRENDER_XP = HERO_XP_FOR_ONE_MINUTE
 type HpChangedPayload = BridgeEventMap["run:hp-changed"]
 type RunEndedPayload = BridgeEventMap["run:ended"]
 
-
 /** A level 4 Mage: 100 base HP + 3 * 2 level HP (the Mage has no archetype HP bonus). */
 const LEVEL_FOUR_MAGE_MAX_HP = 106
 const BASE_MAX_HP = 100
@@ -57,7 +56,7 @@ const openSkills = (): void => {
 }
 
 const openHome = (): void => {
-  cy.contains("nav button", "Home").click()
+  cy.get('[data-testid="tab-battle"]').click()
   cy.get('[data-testid="home-root"]').should("be.visible")
 }
 
@@ -67,7 +66,11 @@ const selectNode = (nodeId: string): void => {
 }
 
 const expectRank = (nodeId: string, expectedRank: number): void => {
-  cy.get(`[data-testid="skill-node-${nodeId}"]`).should("have.attr", "data-rank", String(expectedRank))
+  cy.get(`[data-testid="skill-node-${nodeId}"]`).should(
+    "have.attr",
+    "data-rank",
+    String(expectedRank)
+  )
 }
 
 /** Buys one rank of the selected node; a prompt to confirm a fork choice must not appear. */

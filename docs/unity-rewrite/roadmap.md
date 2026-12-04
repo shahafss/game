@@ -155,7 +155,7 @@ builds each screen.
 |---|---|---|---|---|
 | F24b | Lobby rules port | The rules the lobby shows, with golden vectors: stats with their four contributions, item scaling and options, item power, the hero XP table and `xpFactor`, material and XP percentages per stage, scroll odds, upgrade and enhancement previews, equip checks, passive-tree checks. | F3, F24 | **#12** (crit shown capped), **#15** (one unit for attack speed and crit damage) |
 | F28 | Lobby shell | The layer order, tab bar and side rail, navigation and back handling, notice scopes, toasts, the run-elsewhere banner, the guest reminder, hero environment backgrounds, hero themes as data. | F24 | |
-| F29 | Home | The hero carousel with lobby portraits, the stage carousel and jump bar, the stage card, the start flow and its error lines. **S1** (best time per stage) is built in this repo first. | F28, F24b | **#15** (each stage card shows its own best time) |
+| F29 | Home | The hero carousel with lobby portraits, the stage carousel (no jump chips), the stage card, the start flow and its error lines. **S1** (best time per stage) is built in this repo first. | F28, F24b | **#15** (each stage card shows its own best time) |
 | F30a | Character: hero and gear | The paper doll, the animated lobby rig in a RenderTexture, item art and glow, the slot picker, equip, unequip and transfer. | F28, F10, F24b | |
 | F30b | Character: stats and inventory | The stats panel, the inventory grid, item and material tooltips with comparison. | F30a | **#15** (stat units) |
 | F31 | Blacksmith | Upgrade, dismantle, enhance, reset, the anvil views, banners, previews; DEV grant buttons in development builds. | F30b | **#15** (no raw ids in banners) |

@@ -41,12 +41,3 @@ export interface StageClockState {
   /** 0..3, real kills only; a dev jump does not raise it. */
   bossesKilled: number
 }
-
-/** One chip of the stage jump bar: a block of ten stages (feature 013, FR-018). */
-export interface StageBlock {
-  /** For example "11–20". */
-  label: string
-  firstStageId: StageId
-  /** False when every stage of the block is locked (the chip is dimmed, still tappable). */
-  hasUnlocked: boolean
-}
