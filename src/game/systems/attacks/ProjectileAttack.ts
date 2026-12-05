@@ -136,6 +136,8 @@ export class ProjectileAttack implements AttackStrategy {
     const rangeSq = stats.range * stats.range
     const shape = BOW_SHAPES[ctx.cardLevel() - 1]
 
+    // Feature 043 (FR-019, research R7): only targets inside the camera's visible view, read once
+    // per attack. The volley lock-ons reuse these targets at the release, unchanged.
     const targets = this.volleyTargets
     const targetCount = nearestTargetsInto(
       targets,
@@ -144,7 +146,8 @@ export class ProjectileAttack implements AttackStrategy {
       enemies.all,
       bosses?.allBosses ?? NO_BOSSES,
       rangeSq,
-      Math.min(shape.arrows, MAX_BOW_ARROWS)
+      Math.min(shape.arrows, MAX_BOW_ARROWS),
+      ctx.scene.cameras.main.worldView
     )
     if (targetCount === 0) return false
 

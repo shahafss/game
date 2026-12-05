@@ -1,5 +1,6 @@
 import type { StageConfig } from "@/types/stages"
 import { toStageId } from "@/types/ids"
+import { DEFAULT_HEAL_SCHEDULE } from "@/data/healing.config"
 import type { LookId } from "@/types/stageLooks"
 
 // Feature 013 (research R1, FR-001..FR-003): 50 stages generated from five themes. A stage opens
@@ -94,6 +95,7 @@ const buildStage = (stageNumber: number): StageConfig => {
     description: theme.description,
     stageLengthMs: stageLengthMs(stageNumber),
     lookId: theme.lookId,
+    healSchedule: DEFAULT_HEAL_SCHEDULE,
   }
 }
 

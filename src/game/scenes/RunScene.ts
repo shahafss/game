@@ -42,6 +42,7 @@ import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { SkillChestSystem } from "@/game/systems/SkillChestSystem"
+import { HealPickupSystem } from "@/game/systems/HealPickupSystem"
 import { HitEffects } from "@/game/systems/HitEffects"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
@@ -62,10 +63,11 @@ import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
 import { stageXpScale } from "@/data/runLevel.rules"
 import { runBasicCardKey, swordSlashPoolSizes } from "@/data/basicAttackCards.config"
 import type { Rng } from "@/data/rng"
-import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
+import { SKILL_CHEST_BOSS_PHASES } from "@/data/skillChest.config"
+import { BOSS_COUNT, STAGES, stageNumberOf } from "@/data/stages.config"
 import { FALLBACK_LOOK, resolveStageLook } from "@/data/stageLayout.rules"
 import { ARENA_RADIUS_PX, bossSpawnPoint } from "@/data/arena.rules"
-import { pushOutOfObstacles } from "@/data/obstacleCollision.rules"
+import { obstacleOverlapsCircle, pushOutOfObstacles } from "@/data/obstacleCollision.rules"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type { MidRunSnapshot, EnemySnapshot, LootCollectedCallback } from "@/types/save"
 import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
@@ -142,6 +144,8 @@ interface RunSceneData {
  * played then, and every run restarts the scene with its own seed.
  */
 
+/** Feature 043: how far above the hero centre the green heal number starts. */
+const HEAL_NUMBER_LIFT_PX = 20
 const WORLD_MIN = WORLD_MIN_PX
 const WORLD_MAX = WORLD_MAX_PX
 const WORLD_SIZE = WORLD_SIZE_PX
@@ -245,6 +249,8 @@ export class RunScene extends Phaser.Scene {
   private levelUpDir!: LevelUpDirector
   /** The boss skill chests on the ground (feature 028); built after the director. */
   private skillChests!: SkillChestSystem
+  /** The meat and elixir pickups on the ground (feature 043); built after the kill coins. */
+  private healPickups!: HealPickupSystem
   /** Why the scene is paused: player, level-up offer, lost connection (research R9). */
   private pauseReasons!: PauseReasons
   private bossDir!: BossDirector
@@ -641,6 +647,8 @@ export class RunScene extends Phaser.Scene {
       this.onKillCoinCollected(amount)
     )
 
+    this.healPickups = this.createHealPickups(runSeed)
+
     this.arena = new ArenaSystem(this, {
       worldMin: WORLD_MIN,
       worldMax: WORLD_MAX,
@@ -805,6 +813,7 @@ export class RunScene extends Phaser.Scene {
           gearDrops: this.gearDrops,
           bossDir: this.bossDir,
           skillChest: this.skillChests,
+          healPickups: this.healPickups,
         },
         {
           runSeed: this.chestRollSeed,
@@ -813,6 +822,9 @@ export class RunScene extends Phaser.Scene {
           goldBonus: this.goldBonus,
         }
       )
+
+      // Feature 043 (research R3): the heal cursor is rebuilt from the saved stage time.
+      this.healPickups.setCursorFromStageTime(resume.stageTimeMs)
 
       // The skills were rebuilt from the saved upgrades in create(); their cooldowns come back now,
       // before the first ring event and the first save (feature 038, FR-008, FR-009).
@@ -943,7 +955,8 @@ export class RunScene extends Phaser.Scene {
       return
     }
     // The boss entry is missing or unusable: start the fight's boss again rather than leave the
-    // clock paused with nothing to kill.
+    // clock paused with nothing to kill. Feature 043 (FR-024): inside the visible view; before the
+    // first render the view has no size and the rule stands in a phone view on the hero.
     const heroPosition = this.player.getWorldPosition()
     bossSpawnPoint(
       heroPosition.x,
@@ -951,6 +964,7 @@ export class RunScene extends Phaser.Scene {
       this.arena.centreX,
       this.arena.centreY,
       ARENA_RADIUS_PX,
+      this.cameras.main.worldView,
       this.bossPoint
     )
     this.bossDir.spawnBoss(phase.bossIndex, this.bossPoint.x, this.bossPoint.y)
@@ -1067,6 +1081,7 @@ export class RunScene extends Phaser.Scene {
       gearDrops: this.gearDrops,
       bossDir: this.bossDir,
       skillChests: this.skillChests,
+      healPickups: this.healPickups,
       ledger: this.ledger,
       runRandom: this.runRandom,
       specialSkills: this.specialSkills,
@@ -1172,6 +1187,8 @@ export class RunScene extends Phaser.Scene {
         if (this.stageDir.phase === "bossFight") return
         if (!Number.isFinite(event.stageTimeMs)) return
         this.stageDir.jumpTo(event.stageTimeMs)
+        // The director floors and clamps the target: pass the time it actually jumped to.
+        this.healPickups.jumpTo(this.stageDir.stageTimeMs)
       })
       this.unsubs.push(unsubDebugJumpToTime)
 
@@ -1381,10 +1398,27 @@ export class RunScene extends Phaser.Scene {
     this.gearDrops.update(effectiveDelta)
     // Main update only: never in the victory-collect or dying loops (a chest opens a screen).
     this.skillChests.update()
+    // Feature 043: a pickup is eaten in every frame that runs, boss fights included (this loop does
+    // not run while paused, at a level-up offer or in the victory collect).
+    this.healPickups.updateTouch(playerPos.x, playerPos.y, this.player)
+    // Revision 3 (FR-032): the edge arrows of the pickups outside the view, after the touch step so an
+    // eaten pickup has none.
+    this.healPickups.updateArrows(
+      this.cameras.main.worldView,
+      playerPos.x,
+      playerPos.y,
+      this.cameras.main.width,
+      this.cameras.main.height
+    )
     this.groundTooltip?.update()
     this.bossDir.update(effectiveDelta)
     this.arena.constrain(this.player, this.bossDir.allBosses)
     this.stageDir.update(effectiveDelta)
+    // Feature 043 (research R3): right after the stage director moved the clock and before any
+    // heartbeat save, because the resume cursor is rebuilt from the saved stage time. Not in a boss fight.
+    if (this.stageDir.phase === "playing") {
+      this.healPickups.updateSchedule(this.stageDir.stageTimeMs, playerPos.x, playerPos.y)
+    }
     this.stageLook?.update(effectiveDelta)
 
     if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= simDelta
@@ -1913,6 +1947,12 @@ export class RunScene extends Phaser.Scene {
     // first and second drop a skill chest next to the loot chest (FR-020).
     const bossIndex = this.stageDir.bossIndex as 1 | 2 | 3
     this.skillChests.dropForBoss(bossIndex, x, y)
+    // Feature 043 (FR-007): the same two bosses also drop an elixir, beside the chest and never under
+    // the hero; the system pushes it out of obstacles as the skill chest is.
+    if (SKILL_CHEST_BOSS_PHASES.includes(bossIndex)) {
+      const heroPosition = this.player.getWorldPosition()
+      this.healPickups.dropElixir(x, y, heroPosition.x, heroPosition.y)
+    }
     // Spawn XP gems at the boss's death position
     this.xpSystem.spawnGem(x, y, xp)
     // Feature 037 Revision 2 (FR-021): a boss drops the purse and its own gold as one pile.
@@ -1926,7 +1966,8 @@ export class RunScene extends Phaser.Scene {
 
   /**
    * The clock reached a boss time: every regular enemy vanishes with no reward and no kill, the
-   * arena closes around the hero and the boss appears inside it (FR-011).
+   * arena closes around the hero and the boss appears inside it (FR-011) and inside the visible
+   * view (feature 043, FR-024).
    */
   private handleBossStart(bossIndex: 1 | 2 | 3): void {
     this.enemies.vanishAll()
@@ -1936,12 +1977,14 @@ export class RunScene extends Phaser.Scene {
     this.abilities.clear()
     const heroPosition = this.player.getWorldPosition()
     this.arena.close(heroPosition.x, heroPosition.y)
+    // Feature 043 (FR-024): the boss starts inside the visible view.
     bossSpawnPoint(
       heroPosition.x,
       heroPosition.y,
       this.arena.centreX,
       this.arena.centreY,
       ARENA_RADIUS_PX,
+      this.cameras.main.worldView,
       this.bossPoint
     )
     this.bossDir.setStageTime(this.stageDir.stageTimeMs)
@@ -1967,6 +2010,8 @@ export class RunScene extends Phaser.Scene {
     this.activeSkills.clear()
     // A skill chest still on the ground is dropped with the run (it carries no server claim).
     this.skillChests.clear()
+    // Feature 043 (FR-016): healing on the ground is not pulled in at the victory; it goes.
+    this.healPickups.clear()
     // Clears the active skill: tears down an open blink so timeScale returns to 1, and stops a Storm in flight
     // (feature 027; safe to call again, shutdown() destroys it).
     this.specialSkills.clear()
@@ -2035,6 +2080,7 @@ export class RunScene extends Phaser.Scene {
     this.specialSkills.clear()
     this.activeSkills.clear()
     this.skillChests.clear()
+    this.healPickups.clear()
 
     if (died) {
       // The scene stays running until the result screen (039 FR-013: at least DEATH_SCREEN_DELAY_MS
@@ -2480,6 +2526,47 @@ export class RunScene extends Phaser.Scene {
     }
   }
 
+  // ─── Healing pickups (feature 043) ────────────────────────────────────────
+
+  /**
+   * Builds the healing pickups with the stage's schedule. The placement avoids every obstacle of the
+   * stage (the active flag ignored), the props and the objects on the ground; a heal shows the HP
+   * event at once and a green number over the hero.
+   */
+  private createHealPickups(runSeed: string): HealPickupSystem {
+    const obstacles = this.stageLook?.obstacles ?? null
+    const overlapsObstacle = (x: number, y: number, radius: number): boolean => {
+      if (obstacles === null) return false
+      for (let index = 0; index < obstacles.count; index++) {
+        if (obstacleOverlapsCircle(obstacles, index, x, y, radius)) return true
+      }
+      return false
+    }
+    return new HealPickupSystem({
+      scene: this,
+      schedule: STAGES[this.stageNumber - 1].healSchedule,
+      runSeed,
+      worldMin: WORLD_MIN,
+      worldMax: WORLD_MAX,
+      propBoxes: this.stageLook?.propBoxes ?? new Float32Array(0),
+      overlapsObstacle,
+      collectObjects: (out) => {
+        let count = this.bossDir.writeChestPoints(out, 0)
+        count = this.skillChests.writeChestPoints(out, count)
+        count = this.gearDrops.writeDropPoints(out, count)
+        return this.killCoins.writePilePoints(out, count)
+      },
+      onHealed: (amount) => {
+        this.emitHpNow()
+        this.damageNumbers.spawnHeal(
+          this.player.container.x,
+          this.player.container.y - HEAL_NUMBER_LIFT_PX,
+          amount
+        )
+      },
+    })
+  }
+
   // ─── Obstacles (feature 021) ──────────────────────────────────────────────
 
   /**
@@ -2497,6 +2584,7 @@ export class RunScene extends Phaser.Scene {
     this.bossDir.setObstacles(field)
     this.gearDrops.setObstacles(field)
     this.skillChests.setObstacles(field)
+    this.healPickups.setObstacles(field)
     const onObstaclesReturned = (): void => this.pushLootOutOfObstacles()
     this.arena.setObstacleLink(this.stageLook?.arenaLink ?? null, onObstaclesReturned)
     if (field === null) return
@@ -2510,6 +2598,7 @@ export class RunScene extends Phaser.Scene {
       this.bossDir?.setObstacles(null)
       this.gearDrops?.setObstacles(null)
       this.skillChests?.setObstacles(null)
+      this.healPickups?.setObstacles(null)
       this.arena?.setObstacleLink(null, onObstaclesReturned)
     })
   }
@@ -2524,6 +2613,7 @@ export class RunScene extends Phaser.Scene {
     this.bossDir.resolveObstacles()
     this.gearDrops.resolveObstacles()
     this.skillChests.resolveObstacles()
+    this.healPickups.resolveObstacles()
   }
 
   /**
@@ -2622,6 +2712,7 @@ export class RunScene extends Phaser.Scene {
     this.projectiles?.releaseAll()
     this.activeSkills?.clear()
     this.skillChests?.clear()
+    this.healPickups?.clear()
     this.xpSystem?.releaseAll()
     this.killCoins?.releaseAll()
     this.bossDir?.releaseAll()

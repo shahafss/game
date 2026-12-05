@@ -7,6 +7,9 @@ import {
   createEnemyStub,
   createEnemyPoolStub,
   createProjectilePoolStub,
+  PHONE_VIEW_AT_ORIGIN,
+  setStubWorldView,
+  WIDE_STUB_VIEW,
 } from "tests/helpers/phaserStub"
 import type { AttackContext, LightningEffects } from "@/game/systems/attacks/AttackStrategy"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
@@ -96,6 +99,9 @@ describe("HitscanLightning execute return value (feature 036)", () => {
   it("returns false, with no random draw and no animation, when no target is in range", () => {
     const random = vi.fn(() => 0.5)
     const { ctx, player } = makeContext([createTargetStub(900, 0)], random)
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
 
     expect(new HitscanLightning().execute(ctx)).toBe(false)
 
@@ -267,6 +273,9 @@ describe("HitscanLightning visuals", () => {
       heroAt: { x: 500, y: 0 },
       lightning,
     })
+    // Feature 043, research R7: targets are chosen only inside the visible view, and the camera
+    // follows the hero, so the stub view (800 x 600) is centred on the hero here, not the origin
+    setStubWorldView(ctx.scene, { left: 100, top: -300, right: 900, bottom: 300 })
 
     new HitscanLightning().execute(ctx)
 
@@ -686,7 +695,11 @@ describe("HitscanLightning crit rolls (feature 036)", () => {
   it("draws nothing when no target is in range", () => {
     const { random, draws } = scriptedRandom([0.1])
 
-    const { onDamageDealt } = strike(random, [createTargetStub(5000, 0)])
+    const { ctx, onDamageDealt } = buildContext(random, [createTargetStub(5000, 0)], 1)
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
+    new HitscanLightning().execute(ctx)
 
     expect(draws).toHaveLength(0)
     expect(onDamageDealt).not.toHaveBeenCalled()
@@ -826,6 +839,9 @@ describe("HitscanLightning Chain Lightning levels (feature 040)", () => {
     const second = createTargetStub(440, 0)
     const tooFar = createTargetStub(440, 360)
     const { ctx } = buildContext({ level: 3, enemies: [first, second, tooFar] })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so a desktop view
+    // (1920 x 1080) holds all three and the bounce reach alone decides, as the test intends
+    setStubWorldView(ctx.scene, { left: -960, top: -540, right: 960, bottom: 540 })
 
     new HitscanLightning().execute(ctx)
 
@@ -866,6 +882,9 @@ describe("HitscanLightning Chain Lightning levels (feature 040)", () => {
     const boss = createTargetStub(300, 0)
     const farEnemy = createTargetStub(-450, 0)
     const { ctx } = buildContext({ level: 4, enemies: [...close, farEnemy], bosses: [boss] })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the enemy at -450 and the distance from the hero alone decides, as intended
+    setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
 
     new HitscanLightning().execute(ctx)
 
@@ -879,6 +898,9 @@ describe("HitscanLightning Chain Lightning levels (feature 040)", () => {
     const outOfRange = createTargetStub(900, 0)
     const lightning = stubLightning()
     const { ctx } = buildContext({ level: 5, enemies: [inRange, outOfRange], lightning })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
 
     expect(new HitscanLightning().execute(ctx)).toBe(true)
 
@@ -893,6 +915,9 @@ describe("HitscanLightning Chain Lightning levels (feature 040)", () => {
       enemies: [createTargetStub(900, 0)],
       bosses: [createTargetStub(0, 800)],
     })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
 
     expect(new HitscanLightning().execute(ctx)).toBe(false)
     expect(player.playAttack).not.toHaveBeenCalled()
@@ -1092,5 +1117,82 @@ describe("HitscanLightning Chain Lightning levels (feature 040)", () => {
     expect(lightning.playHalo).toHaveBeenCalledTimes(CASTS * 12)
     expect(members.boltStartTargets).toBe(boltStartTargets)
     expect(members.hitSet).toBe(hitSet)
+  })
+})
+
+// Feature 043 T009 (FR-019, SC-007, research R7): the first bolt, every later bolt and every bounce
+// choose only inside the camera's visible view; the range and the bounce reach are unchanged.
+describe("HitscanLightning and the visible view (feature 043)", () => {
+  const buildPhoneContext = (level: number, enemies: ReturnType<typeof createTargetStub>[]) => {
+    const scene = createSceneStub()
+    setStubWorldView(scene, PHONE_VIEW_AT_ORIGIN)
+    const player = { ...createPlayerStub(), container: { x: 0, y: 0 } }
+    const ctx: AttackContext = {
+      scene: scene as unknown as Phaser.Scene,
+      player: player as unknown as Player,
+      enemies: createEnemyPoolStub(enemies) as unknown as EnemyPool,
+      projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
+      stats,
+      cardLevel: () => level,
+      random: makeTestRng("combat"),
+      onEnemyKilled: vi.fn(),
+      onBossKilled: vi.fn(),
+      onDamageDealt: vi.fn(),
+    }
+    return ctx
+  }
+
+  it("does not strike an enemy 300 px to the side on a phone even though it is in range", () => {
+    const offView = createTargetStub(300, 0)
+    const ctx = buildPhoneContext(1, [offView])
+
+    expect(new HitscanLightning().execute(ctx)).toBe(false)
+    expect(offView.applyDamage).not.toHaveBeenCalled()
+  })
+
+  it("strikes it once it is 20 px inside the view", () => {
+    const inView = createTargetStub(175, 0)
+    const ctx = buildPhoneContext(1, [inView])
+
+    expect(new HitscanLightning().execute(ctx)).toBe(true)
+    expect(inView.applyDamage).toHaveBeenCalledTimes(1)
+  })
+
+  it("passes over a nearer off-view enemy for the first bolt", () => {
+    const nearOffView = createTargetStub(-210, 0)
+    const inView = createTargetStub(0, 300)
+    const ctx = buildPhoneContext(1, [nearOffView, inView])
+
+    new HitscanLightning().execute(ctx)
+
+    expect(nearOffView.applyDamage).not.toHaveBeenCalled()
+    expect(inView.applyDamage).toHaveBeenCalledTimes(1)
+  })
+
+  it("bounces only to an in-view enemy, not to a nearer one off the view (acceptance 3)", () => {
+    // Both are within the bounce reach (0.7 x 500 = 350) of the first enemy hit
+    const first = createTargetStub(0, 100)
+    const offView = createTargetStub(230, 100)
+    const inView = createTargetStub(0, -200)
+    const ctx = buildPhoneContext(2, [first, offView, inView])
+
+    new HitscanLightning().execute(ctx)
+
+    expect(first.applyDamage).toHaveBeenCalledTimes(1)
+    expect(offView.applyDamage).not.toHaveBeenCalled()
+    expect(inView.applyDamage).toHaveBeenCalledTimes(1)
+  })
+
+  it("starts no later bolt at an enemy off the view", () => {
+    // The off-view enemy is in range of the hero (316 px) but beyond the bounce reach of the first
+    // (500 px), so only a later bolt could choose it
+    const first = createTargetStub(0, 300)
+    const offView = createTargetStub(-300, -100)
+    const ctx = buildPhoneContext(4, [first, offView])
+
+    new HitscanLightning().execute(ctx)
+
+    expect(first.applyDamage).toHaveBeenCalledTimes(1)
+    expect(offView.applyDamage).not.toHaveBeenCalled()
   })
 })

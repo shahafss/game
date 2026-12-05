@@ -204,6 +204,23 @@ export class GearDropSystem {
   }
 
   /**
+   * Feature 043: appends the [x, y] of every drop on the ground to `out` from index `count` on, stops
+   * when `out` is full and returns the new count. Read-only and allocation-free.
+   */
+  writeDropPoints(out: Float32Array, count: number): number {
+    const all = this.pool.all
+    let written = count
+    for (let i = 0; i < all.length && written * 2 + 1 < out.length; i++) {
+      const drop = all[i]
+      if (!drop.alive) continue
+      out[written * 2] = drop.sprite.x
+      out[written * 2 + 1] = drop.sprite.y
+      written++
+    }
+    return written
+  }
+
+  /**
    * Per-frame update, allocation-free. Grounded drops inside the pickup radius start homing;
    * pulled drops move toward the hero and are collected on arrival. Spilling drops are skipped.
    */

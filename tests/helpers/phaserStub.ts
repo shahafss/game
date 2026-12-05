@@ -284,7 +284,7 @@ const createGraphicsStub = (generatedKeys?: Set<string>) => ({
  * Textures that `textures.exists` reports missing until a graphics stub generates them (or, for a
  * canvas texture, until `createCanvas` makes them). Feature 040 Revision 1: the Void Storm textures
  * and the Hunter's Volley glow, trail and sparkle. Revision 2: the Trinity Slash inferno frames,
- * ember and ground shadow.
+ * ember and ground shadow. Feature 043 Revision 3: the heal edge arrow.
  */
 const CODE_DRAWN_TEXTURE_KEYS: ReadonlySet<string> = new Set([
   "skill_halo_shade",
@@ -297,6 +297,8 @@ const CODE_DRAWN_TEXTURE_KEYS: ReadonlySet<string> = new Set([
   "slash_inferno",
   "slash_ember",
   "slash_inferno_shadow",
+  // Feature 043 Revision 3: the triangle of the healing pickup edge arrow.
+  "heal-arrow",
 ])
 
 /**
@@ -598,6 +600,45 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
     },
   }
   return stub
+}
+
+/** A world-space rectangle, as `ViewRect` (src/data/visibleView.rules.ts). */
+export interface StubViewRect {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/**
+ * Feature 043 T009 (research R7): sets the stub main camera's visible view (createSceneStub's is
+ * 800 x 600 around the origin). Attacks choose targets only inside it, so a test about the view
+ * narrows it and a test about the range widens it. x, y, width and height follow the edges.
+ */
+export const setStubWorldView = (scene: object, view: StubViewRect): void => {
+  const worldView = (scene as SceneStub).cameras.main.worldView
+  worldView.left = view.left
+  worldView.top = view.top
+  worldView.right = view.right
+  worldView.bottom = view.bottom
+  worldView.x = view.left
+  worldView.y = view.top
+  worldView.width = view.right - view.left
+  worldView.height = view.bottom - view.top
+}
+
+/** Feature 043 T009 (SC-007): a phone portrait view (390 x 844) centred on a hero at the origin. */
+export const PHONE_VIEW_AT_ORIGIN: StubViewRect = { left: -195, top: -422, right: 195, bottom: 422 }
+
+/**
+ * Feature 043 T009 (research R7): a view that holds every point the specs place, for the tests that
+ * prove a range with a target outside the 800 x 600 stub view: with it the range alone decides.
+ */
+export const WIDE_STUB_VIEW: StubViewRect = {
+  left: -10_000,
+  top: -10_000,
+  right: 10_000,
+  bottom: 10_000,
 }
 
 // ─── Physics group stub ───────────────────────────────────────────────────────

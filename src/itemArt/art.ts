@@ -32,8 +32,8 @@ const JEWELRY_KEYS: readonly ItemArtKey[] = [
   "fury_amulet",
 ]
 
-// All 54 keys in a fixed order: the armor-like ones by look then slot, the weapons, the jewelry,
-// the materials, the gold pile and the diamond, the fallback. It is the build's output list.
+// All 56 keys in a fixed order: the armor-like ones by look then slot, the weapons, the jewelry,
+// the materials, the gold pile and the diamond, the meat and the elixir of a heal pickup, the fallback. It is the build's output list.
 export const ITEM_ART_KEYS: readonly ItemArtKey[] = [
   ...CHARACTER_IDS.flatMap((look) =>
     ARMOR_LIKE_SLOTS.map((slot): ArmorIconKey => `${look}-${slot}`)
@@ -43,6 +43,8 @@ export const ITEM_ART_KEYS: readonly ItemArtKey[] = [
   ...MATERIAL_IDS,
   "gold_pile",
   "diamond",
+  "meat",
+  "elixir",
   "fallback",
 ]
 

@@ -182,6 +182,29 @@ const frameSizeOf = (frameSizes: FrameSizes, frame: string): { w: number; h: num
   return size
 }
 
+/** Half width and half height of a frame's box (the box is centred on the placement). */
+const halfExtent = (sizePx: number): number => sizePx / 2
+
+/**
+ * Feature 043 (research R9): the prop boxes as four numbers per placement: centre x, centre y,
+ * half width, half height. The box is the one `overlapsAnyObstacle` tests for a placement.
+ */
+export const buildPropBoxes = (
+  placements: readonly PropPlacement[],
+  art: LookArt,
+  frameSizes: FrameSizes
+): Float32Array => {
+  const boxes = new Float32Array(placements.length * 4)
+  placements.forEach((placement, index) => {
+    const size = frameSizeOf(frameSizes, art.props[placement.pieceIndex].frame)
+    boxes[index * 4] = placement.x
+    boxes[index * 4 + 1] = placement.y
+    boxes[index * 4 + 2] = halfExtent(size.w)
+    boxes[index * 4 + 3] = halfExtent(size.h)
+  })
+  return boxes
+}
+
 /** True when the prop's frame box (grown by the clearance) overlaps an obstacle's frame box. */
 const overlapsAnyObstacle = (
   propX: number,
@@ -195,8 +218,8 @@ const overlapsAnyObstacle = (
   const propSize = frameSizeOf(frameSizes, propFrame)
   for (const obstacle of obstacles) {
     const obstacleSize = frameSizeOf(frameSizes, art.obstacles[obstacle.pieceIndex].frame)
-    const reachX = (propSize.w + obstacleSize.w) / 2 + PROP_OBSTACLE_CLEARANCE_PX
-    const reachY = (propSize.h + obstacleSize.h) / 2 + PROP_OBSTACLE_CLEARANCE_PX
+    const reachX = halfExtent(propSize.w) + halfExtent(obstacleSize.w) + PROP_OBSTACLE_CLEARANCE_PX
+    const reachY = halfExtent(propSize.h) + halfExtent(obstacleSize.h) + PROP_OBSTACLE_CLEARANCE_PX
     if (Math.abs(propX - obstacle.x) < reachX && Math.abs(propY - obstacle.y) < reachY) return true
   }
   return false

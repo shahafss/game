@@ -98,6 +98,7 @@ Pool sizes and caps → 10-performance-limits.
     a fixed set of 16 reusable timer records (a 17th concurrent shot allocates a fallback timer that
     cannot be cancelled). — src/game/systems/attacks/ProjectileAttack.ts:66-109, src/data/heroArt.config.ts:118
     **Changed by 036:** no crit is rolled at the attack; the shot carries `atk × damageMultiplier` unrounded and each arrow hit rolls its own crit (per enemy hit, combat stream), capped at 50%.
+    **Changed by 043 (feature 043):** the bow and the staff (behaviour 21) pick their target only among enemies and bosses inside the visible view (behaviour 25).
 20. Bow release: target position is the one captured at the attack; arrows start at the bow's drawn
     arrow point if available and ≥ 1 px from the target, else 18 px ahead of the hero along the
     direction. `count` arrows fan over 14° (count is always 1 today). Each arrow: speed 540 px/s,
@@ -130,6 +131,7 @@ Pool sizes and caps → 10-performance-limits.
 25. Targeting helper: `nearest` keeps the candidate with the strictly smallest squared distance, so a
     target exactly at the range edge is out of range; `nearestTarget` compares the nearest enemy and
     nearest boss, ties go to the regular enemy (no boss priority). — src/game/util/math.ts:28-84
+    **Changed by 043 (feature 043):** every helper that chooses a target (the internal `nearestInView`, `nearestTarget`, `nearestUnhitTarget`, `nearestUnchosenInto`, `nearestTargetsInto`, `nextChainTarget`, `densestCells`) takes the visible view (`ViewRect`, the camera's `worldView`) and skips an enemy or boss whose centre is outside it (`isInView`, edges inclusive); range rules are unchanged. Attacks that choose no target (swing, orbit, area) and shots in flight are unchanged.
 
 ### C. Projectiles and hit resolution
 
@@ -181,6 +183,7 @@ Pool sizes and caps → 10-performance-limits.
 36. Aimed actives target the nearest alive enemy or boss within 520 px of the hero; volleys spawn
     18 px out from the hero along each direction; fan angles follow `fanAngle`. A full projectile
     pool skips that projectile only. — src/game/systems/actives/activeHelpers.ts:48-88, src/data/activeSkills.rules.ts:23-33
+    **Changed by 043 (feature 043):** the nearest target must also be inside the visible view (behaviour 25).
 37. Projectile skill damage per hit: one crit roll per target hit, damage
     `max(1, round(atk × multiplier × (crit ? critDmg : 1)))`, one damage number, kill handed over at
     once. — src/game/systems/actives/activeHelpers.ts:94-110, src/data/specialSkills.rules.ts:49-56

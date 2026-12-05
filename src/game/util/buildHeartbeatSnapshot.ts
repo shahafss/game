@@ -7,6 +7,7 @@ import type {
   StoneDropKind,
   StoneMaterial,
   RunLootSnapshot,
+  HealLootSnapshot,
   SkillChestLootSnapshot,
 } from "@/types/save"
 import type { EnemyArchetype } from "@/data/enemies.config"
@@ -158,6 +159,11 @@ export interface HeartbeatSnapshotContext {
   /** Skill chests on the ground (feature 028); the one being opened is already gone. */
   skillChests: {
     snapshot(): ReadonlyArray<SkillChestLootSnapshot>
+  }
+
+  /** Healing pickups on the ground (feature 043). */
+  healPickups: {
+    snapshot(): ReadonlyArray<HealLootSnapshot>
   }
 
   ledger: {
@@ -355,6 +361,7 @@ export const buildHeartbeatSnapshot = (
   })
 
   for (const chest of ctx.skillChests.snapshot()) loot.push(chest)
+  for (const pickup of ctx.healPickups.snapshot()) loot.push(pickup)
 
   const dropIndices = ctx.gearDrops.getDropIndices()
 

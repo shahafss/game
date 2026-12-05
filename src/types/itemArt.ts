@@ -11,7 +11,8 @@ export type ArmorLikeSlot = "helmet" | "armor" | "gloves" | "boots"
 export type ArmorIconKey = `${GearCharacterId}-${ArmorLikeSlot}`
 
 // Every picture the game has: 36 armor-like, 3 weapons, 6 jewelry, 6 materials, the gold pile and
-// the diamond of a chest (feature 037) and a fallback.
+// the diamond of a chest (feature 037), the meat and the elixir of a heal pickup (feature 043)
+// and a fallback.
 export type ItemArtKey =
   | ArmorIconKey
   | "dex_sword"
@@ -26,6 +27,8 @@ export type ItemArtKey =
   | MaterialId
   | "gold_pile"
   | "diamond"
+  | "meat"
+  | "elixir"
   | "fallback"
 
 // The currency a chest's gold pile or diamond holds on the ground (feature 037).

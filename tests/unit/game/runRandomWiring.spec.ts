@@ -137,9 +137,7 @@ describe("buildRunRandomWiring material drop scales", () => {
     })
 
     expect(wiring.materialFactor).toBe(0.75)
-    expect(wiring.materialDropScales).toEqual(
-      materialDropScales(3, "hard", 0.75)
-    )
+    expect(wiring.materialDropScales).toEqual(materialDropScales(3, "hard", 0.75))
   })
 
   // Feature 015 T018 (replaces the stage 21 "20-wave table" case, FR-049): the scales depend on
@@ -167,18 +165,14 @@ describe("buildRunRandomWiring material drop scales", () => {
     })
 
     expect(wiring.materialFactor).toBe(1)
-    expect(wiring.materialDropScales).toEqual(
-      materialDropScales(1, "normal", 1)
-    )
+    expect(wiring.materialDropScales).toEqual(materialDropScales(1, "normal", 1))
   })
 
   it("gives the idle wiring factor 1 and the stage 1 normal scales", () => {
     const wiring = buildRunRandomWiring({ seed: null, resumeSnapshot: null, autoStart: false })
 
     expect(wiring.materialFactor).toBe(1)
-    expect(wiring.materialDropScales).toEqual(
-      materialDropScales(1, "normal", 1)
-    )
+    expect(wiring.materialDropScales).toEqual(materialDropScales(1, "normal", 1))
   })
 })
 
@@ -266,7 +260,12 @@ describe("buildRunRandomWiring scroll counter and scales", () => {
   })
 
   it("rebuilds the same scales on a resume from the record's material factor", () => {
-    const fresh = buildRunRandomWiring({ seed: SEED, resumeSnapshot: null, autoStart: true, materialFactor: 0.5625 })
+    const fresh = buildRunRandomWiring({
+      seed: SEED,
+      resumeSnapshot: null,
+      autoStart: true,
+      materialFactor: 0.5625,
+    })
     const resumed = buildRunRandomWiring({
       seed: SEED,
       resumeSnapshot: makeSnapshot(),
@@ -276,6 +275,9 @@ describe("buildRunRandomWiring scroll counter and scales", () => {
     const full = buildRunRandomWiring({ seed: SEED, resumeSnapshot: null, autoStart: true })
 
     expect(resumed.materialDropScales).toEqual(fresh.materialDropScales)
-    expect(resumed.materialDropScales.scroll).toBeCloseTo(full.materialDropScales.scroll * 0.5625, 12)
+    expect(resumed.materialDropScales.scroll).toBeCloseTo(
+      full.materialDropScales.scroll * 0.5625,
+      12
+    )
   })
 })

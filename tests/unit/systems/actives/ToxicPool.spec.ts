@@ -22,7 +22,12 @@ import {
   TOXIC_WIDTH_PER_RADIUS,
   TOXIC_Y_SCALE,
 } from "@/data/skillArt.config"
-import { createSceneStub } from "../../../helpers/phaserStub"
+import {
+  createSceneStub,
+  PHONE_VIEW_AT_ORIGIN,
+  setStubWorldView,
+  WIDE_STUB_VIEW,
+} from "../../../helpers/phaserStub"
 import {
   asEnemy,
   makeActiveContext,
@@ -117,7 +122,10 @@ describe("Toxic Pool placement", () => {
 
   it("with no enemy in range a pool lands on a seeded point around the hero", () => {
     const outOfRange = makeTarget(900, 0)
-    const { skill, areaHits } = makeToxic(1, { enemies: [outOfRange], rolls: [0.25] })
+    const { skill, areaHits, scene } = makeToxic(1, { enemies: [outOfRange], rolls: [0.25] })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(scene, WIDE_STUB_VIEW)
 
     const castAt = runSkill(skill, TOXIC_POOL_LEVELS[0].cooldownMs)
     stepTo(skill, castAt, castAt + 500)
@@ -637,5 +645,39 @@ describe("Venom Bloom art (revision 2: toxicMega)", () => {
     expect(first.visible).toBe(true)
     expect(first.frameName).toBe(TOXIC_FRAME)
     expect(first.scaleX).toBeCloseTo((TOXIC_POOL_LEVELS[3].radius * TOXIC_WIDTH_PER_RADIUS) / 70, 9)
+  })
+})
+
+// Feature 043 T009 (FR-019, SC-007, research R7): the pools are placed only on enemies inside the
+// visible view; with none in view the cast falls back to the seeded point around the hero.
+describe("Toxic Pool and the visible view (feature 043)", () => {
+  it("does not place a pool on an enemy 300 px to the side on a phone even though it is in range", () => {
+    const offView = makeTarget(300, 0)
+    const { skill, areaHits, scene } = makeToxic(1, { enemies: [offView], rolls: [0.25] })
+    setStubWorldView(scene, PHONE_VIEW_AT_ORIGIN)
+
+    const castAt = runSkill(skill, TOXIC_POOL_LEVELS[0].cooldownMs)
+    stepTo(skill, castAt, castAt + 500)
+
+    const angle = 0.25 * Math.PI * 2
+    expect(areaHits[0].centreX).toBeCloseTo(Math.cos(angle) * POOL_FALLBACK_DISTANCE_PX, 9)
+    expect(areaHits[0].centreY).toBeCloseTo(Math.sin(angle) * POOL_FALLBACK_DISTANCE_PX, 9)
+    expect(offView.applyDamage).not.toHaveBeenCalled()
+  })
+
+  it("places the pools on the in-view enemies only, passing over a nearer one off the view", () => {
+    const nearOffView = makeTarget(-250, 0)
+    const inView = makeTarget(0, 300)
+    const { skill, areaHits, scene } = makeToxic(3, { enemies: [nearOffView, inView] })
+    setStubWorldView(scene, PHONE_VIEW_AT_ORIGIN)
+
+    const castAt = runSkill(skill, TOXIC_POOL_LEVELS[2].cooldownMs)
+    stepTo(skill, castAt, castAt + 500)
+
+    // Pool 1 on the in-view enemy; pool 2 on the ring around it, as with fewer targets than pools
+    expect([areaHits[0].centreX, areaHits[0].centreY]).toEqual([0, 300])
+    const angle = fanAngle(1, 2, 360, 0)
+    expect(areaHits[1].centreX).toBeCloseTo(Math.cos(angle) * POOL_STACK_OFFSET_PX, 9)
+    expect(areaHits[1].centreY).toBeCloseTo(300 + Math.sin(angle) * POOL_STACK_OFFSET_PX, 9)
   })
 })

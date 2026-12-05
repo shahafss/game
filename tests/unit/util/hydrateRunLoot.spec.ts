@@ -49,6 +49,7 @@ const makeTargets = () => ({
   },
   bossDir: { spawnChest: vi.fn() },
   skillChest: { restore: vi.fn() },
+  healPickups: { restore: vi.fn() },
 })
 
 describe("hydrateRunLoot", () => {
@@ -193,6 +194,31 @@ describe("hydrateRunLoot", () => {
     hydrateRunLoot([{ type: "xp", x: 1, y: 2, value: 7 }], targets, INPUTS)
 
     expect(targets.skillChest.restore).not.toHaveBeenCalled()
+  })
+
+  // Feature 043 (FR-017): saved healing pickups go to the heal system, not to any other target.
+  it("hands the saved heal entries to the heal target", () => {
+    const targets = makeTargets()
+    const saved: LootSnapshot[] = [
+      { type: "heal", kind: "meat", x: 7, y: 8 },
+      { type: "xp", x: 1, y: 2, value: 7 },
+      { type: "heal", kind: "elixir", x: -1, y: 2 },
+    ]
+
+    hydrateRunLoot(saved, targets, INPUTS)
+
+    expect(targets.healPickups.restore).toHaveBeenCalledTimes(1)
+    expect(targets.healPickups.restore).toHaveBeenCalledWith([saved[0], saved[2]])
+    expect(targets.skillChest.restore).not.toHaveBeenCalled()
+    expect(targets.bossDir.spawnChest).not.toHaveBeenCalled()
+  })
+
+  it("a save made before the feature has no heal entries and restores none", () => {
+    const targets = makeTargets()
+
+    hydrateRunLoot([{ type: "xp", x: 1, y: 2, value: 7 }], targets, INPUTS)
+
+    expect(targets.healPickups.restore).not.toHaveBeenCalled()
   })
 
   it("skips a gear entry without an item", () => {
@@ -429,6 +455,7 @@ describe("chest piece round trip (feature 037)", () => {
         gearDrops: resumed,
         bossDir: { spawnChest: vi.fn() },
         skillChest: { restore: vi.fn() },
+        healPickups: { restore: vi.fn() },
       },
       { runSeed: TEST_RUN_SEED, materialFactor: 1, stageNumber: STAGE_NUMBER, goldBonus: GOLD_BONUS }
     )
@@ -496,6 +523,7 @@ describe("chest piece round trip (feature 037)", () => {
         gearDrops: resumed,
         bossDir: { spawnChest: vi.fn() },
         skillChest: { restore: vi.fn() },
+        healPickups: { restore: vi.fn() },
       },
       INPUTS
     )

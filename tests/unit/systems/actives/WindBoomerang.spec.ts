@@ -28,7 +28,11 @@ import {
 } from "@/data/skillArt.config"
 import { SKILLS_ATLAS_KEY, TYPHOON_FRAMES, WIND_FRAMES } from "@/game/effects/skillAssets"
 import { MAX_SKILL_LEVEL } from "@/data/skills.catalog"
-import { createSceneStub } from "../../../helpers/phaserStub"
+import {
+  createSceneStub,
+  PHONE_VIEW_AT_ORIGIN,
+  setStubWorldView,
+} from "../../../helpers/phaserStub"
 import type { createSpriteStub } from "../../../helpers/phaserStub"
 import {
   asBoss,
@@ -799,5 +803,26 @@ describe("Typhoon single-target check (FR-011, plan review C2)", () => {
     expect((scripted * TYPHOON.multiplier * 1_000) / TYPHOON.intervalMs).toBeGreaterThanOrEqual(
       1.3 * singleTargetRate(fanRowOf(4))
     )
+  })
+})
+
+// Feature 043 T009 (FR-019, SC-007, research R7): Wind Boomerang aims only inside the visible view.
+describe("Wind Boomerang and the visible view (feature 043)", () => {
+  it("does not throw at an enemy 300 px to the side on a phone even though it is in range", () => {
+    const { skill, shots, context } = makeWind(1, { enemies: [makeTarget(300, 0)] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, WIND_BOOMERANG_LEVELS[0].cooldownMs * 2)
+
+    expect(shots).toHaveLength(0)
+  })
+
+  it("throws at it once it is 20 px inside the view", () => {
+    const { skill, shots, context } = makeWind(1, { enemies: [makeTarget(175, 0)] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, WIND_BOOMERANG_LEVELS[0].cooldownMs)
+
+    expect(shots).toHaveLength(WIND_BOOMERANG_LEVELS[0].count)
   })
 })

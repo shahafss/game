@@ -1,4 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest"
+import { createCamerasStub, createHealPickupsStub } from "tests/helpers/healPickupsStub"
+import type { HealPickupsStub } from "tests/helpers/healPickupsStub"
 import type { RunEndOutcome } from "@/types/api"
 import { RunScene } from "@/game/scenes/RunScene"
 import { goldForKill } from "@/data/loot.rules"
@@ -17,6 +19,7 @@ import {
 } from "tests/helpers/phaserStub"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { KillCoinSystem } from "@/game/systems/KillCoinSystem"
+import { HealPickupSystem } from "@/game/systems/HealPickupSystem"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 import {
   KILL_COIN_PILE_EVERY,
@@ -25,6 +28,9 @@ import {
   type KillCoinPurse,
 } from "@/data/killCoins.rules"
 import { makeTestRng } from "../../helpers/runRandomFixture"
+import { ARENA_RADIUS_PX, BOSS_VIEW_INSET_PX, bossSpawnPoint } from "@/data/arena.rules"
+import { isInView } from "@/data/visibleView.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
 import type { VictoryCollectorOptions } from "@/game/systems/VictoryCollector"
@@ -112,6 +118,7 @@ type KillProbe = {
   xpSystem: { spawnGem: ReturnType<typeof vi.fn> }
   gearDrops: { tryDropFromEnemy: ReturnType<typeof vi.fn> }
   skillChests: { dropForBoss: ReturnType<typeof vi.fn> } // feature 028
+  healPickups: HealPickupsStub // feature 043
   activeSkills: { onEnemyKilled: ReturnType<typeof vi.fn> } // feature 028 (T016)
   bossDir: {
     onBossKilled: ReturnType<typeof vi.fn>
@@ -127,7 +134,12 @@ type KillProbe = {
   onBossKilled: (boss: unknown) => void
   bossPoint: { x: number; y: number }
   handleBossStart: (bossIndex: 1 | 2 | 3) => void
+  // Feature 043 T012 (research R8): the boss starts inside the camera's visible view.
+  cameras: { main: { worldView: ViewRect } }
 }
+
+/** Feature 043 T012: a phone portrait view (390 x 844) centred on the kill probe's hero (10, 20). */
+const KILL_PROBE_VIEW: ViewRect = { left: -185, top: -402, right: 205, bottom: 442 }
 
 /** The coin pool of the kill probe: small, so a test can fill it. */
 const KILL_PROBE_COIN_CAPACITY = 4
@@ -153,6 +165,7 @@ const createKillProbe = (goldBonus: number, coinCapacity = KILL_PROBE_COIN_CAPAC
   scene.xpSystem = { spawnGem: vi.fn() }
   scene.gearDrops = { tryDropFromEnemy: vi.fn() }
   scene.skillChests = { dropForBoss: vi.fn() }
+  scene.healPickups = createHealPickupsStub()
   scene.activeSkills = { onEnemyKilled: vi.fn() }
   scene.bossDir = {
     onBossKilled: vi.fn(),
@@ -161,6 +174,7 @@ const createKillProbe = (goldBonus: number, coinCapacity = KILL_PROBE_COIN_CAPAC
     dropMiniChest: vi.fn(),
   }
   scene.bossPoint = { x: 0, y: 0 }
+  scene.cameras = { main: { worldView: { ...KILL_PROBE_VIEW } } }
   // A real coin system on a scene stub; the hero stands at (0, 0) and a pile's arrival calls the
   // scene's own collect handler, as create() wires it.
   scene.killPurse = createKillCoinPurse()
@@ -823,6 +837,7 @@ describe("RunScene counters at victory", () => {
     stageDir: { stop: ReturnType<typeof vi.fn> }
     arena: { open: ReturnType<typeof vi.fn> }
     skillChests: { clear: ReturnType<typeof vi.fn> }
+    healPickups: HealPickupsStub // feature 043
     specialSkills: {
       disable: ReturnType<typeof vi.fn>
       clear: ReturnType<typeof vi.fn>
@@ -867,6 +882,7 @@ describe("RunScene counters at victory", () => {
     scene.projectiles = { releaseAll: vi.fn() }
     scene.activeSkills = { clear: vi.fn() }
     scene.skillChests = { clear: vi.fn() }
+    scene.healPickups = createHealPickupsStub()
     scene.physics = { world: { isPaused: false, update: vi.fn(), step: vi.fn() } }
     scene.physicsSlicesScratch = { count: 0, sliceMs: 0 }
     return scene
@@ -894,6 +910,23 @@ describe("RunScene counters at victory", () => {
     expect(scene.activeSkills.clear).toHaveBeenCalledTimes(1)
     // A skill chest still on the ground is dropped with the run.
     expect(scene.skillChests.clear).toHaveBeenCalledTimes(1)
+    // Feature 043 (FR-016): so is healing on the ground.
+    expect(scene.healPickups.clear).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 043 (FR-016): the collect frames still pull gems and coins in, and never eat or drop
+  // healing (healing on the ground is cleared, not pulled).
+  it("clears healing at the victory while the collect frame still moves gear and coins", () => {
+    const scene = createVictoryProbe()
+
+    scene.handleVictory()
+    scene.updateVictoryCollect(0, 16)
+
+    expect(scene.healPickups.clear).toHaveBeenCalledTimes(1)
+    expect(scene.gearDrops.update).toHaveBeenCalledTimes(1)
+    expect(scene.killCoins.update).toHaveBeenCalledTimes(1)
+    expect(scene.healPickups.updateTouch).not.toHaveBeenCalled()
+    expect(scene.healPickups.updateSchedule).not.toHaveBeenCalled()
   })
 
   it("keeps the throttled counters ticking during the collection", () => {
@@ -974,6 +1007,8 @@ describe("RunScene debug speed", () => {
     swordSlashes: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> } | null
     activeSkills: { update: ReturnType<typeof vi.fn> }
     skillChests: { update: ReturnType<typeof vi.fn> }
+    healPickups: HealPickupsStub // feature 043
+    cameras: ReturnType<typeof createCamerasStub>
     xpSystem: { update: ReturnType<typeof vi.fn> }
     killCoins: { update: ReturnType<typeof vi.fn> } // feature 037 Revision 2
     gearDrops: { update: ReturnType<typeof vi.fn> }
@@ -1032,6 +1067,8 @@ describe("RunScene debug speed", () => {
     scene.basicAttack = { update: vi.fn() }
     scene.activeSkills = { update: vi.fn() }
     scene.skillChests = { update: vi.fn() }
+    scene.healPickups = createHealPickupsStub()
+    scene.cameras = createCamerasStub()
     scene.xpSystem = { update: vi.fn() }
     scene.killCoins = { update: vi.fn() }
     scene.gearDrops = { update: vi.fn() }
@@ -1210,6 +1247,8 @@ describe("RunScene debug speed", () => {
       projectiles: { update: vi.fn(), releaseAll: vi.fn() },
       activeSkills: { update: vi.fn(), clear: vi.fn() },
       skillChests: { update: vi.fn(), clear: vi.fn() },
+      healPickups: createHealPickupsStub(), // feature 043
+      cameras: createCamerasStub(),
     })
     const victoryProbe = scene as SpeedProbe & { handleVictory: () => void; runEnded: boolean }
     scene.physics.world.update.mockImplementation(() => victoryProbe.handleVictory())
@@ -1533,8 +1572,32 @@ describe("RunScene boss phase wiring (feature 015)", () => {
     expect(scene.bossDir.spawnBoss).toHaveBeenCalledTimes(1)
     const [bossIndex, bossX, bossY] = scene.bossDir.spawnBoss.mock.calls[0]
     expect(bossIndex).toBe(2)
-    // The boss stands on the far side of the centre, 0.7 radius from the hero.
+    // The boss stands 0.7 radius from the hero.
     expect(Math.hypot(bossX - 10, bossY - 20)).toBeCloseTo(280)
+  })
+
+  // Feature 043 T012 (research R8; FR-024): the boss starts inside the visible view.
+  it("on a boss start: places the boss inside the camera's view, as bossSpawnPoint gives", () => {
+    const scene = createKillProbe(0)
+    scene.arena.centreX = 10
+    scene.arena.centreY = 20
+
+    scene.handleBossStart(1)
+
+    const [, bossX, bossY] = scene.bossDir.spawnBoss.mock.calls[0]
+    const expected = { x: 0, y: 0 }
+    bossSpawnPoint(10, 20, 10, 20, ARENA_RADIUS_PX, KILL_PROBE_VIEW, expected)
+    expect({ x: bossX, y: bossY }).toEqual(expected)
+    // The hero stands on the arena centre: today's point (280 px right) is off the phone view, so
+    // the boss starts 280 px above the hero.
+    expect(expected).toEqual({ x: 10, y: -260 })
+    const inset = {
+      left: KILL_PROBE_VIEW.left + BOSS_VIEW_INSET_PX,
+      top: KILL_PROBE_VIEW.top + BOSS_VIEW_INSET_PX,
+      right: KILL_PROBE_VIEW.right - BOSS_VIEW_INSET_PX,
+      bottom: KILL_PROBE_VIEW.bottom - BOSS_VIEW_INSET_PX,
+    }
+    expect(isInView(bossX, bossY, inset)).toBe(true)
   })
 
   it("on a boss kill: stamps the chest time, opens the arena and tells the clock", () => {
@@ -1569,6 +1632,79 @@ describe("RunScene boss phase wiring (feature 015)", () => {
       scene.stageDir.notifyBossKilled.mock.invocationCallOrder[0]
     )
   })
+
+  // Feature 043 T008 (FR-007, SC-005): bosses 1 and 2 drop an elixir beside the skill chest; boss 3,
+  // a mini-boss and a regular enemy drop none.
+  describe("the boss elixir (feature 043)", () => {
+    const boss = { sprite: { x: BOSS_X, y: BOSS_Y }, xpValue: 5, goldValue: 3 }
+
+    it.each([1, 2])(
+      "boss %i drops one elixir, after the skill chest, with the hero position",
+      (index) => {
+        const scene = createKillProbe(0)
+        scene.stageDir.bossIndex = index
+
+        scene.onBossKilled(boss)
+
+        expect(scene.healPickups.dropElixir).toHaveBeenCalledTimes(1)
+        // The probe's hero stands at (10, 20).
+        expect(scene.healPickups.dropElixir).toHaveBeenCalledWith(BOSS_X, BOSS_Y, 10, 20)
+        expect(scene.skillChests.dropForBoss.mock.invocationCallOrder[0]).toBeLessThan(
+          scene.healPickups.dropElixir.mock.invocationCallOrder[0]
+        )
+      }
+    )
+
+    it("boss 3 drops none", () => {
+      const scene = createKillProbe(0)
+      scene.stageDir.bossIndex = 3
+
+      scene.onBossKilled(boss)
+
+      expect(scene.healPickups.dropElixir).not.toHaveBeenCalled()
+    })
+
+    it("lands exactly one elixir at x - 48 with the real system and the hero elsewhere", () => {
+      const scene = createKillProbe(0)
+      const sceneStub = createSceneStub()
+      scene.healPickups = new HealPickupSystem({
+        scene: sceneStub as unknown as Phaser.Scene,
+        schedule: [],
+        runSeed: "0123456789abcdef0123456789abcdef",
+        worldMin: -1500,
+        worldMax: 1500,
+        propBoxes: new Float32Array(0),
+        overlapsObstacle: () => false,
+        collectObjects: () => 0,
+        onHealed: vi.fn(),
+      }) as unknown as HealPickupsStub
+      scene.stageDir.bossIndex = 1
+      scene.player = { getWorldPosition: () => ({ x: 900, y: 900 }) }
+
+      scene.onBossKilled(boss)
+
+      const system = scene.healPickups as unknown as HealPickupSystem
+      expect(system.snapshot()).toEqual([
+        { type: "heal", kind: "elixir", x: BOSS_X - 48, y: BOSS_Y },
+      ])
+    })
+
+    it("a mini-boss and a regular enemy drop none", () => {
+      const scene = createKillProbe(0)
+      const enemy = {
+        sprite: { x: 0, y: 0 },
+        xpValue: 1,
+        goldValue: 1,
+        isElite: false,
+        die: vi.fn(),
+      }
+
+      scene.onEnemyKilled({ ...enemy, archetypeId: "elite", isElite: true })
+      scene.onEnemyKilled({ ...enemy, archetypeId: "grunt" })
+
+      expect(scene.healPickups.dropElixir).not.toHaveBeenCalled()
+    })
+  })
 })
 
 // Feature 015 T030 (research R12; FR-040, FR-041; US6 AS1-AS3): a resume restores a boss fight
@@ -1590,6 +1726,7 @@ describe("RunScene resume into a boss fight (feature 015 T030)", () => {
     }
     stageDir: { notifyBossKilled: ReturnType<typeof vi.fn> }
     bossPoint: { x: number; y: number }
+    cameras: { main: { worldView: ViewRect } } // feature 043 T012
     restoreEnemies: (snapshot: unknown) => void
     resumeIntoVictory: (snapshot: unknown) => void
   }
@@ -1605,6 +1742,8 @@ describe("RunScene resume into a boss fight (feature 015 T030)", () => {
     }
     scene.stageDir = { notifyBossKilled: vi.fn() }
     scene.bossPoint = { x: 0, y: 0 }
+    // The resume runs before the first render: the camera's view has no size yet.
+    scene.cameras = { main: { worldView: { left: 0, top: 0, right: 0, bottom: 0 } } }
     return scene
   }
   const bossFightSnapshot = (bossesKilled: number, bossIndex: 1 | 2 | 3 = 2) => ({
@@ -1640,6 +1779,20 @@ describe("RunScene resume into a boss fight (feature 015 T030)", () => {
     const unusable = createResumeProbe(false)
     unusable.restoreEnemies(bossFightSnapshot(1))
     expect(unusable.bossDir.spawnBoss).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 043 T012 (research R8; FR-024): before the first render the camera's view has no size;
+  // the fresh boss then starts inside the 390 x 844 stand-in view centred on the hero.
+  it("spawns a fresh boss inside the stand-in phone view when the camera has not rendered yet", () => {
+    const scene = createResumeProbe()
+    scene.restoreEnemies({ ...bossFightSnapshot(1), enemies: [] })
+    const [, bossX, bossY] = scene.bossDir.spawnBoss.mock.calls[0]
+    const expected = { x: 0, y: 0 }
+    const zero: ViewRect = { left: 0, top: 0, right: 0, bottom: 0 }
+    bossSpawnPoint(100, -60, 120, -80, ARENA_RADIUS_PX, zero, expected)
+    expect({ x: bossX, y: bossY }).toEqual(expected)
+    // Hero (100, -60): the phone view around him, shrunk by 48 px, is -47..247 x -434..314.
+    expect(expected).toEqual({ x: 100, y: -340 })
   })
 
   it("restores no boss when the fight's boss already died (boss 3 killed, victory pending)", () => {
@@ -1711,6 +1864,7 @@ type EndProbe = {
   specialSkills: { disable: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
   activeSkills: { clear: ReturnType<typeof vi.fn> }
   skillChests: { clear: ReturnType<typeof vi.fn> }
+  healPickups: HealPickupsStub // feature 043
   basicAttack: { disable: ReturnType<typeof vi.fn> }
   scene: { pause: ReturnType<typeof vi.fn> }
   endRun: (outcome: RunEndOutcome) => void
@@ -1732,6 +1886,7 @@ describe("RunScene run end (feature 015)", () => {
     scene.specialSkills = { disable: vi.fn(), clear: vi.fn() } // feature 027: every ending clears
     scene.activeSkills = { clear: vi.fn() } // feature 028: every ending clears the active skills
     scene.skillChests = { clear: vi.fn() }
+    scene.healPickups = createHealPickupsStub()
     scene.basicAttack = { disable: vi.fn() }
     scene.scene = { pause: vi.fn() }
     return scene
@@ -2281,6 +2436,7 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
     projectiles: { releaseAll: ReturnType<typeof vi.fn> }
     activeSkills: { clear: ReturnType<typeof vi.fn> }
     skillChests: { clear: ReturnType<typeof vi.fn> }
+    healPickups: HealPickupsStub // feature 043
     basicAttack: BasicAttackSystem
     handleVictory: () => void
   }
@@ -2312,6 +2468,7 @@ describe("RunScene victory with a bow shot queued (T059 review C1)", () => {
     scene.projectiles = { releaseAll: vi.fn() }
     scene.activeSkills = { clear: vi.fn() }
     scene.skillChests = { clear: vi.fn() }
+    scene.healPickups = createHealPickupsStub()
     scene.basicAttack = basicAttack
     return { scene, stageScene, projectilePool, basicAttack }
   }
@@ -2375,6 +2532,7 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     tickRunCounters: ReturnType<typeof vi.fn>
     activeSkills?: { clear: ReturnType<typeof vi.fn> }
     skillChests: { update: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> }
+    healPickups: HealPickupsStub // feature 043
     // Feature 039 T005: the victory-collect frame steps the world first.
     physics: {
       world: {
@@ -2411,6 +2569,7 @@ describe("RunScene lightning effects: dying, victory collect and shutdown", () =
     scene.tickRunCounters = vi.fn()
     scene.activeSkills = { clear: vi.fn() }
     scene.skillChests = { update: vi.fn(), clear: vi.fn() }
+    scene.healPickups = createHealPickupsStub()
     scene.physics = { world: { isPaused: false, update: vi.fn(), step: vi.fn() } }
     scene.physicsSlicesScratch = { count: 0, sliceMs: 0 }
     return scene

@@ -34,7 +34,11 @@ import {
   METEOR_SHADOW_TEXTURE_KEY,
 } from "@/data/skillArt.config"
 import { METEOR_FALL_OFFSET_X, METEOR_FALL_OFFSET_Y } from "@/data/activeSkills.config"
-import { createSceneStub } from "../../../helpers/phaserStub"
+import {
+  createSceneStub,
+  PHONE_VIEW_AT_ORIGIN,
+  setStubWorldView,
+} from "../../../helpers/phaserStub"
 import {
   asProjectile,
   makeActiveContext,
@@ -573,10 +577,13 @@ describe("Meteor Strike (level 5)", () => {
   it("with no crowd cell but a target in range it aims at that target", () => {
     // 500 px away on a diagonal: inside the 520 px range, outside the +-480 px grid
     const corner = makeTarget(350, 350)
-    const { skill, areaHits } = makeFireball(5, { enemies: [corner] })
+    const { skill, areaHits, scene } = makeFireball(5, { enemies: [corner] })
     // (350, 350) is inside the grid; move it out to test the fallback
     corner.sprite.x = 495
     corner.sprite.y = 100
+    // Feature 043, research R7: targets are chosen only inside the visible view, so a desktop view
+    // (1920 x 1080) holds the point and the grid and the 520 px range alone decide, as intended
+    setStubWorldView(scene, { left: -960, top: -540, right: 960, bottom: 540 })
 
     runSkill(skill, METEOR_STRIKE.cooldownMs + METEOR_FALL_MS)
 
@@ -697,5 +704,48 @@ describe("Fireball single-target check (FR-011)", () => {
     for (const level of [1, 2, 3, 4, 5]) {
       expect(hitsFromOneCast(level)).toBe(rowOf(level).count)
     }
+  })
+})
+
+// Feature 043 T009 (FR-019, SC-007, research R7): the fireballs (levels 1-4) aim and the meteors
+// (level 5) count enemies only inside the visible view.
+describe("Fireball and the visible view (feature 043)", () => {
+  it("does not throw a fireball at an enemy 300 px to the side on a phone even though it is in range", () => {
+    const { skill, shots, scene } = makeFireball(1, { enemies: [makeTarget(300, 0)] })
+    setStubWorldView(scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, FIREBALL_LEVELS[0].cooldownMs * 2)
+
+    expect(shots).toHaveLength(0)
+  })
+
+  it("throws it once the enemy is 20 px inside the view", () => {
+    const { skill, shots, scene } = makeFireball(1, { enemies: [makeTarget(175, 0)] })
+    setStubWorldView(scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, FIREBALL_LEVELS[0].cooldownMs)
+
+    expect(shots).toHaveLength(FIREBALL_LEVELS[0].count)
+  })
+
+  it("drops no meteor on a crowd 300 px to the side on a phone, even inside the grid and range", () => {
+    const offViewCrowd = Array.from({ length: 5 }, (_unused, index) => makeTarget(300 + index, 10))
+    const { skill, areaHits, scene } = makeFireball(5, { enemies: offViewCrowd })
+    setStubWorldView(scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, METEOR_STRIKE.cooldownMs * 2 + METEOR_FALL_MS)
+
+    expect(areaHits).toHaveLength(0)
+  })
+
+  it("drops the meteors on the in-view enemy, not on the bigger crowd off the view", () => {
+    const offViewCrowd = Array.from({ length: 5 }, (_unused, index) => makeTarget(300 + index, 10))
+    const inView = makeTarget(-100, 0)
+    const { skill, areaHits, scene } = makeFireball(5, { enemies: [...offViewCrowd, inView] })
+    setStubWorldView(scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, METEOR_STRIKE.cooldownMs + METEOR_FALL_MS)
+
+    expect([areaHits[0].centreX, areaHits[0].centreY]).toEqual([cellCentre(-100), cellCentre(0)])
   })
 })

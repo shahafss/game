@@ -154,6 +154,23 @@ export class KillCoinSystem {
     if (count > 0) this.onCollect(total)
   }
 
+  /**
+   * Feature 043: appends the [x, y] of every coin pile to `out` from index `count` on, stops when `out` is full and
+   * returns the new count. Read-only and allocation-free; the heal placement keeps clear of them.
+   */
+  writePilePoints(out: Float32Array, count: number): number {
+    const all = this.coins.all
+    let written = count
+    for (let i = 0; i < all.length && written * 2 + 1 < out.length; i++) {
+      const coin = all[i]
+      if (!coin.alive) continue
+      out[written * 2] = coin.sprite.x
+      out[written * 2 + 1] = coin.sprite.y
+      written++
+    }
+    return written
+  }
+
   countAlive(): number {
     let count = 0
     const all = this.coins.all

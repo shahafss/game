@@ -13,6 +13,7 @@ import {
   makeTarget,
   runSkill,
 } from "../../../helpers/activeSkillHarness"
+import { PHONE_VIEW_AT_ORIGIN, setStubWorldView, WIDE_STUB_VIEW } from "../../../helpers/phaserStub"
 import {
   REF_DISTANCE_PX,
   TARGET_RADIUS_PX,
@@ -105,7 +106,10 @@ describe("Twin Fang cast", () => {
   })
 
   it("does not aim at a target beyond 520 px", () => {
-    const { skill, shots } = makeFang(1, { enemies: [makeTarget(521, 0)] })
+    const { skill, shots, context } = makeFang(1, { enemies: [makeTarget(521, 0)] })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(context.scene, WIDE_STUB_VIEW)
 
     runSkill(skill, 1_000)
 
@@ -314,5 +318,26 @@ describe("Twin Fang single-target check (FR-011)", () => {
       const scripted = (daggersReaching(level) * config.multiplier * 1_000) / config.cooldownMs
       expect(scripted).toBeCloseTo(singleTargetRate(fanRowOf(level)), 9)
     }
+  })
+})
+
+// Feature 043 T009 (FR-019, SC-007, research R7): Twin Fang aims only inside the visible view.
+describe("Twin Fang and the visible view (feature 043)", () => {
+  it("does not throw at an enemy 300 px to the side on a phone even though it is in range", () => {
+    const { skill, shots, context } = makeFang(1, { enemies: [makeTarget(300, 0)] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, TWIN_FANG_LEVELS[0].cooldownMs * 2)
+
+    expect(shots).toHaveLength(0)
+  })
+
+  it("throws at it once it is 20 px inside the view", () => {
+    const { skill, shots, context } = makeFang(1, { enemies: [makeTarget(175, 0)] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, TWIN_FANG_LEVELS[0].cooldownMs)
+
+    expect(shots).toHaveLength(TWIN_FANG_LEVELS[0].count)
   })
 })

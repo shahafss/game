@@ -395,7 +395,8 @@ export class Fireball implements ActiveSkill {
 
   /**
    * Fills the point buffers with the alive enemies and bosses and writes the fullest cells into
-   * `cells`. With no crowd in the grid it falls back to the nearest target in range (one cell).
+   * `cells` (only points inside the visible view count, feature 043). With no crowd in the grid it
+   * falls back to the nearest target in range and in view (one cell).
    */
   private findCrowdCells(): number {
     const enemies = this.context.enemies.all
@@ -424,6 +425,7 @@ export class Fireball implements ActiveSkill {
       pointCount += 1
     }
     const hero = this.context.player.container
+    // Feature 043 (FR-019, research R7): only enemies inside the camera's visible view count
     const found = densestCells(
       this.pointXs,
       this.pointYs,
@@ -435,7 +437,8 @@ export class Fireball implements ActiveSkill {
       METEOR_CELL_PX,
       this.cellCounts,
       this.cells,
-      METEOR_STRIKE.count
+      METEOR_STRIKE.count,
+      this.context.scene.cameras.main.worldView
     )
     if (found > 0) return found
     const target = findAimTarget(this.context)

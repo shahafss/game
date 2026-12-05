@@ -1,6 +1,7 @@
 import type { Item } from "@/types/item"
 import type { StageId } from "@/types/ids"
 import type { Difficulty } from "@/types/stages"
+import type { HealKind } from "@/types/healing"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type { ActiveSkillId } from "@/types/skills"
 import type { EnemyArchetype } from "@/data/enemies.config"
@@ -170,6 +171,14 @@ export interface SkillChestLootSnapshot {
   y: number
 }
 
+/** A healing pickup on the ground (feature 043): meat or elixir at its position. */
+export interface HealLootSnapshot {
+  type: "heal"
+  kind: HealKind
+  x: number
+  y: number
+}
+
 export type LootSnapshot =
   | XpLootSnapshot
   | GearLootSnapshot
@@ -179,6 +188,7 @@ export type LootSnapshot =
   | SpilledMaterialLootSnapshot
   | ChestPieceLootSnapshot
   | SkillChestLootSnapshot
+  | HealLootSnapshot
 
 /** Loot granted mid-run (gear picked up, chest gold and diamonds), recorded for the whole run. */
 export interface RunLootSnapshot {

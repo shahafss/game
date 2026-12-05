@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest"
 import { fitViewInsideWorld } from "@/data/spawnView.rules"
-import type { ViewRect } from "@/data/eventShapes.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 
 // Feature 020 T008 (research R6; data-model "Spawn view"): the camera view moved back inside the
 // field, so the spawn geometry stays what today's camera limits give.

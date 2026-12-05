@@ -14,6 +14,8 @@ import { createRunRandom } from "@/data/runRandom"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { SkillChestSystem } from "@/game/systems/SkillChestSystem"
+import { HealPickupSystem } from "@/game/systems/HealPickupSystem"
+import { DEFAULT_HEAL_SCHEDULE } from "@/data/healing.config"
 import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
 import { normalizeActiveRunRecord } from "@/composables/usePersistence"
 import { runXpRequired } from "@/data/runLevel.rules"
@@ -175,6 +177,8 @@ const makeContext = (
   },
 
   skillChests: { snapshot: vi.fn(() => []) },
+
+  healPickups: { snapshot: vi.fn(() => []) },
 
   ledger: {
     toSnapshot: vi.fn(() => ({ items: [], gold: 0, diamonds: 0 })),
@@ -862,6 +866,76 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
     expect(snap.enemies[1]).not.toHaveProperty("xpValue")
     expect(snap.enemies[1]).not.toHaveProperty("goldValue")
     expect(snap.enemies[2]).not.toHaveProperty("xpValue")
+  })
+})
+
+// Feature 043 T007 (FR-017, FR-018, SC-009): the healing pickups are part of the heartbeat loot.
+describe("buildHeartbeatSnapshot healing pickups", () => {
+  it("round-trips 2 meats and an elixir through the loot array and JSON", () => {
+    const pickups = [
+      { type: "heal" as const, kind: "meat" as const, x: 10, y: 20 },
+      { type: "heal" as const, kind: "elixir" as const, x: -300, y: 40.5 },
+      { type: "heal" as const, kind: "meat" as const, x: 0, y: -90 },
+    ]
+    const snap = buildHeartbeatSnapshot(
+      makeContext({ healPickups: { snapshot: vi.fn(() => pickups) } })
+    )
+
+    const restored = JSON.parse(JSON.stringify(snap)) as typeof snap
+    expect(restored.loot.filter((entry) => entry.type === "heal")).toEqual(pickups)
+  })
+
+  it("holds a meat dropped in the frame the stage time passes 2:00 (the same-frame order of RunScene)", () => {
+    const scene = createSceneStub() as unknown as Phaser.Scene
+    const system = new HealPickupSystem({
+      scene,
+      schedule: DEFAULT_HEAL_SCHEDULE,
+      runSeed: TEST_RUN_SEED,
+      worldMin: -1500,
+      worldMax: 1500,
+      propBoxes: new Float32Array(0),
+      overlapsObstacle: () => false,
+      collectObjects: () => 0,
+      onHealed: vi.fn(),
+    })
+    system.updateSchedule(119_999, 0, 0)
+    expect(buildHeartbeatSnapshot(makeContext({ healPickups: system })).loot).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ type: "heal" })])
+    )
+
+    // The frame that passes 2:00: the schedule step runs, then the heartbeat is built.
+    system.updateSchedule(120_000, 0, 0)
+    const snap = buildHeartbeatSnapshot(makeContext({ healPickups: system }))
+
+    expect(snap.loot.filter((entry) => entry.type === "heal")).toHaveLength(1)
+  })
+
+  it("writes none when nothing is on the ground", () => {
+    const snap = buildHeartbeatSnapshot(makeContext())
+    expect(snap.loot.some((entry) => entry.type === "heal")).toBe(false)
+  })
+
+  it("a snapshot without heal entries resumes with none and the cursor rebuilt from stageTimeMs (SC-009)", () => {
+    const scene = createSceneStub() as unknown as Phaser.Scene
+    const system = new HealPickupSystem({
+      scene,
+      schedule: DEFAULT_HEAL_SCHEDULE,
+      runSeed: TEST_RUN_SEED,
+      worldMin: -1500,
+      worldMax: 1500,
+      propBoxes: new Float32Array(0),
+      overlapsObstacle: () => false,
+      collectObjects: () => 0,
+      onHealed: vi.fn(),
+    })
+    // A save made before the feature: no heal entries; the stage was at 4:10.
+    system.restore([])
+    system.setCursorFromStageTime(250_000)
+    system.updateSchedule(250_000, 0, 0)
+    expect(system.snapshot()).toEqual([])
+    // The entry at 7:00 is the next one.
+    system.updateSchedule(420_000, 0, 0)
+    expect(system.snapshot()).toHaveLength(1)
   })
 })
 

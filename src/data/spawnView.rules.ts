@@ -1,4 +1,4 @@
-import type { ViewRect } from "@/data/eventShapes.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 
 // Feature 020 T008 (research R6; data-model "Spawn view"): a look with an edge grows the camera
 // bounds past the field, so the camera view can slide beyond the field near an edge. The spawn

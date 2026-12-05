@@ -1,6 +1,8 @@
 // Feature 040 (research R6, contracts/basic-attack-rules.md "Targeting"): the pure targeting and
 // hit-test rules of the basic attacks (Principle IX). No Phaser, Vue or game imports, and no
 // allocation per call: results go into the caller's array or object (Principle V).
+// Feature 043 (FR-019, research R7): every choice takes the visible view and skips a candidate
+// outside it, next to the `alive` check; the ranges are unchanged, so the view only removes targets.
 
 import {
   ARROW_HOMING_DELAY_MS,
@@ -11,6 +13,8 @@ import {
   ARROW_SIDE_STEP_DEG,
   HERO_ARROW_OFFSET_PX,
 } from "@/data/basicAttackCards.config"
+import { isInView } from "@/data/visibleView.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 
 /** The part of an enemy or a boss these rules read. */
 export interface PointTarget {
@@ -56,11 +60,13 @@ const collectNearest = <T extends PointTarget>(
   candidates: readonly T[],
   rangeSq: number,
   count: number,
+  view: ViewRect,
   exclude: ReadonlySet<PointTarget> | undefined
 ): void => {
   for (let index = 0; index < candidates.length; index++) {
     const candidate = candidates[index]
     if (!candidate.alive) continue
+    if (!isInView(candidate.sprite.x, candidate.sprite.y, view)) continue
     if (exclude !== undefined && exclude.has(candidate)) continue
     const distSq = distanceSqFrom(originX, originY, candidate)
     if (distSq > rangeSq) continue
@@ -69,9 +75,9 @@ const collectNearest = <T extends PointTarget>(
 }
 
 /**
- * Fills `out` (cleared first) with up to `count` alive targets within range, nearest first, from
- * enemies and bosses together, skipping `exclude`. Ties keep list order (enemies before bosses).
- * Returns how many were written.
+ * Fills `out` (cleared first) with up to `count` alive targets within range and inside the visible
+ * `view` (edges inclusive), nearest first, from enemies and bosses together, skipping `exclude`.
+ * Ties keep list order (enemies before bosses). Returns how many were written.
  */
 export const nearestTargetsInto = <T extends PointTarget>(
   out: T[],
@@ -81,31 +87,34 @@ export const nearestTargetsInto = <T extends PointTarget>(
   bosses: readonly T[],
   rangeSq: number,
   count: number,
+  view: ViewRect,
   exclude?: ReadonlySet<PointTarget>
 ): number => {
   out.length = 0
   if (count <= 0) return 0
-  collectNearest(out, originX, originY, enemies, rangeSq, count, exclude)
-  collectNearest(out, originX, originY, bosses, rangeSq, count, exclude)
+  collectNearest(out, originX, originY, enemies, rangeSq, count, view, exclude)
+  collectNearest(out, originX, originY, bosses, rangeSq, count, view, exclude)
   return out.length
 }
 
 /**
- * The nearest alive enemy (never a boss: the caller passes enemies only) not in `exclude` and
- * closer than the reach (strict), or null. A chain bolt hops to it.
+ * The nearest alive enemy (never a boss: the caller passes enemies only) inside the visible `view`,
+ * not in `exclude` and closer than the reach (strict), or null. A chain bolt hops to it.
  */
 export const nextChainTarget = <T extends PointTarget>(
   fromX: number,
   fromY: number,
   enemies: readonly T[],
   exclude: ReadonlySet<PointTarget>,
-  reachSq: number
+  reachSq: number,
+  view: ViewRect
 ): T | null => {
   let best: T | null = null
   let bestDistSq = reachSq
   for (let index = 0; index < enemies.length; index++) {
     const candidate = enemies[index]
     if (!candidate.alive) continue
+    if (!isInView(candidate.sprite.x, candidate.sprite.y, view)) continue
     if (exclude.has(candidate)) continue
     const distSq = distanceSqFrom(fromX, fromY, candidate)
     if (distSq < bestDistSq) {
@@ -114,6 +123,50 @@ export const nextChainTarget = <T extends PointTarget>(
     }
   }
   return best
+}
+
+/** The scan of nearestUnchosenInto over one list; `best` is the best so far (null for none). */
+const nearestUnchosenIn = <T extends PointTarget>(
+  originX: number,
+  originY: number,
+  candidates: readonly T[],
+  view: ViewRect,
+  isChosen: (target: T) => boolean,
+  best: T | null,
+  bestDistSq: number
+): T | null => {
+  for (let index = 0; index < candidates.length; index++) {
+    const candidate = candidates[index]
+    if (!candidate.alive) continue
+    if (!isInView(candidate.sprite.x, candidate.sprite.y, view)) continue
+    const distSq = distanceSqFrom(originX, originY, candidate)
+    if (distSq > bestDistSq || isChosen(candidate)) continue
+    best = candidate
+    bestDistSq = distSq
+  }
+  return best
+}
+
+/**
+ * Feature 043 (research R7, constitution IX; moved out of ToxicPool.ts): the nearest alive enemy
+ * or boss within range (inclusive) and inside the visible `view` that `isChosen` does not mark, or
+ * null. Toxic Pool calls it once per pool of a cast. A tie goes to the later candidate in list
+ * order (bosses after enemies), as the pool always did. `isChosen` is the caller's own long-lived
+ * function, so a call creates none.
+ */
+export const nearestUnchosenInto = <T extends PointTarget>(
+  originX: number,
+  originY: number,
+  enemies: readonly T[],
+  bosses: readonly T[],
+  rangeSq: number,
+  view: ViewRect,
+  isChosen: (target: T) => boolean
+): T | null => {
+  const nearestEnemy = nearestUnchosenIn(originX, originY, enemies, view, isChosen, null, rangeSq)
+  const enemyDistSq =
+    nearestEnemy === null ? rangeSq : distanceSqFrom(originX, originY, nearestEnemy)
+  return nearestUnchosenIn(originX, originY, bosses, view, isChosen, nearestEnemy, enemyDistSq)
 }
 
 /**
