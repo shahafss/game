@@ -22,6 +22,7 @@ import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
 import { withBestStageTime } from "@/data/bestStageTimes.rules"
 import { computeCharacterStats } from "@/data/characterStats.rules"
+import { isHardUnlocked } from "@/data/hardLock.rules"
 import {
   getHeroConfig,
   heroLevelBonusFromXp,
@@ -348,6 +349,20 @@ export class RunsService {
     }
     // The lobby lands on the newly unlocked stage that comes last in stage order.
     const newestStage = STAGES.filter((stage) => newlyUnlockedStageIds.includes(stage.id)).at(-1)
+    // Feature 042 (FR-001, research R1): a server-accepted Normal victory records the stage as won
+    // on Normal, once, which opens Hard on it. Nothing ever removes an entry.
+    const normalWonStages =
+      isVictory && run.difficulty === "normal" && !state.normalWonStages.includes(run.stageId)
+        ? [...state.normalWonStages, run.stageId]
+        : state.normalWonStages
+    // Feature 042 (research R3 point 3): a newly unlocked stage is never won on Normal, so moving
+    // the selection onto it also moves a stored Hard back to Normal.
+    const autoSelected = newestStage
+      ? {
+          selectedStageId: newestStage.id,
+          ...(state.selectedDifficulty === "hard" ? { selectedDifficulty: "normal" as const } : {}),
+        }
+      : {}
 
     // Any outcome with a second of stage time always leaves a run_end row (zero deltas when
     // there is no gold), which marks the account as having progress; this was the rule while the
@@ -374,7 +389,8 @@ export class RunsService {
       .set({
         bestStageTimes,
         unlockedStages,
-        ...(newestStage ? { selectedStageId: newestStage.id } : {}),
+        normalWonStages,
+        ...autoSelected,
         ...(heroRowChanged
           ? {
               heroProgression: {
@@ -444,6 +460,11 @@ export class RunsService {
     if (!stage) return apiError(400, "INVALID_ACTION", "Unknown stage.")
     if (!state.unlockedStages.includes(stage.id)) {
       return apiError(409, "STAGE_LOCKED", "The stage is locked.")
+    }
+    // Feature 042 (FR-004, contract C2): Hard opens on a stage only after a Normal win on it, for
+    // dev runs too. Refused before anything is written, so the lobby's selection stays as it was.
+    if (body.difficulty === "hard" && !isHardUnlocked(state.normalWonStages, stage.id)) {
+      return apiError(409, "HARD_LOCKED", "Win this stage on Normal first.")
     }
 
     const [active] = await tx

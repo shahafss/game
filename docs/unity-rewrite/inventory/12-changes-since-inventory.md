@@ -128,7 +128,7 @@ Affects: 06-in-run-ui, 07-meta-ui.
 - 07 #8: upgrade and enhancement notices are shown above the anvil buttons. The "Cannot Upgrade" and "Dismantle Failed" pop-ups and the Enhance red line no longer repeat a text the notice shows.
 - 07 #10: jewelry glow in the picker.
 - 07 #13: the "Max level" header.
-- 07 #16: the Frontier chip shows as active.
+- 07 #16: the Frontier chip shows as active. (Moot since 042 Revision 1: the jump chips were removed.)
 - 07 #17: scroll odds use the last stage shown in the Home carousel.
 - 07 #19: the Resume dialog's buttons show a busy state.
 - 07 Blacksmith layout below 54rem: the page scrolls, the inventory is frameless at the Character tab's tile size, and the item grid's 312 px box is the only inner scroller (not an oddity).

@@ -7,6 +7,7 @@ import { LedgerService } from "../src/player-core/ledger.service"
 import { ROLL_SOURCE } from "../src/player/roll-source"
 import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced, grantForTest, materialsOf } from "./helpers/ledger"
+import { markNormalWon } from "./helpers/normalWins"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
@@ -15,6 +16,7 @@ import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { EquipSlot } from "@/types/item"
 import type { ActionResultDto, ApiErrorCode, PlayerAction, PlayerStateDto } from "@/types/api"
 import { toItemId, toStageId } from "@/types/ids"
+import type { StageId } from "@/types/ids"
 import { xpForLevel } from "@/data/heroes.config"
 import { ITEM_CATALOG, getItemClassHero } from "@/data/items.catalog"
 
@@ -23,6 +25,7 @@ import { ITEM_CATALOG, getItemClassHero } from "@/data/items.catalog"
 const START = new Date("2026-10-15T10:00:00.000Z")
 const DEVICE_KEY = "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5c"
 const OTHER_DEVICE_KEY = "6f1d7a52-3c0b-4a58-8b8e-0d2f4c6a8e10"
+const STAGE_1 = toStageId("stage_1")
 const STAGE_2 = toStageId("stage_2")
 
 interface ActionBody {
@@ -130,6 +133,10 @@ describe("GET /player/state and POST /player/actions", () => {
     return row
   }
 
+  /** Marks stages as won on Normal on the player row (feature 042: Hard opens only there). */
+  const markWon = (stageIds: StageId[], who: TestSession = session) =>
+    markNormalWon(testApp.db, who.accountId, stageIds)
+
   describe("GET /player/state", () => {
     it("refuses a request without an access token", async () => {
       const response = await testApp.http.get("/player/state")
@@ -152,6 +159,7 @@ describe("GET /player/state and POST /player/actions", () => {
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
         unlockedStages: ["stage_1"],
+        normalWonStages: [],
         heroProgression: {},
         skillTree: {},
         inventory: [],
@@ -229,6 +237,8 @@ describe("GET /player/state and POST /player/actions", () => {
       })
 
       it("also tells sameDevice in the state an action returns", async () => {
+        // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+        await markWon([STAGE_1])
         const response = await postAction(
           { type: "selectDifficulty", difficulty: "hard" },
           {
@@ -360,10 +370,116 @@ describe("GET /player/state and POST /player/actions", () => {
     })
 
     it("selectDifficulty changes the difficulty", async () => {
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markWon([STAGE_1])
       const { state, result } = await act({ type: "selectDifficulty", difficulty: "hard" })
 
       expect(result).toEqual({ kind: "ok" })
       expect(state.selectedDifficulty).toBe("hard")
+    })
+
+    // Feature 042 (FR-001, FR-003, contract C4, research R3): the server keeps the stored
+    // difficulty consistent with the Hard lock.
+    describe("Hard lock", () => {
+      const unlockStages1And2 = () =>
+        testApp.db
+          .update(playerStates)
+          .set({ unlockedStages: [STAGE_1, STAGE_2] })
+          .where(eq(playerStates.accountId, session.accountId))
+
+      it("selectDifficulty refuses Hard on a selected stage not won on Normal with 409 HARD_LOCKED", async () => {
+        const before = await stateRow()
+
+        const response = await postAction({ type: "selectDifficulty", difficulty: "hard" })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(409)
+        expect(response.body).toMatchObject({
+          code: "HARD_LOCKED",
+          message: "Win this stage on Normal first.",
+        })
+        const after = await stateRow()
+        expect(after.selectedDifficulty).toBe("normal")
+        expect(after.selectedStageId).toBe(STAGE_1)
+        expect(after.version).toBe(before.version)
+        expect((await ledgerOf()).map((entry) => entry.reason)).toEqual(["account_created"])
+      })
+
+      it("selectDifficulty refuses Hard when only another stage is won", async () => {
+        await unlockStages1And2()
+        await markWon([STAGE_2])
+
+        await expectRefused({ type: "selectDifficulty", difficulty: "hard" }, 409, "HARD_LOCKED")
+
+        expect((await stateRow()).selectedDifficulty).toBe("normal")
+      })
+
+      it("selectDifficulty accepts Hard on a selected stage won on Normal", async () => {
+        await markWon([STAGE_1])
+
+        const { state, result } = await act({ type: "selectDifficulty", difficulty: "hard" })
+
+        expect(result).toEqual({ kind: "ok" })
+        expect(state.selectedDifficulty).toBe("hard")
+        expect((await stateRow()).selectedDifficulty).toBe("hard")
+      })
+
+      it("selectDifficulty always accepts Normal, on a stage not won too", async () => {
+        await testApp.db
+          .update(playerStates)
+          .set({ selectedDifficulty: "hard" })
+          .where(eq(playerStates.accountId, session.accountId))
+
+        const { state, result } = await act({ type: "selectDifficulty", difficulty: "normal" })
+
+        expect(result).toEqual({ kind: "ok" })
+        expect(state.selectedDifficulty).toBe("normal")
+      })
+
+      it("selectStage on a stage not won while Hard is stored stores the stage and Normal", async () => {
+        await unlockStages1And2()
+        await markWon([STAGE_1])
+        await act({ type: "selectDifficulty", difficulty: "hard" })
+
+        const { state, result } = await act({ type: "selectStage", stageId: STAGE_2 })
+
+        expect(result).toEqual({ kind: "ok" })
+        expect(state.selectedStageId).toBe(STAGE_2)
+        expect(state.selectedDifficulty).toBe("normal")
+        const row = await stateRow()
+        expect(row.selectedStageId).toBe(STAGE_2)
+        expect(row.selectedDifficulty).toBe("normal")
+      })
+
+      it("selectStage on a stage won on Normal keeps a stored Hard", async () => {
+        await unlockStages1And2()
+        await markWon([STAGE_1, STAGE_2])
+        await act({ type: "selectDifficulty", difficulty: "hard" })
+
+        const { state } = await act({ type: "selectStage", stageId: STAGE_2 })
+
+        expect(state.selectedStageId).toBe(STAGE_2)
+        expect(state.selectedDifficulty).toBe("hard")
+      })
+
+      it("selectStage keeps Normal on any stage", async () => {
+        await unlockStages1And2()
+        await markWon([STAGE_2])
+
+        const { state } = await act({ type: "selectStage", stageId: STAGE_2 })
+
+        expect(state.selectedDifficulty).toBe("normal")
+      })
+
+      it("a refused selectStage leaves a stored Hard alone", async () => {
+        await markWon([STAGE_1])
+        await act({ type: "selectDifficulty", difficulty: "hard" })
+
+        await expectRefused({ type: "selectStage", stageId: STAGE_2 }, 409, "STAGE_LOCKED")
+
+        const row = await stateRow()
+        expect(row.selectedStageId).toBe(STAGE_1)
+        expect(row.selectedDifficulty).toBe("hard")
+      })
     })
 
     it("selectDifficulty refuses an unknown difficulty with 400 INVALID_ACTION", async () => {
@@ -375,6 +491,8 @@ describe("GET /player/state and POST /player/actions", () => {
     })
 
     it("writes no ledger entry for a selection", async () => {
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markWon([STAGE_1])
       await act({ type: "selectHero", heroId: "mage" })
       await act({ type: "selectDifficulty", difficulty: "hard" })
 
@@ -1711,7 +1829,11 @@ describe("GET /player/state and POST /player/actions", () => {
       ],
       [
         "selectDifficulty",
-        async () => ({ type: "selectDifficulty", difficulty: "hard" }) as PlayerAction,
+        async () => {
+          // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+          await markWon([STAGE_1])
+          return { type: "selectDifficulty", difficulty: "hard" } as PlayerAction
+        },
       ],
       [
         "rankUpSkillNode",
@@ -1757,6 +1879,8 @@ describe("GET /player/state and POST /player/actions", () => {
     })
 
     it("counts every action one by one", async () => {
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markWon([STAGE_1])
       await act({ type: "selectHero", heroId: "mage" })
       await act({ type: "selectHero", heroId: "archer" })
       const { state } = await act({ type: "selectDifficulty", difficulty: "hard" })
@@ -2005,6 +2129,8 @@ describe("GET /player/state and POST /player/actions", () => {
     })
 
     it("leaves unequip and the select actions alone", async () => {
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markWon([STAGE_1])
       const { itemId } = await startRunAndClaim()
 
       const responses = await Promise.all([
@@ -2131,6 +2257,8 @@ describe("GET /player/state and POST /player/actions", () => {
         .update(playerStates)
         .set({ heroProgression: { warrior: { xp: xpForLevel(4) } } })
         .where(eq(playerStates.accountId, session.accountId))
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markWon([STAGE_1])
       // By id, not by inventory position: the grant shares one createdAt, so the order is random.
       return [
         { type: "equip", itemId: toItemId(first), heroId: "warrior" },
@@ -2338,6 +2466,8 @@ describe("GET /player/state and POST /player/actions", () => {
 
   describe("per-account and per-IP rate limits", () => {
     it("refuses the 121st action of a minute with 429 RATE_LIMITED and Retry-After", async () => {
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markWon([STAGE_1])
       for (let attempt = 0; attempt < 120; attempt++) {
         const response = await postAction({ type: "selectDifficulty", difficulty: "hard" })
         expect(response.status).toBe(200)
@@ -2351,6 +2481,8 @@ describe("GET /player/state and POST /player/actions", () => {
     })
 
     it("lets the action limit start again when the minute is over", async () => {
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markWon([STAGE_1])
       for (let attempt = 0; attempt < 120; attempt++) {
         await postAction({ type: "selectDifficulty", difficulty: "hard" })
       }

@@ -78,6 +78,53 @@ describe("NavigationShell tabs (FR-017)", () => {
     )
   })
 
+  // Feature 042 (research R7, FR-016): order and labels, ids and the default tab.
+  it("lists the tabs Blacksmith, Character, Battle, Skills, Shop left to right with test ids", async () => {
+    const { NavigationShell } = await import("@/components/meta/NavigationShell")
+    wrapper = mount(NavigationShell)
+
+    const buttons = wrapper.findAll("nav button")
+    expect(buttons.map((button) => button.text())).toEqual([
+      expect.stringContaining("Blacksmith"),
+      expect.stringContaining("Character"),
+      expect.stringContaining("Battle"),
+      expect.stringContaining("Skills"),
+      expect.stringContaining("Shop"),
+    ])
+    expect(buttons.map((button) => button.attributes("data-testid"))).toEqual([
+      "tab-blacksmith",
+      "tab-character",
+      "tab-battle",
+      "tab-skills",
+      "tab-shop",
+    ])
+  })
+
+  it("shows the same screen as before behind each tab", async () => {
+    const { NavigationShell } = await import("@/components/meta/NavigationShell")
+    wrapper = mount(NavigationShell)
+
+    const expected: Record<string, string> = {
+      battle: "HomeViewStub",
+      character: "CharacterViewStub",
+      shop: "ShopViewStub",
+      blacksmith: "BlacksmithViewStub",
+      skills: "SkillTreeViewStub",
+    }
+    for (const [tab, view] of Object.entries(expected)) {
+      await wrapper.find(`[data-testid="tab-${tab}"]`).trigger("click")
+      expect(wrapper.find('[data-testid="view-root"]').attributes("data-view")).toBe(view)
+    }
+  })
+
+  it("starts on the Battle tab", async () => {
+    const { NavigationShell } = await import("@/components/meta/NavigationShell")
+    wrapper = mount(NavigationShell)
+
+    expect(useRunSession().activeTab.value).toBe("battle")
+    expect(wrapper.find('[data-testid="view-root"]').attributes("data-view")).toBe("HomeViewStub")
+  })
+
   it("renders the Blacksmith tab with BlacksmithView", async () => {
     const { NavigationShell } = await import("@/components/meta/NavigationShell")
     useRunSession().setActiveTab("blacksmith")
@@ -100,7 +147,8 @@ describe("NavigationShell overlay stacking", () => {
 
   // A view's fixed overlay must paint above the tab bar and currency bar, so nothing between
   // it and the shell root may start a stacking context (the shell root itself is isolated).
-  it.each(["home", "character", "shop", "blacksmith", "skills"] as const)(
+  // Feature 042 (research R7): the tab id "home" became "battle".
+  it.each(["battle", "character", "shop", "blacksmith", "skills"] as const)(
     "lets a fixed overlay in the %s view stack against the tab bar, not under it",
     async (tab) => {
       const { NavigationShell } = await import("@/components/meta/NavigationShell")

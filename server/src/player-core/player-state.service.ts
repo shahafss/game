@@ -129,6 +129,8 @@ export class PlayerStateService {
       selectedStageId: DEFAULT_STAGE_ID,
       selectedDifficulty: DEFAULT_DIFFICULTY,
       unlockedStages: [DEFAULT_STAGE_ID],
+      // Explicit: the dev reset writes these values, and the column default would leave wins in place.
+      normalWonStages: [],
       heroProgression: {},
       skillTree: {},
       progressedAt: null,
@@ -255,6 +257,7 @@ export class PlayerStateService {
       selectedStageId: state.selectedStageId,
       selectedDifficulty: state.selectedDifficulty,
       unlockedStages: state.unlockedStages,
+      normalWonStages: state.normalWonStages,
       heroProgression,
       skillTree: state.skillTree,
       inventory: itemRows.map(itemRowToDto),

@@ -24,7 +24,8 @@ src/
 │   ├── meta/                        # Lobby UI components
 │   │   ├── HomeView.tsx             # Start screen
 │   │   ├── NavigationShell.tsx
-│   │   ├── StageCarousel.tsx
+│   │   ├── StageCarousel.tsx        # Swipe-only carousel inside the stage picker
+│   │   ├── StagePickerModal.tsx     # Full-screen stage picker (carousel, ✕, Select)
 │   │   ├── HeroSelectCarousel.tsx
 │   │   ├── CharacterView.tsx        # Hero stats and inventory grid
 │   │   ├── ShopView.tsx
@@ -137,7 +138,7 @@ The Vue reactive store for meta-game elements (a copy of the server's state).
 
 ## 3. The Run Lifecycle
 
-1.  **Lobby (`HomeView`)**: User clicks START BATTLE → `bridge.emit("cmd:start-run", { stageId, difficulty })`. START follows the stage currently viewed in the carousel and is disabled while that stage is locked (there is no separate `canStartRun`; the button reads the viewed stage's unlock state).
+1.  **Lobby (`HomeView`)**: User clicks START BATTLE → `bridge.emit("cmd:start-run", { stageId, difficulty })`. The lobby shows one selected-stage card; tapping it opens a full-screen stage picker (a transform-based carousel with one pointer path for touch and mouse, wheel and ← / → keys; no jump chips; Select, close with ✕ or Escape). START follows the selected stage and is disabled while that stage is locked; a stage not yet won on Normal always starts on Normal (feature 042; there is no separate `canStartRun`; the button reads the selected stage's state). The hero cards are upright and swipeable, the tabs read BLACKSMITH | CHARACTER | BATTLE | SKILLS | SHOP, and the header shows gold and diamond icons beside plain counts.
 2.  **`PhaserBridge`**: Catches command → stops active scenes → starts `RunScene` with payload.
 3.  **`RunScene` Initialization**:
     - `init()` / `create()` / `beginRun()` are executed.

@@ -4,14 +4,54 @@
     {
       "name": "server",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "server", "run", "start:dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "server",
+        "run",
+        "start:dev"
+      ],
       "port": 3000
     },
     {
       "name": "client",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "port": 5173
+    },
+    {
+      "name": "e2e-api",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "NODE_ENV=development",
+        "DEV_TOOLS=1",
+        "RATE_LIMIT_PROFILE=test",
+        "STARTER_WEAPONS=0",
+        "PORT=3100",
+        "DATABASE_URL=postgres://shahaf@localhost:5432/gem_survivor_e2e",
+        "ALLOWED_ORIGINS=http://localhost:5180",
+        "PUBLIC_BASE_URL=http://localhost:3100",
+        "node",
+        "server/dist/main.js"
+      ],
+      "port": 3100
+    },
+    {
+      "name": "e2e-web",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "VITE_API_BASE_URL=http://localhost:3100",
+        "npx",
+        "vite",
+        "--port",
+        "5180",
+        "--strictPort",
+        "--bypass-lock"
+      ],
+      "port": 5180,
+      "autoPort": false
     }
   ]
 }

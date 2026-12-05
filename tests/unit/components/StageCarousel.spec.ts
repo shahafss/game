@@ -1,15 +1,20 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { nextTick } from "vue"
+import type { MockInstance } from "vitest"
+import { defineComponent, h, nextTick, ref } from "vue"
 import { mount, flushPromises } from "@vue/test-utils"
-import type { VueWrapper } from "@vue/test-utils"
+import type { DOMWrapper, VueWrapper } from "@vue/test-utils"
 import { StageCarousel } from "@/components/meta/StageCarousel"
+import type { StageCarouselHandle } from "@/components/meta/StageCarousel"
+import {
+  nearestIndex,
+  SIDE_SLIDE_OPACITY,
+  SIDE_SLIDE_SCALE,
+  SIDE_SLIDE_SHIFT_PERCENT,
+  stageSlideStepPx,
+  stripTranslatePx,
+} from "@/components/meta/stageCarouselMotion"
 import { useConnection } from "@/composables/useConnection"
-import { usePlayerActions } from "@/composables/usePlayerActions"
-import { clearState, useGameState } from "@/composables/useGameState"
-import { playerMessageFor } from "@/data/playerMessages"
 import { STAGES } from "@/data/stages.config"
-import type { ApiResult } from "@/api/client"
-import type { PlayerActionResponse } from "@/types/api"
 import type { StageId } from "@/types/ids"
 import {
   buildPlayerStateDto,
@@ -27,30 +32,47 @@ vi.mock("@/api/client", async (importOriginal) => ({
   apiRequest: vi.fn(async () => ({ ok: false, error: { kind: "unreachable" } })),
 }))
 
-const answer = (
-  overrides: Parameters<typeof buildPlayerStateDto>[0]
-): ApiResult<PlayerActionResponse> => ({
-  ok: true,
-  data: { state: buildPlayerStateDto(overrides), result: { kind: "ok" } },
-})
+// happy-dom has no layout: the carousel reads its width from `clientWidth`, which these tests set.
+const CONTAINER_WIDTH_PX = 360
+const PX_PER_REM = 16
+const LAST_INDEX = STAGES.length - 1
 
-const CARD_WIDTH = 300
-const TRACK_WIDTH = 300
+/** Stands in for the browser's ResizeObserver; the tests fire it by hand. */
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = []
+  readonly callback: ResizeObserverCallback
+  observed: Element[] = []
+  disconnected = false
 
-/** A little longer than the carousel's settle delay (about 150 ms without scroll events). */
-const SETTLE_MS = 200
-/** Scroll events of one gesture come far closer together than the settle delay. */
-const SCROLL_EVENT_GAP_MS = 50
+  constructor(callback: ResizeObserverCallback) {
+    this.callback = callback
+    FakeResizeObserver.instances.push(this)
+  }
+
+  observe(target: Element): void {
+    this.observed.push(target)
+  }
+
+  unobserve(): void {}
+
+  disconnect(): void {
+    this.disconnected = true
+  }
+
+  fire(): void {
+    this.callback([], this as unknown as ResizeObserver)
+  }
+}
 
 let mountedWrapper: VueWrapper | null = null
-// Several tests replace scrollTo to watch the carousel's own scrolling. It is restored after each
-// test, so the mock never leaks into later ones.
-const originalScrollTo = HTMLElement.prototype.scrollTo
-
-const mockScrollTo = (scrollTo: ReturnType<typeof vi.fn> = vi.fn()): ReturnType<typeof vi.fn> => {
-  HTMLElement.prototype.scrollTo = scrollTo as unknown as typeof HTMLElement.prototype.scrollTo
-  return scrollTo
-}
+let containerWidthPx = CONTAINER_WIDTH_PX
+let clientWidthSpy: MockInstance | null = null
+let rectSpy: MockInstance | null = null
+// Feature 042 Revision 2 (research R12, T024): the carousel's edges for the 3x outside-travel rule.
+// happy-dom's rect is all zeros, which would make every x "outside"; by default the carousel is
+// mocked far wider than any test drag so the existing drags stay inside (1:1, as before).
+let carouselLeftPx = -100000
+let carouselRightPx = 100000
 
 beforeEach(async () => {
   sendActionMock.mockReset()
@@ -62,709 +84,961 @@ beforeEach(async () => {
   getPlayerStateMock.mockReset()
   getPlayerStateMock.mockResolvedValue({ ok: false, error: { kind: "unreachable" } })
   resetPlayerState()
+  containerWidthPx = CONTAINER_WIDTH_PX
+  clientWidthSpy = vi
+    .spyOn(HTMLElement.prototype, "clientWidth", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.dataset.component === "stage-carousel" ? containerWidthPx : 0
+    })
+  carouselLeftPx = -100000
+  carouselRightPx = 100000
+  rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    const isCarousel = this.dataset.component === "stage-carousel"
+    const left = isCarousel ? carouselLeftPx : 0
+    const right = isCarousel ? carouselRightPx : 0
+    return {
+      left,
+      right,
+      x: left,
+      width: right - left,
+      top: 0,
+      bottom: 0,
+      y: 0,
+      height: 0,
+    } as DOMRect
+  })
+  FakeResizeObserver.instances = []
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver)
+  // The handlers read performance.now(), so the clock is faked along with frames and timers.
   vi.useFakeTimers({
-    toFake: ["requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout"],
+    toFake: [
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "setTimeout",
+      "clearTimeout",
+      "performance",
+    ],
   })
 })
 
 afterEach(() => {
   mountedWrapper?.unmount()
   mountedWrapper = null
-  HTMLElement.prototype.scrollTo = originalScrollTo
+  clientWidthSpy?.mockRestore()
+  clientWidthSpy = null
+  rectSpy?.mockRestore()
+  rectSpy = null
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
-/** Lets the scroll settle: no scroll events for longer than the settle delay. */
-const letScrollSettle = async (): Promise<void> => {
-  vi.advanceTimersByTime(SETTLE_MS)
-  await flushPromises()
+interface MountedCarousel {
+  wrapper: VueWrapper
+  step: (delta: number) => void
 }
 
+/** Mounts the carousel inside a host that holds its template ref, the way the picker does. */
 const mountCarousel = async (
-  onViewedStageChange: (stageId: string) => void
-): Promise<VueWrapper> => {
-  mountedWrapper = mount(StageCarousel, { props: { onViewedStageChange } })
+  initialStageId: StageId,
+  onViewedStageChange: (stageId: StageId) => void = vi.fn()
+): Promise<MountedCarousel> => {
+  const carouselRef = ref<StageCarouselHandle | null>(null)
+  const Host = defineComponent({
+    setup: () => () => h(StageCarousel, { ref: carouselRef, initialStageId, onViewedStageChange }),
+  })
+  mountedWrapper = mount(Host)
   await flushPromises()
-  return mountedWrapper
+  return {
+    wrapper: mountedWrapper,
+    step: (delta) => {
+      if (!carouselRef.value) throw new Error("the carousel exposed no handle")
+      carouselRef.value.step(delta)
+    },
+  }
 }
 
-/** Gives the track and its cards a fixed layout (happy-dom has none) and scrolls to a card. */
-const scrollToCardIndex = async (wrapper: VueWrapper, cardIndex: number): Promise<void> => {
-  const track = wrapper.get('[data-component="scroll-track"]').element as HTMLElement
-  Object.defineProperty(track, "clientWidth", { value: TRACK_WIDTH, configurable: true })
-  Array.from(track.children).forEach((child, index) => {
-    Object.defineProperty(child, "offsetLeft", { value: index * CARD_WIDTH, configurable: true })
-    Object.defineProperty(child, "offsetWidth", { value: CARD_WIDTH, configurable: true })
-  })
-  track.scrollLeft = cardIndex * CARD_WIDTH
-  await wrapper.get('[data-component="scroll-track"]').trigger("scroll")
-  vi.advanceTimersToNextFrame()
+const slideStepPx = (): number => stageSlideStepPx(containerWidthPx, PX_PER_REM)
+
+/** What `wrapper.get` returns. */
+type ElementWrapper = Omit<DOMWrapper<Element>, "exists">
+
+const viewportOf = (wrapper: VueWrapper): ElementWrapper =>
+  wrapper.get('[data-component="stage-carousel"]')
+
+const trackOf = (wrapper: VueWrapper): HTMLElement =>
+  wrapper.get('[data-component="stage-track"]').element as HTMLElement
+
+const translateXOf = (wrapper: VueWrapper): number => {
+  const match = /translate3d\((-?[\d.e+-]+)px/.exec(trackOf(wrapper).style.transform)
+  if (!match) throw new Error(`no translate3d on the strip: "${trackOf(wrapper).style.transform}"`)
+  return Number(match[1])
+}
+
+/** The strip's absolute position: 0 is stage 1 centred, one slide step per later stage. */
+const stripPositionPx = (wrapper: VueWrapper): number =>
+  stripTranslatePx(0, containerWidthPx, PX_PER_REM) - translateXOf(wrapper)
+
+const centredIndexOf = (wrapper: VueWrapper): number => {
+  const centred = wrapper.findAll('[data-component="stage-slide"][data-centered="true"]')
+  expect(centred).toHaveLength(1)
+  return Number(centred[0].attributes("data-card-index"))
+}
+
+const slideOf = (wrapper: VueWrapper, index: number): ElementWrapper =>
+  wrapper.get(`[data-component="stage-slide"][data-card-index="${index}"]`)
+
+/** The strip rests centred on `index`. */
+const expectRestingOn = (wrapper: VueWrapper, index: number): void => {
+  expect(centredIndexOf(wrapper)).toBe(index)
+  expect(translateXOf(wrapper)).toBeCloseTo(
+    stripTranslatePx(index, containerWidthPx, PX_PER_REM),
+    5
+  )
+}
+
+const letSettle = async (): Promise<void> => {
+  vi.advanceTimersByTime(1000)
   await nextTick()
 }
 
-describe("StageCarousel viewed stage", () => {
-  // T070 (spec Clarifications): the carousel shows the player's selected stage. It used to jump to
-  // the last unlocked stage and select it, which sent a request on every mount.
-  it("reports the selected stage once on mount", async () => {
-    seedPlayerState({ selectedStageId: STAGES[1].id, unlockedStages: [STAGES[0].id, STAGES[1].id] })
-    const onViewedStageChange = vi.fn()
+interface PointerOptions {
+  pointerType?: string
+  buttons?: number
+  pointerId?: number
+}
 
-    await mountCarousel(onViewedStageChange)
-
-    expect(onViewedStageChange).toHaveBeenCalledTimes(1)
-    expect(onViewedStageChange).toHaveBeenCalledWith(STAGES[1].id)
+const pointer = (
+  wrapper: VueWrapper,
+  type: "pointerdown" | "pointermove" | "pointerup" | "pointercancel",
+  clientX: number,
+  { pointerType = "mouse", buttons, pointerId = 1 }: PointerOptions = {}
+): Promise<void> =>
+  viewportOf(wrapper).trigger(type, {
+    clientX,
+    clientY: 300,
+    pointerId,
+    pointerType,
+    isPrimary: true,
+    button: 0,
+    // A held left button (or a finger in contact) is `buttons: 1`; none after the release.
+    buttons: buttons ?? (type === "pointerup" || type === "pointercancel" ? 0 : 1),
   })
 
-  it("shows the selected stage, not the last unlocked one, and sends nothing on mount", async () => {
-    seedPlayerState({ unlockedStages: [STAGES[0].id, STAGES[1].id] })
+interface DragOptions {
+  /** Sideways moves in px, one per event (negative = towards later stages). */
+  moves: number[]
+  intervalMs: number
+  pointerType?: string
+  startX?: number
+  /** How long the pointer rests before the release. */
+  restMs?: number
+  release?: boolean
+}
+
+/** Presses, moves and (by default) releases; returns the pointer's last x. */
+const drag = async (
+  wrapper: VueWrapper,
+  {
+    moves,
+    intervalMs,
+    pointerType = "mouse",
+    startX = 300,
+    restMs = 0,
+    release = true,
+  }: DragOptions
+): Promise<number> => {
+  let clientX = startX
+  await pointer(wrapper, "pointerdown", clientX, { pointerType })
+  for (const move of moves) {
+    vi.advanceTimersByTime(intervalMs)
+    clientX += move
+    await pointer(wrapper, "pointermove", clientX, { pointerType })
+  }
+  if (restMs > 0) vi.advanceTimersByTime(restMs)
+  if (release) await pointer(wrapper, "pointerup", clientX, { pointerType })
+  return clientX
+}
+
+const wheel = (wrapper: VueWrapper, { ctrlKey = false, ...init }: WheelEventInit): WheelEvent => {
+  const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, ...init })
+  // happy-dom's WheelEvent is not a MouseEvent and drops ctrlKey; a browser's keeps it.
+  if (ctrlKey) Object.defineProperty(event, "ctrlKey", { value: true })
+  viewportOf(wrapper).element.dispatchEvent(event)
+  return event
+}
+
+const cssRulesOf = (element: ElementWrapper): string => {
+  const css = Array.from(document.querySelectorAll("style"))
+    .map((style) => style.textContent ?? "")
+    .join("\n")
+  return element
+    .classes()
+    .map((className) => css.match(new RegExp(`\\.${className}\\s*\\{[^}]*\\}`))?.[0] ?? "")
+    .join("\n")
+}
+
+// Feature 042 Revision 1, research R11: the picker carousel is a transform strip driven by its own
+// pointer, wheel and key handling (replacing the native scroll-snap track, the mouse-only drag and
+// the jump chips). It still starts at the stage it is given, reports the stage in view and never
+// selects anything; choosing is the picker's Select.
+describe("StageCarousel strip", () => {
+  it("mounts with the given stage centred and reports it once", async () => {
     const onViewedStageChange = vi.fn()
 
-    await mountCarousel(onViewedStageChange)
+    const { wrapper } = await mountCarousel(STAGES[3].id, onViewedStageChange)
 
-    expect(onViewedStageChange).toHaveBeenCalledWith(STAGES[0].id)
-    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
+    expect(onViewedStageChange).toHaveBeenCalledTimes(1)
+    expect(onViewedStageChange).toHaveBeenCalledWith(STAGES[3].id)
+    expectRestingOn(wrapper, 3)
+    expect(trackOf(wrapper).style.transform).toMatch(/^translate3d\(/)
+  })
+
+  it("renders all 50 stages as slides with their cards", async () => {
+    const { wrapper } = await mountCarousel(STAGES[0].id)
+
+    const slides = wrapper.findAll('[data-component="stage-slide"]')
+    expect(slides).toHaveLength(50)
+    expect(slides[49].attributes("data-card-index")).toBe("49")
+    expect(wrapper.find('[data-testid="stage-card-stage_50"]').exists()).toBe(true)
+  })
+
+  it("has no jump chips, dots, arrows or scroll-snap track", async () => {
+    const { wrapper } = await mountCarousel(STAGES[1].id)
+
+    expect(wrapper.find('[data-testid^="stage-jump"]').exists()).toBe(false)
+    expect(wrapper.find('[data-component="stage-dot"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="stage-dot"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Previous stage"]').exists()).toBe(false)
+    expect(wrapper.find('[aria-label="Next stage"]').exists()).toBe(false)
+    expect(wrapper.find('[data-component="scroll-track"]').exists()).toBe(false)
+    expect(wrapper.find('[data-component="snap-item"]').exists()).toBe(false)
+    expect(wrapper.find("button").exists()).toBe(false)
+  })
+
+  // Feature 042 T020a: the side slides shift towards the centred one (translate) instead of
+  // changing their transform-origin, so a slide becoming centred does not jump.
+  it("scales, shifts and dims the side slides by class and not the centred one", async () => {
+    const { wrapper, step } = await mountCarousel(STAGES[5].id)
+    const sideTransform = (sign: string): RegExp =>
+      new RegExp(
+        `transform:translate3d\\(${sign}${SIDE_SLIDE_SHIFT_PERCENT}%, ?0, ?0\\) scale\\(${SIDE_SLIDE_SCALE}\\)`
+      )
+    const centredTransform = /transform:translate3d\(0, ?0, ?0\) scale\(1\)/
+    const sideOpacity = new RegExp(`opacity:${SIDE_SLIDE_OPACITY}`)
+
+    const beforeRules = cssRulesOf(slideOf(wrapper, 4))
+    const afterRules = cssRulesOf(slideOf(wrapper, 6))
+    const centredRules = cssRulesOf(slideOf(wrapper, 5))
+    expect(beforeRules).toMatch(sideTransform(""))
+    expect(afterRules).toMatch(sideTransform("-"))
+    for (const rules of [beforeRules, afterRules]) {
+      expect(rules).toMatch(sideOpacity)
+      expect(rules).toMatch(/transition:transform/)
+    }
+    expect(centredRules).toMatch(centredTransform)
+    expect(centredRules).not.toMatch(new RegExp(`scale\\(${SIDE_SLIDE_SCALE}\\)`))
+    expect(centredRules).not.toMatch(sideOpacity)
+    for (const rules of [beforeRules, afterRules, centredRules]) {
+      expect(rules).not.toContain("transform-origin")
+    }
+
+    step(1)
+    await letSettle()
+
+    expect(cssRulesOf(slideOf(wrapper, 5))).toMatch(sideTransform(""))
+    expect(cssRulesOf(slideOf(wrapper, 6))).toMatch(centredTransform)
+  })
+
+  it("makes the strip a pan-y, unselectable touch surface", async () => {
+    const { wrapper } = await mountCarousel(STAGES[0].id)
+
+    const rules = cssRulesOf(viewportOf(wrapper))
+    expect(rules).toContain("touch-action:pan-y")
+    expect(rules).toContain("user-select:none")
+  })
+})
+
+describe("StageCarousel drag", () => {
+  it("returns a slow 30 % drag and moves a slow 60 % drag one stage", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    const thirtyPercent = slideStepPx() * 0.3
+    const sixtyPercent = slideStepPx() * 0.6
+
+    await drag(wrapper, {
+      moves: [-thirtyPercent / 2, -thirtyPercent / 2],
+      intervalMs: 200,
+      restMs: 150,
+    })
+    await letSettle()
+    expectRestingOn(wrapper, 5)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[5].id)
+
+    await drag(wrapper, {
+      moves: [-sixtyPercent / 2, -sixtyPercent / 2],
+      intervalMs: 200,
+      restMs: 150,
+    })
+    await letSettle()
+    expectRestingOn(wrapper, 6)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[6].id)
     expect(sendActionMock).not.toHaveBeenCalled()
   })
 
-  it("scrolls to the selected stage when the state arrives after mount, without a request", async () => {
-    clearState()
-    const scrollTo = mockScrollTo()
+  it("moves a slow drag to the right towards earlier stages", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+
+    await drag(wrapper, {
+      moves: [slideStepPx() * 0.35, slideStepPx() * 0.35],
+      intervalMs: 200,
+      restMs: 150,
+    })
+    await letSettle()
+
+    expectRestingOn(wrapper, 4)
+  })
+
+  it("moves nothing on a tap under the slop", async () => {
     const onViewedStageChange = vi.fn()
-    await mountCarousel(onViewedStageChange)
-    scrollTo.mockClear()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    const restingTransform = trackOf(wrapper).style.transform
+
+    await drag(wrapper, { moves: [5], intervalMs: 16 })
+    await letSettle()
+
+    expect(trackOf(wrapper).style.transform).toBe(restingTransform)
+    expect(onViewedStageChange).toHaveBeenCalledTimes(1)
+  })
+
+  it("moves 3 stages on a 1.25 px/ms flick and 10 on a 2.5 px/ms flick", async () => {
+    const { wrapper } = await mountCarousel(STAGES[0].id)
+
+    // Six 20 px moves 16 ms apart: 120 px in 96 ms
+    await drag(wrapper, { moves: [-20, -20, -20, -20, -20, -20], intervalMs: 16 })
+    await letSettle()
+    expectRestingOn(wrapper, 3)
+
+    // Five 40 px moves 16 ms apart: 200 px in 80 ms
+    await drag(wrapper, { moves: [-40, -40, -40, -40, -40], intervalMs: 16 })
+    await letSettle()
+    expectRestingOn(wrapper, 13)
+  })
+
+  it("moves at most 10 stages, however fast the flick", async () => {
+    const { wrapper } = await mountCarousel(STAGES[20].id)
+
+    await drag(wrapper, { moves: [-80, -80, -80, -80, -80], intervalMs: 16 })
+    await letSettle()
+
+    expectRestingOn(wrapper, 30)
+  })
+
+  it("reports the target at release and keeps reporting it through the whole settle", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[0].id, onViewedStageChange)
+
+    await drag(wrapper, { moves: [-40, -40, -40, -40, -40], intervalMs: 16 })
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[10].id)
     onViewedStageChange.mockClear()
+
+    const centredDuringSettle = new Set<number>()
+    for (let frame = 0; frame < 60; frame++) {
+      vi.advanceTimersToNextFrame()
+      await nextTick()
+      centredDuringSettle.add(centredIndexOf(wrapper))
+    }
+
+    // The look follows the middle through the stages the strip passes; Select names the target.
+    expect(centredDuringSettle.size).toBeGreaterThan(3)
+    expect(onViewedStageChange).not.toHaveBeenCalled()
+    expectRestingOn(wrapper, 10)
+  })
+
+  it("centres the slide nearest the middle during a multi-slide drag and reports it", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[10].id, onViewedStageChange)
+    const stepPx = slideStepPx()
+    onViewedStageChange.mockClear()
+
+    await drag(wrapper, { moves: [-0.4 * stepPx], intervalMs: 200, release: false })
+    expect(centredIndexOf(wrapper)).toBe(10)
+    await pointer(wrapper, "pointermove", 300 - 0.7 * stepPx)
+    expect(centredIndexOf(wrapper)).toBe(11)
+    await pointer(wrapper, "pointermove", 300 - 1.3 * stepPx)
+    expect(centredIndexOf(wrapper)).toBe(11)
+    await pointer(wrapper, "pointermove", 300 - 1.7 * stepPx)
+    expect(centredIndexOf(wrapper)).toBe(12)
+    expect(stripPositionPx(wrapper)).toBeCloseTo(11.7 * stepPx, 5)
+    expect(onViewedStageChange.mock.calls).toEqual([[STAGES[11].id], [STAGES[12].id]])
+
+    vi.advanceTimersByTime(300)
+    await pointer(wrapper, "pointerup", 300 - 1.7 * stepPx)
+    await letSettle()
+    expectRestingOn(wrapper, 12)
+  })
+
+  it("lands a touch drag and a mouse drag with the same samples on the same stage", async () => {
+    const landings: number[] = []
+    for (const pointerType of ["touch", "mouse"]) {
+      const { wrapper } = await mountCarousel(STAGES[0].id)
+      await drag(wrapper, { moves: [-20, -20, -20, -20, -20, -20], intervalMs: 16, pointerType })
+      await letSettle()
+      landings.push(centredIndexOf(wrapper))
+      wrapper.unmount()
+      mountedWrapper = null
+    }
+
+    expect(landings).toEqual([3, 3])
+  })
+
+  it("ignores a second finger and buttons other than the left one", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const restingTransform = trackOf(wrapper).style.transform
+
+    await viewportOf(wrapper).trigger("pointerdown", {
+      clientX: 300,
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: false,
+      button: 0,
+      buttons: 1,
+    })
+    await viewportOf(wrapper).trigger("pointermove", {
+      clientX: 100,
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: false,
+      buttons: 1,
+    })
+    await viewportOf(wrapper).trigger("pointerdown", {
+      clientX: 300,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 2,
+      buttons: 2,
+    })
+    await viewportOf(wrapper).trigger("pointermove", {
+      clientX: 100,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      buttons: 2,
+    })
+
+    expect(trackOf(wrapper).style.transform).toBe(restingTransform)
+  })
+
+  it("resists past the last stage and settles back on it", async () => {
+    const { wrapper } = await mountCarousel(STAGES[LAST_INDEX].id)
+    const lastPositionPx = LAST_INDEX * slideStepPx()
+
+    await drag(wrapper, { moves: [-100, -100, -100], intervalMs: 300, restMs: 150, release: false })
+    expect(stripPositionPx(wrapper)).toBeGreaterThan(lastPositionPx)
+    expect(stripPositionPx(wrapper)).toBeLessThan(lastPositionPx + 300)
+
+    await pointer(wrapper, "pointerup", 0)
+    await letSettle()
+    expectRestingOn(wrapper, LAST_INDEX)
+  })
+
+  it("stops a running settle where the strip is and starts a new swipe from the slide nearest it", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper, step } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+
+    step(4)
+    for (let frame = 0; frame < 6; frame++) vi.advanceTimersToNextFrame()
+    await nextTick()
+    const stoppedPositionPx = stripPositionPx(wrapper)
+    const stoppedIndex = nearestIndex(stoppedPositionPx, slideStepPx(), STAGES.length)
+    expect(stoppedIndex).toBeGreaterThan(5)
+    expect(stoppedIndex).toBeLessThan(9)
+
+    await pointer(wrapper, "pointerdown", 300)
+    vi.advanceTimersByTime(1000)
+    await nextTick()
+    expect(stripPositionPx(wrapper)).toBeCloseTo(stoppedPositionPx, 5)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[stoppedIndex].id)
+
+    // A 2.5 px/ms flick from there moves 10 stages from the slide nearest where it stopped.
+    for (let move = 1; move <= 5; move++) {
+      vi.advanceTimersByTime(16)
+      await pointer(wrapper, "pointermove", 300 - 40 * move)
+    }
+    await pointer(wrapper, "pointerup", 100)
+    await letSettle()
+    expectRestingOn(wrapper, stoppedIndex + 10)
+  })
+
+  it("settles a tap that stopped a running settle on the slide nearest the strip", async () => {
+    const { wrapper, step } = await mountCarousel(STAGES[5].id)
+
+    step(4)
+    for (let frame = 0; frame < 6; frame++) vi.advanceTimersToNextFrame()
+    await nextTick()
+    const stoppedIndex = nearestIndex(stripPositionPx(wrapper), slideStepPx(), STAGES.length)
+
+    await pointer(wrapper, "pointerdown", 300)
+    await pointer(wrapper, "pointerup", 300)
+    await letSettle()
+
+    expectRestingOn(wrapper, stoppedIndex)
+  })
+})
+
+// Feature 042 Revision 2 (research R12, FR-007e, T024): travel beyond the carousel's left and right
+// edge counts 3x for the strip and for the release speed; inside it stays 1:1.
+describe("StageCarousel outside-edge drag gain", () => {
+  beforeEach(() => {
+    carouselLeftPx = 0
+    carouselRightPx = 360
+  })
+
+  it("moves the strip 3 px per px past the edge and 1:1 inside it", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const startPx = 5 * slideStepPx()
+
+    await pointer(wrapper, "pointerdown", 300)
+    vi.advanceTimersByTime(200)
+    await pointer(wrapper, "pointermove", 0)
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx + 300, 5)
+    vi.advanceTimersByTime(200)
+    await pointer(wrapper, "pointermove", -100)
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx + 300 + 300, 5)
+    // Back inside: 1:1 again, with no jump at the edge.
+    vi.advanceTimersByTime(200)
+    await pointer(wrapper, "pointermove", 0)
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx + 300, 5)
+    vi.advanceTimersByTime(200)
+    await pointer(wrapper, "pointermove", 50)
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx + 250, 5)
+  })
+
+  it("counts travel past the right edge 3x too", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const startPx = 5 * slideStepPx()
+
+    await pointer(wrapper, "pointerdown", 100)
+    vi.advanceTimersByTime(200)
+    await pointer(wrapper, "pointermove", 460)
+
+    // 260 px inside the carousel, then 100 px beyond its right edge counted 3x.
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx - 260 - 300, 5)
+  })
+
+  it("keeps the tap slop on raw pointer travel", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const startPx = 5 * slideStepPx()
+
+    // Starting outside, 3 raw px is 9 scaled px but still a tap.
+    await pointer(wrapper, "pointerdown", -50)
+    vi.advanceTimersByTime(16)
+    await pointer(wrapper, "pointermove", -53)
+
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx, 5)
+  })
+
+  it("flings more stages when the same pointer speed is released outside", async () => {
+    const mouseSpeedMoves = Array.from({ length: 6 }, () => -12.8) // 0.8 px/ms
+
+    const inside = await mountCarousel(STAGES[5].id)
+    await drag(inside.wrapper, { moves: mouseSpeedMoves, intervalMs: 16, startX: 300 })
+    await letSettle()
+    expectRestingOn(inside.wrapper, 6)
+    inside.wrapper.unmount()
+    mountedWrapper = null
+
+    const outside = await mountCarousel(STAGES[5].id)
+    await drag(outside.wrapper, { moves: mouseSpeedMoves, intervalMs: 16, startX: -50 })
+    await letSettle()
+    const movedStages = 5 - centredIndexOf(outside.wrapper)
+    expect(Math.abs(movedStages)).toBeGreaterThanOrEqual(8)
+  })
+
+  it("flings 8 or more stages when a drag from inside crosses the edge and is released outside", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const moves = Array.from({ length: 30 }, () => -12.8) // 0.8 px/ms of raw speed, 300 to -84
+
+    await drag(wrapper, { moves, intervalMs: 16, startX: 300 })
+    await letSettle()
+
+    expect(5 - centredIndexOf(wrapper)).toBeLessThanOrEqual(-8)
+  })
+
+  it("reads the carousel's edges on pointerdown, not on mount", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const startPx = 5 * slideStepPx()
+    carouselLeftPx = 200
+    carouselRightPx = 560
+
+    await pointer(wrapper, "pointerdown", 300)
+    vi.advanceTimersByTime(200)
+    await pointer(wrapper, "pointermove", 100)
+
+    // 100 px inside the new rect, then 100 px past its new left edge, counted 3x.
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx + 100 + 300, 5)
+  })
+
+  it("still caps a swipe at 10 stages", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+
+    await drag(wrapper, {
+      moves: Array.from({ length: 6 }, () => -60),
+      intervalMs: 16,
+      startX: -50,
+    })
+    await letSettle()
+
+    expectRestingOn(wrapper, 15)
+  })
+
+  it("follows the same rule for a touch drag", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const startPx = 5 * slideStepPx()
+
+    await pointer(wrapper, "pointerdown", 300, { pointerType: "touch" })
+    vi.advanceTimersByTime(200)
+    await pointer(wrapper, "pointermove", -100, { pointerType: "touch" })
+
+    expect(stripPositionPx(wrapper)).toBeCloseTo(startPx + 300 + 300, 5)
+  })
+})
+
+// FR-007c: a mouse drag released outside the carousel or the window must never leave the strip
+// following the cursor (the "glued to the cursor" bug).
+// Feature 042 T020a (research R11 amendment "T020 review"): a drag record left behind by a lost
+// release does not block the next press, and only the carousel's own lost capture ends a drag.
+describe("StageCarousel drag hardening", () => {
+  it("ends a stale drag when another primary pointer goes down and drags with the new one", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const stepPx = slideStepPx()
+    await drag(wrapper, { moves: [-0.7 * stepPx], intervalMs: 16, release: false })
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5.7 * stepPx, 5)
+
+    await pointer(wrapper, "pointerdown", 300, { pointerType: "touch", pointerId: 7 })
+    // The old pointer no longer moves the strip
+    await pointer(wrapper, "pointermove", 900, { pointerId: 1 })
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5.7 * stepPx, 5)
+
+    await pointer(wrapper, "pointermove", 300 - 0.2 * stepPx, {
+      pointerType: "touch",
+      pointerId: 7,
+    })
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5.9 * stepPx, 5)
+    vi.advanceTimersByTime(300)
+    await pointer(wrapper, "pointerup", 300 - 0.2 * stepPx, { pointerType: "touch", pointerId: 7 })
+    await letSettle()
+    expectRestingOn(wrapper, 6)
+  })
+
+  it("restarts a stale mouse drag from the new press when the same mouse goes down again", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const stepPx = slideStepPx()
+    await drag(wrapper, { moves: [-0.7 * stepPx], intervalMs: 16, release: false })
+
+    await pointer(wrapper, "pointerdown", 600)
+    await pointer(wrapper, "pointermove", 600 - 0.2 * stepPx)
+
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5.9 * stepPx, 5)
+  })
+
+  it("ignores a lost capture whose target is not the carousel", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const stepPx = slideStepPx()
+    await drag(wrapper, { moves: [-0.3 * stepPx], intervalMs: 16, release: false })
+
+    slideOf(wrapper, 5).element.dispatchEvent(
+      new PointerEvent("lostpointercapture", { pointerId: 1, bubbles: true })
+    )
+    await pointer(wrapper, "pointermove", 300 - 0.6 * stepPx)
+
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5.6 * stepPx, 5)
+  })
+})
+
+describe("StageCarousel drag without a pointerup", () => {
+  const endings: [string, (wrapper: VueWrapper) => Promise<void> | void][] = [
+    [
+      "a mouse move with no button held",
+      (wrapper) => pointer(wrapper, "pointermove", 700, { buttons: 0 }),
+    ],
+    [
+      "lostpointercapture",
+      (wrapper) => viewportOf(wrapper).trigger("lostpointercapture", { pointerId: 1 }),
+    ],
+    ["contextmenu", (wrapper) => viewportOf(wrapper).trigger("contextmenu", { button: 2 })],
+    [
+      "a window blur",
+      () => {
+        window.dispatchEvent(new Event("blur"))
+      },
+    ],
+    // Feature 042 Revision 2: the carousel's edges were measured on pointerdown.
+    [
+      "a window resize",
+      () => {
+        window.dispatchEvent(new Event("resize"))
+      },
+    ],
+  ]
+
+  it.each(endings)("ends on %s, settles and stops following", async (_name, endDrag) => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    const stepPx = slideStepPx()
+
+    await drag(wrapper, {
+      moves: [-0.35 * stepPx, -0.35 * stepPx],
+      intervalMs: 16,
+      release: false,
+    })
+    await endDrag(wrapper)
+    await letSettle()
+    expectRestingOn(wrapper, 6)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[6].id)
+    const settledTransform = trackOf(wrapper).style.transform
+
+    await pointer(wrapper, "pointermove", 0)
+    await pointer(wrapper, "pointermove", -300)
+    await letSettle()
+
+    expect(trackOf(wrapper).style.transform).toBe(settledTransform)
+    expect(centredIndexOf(wrapper)).toBe(6)
+  })
+
+  it("still moves the strip on mouse moves with the left button held", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+
+    await drag(wrapper, { moves: [-100], intervalMs: 16, release: false })
+
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5 * slideStepPx() + 100, 5)
+  })
+})
+
+describe("StageCarousel wheel", () => {
+  it("moves the strip with a horizontal wheel and settles on the nearest slide", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    const stepPx = slideStepPx()
+
+    const events = [0.2, 0.2, 0.2].map((share) =>
+      wheel(wrapper, { deltaX: share * stepPx, deltaY: 2 })
+    )
+    await nextTick()
+
+    expect(events.every((event) => event.defaultPrevented)).toBe(true)
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5.6 * stepPx, 5)
+    expect(centredIndexOf(wrapper)).toBe(6)
+
+    await letSettle()
+    expectRestingOn(wrapper, 6)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[6].id)
+  })
+
+  it("steps exactly 3 stages for a burst of 20 small vertical deltas totalling 300 px", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+
+    const events: WheelEvent[] = []
+    for (let tick = 0; tick < 20; tick++) {
+      events.push(wheel(wrapper, { deltaY: 15 }))
+      vi.advanceTimersByTime(5)
+    }
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[8].id)
+    await letSettle()
+
+    expectRestingOn(wrapper, 8)
+    expect(events.filter((event) => event.defaultPrevented)).toHaveLength(3)
+  })
+
+  it("forgets a vertical remainder after the wheel rests", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+
+    wheel(wrapper, { deltaY: 60 })
+    vi.advanceTimersByTime(500)
+    wheel(wrapper, { deltaY: 60 })
+    await letSettle()
+
+    expectRestingOn(wrapper, 5)
+  })
+
+  it("steps back on an upward wheel", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+
+    const event = wheel(wrapper, { deltaY: -100 })
+    await letSettle()
+
+    expect(event.defaultPrevented).toBe(true)
+    expectRestingOn(wrapper, 4)
+  })
+
+  it("does nothing on a ctrlKey wheel (a pinch)", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    const restingTransform = trackOf(wrapper).style.transform
+
+    const sideways = wheel(wrapper, { deltaX: 200, ctrlKey: true })
+    const vertical = wheel(wrapper, { deltaY: 300, ctrlKey: true })
+    await letSettle()
+
+    expect(sideways.defaultPrevented).toBe(false)
+    expect(vertical.defaultPrevented).toBe(false)
+    expect(trackOf(wrapper).style.transform).toBe(restingTransform)
+    expect(onViewedStageChange).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("StageCarousel step handle", () => {
+  it("moves one stage per step, reporting the target at once and through the settle", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper, step } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    onViewedStageChange.mockClear()
+
+    step(1)
+    expect(onViewedStageChange.mock.calls).toEqual([[STAGES[6].id]])
+    for (let frame = 0; frame < 40; frame++) vi.advanceTimersToNextFrame()
+    await nextTick()
+    expectRestingOn(wrapper, 6)
+    expect(onViewedStageChange.mock.calls).toEqual([[STAGES[6].id]])
+
+    step(-1)
+    await letSettle()
+    expectRestingOn(wrapper, 5)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[5].id)
+  })
+
+  it("adds quick steps up from where the strip is going", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper, step } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+
+    step(1)
+    vi.advanceTimersToNextFrame()
+    step(1)
+    vi.advanceTimersToNextFrame()
+    step(1)
+    await letSettle()
+
+    expectRestingOn(wrapper, 8)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[8].id)
+  })
+
+  it("does nothing past stage 1 or stage 50", async () => {
+    const onFirst = vi.fn()
+    const first = await mountCarousel(STAGES[0].id, onFirst)
+    const firstTransform = trackOf(first.wrapper).style.transform
+    first.step(-1)
+    expect(vi.getTimerCount()).toBe(0)
+    await letSettle()
+    expect(trackOf(first.wrapper).style.transform).toBe(firstTransform)
+    expect(onFirst).toHaveBeenCalledTimes(1)
+    first.wrapper.unmount()
+    mountedWrapper = null
+
+    const onLast = vi.fn()
+    const last = await mountCarousel(STAGES[LAST_INDEX].id, onLast)
+    const lastTransform = trackOf(last.wrapper).style.transform
+    last.step(1)
+    expect(vi.getTimerCount()).toBe(0)
+    await letSettle()
+    expect(trackOf(last.wrapper).style.transform).toBe(lastTransform)
+    expect(onLast).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("StageCarousel resize and lifetime", () => {
+  it("re-centres the strip when its width changes", async () => {
+    const { wrapper } = await mountCarousel(STAGES[5].id)
+    const observer = FakeResizeObserver.instances[0]
+    expect(observer.observed).toContain(viewportOf(wrapper).element)
+
+    containerWidthPx = 500
+    observer.fire()
+    await nextTick()
+
+    expectRestingOn(wrapper, 5)
+    expect(translateXOf(wrapper)).toBeCloseTo(stripTranslatePx(5, 500, PX_PER_REM), 5)
+  })
+
+  // Feature 042 T020a: a resize report with the same width changes nothing, not even a drag.
+  it("ignores a resize report with an unchanged width", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    const stepPx = slideStepPx()
+    await drag(wrapper, { moves: [-0.3 * stepPx], intervalMs: 16, release: false })
+
+    FakeResizeObserver.instances[0].fire()
+    await pointer(wrapper, "pointermove", 300 - 0.8 * stepPx)
+
+    expect(stripPositionPx(wrapper)).toBeCloseTo(5.8 * stepPx, 5)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[6].id)
+  })
+
+  // Feature 042 T020a: the old pixel offsets no longer fit a new width, so a drag ends there.
+  it("ends a drag when the width changes and re-centres on the slide nearest the strip", async () => {
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[5].id, onViewedStageChange)
+    const stepPx = slideStepPx()
+    await drag(wrapper, { moves: [-0.7 * stepPx], intervalMs: 16, release: false })
+
+    containerWidthPx = 500
+    FakeResizeObserver.instances[0].fire()
+    await nextTick()
+    expect(translateXOf(wrapper)).toBeCloseTo(stripTranslatePx(6, 500, PX_PER_REM), 5)
+
+    await pointer(wrapper, "pointermove", -400)
+    await pointer(wrapper, "pointerup", -400)
+    await letSettle()
+
+    expect(centredIndexOf(wrapper)).toBe(6)
+    expect(translateXOf(wrapper)).toBeCloseTo(stripTranslatePx(6, 500, PX_PER_REM), 5)
+    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[6].id)
+  })
+
+  it("does not follow a change of the selected stage while open and sends no player action", async () => {
+    seedPlayerState({ unlockedStages: [STAGES[0].id, STAGES[1].id] })
+    const onViewedStageChange = vi.fn()
+    const { wrapper } = await mountCarousel(STAGES[0].id, onViewedStageChange)
+    const restingTransform = trackOf(wrapper).style.transform
 
     seedPlayerState({
       selectedStageId: STAGES[1].id,
       unlockedStages: [STAGES[0].id, STAGES[1].id],
     })
     await flushPromises()
+    await letSettle()
 
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
-    expect(scrollTo).toHaveBeenCalled()
+    expect(trackOf(wrapper).style.transform).toBe(restingTransform)
+    expect(centredIndexOf(wrapper)).toBe(0)
+    expect(onViewedStageChange).toHaveBeenCalledTimes(1)
     expect(sendActionMock).not.toHaveBeenCalled()
   })
 
-  // The browser fires scroll events while a smooth scroll runs. The first ones find the starting
-  // card closest. A request goes out only when the scroll has settled, and a settle on the card
-  // that is already selected sends nothing, so the carousel's own scroll never sends (T072).
-  it("sends nothing while its own scroll to the selected stage passes other cards", async () => {
-    clearState()
-    mockScrollTo()
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
+  it("removes its listeners, observer, timers and frames on unmount", async () => {
+    const removeWindowListener = vi.spyOn(window, "removeEventListener")
+    const { wrapper, step } = await mountCarousel(STAGES[5].id)
+    const viewport = viewportOf(wrapper).element
 
-    seedPlayerState({
-      selectedStageId: STAGES[2].id,
-      unlockedStages: [STAGES[0].id, STAGES[1].id, STAGES[2].id],
-    })
-    await flushPromises()
-    // The scroll events of the animation: the starting card, one in between, then the target.
-    await scrollToCardIndex(wrapper, 0)
-    vi.advanceTimersByTime(SCROLL_EVENT_GAP_MS)
-    await scrollToCardIndex(wrapper, 1)
-    vi.advanceTimersByTime(SCROLL_EVENT_GAP_MS)
-    await scrollToCardIndex(wrapper, 2)
-    await flushPromises()
-    expect(sendActionMock).not.toHaveBeenCalled()
-    // Settled on the card that is already selected: still nothing to send.
-    await letScrollSettle()
+    wheel(wrapper, { deltaY: 30 })
+    step(2)
+    expect(vi.getTimerCount()).toBeGreaterThan(1)
 
-    expect(sendActionMock).not.toHaveBeenCalled()
-    expect(useGameState().state.selectedStage).toBe(STAGES[2].id)
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[2].id)
-  })
-
-  // C1 (batch 6 review): the lobby is busy right when the state arrives. A smooth scroll raises its
-  // first scroll event at the starting card; if the main thread then stalls for longer than the
-  // settle delay, the carousel would settle on (and select) the starting card. The carousel's own
-  // jump to the selection is therefore instant: the browser lands on the target in one step.
-  it("jumps instantly to the selection when the state arrives, and sends nothing after a stall", async () => {
-    clearState()
-    const wrapper = await mountCarousel(vi.fn())
-    const track = wrapper.get('[data-component="scroll-track"]').element as HTMLElement
-    Object.defineProperty(track, "clientWidth", { value: TRACK_WIDTH, configurable: true })
-    Array.from(track.children).forEach((child, index) => {
-      Object.defineProperty(child, "offsetLeft", { value: index * CARD_WIDTH, configurable: true })
-      Object.defineProperty(child, "offsetWidth", { value: CARD_WIDTH, configurable: true })
-    })
-    // A browser model: an instant scroll lands on the target at once; a smooth one starts with an
-    // event at the card it leaves.
-    const scrollTo = mockScrollTo(
-      vi.fn((options: ScrollToOptions) => {
-        if (options.behavior === "instant") track.scrollLeft = options.left ?? 0
-        track.dispatchEvent(new Event("scroll"))
-      })
-    )
-
-    seedPlayerState({
-      selectedStageId: STAGES[2].id,
-      unlockedStages: [STAGES[0].id, STAGES[1].id, STAGES[2].id],
-    })
-    await flushPromises()
-    vi.advanceTimersToNextFrame()
-    // The main thread stalls: nothing more arrives for longer than the settle delay.
-    vi.advanceTimersByTime(300)
-    await flushPromises()
-
-    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "instant" }))
-    expect(sendActionMock).not.toHaveBeenCalled()
-    expect(useGameState().state.selectedStage).toBe(STAGES[2].id)
-  })
-
-  it("sends exactly one request for the player's own scroll that settles on another card", async () => {
-    clearState()
-    mockScrollTo()
-    const wrapper = await mountCarousel(vi.fn())
-    seedPlayerState({
-      selectedStageId: STAGES[2].id,
-      unlockedStages: [STAGES[0].id, STAGES[1].id, STAGES[2].id],
-    })
-    await flushPromises()
-    await scrollToCardIndex(wrapper, 2)
-    sendActionMock.mockResolvedValue(
-      answer({
-        unlockedStages: [STAGES[0].id, STAGES[1].id, STAGES[2].id],
-        selectedStageId: STAGES[0].id,
-      })
-    )
-
-    await scrollToCardIndex(wrapper, 0)
-    // Still scrolling: nothing is sent before the scroll settles.
-    expect(sendActionMock).not.toHaveBeenCalled()
-    await letScrollSettle()
-
-    expect(sendActionMock).toHaveBeenCalledTimes(1)
-    expect(sendActionMock.mock.calls[0][1]).toEqual({
-      type: "selectStage",
-      stageId: STAGES[0].id,
-    })
-  })
-
-  it("sends one selectStage, for the last card, when a swipe passes several cards", async () => {
-    const allUnlocked = [STAGES[0].id, STAGES[1].id, STAGES[2].id]
-    seedPlayerState({ unlockedStages: allUnlocked, selectedStageId: STAGES[0].id })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: allUnlocked, selectedStageId: STAGES[2].id })
-    )
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-
-    await scrollToCardIndex(wrapper, 1)
-    vi.advanceTimersByTime(SCROLL_EVENT_GAP_MS)
-    await scrollToCardIndex(wrapper, 2)
-    // The viewed stage follows every scroll event; the request waits for the settle.
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[2].id)
-    expect(sendActionMock).not.toHaveBeenCalled()
-    await letScrollSettle()
-
-    expect(sendActionMock).toHaveBeenCalledTimes(1)
-    expect(sendActionMock.mock.calls[0][1]).toEqual({
-      type: "selectStage",
-      stageId: STAGES[2].id,
-    })
-  })
-
-  it("settles at once on scrollend, without waiting for the delay", async () => {
-    seedPlayerState({ unlockedStages: [STAGES[0].id, STAGES[1].id] })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: [STAGES[0].id, STAGES[1].id], selectedStageId: STAGES[1].id })
-    )
-    const wrapper = await mountCarousel(vi.fn())
-
-    await scrollToCardIndex(wrapper, 1)
-    expect(sendActionMock).not.toHaveBeenCalled()
-    await wrapper.get('[data-component="scroll-track"]').trigger("scrollend")
-    await flushPromises()
-
-    expect(sendActionMock).toHaveBeenCalledTimes(1)
-    // The delay passing afterwards sends nothing more.
-    await letScrollSettle()
-    expect(sendActionMock).toHaveBeenCalledTimes(1)
-  })
-
-  it("sends nothing when the carousel is removed before the scroll settles", async () => {
-    seedPlayerState({ unlockedStages: [STAGES[0].id, STAGES[1].id] })
-    const wrapper = await mountCarousel(vi.fn())
-
-    await scrollToCardIndex(wrapper, 1)
     wrapper.unmount()
     mountedWrapper = null
-    await letScrollSettle()
 
-    expect(sendActionMock).not.toHaveBeenCalled()
-  })
-
-  it("sends exactly one selectStage for a tap on a stage dot that scrolls to an unlocked stage", async () => {
-    seedPlayerState({ unlockedStages: [STAGES[0].id, STAGES[1].id] })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: [STAGES[0].id, STAGES[1].id], selectedStageId: STAGES[1].id })
-    )
-    const scrollTo = mockScrollTo()
-    const wrapper = await mountCarousel(vi.fn())
-
-    await wrapper.get('[aria-label="Go to stage 2"]').trigger("click")
-    expect(scrollTo).toHaveBeenCalled()
-    expect(sendActionMock).not.toHaveBeenCalled()
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-
-    expect(sendActionMock).toHaveBeenCalledTimes(1)
-    expect(sendActionMock.mock.calls[0][1]).toEqual({
-      type: "selectStage",
-      stageId: STAGES[1].id,
-    })
-  })
-
-  it("reports a locked stage when the track scrolls to it", async () => {
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-
-    await scrollToCardIndex(wrapper, 1)
-
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
-    expect(onViewedStageChange).toHaveBeenCalledTimes(2)
-  })
-
-  it("does not change the selected stage when a locked card is shown", async () => {
-    const game = useGameState()
-    const selectedBefore = game.state.selectedStage
-    const wrapper = await mountCarousel(vi.fn())
-
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-
-    expect(game.state.selectedStage).toBe(selectedBefore)
-    expect(sendActionMock).not.toHaveBeenCalled()
-  })
-
-  it("reports an unlocked stage and selects it when scrolled back", async () => {
-    seedPlayerState({ unlockedStages: [STAGES[0].id, STAGES[1].id], selectedStageId: STAGES[1].id })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: [STAGES[0].id, STAGES[1].id], selectedStageId: STAGES[0].id })
-    )
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-
-    await scrollToCardIndex(wrapper, 0)
-    await letScrollSettle()
-
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
-    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
-  })
-
-  it("sends nothing when the shown stage is already the selected one", async () => {
-    await mountCarousel(vi.fn())
-
-    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(FakeResizeObserver.instances[0].disconnected).toBe(true)
+    expect(removeWindowListener).toHaveBeenCalledWith("blur", expect.any(Function))
+    expect(removeWindowListener).toHaveBeenCalledWith("resize", expect.any(Function))
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaX: 200, cancelable: true }))
+    expect(vi.getTimerCount()).toBe(0)
+    removeWindowListener.mockRestore()
   })
 })
 
-// Feature 007 T024: choosing a stage or a difficulty is a server action.
-describe("StageCarousel dots (T040)", () => {
-  const dotLabels = (wrapper: VueWrapper): string[] =>
-    wrapper.findAll('[data-component="stage-dot"]').map((dot) => dot.attributes("aria-label") ?? "")
-
-  const dotWidths = (wrapper: VueWrapper): string[] =>
-    wrapper.findAll('[data-component="stage-dot"]').map((dot) => dot.classes().join(" "))
-
-  it("shows 3 dots at stage 1: stages 1, 2 and 3, the first active", async () => {
-    const wrapper = await mountCarousel(vi.fn())
-    expect(dotLabels(wrapper)).toEqual(["Go to stage 1", "Go to stage 2", "Go to stage 3"])
-    const classes = dotWidths(wrapper)
-    expect(classes[0]).not.toBe(classes[1])
-    expect(classes[1]).toBe(classes[2])
-  })
-
-  it("shows the previous, current and next stage at a middle stage", async () => {
-    const wrapper = await mountCarousel(vi.fn())
-    await scrollToCardIndex(wrapper, 9)
-    expect(dotLabels(wrapper)).toEqual(["Go to stage 9", "Go to stage 10", "Go to stage 11"])
-    const classes = dotWidths(wrapper)
-    expect(classes[1]).not.toBe(classes[0])
-    expect(classes[0]).toBe(classes[2])
-  })
-
-  it("keeps 3 dots at the last stage, the last one active", async () => {
-    const wrapper = await mountCarousel(vi.fn())
-    const last = STAGES.length - 1
-    await scrollToCardIndex(wrapper, last)
-    expect(dotLabels(wrapper)).toEqual([
-      `Go to stage ${last - 1}`,
-      `Go to stage ${last}`,
-      `Go to stage ${last + 1}`,
-    ])
-    const classes = dotWidths(wrapper)
-    expect(classes[2]).not.toBe(classes[1])
-    expect(classes[0]).toBe(classes[1])
-  })
-
-  it("scrolls to the stage of a tapped dot", async () => {
-    const scrollTo = mockScrollTo()
-    const wrapper = await mountCarousel(vi.fn())
-    await scrollToCardIndex(wrapper, 9)
-    scrollTo.mockClear()
-    await wrapper.get('[aria-label="Go to stage 11"]').trigger("click")
-    expect(scrollTo).toHaveBeenCalledTimes(1)
-    expect(scrollTo.mock.calls[0][0].left).toBe(10 * CARD_WIDTH)
-  })
-})
-
-describe("StageCarousel selection", () => {
-  const hardButton = (wrapper: VueWrapper) =>
-    wrapper.findAll("button").find((button) => button.text().includes("Hard"))
-
-  it("selects the unlocked stage the track scrolls to, on the server", async () => {
-    seedPlayerState({ unlockedStages: [STAGES[0].id, STAGES[1].id], selectedStageId: STAGES[1].id })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: [STAGES[0].id, STAGES[1].id], selectedStageId: STAGES[0].id })
-    )
-    const wrapper = await mountCarousel(vi.fn())
-
-    await scrollToCardIndex(wrapper, 0)
-    await letScrollSettle()
-
-    expect(sendActionMock.mock.calls.map(([, action]) => action)).toContainEqual({
-      type: "selectStage",
-      stageId: STAGES[0].id,
-    })
-  })
-
-  it("selects the difficulty on the server", async () => {
-    sendActionMock.mockResolvedValue(answer({ selectedDifficulty: "hard" }))
-    const wrapper = await mountCarousel(vi.fn())
-
-    await hardButton(wrapper)?.trigger("click")
-    await flushPromises()
-
-    expect(sendActionMock.mock.calls[0][1]).toEqual({
-      type: "selectDifficulty",
-      difficulty: "hard",
-    })
-    expect(useGameState().state.selectedDifficulty).toBe("hard")
-  })
-
-  it("shows the pending state while the request is in flight", async () => {
-    let answerRequest: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
-    sendActionMock.mockReturnValue(
-      new Promise<ApiResult<PlayerActionResponse>>((resolve) => {
-        answerRequest = resolve
-      })
-    )
-    const wrapper = await mountCarousel(vi.fn())
-
-    await hardButton(wrapper)?.trigger("click")
-    expect(wrapper.get('[data-component="stage-carousel"]').attributes("data-pending")).toBe("true")
-
-    answerRequest(answer({ selectedDifficulty: "hard" }))
-    await flushPromises()
-    expect(wrapper.get('[data-component="stage-carousel"]').attributes("data-pending")).toBe(
-      "false"
-    )
-  })
-
-  it("rolls the difficulty back and shows the refusal text when the server refuses", async () => {
-    sendActionMock.mockResolvedValue({
-      ok: false,
-      error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
-    })
-    const wrapper = await mountCarousel(vi.fn())
-
-    await hardButton(wrapper)?.trigger("click")
-    await flushPromises()
-
-    expect(useGameState().state.selectedDifficulty).toBe("normal")
-    expect(wrapper.get('[data-testid="action-notice-stage"]').text()).toBe(
-      playerMessageFor("INVALID_ACTION")
-    )
-  })
-})
-
-// ─── View-only and local refusals (T083 (c), research R17) ───────────────────
-
-const RUN_ON_OTHER_DEVICE = { runId: "run-1", sameDevice: false, lockedItemIds: [] }
-const TWO_STAGES = [STAGES[0].id, STAGES[1].id]
-const THREE_STAGES = [STAGES[0].id, STAGES[1].id, STAGES[2].id]
-const REFUSED: ApiResult<PlayerActionResponse> = {
-  ok: false,
-  error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
-}
-
-const deferredAnswer = () => {
-  let resolve: (value: ApiResult<PlayerActionResponse>) => void = () => undefined
-  const promise = new Promise<ApiResult<PlayerActionResponse>>((done) => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
-
-/** The left offset of the carousel's last scroll back to a card (the layout is fixed by the tests). */
-const lastScrollLeft = (scrollTo: ReturnType<typeof vi.fn>): number | undefined =>
-  (scrollTo.mock.calls.at(-1)?.[0] as ScrollToOptions | undefined)?.left
-
-describe("StageCarousel while a run is on another device (view-only)", () => {
-  // User decision 2026-10-18 ("Browsing is silent"): the carousel does not call selectStage while
-  // view-only, so no notice shows in the stage scope; the banner is the only notice.
-  it("shows the card it is scrolled to, sends no selection and shows no notice", async () => {
-    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: RUN_ON_OTHER_DEVICE })
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
-    expect(sendActionMock).not.toHaveBeenCalled()
-    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
-    // selectStage would have set the run-elsewhere notice in the stage scope; it was never called.
-    expect(usePlayerActions().noticeFor("stage")).toBeNull()
-    expect(wrapper.find('[data-testid="action-notice-stage"]').exists()).toBe(false)
-  })
-
-  it("returns to the server's stage when the run on the other device is gone", async () => {
-    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: RUN_ON_OTHER_DEVICE })
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-    const scrollTo = mockScrollTo()
-
-    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: null })
-    await flushPromises()
-
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
-    expect(lastScrollLeft(scrollTo)).toBe(0)
-    expect(sendActionMock).not.toHaveBeenCalled()
-  })
-})
-
-describe("StageCarousel selection changes while view-only (user decision A)", () => {
-  it("does not move when the server's stage changes", async () => {
-    seedPlayerState({ unlockedStages: TWO_STAGES, activeRunRef: RUN_ON_OTHER_DEVICE })
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-    const scrollTo = mockScrollTo()
-
-    seedPlayerState({
-      unlockedStages: THREE_STAGES,
-      selectedStageId: STAGES[2].id,
-      activeRunRef: RUN_ON_OTHER_DEVICE,
-    })
-    await flushPromises()
-
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
-    expect(scrollTo).not.toHaveBeenCalled()
-  })
-})
-
-describe("StageCarousel snap-back after a refused selection", () => {
-  it("goes back to the server's stage when the connection is down", async () => {
-    seedPlayerState({ unlockedStages: TWO_STAGES })
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-    const scrollTo = mockScrollTo()
-    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
-
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-
-    expect(sendActionMock).not.toHaveBeenCalled()
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
-    expect(lastScrollLeft(scrollTo)).toBe(0)
-  })
-
-  it("does not snap back when it settles on a locked stage", async () => {
-    seedPlayerState({ unlockedStages: [STAGES[0].id] })
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-    const scrollTo = mockScrollTo()
-
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-
-    expect(sendActionMock).not.toHaveBeenCalled()
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[1].id)
-    expect(scrollTo).not.toHaveBeenCalled()
-  })
-
-  // There is no "state has not loaded yet" test, unlike the hero carousel: before the state loads
-  // only the first stage is unlocked and selected, so a settle is either on the selected stage
-  // (nothing sent) or on a locked one (a look, covered above). The not-ready refusal cannot be
-  // reached from this carousel (T083).
-
-  // There is no test for an earlier settle being "superseded": the carousel has no such guard.
-  // Every settle of a selection chain gets the same final outcome in the same tick, and an earlier
-  // chain has resolved before a later settle can start, so a guard on the order of settles could
-  // never change what the carousel does (Principle VI; checked by removing it, T083).
-  it("a queued settle replaces a refused one: the carousel ends on the last stage", async () => {
-    seedPlayerState({ unlockedStages: THREE_STAGES })
-    const first = deferredAnswer()
-    sendActionMock
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValue(answer({ unlockedStages: THREE_STAGES, selectedStageId: STAGES[2].id }))
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-    await scrollToCardIndex(wrapper, 2)
-    await letScrollSettle()
-    // The first request is refused, the queued second one then goes out and succeeds.
-    first.resolve(REFUSED)
-    await usePlayerActions().settleSelections()
-    await flushPromises()
-
-    expect(sendActionMock).toHaveBeenCalledTimes(2)
-    expect(useGameState().state.selectedStage).toBe(STAGES[2].id)
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[2].id)
-  })
-
-  it("(lock) goes back to the stage the state shows when the account changed while the request was out", async () => {
-    seedPlayerState({ unlockedStages: THREE_STAGES })
-    const first = deferredAnswer()
-    sendActionMock.mockReturnValueOnce(first.promise)
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-    await scrollToCardIndex(wrapper, 2)
-    await letScrollSettle()
-
-    // The account changes while the request is in flight (a stale answer). The stage watch fires
-    // on `isReady` and moves the carousel to the blank state's stage; the snap-back after the
-    // stale outcome must leave it there.
-    clearState()
-    first.resolve(answer({ unlockedStages: THREE_STAGES, selectedStageId: STAGES[2].id }))
-    await flushPromises()
-
-    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
-  })
-
-  // (lock) The server-refusal snap-back already works through finishSelectionIntent({ restore });
-  // this keeps it from regressing when local refusals are added.
-  it("(lock) goes back to the server's stage when the server refuses, with the refusal text", async () => {
-    seedPlayerState({ unlockedStages: TWO_STAGES })
-    sendActionMock.mockResolvedValue({
-      ok: false,
-      error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
-    })
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-
-    await scrollToCardIndex(wrapper, 1)
-    await letScrollSettle()
-
-    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[0].id)
-    expect(wrapper.get('[data-testid="action-notice-stage"]').text()).toBe(
-      playerMessageFor("INVALID_ACTION")
-    )
-  })
-})
-
-// Feature 013 T011 (FR-018, research R8): the jump bar scrolls the carousel across many cards.
-describe("StageCarousel jump bar", () => {
-  const unlockedUpTo = (lastStageNumber: number): StageId[] =>
-    STAGES.slice(0, lastStageNumber).map((stage) => stage.id)
-
-  /** A layout for the whole track and a browser model: an instant scroll lands on the target at once. */
-  const layOutTrack = (wrapper: VueWrapper): ReturnType<typeof vi.fn> => {
-    const track = wrapper.get('[data-component="scroll-track"]').element as HTMLElement
-    Object.defineProperty(track, "clientWidth", { value: TRACK_WIDTH, configurable: true })
-    Array.from(track.children).forEach((child, index) => {
-      Object.defineProperty(child, "offsetLeft", { value: index * CARD_WIDTH, configurable: true })
-      Object.defineProperty(child, "offsetWidth", { value: CARD_WIDTH, configurable: true })
-    })
-    return mockScrollTo(
-      vi.fn((options: ScrollToOptions) => {
-        if (options.behavior === "instant") track.scrollLeft = options.left ?? 0
-        track.dispatchEvent(new Event("scroll"))
-      })
-    )
-  }
-
-  it("renders 50 stage cards and the jump bar above the track", async () => {
-    const wrapper = await mountCarousel(vi.fn())
-
-    expect(wrapper.findAll('[data-component="snap-item"]')).toHaveLength(50)
-    expect(wrapper.find('[data-testid="stage-jump-frontier"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="stage-card-stage_50"]').exists()).toBe(true)
-  })
-
-  it("scrolls instantly to card index 20 for a jump to stage_21 and selects it on settle", async () => {
-    seedPlayerState({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[0].id })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[20].id })
-    )
-    const wrapper = await mountCarousel(vi.fn())
-    const scrollTo = layOutTrack(wrapper)
-    scrollTo.mockClear()
-
-    await wrapper.get('[data-testid="stage-jump-21"]').trigger("click")
-    expect(scrollTo).toHaveBeenCalledWith({ left: 20 * CARD_WIDTH, behavior: "instant" })
-    expect(sendActionMock).not.toHaveBeenCalled()
-    vi.advanceTimersToNextFrame()
-    await letScrollSettle()
-
-    expect(sendActionMock).toHaveBeenCalledTimes(1)
-    expect(sendActionMock.mock.calls[0][1]).toEqual({
-      type: "selectStage",
-      stageId: STAGES[20].id,
-    })
-  })
-
-  it("shows a locked stage on a jump to it and sends no selection", async () => {
-    const onViewedStageChange = vi.fn()
-    const wrapper = await mountCarousel(onViewedStageChange)
-    layOutTrack(wrapper)
-
-    await wrapper.get('[data-testid="stage-jump-41"]').trigger("click")
-    vi.advanceTimersToNextFrame()
-    await letScrollSettle()
-
-    expect(onViewedStageChange).toHaveBeenLastCalledWith(STAGES[40].id)
-    expect(sendActionMock).not.toHaveBeenCalled()
-    expect(useGameState().state.selectedStage).toBe(STAGES[0].id)
-    expect(wrapper.get('[data-testid="stage-jump-41"]').attributes("data-active")).toBe("true")
-  })
-
-  it("sends exactly one request, for stage_41, on a jump from stage_1 with stages 1-45 unlocked", async () => {
-    seedPlayerState({ unlockedStages: unlockedUpTo(45), selectedStageId: STAGES[0].id })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: unlockedUpTo(45), selectedStageId: STAGES[40].id })
-    )
-    const wrapper = await mountCarousel(vi.fn())
-    layOutTrack(wrapper)
-
-    await wrapper.get('[data-testid="stage-jump-41"]').trigger("click")
-    vi.advanceTimersToNextFrame()
-    await letScrollSettle()
-
-    expect(sendActionMock).toHaveBeenCalledTimes(1)
-    expect(sendActionMock.mock.calls[0][1]).toEqual({
-      type: "selectStage",
-      stageId: STAGES[40].id,
-    })
-  })
-
-  it("jumps to the highest unlocked stage from the Frontier chip", async () => {
-    seedPlayerState({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[0].id })
-    sendActionMock.mockResolvedValue(
-      answer({ unlockedStages: unlockedUpTo(21), selectedStageId: STAGES[20].id })
-    )
-    const wrapper = await mountCarousel(vi.fn())
-    const scrollTo = layOutTrack(wrapper)
-    scrollTo.mockClear()
-
-    await wrapper.get('[data-testid="stage-jump-frontier"]').trigger("click")
-
-    expect(scrollTo).toHaveBeenCalledWith({ left: 20 * CARD_WIDTH, behavior: "instant" })
-  })
-})
-
-// Feature 035 T006 (contract C3, FR-004): each card shows its own stage's best time at the selected
-// difficulty, instead of the single account-wide best time on every unlocked card.
+// Feature 035 T006 (contract C3, FR-004): each card shows its own stage's best time at the shown
+// difficulty. Feature 042 (research R5): the carousel has no difficulty buttons any more.
 describe("StageCarousel best time per stage", () => {
   const BEST_TIMES = { stage_1: { normal: 130_000 }, stage_2: { hard: 240_000 } }
   const UNLOCKED = [STAGES[0].id, STAGES[1].id]
@@ -772,14 +1046,23 @@ describe("StageCarousel best time per stage", () => {
   const cardText = (wrapper: VueWrapper, stageIndex: number): string =>
     wrapper.get(`[data-testid="stage-card-${STAGES[stageIndex].id}"]`).text()
 
-  it("shows each card's own Normal best time while Normal is selected", async () => {
+  it("has no difficulty buttons on its cards", async () => {
+    seedPlayerState({ unlockedStages: UNLOCKED })
+
+    const { wrapper } = await mountCarousel(STAGES[0].id)
+
+    expect(wrapper.find('[data-testid="difficulty-normal"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="difficulty-hard"]').exists()).toBe(false)
+  })
+
+  it("shows each card's own Normal best time while Normal is shown", async () => {
     seedPlayerState({
       unlockedStages: UNLOCKED,
       selectedDifficulty: "normal",
       bestStageTimes: BEST_TIMES,
     })
 
-    const wrapper = await mountCarousel(vi.fn())
+    const { wrapper } = await mountCarousel(STAGES[0].id)
 
     expect(cardText(wrapper, 0)).toContain("Best: 02:10")
     expect(cardText(wrapper, 1)).not.toContain("Best:")
@@ -788,20 +1071,19 @@ describe("StageCarousel best time per stage", () => {
     }
   })
 
-  it("shows each card's own Hard best time while Hard is selected", async () => {
+  it("shows each card's own Hard best time while Hard is shown", async () => {
+    // Feature 042: the shown difficulty is Hard only on a stage won on Normal (the selected one).
     seedPlayerState({
       unlockedStages: UNLOCKED,
+      normalWonStages: [STAGES[0].id],
       selectedDifficulty: "hard",
       bestStageTimes: BEST_TIMES,
     })
 
-    const wrapper = await mountCarousel(vi.fn())
+    const { wrapper } = await mountCarousel(STAGES[0].id)
 
     expect(cardText(wrapper, 0)).not.toContain("Best:")
     expect(cardText(wrapper, 1)).toContain("Best: 04:00")
-    for (let stageIndex = 2; stageIndex < STAGES.length; stageIndex++) {
-      expect(cardText(wrapper, stageIndex)).not.toContain("Best:")
-    }
   })
 
   it("updates the cards when the difficulty changes", async () => {
@@ -810,10 +1092,11 @@ describe("StageCarousel best time per stage", () => {
       selectedDifficulty: "normal",
       bestStageTimes: BEST_TIMES,
     })
-    const wrapper = await mountCarousel(vi.fn())
+    const { wrapper } = await mountCarousel(STAGES[0].id)
 
     seedPlayerState({
       unlockedStages: UNLOCKED,
+      normalWonStages: [STAGES[0].id],
       selectedDifficulty: "hard",
       bestStageTimes: BEST_TIMES,
     })
@@ -830,7 +1113,7 @@ describe("StageCarousel best time per stage", () => {
       bestStageTimes: { ...BEST_TIMES, [STAGES[2].id]: { normal: 90_000 } },
     })
 
-    const wrapper = await mountCarousel(vi.fn())
+    const { wrapper } = await mountCarousel(STAGES[0].id)
 
     expect(cardText(wrapper, 2)).not.toContain("Best:")
   })

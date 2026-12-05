@@ -19,7 +19,7 @@ stays as it is; `server/src/shared/` is a generated copy of `src/data` and `src/
 - [05-stages-visuals.md](05-stages-visuals.md): the 50 stages, 5 stage looks, layout and obstacles, ambient particles, edge torches, the hero rig and art, effect and skill art, item art, the card sheet, asset loading, the art build scripts and size budgets.
 - [06-in-run-ui.md](06-in-run-ui.md): HUD, joystick and keyboard, level-up and chest cards, pause, run result, reconnecting overlay, ground tooltip, dev panels and the performance overlay.
 - [07-meta-ui.md](07-meta-ui.md): every lobby screen, dialog and notice with its actions and states, the navigation map with z-indexes, the shared action layer and the design tokens.
-- [08-server-contract.md](08-server-contract.md): the 26 client calls and the server-only routes, auth and sessions, the device key and "run active elsewhere", the 36 error codes, retry and timeout rules, and what the server enforces versus the client.
+- [08-server-contract.md](08-server-contract.md): the 26 client calls and the server-only routes, auth and sessions, the device key and "run active elsewhere", the 37 error codes, retry and timeout rules, and what the server enforces versus the client.
 - [09-state-persistence.md](09-state-persistence.md): who owns what across all 23 composables, the 7 storage keys, and the shapes of the player state, the active-run record and the mid-run snapshot.
 - [10-performance-limits.md](10-performance-limits.md): engine and renderer config, frame time, the 30 pools, caps, culling, throttles, snapshot caps, run start and teardown cost, and the build.
 - [11-settled-decisions.md](11-settled-decisions.md): 324 decisions from features 001–031 (55 later reversed or superseded), each with its spec source and where the code holds it today. Spec paths use short aliases (legend at the top of the file).
@@ -254,7 +254,7 @@ Notes on the counts:
 | `src/components/meta/SkillTreeView.tsx` | 07 Meta UI |
 | `src/components/meta/StageCard.tsx` | 07 Meta UI |
 | `src/components/meta/StageCarousel.tsx` | 07 Meta UI, 11 Settled decisions |
-| `src/components/meta/StageJumpBar.tsx` | 07 Meta UI |
+| `src/components/meta/StageJumpBar.tsx` (removed by 042 Revision 1; replaced by `stageCarouselMotion.ts` and `StagePickerModal.tsx`) | 07 Meta UI |
 | `src/components/meta/TransferConfirmModal.tsx` | 07 Meta UI |
 | `src/components/meta/UpgradeAnvil.tsx` | 07 Meta UI |
 | `src/components/meta/adminStyles.ts` | 07 Meta UI |

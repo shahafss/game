@@ -8,7 +8,7 @@ Source: `docs/unity-rewrite/inventory/07-meta-ui.md` ("07"). Only what shapes th
 
 | Tab | Shows | Main actions |
 |---|---|---|
-| Home | account button, hero carousel, 50-stage carousel + jump bar (Frontier, 1–10 … 41–50), stage card (length, best time, material %, per-hero XP %), START BATTLE + error/notice lines | select hero, stage, difficulty (global Normal/Hard); Start (follows the *viewed* stage) |
+| Home | account button, hero carousel, 50-stage carousel in a full-screen picker (no jump chips; see inventory 07 items 35-40), stage card (length, best time, material %, per-hero XP %), START BATTLE + error/notice lines | select hero, stage, difficulty (global Normal/Hard); Start (follows the *viewed* stage) |
 | Character | paper doll (7 slots around an animated hero rig with aura), ATK/HP bar, 8-row stats panel with 4 coloured contributions each, inventory grid | equip/unequip via slot picker sheet or tooltip; transfer from another hero (confirm) |
 | Shop | placeholder | none |
 | Blacksmith | header + own currency bar, Upgrade/Enhance switch, inventory panel + anvil (side by side, stacked when narrow), result banner | upgrade, dismantle (confirm if options), enhance (stone, staged reveal), reset (purity stone, confirm) |

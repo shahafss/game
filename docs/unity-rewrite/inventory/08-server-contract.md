@@ -39,7 +39,7 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
     - A failure built by the interceptors is returned as it is.
     - An aborted signal gives `timeout`.
     - HTTP 502/503/504 give `unreachable`, whatever the body.
-    - Any other response gives `{kind:"api", status, body, retryAfterSeconds?}`. The body is used only if `code` is one of the 36 known codes and `message` is a string; otherwise it becomes `{code:"INTERNAL", message:"Unexpected response"}`.
+    - Any other response gives `{kind:"api", status, body, retryAfterSeconds?}`. The body is used only if `code` is one of the 37 known codes and `message` is a string; otherwise it becomes `{code:"INTERNAL", message:"Unexpected response"}`.
     - `ECONNABORTED`/`ETIMEDOUT` give `timeout`.
     - Any other network error gives `offline` if `navigator.onLine === false`, else `unreachable`.
     - A non-Axios throw gives `{kind:"api", status:0, body:INTERNAL}`.
@@ -183,8 +183,8 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
     - `equip`: the hero must exist (400 `INVALID_ACTION`), the item must be owned (409 `ITEM_NOT_FOUND`), the item must not be locked by the active run (409 `ITEM_IN_RUN`), and the class lock applies (409 `ITEM_WRONG_CLASS`). The swap uses `applyEquip`.
     - `unequip`: the hero must exist and the slot must be one of the 7.
     - `selectHero`: the hero must exist.
-    - `selectStage`: the stage must exist (400) and be unlocked (409 `STAGE_LOCKED`).
-    - `selectDifficulty`: the difficulty must be `normal` or `hard` (400).
+    - `selectStage`: the stage must exist (400) and be unlocked (409 `STAGE_LOCKED`). If the stored difficulty is `hard` and the stage is not in `normalWonStages`, the same write sets it to `normal` (feature 042; no error).
+    - `selectDifficulty`: the difficulty must be `normal` or `hard` (400); `hard` on a stage not in `normalWonStages` gives 409 `HARD_LOCKED` (feature 042).
     - `rankUpSkillNode`: `canRankUpNode` gives unknown → 400 `INVALID_ACTION`, maxed → `NODE_MAXED`, fork_locked → `NODE_FORK_LOCKED`, prerequisites → `NODE_LOCKED`, points → `NOT_ENOUGH_POINTS`.
     - `upgradeItem`: found, then not in run, then `MAX_LEVEL`, then gold, then diamonds, then scrolls of the item's rank. Two server rolls are drawn (success, then level drop), and the cost is always spent.
     - `dismantleItem`: found and not in run; refunds gold and diamonds only.
@@ -228,7 +228,7 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
 67. **Server start.**
     - A body with `dev:true` on a server without dev tools gives 400 `VALIDATION_FAILED` `fields.dev`.
     - The server runs the lazy expiry, locks the row, and looks up the request id (kind `run_start`). A repeat returns the stored `{runId, seed, loadout, materialFactor, xpFactor}` and the current state.
-    - The stage must exist (400 `INVALID_ACTION`) and be unlocked (409 `STAGE_LOCKED`).
+    - The stage must exist (400 `INVALID_ACTION`) and be unlocked (409 `STAGE_LOCKED`). A `hard` run on a stage not in `normalWonStages` gives 409 `HARD_LOCKED` (feature 042).
     - An existing active run gives 409 `RUN_ACTIVE` with `{runId, sameDevice}`.
     - Otherwise the server snapshots the selected hero's equipped items and stats, makes a 32-hex seed, computes `materialFactor` and `xpFactor`, inserts the run, sets the selected stage and difficulty to the run's, and bumps the version.
 
@@ -289,7 +289,8 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
     - kill gold;
     - hero XP;
     - the best stage time of the run's stage and difficulty (a surrender counts like a death; feature 033; per stage and difficulty since feature 035);
-    - the next stage, on a victory, and the selected stage becomes the newest unlocked one;
+    - the next stage, on a victory, and the selected stage becomes the newest unlocked one (feature 042: that auto-selection resets a stored `hard` to `normal`);
+    - the stage added to `normalWonStages`, on a Normal victory (feature 042);
     - the highest cleared stage, on a victory.
 
     On a non-dev run it flags claims above the accepted stage time (it never takes them back). It stores the result, sets the run `ended` and bumps the version. The answer is `{result, state}`. server/src/runs/runs.service.ts:221-428; server/src/runs/end-caps.ts:30-110.
@@ -322,9 +323,9 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
 
 ### G. Account bootstrap and dev-only tools
 
-88. **Starting state of a new account.** Gold 0, diamonds 0, no best stage times (`bestStageTimes` is `{}`; feature 035), hero `warrior`, stage `stage_1`, difficulty `normal`, unlocked `[stage_1]`, empty hero progression and skill tree, `progressedAt` null, version 0. It also gets one common starter weapon per hero, already equipped: warrior `dex_sword`, mage `dex_staff`, archer `dex_bow`. These are written with reason `account_created`, so they do not count as progress. `STARTER_WEAPONS=0`, allowed in development and test only, turns them off. server/src/player-core/player-state.service.ts:24-137; server/src/player-core/player-core.module.ts:17-22.
+88. **Starting state of a new account.** Gold 0, diamonds 0, no best stage times (`bestStageTimes` is `{}`; feature 035), hero `warrior`, stage `stage_1`, difficulty `normal`, unlocked `[stage_1]`, `normalWonStages` `[]` (feature 042), empty hero progression and skill tree, `progressedAt` null, version 0. It also gets one common starter weapon per hero, already equipped: warrior `dex_sword`, mage `dex_staff`, archer `dex_bow`. These are written with reason `account_created`, so they do not count as progress. `STARTER_WEAPONS=0`, allowed in development and test only, turns them off. server/src/player-core/player-state.service.ts:24-137; server/src/player-core/player-core.module.ts:17-22.
 89. **Dev routes exist only when `DEV_TOOLS=1` and `NODE_ENV` is development or test.** Otherwise there is no `/dev` controller, the routes answer 404, and `DEV_TOOLS=1` in production stops startup. They need an access token, but have no per-account limit and no idempotency. server/src/app.module.ts:41-47; server/src/common/dev-tools-flag.ts:12-14; server/src/config/config.ts:80-88.
-90. **`POST /dev/player/grant`.** It validates the hero XP (known heroes, whole numbers from 0 to 100 000 000), the stages (they must exist), the materials (the 6 ids, whole numbers from 0 to 100 000 000), and the items. Items must be in the catalog; their options must be known kinds, each kind once, with `0 < value ≤ cap`, only on slots that can be enhanced; drop options may number at most 3 and may not share a kind with the stone options. The server then adds the gold, diamonds and materials (ledger reason `dev`), creates the items (`source:"dev"`), adds the XP, unlocks the stages and bumps the version. It answers a `PlayerStateDto`. server/src/dev/dev.service.ts:38-103,230-293; server/src/dev/dev.dto.ts:22-75.
+90. **`POST /dev/player/grant`.** It validates the hero XP (known heroes, whole numbers from 0 to 100 000 000), the stages (they must exist), the materials (the 6 ids, whole numbers from 0 to 100 000 000), and the items. Items must be in the catalog; their options must be known kinds, each kind once, with `0 < value ≤ cap`, only on slots that can be enhanced; drop options may number at most 3 and may not share a kind with the stone options. The server then adds the gold, diamonds and materials (ledger reason `dev`), creates the items (`source:"dev"`), adds the XP, unlocks the stages, adds `winStagesOnNormal` stages to `normalWonStages` (and unlocks them; feature 042) and bumps the version. It answers a `PlayerStateDto`. server/src/dev/dev.service.ts:38-103,230-293; server/src/dev/dev.dto.ts:22-75.
 91. **`POST /dev/player/reset`.** It writes reversing ledger entries, deletes all items, claims and runs, puts back the starting values, grants the starter weapons again (reason `dev`) and bumps the version. server/src/dev/dev.service.ts:106-154.
 92. **`POST /dev/runs/:id/claim-debug-item` `{baseId, rarity}`.** Only an active dev run of the caller qualifies; otherwise 409 `RUN_NOT_ACTIVE`. It creates exactly that item at level 0 and answers a `RunClaimResponse` with `repeat:false`. The client sends each debug item once, in DEV builds only, never queues or retries it, and merges the answer. src/composables/useRunSync.ts:438-442; src/composables/useDevTools.ts:41-51; server/src/dev/dev.service.ts:157-180.
 93. **Client dev tools.** `grant` and `reset` apply the answered state if the epoch is unchanged. A failure only logs a console warning, and nothing retries. The Blacksmith and Enhance screens call `grant`. Nothing in the game calls `reset`; only Cypress does (cypress/support/server.ts:287). src/composables/useDevTools.ts:6-53.
@@ -360,7 +361,7 @@ Pointers. The local storage of tokens, the auth record, the device key and the a
 | Loot contents | derived from seed+kind+index (claims.service.ts:252-361) | the client's own roll is display only (04-loot-items) |
 | Claim plausibility, end caps, XP, unlocks, best time | claims.service.ts:175-250; end-caps.ts; runs.service.ts:315-428 | none: the client reports raw numbers |
 | Request idempotency | `action_requests` (account, requestId) for actions, start, end, abandon and admin; (run, kind, index) for claims | reuses a requestId only for its one network retry (actions), for every end attempt, and for admin "Apply again" |
-| "Hard" difficulty | any stage, no unlock | no unlock either |
+| "Hard" difficulty | `HARD_LOCKED` on `selectDifficulty` and on start for a stage not in `normalWonStages`; the Normal win is recorded at run end (actions.service.ts, runs.service.ts; feature 042) | Hard is shown locked and never sent; `shownDifficulty` falls back to Normal (useStageManager.ts, hardLock.rules.ts) |
 
 ## Formulas and constants
 
@@ -447,8 +448,8 @@ The DTOs are small and the port should copy them field for field. All shapes liv
 
 - **AccountDto**: `id` (uuid), `kind` ("guest" | "email"), `email` (string | null; null for guests), `emailVerified` (always false for guests), `createdAt` (ISO 8601), `hasProgress`. src/types/api.ts:9-25.
 - **TokenPairResponse**: `accessToken`, `accessTokenExpiresIn` (600), `refreshToken` (43 characters), `account`. **UpgradeResponse**: the same without `refreshToken`. **AccountResponse**: `{account}`. **CredentialsRequest**: `{email, password}`. **RefreshRequest**: `{refreshToken}`. **PasswordResetRequest**: `{email}`. **DeleteAccountRequest**: `{password?}`. src/types/api.ts:27-64.
-- **ApiErrorBody**: `{code, message, fields?: Record<string,string>, details?}`. `details` exists only for `RUN_ACTIVE` `{runId, sameDevice}`, `RUN_NOT_RESUMABLE` `{reason: "ended"|"abandoned"|"expired"|"other_device"}`, `RUN_NOT_ACTIVE` `{reason?: RunEndReason}`, `BALANCE_TOO_LOW` `{currency, owned, requested}` and `BALANCE_TOO_HIGH` `{currency, owned, max}`. src/types/api.ts:66-148.
-- **Error codes (36)**: VALIDATION_FAILED, EMAIL_TAKEN, INVALID_CREDENTIALS, TOKEN_EXPIRED, SESSION_INVALID, SESSION_EXPIRED, NOT_GUEST, RATE_LIMITED, INTERNAL, RUN_ACTIVE, RUN_NOT_RESUMABLE, RUN_NOT_ACTIVE, RUN_OTHER_DEVICE, CLAIM_REFUSED, NOT_ENOUGH_GOLD, NOT_ENOUGH_DIAMONDS, NOT_ENOUGH_SCROLLS, NOT_ENOUGH_POINTS, NOT_ENOUGH_STONES, NOT_ENOUGH_PURITY_STONES, ITEM_NOT_ENHANCEABLE, ITEM_ALREADY_ENHANCED, ITEM_NOT_ENHANCED, ITEM_NOT_FOUND, ITEM_IN_RUN, ITEM_WRONG_CLASS, NODE_LOCKED, NODE_MAXED, NODE_FORK_LOCKED, STAGE_LOCKED, MAX_LEVEL, INVALID_ACTION, ADMIN_ONLY, PLAYER_NOT_FOUND, BALANCE_TOO_LOW, BALANCE_TOO_HIGH. The client treats any other code as `INTERNAL` "Unexpected response". src/types/api.ts:66-121; src/api/http.ts:92-131.
+- **ApiErrorBody**: `{code, message, fields?: Record<string,string>, details?}`. `details` exists only for `RUN_ACTIVE` `{runId, sameDevice}`, `RUN_NOT_RESUMABLE` `{reason: "ended"|"abandoned"|"expired"|"other_device"}`, `RUN_NOT_ACTIVE` `{reason?: RunEndReason}`, `BALANCE_TOO_LOW` `{currency, owned, requested}` and `BALANCE_TOO_HIGH` `{currency, owned, max}`. src/types/api.ts:66-149.
+- **Error codes (37)**: VALIDATION_FAILED, EMAIL_TAKEN, INVALID_CREDENTIALS, TOKEN_EXPIRED, SESSION_INVALID, SESSION_EXPIRED, NOT_GUEST, RATE_LIMITED, INTERNAL, RUN_ACTIVE, RUN_NOT_RESUMABLE, RUN_NOT_ACTIVE, RUN_OTHER_DEVICE, CLAIM_REFUSED, NOT_ENOUGH_GOLD, NOT_ENOUGH_DIAMONDS, NOT_ENOUGH_SCROLLS, NOT_ENOUGH_POINTS, NOT_ENOUGH_STONES, NOT_ENOUGH_PURITY_STONES, ITEM_NOT_ENHANCEABLE, ITEM_ALREADY_ENHANCED, ITEM_NOT_ENHANCED, ITEM_NOT_FOUND, ITEM_IN_RUN, ITEM_WRONG_CLASS, NODE_LOCKED, NODE_MAXED, NODE_FORK_LOCKED, STAGE_LOCKED, HARD_LOCKED, MAX_LEVEL, INVALID_ACTION, ADMIN_ONLY, PLAYER_NOT_FOUND, BALANCE_TOO_LOW, BALANCE_TOO_HIGH. The client treats any other code as `INTERNAL` "Unexpected response". src/types/api.ts:66-122; src/api/http.ts:92-131.
 - **Status per code**:
 
   | Status | Codes |
@@ -457,7 +458,7 @@ The DTOs are small and the port should copy them field for field. All shapes liv
   | 401 | TOKEN_EXPIRED, SESSION_INVALID, SESSION_EXPIRED, INVALID_CREDENTIALS |
   | 403 | ADMIN_ONLY |
   | 404 | PLAYER_NOT_FOUND; an unknown route gives INTERNAL |
-  | 409 | EMAIL_TAKEN, NOT_GUEST, every RUN_*, CLAIM_REFUSED, every NOT_ENOUGH_*, every ITEM_*, every NODE_*, STAGE_LOCKED, MAX_LEVEL, BALANCE_TOO_* |
+  | 409 | EMAIL_TAKEN, NOT_GUEST, every RUN_*, CLAIM_REFUSED, every NOT_ENOUGH_*, every ITEM_*, every NODE_*, STAGE_LOCKED, HARD_LOCKED, MAX_LEVEL, BALANCE_TOO_* |
   | 429 | RATE_LIMITED |
   | 500 | INTERNAL |
 
@@ -467,6 +468,7 @@ The DTOs are small and the port should copy them field for field. All shapes liv
   - `materials`: only the non-zero counts of the 6 ids `scroll_low`, `scroll_medium`, `scroll_high`, `scroll_highest`, `enhancement_stone`, `purity_stone`; a missing key means 0.
   - `bestStageTimes`: `{stageId: {normal?, hard?}}` in ms (feature 035; it was `bestStageTimeMs`, one number).
   - `selectedHeroId`, `selectedStageId`, `selectedDifficulty`; `unlockedStages: StageId[]`.
+  - `normalWonStages: StageId[]` (feature 042): the stages the player has won on Normal; Hard opens per stage only for these. A victorious Normal run adds its stage; the dev grant `winStagesOnNormal` fills it for tests.
   - `heroProgression: {heroId: {xp, level, passivePoints, highestClearedStage}}`. Only heroes with a stored row appear; `level` and `passivePoints` are derived on the server.
   - `skillTree: {heroId: {nodeId: rank}}`.
   - `inventory: Item[]`, oldest first and ties by id. `options` and `dropOptions` are present only when non-empty, and `weaponType` only when set.
@@ -474,7 +476,7 @@ The DTOs are small and the port should copy them field for field. All shapes liv
   - `activeRunRef: {runId, sameDevice, lockedItemIds} | null`.
   - `hasProgress`; `version`, a number that increases by 1 per change.
 
-  src/types/api.ts:150-209; server/src/player-core/player-state.service.ts:34-47,202-267.
+  src/types/api.ts:151-212; server/src/player-core/player-state.service.ts:34-47,202-267.
 - **PlayerAction** (10 types): `equip{itemId, heroId}`, `unequip{heroId, slot}`, `selectHero{heroId}`, `selectStage{stageId}`, `selectDifficulty{difficulty}`, `rankUpSkillNode{heroId, nodeId}`, `upgradeItem{itemId}`, `dismantleItem{itemId}`, `enhanceItem{itemId}`, `resetItemOptions{itemId}`. **PlayerActionRequest**: `{requestId, action}`. **PlayerActionResponse**: `{state, result}`. **ActionResultDto**: `ok`; or `upgrade{success, previousLevel, newLevel, leveledDown, spent{gold, diamonds, scrolls, scrollMaterial}}`; or `dismantle{refund{gold, diamonds}}`; or `enhance{options}`; or `resetOptions`. src/types/api.ts:211-248.
 - **Runs**:
   - `StartRunRequest{requestId, stageId, difficulty, dev?}` → `StartRunResponse{runId, seed (32 hex), loadout: HeroLoadout{heroId, stats, inventory, equipped, effects}, state, materialFactor (1 down to 0.1), xpFactor (1 down to 0.1)}`.
@@ -485,8 +487,8 @@ The DTOs are small and the port should copy them field for field. All shapes liv
   - `ResumeRunResponse{runId, seed, materialFactor}`.
   - `RunEndReason` = outcome | "abandoned" | "expired".
 
-  src/types/api.ts:250-351.
-- **Dev**: `DevGrantRequest{gold?, diamonds?, materials?, heroXp?: {heroId: xp}, items?: [{baseId, rarity, level?, options?, dropOptions?}], unlockStages?}`; `DevClaimDebugItemRequest{baseId, rarity}`. src/types/api.ts:353-376.
+  src/types/api.ts:253-354.
+- **Dev**: `DevGrantRequest{gold?, diamonds?, materials?, heroXp?: {heroId: xp}, items?: [{baseId, rarity, level?, options?, dropOptions?}], unlockStages?, winStagesOnNormal?}`; `DevClaimDebugItemRequest{baseId, rarity}`. src/types/api.ts:356-381.
 - **Admin**:
   - `AdminStatusResponse{isAdmin}`; `AdminFindRequest{query}`.
   - `AdminPlayerView{account{id, kind, email}, gold, diamonds, materials (all 6 ids, zeros included), items: (Item & {equippedHeroId, source})[], version}`.
@@ -516,7 +518,7 @@ Abbreviations: **A** = Bearer access token (`auth:true`); **DK** = X-Device-Key 
 | 10 | `deleteAccount` (auth.ts:62) | POST /auth/account/delete | A or explicit A / — | `{password?}` | 204 | 401 INVALID_CREDENTIALS / SESSION_*, 429 | global; 5 failures/15 min per email |
 | 11 | `getPlayerState` (player.ts:11) | GET /player/state | A / opt | — | 200 PlayerStateDto | 401, 429 | IP 1 200/min; acct 60/min |
 | 12 | `sendAction` (player.ts:18) | POST /player/actions | A / opt | `{requestId, action}` | 200 `{state, result}` | 400 VALIDATION_FAILED / INVALID_ACTION, 409 (see D.57, RUN_ACTIVE), 429 | IP 1 200/min; acct 120/min |
-| 13 | `startRun` (runs.ts:24) | POST /runs | A / req | `{requestId, stageId, difficulty, dev?}` | 201 StartRunResponse | 400, 409 STAGE_LOCKED / RUN_ACTIVE, 429 | acct 120/h |
+| 13 | `startRun` (runs.ts:24) | POST /runs | A / req | `{requestId, stageId, difficulty, dev?}` | 201 StartRunResponse | 400, 409 STAGE_LOCKED / HARD_LOCKED / RUN_ACTIVE, 429 | acct 120/h |
 | 14 | `claimLoot` (runs.ts:27) | POST /runs/:runId/claims | A / req | `{kind, index, stageTimeMs}` | 200 RunClaimResponse | 400, 409 RUN_NOT_ACTIVE / RUN_OTHER_DEVICE / CLAIM_REFUSED, 429 | acct 300/min |
 | 15 | `pingRun` (runs.ts:30) | POST /runs/:runId/ping | A / req | none | 204 | 409 RUN_NOT_ACTIVE / RUN_OTHER_DEVICE, 429 | acct 10/min |
 | 16 | `resumeRun` (runs.ts:33) | POST /runs/:runId/resume | A / req | none | 200 ResumeRunResponse | 409 RUN_NOT_RESUMABLE, 429 | acct 60/h |

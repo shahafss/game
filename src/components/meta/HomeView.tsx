@@ -5,9 +5,13 @@ import { startRun, useRunSync } from "@/composables/useRunSync"
 import { refreshLobby } from "@/composables/useLobbyRefresh"
 import { useGameState } from "@/composables/useGameState"
 import { useAuth } from "@/composables/useAuth"
+import type { Difficulty } from "@/types/stages"
 import type { StageId } from "@/types/ids"
+import { bestStageTimeFor } from "@/data/bestStageTimes.rules"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
-import { StageCarousel } from "@/components/meta/StageCarousel"
+import { StageCard } from "@/components/meta/StageCard"
+import { StagePickerModal } from "@/components/meta/StagePickerModal"
 import { RunActiveElsewhereDialog } from "@/components/meta/RunActiveElsewhereDialog"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
 import { AccountButton } from "@/components/meta/AccountButton"
@@ -28,16 +32,28 @@ export const HomeView = defineComponent({
       void refreshLobby()
     })
 
-    // The stage shown in the carousel, locked or not. START follows it (research R7).
-    const viewedStageId = ref<StageId | null>(null)
+    // Feature 042: the lobby shows one card, for the stage the server holds as selected, and START
+    // follows it. Other stages are browsed in the picker, which changes the selection on Select.
+    const selectedStageConfig = computed(() => stageManager.getStage(gameState.state.selectedStage))
     const canStart = computed(
-      () => viewedStageId.value !== null && stageManager.isStageUnlocked(viewedStageId.value)
+      () => gameState.isReady.value && stageManager.isStageUnlocked(gameState.state.selectedStage)
     )
 
-    const handleViewedStageChange = (stageId: StageId): void => {
-      if (viewedStageId.value === stageId) return
-      viewedStageId.value = stageId
-      stageManager.setViewedStage(stageId)
+    const pickerOpen = ref(false)
+    const openPicker = (): void => {
+      pickerOpen.value = true
+    }
+    const closePicker = (): void => {
+      pickerOpen.value = false
+    }
+    // The picker closes first; a refused request is shown under the card by the selection chain.
+    const handlePickerSelect = (stageId: StageId): void => {
+      pickerOpen.value = false
+      void stageManager.selectStage(stageId)
+    }
+
+    const handleDifficulty = (difficulty: Difficulty): void => {
+      void stageManager.selectDifficulty(difficulty)
     }
 
     // Set while a start request is on its way, so a second tap starts nothing.
@@ -45,8 +61,8 @@ export const HomeView = defineComponent({
     const startError = ref<string | null>(null)
 
     const handleStartBattle = async (): Promise<void> => {
-      const stageId = viewedStageId.value
-      if (!canStart.value || stageId === null || starting.value) return
+      const stageId = gameState.state.selectedStage
+      if (!canStart.value || starting.value) return
       starting.value = true
       startError.value = null
       try {
@@ -54,7 +70,7 @@ export const HomeView = defineComponent({
         // that is already going opens its dialog (below), not an error.
         const outcome = await startRun({
           stageId,
-          difficulty: stageManager.selectedDifficulty.value,
+          difficulty: stageManager.shownDifficulty.value,
         })
         if (!outcome.ok && outcome.kind !== "run-active") startError.value = outcome.message
       } finally {
@@ -76,6 +92,14 @@ export const HomeView = defineComponent({
           {/* The resume offer waits for auth to be ready (research R13) */}
           {gameState.state.activeRun !== null && ready.value && <ResumeRunModal />}
 
+          {pickerOpen.value && (
+            <StagePickerModal
+              selectedStageId={gameState.state.selectedStage}
+              onSelect={handlePickerSelect}
+              onClose={closePicker}
+            />
+          )}
+
           {runActive.value !== null && (
             <RunActiveElsewhereDialog
               busy={runActive.value.busy}
@@ -92,8 +116,24 @@ export const HomeView = defineComponent({
             <div class={heroSelectCarouselContainerStyle}>
               <HeroSelectCarousel />
             </div>
-            <div class={stageCarouselContainerStyle}>
-              <StageCarousel onViewedStageChange={handleViewedStageChange} />
+            <div class={stageCardContainerStyle} data-testid="lobby-stage-card">
+              {selectedStageConfig.value && (
+                <StageCard
+                  stage={selectedStageConfig.value}
+                  unlocked={stageManager.isStageUnlocked(selectedStageConfig.value.id)}
+                  openable
+                  hardUnlocked={stageManager.isHardUnlocked(selectedStageConfig.value.id)}
+                  selectedDifficulty={stageManager.shownDifficulty.value}
+                  bestStageTimeMs={bestStageTimeFor(
+                    gameState.state.bestStageTimes,
+                    selectedStageConfig.value.id,
+                    stageManager.shownDifficulty.value
+                  )}
+                  onDifficulty={handleDifficulty}
+                  onOpen={openPicker}
+                />
+              )}
+              <PlayerActionNotice scope="stage" />
             </div>
           </div>
           <div class={startWrapStyle}>
@@ -103,12 +143,7 @@ export const HomeView = defineComponent({
               </p>
             )}
             {notice.value !== null && (
-              <p
-                class={messageStyle}
-                role="status"
-                data-testid="run-notice"
-                onClick={clearNotice}
-              >
+              <p class={messageStyle} role="status" data-testid="run-notice" onClick={clearNotice}>
                 {notice.value}
               </p>
             )}
@@ -184,7 +219,10 @@ const contentStyle = css({
   overscrollBehavior: "contain",
 })
 
-const stageCarouselContainerStyle = css({
+const stageCardContainerStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.sm,
   marginTop: "auto",
   marginBottom: "auto",
   width: "100%",
