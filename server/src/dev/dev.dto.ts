@@ -72,6 +72,14 @@ export class DevGrantRequestDto {
   @IsString({ each: true })
   @MaxLength(MAX_ID_LENGTH, { each: true })
   unlockStages?: string[]
+
+  // Feature 042 (contract C6, research R10): stages to record as won on Normal (they are unlocked
+  // too), so tests reach a stage with Hard open without a 15-minute run.
+  @IsOptional()
+  @ArrayMaxSize(MAX_STAGES)
+  @IsString({ each: true })
+  @MaxLength(MAX_ID_LENGTH, { each: true })
+  winStagesOnNormal?: string[]
 }
 
 export class DevClaimDebugItemRequestDto {

@@ -38,6 +38,8 @@ interface GameStateContainer {
   /** Best time per stage and difficulty in ms; `{}` = none (feature 035). */
   bestStageTimes: BestStageTimes
   unlockedStages: StageId[]
+  /** Stages won on Normal; Hard opens on them (feature 042). */
+  normalWonStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
   /** The in-memory copy of the current run's snapshot (the client's own, not the server's). */
@@ -60,6 +62,7 @@ interface GameStateSnapshot {
   skillTree: Record<string, Record<string, number>>
   stats: CharacterStats
   unlockedStages: StageId[]
+  normalWonStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
   /** What the selected hero's item options do in a run (feature 011). */
@@ -87,6 +90,7 @@ const createBlankState = (): GameStateContainer => ({
   skillTree: {},
   bestStageTimes: {},
   unlockedStages: [DEFAULT_STAGE_ID],
+  normalWonStages: [],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
   activeRun: null,
@@ -156,6 +160,7 @@ const toSnapshot = (): GameStateSnapshot => {
       ),
     }),
     unlockedStages: [...state.unlockedStages],
+    normalWonStages: [...state.normalWonStages],
     selectedStage: state.selectedStage,
     selectedDifficulty: state.selectedDifficulty,
     effects: computeRunEffects(computeItemOptionTotals(inventory, equipped)),
@@ -329,6 +334,8 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
   }
 
   replaceArrayIfChanged(state.unlockedStages, dto.unlockedStages)
+  // `?? []`: a client deployed before the server has no such field yet (feature 042).
+  replaceArrayIfChanged(state.normalWonStages, dto.normalWonStages ?? [])
   reconcileRecord(state.heroProgression, dto.heroProgression)
   reconcileRecord(state.skillTree, dto.skillTree)
   reconcileRecord(state.bestStageTimes, dto.bestStageTimes)

@@ -76,6 +76,8 @@ const EXPECTED_REFUSALS = new Set<ApiErrorCode>([
   "INVALID_ACTION",
   // Feature 031: class-locked equipment. Random bases on random heroes meet the lock.
   "ITEM_WRONG_CLASS",
+  // Feature 042 (FR-001, research R3): Hard on a selected stage not won on Normal (stage 2 here).
+  "HARD_LOCKED",
 ])
 
 // The per-account limits are lifted for this spec only, through the injected AccountLimits
@@ -174,6 +176,9 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
         .update(playerStates)
         .set({
           unlockedStages: [toStageId("stage_1"), toStageId("stage_2")],
+          // Feature 042: stage 1 is won on Normal and stage 2 is not, so a random Hard selection
+          // meets both the accepted and the refused path, and selectStage both keeps and drops Hard.
+          normalWonStages: [toStageId("stage_1")],
           heroProgression: Object.fromEntries(
             HEROES.map((heroId) => [heroId, { xp: xpForLevel(STARTING_HERO_LEVEL) }])
           ),
@@ -332,6 +337,10 @@ describe("randomized player actions on a real Postgres (SC-002)", () => {
         .where(eq(playerStates.accountId, session.accountId))
       expect(state.gold).toBeGreaterThanOrEqual(0)
       expect(state.diamonds).toBeGreaterThanOrEqual(0)
+      // Feature 042: a Hard selection stays only on a stage won on Normal.
+      if (state.selectedDifficulty === "hard") {
+        expect(state.normalWonStages).toContain(state.selectedStageId)
+      }
       const materials = await materialsOf(pgApp.db, session.accountId)
       for (const count of Object.values(materials)) expect(count).toBeGreaterThanOrEqual(0)
 

@@ -169,6 +169,11 @@ export const playerStates = pgTable(
     selectedStageId: text("selected_stage_id").$type<StageId>().notNull(),
     selectedDifficulty: text("selected_difficulty").$type<Difficulty>().notNull(),
     unlockedStages: jsonb("unlocked_stages").$type<StageId[]>().notNull(),
+    /** Stages won on Normal, only ever added to; Hard opens on a stage after one (feature 042). */
+    normalWonStages: jsonb("normal_won_stages")
+      .$type<StageId[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     heroProgression: jsonb("hero_progression")
       .$type<Record<string, HeroProgressionRow>>()
       .notNull(),

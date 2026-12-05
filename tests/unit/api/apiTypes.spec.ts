@@ -23,7 +23,7 @@ import type { Item } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { BestStageTimes } from "@/types/stages"
 import { toItemId, toStageId } from "@/types/ids"
-import type { ItemId } from "@/types/ids"
+import type { ItemId, StageId } from "@/types/ids"
 
 // Feature 007 T012: compile-time fixtures for the shared player and run types (data-model.md,
 // "Shared types"). The assertions are checked by `npm run typecheck:tests`; at run time the
@@ -51,6 +51,7 @@ const playerState: PlayerStateDto = {
   selectedStageId: STAGE_1,
   selectedDifficulty: "normal",
   unlockedStages: [STAGE_1],
+  normalWonStages: [],
   heroProgression: { warrior: { xp: 120, level: 2, passivePoints: 0, highestClearedStage: 0 } },
   skillTree: { warrior: { vitality: 1 } },
   inventory: [sword],
@@ -84,6 +85,11 @@ describe("PlayerStateDto", () => {
     expectTypeOf<PlayerStateDto>().toHaveProperty("bestStageTimes").toEqualTypeOf<BestStageTimes>()
     expectTypeOf<PlayerStateDto>().not.toHaveProperty("bestStageTimeMs")
     expect(playerState.bestStageTimes.stage_1?.normal).toBe(312_000)
+  })
+
+  it("has the Normal-wins list (feature 042)", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("normalWonStages").toEqualTypeOf<StageId[]>()
+    expect(playerState.normalWonStages).toEqual([])
   })
 
   it("has activeRunRef and no activeRun (the client keeps its own activeRun snapshot)", () => {
@@ -263,11 +269,13 @@ describe("ApiErrorCode", () => {
       "NODE_MAXED",
       "NODE_FORK_LOCKED",
       "STAGE_LOCKED",
+      // feature 042
+      "HARD_LOCKED",
       "MAX_LEVEL",
       "INVALID_ACTION",
     ]
     const body: ApiErrorBody = { code: codes[0], message: "A run is already active." }
-    expect(codes).toHaveLength(15)
+    expect(codes).toHaveLength(16)
     expect(body.code).toBe("RUN_ACTIVE")
   })
 

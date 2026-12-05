@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { ApiResult } from "@/api/client"
 import { useStageManager } from "@/composables/useStageManager"
-import { clearState, useGameState } from "@/composables/useGameState"
+import { useGameState } from "@/composables/useGameState"
 import { toStageId } from "@/types/ids"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { playerMessageFor } from "@/data/playerMessages"
@@ -58,7 +58,11 @@ describe("useStageManager selection", () => {
   })
 
   it("selects a difficulty through the server", async () => {
-    sendActionMock.mockResolvedValue(answer({ selectedDifficulty: "hard" }))
+    // Feature 042, research R6: Hard goes out only on a stage won on Normal.
+    seedPlayerState({ normalWonStages: [STAGE_1] })
+    sendActionMock.mockResolvedValue(
+      answer({ selectedDifficulty: "hard", normalWonStages: [STAGE_1] })
+    )
     const game = useGameState()
 
     await useStageManager().selectDifficulty("hard")
@@ -68,6 +72,57 @@ describe("useStageManager selection", () => {
       difficulty: "hard",
     })
     expect(game.state.selectedDifficulty).toBe("hard")
+  })
+})
+
+// Feature 042 (research R6): the client side of the Hard lock.
+describe("useStageManager Hard lock", () => {
+  it("returns null and sends nothing for Hard on a stage not won on Normal", async () => {
+    const outcome = await useStageManager().selectDifficulty("hard")
+
+    expect(outcome).toBeNull()
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("always sends Normal (from a stored Hard)", async () => {
+    seedPlayerState({ selectedDifficulty: "hard" })
+    sendActionMock.mockResolvedValue(answer({ selectedDifficulty: "normal" }))
+
+    await useStageManager().selectDifficulty("normal")
+
+    expect(sendActionMock.mock.calls[0][1]).toEqual({
+      type: "selectDifficulty",
+      difficulty: "normal",
+    })
+  })
+
+  it("reports isHardUnlocked per stage from the Normal-wins list", () => {
+    seedPlayerState({ unlockedStages: [STAGE_1, STAGE_2], normalWonStages: [STAGE_1] })
+    const stages = useStageManager()
+
+    expect(stages.isHardUnlocked(STAGE_1)).toBe(true)
+    expect(stages.isHardUnlocked(STAGE_2)).toBe(false)
+  })
+
+  it("shows Normal when Hard is stored on an unwon stage, Hard when it is won", () => {
+    seedPlayerState({ selectedDifficulty: "hard", normalWonStages: [] })
+    const stages = useStageManager()
+    expect(stages.shownDifficulty.value).toBe("normal")
+
+    seedPlayerState({ selectedDifficulty: "hard", normalWonStages: [STAGE_1] })
+    expect(stages.shownDifficulty.value).toBe("hard")
+  })
+
+  it("refuses Hard while a run is on another device, before the lock check", async () => {
+    seedPlayerState({
+      normalWonStages: [STAGE_1],
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+
+    const outcome = await useStageManager().selectDifficulty("hard")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+    expect(sendActionMock).not.toHaveBeenCalled()
   })
 })
 
@@ -112,63 +167,13 @@ describe("useStageManager while a run is on another device", () => {
   })
 })
 
-// Feature 013 T010 (contracts/stage-select-ui.md): the data behind the stage jump bar.
-describe("useStageManager frontier and blocks", () => {
-  const unlockedUpTo = (lastStageNumber: number) =>
-    Array.from({ length: lastStageNumber }, (_, index) => toStageId(`stage_${index + 1}`))
+// Feature 042 (research R5): the lobby shows the selected stage only; the stage the old carousel
+// had in view (viewedStageId, setViewedStage) is gone.
+describe("useStageManager without a viewed stage", () => {
+  it("no longer exposes a viewed stage", () => {
+    const stages = useStageManager() as Record<string, unknown>
 
-  it("has stage_1 as the frontier for a new account", () => {
-    expect(useStageManager().frontierStageId.value).toBe(STAGE_1)
-  })
-
-  it("has the highest unlocked stage as the frontier, whatever the list's order", () => {
-    seedPlayerState({ unlockedStages: unlockedUpTo(21).reverse() })
-
-    expect(useStageManager().frontierStageId.value).toBe(toStageId("stage_21"))
-  })
-
-  it("lists five blocks for a new account, only the first with an unlocked stage", () => {
-    expect(useStageManager().stageBlocks.value).toEqual([
-      { label: "1–10", firstStageId: "stage_1", hasUnlocked: true },
-      { label: "11–20", firstStageId: "stage_11", hasUnlocked: false },
-      { label: "21–30", firstStageId: "stage_21", hasUnlocked: false },
-      { label: "31–40", firstStageId: "stage_31", hasUnlocked: false },
-      { label: "41–50", firstStageId: "stage_41", hasUnlocked: false },
-    ])
-  })
-
-  it("marks every block that holds an unlocked stage", () => {
-    seedPlayerState({ unlockedStages: unlockedUpTo(21) })
-
-    expect(useStageManager().stageBlocks.value.map((block) => block.hasUnlocked)).toEqual([
-      true,
-      true,
-      true,
-      false,
-      false,
-    ])
-  })
-})
-
-// Feature 032 T013 (FR-011, research R8): the stage the carousel shows is kept in one shared value.
-describe("useStageManager viewedStageId", () => {
-  it("starts null and holds the stage set by setViewedStage, shared between callers", () => {
-    const first = useStageManager()
-    const second = useStageManager()
-    expect(first.viewedStageId.value).toBeNull()
-
-    first.setViewedStage(STAGE_3)
-
-    expect(first.viewedStageId.value).toBe(STAGE_3)
-    expect(second.viewedStageId.value).toBe(STAGE_3)
-  })
-
-  it("is cleared when the player state is cleared", () => {
-    const stages = useStageManager()
-    stages.setViewedStage(STAGE_3)
-
-    clearState()
-
-    expect(stages.viewedStageId.value).toBeNull()
+    expect(stages.viewedStageId).toBeUndefined()
+    expect(stages.setViewedStage).toBeUndefined()
   })
 })

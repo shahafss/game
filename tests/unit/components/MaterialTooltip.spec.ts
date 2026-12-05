@@ -7,7 +7,6 @@ import { itemIconUrl } from "@/assets/items"
 import { materialArtKey } from "@/itemArt/art"
 import { STAGES } from "@/data/stages.config"
 import { scrollRankOdds } from "@/data/materialDrops.rules"
-import { useStageManager } from "@/composables/useStageManager"
 import { toStageId } from "@/types/ids"
 import type { MaterialId } from "@/types/material"
 import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
@@ -144,9 +143,13 @@ describe("MaterialTooltip rank odds", () => {
     expect(text).toMatch(/Highest \d+(\.\d)?%$/)
   })
 
-  // Feature 032 T013 (FR-011): the odds follow the stage shown in the carousel, locked or not.
-  it("follows the stage shown in the carousel over the selected stage", () => {
-    useStageManager().setViewedStage(STAGES[11].id)
+  // Feature 042 (research R5): the lobby shows one stage, the selected one, so the odds read it
+  // only (a stage browsed in the picker does not count until it is selected).
+  it("follows a later selected stage, locked stages included in the odds table", () => {
+    seedPlayerState({
+      unlockedStages: [STAGES[0].id, STAGES[11].id],
+      selectedStageId: STAGES[11].id,
+    })
 
     mountTooltip("scroll_low", 1, 1)
 

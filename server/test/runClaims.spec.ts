@@ -8,6 +8,7 @@ import { DEV_TOOLS_FLAG } from "../src/common/dev-tools-flag"
 import { items, ledgerEntries, playerStates, reviewFlags, runClaims, runs } from "../src/db/schema"
 import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced } from "./helpers/ledger"
+import { markNormalWon } from "./helpers/normalWins"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { createItem } from "@/data/itemFactory"
@@ -686,6 +687,8 @@ describe("POST /runs/:runId/claims", () => {
       it("grants a hard run an index between the two limits and refuses the hard limit itself", async () => {
         expect(between).toBeLessThan(Math.ceil(hardLimit))
         expect(hardLimit).toBeGreaterThan(normalLimit)
+        // Feature 042 (FR-004, research R1): a Hard start needs a Normal win on the stage.
+        await markNormalWon(testApp.db, session.accountId, [STAGE_1])
         const run = await startRun({ difficulty: "hard" })
         advanceTo(stageTimeMs)
 
@@ -1813,6 +1816,8 @@ describe("POST /runs/:runId/claims", () => {
     })
 
     it("accepts every mini-boss chest of a stage and refuses the next one, on hard too", async () => {
+      // Feature 042 (FR-004, research R1): a Hard start needs a Normal win on the stage.
+      await markNormalWon(testApp.db, session.accountId, [STAGE_1])
       const run = await startRun({ difficulty: "hard" })
       advanceTo(STAGE_LENGTH_MS)
       const total = miniBossesBy(1, "hard", STAGE_LENGTH_MS)
@@ -1886,6 +1891,8 @@ describe("POST /runs/:runId/claims", () => {
     })
 
     it("allows the same three chests on hard", async () => {
+      // Feature 042 (FR-004, research R1): a Hard start needs a Normal win on the stage.
+      await markNormalWon(testApp.db, session.accountId, [STAGE_1])
       const run = await startRun({ difficulty: "hard" })
       advanceTo(STAGE_LENGTH_MS)
       for (const index of [0, 1, 2]) {
@@ -2215,6 +2222,8 @@ describe("POST /runs/:runId/claims", () => {
 
     it("grants an item whose slot and base stats come from the catalog, with a run_loot ledger row", async () => {
       await unlockAllStages()
+      // Feature 042 (FR-004, research R1): a Hard start needs a Normal win on the stage.
+      await markNormalWon(testApp.db, session.accountId, [STAGE_41])
       const run = await startRun({ stageId: STAGE_41, difficulty: DIFFICULTY })
       advanceTo(STAGE_TIME)
       const index = newSlotDropIndex(run.seed, STAGE_TIME)
@@ -2243,6 +2252,8 @@ describe("POST /runs/:runId/claims", () => {
 
     it("locks the item while the run is active: equip is refused with ITEM_IN_RUN", async () => {
       await unlockAllStages()
+      // Feature 042 (FR-004, research R1): a Hard start needs a Normal win on the stage.
+      await markNormalWon(testApp.db, session.accountId, [STAGE_41])
       const run = await startRun({ stageId: STAGE_41, difficulty: DIFFICULTY })
       advanceTo(STAGE_TIME)
       const index = newSlotDropIndex(run.seed, STAGE_TIME)
@@ -2455,6 +2466,8 @@ describe("POST /runs/:runId/claims", () => {
     })
 
     it("opens the same chest on hard as on normal for the same seed, stage and factor", async () => {
+      // Feature 042 (FR-004, research R1): a Hard start needs a Normal win on the stage.
+      await markNormalWon(testApp.db, session.accountId, [STAGE_1])
       const run = await startRun({ difficulty: "hard" })
       advanceTo(STAGE_LENGTH_MS)
       for (const index of [0, 1, 2]) {

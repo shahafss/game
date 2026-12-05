@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
+  bodyCentringShiftPx,
   drawGlowRing,
   drawHeroFrame,
   fitBounds,
@@ -7,6 +8,7 @@ import {
   glowOpacity,
   heroFitBounds,
   layoutHeroFrame,
+  opaqueColumnRange,
   weaponStillFor,
   type HeroDrawAtlas,
 } from "@/components/meta/heroCanvasDraw"
@@ -1030,6 +1032,33 @@ describe("drawHeroFrame glow", () => {
       ])
     })
 
+    it("with skipWeapon still draws the armor ring and no weapon ring", () => {
+      const main = recordingContext()
+      const offscreen = recordingContext()
+      drawHeroFrame(
+        main.ctx,
+        atlas(),
+        rigs,
+        "warrior",
+        gearLooks,
+        clip(),
+        0,
+        BOX,
+        {
+          armor: armorStep,
+          weapon: weaponStep,
+          timeSeconds: 0,
+          pxPerRem: 16,
+          offscreen: offscreen.ctx,
+        },
+        { skipWeapon: true }
+      )
+      const ringImages = drawImageCalls(offscreen.calls).map(imageOf)
+      expect(ringImages.length).toBeGreaterThan(0)
+      expect(ringImages).not.toContain(swordImage)
+      expect(drawImageCalls(main.calls).map(imageOf)).not.toContain(swordImage)
+    })
+
     it("draws no ring when a step is null", () => {
       const main = recordingContext()
       const offscreen = recordingContext()
@@ -1295,5 +1324,123 @@ describe("the weapon arm in the lobby (R19.12)", () => {
         expect(withSword, slot).toBe(withoutSword)
       }
     })
+  })
+})
+
+// Feature 042 Revision 3, research R13: the portrait centres the drawn body, weapon excluded.
+describe("opaqueColumnRange", () => {
+  const pixelsOf = (width: number, height: number, opaque: Array<[number, number]>) => {
+    const data = new Uint8ClampedArray(width * height * 4)
+    for (const [column, row] of opaque) data[(row * width + column) * 4 + 3] = 255
+    return data
+  }
+
+  it("is null for empty data and for alpha at or below the threshold", () => {
+    expect(opaqueColumnRange(new Uint8ClampedArray(0), 0, 0)).toBeNull()
+    expect(opaqueColumnRange(new Uint8ClampedArray(10 * 4 * 3), 10, 3)).toBeNull()
+    const faint = new Uint8ClampedArray(4 * 4)
+    faint[3] = 40
+    expect(opaqueColumnRange(faint, 4, 1)).toBeNull()
+  })
+
+  it("returns one column for a single opaque pixel", () => {
+    expect(opaqueColumnRange(pixelsOf(10, 4, [[6, 2]]), 10, 4)).toEqual({ minX: 6, maxX: 6 })
+  })
+
+  it("returns the first and last opaque column of an off-centre block", () => {
+    const block: Array<[number, number]> = []
+    for (let row = 1; row < 3; row++)
+      for (let column = 3; column <= 7; column++) block.push([column, row])
+    expect(opaqueColumnRange(pixelsOf(20, 4, block), 20, 4)).toEqual({ minX: 3, maxX: 7 })
+  })
+})
+
+describe("bodyCentringShiftPx", () => {
+  it("moves the body's centre onto the canvas centre", () => {
+    // Body columns 100..159 centre at 130 (inclusive end), canvas centre 165
+    expect(
+      bodyCentringShiftPx({
+        canvasWidth: 330,
+        body: { minX: 100, maxX: 159 },
+        full: { minX: 100, maxX: 200 },
+      })
+    ).toBe(35)
+  })
+
+  it("is 0 when either range is unknown", () => {
+    const range = { minX: 1, maxX: 2 }
+    expect(bodyCentringShiftPx({ canvasWidth: 330, body: null, full: range })).toBe(0)
+    expect(bodyCentringShiftPx({ canvasWidth: 330, body: range, full: null })).toBe(0)
+  })
+
+  it("keeps the whole figure inside the canvas at the left edge", () => {
+    expect(
+      bodyCentringShiftPx({
+        canvasWidth: 330,
+        body: { minX: 200, maxX: 299 },
+        full: { minX: 10, maxX: 320 },
+      })
+    ).toBe(-10)
+  })
+
+  it("keeps the whole figure inside the canvas at the right edge", () => {
+    expect(
+      bodyCentringShiftPx({
+        canvasWidth: 330,
+        body: { minX: 30, maxX: 99 },
+        full: { minX: 20, maxX: 320 },
+      })
+    ).toBe(9)
+  })
+})
+
+describe("drawHeroFrame shift and skipped weapon (feature 042 Revision 3)", () => {
+  const translateXs = (calls: Call[]): number[] =>
+    calls
+      .filter(
+        (call) => call.name === "setTransform" && call.args.length === 6 && call.args[4] !== 0
+      )
+      .map((call) => call.args[4] as number)
+
+  it("moves every part by shiftXPx and 0 changes nothing", () => {
+    const plain = recordingContext()
+    drawHeroFrame(plain.ctx, atlas(), rigs, "warrior", looks({ weapon: "sword" }), clip(), 0, BOX)
+    const zero = recordingContext()
+    drawHeroFrame(zero.ctx, atlas(), rigs, "warrior", looks({ weapon: "sword" }), clip(), 0, {
+      ...BOX,
+      shiftXPx: 0,
+    })
+    const shifted = recordingContext()
+    drawHeroFrame(shifted.ctx, atlas(), rigs, "warrior", looks({ weapon: "sword" }), clip(), 0, {
+      ...BOX,
+      shiftXPx: 12,
+    })
+    const base = translateXs(plain.calls)
+    expect(base.length).toBeGreaterThan(0)
+    expect(translateXs(zero.calls)).toEqual(base)
+    expect(translateXs(shifted.calls)).toEqual(base.map((x) => x + 12))
+  })
+
+  it("draws no weapon part with skipWeapon, and the other parts as before", () => {
+    const full = recordingContext()
+    drawHeroFrame(full.ctx, atlas(), rigs, "warrior", looks({ weapon: "sword" }), clip(), 0, BOX)
+    const bodyOnly = recordingContext()
+    drawHeroFrame(
+      bodyOnly.ctx,
+      atlas(),
+      rigs,
+      "warrior",
+      looks({ weapon: "sword" }),
+      clip(),
+      0,
+      BOX,
+      undefined,
+      { skipWeapon: true }
+    )
+    const fullImages = drawImageCalls(full.calls).map(imageOf)
+    const bodyImages = drawImageCalls(bodyOnly.calls).map(imageOf)
+    expect(fullImages).toContain(swordImage)
+    expect(bodyImages).not.toContain(swordImage)
+    expect(bodyImages).toEqual(fullImages.filter((drawn) => drawn !== swordImage))
   })
 })

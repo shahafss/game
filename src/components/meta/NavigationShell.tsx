@@ -18,7 +18,7 @@ import {
   zIndex,
 } from "@/styles/tokens"
 
-type TabId = "home" | "character" | "shop" | "blacksmith" | "skills"
+type TabId = "battle" | "character" | "shop" | "blacksmith" | "skills"
 
 interface TabDef {
   id: TabId
@@ -27,11 +27,11 @@ interface TabDef {
 }
 
 const TABS: TabDef[] = [
-  { id: "home", label: "Home", icon: "⚔" },
-  { id: "character", label: "Character", icon: "👤" },
-  { id: "shop", label: "Shop", icon: "🛒" },
   { id: "blacksmith", label: "Blacksmith", icon: "🔨" },
+  { id: "character", label: "Character", icon: "👤" },
+  { id: "battle", label: "Battle", icon: "⚔" },
   { id: "skills", label: "Skills", icon: "⭐" },
+  { id: "shop", label: "Shop", icon: "🛒" },
 ]
 
 export const NavigationShell = defineComponent({
@@ -45,7 +45,7 @@ export const NavigationShell = defineComponent({
 
     const renderView = (tab: TabId) => {
       switch (tab) {
-        case "home":
+        case "battle":
           return <HomeView />
         case "character":
           return <CharacterView />
@@ -93,6 +93,7 @@ export const NavigationShell = defineComponent({
                 <button
                   key={t.id}
                   type="button"
+                  data-testid={`tab-${t.id}`}
                   class={tabItemStyle(isActive)}
                   onClick={() => setTab(t.id)}
                 >

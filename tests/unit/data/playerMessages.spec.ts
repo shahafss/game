@@ -16,6 +16,7 @@ describe("playerMessageFor", () => {
     "NODE_MAXED",
     "NODE_FORK_LOCKED",
     "STAGE_LOCKED",
+    "HARD_LOCKED", // feature 042
     "MAX_LEVEL",
     "INVALID_ACTION",
     "RATE_LIMITED",

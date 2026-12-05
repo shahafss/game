@@ -2,15 +2,24 @@ import { computed, defineComponent, onMounted, onUnmounted, ref, watch } from "v
 import type { PropType } from "vue"
 import { css } from "@emotion/css"
 import { useHeroArt } from "@/composables/useHeroArt"
-import { drawHeroFrame, glowMarginPx } from "@/components/meta/heroCanvasDraw"
+import {
+  bodyCentringShiftPx,
+  drawHeroFrame,
+  glowMarginPx,
+  opaqueColumnRange,
+} from "@/components/meta/heroCanvasDraw"
+import type { ColumnRange, HeroDrawBox, HeroDrawOptions } from "@/components/meta/heroCanvasDraw"
 import { heroLooks, lookKey } from "@/heroArt/looks"
 import type { EquipSlot, Item } from "@/types/item"
 import type { ItemId } from "@/types/ids"
 
 // The still portrait of a hero on a carousel card (feature 017, research R12, R17, R19.7, FR-027):
-// Idle frame 0 with the hero's own gear, the whole hero and its weapon scaled to fit (no crop). It draws once when the art is ready and
-// again only when the five-look key changes. While the art loads, or if it failed, the card keeps
-// its box and shows only the themed background behind the empty canvas (FR-028).
+// Idle frame 0 with the hero's own gear, the whole hero and its weapon scaled to fit (no crop). It
+// draws when the art is ready and again only when the five-look key changes or on resize. Each draw
+// measures first (feature 042 Revision 3, research R13): the full figure, then the body alone,
+// reading the pixels each time, and ends with the figure shifted so the body is centred; a canvas
+// that cannot be read keeps the first, unshifted drawing. While the art loads, or if it failed, the
+// card keeps its box and shows only the themed background behind the empty canvas (FR-028).
 
 const MAX_PIXEL_RATIO = 3
 const DEFAULT_ROOT_FONT_PX = 16
@@ -62,22 +71,56 @@ export const HeroPortrait = defineComponent({
       if (art.status.value !== "ready" || !atlas || !rigs || !parts || !weaponImages || !idleClip) {
         return
       }
-      const context = canvas.getContext("2d")
+      const context = canvas.getContext("2d", { willReadFrequently: true })
       if (!context) return
       context.clearRect(0, 0, canvas.width, canvas.height)
       const rootFontPx = parseFloat(getComputedStyle(document.documentElement).fontSize)
       const pxPerRem =
         (Number.isFinite(rootFontPx) ? rootFontPx : DEFAULT_ROOT_FONT_PX) * pixelRatio
-      drawHeroFrame(
-        context,
-        { image: atlas.image, frames: atlas.frames, weaponImages, parts },
-        rigs,
-        props.heroId,
-        looks.value,
-        idleClip,
-        0,
-        { width: canvas.width, height: canvas.height, marginPx: glowMarginPx(pxPerRem) }
-      )
+      const drawingAtlas = { image: atlas.image, frames: atlas.frames, weaponImages, parts }
+      const baseBox = {
+        width: canvas.width,
+        height: canvas.height,
+        marginPx: glowMarginPx(pxPerRem),
+      }
+      const drawFigure = (box: HeroDrawBox, options?: HeroDrawOptions): void => {
+        drawHeroFrame(
+          context,
+          drawingAtlas,
+          rigs,
+          props.heroId,
+          looks.value,
+          idleClip,
+          0,
+          box,
+          undefined,
+          options
+        )
+      }
+      // Feature 042 Revision 3 (research R13): centre the drawn body, weapon excluded, then keep
+      // the whole figure inside the canvas. Any unreadable canvas leaves the plain fit.
+      const readColumnRange = (): ColumnRange | null => {
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+        return opaqueColumnRange(pixels.data, canvas.width, canvas.height)
+      }
+      drawFigure(baseBox)
+      let full: ColumnRange | null
+      try {
+        full = readColumnRange()
+      } catch {
+        return
+      }
+      context.clearRect(0, 0, canvas.width, canvas.height)
+      let shiftXPx: number
+      try {
+        drawFigure(baseBox, { skipWeapon: true })
+        const body = readColumnRange()
+        shiftXPx = bodyCentringShiftPx({ canvasWidth: canvas.width, body, full })
+      } catch {
+        shiftXPx = 0
+      }
+      context.clearRect(0, 0, canvas.width, canvas.height)
+      drawFigure({ ...baseBox, shiftXPx })
     }
 
     onMounted(() => {

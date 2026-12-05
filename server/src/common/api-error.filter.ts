@@ -40,6 +40,7 @@ const API_ERROR_CODES: Record<ApiErrorCode, true> = {
   NODE_MAXED: true,
   NODE_FORK_LOCKED: true,
   STAGE_LOCKED: true,
+  HARD_LOCKED: true,
   MAX_LEVEL: true,
   INVALID_ACTION: true,
   ADMIN_ONLY: true,

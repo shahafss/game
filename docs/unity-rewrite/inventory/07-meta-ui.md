@@ -6,7 +6,7 @@ The meta UI is the Vue 3 TSX lobby around the Phaser run. `App.tsx` mounts the B
 once and never unmounts it; the lobby is a stack of full-screen layers above it: the connection gate,
 the 5-tab NavigationShell, the Account screen, the Admin panel, the run-elsewhere banner, two
 one-time notices and the session-ended screen. The NavigationShell holds a currency bar, an animated
-per-hero background and five tabs: **Home** (hero carousel, stage carousel with jump bar, Start
+per-hero background and five tabs: **Home** (hero carousel, stage carousel, Start **[Changed by 042: the tab is called Battle, the tab order is BLACKSMITH | CHARACTER | BATTLE | SKILLS | SHOP, hero cards are upright and swipeable, and the lobby shows one selected-stage card that opens a full-screen stage picker; see the notes at the stage carousel section.]**
 Battle, resume and run-active dialogs), **Character** (paper doll with an animated hero canvas, ATK/HP
 summary, full stats, inventory), **Shop** (placeholder), **Blacksmith** (shared inventory plus the
 Upgrade anvil or the Enhance anvil) and **Skills** (passive skill tree). There is no router and no
@@ -37,7 +37,7 @@ App (fixed, inset 0, bg #14100a)
 │   ├─ active tab view
 │   │   ├─ Home ─┬─ AccountButton ──────────────► AccountView
 │   │   │        ├─ HeroSelectCarousel (selectHero)
-│   │   │        ├─ StageJumpBar + StageCarousel + StageCard (selectStage / selectDifficulty)
+│   │   │        ├─ StageCarousel + StageCard (selectStage / selectDifficulty) **Changed by 042:** these live in StagePickerModal (full-screen); the lobby shows one StageCard. The StageJumpBar is gone (Revision 1).
 │   │   │        ├─ START BATTLE ───► startRun ──► run (Battlefield) ─► RunResultModal ─► Home
 │   │   │        ├─ ResumeRunModal (z 40) ──► Resume (run) | Surrender & Collect
 │   │   │        └─ RunActiveElsewhereDialog (z 40) ──► Cancel | Abandon and start (run)
@@ -48,7 +48,7 @@ App (fixed, inset 0, bg #14100a)
 │   │   ├─ Blacksmith ─ mode switch Upgrade|Enhance; InventoryGrid; UpgradeAnvil|EnhanceAnvil;
 │   │   │               ConfirmDialog (dismantle / reset); result banner (z 40); TransferConfirmModal
 │   │   └─ Skills ─ tree canvas; detail panel; fork confirmation (inline)
-│   └─ bottom tab bar (z 30): Home ⚔ · Character 👤 · Shop 🛒 · Blacksmith 🔨 · Skills ⭐
+│   └─ bottom tab bar (z 30): Home ⚔ · Character 👤 · Shop 🛒 · Blacksmith 🔨 · Skills ⭐ **Changed by 042:** the tabs read BLACKSMITH | CHARACTER | BATTLE | SKILLS | SHOP.
 ├─ AccountView (z 42) ................. while !inRun && accountViewOpen
 │   ├─ forms: Add email (upgrade) | Sign in (+ Forgot password) | Create account **Changed by 035:** the Create account form is removed (no-account parts, see oddity 2).
 │   ├─ ConfirmDialog: guest-leave warning, delete account
@@ -102,13 +102,13 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     1.5rem × 0.125rem gold→accent bar at the top; inactive tabs opacity 0.55 (hover 0.85), label
     textMuted weight 500. Labels are upper-case 0.625rem. — src/components/meta/NavigationShell.tsx:153-203
 11. The active tab defaults to "home" and is reset to "home" by `resetRunState` (called by
-    `startRun` and `endRun`). — src/composables/useRunSession.ts:17, :25-47
+    `startRun` and `endRun`). **Changed by 042:** the tab id is `battle` (the tab is called Battle); it is the default and the value `resetRunState` resets to. — src/composables/useRunSession.ts:17, :25-47
 12. Layout: currency bar (top, padded by the safe-area inset or by the banner variable), the view
     (flex 1, overflow hidden, no z-index so modals are not trapped), the tab bar
     (`calc(3.75rem + safe-area-bottom)` high, blur 0.625rem, z 30). A full-screen vignette
     (`radial-gradient(ellipse at 50% 48%, transparent 22%, rgba(0,0,0,0.32) 58%, rgba(0,0,0,0.76) 100%)`)
     sits between background and views. — src/components/meta/NavigationShell.tsx:114-151, :205-212
-13. CurrencyBar shows two pills, "G" + gold and "D" + diamonds, formatted by `formatNumber`
+13. CurrencyBar shows two pills, "G" + gold and "D" + diamonds, formatted by `formatNumber` **Changed by 042:** no pills and no letters: the gold and diamond pictures sit before plain counts.
     (see Formulas); values come straight from the server state. It appears in the shell header and
     again inside the Blacksmith header. — src/components/meta/CurrencyBar.tsx:6-29,
     src/components/meta/BlacksmithView.tsx:169
@@ -183,33 +183,71 @@ reset the active tab to Home (`useRunSession.resetRunState`).
 34. HeroPortrait draws Idle frame 0 of the hero with its own equipped looks (no glow) on a canvas
     sized to CSS size × min(devicePixelRatio, 3); it redraws only when the 5-slot look key or the art
     load state changes, or on resize. While the art loads or after it failed the canvas stays empty
-    over the themed background. — src/components/meta/HeroPortrait.tsx:15-111
+    over the themed background. **[Changed by 042 Revision 3: the picture is centred side to side on the drawn body, weapon excluded, then shifted no further than keeps the whole figure inside the canvas.]** — src/components/meta/HeroPortrait.tsx:20-177
 
 ### Stage carousel (Home)
 
-35. The carousel lists all 50 stages as full-width snap cards in a horizontal scroll track (CSS
-    scroll-snap, centred). On mount it jumps instantly to the selected stage and reports it as the
-    viewed stage. — src/components/meta/StageCarousel.tsx:52-71, :303-320
-36. Every scroll event updates the viewed card (closest card centre to track centre, once per
-    animation frame). When the scroll settles (`scrollend`, or 150 ms without a scroll event) the
-    settled card becomes the selection: `selectStage` for an unlocked stage; a locked stage is only
-    viewed and nothing is sent. A refusal snaps the carousel back to the server's stage (instant).
-    — src/components/meta/StageCarousel.tsx:122-184
-37. While view-only the carousel scrolls silently (no request, no message); selection changes from
-    the server are ignored until view-only ends, then it returns to the server's stage.
-    — src/components/meta/StageCarousel.tsx:73-86, :164-167
-38. Prev/next arrow buttons (‹ ›) scroll one card smoothly; they are disabled at the ends and
-    hidden on touch devices (`hover: none and pointer: coarse`). — src/components/meta/StageCarousel.tsx:102-110,
-    :241-258, :322-350
-39. Dots: only 3 dots show (previous, current, next; shifted in at the ends); the current dot is
-    1rem wide accent, unlocked 0.375rem gold 35%, locked white 10%. A dot tap scrolls to its stage.
-    — src/components/meta/StageCarousel.tsx:13-18, :264-282, :358-370
-40. StageJumpBar above the track: a "Frontier" chip (scrolls to the highest unlocked stage) and one
-    chip per 10-stage block labelled "1–10", "11–20", … "41–50". The block that holds the viewed
-    stage is highlighted; a block with no unlocked stage is at opacity 0.5 but still tappable. A
-    jump scrolls instantly and updates the viewed card at once; the selection is sent when the
-    scroll settles. — src/components/meta/StageJumpBar.tsx:36-66, src/components/meta/StageCarousel.tsx:93-98,
-    src/composables/useStageManager.ts:40-59
+**Changed by 042 (items 35-44, Revision 1):** the lobby (Battle tab) shows one selected-stage card. Tapping it opens a full-screen stage picker (StagePickerModal) with a transform-based carousel, a Select button and close by the X or Escape. There are no jump chips, arrows or dots: only the X and Select. A swipe only changes the viewed stage; Select sends `selectStage` for an unlocked viewed stage (Select is disabled for a locked stage and while a run is active elsewhere). START follows the selected stage. Hard is per stage: it opens only after the stage is won on Normal (server `normalWonStages`, `HARD_LOCKED`), a locked Hard is shown locked and never sent, and a stage not won on Normal starts on Normal. Items 35-40 below describe the carousel as it is now; items 41-44 are the card inside it.
+
+35. Layout: the carousel is a viewport with `touch-action: pan-y` and `user-select: none` holding a
+    strip of all 50 slides in a row, moved only by `translate3d(x, 0, 0)` (no native scrolling, no
+    scroll-snap). Each slide is 0.8 of the carousel width with a 0.75 rem gap, so the slide step is
+    `0.8 × width + 0.75 rem` and stage `i` (0-based) is centred at strip x = `(width − 0.8 × width) / 2 − i × step`.
+    The centred slide is full size and opacity 1; the slides beside it are `scale(0.85)`, opacity 0.55
+    (transition on both, the base token duration) and peek on both sides. A side slide is shifted
+    `translate3d(±7.5 %, 0, 0)` of its own width (half of `1 − 0.85`, in %) with a centred transform
+    origin, so its inner edge and the gap stay put and a slide becoming centred does not jump. On mount
+    the strip is placed instantly on the stage the picker opened with and reports it as the viewed
+    stage (the prop is not read again); a resize ends any drag and re-centres on the slide it was going to.
+    — src/components/meta/StageCarousel.tsx, src/components/meta/stageCarouselMotion.ts
+36. Drag (one pointer path for touch, pen and mouse; primary pointer only, mouse left button only):
+    `pointerdown` captures the pointer (the capture call is wrapped in try/catch because a stale or
+    synthetic pointer id throws) and records `(x, time)` samples; `pointermove` moves the strip 1:1
+    with the finger inside the carousel. Outside-travel gain (feature 042 Revision 2): the carousel's
+    left and right edges are measured on `pointerdown`, and the pointer travel beyond an edge counts
+    3 times (`OUTSIDE_DRAG_GAIN = 3`): the pure `scaledDragX(x, left, right)` returns `x` inside,
+    `left − 3 × (left − x)` left of it and `right + 3 × (x − right)` right of it; the strip, every
+    velocity sample and the release sample use the scaled x (continuous at the edges, so no jump).
+    Movement under 8 px of raw pointer travel is a tap and moves nothing. Past the first or last stage the
+    strip follows only 0.35 of the extra travel (rubber band). The drag ends on any of: `pointerup`,
+    `pointercancel`, `lostpointercapture`, `contextmenu`, window `blur`, or a mouse `pointermove` with
+    no button pressed (no release ever reaches the strip in some cases, such as a macOS ctrl+click,
+    a second button or focus loss; this is what once left the strip glued to the cursor). A drag that
+    does not end on `pointerup` settles on the nearest slide (its last speed is not a throw). A new
+    drag stops a running settle or wheel pan where the strip is. — src/components/meta/StageCarousel.tsx
+37. Fling on release: the release speed is measured over the last 100 ms of samples (px/ms; 0 when the
+    last sample is older than 100 ms). Below 0.3 px/ms the strip settles on the nearest slide. At
+    0.3 to 0.8 px/ms a flick moves one stage. Above 0.8 the stages grow linearly with the speed:
+    `1 + round((speed − 0.8) / (2.5 − 0.8) × 9)`, capped at 10 stages at 2.5 px/ms and above. The
+    count runs from the slide nearest the middle when the drag started, in the release direction
+    (finger moving right = earlier stages), and the target is clamped to stage 1 and stage 50 and to
+    at most 10 stages from the start slide. With a drag the same way as the flick, the target is never
+    fewer slides than the drag already reached (a partly shown slide counts, so the strip never turns
+    back against the flick): `max(ceil(draggedSlides), flingSlides)`. With a drag the other way
+    (the flick reverses), the stages are counted on from the last slide the drag fully passed:
+    `floor(draggedSlides) + flingSlides` with `draggedSlides` negative, so a 0.6-slide drag flicked
+    back at 0.5 px/ms lands on the start stage. The speed is the scaled one: a mouse released outside
+    the carousel at 0.8 px/ms counts as 2.4 px/ms (about 9 stages), inside it stays one stage. — src/components/meta/stageCarouselMotion.ts
+38. Settle animation: a per-frame (requestAnimationFrame) `translate3d` from the current position to
+    the target slide with an ease-out cubic (`1 − (1 − t)³`), lasting `min(700, 220 + 45 × slidesMoved)` ms.
+    The per-frame offset is written straight to the strip's style; reactive state changes only
+    when the centred slide changes. — src/components/meta/StageCarousel.tsx, stageCarouselMotion.ts
+39. Wheel (a `ctrl` wheel, a pinch, is ignored): a sideways-dominant wheel (`|deltaX| > |deltaY|`, a
+    trackpad) calls `preventDefault` (no browser history swipe) and pans the strip with the delta
+    (same rubber band), settling on the nearest slide 120 ms after the last event. A vertical wheel
+    adds up its `deltaY`; every 100 px steps one stage (up or left of the sum = earlier), the sum resets after
+    120 ms of rest, and `preventDefault` is called only when it stepped. Keys: the picker's document
+    `keydown` sends ← / → to the carousel as one stage each (a held key repeats; with Cmd, Alt or
+    Ctrl held the keys stay the browser's, Cmd+← is Back); a step is a no-op at the ends, and a step
+    moves on from the settle target when a settle is running. Escape (not repeated) closes the picker.
+    — src/components/meta/StageCarousel.tsx, src/components/meta/StagePickerModal.tsx
+40. Viewed stage: the slide nearest the middle is the centred one (full size, `data-centered="true"`)
+    at every moment of a drag, settle or wheel pan, and changes only when a slide midpoint is crossed.
+    The viewed stage the picker reports (and Select names) follows the middle during a drag or pan; on
+    release, a wheel settle or a key step it is the settle target at once, until the strip rests
+    there. Test ids: strip `stage-track`, slide `stage-slide` with `data-card-index`.
+    No locked-stage message or request while swiping: a locked stage is only viewed.
+    — src/components/meta/StageCarousel.tsx, src/components/meta/StagePickerModal.tsx
 41. StageCard (unlocked): ⚔ thumbnail, "Stage N", name, description (2-line clamp), stage length
     pill `mm:ss`, "Best: mm:ss" pill when the stage's best time for the selected difficulty is above 0 (changed by feature 035: it was `bestStageTimeMs > 0`, one account-wide number), an italic "Material drops N%" line
     when the stage's material factor is below 1, and one row per hero "<Name> [✓] XP N%" (✓ when the
@@ -220,9 +258,8 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     :80-94, :114-126, :254-261
 43. Difficulty buttons "⚔ Normal" / "💀 Hard" set the global difficulty (`selectDifficulty`,
     optimistic, notice scope "stage"); the active Hard button is red. Difficulty is one value for
-    all stages, not per stage. — src/components/meta/StageCard.tsx:114-126, src/components/meta/StageCarousel.tsx:112-114
-44. The stage carousel's PlayerActionNotice (scope "stage") shows between track and dots.
-    — src/components/meta/StageCarousel.tsx:261
+    all stages, not per stage. **Changed by 042:** the Hard button is locked on a stage not yet won on Normal: `aria-disabled="true"` with `data-locked`, the 🔒 icon and the hint "Win on Normal first"; the tap is ignored (nothing is sent) and there is no native `disabled`. The shown difficulty falls back to Normal there. — src/components/meta/StageCard.tsx:114-126, src/components/meta/StageCarousel.tsx:112-114
+44. (Before 042: the stage carousel showed a PlayerActionNotice between track and dots; the picker's carousel has none.)
 
 ### Dialogs on Home
 
@@ -692,8 +729,8 @@ reset the active tab to Home (`useRunSession.resetRunState`).
     are primary targets (tabs 3.75rem, chips, inventory tabs, mode switch, form buttons, node
     buttons); most animations use `transform`/`opacity` with `translateZ(0)`/`translate3d` layers,
     but not all: the hero-card centre glow (1.8 s), the anvil plinth pulse (700 ms) and the anvil
-    success burst (900 ms) animate `box-shadow`, and the hero XP fill and the stage dots transition
-    `width`. — src/components/meta/StageJumpBar.tsx:87, src/components/meta/InventoryGrid.tsx:500,
+    success burst (900 ms) animate `box-shadow`, and the hero XP fill transitions
+    `width`. — src/components/meta/InventoryGrid.tsx:500,
     src/components/meta/BlacksmithView.tsx:357, src/components/meta/SkillTreeView.tsx:13,
     src/components/meta/HeroSelectCarousel.tsx:63-77, :484, src/components/meta/UpgradeAnvil.tsx:375-379,
     :404-410, src/components/meta/StageCarousel.tsx:369
@@ -731,7 +768,7 @@ are exact CSS values.
 | Material factor (stage card) | `max(0.1, 0.75^max(0, highestUnlocked − n − 2))`; label only when < 1 | src/data/materialDrops.rules.ts:343-350 |
 | Hero XP share (stage card) | `1` if the hero cleared nothing, else `max(0.1, 0.75^max(0, highestCleared − n − 2))` | src/data/heroes.config.ts:171-180 |
 | Hero XP bar | `ratio = (xp − table[level]) / (table[level+1] − table[level])`, 1 at max level | src/data/heroes.config.ts:133-140 |
-| Frontier stage | `STAGES[highestUnlockedNumber − 1]` (highest by number, minimum 1) | src/composables/useStageManager.ts:40-42 |
+| Frontier stage | Removed by 042 Revision 1 (it fed the jump chip); was `STAGES[highestUnlockedNumber − 1]` | src/composables/useStageManager.ts |
 | Stage blocks | 10 stages per block, label `first–first+9` (en dash), `hasUnlocked` if any unlocked stage in range | src/composables/useStageManager.ts:10, :44-59 |
 | Passive points | `max(0, level − 1 − Σranks)` (server-derived, shown as is) | src/data/passiveSkills.rules.ts:28-29 |
 | Upgrade "Needs" | parts in order gold, diamonds, scrolls: "N more gold", "N more diamond(s)", "a <Rank> scroll" (owned 0 and 1 short) else "N more <Rank> scroll(s)"; joined ", " after "Needs " | src/composables/useUpgrade.ts:96-101, :151-182 |
@@ -1162,7 +1199,7 @@ filter, Blacksmith mode) is persisted.
     refuses every action first. — src/components/meta/CharacterView.tsx:63-65, :88,
     src/composables/usePassiveSkillTree.ts:34-37, src/composables/usePlayerActions.ts:498-499
 16. **Frontier chip is never highlighted** (always rendered as inactive, even when the viewed stage
-    is the frontier). — src/components/meta/StageJumpBar.tsx:44-51
+    is the frontier). **Moot since 042 Revision 1:** the jump chips and `StageJumpBar.tsx` are removed.
 17. **Scroll odds use the selected stage, not the viewed one**: the material tooltip's "On <stage>"
     line follows `state.selectedStage`. — src/components/meta/MaterialTooltip.tsx:58-68
 18. **Locale-dependent formatting**: the currency bar uses the device locale below 10,000 (e.g.
@@ -1183,8 +1220,8 @@ filter, Blacksmith mode) is persisted.
     action; Blacksmith upgrade/enhance "INTERNAL" fallbacks call `playerMessageFor("INTERNAL")`,
     which has no entry and yields the generic text. — src/components/meta/EnhanceAnvil.tsx:36,
     src/components/meta/ConfirmDialog.tsx:41, src/composables/useUpgrade.ts:207, src/data/playerMessages.ts:28-62
-23. **Duplicate constant**: `STAGES_PER_BLOCK = 10` is defined both in useStageManager and in
-    StageJumpBar. — src/composables/useStageManager.ts:10, src/components/meta/StageJumpBar.tsx:8
+23. **Duplicate constant**: `STAGES_PER_BLOCK = 10` was defined both in useStageManager and in
+    StageJumpBar. **Moot since 042 Revision 1:** both are removed.
 24. **DEV-only Blacksmith/Enhance grant buttons** ship in dev builds only (`import.meta.env.DEV`)
     and need the server's dev module; the port must decide whether to keep a debug equivalent.
     — src/components/meta/BlacksmithView.tsx:217-241, src/components/meta/EnhanceAnvil.tsx:323-332
@@ -1232,7 +1269,8 @@ filter, Blacksmith mode) is persisted.
 - src/components/meta/SkillTreeView.tsx
 - src/components/meta/StageCard.tsx
 - src/components/meta/StageCarousel.tsx
-- src/components/meta/StageJumpBar.tsx
+- src/components/meta/stageCarouselMotion.ts (042 Revision 1; replaces the removed StageJumpBar.tsx)
+- src/components/meta/StagePickerModal.tsx
 - src/components/meta/TransferConfirmModal.tsx
 - src/components/meta/UpgradeAnvil.tsx
 - src/components/meta/adminStyles.ts

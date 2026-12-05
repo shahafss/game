@@ -1,10 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { defineComponent, nextTick, type PropType } from "vue"
+import { defineComponent, h, nextTick, onMounted, type PropType } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { DOMWrapper, VueWrapper } from "@vue/test-utils"
 import type { StartRunOutcome } from "@/composables/useRunSync"
-import { setActiveRun } from "@/composables/useGameState"
-import { resetPlayerState, seedPlayerState } from "../../helpers/playerStateFixture"
+import { clearState, setActiveRun, useGameState } from "@/composables/useGameState"
+import {
+  buildPlayerStateDto,
+  resetPlayerState,
+  seedPlayerState,
+} from "../../helpers/playerStateFixture"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
 import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
@@ -15,7 +19,8 @@ import type { StageId } from "@/types/ids"
 
 type ViewedHandler = (stageId: StageId) => void
 
-// The stub exposes the prop HomeView passes, so tests can play the carousel.
+// Feature 042: the carousel lives in the stage picker. The stub plays it: it reports the stage it
+// starts at, like the real one, and the tests report other stages through `captured`.
 const captured: { onViewedStageChange: ViewedHandler | undefined } = {
   onViewedStageChange: undefined,
 }
@@ -56,6 +61,7 @@ vi.mock("@/components/meta/StageCarousel", () => ({
   StageCarousel: defineComponent({
     name: "StageCarouselStub",
     props: {
+      initialStageId: { type: String, required: true },
       onViewedStageChange: {
         type: Function as PropType<ViewedHandler>,
         default: undefined,
@@ -63,9 +69,19 @@ vi.mock("@/components/meta/StageCarousel", () => ({
     },
     setup(props) {
       captured.onViewedStageChange = props.onViewedStageChange
-      return () => null
+      onMounted(() => props.onViewedStageChange?.(props.initialStageId as StageId))
+      return () =>
+        h("div", { "data-testid": "carousel-stub", "data-initial": props.initialStageId })
     },
   }),
+}))
+
+// A selection goes to the server through usePlayerActions; a local refusal probes /health.
+const sendActionMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn() }))
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  apiRequest: vi.fn(async () => ({ ok: false, error: { kind: "unreachable" } })),
 }))
 
 vi.mock("@/components/meta/HeroSelectCarousel", () => ({
@@ -76,11 +92,11 @@ vi.mock("@/components/meta/HeroSelectCarousel", () => ({
 }))
 
 import { HomeView } from "@/components/meta/HomeView"
-import { useStageManager } from "@/composables/useStageManager"
 import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { buildRunRandomFields } from "../../helpers/runRandomFixture"
 
-const LOCKED_STAGE_ID = STAGES[1].id
+const SECOND_STAGE_ID = STAGES[1].id
+const UNLOCKED_TWO = [STAGES[0].id, STAGES[1].id]
 const FIRST_STAGE_ID = STAGES[0].id
 
 let mountedWrapper: VueWrapper | null = null
@@ -89,6 +105,7 @@ beforeEach(() => {
   resetPlayerState()
   resetAuthMock()
   captured.onViewedStageChange = undefined
+  sendActionMock.mockReset()
   runSyncMock.startRun.mockReset()
   runSyncMock.startRun.mockResolvedValue({ ok: true, runId: "run-1", seed: "seed" })
   runSyncMock.notice.value = null
@@ -108,11 +125,12 @@ const viewStage = async (stageId: StageId): Promise<void> => {
   await nextTick()
 }
 
+// Feature 042 (research R5): START follows the selected stage, not a stage browsed in a carousel.
 describe("HomeView START button", () => {
-  it("is disabled and starts nothing while a locked stage is viewed", async () => {
+  it("is disabled and starts nothing while the selected stage is locked", async () => {
+    seedPlayerState({ selectedStageId: SECOND_STAGE_ID })
     mountedWrapper = mount(HomeView)
 
-    await viewStage(LOCKED_STAGE_ID)
     const button = mountedWrapper.get('[data-testid="start-battle"]')
     await button.trigger("click")
 
@@ -120,17 +138,17 @@ describe("HomeView START button", () => {
     expect(runSyncMock.startRun).not.toHaveBeenCalled()
   })
 
-  it("is disabled before the carousel reports a viewed stage", () => {
+  it("is disabled before the player state is ready", () => {
+    clearState()
     mountedWrapper = mount(HomeView)
 
     expect(mountedWrapper.get('[data-testid="start-battle"]').attributes("disabled")).toBeDefined()
   })
 
-  it("is enabled on an unlocked stage and starts the viewed stage through startRun", async () => {
+  it("is enabled on an unlocked stage and starts the selected stage through startRun", async () => {
     const startRunSpy = spyOnBridge("cmd:start-run")
     mountedWrapper = mount(HomeView)
 
-    await viewStage(FIRST_STAGE_ID)
     const button = mountedWrapper.get('[data-testid="start-battle"]')
     await button.trigger("click")
 
@@ -141,32 +159,39 @@ describe("HomeView START button", () => {
     expect(startRunSpy).not.toHaveBeenCalled()
   })
 
-  it("is re-enabled reactively when the viewed stage gets unlocked", async () => {
+  it("is re-enabled reactively when the selected stage gets unlocked", async () => {
+    seedPlayerState({ selectedStageId: SECOND_STAGE_ID })
     mountedWrapper = mount(HomeView)
-    await viewStage(LOCKED_STAGE_ID)
     const button = mountedWrapper.get('[data-testid="start-battle"]')
     expect(button.attributes("disabled")).toBeDefined()
 
-    seedPlayerState({ unlockedStages: [FIRST_STAGE_ID, LOCKED_STAGE_ID] })
+    seedPlayerState({ selectedStageId: SECOND_STAGE_ID, unlockedStages: UNLOCKED_TWO })
     await nextTick()
 
     expect(button.attributes("disabled")).toBeUndefined()
-
-    // FR-017: the run uses the stage on screen, not the saved selectedStage (still stage_1).
     await button.trigger("click")
 
     expect(runSyncMock.startRun).toHaveBeenCalledTimes(1)
-    expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ stageId: LOCKED_STAGE_ID })
+    expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ stageId: SECOND_STAGE_ID })
   })
 
-  it("passes the selected difficulty", async () => {
-    seedPlayerState({ selectedDifficulty: "hard" })
+  it("passes the selected difficulty when Hard is open on the stage", async () => {
+    // Feature 042, research R6: Hard counts only on a stage won on Normal.
+    seedPlayerState({ selectedDifficulty: "hard", normalWonStages: [FIRST_STAGE_ID] })
     mountedWrapper = mount(HomeView)
-    await viewStage(FIRST_STAGE_ID)
 
     await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
 
     expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ difficulty: "hard" })
+  })
+
+  it("starts on Normal when Hard is stored on a stage not won on Normal (feature 042)", async () => {
+    seedPlayerState({ selectedDifficulty: "hard", normalWonStages: [] })
+    mountedWrapper = mount(HomeView)
+
+    await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+
+    expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ difficulty: "normal" })
   })
 
   describe("while the start request is pending (feature 029)", () => {
@@ -191,7 +216,6 @@ describe("HomeView START button", () => {
     it("shows a busy, disabled button with a spinner and ignores a second tap", async () => {
       holdStart()
       mountedWrapper = mount(HomeView)
-      await viewStage(FIRST_STAGE_ID)
       const button = mountedWrapper.get('[data-testid="start-battle"]')
 
       await button.trigger("click")
@@ -209,7 +233,6 @@ describe("HomeView START button", () => {
     it("uses the shared busy spinner style (feature 032)", async () => {
       holdStart()
       mountedWrapper = mount(HomeView)
-      await viewStage(FIRST_STAGE_ID)
       await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
 
       const spinner = mountedWrapper.get('[data-testid="start-battle-spinner"]')
@@ -218,7 +241,6 @@ describe("HomeView START button", () => {
 
     it("is idle before any tap", async () => {
       mountedWrapper = mount(HomeView)
-      await viewStage(FIRST_STAGE_ID)
       const button = mountedWrapper.get('[data-testid="start-battle"]')
 
       expect(button.attributes("aria-busy")).toBeUndefined()
@@ -229,7 +251,6 @@ describe("HomeView START button", () => {
     it("returns to START BATTLE, enabled, when the start succeeds", async () => {
       const pending = holdStart()
       mountedWrapper = mount(HomeView)
-      await viewStage(FIRST_STAGE_ID)
       const button = mountedWrapper.get('[data-testid="start-battle"]')
       await button.trigger("click")
 
@@ -245,7 +266,6 @@ describe("HomeView START button", () => {
     it("returns to START BATTLE and shows the error when the start fails", async () => {
       const pending = holdStart()
       mountedWrapper = mount(HomeView)
-      await viewStage(FIRST_STAGE_ID)
       const button = mountedWrapper.get('[data-testid="start-battle"]')
       await button.trigger("click")
 
@@ -260,7 +280,6 @@ describe("HomeView START button", () => {
     it("returns to START BATTLE without an error when a run is already active", async () => {
       const pending = holdStart()
       mountedWrapper = mount(HomeView)
-      await viewStage(FIRST_STAGE_ID)
       const button = mountedWrapper.get('[data-testid="start-battle"]')
       await button.trigger("click")
 
@@ -280,7 +299,6 @@ describe("HomeView START button", () => {
       message: "No connection.",
     })
     mountedWrapper = mount(HomeView)
-    await viewStage(FIRST_STAGE_ID)
 
     await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
     await flushPromises()
@@ -295,7 +313,6 @@ describe("HomeView START button", () => {
       message: playerMessageFor("connection-required"),
     })
     mountedWrapper = mount(HomeView)
-    await viewStage(FIRST_STAGE_ID)
 
     await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
     await flushPromises()
@@ -308,7 +325,6 @@ describe("HomeView START button", () => {
   it("ignores a second tap while the start is on its way", async () => {
     runSyncMock.startRun.mockReturnValue(new Promise(() => undefined))
     mountedWrapper = mount(HomeView)
-    await viewStage(FIRST_STAGE_ID)
     const button = mountedWrapper.get('[data-testid="start-battle"]')
 
     await button.trigger("click")
@@ -433,7 +449,6 @@ describe("HomeView run-already-going dialog (Story 5)", () => {
       runId: "other",
     })
     mountedWrapper = mount(HomeView)
-    await viewStage(FIRST_STAGE_ID)
 
     await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
 
@@ -447,7 +462,6 @@ describe("HomeView run-already-going dialog (Story 5)", () => {
       message: "A run is in progress on another device. Changes are paused until it ends.",
     })
     mountedWrapper = mount(HomeView)
-    await viewStage(FIRST_STAGE_ID)
 
     await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
     await flushPromises()
@@ -459,13 +473,183 @@ describe("HomeView run-already-going dialog (Story 5)", () => {
   })
 })
 
-// Feature 032 T013 (FR-011): the stage the carousel shows is shared, so the scroll tooltip can read it.
-describe("HomeView shared viewed stage", () => {
-  it("stores the stage the carousel reports in useStageManager, locked or not", async () => {
+// Feature 042 (contract U1): one lobby card for the selected stage; the carousel lives in the
+// picker, which opens from the card.
+describe("HomeView lobby stage card and picker", () => {
+  const PICKER = '[data-testid="stage-picker"]'
+
+  const openPicker = async (wrapper: VueWrapper): Promise<void> => {
+    await wrapper
+      .get('[data-testid="lobby-stage-card"] [data-testid^="stage-card-"]')
+      .trigger("click")
+  }
+
+  it("renders exactly one stage card, for the selected stage, and no carousel or jump chips", () => {
+    seedPlayerState({ selectedStageId: SECOND_STAGE_ID, unlockedStages: UNLOCKED_TWO })
     mountedWrapper = mount(HomeView)
 
-    await viewStage(LOCKED_STAGE_ID)
+    expect(mountedWrapper.findAll('[data-testid^="stage-card-"]')).toHaveLength(1)
+    expect(
+      mountedWrapper
+        .find(`[data-testid="lobby-stage-card"] [data-testid="stage-card-${SECOND_STAGE_ID}"]`)
+        .exists()
+    ).toBe(true)
+    expect(mountedWrapper.find('[data-component="stage-carousel"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-component="stage-dot"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[aria-label="Previous stage"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid^="stage-jump-"]').exists()).toBe(false)
+    expect(mountedWrapper.find(PICKER).exists()).toBe(false)
+  })
 
-    expect(useStageManager().viewedStageId.value).toBe(LOCKED_STAGE_ID)
+  it("opens the picker on the selected stage when the card is tapped", async () => {
+    seedPlayerState({ selectedStageId: SECOND_STAGE_ID, unlockedStages: UNLOCKED_TWO })
+    mountedWrapper = mount(HomeView)
+
+    await openPicker(mountedWrapper)
+
+    expect(mountedWrapper.find(PICKER).exists()).toBe(true)
+    expect(mountedWrapper.get('[data-testid="carousel-stub"]').attributes("data-initial")).toBe(
+      SECOND_STAGE_ID
+    )
+  })
+
+  it("does not open the picker for a difficulty tap, and sends the difficulty", async () => {
+    seedPlayerState({ normalWonStages: [FIRST_STAGE_ID] })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          normalWonStages: [FIRST_STAGE_ID],
+          selectedDifficulty: "hard",
+        }),
+        result: { kind: "ok" },
+      },
+    })
+    mountedWrapper = mount(HomeView)
+
+    await mountedWrapper.get('[data-testid="difficulty-hard"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.find(PICKER).exists()).toBe(false)
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toEqual({
+      type: "selectDifficulty",
+      difficulty: "hard",
+    })
+  })
+
+  it("closes the picker on Select of an unlocked stage and sends one selectStage", async () => {
+    seedPlayerState({ unlockedStages: UNLOCKED_TWO })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          unlockedStages: UNLOCKED_TWO,
+          selectedStageId: SECOND_STAGE_ID,
+        }),
+        result: { kind: "ok" },
+      },
+    })
+    mountedWrapper = mount(HomeView)
+    await openPicker(mountedWrapper)
+    await viewStage(SECOND_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="stage-picker-select"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.find(PICKER).exists()).toBe(false)
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toEqual({
+      type: "selectStage",
+      stageId: SECOND_STAGE_ID,
+    })
+    expect(
+      mountedWrapper
+        .find(`[data-testid="lobby-stage-card"] [data-testid="stage-card-${SECOND_STAGE_ID}"]`)
+        .exists()
+    ).toBe(true)
+  })
+
+  it("closes the picker from X and sends nothing", async () => {
+    mountedWrapper = mount(HomeView)
+    await openPicker(mountedWrapper)
+
+    await mountedWrapper.get('[data-testid="stage-picker-close"]').trigger("click")
+
+    expect(mountedWrapper.find(PICKER).exists()).toBe(false)
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("keeps the previous stage and shows the notice when the server refuses the selection", async () => {
+    seedPlayerState({ unlockedStages: UNLOCKED_TWO })
+    sendActionMock.mockResolvedValue({
+      ok: false,
+      error: { kind: "api", status: 400, body: { code: "INVALID_ACTION", message: "raw" } },
+    })
+    mountedWrapper = mount(HomeView)
+    await openPicker(mountedWrapper)
+    await viewStage(SECOND_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="stage-picker-select"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.find(PICKER).exists()).toBe(false)
+    expect(useGameState().state.selectedStage).toBe(FIRST_STAGE_ID)
+    expect(
+      mountedWrapper
+        .find(`[data-testid="lobby-stage-card"] [data-testid="stage-card-${FIRST_STAGE_ID}"]`)
+        .exists()
+    ).toBe(true)
+    expect(mountedWrapper.get('[data-testid="action-notice-stage"]').text()).toBe(
+      playerMessageFor("INVALID_ACTION")
+    )
+  })
+
+  it("shows Normal on the lobby card when Hard is stored and the new stage is not won (FR-003)", async () => {
+    seedPlayerState({
+      unlockedStages: UNLOCKED_TWO,
+      normalWonStages: [FIRST_STAGE_ID],
+      selectedDifficulty: "hard",
+    })
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({
+          unlockedStages: UNLOCKED_TWO,
+          normalWonStages: [FIRST_STAGE_ID],
+          selectedStageId: SECOND_STAGE_ID,
+          selectedDifficulty: "hard",
+        }),
+        result: { kind: "ok" },
+      },
+    })
+    mountedWrapper = mount(HomeView)
+    expect(mountedWrapper.get('[data-testid="difficulty-hard"]').attributes("aria-pressed")).toBe(
+      "true"
+    )
+    await openPicker(mountedWrapper)
+    await viewStage(SECOND_STAGE_ID)
+
+    await mountedWrapper.get('[data-testid="stage-picker-select"]').trigger("click")
+    await flushPromises()
+
+    expect(mountedWrapper.get('[data-testid="difficulty-normal"]').attributes("aria-pressed")).toBe(
+      "true"
+    )
+    expect(mountedWrapper.get('[data-testid="difficulty-hard"]').attributes("aria-pressed")).toBe(
+      "false"
+    )
+  })
+
+  it("starts the selected stage, not a stage browsed in the picker", async () => {
+    seedPlayerState({ unlockedStages: UNLOCKED_TWO })
+    mountedWrapper = mount(HomeView)
+    await openPicker(mountedWrapper)
+    await viewStage(SECOND_STAGE_ID)
+    await mountedWrapper.get('[data-testid="stage-picker-close"]').trigger("click")
+
+    await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
+
+    expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ stageId: FIRST_STAGE_ID })
   })
 })

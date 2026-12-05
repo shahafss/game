@@ -69,6 +69,8 @@ describe("PlayerStateService", () => {
       })
       // Feature 035: a new account has no best time on any stage.
       expect(row.bestStageTimes).toEqual({})
+      // Feature 042: a new account has won nothing on Normal, so Hard is locked everywhere.
+      expect(row.normalWonStages).toEqual([])
       expect(row.updatedAt).toEqual(START)
     })
 
@@ -134,6 +136,7 @@ describe("PlayerStateService", () => {
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
         unlockedStages: ["stage_1"],
+        normalWonStages: [],
         heroProgression: {},
         skillTree: {},
         inventory: [],

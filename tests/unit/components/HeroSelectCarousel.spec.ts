@@ -524,3 +524,129 @@ describe("HeroSelectCarousel snap-back after a refused selection", () => {
     expect(useGameState().state.selectedHeroId).toBe("warrior")
   })
 })
+
+// Feature 042 T011 (research R4): half-width slots with the neighbours peeking, and a horizontal
+// swipe on the carousel (the carousel had only taps on side cards before).
+describe("HeroSelectCarousel strip geometry", () => {
+  it("centres the shown hero from the slot fraction, not from one third", () => {
+    const wrapper = mountCarousel()
+    // Index 3 (warrior in the middle copy of three heroes) at a slot fraction of 0.5:
+    // (0.5 - 3.5 * 0.5) / (9 * 0.5) = -27.78 %.
+    const expectedPct = -27.78
+
+    const transform = wrapper.get('[data-component="carousel-strip"]').attributes("style") ?? ""
+    const match = /translateX\((-?[\d.]+)%\)/.exec(transform)
+    expect(Number(match?.[1])).toBeCloseTo(expectedPct, 1)
+  })
+})
+
+describe("HeroSelectCarousel swipe", () => {
+  const SWIPE_PX = 60
+
+  const swipe = async (
+    wrapper: VueWrapper,
+    deltaX: number,
+    deltaY = 0,
+    onCard?: ReturnType<typeof middleCard>
+  ): Promise<void> => {
+    const target = onCard ?? wrapper.get('[data-component="hero-select-carousel"]')
+    await target.trigger("pointerdown", {
+      clientX: 200,
+      clientY: 300,
+      pointerId: 1,
+      isPrimary: true,
+      pointerType: "touch",
+    })
+    await target.trigger("pointerup", {
+      clientX: 200 + deltaX,
+      clientY: 300 + deltaY,
+      pointerId: 1,
+    })
+  }
+
+  it("ignores a pointer that is not the primary one or not the left mouse button", async () => {
+    const wrapper = mountCarousel()
+    const carousel = wrapper.get('[data-component="hero-select-carousel"]')
+
+    await carousel.trigger("pointerdown", {
+      clientX: 200,
+      clientY: 300,
+      pointerId: 2,
+      isPrimary: false,
+    })
+    await carousel.trigger("pointerup", { clientX: 200 - SWIPE_PX, clientY: 300, pointerId: 2 })
+    await carousel.trigger("pointerdown", {
+      clientX: 200,
+      clientY: 300,
+      pointerId: 1,
+      isPrimary: true,
+      pointerType: "mouse",
+      button: 2,
+    })
+    await carousel.trigger("pointerup", { clientX: 200 - SWIPE_PX, clientY: 300, pointerId: 1 })
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(centerHeroId(wrapper)).toBe("warrior")
+  })
+
+  it("selects the next hero on a left swipe and the previous one on a right swipe", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] })
+    sendActionMock.mockImplementation(async (_key: string, action: { heroId: string }) =>
+      answer(action.heroId)
+    )
+    const wrapper = mountCarousel()
+
+    await swipe(wrapper, -SWIPE_PX)
+    await usePlayerActions().settleSelections()
+    expect(centerHeroId(wrapper)).toBe("mage")
+    await finishTransition(wrapper)
+
+    await swipe(wrapper, SWIPE_PX)
+    await usePlayerActions().settleSelections()
+    expect(centerHeroId(wrapper)).toBe("warrior")
+    expect(sendActionMock.mock.calls.map(([, action]) => action)).toEqual([
+      { type: "selectHero", heroId: "mage" },
+      { type: "selectHero", heroId: "warrior" },
+    ])
+  })
+
+  it("does not swipe on a vertical drag, a short move or a tap", async () => {
+    const wrapper = mountCarousel()
+
+    await swipe(wrapper, -39, 0)
+    await swipe(wrapper, -SWIPE_PX, SWIPE_PX * 2)
+    await swipe(wrapper, 0, 0)
+
+    expect(sendActionMock).not.toHaveBeenCalled()
+    expect(centerHeroId(wrapper)).toBe("warrior")
+  })
+
+  it("moves exactly one hero when a swipe starts and ends on the same side card", async () => {
+    sendActionMock.mockImplementation(async (_key: string, action: { heroId: string }) =>
+      answer(action.heroId)
+    )
+    const wrapper = mountCarousel()
+    const sideCard = middleCard(wrapper, "mage")
+
+    // A right swipe on the mage card moves to the archer. The browser then sends the mage card's
+    // click; the strip is still moving, so goToIndex ignores it (the isAnimating guard).
+    await swipe(wrapper, SWIPE_PX, 0, sideCard)
+    await sideCard.trigger("click")
+    await usePlayerActions().settleSelections()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(centerHeroId(wrapper)).toBe("archer")
+  })
+
+  it("browses without sending while the run is on another device", async () => {
+    seedPlayerState({ activeRunRef: RUN_ON_OTHER_DEVICE })
+    const wrapper = mountCarousel()
+
+    await swipe(wrapper, -SWIPE_PX)
+    await flushPromises()
+
+    expect(useGameState().shownHeroId.value).toBe("mage")
+    expect(useGameState().state.selectedHeroId).toBe("warrior")
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+})
