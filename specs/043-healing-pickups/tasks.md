@@ -122,7 +122,7 @@ separate task; T015 verifies it end to end.
 
 - [X] T015 Verification: `npm run lint && npm run build && npm test`, `npm run verify:server`, `npm run typecheck:tests`, `npm run typecheck:cypress`, then the full E2E per CLAUDE.md and README.md#e2e-tests (`npm run test:e2e:ci` with the server on `DEV_TOOLS=1`, `RATE_LIMIT_PROFILE=test`, `STARTER_WEAPONS=0`, `NODE_ENV=development`); a spec that fails only because enemies now start in view or targets are limited to the view is updated with the reason; afterwards check `pg_isready` and restart the dev Postgres if it stopped. Report any test that fails for another reason without fixing it beyond this feature.
 
-- [ ] T016 Play-test by the user on the phone (quickstart "Manual play check", SC-008): healing found and used, no off-screen shooting, ring and regular spawns feel right, boss on screen, frame rate unchanged, icons readable on all five looks, off-screen healing found by following its edge arrow (SC-010), and no arrow sits under the top HUD bar, boss fights included.
+- [X] T016 Play-test by the user on the phone (quickstart "Manual play check", SC-008): healing found and used, no off-screen shooting, ring and regular spawns feel right, boss on screen, frame rate unchanged, icons readable on all five looks, off-screen healing found by following its edge arrow (SC-010), and no arrow sits under the top HUD bar, boss fights included.
 
 ## Phase 9: Edge arrows (Revision 3, 2026-12-05, FR-032, SC-010)
 
