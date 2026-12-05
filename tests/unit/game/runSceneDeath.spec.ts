@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCamerasStub, createHealPickupsStub } from "tests/helpers/healPickupsStub"
+import type { HealPickupsStub } from "tests/helpers/healPickupsStub"
 import type { RunEndOutcome } from "@/types/api"
 import type * as Phaser from "phaser"
 import { RunScene } from "@/game/scenes/RunScene"
@@ -82,6 +84,7 @@ type DeathProbe = {
   swordSlashes: { update: Stub; clear: Stub } | null
   activeSkills: { update: Stub; clear: Stub }
   skillChests: { update: Stub; clear: Stub } // feature 028
+  healPickups: HealPickupsStub // feature 043
   xpSystem: { update: Stub }
   // Feature 037 Revision 2: kill coin piles alive at the end and the unpiled kill gold.
   killCoins: {
@@ -166,6 +169,8 @@ const buildProbe = (hp = 100): DeathProbe => {
     swordSlashes: { update: vi.fn(), clear: vi.fn() },
     activeSkills: { update: vi.fn(), clear: vi.fn() },
     skillChests: { update: vi.fn(), clear: vi.fn() },
+    healPickups: createHealPickupsStub(), // feature 043
+    cameras: createCamerasStub(),
     xpSystem: { update: vi.fn() },
     // Two piles worth 40 gold on the ground or flying, and 30 gold of four kills not piled yet.
     killCoins: {
@@ -283,6 +288,7 @@ describe("RunScene death: the frame HP reaches 0", () => {
     expect(order).toEqual(["disable", "clear", "playDied"])
     expect(scene.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
     expect(scene.skillChests.clear).toHaveBeenCalledTimes(1) // feature 028 T023
+    expect(scene.healPickups.clear).toHaveBeenCalledTimes(1) // feature 043
   })
 
   // feature 027 (FR-026): every ending clears the skill, not only the death.

@@ -15,6 +15,7 @@ import {
   CURRENCY_SOURCES,
   GEM_SOURCES,
   GLOVES_OVERLAP,
+  HEAL_SOURCES,
   ICON_PADDING,
   ITEM_ART_BUILD_KEYS,
   ITEM_PACK_FOLDERS,
@@ -48,7 +49,13 @@ function allPaths(): Set<string> {
   ]) {
     paths.add(`${DIR}/${folder}`)
   }
-  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES, ...CURRENCY_SOURCES, SCROLL_SOURCE]) {
+  for (const source of [
+    ...JEWELRY_SOURCES,
+    ...GEM_SOURCES,
+    ...CURRENCY_SOURCES,
+    ...HEAL_SOURCES,
+    SCROLL_SOURCE,
+  ]) {
     paths.add(`${DIR}/${source.packFolder}/${source.file}`)
   }
   for (const icon of ARMOR_ICONS) {
@@ -149,6 +156,12 @@ describe("sources (T005's answers)", () => {
     expect(CURRENCY_SOURCES).toEqual([
       { key: "gold_pile", packFolder: coinsFolder, file: "PNG/without background/4.png" },
       { key: "diamond", packFolder: gemsFolder, file: "PNG/3.png" },
+    ])
+  })
+
+  it("holds the elixir file; the meat has none, the build draws it (feature 043)", () => {
+    expect(HEAL_SOURCES).toEqual([
+      { key: "elixir", packFolder: coinsFolder, file: "PNG/without background/62.png" },
     ])
   })
 

@@ -133,6 +133,16 @@ export const CURRENCY_SOURCES: readonly PackPicture[] = [
   { key: "diamond", packFolder: ITEM_PACK_FOLDERS.gems, file: "PNG/3.png" },
 ]
 
+// The elixir of a heal pickup (feature 043, research R10). The meat has no source file: the build
+// draws it from an inline SVG.
+export const HEAL_SOURCES: readonly PackPicture[] = [
+  {
+    key: "elixir",
+    packFolder: ITEM_PACK_FOLDERS.coins,
+    file: "PNG/without background/62.png",
+  },
+]
+
 // The one scroll picture; each rank is it tinted (research R6).
 export const SCROLL_SOURCE = {
   packFolder: ITEM_PACK_FOLDERS.scrolls,
@@ -162,6 +172,8 @@ export const ITEM_ART_BUILD_KEYS: readonly string[] = [
   ...SCROLL_MATERIALS,
   ...GEM_SOURCES.map((source) => source.key),
   ...CURRENCY_SOURCES.map((source) => source.key),
+  "meat",
+  ...HEAL_SOURCES.map((source) => source.key),
   "fallback",
 ]
 

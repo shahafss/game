@@ -54,13 +54,17 @@ export class ActiveCooldown {
   }
 }
 
-/** The nearest alive enemy or boss within the target range of the hero, or null. */
+/**
+ * The nearest alive enemy or boss within the target range of the hero and inside the camera's
+ * visible view (feature 043, FR-019, research R7), or null.
+ */
 export const findAimTarget = (context: ActiveSkillContext): Targetable | null =>
   nearestTarget<Targetable>(
     context.player.container,
     context.enemies.all,
     context.bosses.allBosses,
-    TARGET_RANGE_SQ
+    TARGET_RANGE_SQ,
+    context.scene.cameras.main.worldView
   )
 
 /**

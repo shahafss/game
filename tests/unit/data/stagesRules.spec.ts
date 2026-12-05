@@ -13,6 +13,8 @@ import {
   stageTierIndex,
 } from "@/data/stages.config"
 import { LOOK_IDS } from "@/data/stageLooks.config"
+import { DEFAULT_HEAL_SCHEDULE } from "@/data/healing.config"
+import { healScheduleIsValid } from "@/data/healing.rules"
 import { toStageId } from "@/types/ids"
 import type { StageId } from "@/types/ids"
 
@@ -176,4 +178,17 @@ describe("stage length and boss minutes", () => {
     expect(bossesReachedBy(1, 600_000)).toBe(2)
     expect(bossesReachedBy(1, 900_000)).toBe(3)
   })
+})
+
+// Feature 043 T001 (FR-004 to FR-006, SC-002): every stage carries the default, valid heal schedule.
+describe("stage heal schedule", () => {
+  it.each(STAGES.map((stage) => [stage.stageNumber, stage] as const))(
+    "stage %i carries the default valid schedule",
+    (stageNumber, stage) => {
+      expect(stage.healSchedule).toEqual(DEFAULT_HEAL_SCHEDULE)
+      expect(
+        healScheduleIsValid(stage.healSchedule, bossTimesMs(stageNumber), stageLengthMs(stageNumber))
+      ).toBe(true)
+    }
+  )
 })

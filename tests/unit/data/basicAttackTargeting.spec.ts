@@ -6,11 +6,13 @@ import {
   cleaveHits,
   lockedTargetIndex,
   nearestTargetsInto,
+  nearestUnchosenInto,
   nextChainTarget,
   steerArrow,
   writeArrowLane,
 } from "@/data/basicAttackTargeting.rules"
 import type { ArrowLane, PointTarget } from "@/data/basicAttackTargeting.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 import {
   ARROW_HOMING_DELAY_MS,
   ARROW_HOMING_TURN_GROWTH_DEG_PER_S2,
@@ -36,12 +38,18 @@ const target = (name: string, x: number, y: number, alive = true): TestTarget =>
 
 const namesOf = (targets: readonly TestTarget[]): string[] => targets.map((entry) => entry.name)
 
+/**
+ * Feature 043 T009 (research R7): a view that holds every test point, for the cases that are about
+ * range, order or exclusion and not about the view.
+ */
+const WIDE_VIEW: ViewRect = { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 }
+
 describe("nearestTargetsInto", () => {
   it("fills out nearest first across enemies and bosses together", () => {
     const enemies = [target("e far", 50, 0), target("e near", 10, 0)]
     const bosses = [target("boss mid", 30, 0)]
     const out: TestTarget[] = []
-    const written = nearestTargetsInto(out, 0, 0, enemies, bosses, 100 * 100, 5)
+    const written = nearestTargetsInto(out, 0, 0, enemies, bosses, 100 * 100, 5, WIDE_VIEW)
     expect(written).toBe(3)
     expect(namesOf(out)).toEqual(["e near", "boss mid", "e far"])
   })
@@ -49,22 +57,22 @@ describe("nearestTargetsInto", () => {
   it("keeps only `count` targets, the nearest", () => {
     const enemies = [target("a", 40, 0), target("b", 10, 0), target("c", 30, 0), target("d", 20, 0)]
     const out: TestTarget[] = []
-    expect(nearestTargetsInto(out, 0, 0, enemies, [], 1e6, 2)).toBe(2)
+    expect(nearestTargetsInto(out, 0, 0, enemies, [], 1e6, 2, WIDE_VIEW)).toBe(2)
     expect(namesOf(out)).toEqual(["b", "d"])
   })
 
   it("clears the output first", () => {
     const out = [target("stale", 0, 0)]
-    expect(nearestTargetsInto(out, 0, 0, [target("a", 5, 0)], [], 100, 3)).toBe(1)
+    expect(nearestTargetsInto(out, 0, 0, [target("a", 5, 0)], [], 100, 3, WIDE_VIEW)).toBe(1)
     expect(namesOf(out)).toEqual(["a"])
-    expect(nearestTargetsInto(out, 0, 0, [], [], 100, 3)).toBe(0)
+    expect(nearestTargetsInto(out, 0, 0, [], [], 100, 3, WIDE_VIEW)).toBe(0)
     expect(out).toHaveLength(0)
   })
 
   it("includes a target exactly at the range edge and leaves out one beyond it", () => {
     const enemies = [target("edge", 10, 0), target("beyond", 10.01, 0)]
     const out: TestTarget[] = []
-    nearestTargetsInto(out, 0, 0, enemies, [], 100, 5)
+    nearestTargetsInto(out, 0, 0, enemies, [], 100, 5, WIDE_VIEW)
     expect(namesOf(out)).toEqual(["edge"])
   })
 
@@ -73,7 +81,17 @@ describe("nearestTargetsInto", () => {
     const excluded = target("excluded", 2, 0)
     const kept = target("kept", 3, 0)
     const out: TestTarget[] = []
-    nearestTargetsInto(out, 0, 0, [dead, excluded, kept], [], 100, 5, new Set([excluded]))
+    nearestTargetsInto(
+      out,
+      0,
+      0,
+      [dead, excluded, kept],
+      [],
+      100,
+      5,
+      WIDE_VIEW,
+      new Set([excluded])
+    )
     expect(namesOf(out)).toEqual(["kept"])
   })
 
@@ -81,22 +99,22 @@ describe("nearestTargetsInto", () => {
     const enemies = [target("e1", 10, 0), target("e2", 0, 10)]
     const bosses = [target("boss", -10, 0)]
     const out: TestTarget[] = []
-    nearestTargetsInto(out, 0, 0, enemies, bosses, 1000, 3)
+    nearestTargetsInto(out, 0, 0, enemies, bosses, 1000, 3, WIDE_VIEW)
     expect(namesOf(out)).toEqual(["e1", "e2", "boss"])
-    nearestTargetsInto(out, 0, 0, enemies, bosses, 1000, 2)
+    nearestTargetsInto(out, 0, 0, enemies, bosses, 1000, 2, WIDE_VIEW)
     expect(namesOf(out)).toEqual(["e1", "e2"])
   })
 
   it("a count of 0 writes nothing", () => {
     const out: TestTarget[] = []
-    expect(nearestTargetsInto(out, 0, 0, [target("a", 1, 0)], [], 100, 0)).toBe(0)
+    expect(nearestTargetsInto(out, 0, 0, [target("a", 1, 0)], [], 100, 0, WIDE_VIEW)).toBe(0)
     expect(out).toHaveLength(0)
   })
 
   it("measures from the given origin", () => {
     const enemies = [target("left", -100, 50), target("right", 100, 50)]
     const out: TestTarget[] = []
-    nearestTargetsInto(out, 90, 50, enemies, [], 1e6, 1)
+    nearestTargetsInto(out, 90, 50, enemies, [], 1e6, 1, WIDE_VIEW)
     expect(namesOf(out)).toEqual(["right"])
   })
 })
@@ -105,35 +123,252 @@ describe("nextChainTarget (today's pickNextChainTarget cases)", () => {
   it("picks the nearest alive enemy not excluded", () => {
     const near = target("near", 10, 0)
     const far = target("far", 30, 0)
-    expect(nextChainTarget(0, 0, [far, near], new Set(), 100 * 100)).toBe(near)
-    expect(nextChainTarget(0, 0, [far, near], new Set([near]), 100 * 100)).toBe(far)
+    expect(nextChainTarget(0, 0, [far, near], new Set(), 100 * 100, WIDE_VIEW)).toBe(near)
+    expect(nextChainTarget(0, 0, [far, near], new Set([near]), 100 * 100, WIDE_VIEW)).toBe(far)
   })
 
   it("skips dead enemies", () => {
     const dead = target("dead", 5, 0, false)
     const alive = target("alive", 20, 0)
-    expect(nextChainTarget(0, 0, [dead, alive], new Set(), 1e6)).toBe(alive)
+    expect(nextChainTarget(0, 0, [dead, alive], new Set(), 1e6, WIDE_VIEW)).toBe(alive)
   })
 
   it("respects the reach with a strict comparison", () => {
     const atReach = target("atReach", 10, 0)
-    expect(nextChainTarget(0, 0, [atReach], new Set(), 100)).toBeNull()
-    expect(nextChainTarget(0, 0, [atReach], new Set(), 100.01)).toBe(atReach)
+    expect(nextChainTarget(0, 0, [atReach], new Set(), 100, WIDE_VIEW)).toBeNull()
+    expect(nextChainTarget(0, 0, [atReach], new Set(), 100.01, WIDE_VIEW)).toBe(atReach)
   })
 
   it("returns null when nothing qualifies, and works from the hop origin", () => {
-    expect(nextChainTarget(0, 0, [], new Set(), 1e6)).toBeNull()
+    expect(nextChainTarget(0, 0, [], new Set(), 1e6, WIDE_VIEW)).toBeNull()
     const a = target("a", 100, 0)
     const b = target("b", 120, 0)
-    expect(nextChainTarget(118, 0, [a, b], new Set(), 1e6)).toBe(b)
+    expect(nextChainTarget(118, 0, [a, b], new Set(), 1e6, WIDE_VIEW)).toBe(b)
   })
 
   it("only looks at the enemy list it is given (a boss is never hopped to)", () => {
     const boss = target("boss", 1, 0)
     const enemy = target("enemy", 50, 0)
     // The caller passes enemies only; a boss in a separate list can never be returned.
-    expect(nextChainTarget(0, 0, [enemy], new Set(), 1e6)).toBe(enemy)
-    expect(nextChainTarget(0, 0, [enemy], new Set(), 1e6)).not.toBe(boss)
+    expect(nextChainTarget(0, 0, [enemy], new Set(), 1e6, WIDE_VIEW)).toBe(enemy)
+    expect(nextChainTarget(0, 0, [enemy], new Set(), 1e6, WIDE_VIEW)).not.toBe(boss)
+  })
+})
+
+// ─── The visible view (feature 043 T009; FR-019, SC-007, research R7) ───────────────────────────
+
+/** The hero, away from the world border. */
+const HERO_X = 1_500
+const HERO_Y = 1_500
+/** A phone portrait view (390 x 844) centred on the hero. */
+const PHONE_VIEW: ViewRect = {
+  left: HERO_X - 195,
+  top: HERO_Y - 422,
+  right: HERO_X + 195,
+  bottom: HERO_Y + 422,
+}
+/** A desktop view (1920 x 1080) centred on the hero. */
+const DESKTOP_VIEW: ViewRect = {
+  left: HERO_X - 960,
+  top: HERO_Y - 540,
+  right: HERO_X + 960,
+  bottom: HERO_Y + 540,
+}
+/** Today's basic-attack and active-skill target range (520 px). */
+const RANGE_SQ = 520 * 520
+/** 300 px to the side: in range, but off a phone view. */
+const OFF_VIEW_X = HERO_X + 300
+/** The same enemy once it walked 20 px into the view. */
+const JUST_IN_VIEW_X = PHONE_VIEW.right - 20
+
+describe("nearestTargetsInto and the visible view (SC-007)", () => {
+  it("leaves out an enemy 300 px to the side on a phone even though it is in range", () => {
+    const offView = target("off view", OFF_VIEW_X, HERO_Y)
+    const out: TestTarget[] = []
+    expect(nearestTargetsInto(out, HERO_X, HERO_Y, [offView], [], RANGE_SQ, 3, PHONE_VIEW)).toBe(0)
+    expect(out).toHaveLength(0)
+  })
+
+  it("chooses it once it is 20 px inside the view", () => {
+    const inView = target("in view", JUST_IN_VIEW_X, HERO_Y)
+    const out: TestTarget[] = []
+    expect(nearestTargetsInto(out, HERO_X, HERO_Y, [inView], [], RANGE_SQ, 3, PHONE_VIEW)).toBe(1)
+    expect(namesOf(out)).toEqual(["in view"])
+  })
+
+  it("leaves out an off-view boss too, and fills the shot with the in-view targets only", () => {
+    const nearOffView = target("near off view", HERO_X - 210, HERO_Y)
+    const farInView = target("far in view", HERO_X, HERO_Y + 400)
+    const offViewBoss = target("boss off view", HERO_X + 250, HERO_Y)
+    const inViewBoss = target("boss in view", HERO_X, HERO_Y - 300)
+    const out: TestTarget[] = []
+    const written = nearestTargetsInto(
+      out,
+      HERO_X,
+      HERO_Y,
+      [nearOffView, farInView],
+      [offViewBoss, inViewBoss],
+      RANGE_SQ,
+      5,
+      PHONE_VIEW
+    )
+    expect(written).toBe(2)
+    expect(namesOf(out)).toEqual(["boss in view", "far in view"])
+  })
+
+  it("still leaves out an in-view enemy beyond the range (the view never extends reach)", () => {
+    const beyondRange = target("beyond range", HERO_X + 700, HERO_Y)
+    const out: TestTarget[] = []
+    expect(
+      nearestTargetsInto(out, HERO_X, HERO_Y, [beyondRange], [], RANGE_SQ, 3, DESKTOP_VIEW)
+    ).toBe(0)
+  })
+
+  it("counts a target on the view edge as in view", () => {
+    const onEdge = target("on edge", PHONE_VIEW.right, HERO_Y)
+    const out: TestTarget[] = []
+    expect(nearestTargetsInto(out, HERO_X, HERO_Y, [onEdge], [], RANGE_SQ, 1, PHONE_VIEW)).toBe(1)
+  })
+
+  it("applies the view and the exclusion together", () => {
+    const excluded = target("excluded", HERO_X + 10, HERO_Y)
+    const offView = target("off view", OFF_VIEW_X, HERO_Y)
+    const kept = target("kept", HERO_X, HERO_Y + 100)
+    const out: TestTarget[] = []
+    nearestTargetsInto(
+      out,
+      HERO_X,
+      HERO_Y,
+      [excluded, offView, kept],
+      [],
+      RANGE_SQ,
+      5,
+      PHONE_VIEW,
+      new Set([excluded])
+    )
+    expect(namesOf(out)).toEqual(["kept"])
+  })
+})
+
+describe("nextChainTarget and the visible view (SC-007)", () => {
+  it("does not hop to an enemy 300 px to the side on a phone even though it is within reach", () => {
+    const offView = target("off view", OFF_VIEW_X, HERO_Y)
+    expect(nextChainTarget(HERO_X, HERO_Y, [offView], new Set(), RANGE_SQ, PHONE_VIEW)).toBeNull()
+  })
+
+  it("hops to it once it is 20 px inside the view", () => {
+    const inView = target("in view", JUST_IN_VIEW_X, HERO_Y)
+    expect(nextChainTarget(HERO_X, HERO_Y, [inView], new Set(), RANGE_SQ, PHONE_VIEW)).toBe(inView)
+  })
+
+  it("passes over a nearer off-view enemy for a farther one in view", () => {
+    // The hop starts from the last target hit, near the view's right edge
+    const fromX = PHONE_VIEW.right - 10
+    const nearOffView = target("near off view", PHONE_VIEW.right + 30, HERO_Y)
+    const farInView = target("far in view", HERO_X - 100, HERO_Y)
+    expect(
+      nextChainTarget(fromX, HERO_Y, [nearOffView, farInView], new Set(), RANGE_SQ, PHONE_VIEW)
+    ).toBe(farInView)
+  })
+
+  it("still respects the reach for an in-view enemy", () => {
+    const beyondReach = target("beyond reach", HERO_X + 700, HERO_Y)
+    expect(
+      nextChainTarget(HERO_X, HERO_Y, [beyondReach], new Set(), RANGE_SQ, DESKTOP_VIEW)
+    ).toBeNull()
+  })
+})
+
+// Feature 043 T009 (research R7, constitution IX): Toxic Pool's scan for the next pool target,
+// moved out of ToxicPool.ts into the pure rules.
+describe("nearestUnchosenInto", () => {
+  const nothingChosen = (): boolean => false
+
+  it("returns the nearest alive enemy or boss in range, or null", () => {
+    const far = target("far", 300, 0)
+    const near = target("near", 100, 0)
+    const dead = target("dead", 10, 0, false)
+    const boss = target("boss", 0, 200)
+    expect(
+      nearestUnchosenInto(0, 0, [far, dead, near], [boss], RANGE_SQ, WIDE_VIEW, nothingChosen)
+    ).toBe(near)
+    expect(nearestUnchosenInto(0, 0, [far], [boss], RANGE_SQ, WIDE_VIEW, nothingChosen)).toBe(boss)
+    expect(nearestUnchosenInto(0, 0, [], [], RANGE_SQ, WIDE_VIEW, nothingChosen)).toBeNull()
+  })
+
+  it("skips the targets already chosen", () => {
+    const first = target("first", 100, 0)
+    const second = target("second", 200, 0)
+    const isChosen = (candidate: TestTarget): boolean => candidate === first
+    expect(nearestUnchosenInto(0, 0, [first, second], [], RANGE_SQ, WIDE_VIEW, isChosen)).toBe(
+      second
+    )
+  })
+
+  it("includes a target exactly at the range edge and leaves out one beyond it", () => {
+    const edge = target("edge", 10, 0)
+    const beyond = target("beyond", 10.01, 0)
+    expect(nearestUnchosenInto(0, 0, [edge], [], 100, WIDE_VIEW, nothingChosen)).toBe(edge)
+    expect(nearestUnchosenInto(0, 0, [beyond], [], 100, WIDE_VIEW, nothingChosen)).toBeNull()
+  })
+
+  it("gives a tie to the later candidate, a boss after the enemies (Toxic Pool's order)", () => {
+    const enemyA = target("a", 100, 0)
+    const enemyB = target("b", 0, 100)
+    const boss = target("boss", -100, 0)
+    expect(
+      nearestUnchosenInto(0, 0, [enemyA, enemyB], [], RANGE_SQ, WIDE_VIEW, nothingChosen)
+    ).toBe(enemyB)
+    expect(
+      nearestUnchosenInto(0, 0, [enemyA, enemyB], [boss], RANGE_SQ, WIDE_VIEW, nothingChosen)
+    ).toBe(boss)
+  })
+
+  it("leaves out an enemy 300 px to the side on a phone even though it is in range (SC-007)", () => {
+    const offView = target("off view", OFF_VIEW_X, HERO_Y)
+    const offViewBoss = target("boss off view", HERO_X - 300, HERO_Y)
+    expect(
+      nearestUnchosenInto(
+        HERO_X,
+        HERO_Y,
+        [offView],
+        [offViewBoss],
+        RANGE_SQ,
+        PHONE_VIEW,
+        nothingChosen
+      )
+    ).toBeNull()
+  })
+
+  it("chooses it once it is 20 px inside the view, and keeps the range", () => {
+    const inView = target("in view", JUST_IN_VIEW_X, HERO_Y)
+    expect(
+      nearestUnchosenInto(HERO_X, HERO_Y, [inView], [], RANGE_SQ, PHONE_VIEW, nothingChosen)
+    ).toBe(inView)
+    const beyondRange = target("beyond range", HERO_X + 700, HERO_Y)
+    expect(
+      nearestUnchosenInto(HERO_X, HERO_Y, [beyondRange], [], RANGE_SQ, DESKTOP_VIEW, nothingChosen)
+    ).toBeNull()
+  })
+
+  it("allocates nothing: it reads the lists by index and length only", () => {
+    const indexOnly = <T extends object>(list: T[]): T[] =>
+      new Proxy(list, {
+        get(listTarget, property) {
+          if (property === "length") return listTarget.length
+          if (typeof property === "string" && /^\d+$/.test(property)) {
+            return listTarget[Number(property)]
+          }
+          throw new Error(`nearestUnchosenInto read ${String(property)}`)
+        },
+      })
+    const enemies = Array.from({ length: 50 }, (_unused, index) =>
+      target(`e${index}`, index + 1, 0)
+    )
+    const isChosen = (candidate: TestTarget): boolean => candidate === enemies[0]
+    expect(
+      nearestUnchosenInto(0, 0, indexOnly(enemies), indexOnly([]), RANGE_SQ, WIDE_VIEW, isChosen)
+    ).toBe(enemies[1])
   })
 })
 

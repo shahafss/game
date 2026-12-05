@@ -14,6 +14,8 @@ const NORMAL_SIZE = "13px"
 const CRIT_SIZE = "20px"
 const NORMAL_COLOR = "#ffe566"
 const CRIT_COLOR = "#ff5522"
+/** Feature 043: the green of a heal number. */
+export const HEAL_COLOR = "#5dff7a"
 
 // Prevents two numbers at the exact same screen pixel from fully overlapping.
 const SPAWN_JITTER_X = 14
@@ -71,14 +73,28 @@ export class DamageNumberSystem {
    * struck entity's sprite center so the number originates from the hit.
    */
   spawn(x: number, y: number, amount: number, isCrit: boolean): void {
+    this.show(x, y, isCrit ? `${amount}!` : `${amount}`, isCrit ? CRIT_COLOR : NORMAL_COLOR, isCrit)
+  }
+
+  /**
+   * Feature 043: a green `+N` for a heal, with the rise and fade of a normal damage number. Nothing is
+   * shown when the amount rounds below 1.
+   */
+  spawnHeal(x: number, y: number, amount: number): void {
+    const rounded = Math.round(amount)
+    if (rounded < 1) return
+    this.show(x, y, `+${rounded}`, HEAL_COLOR, false)
+  }
+
+  private show(x: number, y: number, label: string, color: string, isCrit: boolean): void {
     const slot = this.acquire()
     if (!slot) return
 
     const { text } = slot
     const jitter = (Math.random() - 0.5) * SPAWN_JITTER_X * 2 // visual-only random
 
-    text.setText(isCrit ? `${amount}!` : `${amount}`)
-    text.setColor(isCrit ? CRIT_COLOR : NORMAL_COLOR)
+    text.setText(label)
+    text.setColor(color)
     text.setFontSize(isCrit ? CRIT_SIZE : NORMAL_SIZE)
     // Crits burst in large and shrink while floating — produces a "punch" read.
     text.setScale(isCrit ? CRIT_START_SCALE : 1.0)

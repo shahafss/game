@@ -5,6 +5,7 @@ import { StageObstacles } from "@/game/systems/StageObstacles"
 import { buildObstacleLayout } from "@/data/obstacleLayout.rules"
 import {
   FALLBACK_LOOK,
+  buildPropBoxes,
   buildPropLayout,
   mulColor,
   resolveStageLook,
@@ -47,6 +48,12 @@ const build = (scene: ReturnType<typeof makeScene>, stageNumber = 2) =>
 // Feature 022: every look has art (FR-001), so the fallback is drawn for a look whose textures are
 // missing (a load failure, FR-016): stage 2 here, with none of the autumn textures cached.
 describe("StageLookSystem - fallback path (stage 2, textures missing)", () => {
+  it("has an empty prop box array (feature 043)", () => {
+    const system = build(makeScene())
+    expect(system.propBoxes).toBeInstanceOf(Float32Array)
+    expect(system.propBoxes.length).toBe(0)
+  })
+
   it("draws the tile texture only when it is missing", () => {
     const missing = makeScene()
     build(missing)
@@ -356,6 +363,17 @@ describe("StageLookSystem - meadow props (stage 1)", () => {
     meadowFrameSizes()
   )
   const propTint = mulColor(art.propTint, tier.tint)
+
+  // Feature 043 (research R9): the system keeps one box per placement for the heal placement.
+  it("exposes one prop box per placement, matching buildPropBoxes", () => {
+    const system = build(makeMeadowScene(), 1)
+    const expected = buildPropBoxes(placements, art, meadowFrameSizes())
+    expect(system.propBoxes).toBeInstanceOf(Float32Array)
+    expect(system.propBoxes.length).toBe(placements.length * 4)
+    expect(Array.from(system.propBoxes)).toEqual(Array.from(expected))
+    expect(system.propBoxes[0]).toBeCloseTo(placements[0].x, 3)
+    expect(system.propBoxes[1]).toBeCloseTo(placements[0].y, 3)
+  })
 
   it("makes one layer on the props atlas, sized to the placements, below every actor", () => {
     const scene = makeMeadowScene()

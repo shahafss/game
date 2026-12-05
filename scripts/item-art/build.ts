@@ -22,6 +22,7 @@ import {
   ARMOR_ICONS,
   CURRENCY_SOURCES,
   GEM_SOURCES,
+  HEAL_SOURCES,
   ICONS_DIR,
   ICON_PADDING,
   ITEMS_DIR,
@@ -188,6 +189,30 @@ async function fallbackPicture(): Promise<RawImage> {
   return trimRaw({ width: info.width, height: info.height, data }, "fallback")
 }
 
+// A roast drumstick drawn from an inline SVG (feature 043, research R10): warm brown meat with a
+// lighter highlight and a darker rim, a pale bone end with two knobs, transparent background.
+async function meatPicture(): Promise<RawImage> {
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">',
+    // the bone, running to the lower left, with two knobs at its end
+    '<path d="M150 150 L66 214" stroke="#5a4a38" stroke-width="40" stroke-linecap="round"/>',
+    '<path d="M150 150 L66 214" stroke="#efe4cc" stroke-width="26" stroke-linecap="round"/>',
+    '<circle cx="48" cy="204" r="22" fill="#efe4cc" stroke="#5a4a38" stroke-width="8"/>',
+    '<circle cx="74" cy="232" r="22" fill="#efe4cc" stroke="#5a4a38" stroke-width="8"/>',
+    '<path d="M66 214 L48 204" stroke="#efe4cc" stroke-width="14"/>',
+    // the meat
+    '<path d="M104 80 C112 28 190 20 224 60 C252 94 236 156 192 182 C158 202 112 190 96 156 C86 134 96 108 104 80 Z" fill="#a8582a" stroke="#4a2410" stroke-width="10" stroke-linejoin="round"/>',
+    '<path d="M126 70 C150 46 196 48 214 76 C226 96 220 116 214 126 C196 92 160 80 126 70 Z" fill="#d98a4e" opacity="0.8"/>',
+    '<path d="M122 166 C150 180 188 170 208 140" fill="none" stroke="#7a3a18" stroke-width="10" stroke-linecap="round" opacity="0.7"/>',
+    "</svg>",
+  ].join("")
+  const { data, info } = await sharp(Buffer.from(svg))
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true })
+  return trimRaw({ width: info.width, height: info.height, data }, "meat")
+}
+
 // ---------------------------------------------------------------- outputs
 
 interface Fitted {
@@ -323,13 +348,19 @@ async function main(): Promise<void> {
   for (const weapon of WEAPON_ICONS) {
     pictures.set(weapon.key, await readPicture(join(PROJECT_ROOT, weapon.file)))
   }
-  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES, ...CURRENCY_SOURCES]) {
+  for (const source of [
+    ...JEWELRY_SOURCES,
+    ...GEM_SOURCES,
+    ...CURRENCY_SOURCES,
+    ...HEAL_SOURCES,
+  ]) {
     pictures.set(source.key, await readPicture(`${packsDir}/${source.packFolder}/${source.file}`))
   }
   const scroll = await readPicture(`${packsDir}/${SCROLL_SOURCE.packFolder}/${SCROLL_SOURCE.file}`)
   for (const rank of SCROLL_MATERIALS) {
     pictures.set(rank, await tintedScroll(scroll, SCROLL_RANK_TINT[rank]))
   }
+  pictures.set("meat", await meatPicture())
   pictures.set("fallback", await fallbackPicture())
   const missing = ITEM_ART_BUILD_KEYS.filter((key) => !pictures.has(key))
   if (missing.length > 0 || pictures.size !== ITEM_ART_BUILD_KEYS.length) {

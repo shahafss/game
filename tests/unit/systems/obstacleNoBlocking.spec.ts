@@ -21,6 +21,8 @@ import {
   createPlayerStub,
   createProjectilePoolStub,
   createSceneStub,
+  setStubWorldView,
+  WIDE_STUB_VIEW,
 } from "tests/helpers/phaserStub"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
@@ -157,8 +159,12 @@ describe("obstacles block no shot (SC-008)", () => {
         arcDeg: 0,
         knockback: 0,
       }
+      // Feature 043, research R7: targets are chosen only inside the visible view, and the camera
+      // follows the hero by the rock, so the stub view is widened to hold the hero and the target
+      const strikeScene = createSceneStub()
+      setStubWorldView(strikeScene, WIDE_STUB_VIEW)
       const ctx = {
-        scene: createSceneStub() as unknown as Phaser.Scene,
+        scene: strikeScene as unknown as Phaser.Scene,
         player: {
           ...createPlayerStub(),
           container: { x: rock.x - 200, y: rock.y },

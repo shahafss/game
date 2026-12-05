@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { createCamerasStub, createHealPickupsStub } from "tests/helpers/healPickupsStub"
 import { RunScene } from "@/game/scenes/RunScene"
 import {
   STAGE_ART_URLS,
@@ -126,7 +127,10 @@ describe("RunScene.preload stage look", () => {
 
     const urls = STAGE_ART_URLS.autumnForest
     expect(loadedKeys(scene).sort()).toEqual(lookKeys("autumnForest").sort())
-    expect(scene.load.image.mock.calls).toContainEqual([stageGroundKey("autumnForest"), urls.ground])
+    expect(scene.load.image.mock.calls).toContainEqual([
+      stageGroundKey("autumnForest"),
+      urls.ground,
+    ])
     expect(scene.load.image.mock.calls).toContainEqual([stageEdgeKey("autumnForest"), urls.edge])
     expect(scene.load.atlas.mock.calls).toContainEqual([
       stagePropsKey("autumnForest"),
@@ -330,6 +334,8 @@ const createUpdateProbeState = (move: ReturnType<typeof vi.fn>) => ({
   basicAttack: { update: vi.fn() },
   activeSkills: { update: vi.fn(), clear: vi.fn() },
   skillChests: { update: vi.fn() }, // feature 028
+  healPickups: createHealPickupsStub(), // feature 043
+  cameras: createCamerasStub(),
   xpSystem: { update: vi.fn() },
   killCoins: { update: vi.fn() }, // feature 037 Revision 2
   gearDrops: { update: vi.fn() },

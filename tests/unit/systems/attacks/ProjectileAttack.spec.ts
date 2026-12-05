@@ -6,6 +6,9 @@ import {
   createEnemyStub,
   createEnemyPoolStub,
   createProjectilePoolStub,
+  PHONE_VIEW_AT_ORIGIN,
+  setStubWorldView,
+  WIDE_STUB_VIEW,
 } from "tests/helpers/phaserStub"
 import type { AttackContext, VolleyTrailEffects } from "@/game/systems/attacks/AttackStrategy"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
@@ -179,6 +182,9 @@ describe("ProjectileAttack", () => {
         ...makeCtx({ enemies: [createEnemyStub(900, 0)], projectilePool: pool }),
         random,
       }
+      // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+      // widened to hold the target and the range alone decides, as the test intends
+      setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
 
       expect(strategy.execute(ctx)).toBe(false)
       release(ctx)
@@ -202,6 +208,64 @@ describe("ProjectileAttack", () => {
         bosses: [{ alive: true, sprite: { x: 100, y: 0 }, spawnCount: 1 }],
       })
       expect(strategy.execute(bossCtx)).toBe(true)
+    })
+  })
+
+  // Feature 043 T009 (FR-019, SC-007, research R7): the bow chooses its targets only inside the
+  // camera's visible view; the range is unchanged.
+  describe("visible view (feature 043)", () => {
+    it("does not shoot an enemy 300 px to the side on a phone even though it is in range", () => {
+      const pool = createProjectilePoolStub()
+      const ctx = makeCtx({ enemies: [createEnemyStub(300, 0)], projectilePool: pool })
+      setStubWorldView(ctx.scene, PHONE_VIEW_AT_ORIGIN)
+
+      expect(strategy.execute(ctx)).toBe(false)
+      release(ctx)
+
+      expect(pool.acquire).not.toHaveBeenCalled()
+    })
+
+    it("shoots it once it is 20 px inside the view", () => {
+      const { pool, fired } = createRecordingPool()
+      const ctx = makeCtx({ enemies: [createEnemyStub(175, 0)], projectilePool: pool })
+      setStubWorldView(ctx.scene, PHONE_VIEW_AT_ORIGIN)
+
+      expect(strategy.execute(ctx)).toBe(true)
+      release(ctx)
+
+      expect(fired).toHaveLength(1)
+      expect(fired[0].dirX).toBeCloseTo(1, 6)
+    })
+
+    it("gives Multishot only the in-view targets, passing over a nearer one off the view", () => {
+      const { pool, fired } = createRecordingPool()
+      const nearOffView = createEnemyStub(-250, 0)
+      const inView = createEnemyStub(0, 300)
+      const offViewBoss = { alive: true, sprite: { x: 280, y: 0 }, spawnCount: 1 }
+      const ctx = makeCtx({
+        enemies: [nearOffView, inView],
+        bosses: [offViewBoss],
+        projectilePool: pool,
+        level: 5,
+      })
+      setStubWorldView(ctx.scene, PHONE_VIEW_AT_ORIGIN)
+
+      expect(strategy.execute(ctx)).toBe(true)
+      release(ctx)
+
+      // Arrow 0 at the only in-view target; every arrow of the shot is locked on it
+      expect(fired.length).toBeGreaterThan(1)
+      expectHeroOffsetFrom(fired[0], 0, 0)
+      expectAimedAt(fired[0], 0, 0, 0, 300)
+      for (const options of fired) expect(options.lockTarget).toBe(inView)
+    })
+
+    it("does not shoot an in-view enemy beyond the range (the view never extends reach)", () => {
+      const pool = createProjectilePoolStub()
+      const ctx = makeCtx({ enemies: [createEnemyStub(700, 0)], projectilePool: pool })
+      setStubWorldView(ctx.scene, { left: -960, top: -540, right: 960, bottom: 540 })
+
+      expect(strategy.execute(ctx)).toBe(false)
     })
   })
 
@@ -286,6 +350,9 @@ describe("ProjectileAttack", () => {
     // Enemy is far outside default range of 500
     const farEnemy = createEnemyStub(2000, 0)
     const ctx = makeCtx({ enemies: [farEnemy], projectilePool: pool })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
     strategy.execute(ctx)
     expect(pool.acquire).not.toHaveBeenCalled()
   })
@@ -1296,6 +1363,9 @@ describe("ProjectileAttack Multishot volleys (feature 040)", () => {
       level: 3,
       projectilePool: pool,
     })
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(ctx.scene, WIDE_STUB_VIEW)
 
     strategy.execute(ctx)
     release(ctx)
@@ -1355,6 +1425,9 @@ describe("ProjectileAttack Multishot volleys (feature 040)", () => {
     const { pool, fire } = createRecordingPool()
     const ctx = makeCtx({ enemies: [createEnemyStub(900, 0)], level: 5, projectilePool: pool })
     const scene = ctx.scene as unknown as ReturnType<typeof createSceneStub>
+    // Feature 043, research R7: targets are chosen only inside the visible view, so the stub view is
+    // widened to hold the target and the range alone decides, as the test intends
+    setStubWorldView(scene, WIDE_STUB_VIEW)
 
     expect(strategy.execute(ctx)).toBe(false)
     release(ctx)

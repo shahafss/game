@@ -84,6 +84,22 @@ export class SkillChestSystem {
     return chests
   }
 
+  /**
+   * Feature 043: appends the [x, y] of every skill chest on the ground to `out` from index `count` on, stops when `out` is full and
+   * returns the new count. Read-only and allocation-free; the heal placement keeps clear of them.
+   */
+  writeChestPoints(out: Float32Array, count: number): number {
+    let written = count
+    for (let i = 0; i < this.sprites.length && written * 2 + 1 < out.length; i++) {
+      const sprite = this.sprites[i]
+      if (!sprite.active) continue
+      out[written * 2] = sprite.x
+      out[written * 2 + 1] = sprite.y
+      written++
+    }
+    return written
+  }
+
   /** Resume path: puts the saved chests back on the ground, without the drop pop-in. */
   restore(chests: ReadonlyArray<SkillChestLootSnapshot>): void {
     for (const chest of chests) this.place(chest.x, chest.y, false)

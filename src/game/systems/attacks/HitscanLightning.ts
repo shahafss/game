@@ -66,8 +66,11 @@ export class HitscanLightning implements AttackStrategy {
     origin.y = player.container.y
     const rangeSq = stats.range * stats.range
     const bossList = bosses?.allBosses ?? NO_BOSSES
+    // Feature 043 (FR-019, research R7): the first bolt, later bolts and bounces choose only inside
+    // the camera's visible view, read once per cast
+    const view = ctx.scene.cameras.main.worldView
 
-    const firstTarget = nearestTarget<Targetable>(origin, enemies.all, bossList, rangeSq)
+    const firstTarget = nearestTarget<Targetable>(origin, enemies.all, bossList, rangeSq, view)
     if (!firstTarget) return false
 
     const shape = STAFF_SHAPES[ctx.cardLevel() - 1]
@@ -104,6 +107,7 @@ export class HitscanLightning implements AttackStrategy {
           bossList,
           rangeSq,
           1,
+          view,
           hitSet
         )
         if (found === 0) break
@@ -139,7 +143,7 @@ export class HitscanLightning implements AttackStrategy {
         fromX = targetX
         fromY = targetY
         // Bounces go to enemies only — bosses are too rare to chain to/through.
-        target = nextChainTarget(fromX, fromY, enemies.all, hitSet, chainReachSq)
+        target = nextChainTarget(fromX, fromY, enemies.all, hitSet, chainReachSq, view)
       }
     }
 

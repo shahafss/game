@@ -173,6 +173,19 @@ describe("BossDirector chests", () => {
     expect(collectChests(director)).toEqual([{ x: 120, y: -45 }])
     expect(director.countAliveChests()).toBe(1)
   })
+
+  // Feature 043 (T006): the heal placement keeps clear of the chests through this accessor.
+  it("writes the chest points after `count` points for the heal placement", () => {
+    const { director } = createDirector()
+    director.spawnChest(120, -45)
+    const out = new Float32Array(6)
+
+    const written = director.writeChestPoints(out, 1)
+
+    expect(written).toBe(2)
+    expect(Array.from(out.slice(2, 4))).toEqual([120, -45])
+    expect(director.writeChestPoints(new Float32Array(2), 1)).toBe(1)
+  })
 })
 
 const collectBosses = (director: BossDirectorType): Array<{ x: number; y: number; hp: number }> => {

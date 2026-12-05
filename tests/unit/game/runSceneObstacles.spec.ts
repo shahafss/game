@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs"
+import { createCamerasStub, createHealPickupsStub } from "tests/helpers/healPickupsStub"
+import type { HealPickupsStub } from "tests/helpers/healPickupsStub"
 import { describe, expect, it, vi } from "vitest"
 import * as Phaser from "phaser"
 import { RunScene } from "@/game/scenes/RunScene"
@@ -18,6 +20,8 @@ import {
   setArenaState,
 } from "@/data/obstacleCollision.rules"
 import type { ObstacleField } from "@/data/obstacleCollision.rules"
+import { STAGES } from "@/data/stages.config"
+import type { HealPickupSystem } from "@/game/systems/HealPickupSystem"
 import { arenaCentre, ARENA_RADIUS_PX, bossSpawnPoint } from "@/data/arena.rules"
 import { buildObstacleLayout } from "@/data/obstacleLayout.rules"
 import { resolveStageLook } from "@/data/stageLayout.rules"
@@ -82,6 +86,8 @@ const createWiringProbe = (field: ObstacleField | null) => {
     bossDir: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
     gearDrops: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
     skillChests: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 028
+    healPickups: createHealPickupsStub(), // feature 043
+    cameras: createCamerasStub(),
     killCoins: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 037 Revision 2
     arena: { setObstacleLink: vi.fn() },
   }) as Record<string, unknown> & {
@@ -89,6 +95,7 @@ const createWiringProbe = (field: ObstacleField | null) => {
     bossDir: DropStub
     gearDrops: DropStub
     skillChests: DropStub
+    healPickups: HealPickupsStub
     killCoins: DropStub
     arena: { setObstacleLink: ReturnType<typeof vi.fn> }
     specialSkills: { setObstacles: ReturnType<typeof vi.fn> }
@@ -168,6 +175,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.setObstacles).toHaveBeenCalledWith(field)
     expect(probe.gearDrops.setObstacles).toHaveBeenCalledWith(field)
     expect(probe.skillChests.setObstacles).toHaveBeenCalledWith(field)
+    expect(probe.healPickups.setObstacles).toHaveBeenCalledWith(field)
     expect(probe.killCoins.setObstacles).toHaveBeenCalledWith(field)
   })
 
@@ -192,6 +200,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.gearDrops.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.skillChests.resolveObstacles).toHaveBeenCalledTimes(1)
+    expect(probe.healPickups.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.killCoins.resolveObstacles).toHaveBeenCalledTimes(1)
   })
 
@@ -206,6 +215,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.setObstacles).toHaveBeenCalledWith(null)
     expect(probe.gearDrops.setObstacles).toHaveBeenCalledWith(null)
     expect(probe.skillChests.setObstacles).toHaveBeenCalledWith(null)
+    expect(probe.healPickups.setObstacles).toHaveBeenCalledWith(null)
     expect(probe.killCoins.setObstacles).toHaveBeenCalledWith(null)
   })
 
@@ -222,6 +232,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.setObstacles).toHaveBeenLastCalledWith(null)
     expect(probe.gearDrops.setObstacles).toHaveBeenLastCalledWith(null)
     expect(probe.skillChests.setObstacles).toHaveBeenLastCalledWith(null)
+    expect(probe.healPickups.setObstacles).toHaveBeenLastCalledWith(null)
     expect(probe.killCoins.setObstacles).toHaveBeenLastCalledWith(null)
   })
 
@@ -234,6 +245,7 @@ describe("RunScene.wireObstacles - drops and the arena link (feature 021 T015, T
     expect(probe.bossDir.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.gearDrops.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.skillChests.resolveObstacles).toHaveBeenCalledTimes(1)
+    expect(probe.healPickups.resolveObstacles).toHaveBeenCalledTimes(1)
     expect(probe.killCoins.resolveObstacles).toHaveBeenCalledTimes(1)
   })
 
@@ -400,6 +412,175 @@ describe("RunScene passes the obstacle field to Player.move", () => {
   })
 })
 
+// ─── Healing pickups (feature 043 T006) ───────────────────────────────────────
+
+describe("RunScene healing pickups (feature 043)", () => {
+  const callUpdate = (probe: object): void => {
+    ;(prototype.update as unknown as (this: object, time: number, delta: number) => void).call(
+      probe,
+      0,
+      16
+    )
+  }
+
+  it("eats pickups every frame and drops them right after the stage director, in a normal fight", () => {
+    const stageLook = { update: vi.fn() }
+    const probe = createUpdateProbe(vi.fn(), stageLook)
+    const stageDir = { update: vi.fn(), stageTimeMs: 130_000, phase: "playing" }
+    probe.stageDir = stageDir
+    const healPickups = probe.healPickups as HealPickupsStub
+
+    callUpdate(probe)
+
+    expect(healPickups.updateTouch).toHaveBeenCalledTimes(1)
+    expect(healPickups.updateTouch).toHaveBeenCalledWith(0, 0, probe.player)
+    // Revision 3 (FR-032): the edge arrows follow the touch step, with the camera's view and size.
+    const camera = (probe.cameras as ReturnType<typeof createCamerasStub>).main
+    expect(healPickups.updateArrows).toHaveBeenCalledTimes(1)
+    expect(healPickups.updateArrows).toHaveBeenCalledWith(
+      camera.worldView,
+      0,
+      0,
+      camera.width,
+      camera.height
+    )
+    expect(healPickups.updateTouch.mock.invocationCallOrder[0]).toBeLessThan(
+      healPickups.updateArrows.mock.invocationCallOrder[0]
+    )
+    expect(healPickups.updateSchedule).toHaveBeenCalledTimes(1)
+    expect(healPickups.updateSchedule).toHaveBeenCalledWith(130_000, 0, 0)
+    // The heartbeat save runs on its own timer before update(), so no save can fall between
+    // stageDir.update and updateSchedule.
+    // Research R3: the schedule step follows stageDir.update at once, before the rest of the frame
+    // (the heartbeat and the loot snapshots read the pickups after it).
+    const scheduleOrder = healPickups.updateSchedule.mock.invocationCallOrder[0]
+    expect(stageDir.update.mock.invocationCallOrder[0]).toBeLessThan(scheduleOrder)
+    expect(scheduleOrder).toBeLessThan(stageLook.update.mock.invocationCallOrder[0])
+  })
+
+  it("runs the touch step but not the schedule step during a boss fight", () => {
+    const probe = createUpdateProbe(vi.fn(), { update: vi.fn() })
+    probe.stageDir = { update: vi.fn(), stageTimeMs: 300_000, phase: "bossFight" }
+    const healPickups = probe.healPickups as HealPickupsStub
+
+    callUpdate(probe)
+
+    expect(healPickups.updateTouch).toHaveBeenCalledTimes(1)
+    expect(healPickups.updateArrows).toHaveBeenCalledTimes(1)
+    expect(healPickups.updateSchedule).not.toHaveBeenCalled()
+  })
+
+  it("does nothing for healing in the victory collect or the dying frames", () => {
+    const probe = createUpdateProbe(vi.fn(), { update: vi.fn() })
+    const healPickups = probe.healPickups as HealPickupsStub
+    ;(
+      prototype.updateVictoryCollect as unknown as (
+        this: object,
+        time: number,
+        delta: number
+      ) => void
+    ).call(probe, 0, 16)
+    probe.dyingRemainingMs = 500
+    ;(prototype.updateDying as unknown as (this: object, delta: number) => void).call(probe, 16)
+
+    expect(healPickups.updateTouch).not.toHaveBeenCalled()
+    expect(healPickups.updateArrows).not.toHaveBeenCalled()
+    expect(healPickups.updateSchedule).not.toHaveBeenCalled()
+  })
+
+  describe("createHealPickups", () => {
+    const SEED = "0123456789abcdef0123456789abcdef"
+
+    const createHealProbe = (members: Record<string, unknown> = {}) => {
+      const sceneStub = createSceneStub()
+      const probe = createProbe({
+        ...sceneStub,
+        currentStageId: STAGES[4].id,
+        stageLook: { obstacles: null, propBoxes: new Float32Array(0) },
+        bossDir: { writeChestPoints: vi.fn((_out: Float32Array, count: number) => count) },
+        skillChests: { writeChestPoints: vi.fn((_out: Float32Array, count: number) => count) },
+        gearDrops: { writeDropPoints: vi.fn((_out: Float32Array, count: number) => count) },
+        killCoins: { writePilePoints: vi.fn((_out: Float32Array, count: number) => count) },
+        emitHpNow: vi.fn(),
+        damageNumbers: { spawnHeal: vi.fn() },
+        player: { container: { x: 7, y: 9 } },
+        ...members,
+      })
+      const make = (): HealPickupSystem =>
+        (
+          prototype.createHealPickups as unknown as (this: object, seed: string) => HealPickupSystem
+        ).call(probe, SEED)
+      return { probe, make }
+    }
+
+    it("is created with the schedule of the stage", () => {
+      const stage = STAGES[4]
+      const original = stage.healSchedule
+      try {
+        stage.healSchedule = [{ atMs: 180_000, kind: "elixir" }]
+        const { make } = createHealProbe()
+        const system = make()
+        system.updateSchedule(120_000, 0, 0)
+        expect(system.snapshot()).toEqual([])
+        system.updateSchedule(180_000, 0, 0)
+        expect(system.snapshot().map((pickup) => pickup.kind)).toEqual(["elixir"])
+      } finally {
+        stage.healSchedule = original
+      }
+    })
+
+    it("shows the HP at once and a green number over the hero when something is eaten", () => {
+      const { probe, make } = createHealProbe()
+      const system = make()
+      system.dropElixir(500, 500, 0, 0)
+      const elixir = system.snapshot()[0]
+      const hero = { hp: 50, maxHp: 100, heal: vi.fn(() => true) }
+
+      system.updateTouch(elixir.x, elixir.y, hero)
+
+      expect(probe.emitHpNow).toHaveBeenCalledTimes(1)
+      expect(
+        (probe.damageNumbers as { spawnHeal: ReturnType<typeof vi.fn> }).spawnHeal
+      ).toHaveBeenCalledWith(7, 9 - 20, 50)
+    })
+
+    it("avoids the chests, skill chests, gear drops and coin piles through collectObjects", () => {
+      const { probe, make } = createHealProbe({
+        bossDir: { writeChestPoints: vi.fn((_out: Float32Array, count: number) => count) },
+      })
+      const order: string[] = []
+      const bossDir = probe.bossDir as { writeChestPoints: ReturnType<typeof vi.fn> }
+      const skillChests = probe.skillChests as { writeChestPoints: ReturnType<typeof vi.fn> }
+      const gearDrops = probe.gearDrops as { writeDropPoints: ReturnType<typeof vi.fn> }
+      const killCoins = probe.killCoins as { writePilePoints: ReturnType<typeof vi.fn> }
+      bossDir.writeChestPoints.mockImplementation((out: Float32Array, count: number) => {
+        order.push("boss")
+        out[count * 2] = 1
+        out[count * 2 + 1] = 2
+        return count + 1
+      })
+      skillChests.writeChestPoints.mockImplementation((_out: Float32Array, count: number) => {
+        order.push("skill")
+        return count + 1
+      })
+      gearDrops.writeDropPoints.mockImplementation((_out: Float32Array, count: number) => {
+        order.push("gear")
+        return count + 1
+      })
+      killCoins.writePilePoints.mockImplementation((_out: Float32Array, count: number) => {
+        order.push("coins")
+        return count + 1
+      })
+      const system = make()
+
+      system.updateSchedule(120_000, 0, 0)
+
+      expect(order).toEqual(["boss", "skill", "gear", "coins"])
+      expect(system.activeCount("meat")).toBe(1)
+    })
+  })
+})
+
 /** The members update(), updateVictoryCollect() and updateDying() touch, as plain stubs. */
 function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | null) {
   return createProbe({
@@ -437,6 +618,8 @@ function createUpdateProbe(move: ReturnType<typeof vi.fn>, stageLook: object | n
     basicAttack: { update: vi.fn() },
     activeSkills: { update: vi.fn(), clear: vi.fn() },
     skillChests: { update: vi.fn() },
+    healPickups: createHealPickupsStub(), // feature 043
+    cameras: createCamerasStub(),
     xpSystem: { update: vi.fn() },
     killCoins: { update: vi.fn() }, // feature 037 Revision 2
     gearDrops: { update: vi.fn() },
@@ -464,7 +647,10 @@ describe("RunScene.handleBossStart with obstacles", () => {
     const field = createObstacleField(layout, [ROCK_PIECE])
     const arenaCentrePoint = { x: 0, y: 0 }
     const spawned: Point[] = []
+    // Feature 043 T012 (research R8): a phone view on the hero (20, 10); the boss starts in it.
+    const view = { left: -175, top: -412, right: 215, bottom: 432 }
     const probe = createProbe({
+      cameras: { main: { worldView: view } },
       enemies: { vanishAll: vi.fn() },
       corpses: { clearAll: vi.fn() }, // feature 034
       bolts: { clearAll: vi.fn() },
@@ -497,10 +683,12 @@ describe("RunScene.handleBossStart with obstacles", () => {
       Math.hypot(spawned[0].x - arenaCentrePoint.x, spawned[0].y - arenaCentrePoint.y)
     ).toBeLessThan(ARENA_RADIUS_PX)
     expect(isInsideObstacle(field, spawned[0].x, spawned[0].y, 0)).toBe(false)
-    // The same point as the plain rule gives.
+    // The same point as the plain rule gives, with the camera's view (feature 043).
     const expected = { x: 0, y: 0 }
-    bossSpawnPoint(20, 10, arenaCentrePoint.x, arenaCentrePoint.y, ARENA_RADIUS_PX, expected)
+    bossSpawnPoint(20, 10, arenaCentrePoint.x, arenaCentrePoint.y, ARENA_RADIUS_PX, view, expected)
     expect(spawned[0]).toEqual(expected)
+    expect(spawned[0]).toEqual({ x: 20, y: -270 })
+    expect(spawned[0].y).toBeGreaterThanOrEqual(view.top + 48)
   })
 })
 
@@ -536,6 +724,7 @@ const createBeginRunProbe = (field: ObstacleField | null, resume: object | null)
     killPurse: { gold: 30, kills: 4 },
     killCoins: { spawn: vi.fn(), countAlive: vi.fn(() => 0) },
     gearDrops: {},
+    healPickups: createHealPickupsStub(), // feature 043
     bossDir: {},
     enemies: {},
     projectiles: {},
@@ -638,6 +827,21 @@ describe("RunScene.beginRun with obstacles (feature 021)", () => {
     expect(centerOn).toHaveBeenCalledWith(x, y)
   })
 
+  // Feature 043 (research R3): the heal cursor is rebuilt from the saved stage time.
+  it("rebuilds the heal cursor from the saved stage time on a resume, and not on a fresh start", () => {
+    const resumed = createBeginRunProbe(null, resumeSnapshot({ stageTimeMs: 250_000 }))
+    runBeginRun(resumed.probe, resumed.sceneStub)
+    const resumedHeal = resumed.probe.healPickups as HealPickupsStub
+    expect(resumedHeal.setCursorFromStageTime).toHaveBeenCalledTimes(1)
+    expect(resumedHeal.setCursorFromStageTime).toHaveBeenCalledWith(250_000)
+
+    const fresh = createBeginRunProbe(null, null)
+    runBeginRun(fresh.probe, fresh.sceneStub)
+    expect(
+      (fresh.probe.healPickups as HealPickupsStub).setCursorFromStageTime
+    ).not.toHaveBeenCalled()
+  })
+
   it("keeps a resumed hero in the open where it was saved", () => {
     const field = fieldAt(100, 0)
     const { probe, sceneStub, container, centerOn } = createBeginRunProbe(
@@ -702,6 +906,7 @@ describe("RunScene.beginRun with obstacles (feature 021)", () => {
       },
       gearDrops: { setObstacles: vi.fn(), resolveObstacles: vi.fn() },
       skillChests: { setObstacles: vi.fn(), resolveObstacles: vi.fn(), restore: vi.fn() },
+      healPickups: createHealPickupsStub(), // feature 043
       killCoins: { setObstacles: vi.fn(), resolveObstacles: vi.fn() }, // feature 037 Revision 2
       // Feature 038 (FR-008): the resume restores the special skill cooldown too.
       specialSkills: { setObstacles: vi.fn(), emitCooldownNow: vi.fn(), restoreCooldown: vi.fn() },

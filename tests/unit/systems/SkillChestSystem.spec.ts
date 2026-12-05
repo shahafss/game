@@ -236,3 +236,17 @@ describe("SkillChestSystem and obstacles", () => {
     expect(system.snapshot()).toEqual([{ type: "skillChest", x: 1004, y: 1003 }])
   })
 })
+
+// Feature 043 (T006): the heal placement keeps clear of the chests through this read-only accessor.
+describe("SkillChestSystem.writeChestPoints (feature 043)", () => {
+  it("appends the chests on the ground after `count` points and returns the new count", () => {
+    const { system } = createSystem()
+    system.dropForBoss(1, 100, 200)
+    const out = new Float32Array(6)
+
+    const written = system.writeChestPoints(out, 1)
+
+    expect(written).toBe(2)
+    expect(Array.from(out.slice(2, 4))).toEqual([100 + SKILL_CHEST_OFFSET_PX, 200])
+  })
+})

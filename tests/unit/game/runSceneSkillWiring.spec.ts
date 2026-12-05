@@ -22,7 +22,12 @@ vi.mock("@/game/systems/LevelUpDirector", () => ({
 }))
 vi.mock("@/game/systems/ActiveSkillSystem", async (importOriginal) => {
   const original = await importOriginal<typeof ActiveSkillSystemModule>()
-  return { ...original, ActiveSkillSystem: vi.fn(function () { return {} }) }
+  return {
+    ...original,
+    ActiveSkillSystem: vi.fn(function () {
+      return {}
+    }),
+  }
 })
 
 interface SkillWiringProbe {
@@ -58,7 +63,8 @@ let ActiveSkillSystem: typeof ActiveSkillSystemType
 
 beforeAll(async () => {
   vi.resetModules()
-  prototype = (await import("@/game/scenes/RunScene")).RunScene.prototype as unknown as RunSceneMethods
+  prototype = (await import("@/game/scenes/RunScene")).RunScene
+    .prototype as unknown as RunSceneMethods
   LevelUpDirector = (await import("@/game/systems/LevelUpDirector")).LevelUpDirector
   ActiveSkillSystem = (await import("@/game/systems/ActiveSkillSystem")).ActiveSkillSystem
 })

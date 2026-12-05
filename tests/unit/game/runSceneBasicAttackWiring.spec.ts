@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { createCamerasStub, createHealPickupsStub } from "tests/helpers/healPickupsStub"
 import { RunScene } from "@/game/scenes/RunScene"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
 import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
@@ -455,6 +456,8 @@ describe("RunScene volley trails: update and clear sites (feature 040 Revision 1
       basicAttack: { update: vi.fn(), disable: vi.fn() },
       activeSkills: { update: vi.fn(), clear: vi.fn() },
       skillChests: { update: vi.fn(), clear: vi.fn() },
+      healPickups: createHealPickupsStub(), // feature 043
+      cameras: createCamerasStub(),
       xpSystem: { update: vi.fn() },
       killCoins: { update: vi.fn() },
       gearDrops: { update: vi.fn() },

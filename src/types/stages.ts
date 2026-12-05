@@ -1,5 +1,6 @@
 import type { StageId } from "@/types/ids"
 import type { LookId } from "@/types/stageLooks"
+import type { HealEntry } from "@/types/healing"
 
 export type Difficulty = "normal" | "hard"
 
@@ -20,6 +21,8 @@ export interface StageConfig {
   stageLengthMs: number
   /** The look the stage is drawn with (feature 020). */
   lookId: LookId
+  /** Timed healing of the stage, ordered by atMs (feature 043). The default list on every stage today. */
+  healSchedule: readonly HealEntry[]
 }
 
 /** The stage clock's phase (feature 015): time runs only while playing. */

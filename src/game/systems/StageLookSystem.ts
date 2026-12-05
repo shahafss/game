@@ -3,7 +3,7 @@ import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import { buildObstacleLayout } from "@/data/obstacleLayout.rules"
 import type { ObstaclePlacement } from "@/data/obstacleLayout.rules"
 import { deriveSeed } from "@/data/rng"
-import { buildPropLayout, mulColor } from "@/data/stageLayout.rules"
+import { buildPropBoxes, buildPropLayout, mulColor } from "@/data/stageLayout.rules"
 import type { FrameSizes, ResolvedStageLook } from "@/data/stageLayout.rules"
 import {
   EDGE_DEPTH,
@@ -70,6 +70,15 @@ export class StageLookSystem {
   /** Feature 021: the obstacles as the arena's link (fade on close, back on open); null with none. */
   readonly arenaLink: ArenaObstacleLink | null
 
+  /**
+   * Feature 043 (research R9): one box per prop as [centreX, centreY, halfWidth, halfHeight], built once
+   * per run for the heal placement. Empty for the fallback look and when there are no props.
+   */
+  get propBoxes(): Float32Array {
+    return this.propBoxData
+  }
+
+  private propBoxData: Float32Array = new Float32Array(0)
   private readonly scene: Phaser.Scene
   private obstacleDrawing: StageObstacles | null = null
   private torches: EdgeTorches | null = null
@@ -216,14 +225,10 @@ export class StageLookSystem {
     obstacleLayout: readonly ObstaclePlacement[]
   ): void {
     // Feature 021 (FR-018): the props keep clear of the obstacles.
-    const placements = buildPropLayout(
-      stageNumber,
-      look.lookId,
-      art,
-      obstacleLayout,
-      this.readFrameSizes(look, art)
-    )
+    const frameSizes = this.readFrameSizes(look, art)
+    const placements = buildPropLayout(stageNumber, look.lookId, art, obstacleLayout, frameSizes)
     if (placements.length === 0) return
+    this.propBoxData = buildPropBoxes(placements, art, frameSizes)
 
     const layer = this.scene.add.spriteGPULayer(stagePropsKey(look.lookId), placements.length)
     layer.setDepth(PROP_DEPTH)

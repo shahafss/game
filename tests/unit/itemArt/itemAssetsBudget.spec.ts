@@ -29,7 +29,7 @@ describe("item assets budget", () => {
     expect(total).toBeLessThanOrEqual(LOBBY_BUDGET_BYTES)
   })
 
-  it("has the 54 keys as loot atlas frames, each with sourceSize 56 x 56", () => {
+  it("has the 56 keys as loot atlas frames, each with sourceSize 56 x 56", () => {
     const atlas = JSON.parse(readFileSync(join(ITEMS_DIR, "loot-atlas.json"), "utf8")) as {
       frames: Record<string, { sourceSize: { w: number; h: number } }>
     }

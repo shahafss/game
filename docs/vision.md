@@ -160,6 +160,28 @@ Decided in feature 013 (2026-10-23 to 2026-10-26). The gear rarity and chest rul
 - Players may still use any hero on any stage.
 - **Shieldbearer** (feature 016) leans to the Warrior and the Mage: the Archer's arrows and projectile cards are stopped from the front, while the sword swing and staff lightning always land. The Archer has to get round the side or back.
 
+### 4.4b Healing pickups and the view
+
+Decided in feature 043 (2026-12-04).
+
+**Healing pickups**
+
+- **Meat** heals 30% of max HP, the same share as the heal card (feature 028). **Elixir** heals to full.
+- **Default schedule** (stage data, the same on every stage and on hard): a meat at 2:00, 4:00, 7:00, 9:00, 12:00 and 14:00 of stage time. Nothing drops before 2:00 and nothing in the 20 s before a boss. A stage may carry its own schedule of meat and elixir entries (a later feature).
+- **Elixirs** drop from the 5:00 and 10:00 bosses, one each, next to the boss's chest (not on top of it). The last boss ends the stage and drops none. Regular enemies and mini-bosses drop no healing.
+- **Where**: a meat lands anywhere on the map, off props, obstacles and other objects on the ground, at least 100 px from the hero; the spot comes from the run seed.
+- **No pull**: the hero eats healing only by walking over it. The pickup radius and the magnet do not reach it. It never expires. It is eaten even at full HP (the heal is wasted).
+- **At most 3 meats wait** on the ground; a meat that comes due while 3 wait is skipped, not delayed. Elixirs are never skipped.
+- **Edge arrow** (Revision 3, 2026-12-05): a healing pickup outside the visible view shows a small arrow at the screen edge pointing from the hero towards it, with the pickup's own icon beside it on the inner side (orange arrow for meat, light blue for an elixir). The arrow slides along the edge as the hero moves, stays below the top HUD bar, and disappears the moment the pickup is in view or eaten. There is no pull and no minimap.
+- **Victory**: healing left on the ground vanishes and is not pulled to the hero. Hard mode follows the same rules.
+- **Resume**: the pickups on the ground and the schedule's progress are saved with the run's loot and come back after a resume.
+
+**View rules (screen-fair combat)**
+
+- Attacks that choose a target (basic attacks, aimed skills, chain lightning, Toxic Pool) choose only among enemies and bosses whose centre is inside the visible view. Area, orbiting and swing attacks and shots already in flight are unchanged.
+- Every enemy the stage sends (stream, rush, ring, swarm, mini-boss) starts inside the view or up to 100 px beyond it, and at least 220 px from the hero. A swarmer group keeps its 40 px radius inside that. About one in four stream enemies starts on screen. The ring follows the view as an oval around the hero.
+- The boss starts inside the view when its fight begins. The arena is unchanged. The number, timing and strength of enemies are unchanged.
+
 ### 4.5 Focus targeting
 
 - Heroes auto-target the nearest enemy, as today. The player can also **focus** a specific target: tap it to focus, tap again to clear.
@@ -371,3 +393,4 @@ Answered on 2026-10-14 and moved into the sections above: failure rules for +6 t
 | 2026-11-22 | Basic-attack cards (feature 040): one card per hero (Cleave, Multishot, Chain Lightning) upgrades the basic attack, level 1 free, levels 2 to 5 in an active slot, Mega needs Haste, weight 15; the Archer's bow is 1600 ms with x1.9 damage (x2.0 failed the 2.0 s grunt floor); the hero–weapon synergy planned by feature 031 now exists. Revision 1 (2026-11-23, play test): Cleave reach at most x1.15 and push by chance (30% to 50%, plain sword included, bosses never pushed) so the Warrior stays beatable; every Mage bolt anchored to the staff; Void Storm dark-void look; Hunter's Volley gold comet look. Revision 2 (2026-11-26, play test): the Warrior Mega is renamed Trinity Slash with an Inferno + ember sparks look; volley arrows leave in lanes 24 px apart (side arrows 16 degrees apart); an unlocked Mega is offered about 80% of the time. Revision 3 (2026-11-29, play check): volley arrows leave in the fan, then lock on and curve onto the shot's enemies, the nearest taking the extra arrows; a lone boss takes every arrow. |
 | 2026-12-02 | Opening balance (feature 041): regular enemies die to one basic attack for the first 2:00 and then harden in five steps (2:00, 5:00, 7:30, 10:00, 12:30); arrivals 0.7 a second for 30 s, 2.0 at 2:00, full-stage total unchanged; first mini-boss at 3:00; run level curve 6 + 8 a level to level 6, then 27 a level (first level-up about 9 s); a crowd check joins the balance model. Bosses and mini-bosses unchanged. Scripted phases, the warning banner and the big wave are the next feature. |
 | 2026-12-03 | Lobby UI (feature 042): Hard opens per stage only after a Normal win (server `normalWonStages`, `HARD_LOCKED`); the lobby shows one selected-stage card that opens a full-screen stage picker (a drag-and-fling carousel (swipe travel past the carousel's edge counts 3x, so a desktop mouse swipe reaches 10 stages) with the neighbouring stages peeking, no jump chips, only ✕ and Select), START follows the selected stage; upright swipeable hero cards; tabs BLACKSMITH, CHARACTER, BATTLE, SKILLS, SHOP; gold and diamond icons in the header. |
+| 2026-12-04 | Healing pickups and screen-fair combat (feature 043): meat (30% of max HP, the heal card's share) at 2:00, 4:00, 7:00, 9:00, 12:00 and 14:00 as stage data, an elixir (full heal) from the 5:00 and 10:00 bosses; nowhere before 2:00, lands anywhere on the map off objects, eaten by touch only (no pull, also at full HP), at most 3 meats waiting, gone on victory, hard the same. Attacks that choose a target pick only enemies inside the view; enemies start in view or up to 100 px off screen and at least 220 px from the hero; the ring follows the view; the boss starts in view. Revision 3 (2026-12-05): an off-screen healing pickup shows an edge arrow with its icon at the screen edge, gone once the pickup is in view or eaten. Enemy counts and strength unchanged. |

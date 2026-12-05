@@ -8,6 +8,9 @@ import { KILL_COIN_SCALE } from "@/data/killCoins.rules"
 /** The loot atlas frame of a coin pile: the chest gold pile's picture (feature 037). */
 const COIN_FRAME: ItemArtKey = "gold_pile"
 
+/** Draw depth of ground pickups (kill coins and healing pickups): above the floor, under actors. */
+export const PICKUP_DEPTH = 4
+
 /** A coin pile on the ground (`resting`) or on its way to the hero (`homing`). */
 export type KillCoinState = "resting" | "homing"
 
@@ -27,7 +30,7 @@ export class KillCoin implements Poolable {
 
   constructor(scene: Phaser.Scene) {
     const sprite = scene.add.sprite(0, 0, LOOT_ATLAS_KEY, COIN_FRAME)
-    sprite.setDepth(4)
+    sprite.setDepth(PICKUP_DEPTH)
     sprite.setScale((LOOT_DISPLAY_PX / LOOT_TEXTURE_PX) * KILL_COIN_SCALE)
     sprite.setActive(false)
     sprite.setVisible(false)

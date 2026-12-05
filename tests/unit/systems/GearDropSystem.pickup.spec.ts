@@ -371,3 +371,17 @@ describe("GearDropSystem debug drops (T053)", () => {
     )
   })
 })
+
+// Feature 043 (T006): the heal placement keeps clear of the drops through this read-only accessor.
+describe("GearDropSystem.writeDropPoints (feature 043)", () => {
+  it("appends the drops on the ground after `count` points and stops at the buffer end", () => {
+    const { system } = createSystem()
+    system.spawnNextRegularDropAt(60, 0, 1)
+    system.spawnNextRegularDropAt(-80, 30, 2)
+    const out = new Float32Array(8)
+
+    expect(system.writeDropPoints(out, 1)).toBe(3)
+    expect(Array.from(out.slice(2, 6))).toEqual([60, 0, -80, 30])
+    expect(system.writeDropPoints(new Float32Array(4), 1)).toBe(2)
+  })
+})

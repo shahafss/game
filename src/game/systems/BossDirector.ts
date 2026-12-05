@@ -287,6 +287,23 @@ export class BossDirector {
   }
 
   /**
+   * Feature 043: appends the [x, y] of every chest on the ground to `out` from index `count` on, stops when `out` is full and
+   * returns the new count. Read-only and allocation-free; the heal placement keeps clear of them.
+   */
+  writeChestPoints(out: Float32Array, count: number): number {
+    const all = this.chestPool.all
+    let written = count
+    for (let i = 0; i < all.length && written * 2 + 1 < out.length; i++) {
+      const chest = all[i]
+      if (!chest.alive) continue
+      out[written * 2] = chest.sprite.x
+      out[written * 2 + 1] = chest.sprite.y
+      written++
+    }
+    return written
+  }
+
+  /**
    * Allocation-free iterator over live bosses with their position and current hp. Used by
    * RunScene's heartbeat serializer so a boss survives a reload.
    */

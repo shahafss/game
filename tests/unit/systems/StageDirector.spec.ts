@@ -4,6 +4,7 @@ import { dirname } from "node:path"
 import { describe, it, expect, vi } from "vitest"
 import type * as Phaser from "phaser"
 import { StageDirector } from "@/game/systems/StageDirector"
+import * as spawnPointRules from "@/data/spawnPoints.rules"
 import type { StageDirectorOptions } from "@/game/systems/StageDirector"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { createSceneStub } from "tests/helpers/phaserStub"
@@ -15,12 +16,20 @@ import {
   SPLITTER_COPIES,
   SPLITTER_COPY_HP_SHARE,
   SWARMER_GROUP_MAX,
+  SWARMER_GROUP_RADIUS_PX,
 } from "@/data/enemyTypes.config"
 import { scaleEnemyStats } from "@/data/enemies.config"
 import { bossTimesMs, stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
-import { RING_RADIUS_PX, RUSH_SPACING_PX, SWARM_RADIUS_PX } from "@/data/eventShapes.rules"
-import { SPAWN_WORLD_PAD_PX } from "@/data/spawnPoints.rules"
+import { RING_VIEW_MARGIN_PX, RUSH_SPACING_PX, SWARM_RADIUS_PX } from "@/data/eventShapes.rules"
+import {
+  MIN_SPAWN_DIST_PX,
+  SPAWN_AREA_TRIES,
+  SPAWN_OUTER_MARGIN_PX,
+  SPAWN_WORLD_PAD_PX,
+} from "@/data/spawnPoints.rules"
+import { isInView } from "@/data/visibleView.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 import { fitViewInsideWorld } from "@/data/spawnView.rules"
 import type { EnemyPool } from "@/game/pools/EnemyPool"
 import type { Player } from "@/game/entities/Player"
@@ -78,6 +87,30 @@ interface MakeOpts extends Partial<StageDirectorOptions> {
   withEvents?: boolean
 }
 
+/** The stub camera's default view: 800 x 600 centred on the origin. */
+const STUB_VIEW: ViewRect = { left: -400, top: -300, right: 400, bottom: 300 }
+/**
+ * Slack for a distance that comes out of a push onto the 220 px circle: the event positions are
+ * stored in Float32Arrays, so a pushed point can read about 1e-4 px short of 220.
+ */
+const DISTANCE_EPSILON = 1e-3
+
+/**
+ * Feature 043 (research R8; FR-022): whether a spawn lies in the spawn area: inside the view grown
+ * by SPAWN_OUTER_MARGIN_PX and at least MIN_SPAWN_DIST_PX from the hero.
+ */
+const inSpawnArea = (
+  point: { x: number; y: number },
+  view: ViewRect,
+  hero: { x: number; y: number } = { x: 0, y: 0 }
+): boolean =>
+  isInView(point.x, point.y, {
+    left: view.left - SPAWN_OUTER_MARGIN_PX,
+    top: view.top - SPAWN_OUTER_MARGIN_PX,
+    right: view.right + SPAWN_OUTER_MARGIN_PX,
+    bottom: view.bottom + SPAWN_OUTER_MARGIN_PX,
+  }) && Math.hypot(point.x - hero.x, point.y - hero.y) >= MIN_SPAWN_DIST_PX - DISTANCE_EPSILON
+
 const makeDirector = (opts: MakeOpts = {}) => {
   const scene = createSceneStub()
   const pool = createSpawnEnemyPool(opts.aliveRef, opts.capacity, opts.countAcquired)
@@ -96,8 +129,8 @@ const makeDirector = (opts: MakeOpts = {}) => {
     pool as unknown as EnemyPool,
     { container: { x: opts.hero?.x ?? 0, y: opts.hero?.y ?? 0 } } as unknown as Player,
     {
-      worldMin: -1000,
-      worldMax: 1000,
+      worldMin: opts.worldMin ?? -1000,
+      worldMax: opts.worldMax ?? 1000,
       random,
       difficulty: opts.difficulty ?? "normal",
       stageNumber: opts.stageNumber ?? 1,
@@ -159,7 +192,9 @@ describe("StageDirector - the regular stream", () => {
     expect(hard.pool.acquire).toHaveBeenCalledTimes(scheduledSpawnsBy(1, "hard", 10_000))
   })
 
-  it("spawns on an edge outside the view with stats scaled by the stage time of the spawn", () => {
+  // Feature 043 (research R8): was "spawns on an edge outside the view"; the regular stream now
+  // starts in the spawn area (on screen or up to 100 px beyond it, at least 220 px from the hero).
+  it("spawns in the spawn area with stats scaled by the stage time of the spawn", () => {
     const { director, pool } = makeDirector()
     // feature 041 (research R3): at 0.7 enemies a second the first stream enemy is due at about
     // 1.43 s, not by 1 s as at feature 015's 1.2 a second, so the director runs 2 s
@@ -169,8 +204,8 @@ describe("StageDirector - the regular stream", () => {
     expect(first.archetypeId).toBe("grunt")
     expect(first.hp).toBe(expected.hp)
     expect(first.moveSpeed).toBe(expected.moveSpeed)
-    // The view is -400..400 x -300..300 plus a 60 px margin: the point is on or beyond that edge.
-    expect(Math.abs(first.x) >= 400 || Math.abs(first.y) >= 300).toBe(true)
+    // The view is -400..400 x -300..300: the point is inside it grown by 100 px, 220 px from the hero.
+    expect(inSpawnArea(first, STUB_VIEW)).toBe(true)
   })
 
   it("picks archetypes by compositionAt (grunt only before 60 s, a mix later)", () => {
@@ -562,13 +597,17 @@ describe("StageDirector - timeline events", () => {
     expect(director.firedEventCount).toBe(expected)
   })
 
-  it("places a ring on a circle around the hero", () => {
+  // Feature 043 (research R8): the ring was a 360 px circle; it is now an oval following the view,
+  // semi-axes half the 800 x 600 stub view + 40: 440 and 340.
+  it("places a ring on an oval around the hero that follows the view", () => {
     const index = indexOfKind("ring")
     const { pool } = directorBefore(index)
     const placed = spawned(pool)
     expect(placed.length).toBe(timeline[index].count)
+    const semiAxisX = 400 + RING_VIEW_MARGIN_PX
+    const semiAxisY = 300 + RING_VIEW_MARGIN_PX
     for (const { options } of placed) {
-      expect(Math.hypot(options.x, options.y)).toBeCloseTo(RING_RADIUS_PX, 1)
+      expect(Math.hypot(options.x / semiAxisX, options.y / semiAxisY)).toBeCloseTo(1, 4)
     }
   })
 
@@ -586,13 +625,15 @@ describe("StageDirector - timeline events", () => {
     expect(Math.hypot(headings[0][0], headings[0][1])).toBeCloseTo(1, 5)
   })
 
-  it("places a swarm as a cluster outside the view", () => {
+  // Feature 043 (research R8): "a cluster outside the view" became a cluster in the spawn area (its
+  // centre 20 px outside the edge).
+  it("places a swarm as a cluster in the spawn area", () => {
     const index = indexOfKind("swarm")
     const { pool } = directorBefore(index)
     const placed = spawned(pool)
     expect(placed.length).toBe(timeline[index].count)
     for (const { options } of placed) {
-      expect(Math.abs(options.x) > 400 || Math.abs(options.y) > 300).toBe(true)
+      expect(inSpawnArea(options, STUB_VIEW)).toBe(true)
       expect(
         Math.hypot(options.x - placed[0].options.x, options.y - placed[0].options.y)
       ).toBeLessThanOrEqual(2 * SWARM_RADIUS_PX + 0.01)
@@ -709,20 +750,29 @@ describe("StageDirector - spawn view fitted inside the field (feature 020)", () 
     expect(raw).toEqual(fireWithView(index, FITTED))
   })
 
+  // Feature 043 (research R8): the ring now follows the view, the fitted one like the other shapes.
+  it("places a ring from the fitted view", () => {
+    const index = indexOfKind("ring")
+    const raw = fireWithView(index, PAST_RIGHT)
+    expect(raw.length).toBe(timeline[index].count)
+    expect(raw).toEqual(fireWithView(index, FITTED))
+  })
+
   // T014 (FR-020): the fitted view is written into one scratch rect, never a new object per spawn.
   it("reuses the same spawnView object for 100 edge spawns", () => {
     const { director, scene } = makeDirector()
     Object.assign(scene.cameras.main.worldView, PAST_RIGHT)
+    // Feature 043 (research R8): pickEdgeSpawnPoint became pickAreaSpawnPoint(keepOut, out).
     const internals = director as unknown as {
       spawnView: ViewStub
       fittedWorldView: () => ViewStub
-      pickEdgeSpawnPoint: (out: SpawnPoint) => void
+      pickAreaSpawnPoint: (keepOut: number, out: SpawnPoint) => void
     }
     const scratchView = internals.spawnView
     const out: SpawnPoint = { x: 0, y: 0 }
 
     for (let spawn = 0; spawn < 100; spawn++) {
-      internals.pickEdgeSpawnPoint(out)
+      internals.pickAreaSpawnPoint(0, out)
       expect(internals.spawnView).toBe(scratchView)
       expect(internals.fittedWorldView()).toBe(scratchView)
       expect(out.x).toBeLessThanOrEqual(WORLD_MAX - WORLD_PAD)
@@ -744,8 +794,9 @@ describe("StageDirector - spawn view fitted inside the field (feature 020)", () 
 // Feature 016 T026 rewrite: `spawnDebugGrunts(count)` became `spawnDebugType("grunt", count)` (R13),
 // so these two cases call the new name. Reason: the method was generalized; the behaviour they pin
 // (min(count, free slots) grunts outside the view, the count returned) is unchanged.
+// Feature 043 (research R8): "outside the view" became "in the spawn area" (FR-022).
 describe("StageDirector - debug crowd", () => {
-  it("spawns min(count, free slots) grunts outside the view and returns how many", () => {
+  it("spawns min(count, free slots) grunts in the spawn area and returns how many", () => {
     const { director, pool } = makeDirector({ capacity: 6, countAcquired: true })
 
     const spawnedCount = director.spawnDebugType("grunt", 10)
@@ -757,7 +808,7 @@ describe("StageDirector - debug crowd", () => {
     expect(spawns).toHaveLength(6)
     for (const spawn of spawns) {
       expect(spawn.archetypeId).toBe("grunt")
-      expect(Math.abs(spawn.x) >= 400 || Math.abs(spawn.y) >= 300).toBe(true)
+      expect(inSpawnArea(spawn, STUB_VIEW)).toBe(true)
     }
   })
 
@@ -802,14 +853,17 @@ const atStage3Entry = (random: () => number, extra: Partial<MakeOpts> = {}) => {
 }
 
 describe("StageDirector - swarmer groups", () => {
-  // Draw order of one stream spawn: edge (2 draws), type (1), group size (1).
+  // Feature 043 (research R8): the draw order of one stream spawn was edge (2 draws), type (1),
+  // group size (1). The spawn point of a swarmer group keeps the group radius clear (keepOut), so
+  // the type is drawn first: type (1), area point (1 + 2 per try), group size (1).
   const SWARMER_TYPE_DRAW = 0.999
   const SIZE_12_DRAW = 0.99
+  // A screen try at (300, 0): 300 px from the hero, clear of 220 + the 40 px group radius.
+  const SCREEN_POINT_DRAWS = [0.125, 0.875, 0.5]
+  const GROUP_DRAWS = [SWARMER_TYPE_DRAW, ...SCREEN_POINT_DRAWS, SIZE_12_DRAW]
 
-  it("spawns one group at one edge point, drawing the size right after the type", () => {
-    const { director, pool } = atStage3Entry(
-      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW])
-    )
+  it("spawns one group at one area point, drawing the size after the point", () => {
+    const { director, pool } = atStage3Entry(scriptedRandom(GROUP_DRAWS))
     const dueBefore = scheduledSpawnsBy(3, "normal", 6 * MINUTE_MS + 1_000)
 
     director.update(1_000)
@@ -822,6 +876,9 @@ describe("StageDirector - swarmer groups", () => {
     const offsetX = new Float32Array(SWARMER_GROUP_MAX)
     const offsetY = new Float32Array(SWARMER_GROUP_MAX)
     swarmerOffsets(12, offsetX, offsetY)
+    // The group sits around the area point (300, 0).
+    expect(spawns[0].x - offsetX[0]).toBeCloseTo(300, 3)
+    expect(spawns[0].y - offsetY[0]).toBeCloseTo(0, 3)
     spawns.forEach((spawn, member) => {
       expect(spawn.x - spawns[0].x).toBeCloseTo(offsetX[member] - offsetX[0], 3)
       expect(spawn.y - spawns[0].y).toBeCloseTo(offsetY[member] - offsetY[0], 3)
@@ -831,9 +888,7 @@ describe("StageDirector - swarmer groups", () => {
   })
 
   it("then waits until the schedule has caught up with the slots the group used", () => {
-    const { director, pool } = atStage3Entry(
-      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW])
-    )
+    const { director, pool } = atStage3Entry(scriptedRandom(GROUP_DRAWS))
     director.update(1_000)
     const acquiredAfterGroup = pool.acquire.mock.calls.length
 
@@ -849,10 +904,10 @@ describe("StageDirector - swarmer groups", () => {
   })
 
   it("spawns only the members that fit and keeps every slot consumed", () => {
-    const { director, pool } = atStage3Entry(
-      scriptedRandom([0.1, 0.2, SWARMER_TYPE_DRAW, SIZE_12_DRAW]),
-      { capacity: 4, countAcquired: true }
-    )
+    const { director, pool } = atStage3Entry(scriptedRandom(GROUP_DRAWS), {
+      capacity: 4,
+      countAcquired: true,
+    })
     const dueBefore = scheduledSpawnsBy(3, "normal", 6 * MINUTE_MS + 1_000)
 
     director.update(1_000)
@@ -993,10 +1048,15 @@ describe("StageDirector - guaranteed first spawn of a featured type (FR-013, SC-
     expect(firstSpawnFrom(9, 6 * MINUTE_MS, 2, { bossIndex: 1 }).archetype).toBe("bomber")
   })
 
-  it("still consumes one pickArchetype number: edge point (2) + type (1) for a forced shaman", () => {
+  // Feature 043 (research R8): the spawn point now draws 1 + 2 per try (was 2), so the frame draws
+  // type (1) + part (1) + 2 per try: an even count from 4 to 2 + 2 x SPAWN_AREA_TRIES. Without the
+  // pickArchetype number the count would be odd.
+  it("still consumes one pickArchetype number: type (1) + area point (1 + 2 per try) for a forced shaman", () => {
     const first = firstSpawnFrom(9, 3 * MINUTE_MS, 1)
     expect(first.spawned).toBe(1)
-    expect(first.drawsOfThatFrame).toBe(3)
+    expect(first.drawsOfThatFrame % 2).toBe(0)
+    expect(first.drawsOfThatFrame).toBeGreaterThanOrEqual(4)
+    expect(first.drawsOfThatFrame).toBeLessThanOrEqual(2 + 2 * SPAWN_AREA_TRIES)
   })
 
   it("leaves the entry pending while the pool is full", () => {
@@ -1067,7 +1127,8 @@ describe("StageDirector - guaranteed first spawn of a featured type (FR-013, SC-
 // ─── Feature 016 T026 (research R13; FR-027, FR-028): the dev spawn and the feature override ──────
 
 describe("StageDirector - spawnDebugType", () => {
-  it("spawns count of the type at edge points with the current stage-time stats", () => {
+  // Feature 043 (research R8): "at edge points ... outside the view" became "in the spawn area".
+  it("spawns count of the type in the spawn area with the current stage-time stats", () => {
     const { director, pool } = makeDirector({
       stageNumber: 12,
       countAcquired: true,
@@ -1081,7 +1142,7 @@ describe("StageDirector - spawnDebugType", () => {
     const stats = scaleEnemyStats("shaman", 4 * MINUTE_MS, 12)
     for (const spawn of spawns) {
       expect(spawn).toMatchObject({ archetypeId: "shaman", ...stats })
-      expect(Math.abs(spawn.x) >= 400 || Math.abs(spawn.y) >= 300).toBe(true)
+      expect(inSpawnArea(spawn, STUB_VIEW)).toBe(true)
     }
   })
 
@@ -1235,6 +1296,11 @@ describe("StageDirector - feature override", () => {
 // moved (stage 1 normal 479 -> 526), the event records did not. T003, the first mini-boss at 3:00:
 // only the mini-boss records moved (stage 1 from 60, 150, ... 871 s to 180, 270, ... 810 s); the
 // stream and the rush, ring and swarm records did not.
+// Feature 043 T011 (research R8): regenerated once with UPDATE_FIXTURE=1 after T010 and T011.
+// Enemies now start on screen or up to 100 px off it (areaSpawnPoint, 1 + 2 draws per try instead
+// of 2, the type drawn before the point), the ring is an oval following the view, long rushes are
+// packed in rows and the swarm sits 20 px outside the edge: the positions and the spawn-stream
+// draws moved. The times and kinds of the records are those of feature 041.
 describe("StageDirector - spawn sequence fixture (feature 034)", () => {
   const FIXTURE_PATH = "tests/unit/systems/fixtures/stageDirectorSpawns034.json"
   const HEAD_RECORDS = 200
@@ -1460,4 +1526,266 @@ describe("StageDirector - spawns near the map border (feature 034)", () => {
       })
     })
   }
+})
+
+// Feature 043 T010 (research R8; FR-022, SC-007): on a phone view (390 x 844) and a desktop view
+// (1920 x 1080) centred on a hero away from the border, every regular spawn (swarmer group members
+// included), mini-boss and DEV spawn lies inside the view grown by 100 px and at least 220 px from
+// the hero. The 1,000-seed check of the rule itself is in spawnPoints.spec.ts.
+describe("StageDirector - spawns start in view or just off it (feature 043)", () => {
+  const WORLD_MIN = -1_500
+  const WORLD_MAX = 1_500
+  const HERO = { x: 140, y: -60 }
+  const VIEWS = [
+    { name: "phone", width: 390, height: 844 },
+    { name: "desktop", width: 1_920, height: 1_080 },
+  ]
+  type SpawnPoint = { x: number; y: number }
+
+  const viewAroundHero = (width: number, height: number): ViewRect => ({
+    left: HERO.x - width / 2,
+    top: HERO.y - height / 2,
+    right: HERO.x + width / 2,
+    bottom: HERO.y + height / 2,
+  })
+
+  const setView = (scene: ReturnType<typeof makeDirector>["scene"], view: ViewRect) => {
+    Object.assign(scene.cameras.main.worldView, {
+      ...view,
+      x: view.left,
+      y: view.top,
+      width: view.right - view.left,
+      height: view.bottom - view.top,
+    })
+  }
+
+  const pointsOf = (pool: ReturnType<typeof makeDirector>["pool"]): SpawnPoint[] =>
+    pool.acquire.mock.results
+      .filter((result) => result.value !== null)
+      .map((result) => result.value.spawn.mock.calls[0][0] as SpawnPoint)
+
+  const outsideArea = (points: SpawnPoint[], view: ViewRect): SpawnPoint[] =>
+    points.filter((point) => !inSpawnArea(point, view, HERO))
+
+  for (const { name, width, height } of VIEWS) {
+    const view = viewAroundHero(width, height)
+
+    it(`keeps the regular stream and its swarmer groups in the area on a ${name} view`, () => {
+      // Stage 9 from 1:58: the swarmer enters at 2:00, so the stream holds groups and singles.
+      const { director, pool, scene } = makeDirector({
+        stageNumber: 9,
+        hero: HERO,
+        worldMin: WORLD_MIN,
+        worldMax: WORLD_MAX,
+        initialState: {
+          stageTimeMs: 118_000,
+          spawnedRegular: scheduledSpawnsBy(9, "normal", 118_000),
+        },
+      })
+      setView(scene, view)
+      runFor(director, 120_000)
+      const points = pointsOf(pool)
+      const swarmers = pool.acquire.mock.results.filter(
+        (result) => result.value?.spawn.mock.calls[0][0].archetypeId === "swarmer"
+      )
+      expect(swarmers.length).toBeGreaterThan(SWARMER_GROUP_MAX)
+      expect(points.length).toBeGreaterThan(100)
+      expect(outsideArea(points, view)).toEqual([])
+    })
+
+    it(`keeps every swarmer group of a swarmer override in the area on a ${name} view`, () => {
+      const { director, pool, scene } = makeDirector({
+        stageNumber: 9,
+        hero: HERO,
+        worldMin: WORLD_MIN,
+        worldMax: WORLD_MAX,
+      })
+      setView(scene, view)
+      director.setOverride("swarmer")
+      runFor(director, 120_000)
+      const points = pointsOf(pool)
+      expect(points.length).toBeGreaterThan(100)
+      expect(outsideArea(points, view)).toEqual([])
+    })
+
+    it(`keeps every mini-boss in the area on a ${name} view`, () => {
+      const timeline = stageTimeline(1, "normal")
+      const points: SpawnPoint[] = []
+      timeline.forEach((event, eventIndex) => {
+        if (event.kind !== "miniBoss") return
+        // Bosses before the event are passed, so the clock does not start a fight first.
+        const bossesPassed = bossTimesMs(1).filter((bossTime) => bossTime < event.startMs).length
+        const { director, pool, scene } = makeDirector({
+          hero: HERO,
+          worldMin: WORLD_MIN,
+          worldMax: WORLD_MAX,
+          initialState: {
+            bossIndex: bossesPassed,
+            bossesKilled: bossesPassed,
+            stageTimeMs: event.startMs - 8,
+            spawnedRegular: scheduledSpawnsBy(1, "normal", event.startMs + FRAME_MS),
+            firedEventCount: eventIndex,
+          },
+        })
+        setView(scene, view)
+        director.update(FRAME_MS)
+        points.push(...pointsOf(pool))
+      })
+      expect(points.length).toBe(timeline.filter((event) => event.kind === "miniBoss").length)
+      expect(outsideArea(points, view)).toEqual([])
+    })
+
+    it(`keeps DEV spawns in the area on a ${name} view`, () => {
+      const { director, pool, scene } = makeDirector({
+        hero: HERO,
+        worldMin: WORLD_MIN,
+        worldMax: WORLD_MAX,
+        countAcquired: true,
+      })
+      setView(scene, view)
+      expect(director.spawnDebugType("grunt", 500)).toBe(500)
+      expect(outsideArea(pointsOf(pool), view)).toEqual([])
+    })
+  }
+
+  // T011 (FR-022, FR-023): every rush, ring and swarm of stage 1 normal and stage 50 hard, each
+  // fired on its own with the view centred on the hero.
+  for (const { name, width, height } of VIEWS) {
+    const view = viewAroundHero(width, height)
+    for (const [stage, difficulty] of [
+      [1, "normal"],
+      [50, "hard"],
+    ] as const) {
+      it(`keeps every rush, ring and swarm in the area on a ${name} view (stage ${stage} ${difficulty})`, () => {
+        const timeline = stageTimeline(stage, difficulty)
+        const points: SpawnPoint[] = []
+        let expected = 0
+        timeline.forEach((event, eventIndex) => {
+          if (event.kind === "miniBoss") return
+          const bossesPassed = bossTimesMs(stage).filter(
+            (bossTime) => bossTime < event.startMs
+          ).length
+          const { director, pool, scene } = makeDirector({
+            stageNumber: stage,
+            difficulty,
+            hero: HERO,
+            worldMin: WORLD_MIN,
+            worldMax: WORLD_MAX,
+            initialState: {
+              bossIndex: bossesPassed,
+              bossesKilled: bossesPassed,
+              stageTimeMs: event.startMs - 8,
+              spawnedRegular: scheduledSpawnsBy(stage, difficulty, event.startMs + FRAME_MS),
+              firedEventCount: eventIndex,
+            },
+          })
+          setView(scene, view)
+          director.update(FRAME_MS)
+          expected += event.count
+          points.push(...pointsOf(pool))
+        })
+        expect(points.length).toBe(expected)
+        expect(outsideArea(points, view).slice(0, 10)).toEqual([])
+      })
+    }
+
+    it(`places the ring as an oval following the ${name} view`, () => {
+      const timeline = stageTimeline(1, "normal")
+      const eventIndex = timeline.findIndex((event) => event.kind === "ring")
+      const event = timeline[eventIndex]
+      const { director, pool, scene } = makeDirector({
+        hero: HERO,
+        worldMin: WORLD_MIN,
+        worldMax: WORLD_MAX,
+        initialState: {
+          stageTimeMs: event.startMs - 8,
+          spawnedRegular: scheduledSpawnsBy(1, "normal", event.startMs + FRAME_MS),
+          firedEventCount: eventIndex,
+        },
+      })
+      setView(scene, view)
+      director.update(FRAME_MS)
+      const semiAxisX = Math.max(MIN_SPAWN_DIST_PX, width / 2 + RING_VIEW_MARGIN_PX)
+      const semiAxisY = Math.max(MIN_SPAWN_DIST_PX, height / 2 + RING_VIEW_MARGIN_PX)
+      for (const point of pointsOf(pool)) {
+        const across = (point.x - HERO.x) / semiAxisX
+        const down = (point.y - HERO.y) / semiAxisY
+        expect(Math.hypot(across, down)).toBeCloseTo(1, 4)
+      }
+    })
+  }
+
+  it("passes keepOut 0 for a single enemy (feature 043)", () => {
+    const { director, scene } = makeDirector({
+      stageNumber: 9,
+      hero: HERO,
+      worldMin: WORLD_MIN,
+      worldMax: WORLD_MAX,
+    })
+    setView(scene, viewAroundHero(390, 844))
+    director.setOverride("grunt")
+    // Pass-through spy on the rule: it reads the keepOut the director hands over.
+    const areaSpawnPointSpy = vi.spyOn(spawnPointRules, "areaSpawnPoint")
+    runFor(director, 20_000)
+    expect(areaSpawnPointSpy.mock.calls.length).toBeGreaterThan(0)
+    for (const call of areaSpawnPointSpy.mock.calls) expect(call[6]).toBe(0)
+    areaSpawnPointSpy.mockRestore()
+  })
+
+  it("keeps a swarmer group 40 px clear: a group never starts in the 220-260 px ring", () => {
+    // Group members sit up to SWARMER_GROUP_RADIUS_PX from the group's point.
+    const { director, pool, scene } = makeDirector({
+      stageNumber: 9,
+      hero: HERO,
+      worldMin: WORLD_MIN,
+      worldMax: WORLD_MAX,
+    })
+    setView(scene, viewAroundHero(390, 844))
+    director.setOverride("swarmer")
+    // Pass-through spy on the rule: it reads the keepOut the director hands over.
+    const areaSpawnPointSpy = vi.spyOn(spawnPointRules, "areaSpawnPoint")
+    runFor(director, 60_000)
+    // Seed-independent: every group draw passes the group radius as keepOut (argument 7).
+    expect(areaSpawnPointSpy.mock.calls.length).toBeGreaterThan(0)
+    for (const call of areaSpawnPointSpy.mock.calls) expect(call[6]).toBe(SWARMER_GROUP_RADIUS_PX)
+    areaSpawnPointSpy.mockRestore()
+    const points = pointsOf(pool)
+    for (const point of points) {
+      expect(Math.hypot(point.x - HERO.x, point.y - HERO.y)).toBeGreaterThanOrEqual(
+        MIN_SPAWN_DIST_PX - DISTANCE_EPSILON
+      )
+    }
+    // The group's centre (the point the director picked) must itself clear 220 + 40 = 260 px, so the
+    // members-only check above cannot pass with a keep-out of 0. Split the spawns into groups by
+    // matching each size's offsets, then read the centre as the first member minus its offset.
+    const offsetX = new Float32Array(SWARMER_GROUP_MAX)
+    const offsetY = new Float32Array(SWARMER_GROUP_MAX)
+    let groups = 0
+    let start = 0
+    while (start < points.length) {
+      let matchedSize = 0
+      for (let size = SWARMER_GROUP_MAX; size >= 2 && matchedSize === 0; size--) {
+        if (start + size > points.length) continue
+        swarmerOffsets(size, offsetX, offsetY)
+        let fits = true
+        for (let member = 1; member < size && fits; member++) {
+          fits =
+            Math.abs(points[start + member].x - points[start].x - (offsetX[member] - offsetX[0])) < 0.01 &&
+            Math.abs(points[start + member].y - points[start].y - (offsetY[member] - offsetY[0])) < 0.01
+        }
+        if (fits) matchedSize = size
+      }
+      expect(matchedSize).toBeGreaterThan(0)
+      swarmerOffsets(matchedSize, offsetX, offsetY)
+      const centreX = points[start].x - offsetX[0]
+      const centreY = points[start].y - offsetY[0]
+      expect(Math.hypot(centreX - HERO.x, centreY - HERO.y)).toBeGreaterThanOrEqual(
+        MIN_SPAWN_DIST_PX + SWARMER_GROUP_RADIUS_PX - DISTANCE_EPSILON
+      )
+      groups += 1
+      start += matchedSize
+    }
+    expect(groups).toBeGreaterThan(0)
+    expect(SWARMER_GROUP_RADIUS_PX).toBe(40)
+  })
 })

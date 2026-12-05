@@ -18,6 +18,7 @@ type WiringProbe = {
   player: { hp: number; getWorldPosition: () => { x: number; y: number } }
   gearDrops: { spawnDisplayMaterialAt: ReturnType<typeof vi.fn> }
   emitHpNow: ReturnType<typeof vi.fn>
+  healPickups: { jumpTo: ReturnType<typeof vi.fn> } // feature 043
   stageDir: {
     spawnDebugType: ReturnType<typeof vi.fn>
     setOverride: ReturnType<typeof vi.fn>
@@ -45,6 +46,7 @@ const createProbe = (): WiringProbe => {
   scene.player = { hp: 100, getWorldPosition: () => ({ x: 500, y: 400 }) }
   scene.gearDrops = { spawnDisplayMaterialAt: vi.fn() }
   scene.emitHpNow = vi.fn()
+  scene.healPickups = { jumpTo: vi.fn() }
   scene.stageDir = {
     spawnDebugType: vi.fn(),
     setOverride: vi.fn(),
@@ -104,6 +106,10 @@ describe("RunScene cmd:debug-jump-to-time wiring", () => {
 
     phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 290_000 })
     expect(scene.stageDir.jumpTo).toHaveBeenCalledWith(290_000)
+    // Feature 043: the heal cursor gets the time the director actually jumped to (its stageTimeMs
+    // after the jump, which the stub holds at 123456), not the requested 290000.
+    expect(scene.healPickups.jumpTo).toHaveBeenCalledTimes(1)
+    expect(scene.healPickups.jumpTo).toHaveBeenCalledWith(123_456)
 
     try {
       scene.shutdown()
@@ -122,6 +128,7 @@ describe("RunScene cmd:debug-jump-to-time wiring", () => {
     phaserBridge.emit("cmd:debug-jump-to-time", { stageTimeMs: 290_000 })
 
     expect(scene.stageDir.jumpTo).not.toHaveBeenCalled()
+    expect(scene.healPickups.jumpTo).not.toHaveBeenCalled()
     scene.unsubs.forEach((unsubscribe) => unsubscribe())
   })
 

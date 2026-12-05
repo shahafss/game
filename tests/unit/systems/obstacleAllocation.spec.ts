@@ -19,6 +19,8 @@ import {
   createPlayerStub,
   createProjectilePoolStub,
   createSceneStub,
+  setStubWorldView,
+  WIDE_STUB_VIEW,
 } from "tests/helpers/phaserStub"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
@@ -109,6 +111,9 @@ describe("obstacle hot paths create nothing (feature 021)", () => {
 
     const target = { ...createEnemyStub(rock.x + 200, rock.y), applyDamage: vi.fn(() => false) }
     const strikeScene = createSceneStub()
+    // Feature 043, research R7: targets are chosen only inside the visible view, and the camera
+    // follows the hero by the rock, so the stub view is widened to hold the hero and the target
+    setStubWorldView(strikeScene, WIDE_STUB_VIEW)
     const player = {
       ...createPlayerStub(),
       container: { x: rock.x - 200, y: rock.y },

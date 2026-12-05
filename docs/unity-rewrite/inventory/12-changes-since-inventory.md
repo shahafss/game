@@ -10,6 +10,17 @@ Entry numbers in the form "06 #6" point to the Oddities list of that area file.
 
 ## Entries
 
+### 043 Healing pickups and screen-fair combat
+
+Affects: 01-run-loop, 02-hero-combat, 03-enemies, 04-loot-items, 09-state-persistence, 10-performance-limits.
+
+- New healing pickups (feature 043): a meat heals 30% of max HP (`MEAT_HEAL_SHARE`, the heal card's share), an elixir heals to full. The default stage schedule is a meat at 2:00, 4:00, 7:00, 9:00, 12:00 and 14:00 (`DEFAULT_HEAL_SCHEDULE`, data per stage, 6 meats), nothing before 2:00 and nothing in the 20 s before a boss; the 5:00 and 10:00 bosses each drop one elixir 48 px left of the boss (the skill chest is 48 px right). A meat lands anywhere on the field (seeded by the run seed and the entry index, `pickHealSpot`: off props, obstacles and objects on the ground, at least 100 px from the hero). No pull and no pickup radius: the hero eats it by touching it (hero body + 12 px), also at full HP (wasted). At most 3 meats wait (a 4th due meat is skipped); elixirs are never skipped. Pickups never expire and vanish on victory. A fixed pool of 8 sprites from the loot atlas (new frames `meat` and `elixir`, 56 keys now).
+- Saved with the run's loot (`LootSnapshot` gains `{ type: "heal", kind, x, y }`); the schedule cursor is rebuilt from the stage time on resume (`healCursorAt`) and after a dev jump (`healCursorAfterJump`). No server change.
+- 02 #25, #19, #21, #36 (behaviour numbers of file 02): targets are chosen only inside the visible view (`isInView` on the camera's `worldView`).
+- 03 #35, #91 and the `RING_RADIUS_PX` row: enemies start in the view or up to 100 px beyond it (`areaSpawnPoint`; 25% on screen), at least 220 px from the hero (a swarmer group keeps its 40 px radius clear); the ring is an oval around the hero following the view; rush and swarm points follow the same area; the boss starts inside the view shrunk by 48 px. Counts, timing and strength unchanged.
+- Edge arrows (feature 043 Revision 3, 2026-12-05): a healing pickup outside the view shows a screen-fixed arrow at the screen edge pointing from the hero to it, with the pickup's loot atlas icon 26 px back towards the hero (`healArrowPlacement` in `healArrow.rules.ts`; constants `HEAL_ARROW_*` in `healing.config.ts`: margins 28 px at the sides and bottom and 120 px at the top to clear the HUD bar, arrow 18 px, icon 28 px). Arrow tint: meat 0xffa040, elixir 0x7fd8ff. Hidden in the frame the pickup is in view or eaten; shown in boss fights; pure screen-space maths, one arrow and one icon sprite per pickup slot (generated texture `heal-arrow`).
+- Rules pack: new and changed pure rules (`healing.rules.ts`, `healPlacement.rules.ts`, `visibleView.rules.ts`, `spawnPoints.rules.ts`, `eventShapes.rules.ts`, `arena.rules.ts`, `basicAttackTargeting.rules.ts`) move into the Unity rules pack when those areas are built; no server rules changed.
+
 ### 039 One clock
 
 Affects: 01-run-loop, 02-hero-combat, 05-stages-visuals, 10-performance-limits.

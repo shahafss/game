@@ -383,3 +383,26 @@ describe("KillCoinSystem allocation guard (SC-008)", () => {
     expect(collectedTotal(onCollect)).toBe(201 * 3)
   })
 })
+
+// Feature 043 (T006): the heal placement keeps clear of the piles through this read-only accessor.
+describe("KillCoinSystem.writePilePoints (feature 043)", () => {
+  it("appends the alive piles after `count` points and returns the new count", () => {
+    const { system } = setup()
+    system.spawn(100, 50, 30)
+    system.spawn(-20, 70, 30)
+    const out = new Float32Array(8)
+    out[0] = 5
+    out[1] = 6
+
+    const written = system.writePilePoints(out, 1)
+
+    expect(written).toBe(3)
+    expect(Array.from(out.slice(0, 6))).toEqual([5, 6, 100, 50, -20, 70])
+  })
+
+  it("stops when the buffer is full", () => {
+    const { system } = setup()
+    for (let pile = 0; pile < 3; pile++) system.spawn(pile * 10, 0, 1)
+    expect(system.writePilePoints(new Float32Array(4), 0)).toBe(2)
+  })
+})

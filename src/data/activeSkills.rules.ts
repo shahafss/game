@@ -8,6 +8,8 @@ import {
   TYPHOON,
   WARD_SPARK_REHIT_TURN,
 } from "@/data/activeSkills.config"
+import { isInView } from "@/data/visibleView.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 
 // Pure maths of the active skills (feature 028, research R4): the fan of a volley, the boomerang's
 // path, the tick timing of a pool and Meteor Strike's aim and fall. No Phaser import; nothing here allocates.
@@ -97,9 +99,10 @@ export const ticksDue = (elapsedMs: number, stepMs: number, tickMs: number): num
 /**
  * The centres of the `wanted` fullest cells of a square grid centred on (originX, originY), most
  * crowded first; ties go to the cell nearest to the origin. Each point counts `weights[i]` (an
- * enemy 1, a boss BOSS_CELL_WEIGHT). Writes x, y pairs into `out` and returns how many cells were
- * written (0 when the grid is empty). `counts` is scratch for at least (2 * halfSizePx / cellPx)^2
- * cells. Nothing here allocates.
+ * enemy 1, a boss BOSS_CELL_WEIGHT); a point outside the visible `view` (edges inclusive) counts
+ * nothing (feature 043, FR-019, research R7). Writes x, y pairs into `out` and returns how many
+ * cells were written (0 when the grid is empty). `counts` is scratch for at least
+ * (2 * halfSizePx / cellPx)^2 cells. Nothing here allocates.
  */
 export const densestCells = (
   xs: ArrayLike<number>,
@@ -112,7 +115,8 @@ export const densestCells = (
   cellPx: number,
   counts: Int32Array,
   out: Float64Array,
-  wanted: number
+  wanted: number,
+  view: ViewRect
 ): number => {
   const cellsPerSide = Math.ceil((halfSizePx * 2) / cellPx)
   const totalCells = cellsPerSide * cellsPerSide
@@ -120,8 +124,11 @@ export const densestCells = (
   const minY = originY - halfSizePx
   counts.fill(0, 0, totalCells)
   for (let i = 0; i < pointCount; i++) {
-    const cellX = Math.floor((xs[i] - minX) / cellPx)
-    const cellY = Math.floor((ys[i] - minY) / cellPx)
+    const pointX = xs[i]
+    const pointY = ys[i]
+    if (!isInView(pointX, pointY, view)) continue
+    const cellX = Math.floor((pointX - minX) / cellPx)
+    const cellY = Math.floor((pointY - minY) / cellPx)
     if (cellX < 0 || cellY < 0 || cellX >= cellsPerSide || cellY >= cellsPerSide) continue
     counts[cellY * cellsPerSide + cellX] += weights[i]
   }

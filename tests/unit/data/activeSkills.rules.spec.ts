@@ -17,6 +17,7 @@ import {
 } from "@/data/activeSkills.rules"
 import type { MeteorShadow, Point2 } from "@/data/activeSkills.rules"
 import type { BoomerangVelocity } from "@/data/activeSkills.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 import {
   BOOMERANG_OUT_END_SPEED_FACTOR,
   BOOMERANG_RETURN_SPEED_FACTOR,
@@ -231,10 +232,16 @@ describe("densestCells", () => {
     counts: new Int32Array(100),
     out: new Float64Array(8),
   })
+  /**
+   * Feature 043 T009 (research R7): a view that holds the whole grid, for the cases that are about
+   * the cells and not about the view.
+   */
+  const WIDE_VIEW: ViewRect = { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 }
   const run = (
     points: Array<[number, number, number]>,
     wanted = 4,
-    origin: [number, number] = [0, 0]
+    origin: [number, number] = [0, 0],
+    view: ViewRect = WIDE_VIEW
   ) => {
     const { counts, out } = makeBuffers()
     const found = densestCells(
@@ -248,7 +255,8 @@ describe("densestCells", () => {
       CELL,
       counts,
       out,
-      wanted
+      wanted,
+      view
     )
     return { found, out }
   }
@@ -316,9 +324,9 @@ describe("densestCells", () => {
     const xs = [10]
     const ys = [10]
     const weights = [1]
-    expect(densestCells(xs, ys, weights, 1, 0, 0, HALF, CELL, counts, out, 4)).toBe(1)
+    expect(densestCells(xs, ys, weights, 1, 0, 0, HALF, CELL, counts, out, 4, WIDE_VIEW)).toBe(1)
     // A second call over an empty field must not see the first call's counts
-    expect(densestCells(xs, ys, weights, 0, 0, 0, HALF, CELL, counts, out, 4)).toBe(0)
+    expect(densestCells(xs, ys, weights, 0, 0, 0, HALF, CELL, counts, out, 4, WIDE_VIEW)).toBe(0)
     expect(counts.every((count) => count === 0)).toBe(true)
   })
 
@@ -336,7 +344,61 @@ describe("densestCells", () => {
     const xs = guard([10, 20, 30])
     const ys = guard([10, 20, 30])
     const weights = guard([1, 1, 1])
-    expect(densestCells(xs, ys, weights, 3, 0, 0, HALF, CELL, counts, out, 4)).toBe(1)
+    expect(densestCells(xs, ys, weights, 3, 0, 0, HALF, CELL, counts, out, 4, WIDE_VIEW)).toBe(1)
+  })
+
+  // Feature 043 T009 (FR-019, SC-007, research R7): the meteor aims only at what is on screen
+  describe("with the visible view", () => {
+    /** A phone portrait view (390 x 844) centred on the hero at the origin. */
+    const PHONE_VIEW: ViewRect = { left: -195, top: -422, right: 195, bottom: 422 }
+
+    it("skips a crowd 300 px to the side on a phone even though it is inside the grid", () => {
+      const offViewCrowd: Array<[number, number, number]> = [
+        [300, 10, 1],
+        [310, 20, 1],
+        [320, 30, 1],
+      ]
+      expect(run(offViewCrowd, 4, [0, 0], PHONE_VIEW).found).toBe(0)
+    })
+
+    it("aims at the in-view enemy, not the bigger crowd off the view", () => {
+      const { found, out } = run(
+        [
+          [300, 10, 1],
+          [310, 20, 1],
+          [320, 30, 1],
+          [-100, 0, 1],
+        ],
+        4,
+        [0, 0],
+        PHONE_VIEW
+      )
+      expect(found).toBe(1)
+      // The cell of x = -100 is [-192, -96) -> centre -144; y = 0 is [0, 96) -> 48
+      expect([out[0], out[1]]).toEqual([-144, 48])
+    })
+
+    it("counts a crowd once it is 20 px inside the view", () => {
+      const { found, out } = run(
+        [
+          [175, 10, 1],
+          [175, 20, 1],
+        ],
+        4,
+        [0, 0],
+        PHONE_VIEW
+      )
+      expect(found).toBe(1)
+      // x = 175 is in [96, 192) -> centre 144
+      expect([out[0], out[1]]).toEqual([144, 48])
+    })
+
+    it("counts a point on the view edge, and still drops an in-view point outside the grid", () => {
+      expect(run([[195, 0, 1]], 4, [0, 0], PHONE_VIEW).found).toBe(1)
+      // A desktop view holds x = 500, but the grid (480 px each side) does not
+      const desktopView: ViewRect = { left: -960, top: -540, right: 960, bottom: 540 }
+      expect(run([[500, 0, 1]], 4, [0, 0], desktopView).found).toBe(0)
+    })
   })
 })
 

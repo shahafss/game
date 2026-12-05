@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest"
 import {
   FALLBACK_LOOK,
   buildEdgeTorchLayout,
+  buildPropBoxes,
   buildPropLayout,
   buildTierTable,
   mulColor,
@@ -449,5 +450,35 @@ describe("buildEdgeTorchLayout", () => {
     expect(buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)).toEqual(
       buildEdgeTorchLayout(EDGE_WIDTH_PX, SPACING_PX)
     )
+  })
+})
+
+// Feature 043 T002 (research R2): the prop boxes the heal placement avoids.
+describe("buildPropBoxes", () => {
+  const art = meadowArt()
+  const frameSizes = meadowFrameSizes()
+  const placements = buildPropLayout(
+    1,
+    "sunlitMeadow",
+    art,
+    buildObstacleLayout(1, "sunlitMeadow", art),
+    frameSizes
+  )
+
+  it("gives four numbers per placement: centre, then half width and half height", () => {
+    const boxes = buildPropBoxes(placements, art, frameSizes)
+    expect(boxes).toBeInstanceOf(Float32Array)
+    expect(boxes).toHaveLength(placements.length * 4)
+    placements.forEach((placement, index) => {
+      const size = frameSizes[art.props[placement.pieceIndex].frame]
+      expect(boxes[index * 4]).toBeCloseTo(placement.x, 3)
+      expect(boxes[index * 4 + 1]).toBeCloseTo(placement.y, 3)
+      expect(boxes[index * 4 + 2]).toBeCloseTo(size.w / 2, 3)
+      expect(boxes[index * 4 + 3]).toBeCloseTo(size.h / 2, 3)
+    })
+  })
+
+  it("is empty for no placements", () => {
+    expect(buildPropBoxes([], art, frameSizes)).toHaveLength(0)
   })
 })

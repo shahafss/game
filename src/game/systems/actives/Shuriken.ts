@@ -161,7 +161,10 @@ export class Shuriken implements ActiveSkill {
     this.splitExcluded.fill(null)
   }
 
-  /** Redirects the projectile to the nearest unhit target in range. False when there is none. */
+  /**
+   * Redirects the projectile to the nearest unhit target in range and inside the camera's visible
+   * view (feature 043, FR-019: a bounce is a new choice). False when there is none.
+   */
   private turnToNextTarget(projectile: Projectile): boolean {
     const rangePx = this.config.bounceRangePx
     const sprite = projectile.sprite
@@ -170,7 +173,8 @@ export class Shuriken implements ActiveSkill {
       this.context.enemies.all,
       this.context.bosses.allBosses,
       rangePx * rangePx,
-      projectile.hitSprites
+      projectile.hitSprites,
+      this.context.scene.cameras.main.worldView
     )
     if (next === null) return false
     const dx = next.sprite.x - sprite.x

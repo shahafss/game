@@ -2,6 +2,7 @@ import type {
   ChestIdentity,
   ChestPieceLootSnapshot,
   GearDropIdentity,
+  HealLootSnapshot,
   LootSnapshot,
   SkillChestLootSnapshot,
 } from "@/types/save"
@@ -35,6 +36,8 @@ export interface RunLootTargets {
   bossDir: { spawnChest(x: number, y: number, identity: ChestIdentity): void }
   /** Feature 028: the ground skill chests come back through their own system. */
   skillChest: { restore(chests: ReadonlyArray<SkillChestLootSnapshot>): void }
+  /** Feature 043: the healing pickups come back through their own system. */
+  healPickups: { restore(pickups: ReadonlyArray<HealLootSnapshot>): void }
 }
 
 /**
@@ -88,10 +91,11 @@ const savedPieceContent = (
  */
 export const hydrateRunLoot = (
   saved: ReadonlyArray<LootSnapshot>,
-  { xpSystem, gearDrops, bossDir, skillChest }: RunLootTargets,
+  { xpSystem, gearDrops, bossDir, skillChest, healPickups }: RunLootTargets,
   inputs: RunLootInputs
 ): void => {
   const skillChests: SkillChestLootSnapshot[] = []
+  const healEntries: HealLootSnapshot[] = []
   for (const loot of saved) {
     if (loot.type === "xp") {
       xpSystem.spawnGem(loot.x, loot.y, loot.value)
@@ -143,7 +147,11 @@ export const hydrateRunLoot = (
       })
     } else if (loot.type === "skillChest") {
       skillChests.push(loot)
+    } else if (loot.type === "heal") {
+      healEntries.push(loot)
     }
   }
   if (skillChests.length > 0) skillChest.restore(skillChests)
+  // The system skips an entry with an unknown kind or a bad position (feature 043).
+  if (healEntries.length > 0) healPickups.restore(healEntries)
 }
