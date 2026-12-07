@@ -113,10 +113,15 @@ export const HomeView = defineComponent({
 
           {/* The content scrolls when it is taller than the room; Start Battle stays pinned below. */}
           <div class={contentStyle} data-testid="home-content">
-            <div class={heroSelectCarouselContainerStyle}>
+            <div class={heroSelectCarouselContainerStyle} data-tutorial-target="heroes">
               <HeroSelectCarousel />
             </div>
-            <div class={stageCardContainerStyle} data-testid="lobby-stage-card">
+            <div
+              class={stageCardContainerStyle}
+              data-testid="lobby-stage-card"
+              data-tutorial-target="stage"
+              data-tutorial-avoid
+            >
               {selectedStageConfig.value && (
                 <StageCard
                   stage={selectedStageConfig.value}
@@ -136,7 +141,7 @@ export const HomeView = defineComponent({
               <PlayerActionNotice scope="stage" />
             </div>
           </div>
-          <div class={startWrapStyle}>
+          <div class={startWrapStyle} data-tutorial-target="start" data-tutorial-avoid>
             {startError.value !== null && (
               <p class={messageStyle} role="alert" data-testid="start-error">
                 {startError.value}
@@ -247,10 +252,15 @@ const startWrapStyle = css({
   flexDirection: "column",
   alignItems: "center",
   gap: spacing.sm,
-  width: "100%",
+  alignSelf: "center",
+  maxWidth: "100%",
   flexShrink: 0,
-  paddingTop: spacing.sm,
-  paddingBottom: spacing.sm,
+  // Even, thin lit frame in the tutorial; the margin keeps the lobby's vertical room (xs + xs = sm).
+  // border-box keeps the padding inside max-width 100%, so it cannot overflow a narrow column.
+  boxSizing: "border-box",
+  padding: spacing.xs,
+  marginTop: spacing.xs,
+  marginBottom: spacing.xs,
 })
 
 const startBtnStyle = (enabled: boolean, busy: boolean) =>

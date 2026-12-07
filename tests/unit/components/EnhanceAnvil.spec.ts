@@ -657,3 +657,15 @@ describe("EnhanceAnvil notice (feature 032)", () => {
     expect(wrapper.find(noticeSelector).exists()).toBe(false)
   })
 })
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a): the fragment's <aside> carries the marker.
+describe("EnhanceAnvil tutorial marker", () => {
+  it("marks the enhance-anvil aside once, and nothing else", () => {
+    seedPlayerState({ materials: { enhancement_stone: 2, purity_stone: 1 }, inventory: [helmet] })
+    const wrapper = mountAnvil(helmet)
+
+    const marked = wrapper.findAll('[data-tutorial-target="blacksmithAnvil"]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].attributes("data-testid")).toBe("enhance-anvil")
+  })
+})

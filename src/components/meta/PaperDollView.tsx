@@ -395,7 +395,7 @@ export const PaperDollView = defineComponent({
       return (
         <div class={containerStyle}>
           {/* ── 3-column hero stage ── */}
-          <div class={stageAreaStyle}>
+          <div class={stageAreaStyle} data-tutorial-target="characterSlots">
             {/* Left column: Weapon, Amulet, Gloves */}
             <div class={slotColumnStyle} data-testid="slot-column-left">
               {LEFT_SLOTS.map(({ equipSlot, label, icon }) => (

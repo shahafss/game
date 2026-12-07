@@ -5,6 +5,7 @@ import type { StageId, ItemId } from "@/types/ids"
 import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { BestStageTimes, Difficulty } from "@/types/stages"
+import type { TutorialEvent, TutorialStep, TutorialTour } from "@/types/tutorial"
 
 export type AccountKind = "guest" | "email"
 
@@ -205,6 +206,16 @@ export interface PlayerStateDto {
   activeRunRef: ActiveRunRefDto | null
   hasProgress: boolean
   /**
+   * How far the new-player tutorial got (feature 044); the client changes it only through the
+   * `tutorial` action.
+   */
+  tutorialStep: TutorialStep
+  /**
+   * The side tours (Skills, Blacksmith) this account has finished or skipped (feature 044
+   * Revision 1); changed only through the `tutorial` action.
+   */
+  tutorialToursDone: TutorialTour[]
+  /**
    * `player_states.version`: +1 for every change the server makes to this state. The client
    * applies a state only when its version is higher than the last one it applied.
    */
@@ -224,6 +235,7 @@ export type PlayerAction =
   | { type: "dismantleItem"; itemId: ItemId }
   | { type: "enhanceItem"; itemId: ItemId }
   | { type: "resetItemOptions"; itemId: ItemId }
+  | { type: "tutorial"; event: TutorialEvent }
 
 export type ActionResultDto =
   | { kind: "ok" }

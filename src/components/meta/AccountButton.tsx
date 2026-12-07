@@ -28,6 +28,7 @@ export const AccountButton = defineComponent({
         onClick={() => openAccountView()}
         aria-label="Account"
         data-testid="account-button"
+        data-tutorial-block="account"
         data-status={status.value}
       >
         <span class={labelStyle}>{label.value}</span>

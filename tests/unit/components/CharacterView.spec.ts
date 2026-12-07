@@ -255,3 +255,18 @@ describe("CharacterView materials tab", () => {
     expect(document.body.querySelector('[data-testid="material-tooltip"]')).toBeNull()
   })
 })
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a)
+describe("CharacterView tutorial markers", () => {
+  it("has each target exactly once", async () => {
+    mountedWrapper = mount(CharacterView)
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="characterPower"]'),
+      "characterPower"
+    ).toHaveLength(1)
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="characterInventory"]'),
+      "characterInventory"
+    ).toHaveLength(1)
+  })
+})

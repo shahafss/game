@@ -53,6 +53,10 @@ export const buildPlayerStateDto = (overrides: PlayerStateOverrides = {}): Playe
     heroEquipment: {},
     activeRunRef: null,
     hasProgress: false,
+    // Feature 044: specs that do not test the tutorial see an account that has finished it.
+    tutorialStep: "finished",
+    // Revision 1: both side tours done, so existing tests never see them; research R28.
+    tutorialToursDone: ["skills", "blacksmith"],
     version: ++lastBuiltVersion,
     ...rest,
   }

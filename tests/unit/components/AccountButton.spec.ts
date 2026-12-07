@@ -90,3 +90,13 @@ describe("AccountButton", () => {
     expect(authMock.openAccountView).toHaveBeenCalledTimes(1)
   })
 })
+
+// Feature 044 T010 (research R6): the button floats over the hero carousel and stays blocked.
+describe("AccountButton tutorial block", () => {
+  it("carries data-tutorial-block", () => {
+    const wrapper = mountButton()
+    expect(
+      wrapper.get('[data-testid="account-button"]').attributes("data-tutorial-block")
+    ).toBeDefined()
+  })
+})

@@ -209,7 +209,7 @@ export const EnhanceAnvil = defineComponent({
 
       return (
         <>
-          <aside class={anvilStyle} data-testid="enhance-anvil">
+          <aside class={anvilStyle} data-testid="enhance-anvil" data-tutorial-target="blacksmithAnvil">
             <div class={panelHeaderStyle}>
               <span>Anvil</span>
             </div>

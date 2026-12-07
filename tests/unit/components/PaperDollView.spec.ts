@@ -678,3 +678,15 @@ describe("PaperDollView slot picker jewelry glow", () => {
     expect(pickerRowClasses()[0]).not.toContain(glowClass)
   })
 })
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a)
+describe("PaperDollView tutorial markers", () => {
+  it("has each target exactly once", async () => {
+    seedPlayerState()
+    mountedWrapper = mount(PaperDollView)
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="characterSlots"]'),
+      "characterSlots"
+    ).toHaveLength(1)
+  })
+})

@@ -15,9 +15,22 @@ vi.mock("@/api/admin", () => ({
   getAdminHistory: vi.fn(),
 }))
 
+// Feature 044 T014: "Replay tutorial" sends a tutorial action.
+const sendActionMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn() }))
+vi.mock("@/api/client", () => ({
+  apiRequest: vi.fn(async () => ({ ok: false, error: { kind: "unreachable" } })),
+}))
+
 import * as adminApi from "@/api/admin"
 import { AccountView } from "@/components/meta/AccountView"
 import { resetAdmin, useAdmin } from "@/composables/useAdmin"
+import { applyServerState, clearState } from "@/composables/useGameState"
+import { useRunSession } from "@/composables/useRunSession"
+import { beginLobbyVisit, endLobbyVisit, useTutorial } from "@/composables/useTutorial"
+import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
+import type { PlayerStateOverrides } from "../../helpers/playerStateFixture"
+import type { TutorialStep } from "@/types/tutorial"
 
 const GUEST_NOTICE =
   "Your progress is saved to your account. Until you add an email, it can only be used on this device."
@@ -1009,7 +1022,11 @@ describe("AccountView sign-out (US8)", () => {
     const actionIds = wrapper
       .findAll("button")
       .map((button) => button.attributes("data-testid") ?? "")
-      .filter((id) => id.startsWith("account-") && id !== "account-close")
+      // The replay button (feature 044) shows in a DEV build at every step and is not a sign-in action.
+      .filter(
+        (id) =>
+          id.startsWith("account-") && id !== "account-close" && id !== "account-replay-tutorial"
+      )
     expect([...actionIds].sort()).toEqual(["account-delete", "account-signin", "account-upgrade"])
   })
 
@@ -1286,5 +1303,182 @@ describe("AccountView admin entry", () => {
     expect(authMock.closeAccountView).toHaveBeenCalledTimes(1)
     expect(authMock.accountViewOpen.value).toBe(false)
     expect(useAdmin().adminViewOpen.value).toBe(true)
+  })
+})
+
+// Feature 044 T014 (research R13; contracts/tutorial-ui.md U7; FR-032, FR-033, FR-044)
+describe("AccountView replay tutorial", () => {
+  const REPLAY = '[data-testid="account-replay-tutorial"]'
+
+  const applyStep = (step: TutorialStep, overrides: PlayerStateOverrides = {}): void => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: step, ...overrides }))
+  }
+
+  beforeEach(() => {
+    sendActionMock.mockReset()
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+  })
+
+  afterEach(async () => {
+    clearState()
+    vi.unstubAllEnvs()
+    await flushPromises()
+  })
+
+  it("shows the button at finished", () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    expect(mountView().find(REPLAY).exists()).toBe(true)
+    expect(mountedWrapper?.get(REPLAY).text()).toBe("Replay tutorial")
+  })
+
+  it.each(["notStarted", "tourDone", "battleStarted"] as const)(
+    "hides the button at %s when not a DEV build",
+    (step) => {
+      vi.stubEnv("DEV", false)
+      applyStep(step)
+      expect(mountView().find(REPLAY).exists()).toBe(false)
+    }
+  )
+
+  it.each(["notStarted", "tourDone", "battleStarted", "finished"] as const)(
+    "shows the button at %s in a DEV build",
+    (step) => {
+      vi.stubEnv("DEV", true)
+      applyStep(step)
+      expect(mountView().find(REPLAY).exists()).toBe(true)
+    }
+  )
+
+  it("sends one restart; on success the account view closes, Battle shows and the tour starts", async () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    useRunSession().setActiveTab("character")
+    authMock.accountViewOpen.value = true
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({ tutorialStep: "notStarted" }),
+        result: { kind: "ok" },
+      },
+    })
+    const wrapper = mountView()
+
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toEqual({ type: "tutorial", event: "restart" })
+    expect(authMock.closeAccountView).toHaveBeenCalled()
+    expect(useRunSession().activeTab.value).toBe("battle")
+    expect(useTutorial().shown.value).toBe(true)
+    expect(useTutorial().line.value?.id).toBe("welcome-1")
+  })
+
+  it("keeps the screen open, shows the message and starts nothing when the request fails", async () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    sendActionMock.mockResolvedValue({
+      ok: false,
+      error: { kind: "api", status: 500, body: { code: "INTERNAL", message: "raw" } },
+    })
+    const wrapper = mountView()
+
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+
+    expect(authMock.closeAccountView).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="account-view"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="account-replay-notice"]').attributes("role")).toBe("alert")
+    expect(wrapper.get('[data-testid="account-replay-notice"]').text().length).toBeGreaterThan(0)
+    expect(useTutorial().phase.value).toBe("none")
+  })
+
+  it("is disabled while the request is on its way", async () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    let answer: (value: unknown) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    const wrapper = mountView()
+
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+    expect(wrapper.get(REPLAY).attributes("disabled")).toBeDefined()
+
+    // Let the request end, so the shared flag is clear for the next test.
+    answer({
+      ok: false,
+      error: { kind: "api", status: 500, body: { code: "INTERNAL", message: "raw" } },
+    })
+    await flushPromises()
+    expect(useTutorial().replaying.value).toBe(false)
+  })
+
+  // Revision 1, T028 (contracts/tutorial-ui.md U7a, FR-065): Replay makes the side tours due again.
+  it("clears the local tour state on success, so a tour finished on this device is due again", async () => {
+    vi.stubEnv("DEV", false)
+    const point = {
+      heroProgression: { warrior: { xp: 0, level: 2, passivePoints: 1, highestClearedStage: 0 } },
+      selectedHeroId: "warrior",
+    }
+    const refusal = {
+      ok: false,
+      error: { kind: "api", status: 500, body: { code: "INTERNAL", message: "raw" } },
+    }
+    sendActionMock.mockImplementation(async (_requestId: string, action: { event?: string }) =>
+      action.event === "restart"
+        ? {
+            ok: true,
+            data: {
+              state: buildPlayerStateDto({
+                ...point,
+                tutorialStep: "notStarted",
+                tutorialToursDone: [],
+              }),
+              result: { kind: "ok" },
+            },
+          }
+        : refusal
+    )
+    applyStep("finished", { ...point, tutorialToursDone: [] })
+    // A lobby visit opens the Skills tour; it is skipped and its save is refused: done locally only.
+    beginLobbyVisit()
+    await flushPromises()
+    expect(useTutorial().phase.value).toBe("skillsTour")
+    useTutorial().confirmSkip()
+    await flushPromises()
+    expect(useTutorial().pendingTourSaves.value).toEqual(["skills"])
+    endLobbyVisit()
+    beginLobbyVisit()
+    await flushPromises()
+    expect(useTutorial().phase.value).toBe("none")
+    endLobbyVisit()
+
+    const wrapper = mountView()
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+    expect(useTutorial().pendingTourSaves.value).toEqual([])
+    // The replayed first tutorial is skipped; at the next visit the Skills tour is due again.
+    useTutorial().confirmSkip()
+    await flushPromises()
+    beginLobbyVisit()
+    await flushPromises()
+
+    expect(useTutorial().phase.value).toBe("skillsTour")
+    endLobbyVisit()
+  })
+
+  it("is disabled while the lobby is view-only", () => {
+    expect(useTutorial().replaying.value).toBe(false)
+    vi.stubEnv("DEV", false)
+    applyStep("finished", {
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    expect(mountView().get(REPLAY).attributes("disabled")).toBeDefined()
   })
 })

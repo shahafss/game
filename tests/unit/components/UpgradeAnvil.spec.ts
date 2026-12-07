@@ -809,3 +809,14 @@ describe("UpgradeAnvil notice (feature 032)", () => {
     expect(wrapper.find(noticeSelector).exists()).toBe(false)
   })
 })
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a): the fragment's <aside> carries the marker.
+describe("UpgradeAnvil tutorial marker", () => {
+  it("marks the upgrade-anvil aside once, and nothing else", () => {
+    const wrapper = mountWithSelectedSword()
+
+    const marked = wrapper.findAll('[data-tutorial-target="blacksmithAnvil"]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].attributes("data-testid")).toBe("upgrade-anvil")
+  })
+})

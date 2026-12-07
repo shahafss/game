@@ -18,10 +18,25 @@ const TOKENS_KEY = "gem-survivor.tokens.v1"
 const PENDING_LOGOUT_KEY = "gem-survivor.pending-logout.v1"
 const DEVICE_KEY = "gem-survivor.device.v1"
 const ACTIVE_RUN_KEY = "gem-survivor.active-run.v1"
+/**
+ * DEV-only device switch (feature 044): "1" keeps the new-player tutorial off. The E2E suite seeds
+ * it (`cypress/support/server.ts` repeats the key, as Cypress cannot import this file).
+ */
+export const DEV_TUTORIAL_OFF_KEY = "gem-survivor.dev.tutorial-off"
 // Left by versions before feature 007. The save is never parsed or sent anywhere (FR-027): its
 // presence only triggers the fresh-start notice. Nothing reads the hero key anymore.
 const LEGACY_SAVE_KEY = "gem-survivor.save.v1"
 const LEGACY_HERO_KEY = "gem-survivor.hero"
+
+/** True in a DEV build when the device switch is set; always false in production. */
+export const isDevTutorialOff = (): boolean => {
+  if (!import.meta.env.DEV) return false
+  try {
+    return window.localStorage.getItem(DEV_TUTORIAL_OFF_KEY) === "1"
+  } catch {
+    return false
+  }
+}
 
 const hasLocalStorage = (): boolean => {
   try {

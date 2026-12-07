@@ -1,0 +1,2 @@
+ALTER TABLE "player_states" ADD COLUMN "tutorial_tours_done" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "player_states" ADD CONSTRAINT "player_states_tutorial_tours_done_check" CHECK (jsonb_typeof("player_states"."tutorial_tours_done") = 'array' AND "player_states"."tutorial_tours_done" <@ '["skills","blacksmith"]'::jsonb);

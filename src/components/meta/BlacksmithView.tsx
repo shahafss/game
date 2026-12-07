@@ -184,6 +184,7 @@ export const BlacksmithView = defineComponent({
               role="tablist"
               aria-label="Blacksmith mode"
               data-testid="blacksmith-mode-switch"
+              data-tutorial-target="blacksmithModes"
             >
               <button
                 type="button"
@@ -208,7 +209,7 @@ export const BlacksmithView = defineComponent({
             </div>
 
             <section class={bodyStyle}>
-              <div class={inventoryColumnStyle}>
+              <div class={inventoryColumnStyle} data-tutorial-target="blacksmithInventory">
                 <div class={panelHeaderStyle}>
                   <span>Inventory</span>
                   <span class={mutedStyle}>{gameState.state.inventory.length} items</span>

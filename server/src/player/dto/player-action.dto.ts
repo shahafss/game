@@ -75,6 +75,13 @@ export class ResetItemOptionsActionDto {
   @LowerCaseId() @IsUUID() itemId!: string
 }
 
+// Feature 044 (contracts/server-api.md S2): whether the event is one the tutorial knows is the
+// service's call (`INVALID_ACTION`).
+export class TutorialActionDto {
+  @Equals("tutorial") type!: "tutorial"
+  @IsString() @MaxLength(MAX_ID_LENGTH) event!: string
+}
+
 // What an action of an unknown (or missing) type is parsed as: it only fails on its type.
 export class UnknownActionDto {
   @IsIn([]) type!: string
@@ -91,6 +98,7 @@ export type PlayerActionDto =
   | DismantleItemActionDto
   | EnhanceItemActionDto
   | ResetItemOptionsActionDto
+  | TutorialActionDto
 
 const ACTION_SUBTYPES = [
   { value: EquipActionDto, name: "equip" },
@@ -103,6 +111,7 @@ const ACTION_SUBTYPES = [
   { value: DismantleItemActionDto, name: "dismantleItem" },
   { value: EnhanceItemActionDto, name: "enhanceItem" },
   { value: ResetItemOptionsActionDto, name: "resetItemOptions" },
+  { value: TutorialActionDto, name: "tutorial" },
 ]
 
 export class PlayerActionRequestDto {

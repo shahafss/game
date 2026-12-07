@@ -2357,6 +2357,10 @@ describe("useAuth game state on account change", () => {
       heroEquipment: {},
       activeRunRef: null,
       hasProgress: gold > 0,
+      // Feature 044: a finished tutorial keeps it out of these account-change tests.
+      tutorialStep: "finished",
+      // Revision 1: both side tours done, so these account-change tests never see them; research R28.
+      tutorialToursDone: ["skills", "blacksmith"],
       version: 1,
     },
   })

@@ -8,6 +8,10 @@ import { GUEST_LEAVE_WARNING, GUEST_NOTICE } from "@/data/authMessages"
 import { PASSWORD_MAX_LENGTH } from "@/data/authValidation"
 import { useAdmin } from "@/composables/useAdmin"
 import { useAuth } from "@/composables/useAuth"
+import { useGameState } from "@/composables/useGameState"
+import { usePlayerActions } from "@/composables/usePlayerActions"
+import { useTutorial } from "@/composables/useTutorial"
+import { TUTORIAL_LABELS } from "@/data/tutorial.config"
 import { inputStyle, labelStyle } from "@/components/meta/authFormStyles"
 import {
   colors,
@@ -265,6 +269,17 @@ export const AccountView = defineComponent({
       if (succeeded) closeDeleteDialog()
     }
 
+    // "Replay tutorial" (feature 044, FR-032, FR-033): once the tutorial is finished, and at every
+    // step in a DEV build. Disabled while its request is on its way and while the lobby is view-only.
+    const game = useGameState()
+    const tutorial = useTutorial()
+    const playerActions = usePlayerActions()
+    const showReplay = computed(() => game.state.tutorialStep === "finished" || import.meta.env.DEV)
+    const replayNotice = computed(() => playerActions.noticeFor("tutorial"))
+    const handleReplay = (): void => {
+      void tutorial.replay()
+    }
+
     const statusLabel = computed(() => {
       if (status.value === "guest") return "Guest"
       if (status.value === "unknown") return "Signed in"
@@ -391,6 +406,22 @@ export const AccountView = defineComponent({
             >
               {leavesGuest.value ? "Sign in to another account" : "Sign in"}
             </button>
+          )}
+          {showReplay.value && (
+            <button
+              type="button"
+              class={closeButtonStyle}
+              disabled={tutorial.replaying.value || game.runElsewhere.value}
+              onClick={handleReplay}
+              data-testid="account-replay-tutorial"
+            >
+              {TUTORIAL_LABELS.replay}
+            </button>
+          )}
+          {showReplay.value && replayNotice.value !== null && (
+            <p class={noticeStyle} role="alert" data-testid="account-replay-notice">
+              {replayNotice.value}
+            </p>
           )}
           {(status.value === "guest" || status.value === "email" || status.value === "unknown") && (
             <button
