@@ -340,6 +340,60 @@ describe("player-state schema invariants (feature 007)", () => {
       )
     })
 
+    // Feature 044 T002 (contracts/server-api.md S4): the tutorial step column and its check.
+    it("defaults tutorial_step to notStarted, keeps it not null and rejects an unknown value", async () => {
+      const accountId = await insertGuest()
+      await insertState(accountId)
+      const result = await testDb.db.execute(sql`SELECT tutorial_step FROM player_states`)
+      expect((result.rows[0] as { tutorial_step: string }).tutorial_step).toBe("notStarted")
+      await expectViolation(
+        testDb.db.execute(sql`UPDATE player_states SET tutorial_step = NULL`),
+        NOT_NULL_VIOLATION
+      )
+      await expectViolation(
+        testDb.db.execute(sql`UPDATE player_states SET tutorial_step = 'halfway'`),
+        CHECK_VIOLATION
+      )
+      for (const step of ["notStarted", "tourDone", "battleStarted", "finished"]) {
+        await testDb.db.execute(sql`UPDATE player_states SET tutorial_step = ${step}`)
+      }
+      const check = await testDb.db.execute(
+        sql`SELECT conname FROM pg_constraint WHERE conname = 'player_states_tutorial_step_check'`
+      )
+      expect(check.rows).toHaveLength(1)
+    })
+
+    // Feature 044 Revision 1, T022 (contracts/server-api.md S6): the done side tours column and
+    // its check.
+    it("defaults tutorial_tours_done to [], keeps it not null and accepts only a list of known tours", async () => {
+      const accountId = await insertGuest()
+      await insertState(accountId)
+      const result = await testDb.db.execute(sql`SELECT tutorial_tours_done FROM player_states`)
+      expect((result.rows[0] as { tutorial_tours_done: unknown }).tutorial_tours_done).toEqual([])
+      await expectViolation(
+        testDb.db.execute(sql`UPDATE player_states SET tutorial_tours_done = NULL`),
+        NOT_NULL_VIOLATION
+      )
+      for (const value of ["{}", '["shop"]', '"skills"']) {
+        await expectViolation(
+          testDb.db.execute(sql`UPDATE player_states SET tutorial_tours_done = ${value}::jsonb`),
+          CHECK_VIOLATION
+        )
+      }
+      await testDb.db.execute(
+        sql`UPDATE player_states SET tutorial_tours_done = '["skills","blacksmith"]'::jsonb`
+      )
+      const stored = await testDb.db.execute(sql`SELECT tutorial_tours_done FROM player_states`)
+      expect((stored.rows[0] as { tutorial_tours_done: unknown }).tutorial_tours_done).toEqual([
+        "skills",
+        "blacksmith",
+      ])
+      const check = await testDb.db.execute(
+        sql`SELECT conname FROM pg_constraint WHERE conname = 'player_states_tutorial_tours_done_check'`
+      )
+      expect(check.rows).toHaveLength(1)
+    })
+
     it("allows a null progressed_at and has no timestamp default for updated_at", async () => {
       const accountId = await insertGuest()
       await insertState(accountId)

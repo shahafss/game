@@ -79,7 +79,7 @@ export const CharacterStatsPanel = defineComponent({
       const view = combatView.value
 
       return (
-        <div class={panelStyle}>
+        <div class={panelStyle} data-tutorial-target="characterStats">
           <div class={titleRowStyle}>
             <h3 class={titleStyle}>Character Stats</h3>
             <span class={heroBadgeStyle(accentColor)}>{heroName}</span>

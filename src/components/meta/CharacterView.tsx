@@ -25,7 +25,7 @@ const SummaryStatsBar = defineComponent({
     const { stats } = useCharacterStats()
 
     return () => (
-      <div class={summaryBarStyle}>
+      <div class={summaryBarStyle} data-tutorial-target="characterPower">
         <div class={summaryStatStyle}>
           <span class={summaryIconStyle}>⚔</span>
           <span class={summaryLabelStyle}>ATK</span>
@@ -114,7 +114,7 @@ export const CharacterView = defineComponent({
           <PlayerActionNotice scope="equipment" />
 
           {/* ── Inventory ── */}
-          <section class={sectionStyle}>
+          <section class={sectionStyle} data-tutorial-target="characterInventory">
             <h3 class={sectionLabelStyle}>My Equipment</h3>
             <InventoryGrid
               selectedItemId={selectedItemId.value}

@@ -1,6 +1,7 @@
 import { defineComponent, onMounted, onUnmounted, ref } from "vue"
 import { css } from "@emotion/css"
 import { deleteLegacySave, hasLegacySave } from "@/composables/usePersistence"
+import { useTutorial } from "@/composables/useTutorial"
 import { FRESH_START_TEXTS } from "@/data/playerMessages"
 import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/tokens"
 
@@ -13,19 +14,30 @@ import { colors, fontSize, radius, spacing, transition, zIndex } from "@/styles/
 export const FreshStartNotice = defineComponent({
   name: "FreshStartNotice",
   setup() {
+    const { setFreshStartOpen } = useTutorial()
     const visible = ref(false)
     let unmounted = false
 
+    // Feature 044 (research R9): the new-player guide waits for this notice. The check below is
+    // asynchronous, so the notice reports "open" from setup until it knows, then the real answer.
+    setFreshStartOpen(true)
+
     onMounted(async () => {
       const found = await hasLegacySave()
-      if (!unmounted) visible.value = found
+      if (unmounted) return
+      visible.value = found
+      setFreshStartOpen(found)
     })
     onUnmounted(() => {
       unmounted = true
+      // Always false here: an account change does not reset the flag, so a stale true would hide
+      // the guide for the next account.
+      setFreshStartOpen(false)
     })
 
     const handleDismiss = (): void => {
       visible.value = false
+      setFreshStartOpen(false)
       void deleteLegacySave()
     }
 

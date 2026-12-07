@@ -4,7 +4,10 @@ import type { VueWrapper } from "@vue/test-utils"
 import { Preferences } from "@capacitor/preferences"
 import { FreshStartNotice } from "@/components/meta/FreshStartNotice"
 import { FRESH_START_TEXTS } from "@/data/playerMessages"
+import { applyServerState, clearState } from "@/composables/useGameState"
+import { useTutorial } from "@/composables/useTutorial"
 import { zIndex } from "@/styles/tokens"
+import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
 import { layerOf } from "../../helpers/layerOf"
 
 // Feature 007 T049 (Story 6, FR-027): the one-time notice for a device with an old local save.
@@ -17,6 +20,7 @@ let mountedWrapper: VueWrapper | null = null
 afterEach(() => {
   mountedWrapper?.unmount()
   mountedWrapper = null
+  clearState()
 })
 
 const mountNotice = async () => {
@@ -89,5 +93,60 @@ describe("FreshStartNotice", () => {
     await mountNotice()
 
     expect(await getRaw(SAVE_KEY)).toBe("legacy-content")
+  })
+})
+
+// Feature 044 T012 (research R9): the guide never shows for a moment before this notice, and the
+// flag is always cleared when the notice goes away.
+describe("FreshStartNotice and the tutorial guide", () => {
+  const applyNewAccount = (): void => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: "notStarted" }))
+  }
+
+  it("keeps the guide away while the check runs and while the notice shows, then lets it in", async () => {
+    await Preferences.set({ key: SAVE_KEY, value: "{}" })
+    applyNewAccount()
+    expect(useTutorial().shown.value).toBe(true)
+
+    mountedWrapper = mount(FreshStartNotice)
+    // The check has not resolved yet
+    expect(useTutorial().shown.value).toBe(false)
+
+    await flushPromises()
+    expect(mountedWrapper.find('[data-testid="fresh-start-notice"]').exists()).toBe(true)
+    expect(useTutorial().shown.value).toBe(false)
+
+    await mountedWrapper.get('[data-testid="fresh-start-dismiss"]').trigger("click")
+    await flushPromises()
+    expect(useTutorial().shown.value).toBe(true)
+  })
+
+  it("lets the guide in once the check finds nothing", async () => {
+    applyNewAccount()
+    mountedWrapper = mount(FreshStartNotice)
+    expect(useTutorial().shown.value).toBe(false)
+
+    await flushPromises()
+
+    expect(useTutorial().shown.value).toBe(true)
+  })
+
+  it("clears the flag when the notice unmounts, also while it was open or checking", async () => {
+    await Preferences.set({ key: SAVE_KEY, value: "{}" })
+    applyNewAccount()
+    mountedWrapper = mount(FreshStartNotice)
+    await flushPromises()
+    expect(useTutorial().shown.value).toBe(false)
+
+    mountedWrapper.unmount()
+    mountedWrapper = null
+    expect(useTutorial().shown.value).toBe(true)
+
+    // Unmounted before the check resolved
+    mountedWrapper = mount(FreshStartNotice)
+    mountedWrapper.unmount()
+    mountedWrapper = null
+    await flushPromises()
+    expect(useTutorial().shown.value).toBe(true)
   })
 })

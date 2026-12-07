@@ -126,6 +126,7 @@ The Cypress suite runs against a real server (the client needs `VITE_API_BASE_UR
 
 1. Build and start the server with `NODE_ENV=development DEV_TOOLS=1 RATE_LIMIT_PROFILE=test STARTER_WEAPONS=0` and a Postgres `DATABASE_URL` (for example `npm --prefix server run build`, then `node dist/main.js` from `server/`).
 2. `npm run test:e2e:ci` starts the Vite dev server and runs Cypress headless. The tests only create new accounts; they never reuse one.
+3. The Cypress support file seeds `gem-survivor.dev.tutorial-off` in the browser's storage so specs run without the new-player tutorial; `cy.showTutorial()` (called before the first `cy.visit`) opts a spec in, as `cypress/e2e/tutorial.cy.ts` does (the spec must not import values from `cypress/support/server`).
 
 CI does the same in the `e2e` job with a Postgres service container. The job runs as 4 parallel shards (`e2e (1/4)` … `e2e (4/4)`), each with its own server and database; [cypress-split](https://github.com/bahmutov/cypress-split) gives each shard its share of the spec files through `SPLIT` / `SPLIT_INDEX`. Locally, without those variables, every spec runs. To run one shard locally: `SPLIT=4 SPLIT_INDEX=0 npm run test:e2e:ci`.
 

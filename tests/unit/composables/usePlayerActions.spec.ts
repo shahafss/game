@@ -4,7 +4,7 @@ import { flushPromises } from "@vue/test-utils"
 import type { ApiResult } from "@/api/client"
 import { clearState, useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
-import { usePlayerActions } from "@/composables/usePlayerActions"
+import { sendTutorialEvent, usePlayerActions } from "@/composables/usePlayerActions"
 import { xpForLevel } from "@/data/heroes.config"
 import { playerMessageFor, wrongClassMessage } from "@/data/playerMessages"
 import { toItemId, toStageId } from "@/types/ids"
@@ -1579,5 +1579,98 @@ describe("a run on another device", () => {
     expect(actions.noticeFor("hero")).toBe(text)
     expect(useGameState().state.selectedHeroId).toBe("warrior")
     expect(getPlayerStateMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ─── Tutorial event (feature 044 T003, research R5) ──────────────────────────
+
+describe("sendTutorialEvent", () => {
+  it("posts a tour event once and applies the answer's done tours (Revision 1)", async () => {
+    seedPlayerState({ tutorialToursDone: [] })
+    sendActionMock.mockResolvedValue(
+      success(buildPlayerStateDto({ tutorialToursDone: ["skills"] }))
+    )
+
+    const outcome = await sendTutorialEvent("skillsTourDone")
+
+    expect(outcome.ok).toBe(true)
+    expect(calls()).toEqual([
+      { requestId: "request-1", action: { type: "tutorial", event: "skillsTourDone" } },
+    ])
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills"])
+  })
+
+  it("posts the event once with a request id and applies the answer's state", async () => {
+    seedPlayerState({ tutorialStep: "tourDone" })
+    sendActionMock.mockResolvedValue(success(buildPlayerStateDto({ tutorialStep: "finished" })))
+
+    const outcome = await sendTutorialEvent("finish")
+
+    expect(outcome.ok).toBe(true)
+    expect(calls()).toEqual([
+      { requestId: "request-1", action: { type: "tutorial", event: "finish" } },
+    ])
+    expect(useGameState().state.tutorialStep).toBe("finished")
+  })
+
+  it("is also handed out by usePlayerActions()", async () => {
+    seedPlayerState({ tutorialStep: "notStarted" })
+    sendActionMock.mockResolvedValue(success(buildPlayerStateDto({ tutorialStep: "tourDone" })))
+
+    await usePlayerActions().sendTutorialEvent("tourDone")
+
+    expect(calls()[0].action).toEqual({ type: "tutorial", event: "tourDone" })
+  })
+
+  it("retries once after a network error with the same request id", async () => {
+    seedPlayerState({ tutorialStep: "notStarted" })
+    sendActionMock
+      .mockResolvedValueOnce(unreachable())
+      .mockResolvedValueOnce(success(buildPlayerStateDto({ tutorialStep: "tourDone" })))
+
+    const outcome = await sendTutorialEvent("tourDone")
+
+    expect(outcome.ok).toBe(true)
+    expect(calls().map((call) => call.requestId)).toEqual(["request-1", "request-1"])
+  })
+
+  it("is refused locally while the lobby is view-only, and sends nothing", async () => {
+    seedPlayerState({
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+
+    const outcome = await sendTutorialEvent("finish")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "run-elsewhere" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("is refused locally while offline, and sends nothing", async () => {
+    seedPlayerState({})
+    useConnection().reportResult({ ok: false, error: { kind: "unreachable" } })
+
+    const outcome = await sendTutorialEvent("finish")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "offline" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("is refused locally before the state is loaded, and sends nothing", async () => {
+    clearState()
+
+    const outcome = await sendTutorialEvent("finish")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "not-ready" })
+    expect(sendActionMock).not.toHaveBeenCalled()
+  })
+
+  it("sets the tutorial notice when the server refuses", async () => {
+    seedPlayerState({})
+    sendActionMock.mockResolvedValue(refused(400, "INVALID_ACTION"))
+
+    const outcome = await sendTutorialEvent("restart")
+
+    expect(outcome).toMatchObject({ ok: false, kind: "refused" })
+    expect(usePlayerActions().noticeFor("tutorial")).toBe(playerMessageFor("INVALID_ACTION"))
   })
 })

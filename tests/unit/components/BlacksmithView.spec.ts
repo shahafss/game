@@ -1012,3 +1012,19 @@ describe("BlacksmithView banner texts", () => {
     expect(mountedWrapper.text()).toContain("Sword of Dexterity ascended to +6.")
   })
 })
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a)
+describe("BlacksmithView tutorial markers", () => {
+  it("has each target exactly once", async () => {
+    seedPlayerState()
+    mountedWrapper = mount(BlacksmithView)
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="blacksmithModes"]'),
+      "blacksmithModes"
+    ).toHaveLength(1)
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="blacksmithInventory"]'),
+      "blacksmithInventory"
+    ).toHaveLength(1)
+  })
+})

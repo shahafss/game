@@ -166,6 +166,10 @@ describe("GET /player/state and POST /player/actions", () => {
         heroEquipment: {},
         activeRunRef: null,
         hasProgress: false,
+        // feature 044 adds the tutorial step/action: a new account has not started the tutorial.
+        tutorialStep: "notStarted",
+        // Revision 1 (feature 044) adds the done side tours: a new account has done none.
+        tutorialToursDone: [],
         version: 0,
       })
     })

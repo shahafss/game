@@ -22,9 +22,11 @@ import type { RunEffects } from "@/types/character"
 import type { StageId } from "@/types/ids"
 import type { MaterialCounts } from "@/types/material"
 import { MATERIAL_IDS } from "@/data/materials.config"
+import { TUTORIAL_STEPS, TUTORIAL_TOURS } from "@/data/tutorial.rules"
 import type { EquipSlot, ItemOption, ItemSource, Rarity, WeaponType } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
 import type { BestStageTimes, Difficulty } from "@/types/stages"
+import type { TutorialStep, TutorialTour } from "@/types/tutorial"
 
 // Timestamps have no database default: services write every value from CLOCK (data-model.md).
 
@@ -178,6 +180,16 @@ export const playerStates = pgTable(
       .$type<Record<string, HeroProgressionRow>>()
       .notNull(),
     skillTree: jsonb("skill_tree").$type<Record<string, Record<string, number>>>().notNull(),
+    /**
+     * How far the new-player tutorial got (feature 044). Changed only by the `tutorial` action and
+     * by a run start at `tourDone`.
+     */
+    tutorialStep: text("tutorial_step").$type<TutorialStep>().notNull().default("notStarted"),
+    /**
+     * The side tours this account has finished or skipped, in `TUTORIAL_TOURS` order without
+     * duplicates (feature 044 Revision 1). Changed only by the `tutorial` action.
+     */
+    tutorialToursDone: jsonb("tutorial_tours_done").$type<TutorialTour[]>().notNull().default([]),
     /** Set by LedgerService on the first ledger entry other than account_created; never cleared. */
     progressedAt: timestamp("progressed_at", { withTimezone: true }),
     /**
@@ -193,6 +205,14 @@ export const playerStates = pgTable(
     check(
       "player_states_selected_difficulty_check",
       sql`${table.selectedDifficulty} IN ('normal','hard')`
+    ),
+    check(
+      "player_states_tutorial_step_check",
+      sql`${table.tutorialStep} IN (${sql.raw(TUTORIAL_STEPS.map((step) => `'${step}'`).join(","))})`
+    ),
+    check(
+      "player_states_tutorial_tours_done_check",
+      sql`jsonb_typeof(${table.tutorialToursDone}) = 'array' AND ${table.tutorialToursDone} <@ ${sql.raw(`'${JSON.stringify(TUTORIAL_TOURS)}'::jsonb`)}`
     ),
   ]
 )

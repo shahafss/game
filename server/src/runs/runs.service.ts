@@ -37,6 +37,7 @@ import {
 } from "@/data/materialDrops.rules"
 import { STAGES, getStageById, stageNumberOf } from "@/data/stages.config"
 import { markStageCompleted } from "@/data/stages.rules"
+import { tutorialStepAfterRunStart } from "@/data/tutorial.rules"
 import type {
   AbandonRunResponse,
   EndRunResponse,
@@ -505,10 +506,15 @@ export class RunsService {
       startedAt: now,
       lastActivityAt: now,
     })
-    // The lobby shows the run's stage and difficulty from now on.
+    // The lobby shows the run's stage and difficulty from now on. A run started from the
+    // tutorial's START BATTLE step marks the first battle as started (feature 044, contract S3).
     await tx
       .update(playerStates)
-      .set({ selectedStageId: stage.id, selectedDifficulty: body.difficulty })
+      .set({
+        selectedStageId: stage.id,
+        selectedDifficulty: body.difficulty,
+        tutorialStep: tutorialStepAfterRunStart(state.tutorialStep),
+      })
       .where(eq(playerStates.accountId, accountId))
     await this.playerState.bumpVersion(tx, accountId)
     return { runId, seed, loadout, materialFactor, xpFactor }

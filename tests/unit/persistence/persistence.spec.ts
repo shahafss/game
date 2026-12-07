@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest"
+import { afterEach, describe, it, expect, vi } from "vitest"
 import * as persistence from "@/composables/usePersistence"
 import { loadAuthRecord, updateAuthRecord } from "@/composables/usePersistence"
 import * as saveTypes from "@/types/save"
@@ -75,5 +75,37 @@ describe("what usePersistence still stores", () => {
     expect(window.localStorage.getItem("gem-survivor.auth.v1")).not.toBeNull()
     vi.mocked(Preferences.get).mockRejectedValueOnce(new Error("native error"))
     expect((await loadAuthRecord()).guestReminderSeen).toBe(true)
+  })
+})
+
+// ─── The DEV tutorial switch (feature 044 T003, research R12) ────────────────
+
+describe("isDevTutorialOff", () => {
+  afterEach(() => {
+    window.localStorage.removeItem(persistence.DEV_TUTORIAL_OFF_KEY)
+    vi.restoreAllMocks()
+  })
+
+  it("names the key the E2E seed writes", () => {
+    expect(persistence.DEV_TUTORIAL_OFF_KEY).toBe("gem-survivor.dev.tutorial-off")
+  })
+
+  it("is false with no key", () => {
+    expect(persistence.isDevTutorialOff()).toBe(false)
+  })
+
+  it("is true with 1 and false with 0", () => {
+    window.localStorage.setItem(persistence.DEV_TUTORIAL_OFF_KEY, "1")
+    expect(persistence.isDevTutorialOff()).toBe(true)
+    window.localStorage.setItem(persistence.DEV_TUTORIAL_OFF_KEY, "0")
+    expect(persistence.isDevTutorialOff()).toBe(false)
+  })
+
+  it("is false when reading the storage throws", () => {
+    window.localStorage.setItem(persistence.DEV_TUTORIAL_OFF_KEY, "1")
+    vi.spyOn(window.localStorage, "getItem").mockImplementation(() => {
+      throw new Error("blocked")
+    })
+    expect(persistence.isDevTutorialOff()).toBe(false)
   })
 })

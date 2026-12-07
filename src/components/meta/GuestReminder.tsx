@@ -3,6 +3,7 @@ import { css } from "@emotion/css"
 import { useAuth } from "@/composables/useAuth"
 import { useRunSession } from "@/composables/useRunSession"
 import { useRunSync } from "@/composables/useRunSync"
+import { useTutorial } from "@/composables/useTutorial"
 import { GUEST_NOTICE } from "@/data/authMessages"
 import { colors, fontSize, radius, shadow, spacing, transition, zIndex } from "@/styles/tokens"
 
@@ -19,6 +20,9 @@ export const GuestReminder = defineComponent({
       useAuth()
     const { inRun } = useRunSession()
     const { lastRunResult } = useRunSync()
+    // Feature 044: the new-player guide has the screen first (FR-029). `victoryHappened` is kept, so
+    // the reminder shows as soon as the tutorial ends.
+    const { active: tutorialActive } = useTutorial()
 
     // Set when a run is won; the reminder then shows as soon as the lobby is back.
     const victoryHappened = ref(false)
@@ -41,6 +45,7 @@ export const GuestReminder = defineComponent({
     return () => {
       const visible =
         victoryHappened.value &&
+        !tutorialActive.value &&
         !inRun.value &&
         status.value === "guest" &&
         hasProgress.value &&

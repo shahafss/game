@@ -417,3 +417,14 @@ describe("CharacterStatsPanel crit chance cap", () => {
     expect(textOf(wrapper, "stat-total-critDmg")).not.toContain("max")
   })
 })
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a)
+describe("CharacterStatsPanel tutorial markers", () => {
+  it("has each target exactly once", async () => {
+    mountedWrapper = mountPanel()
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="characterStats"]'),
+      "characterStats"
+    ).toHaveLength(1)
+  })
+})

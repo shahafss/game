@@ -22,6 +22,7 @@ import type { HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { BestStageTimes } from "@/types/stages"
+import type { TutorialEvent, TutorialStep, TutorialTour } from "@/types/tutorial"
 import { toItemId, toStageId } from "@/types/ids"
 import type { ItemId, StageId } from "@/types/ids"
 
@@ -58,6 +59,8 @@ const playerState: PlayerStateDto = {
   heroEquipment: { warrior: { weapon: sword.id } },
   activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
   hasProgress: true,
+  tutorialStep: "tourDone",
+  tutorialToursDone: ["skills"],
   version: 7,
 }
 
@@ -92,6 +95,18 @@ describe("PlayerStateDto", () => {
     expect(playerState.normalWonStages).toEqual([])
   })
 
+  it("has the tutorial step (feature 044)", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("tutorialStep").toEqualTypeOf<TutorialStep>()
+    expect(playerState.tutorialStep).toBe("tourDone")
+  })
+
+  it("has the done side tours (feature 044 Revision 1)", () => {
+    expectTypeOf<PlayerStateDto>()
+      .toHaveProperty("tutorialToursDone")
+      .toEqualTypeOf<TutorialTour[]>()
+    expect(playerState.tutorialToursDone).toEqual(["skills"])
+  })
+
   it("has activeRunRef and no activeRun (the client keeps its own activeRun snapshot)", () => {
     expectTypeOf<PlayerStateDto>().toHaveProperty("activeRunRef")
     expectTypeOf<PlayerStateDto>().not.toHaveProperty("activeRun")
@@ -99,7 +114,7 @@ describe("PlayerStateDto", () => {
 })
 
 describe("PlayerAction", () => {
-  it("is the union of the ten action types (feature 011 added enhanceItem in T007, resetItemOptions in T019)", () => {
+  it("is the union of the eleven action types (feature 011 added enhanceItem in T007, resetItemOptions in T019; feature 044 added tutorial)", () => {
     expectTypeOf<PlayerAction["type"]>().toEqualTypeOf<
       | "equip"
       | "unequip"
@@ -111,6 +126,7 @@ describe("PlayerAction", () => {
       | "dismantleItem"
       | "enhanceItem"
       | "resetItemOptions"
+      | "tutorial"
     >()
   })
 
@@ -126,8 +142,13 @@ describe("PlayerAction", () => {
       { type: "dismantleItem", itemId: sword.id },
       { type: "enhanceItem", itemId: sword.id },
       { type: "resetItemOptions", itemId: sword.id },
+      { type: "tutorial", event: "tourDone" },
     ]
-    expect(actions).toHaveLength(10)
+    expect(actions).toHaveLength(11)
+    // Feature 044: the tutorial action carries one of the three events, never a step.
+    expectTypeOf<
+      Extract<PlayerAction, { type: "tutorial" }>["event"]
+    >().toEqualTypeOf<TutorialEvent>()
     // Feature 008 widens the slot list from four to seven slots (Constitution III).
     expectTypeOf<Extract<PlayerAction, { type: "unequip" }>["slot"]>().toEqualTypeOf<
       "weapon" | "armor" | "helmet" | "gloves" | "boots" | "amulet" | "ring"

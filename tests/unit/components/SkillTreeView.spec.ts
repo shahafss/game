@@ -338,3 +338,18 @@ describe("formatPassiveEffect percent stats", () => {
     expect(formatPassiveEffect({ atk: 2, critChance: 0.01 })).toBe("+2 ATK  ·  +1% Crit")
   })
 })
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a)
+describe("SkillTreeView tutorial markers", () => {
+  it("has each target exactly once", async () => {
+    mountedWrapper = mountTree()
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="skillsPoints"]'),
+      "skillsPoints"
+    ).toHaveLength(1)
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="skillsTree"]'),
+      "skillsTree"
+    ).toHaveLength(1)
+  })
+})

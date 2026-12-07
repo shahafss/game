@@ -8,6 +8,8 @@ import type { HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { ActiveRunRefDto, PlayerStateDto } from "@/types/api"
 import type { BestStageTimes, Difficulty } from "@/types/stages"
+import type { TutorialStep, TutorialTour } from "@/types/tutorial"
+import { isTutorialStep, toursDoneFromDto, TUTORIAL_TOURS } from "@/data/tutorial.rules"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import { MATERIAL_IDS } from "@/data/materials.config"
 import { ITEM_CATALOG } from "@/data/items.catalog"
@@ -42,6 +44,10 @@ interface GameStateContainer {
   normalWonStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
+  /** How far the new-player tutorial got (feature 044); "finished" until the server says. */
+  tutorialStep: TutorialStep
+  /** Side tours already done (Revision 1); both until the server says, so none shows before the first load. */
+  tutorialToursDone: TutorialTour[]
   /** The in-memory copy of the current run's snapshot (the client's own, not the server's). */
   activeRun: MidRunSnapshot | null
   /** The server's active run for this account, with whether this device started it. */
@@ -93,6 +99,8 @@ const createBlankState = (): GameStateContainer => ({
   normalWonStages: [],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
+  tutorialStep: "finished",
+  tutorialToursDone: [...TUTORIAL_TOURS],
   activeRun: null,
   activeRunRef: null,
   hasProgress: false,
@@ -323,6 +331,18 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
     if (state.materials[material] !== count) state.materials[material] = count
   }
   state.hasProgress = dto.hasProgress
+  // A missing or unknown step (an older server) reads as finished: no tutorial (feature 044).
+  const tutorialStep = isTutorialStep(dto.tutorialStep) ? dto.tutorialStep : "finished"
+  if (state.tutorialStep !== tutorialStep) state.tutorialStep = tutorialStep
+  // Revision 1: a missing or malformed list reads as every tour done; an equal list is not rewritten.
+  const toursDone = toursDoneFromDto(dto.tutorialToursDone)
+  const currentTours = state.tutorialToursDone
+  if (
+    currentTours.length !== toursDone.length ||
+    currentTours.some((tour, index) => tour !== toursDone[index])
+  ) {
+    state.tutorialToursDone = toursDone
+  }
 
   serverSelections = {
     hero: dto.selectedHeroId,

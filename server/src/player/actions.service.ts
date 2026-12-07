@@ -26,6 +26,7 @@ import {
   isEnhanceable,
   rollItemOptions,
 } from "@/data/itemOptions.rules"
+import { applyTutorialEvent, applyTutorialToursEvent, isTutorialEvent } from "@/data/tutorial.rules"
 import { applyUpgradeRoll, dismantle } from "@/data/upgrade.rules"
 import type { ActionResultDto, PlayerActionResponse } from "@/types/api"
 import { toItemId } from "@/types/ids"
@@ -134,6 +135,8 @@ export class ActionsService {
         return this.enhanceItem(tx, state, requestId, action.itemId)
       case "resetItemOptions":
         return this.resetItemOptions(tx, state, requestId, action.itemId)
+      case "tutorial":
+        return this.tutorial(tx, state, action.event)
     }
   }
 
@@ -263,6 +266,23 @@ export class ActionsService {
     await tx
       .update(playerStates)
       .set({ selectedDifficulty: difficulty })
+      .where(eq(playerStates.accountId, state.accountId))
+    return { kind: "ok" }
+  }
+
+  // ── Tutorial ─────────────────────────────────────────────────────────────────────────────────
+
+  // Feature 044 (contracts/server-api.md S2, S2a): moves the tutorial step and the done side tours
+  // with the shared rules, in one update. Neither grants anything (FR-039), so there is no ledger
+  // entry; the version still rises by 1 like every successful action, also when nothing changes.
+  private async tutorial(tx: Database, state: StateRow, event: string): Promise<ActionResultDto> {
+    if (!isTutorialEvent(event)) return apiError(400, "INVALID_ACTION", "Unknown tutorial event.")
+    await tx
+      .update(playerStates)
+      .set({
+        tutorialStep: applyTutorialEvent(state.tutorialStep, event),
+        tutorialToursDone: applyTutorialToursEvent(state.tutorialToursDone, event),
+      })
       .where(eq(playerStates.accountId, state.accountId))
     return { kind: "ok" }
   }

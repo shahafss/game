@@ -14,6 +14,7 @@ import { toStageId } from "@/types/ids"
 import type { MidRunSnapshot } from "@/types/save"
 import { playerMessageFor } from "@/data/playerMessages"
 import { STAGES } from "@/data/stages.config"
+import { spacing } from "@/styles/tokens"
 import { spyOnBridge } from "../../helpers/bridgeHelpers"
 import type { StageId } from "@/types/ids"
 
@@ -651,5 +652,71 @@ describe("HomeView lobby stage card and picker", () => {
     await mountedWrapper.get('[data-testid="start-battle"]').trigger("click")
 
     expect(runSyncMock.startRun.mock.calls[0][0]).toMatchObject({ stageId: FIRST_STAGE_ID })
+  })
+})
+
+// Feature 044 T010 (contracts/tutorial-ui.md U4): the tutorial finds these three things by attribute.
+describe("HomeView tutorial targets", () => {
+  it.each([["heroes"], ["stage"], ["start"]])(
+    "carries %s exactly once, around the right thing",
+    (name) => {
+      mountedWrapper = mount(HomeView)
+      const found = mountedWrapper.findAll(`[data-tutorial-target="${name}"]`)
+      expect(found).toHaveLength(1)
+      if (name === "stage") expect(found[0].attributes("data-testid")).toBe("lobby-stage-card")
+      if (name === "start") {
+        expect(found[0].find('[data-testid="start-battle"]').exists()).toBe(true)
+      }
+    }
+  )
+})
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a): boxes the guide keeps clear of on the welcome lines.
+describe("HomeView tutorial markers", () => {
+  it("marks exactly the stage card container and the START wrapper to avoid", () => {
+    mountedWrapper = mount(HomeView)
+
+    const avoided = mountedWrapper.findAll("[data-tutorial-avoid]")
+    expect(avoided).toHaveLength(2)
+    expect(
+      avoided.filter(
+        (box) =>
+          box.find('[data-testid="lobby-stage-card"]').exists() ||
+          box.attributes("data-testid") === "lobby-stage-card"
+      )
+    ).toHaveLength(1)
+    expect(avoided.filter((box) => box.find('[data-testid="start-battle"]').exists())).toHaveLength(
+      1
+    )
+  })
+
+  it("lets the START wrapper hug its content: centred, not full width", () => {
+    mountedWrapper = mount(HomeView, { attachTo: document.body })
+
+    const wrap = mountedWrapper
+      .get('[data-testid="start-battle"]')
+      .element.closest("[data-tutorial-avoid]") as HTMLElement
+    const style = getComputedStyle(wrap)
+    expect(style.alignSelf).toBe("center")
+    expect(style.maxWidth).toBe("100%")
+    expect(style.width).not.toBe("100%")
+  })
+
+  it("pads the START wrapper evenly on all sides and keeps the vertical room with margins", () => {
+    mountedWrapper = mount(HomeView, { attachTo: document.body })
+
+    const wrap = mountedWrapper
+      .get('[data-testid="start-battle"]')
+      .element.closest("[data-tutorial-avoid]") as HTMLElement
+    const style = getComputedStyle(wrap)
+    // Computed values are in px (the root font size is 16 px).
+    const edge = `${parseFloat(spacing.xs) * 16}px`
+    expect(style.paddingTop).toBe(edge)
+    expect(style.paddingRight).toBe(edge)
+    expect(style.paddingBottom).toBe(edge)
+    expect(style.paddingLeft).toBe(edge)
+    expect(style.marginTop).toBe(edge)
+    expect(style.marginBottom).toBe(edge)
+    expect(style.boxSizing).toBe("border-box")
   })
 })

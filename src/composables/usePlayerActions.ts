@@ -24,6 +24,7 @@ import type { StageId, ItemId } from "@/types/ids"
 import type { ActionResultDto, ApiErrorCode, PlayerAction, PlayerActionResponse } from "@/types/api"
 import type { EquipSlot, Item } from "@/types/item"
 import type { Difficulty } from "@/types/stages"
+import type { TutorialEvent } from "@/types/tutorial"
 
 // Every lobby action is a server action (feature 007, research R7, contracts/client-state.md).
 // Equip, unequip and the three selections show their change at once and roll it back on a refusal.
@@ -31,7 +32,8 @@ import type { Difficulty } from "@/types/stages"
 // which a single network retry reuses, so the server never applies it twice.
 
 /** Where a refusal is shown: the screens that own the action read their own scope. */
-export type NoticeScope = "hero" | "stage" | "equipment" | "upgrade" | "enhancement" | "skills"
+export type NoticeScope =
+  "hero" | "stage" | "equipment" | "upgrade" | "enhancement" | "skills" | "tutorial"
 
 export type ActionFailure =
   /** the server said no (or the game knew it would) */
@@ -73,6 +75,7 @@ const ACTION_SCOPES: Record<PlayerAction["type"], NoticeScope> = {
   dismantleItem: "upgrade",
   enhanceItem: "enhancement",
   resetItemOptions: "enhancement",
+  tutorial: "tutorial",
 }
 
 // ─── Shared state (one per page, like useGameState) ──────────────────────────
@@ -326,6 +329,13 @@ const runAction = async (
   }
 }
 
+/**
+ * Sends a tutorial event (feature 044). Module-level, so `useTutorial` can call it outside a
+ * component; it follows every rule of `runAction` (view-only, offline, one request at a time).
+ */
+export const sendTutorialEvent = (event: TutorialEvent): Promise<ActionOutcome> =>
+  runAction({ type: "tutorial", event })
+
 // ─── Selections: last intent wins ────────────────────────────────────────────
 
 const currentSelection = (field: SelectionField): string => {
@@ -564,6 +574,7 @@ export const usePlayerActions = () => {
     dismantleItem,
     enhanceItem,
     resetItemOptions,
+    sendTutorialEvent,
   }
 }
 

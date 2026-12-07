@@ -89,10 +89,15 @@ let session: ApiSession | null = null
 let deviceKey: string | null = null
 const pendingStorage = new Map<string, string>()
 
+// Keeps the new-player tutorial off in every spec (feature 044). Same key as `DEV_TUTORIAL_OFF_KEY`
+// in src/composables/usePersistence.ts, which Cypress cannot bundle.
+const DEV_TUTORIAL_OFF_STORAGE_KEY = "gem-survivor.dev.tutorial-off"
+
 beforeEach(() => {
   session = null
   deviceKey = null
   pendingStorage.clear()
+  pendingStorage.set(DEV_TUTORIAL_OFF_STORAGE_KEY, "1")
 })
 
 // Seeds run on the page's own window before the app boots (writing after cy.visit races the
@@ -276,6 +281,10 @@ Cypress.Commands.add("seedDeviceKey", (explicitKey?: string) => {
   return cy.wrap(deviceKey, { log: false })
 })
 
+Cypress.Commands.add("showTutorial", () => {
+  pendingStorage.delete(DEV_TUTORIAL_OFF_STORAGE_KEY)
+})
+
 Cypress.Commands.add("playerState", (options?: ApiRequestOptions) =>
   call<PlayerStateDto>("GET", "/player/state", undefined, options)
 )
@@ -369,6 +378,12 @@ declare global {
       useSession<TSession extends ApiSession>(session: TSession): Chainable<TSession>
       /** Queues `gem-survivor.device.v1` (a fresh key unless one is given) and yields the key. */
       seedDeviceKey(deviceKey?: string): Chainable<string>
+      /**
+       * Lets the new-player tutorial show: takes back the seed that keeps it off. Call it before
+       * the test's first `cy.visit`; it does not touch a page that is already loaded. A spec that calls
+       * it must not import values from this file (Cypress would bundle a second copy with its own seed).
+       */
+      showTutorial(): Chainable<void>
       /** GET /player/state as the current session (or `options.session`). */
       playerState<TOptions extends ApiRequestOptions>(
         options?: TOptions

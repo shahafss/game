@@ -211,7 +211,7 @@ export const UpgradeAnvil = defineComponent({
 
       return (
         <>
-          <aside class={anvilStyle} data-testid="upgrade-anvil">
+          <aside class={anvilStyle} data-testid="upgrade-anvil" data-tutorial-target="blacksmithAnvil">
             <div class={panelHeaderStyle}>
               <span>Anvil</span>
               {item && (

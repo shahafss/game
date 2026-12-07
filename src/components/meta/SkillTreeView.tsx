@@ -196,7 +196,7 @@ export const SkillTreeView = defineComponent({
                 This hero gains 1 point per level. Spend it on ranks; a fork choice is final.
               </p>
             </div>
-            <div class={pointsBadgeStyle}>
+            <div class={pointsBadgeStyle} data-tutorial-target="skillsPoints">
               <span class={pointsIconStyle}>✦</span>
               <div>
                 <div class={pointsValueStyle} data-testid="hero-passive-points">
@@ -213,6 +213,7 @@ export const SkillTreeView = defineComponent({
               class={canvasStyle}
               style={{ width: `${svgW}px`, height: `${svgH}px` }}
               data-testid="skill-tree-canvas"
+              data-tutorial-target="skillsTree"
             >
               {/* SVG connector lines (rendered below nodes) */}
               <svg

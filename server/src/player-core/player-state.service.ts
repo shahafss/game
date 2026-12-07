@@ -133,6 +133,10 @@ export class PlayerStateService {
       normalWonStages: [],
       heroProgression: {},
       skillTree: {},
+      // Explicit for the same reason: the dev reset starts the tutorial again (feature 044).
+      tutorialStep: "notStarted",
+      // Explicit for the same reason: the dev reset clears the done side tours (feature 044 Revision 1).
+      tutorialToursDone: [],
       progressedAt: null,
       updatedAt: this.clock(),
     }
@@ -270,6 +274,8 @@ export class PlayerStateService {
           }
         : null,
       hasProgress: state.progressedAt !== null,
+      tutorialStep: state.tutorialStep,
+      tutorialToursDone: state.tutorialToursDone,
       version: Number(state.version),
     }
   }
