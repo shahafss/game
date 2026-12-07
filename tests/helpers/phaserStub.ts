@@ -1,6 +1,7 @@
 import { vi } from "vitest"
 import type { WeaponType } from "@/types/item"
 import type { EquippedWeaponInfo } from "@/types/events"
+import { critRollChance as capCritChance } from "@/data/heroCombat.rules"
 
 // ─── Minimal Phaser object stubs ─────────────────────────────────────────────
 // These stubs cover only the Phaser surface actually touched by our systems.
@@ -152,19 +153,95 @@ const createSpriteGPULayerStub = (size: number): SpriteGPULayerStub => {
   return layer
 }
 
-/** Feature 020: a canvas texture with the 2D context calls the vignette gradient uses. */
-const createCanvasTextureStub = () => {
+/**
+ * Feature 040 Revision 2: a frame a canvas texture's `add` returns. Like Phaser's Frame, it starts
+ * untrimmed (real size = its size, offset 0) and `setTrim` records the untrimmed size and the
+ * trimmed area's offset and size.
+ */
+export const createCanvasFrameStub = (
+  name: string,
+  cutX: number,
+  cutY: number,
+  width: number,
+  height: number
+) => {
+  const frame = {
+    name,
+    cutX,
+    cutY,
+    cutWidth: width,
+    cutHeight: height,
+    x: 0,
+    y: 0,
+    width,
+    height,
+    realWidth: width,
+    realHeight: height,
+    trimmed: false,
+    setTrim: vi.fn(
+      (
+        actualWidth: number,
+        actualHeight: number,
+        destX: number,
+        destY: number,
+        destWidth: number,
+        destHeight: number
+      ) => {
+        frame.realWidth = actualWidth
+        frame.realHeight = actualHeight
+        frame.x = destX
+        frame.y = destY
+        frame.width = destWidth
+        frame.height = destHeight
+        frame.trimmed = true
+        return frame
+      }
+    ),
+  }
+  return frame
+}
+
+export type CanvasFrameStub = ReturnType<typeof createCanvasFrameStub>
+
+/**
+ * Feature 020: a canvas texture with the 2D context calls the vignette gradient uses.
+ * Feature 040 Revision 1 (research "plan-review round 2"): also the calls the Void Storm recolour
+ * makes (drawImage, getImageData, putImageData, the texture's add and refresh). getImageData hands
+ * out one zeroed buffer of the canvas size, so a test can seed pixels or read what was written.
+ * Feature 040 Revision 2: `add` returns a frame stub (the Trinity Slash recolour trims its frames).
+ */
+export const createCanvasTextureStub = (width = 0, height = 0) => {
   const gradient = { addColorStop: vi.fn() }
+  const imageData = { width, height, data: new Uint8ClampedArray(width * height * 4) }
   return {
+    width,
+    height,
     context: {
       fillStyle: "" as unknown,
       createRadialGradient: vi.fn(() => gradient),
       fillRect: vi.fn(),
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => imageData),
+      putImageData: vi.fn(),
     },
     gradient,
+    imageData,
+    add: vi.fn(
+      (
+        name: string,
+        _sourceIndex: number,
+        x: number,
+        y: number,
+        frameWidth: number,
+        frameHeight: number
+      ) => createCanvasFrameStub(name, x, y, frameWidth, frameHeight)
+    ),
     refresh: vi.fn(),
+    destroy: vi.fn(),
   }
 }
+
+export type CanvasTextureStub = ReturnType<typeof createCanvasTextureStub>
 
 /**
  * A graphics stub. With a `generatedKeys` set, generateTexture records the key there, so the scene
@@ -203,8 +280,65 @@ const createGraphicsStub = (generatedKeys?: Set<string>) => ({
   destroy: vi.fn(),
 })
 
-/** Textures that `textures.exists` reports missing until a graphics stub generates them. */
-const CODE_DRAWN_TEXTURE_KEYS: ReadonlySet<string> = new Set(["skill_halo_shade"])
+/**
+ * Textures that `textures.exists` reports missing until a graphics stub generates them (or, for a
+ * canvas texture, until `createCanvas` makes them). Feature 040 Revision 1: the Void Storm textures
+ * and the Hunter's Volley glow, trail and sparkle. Revision 2: the Trinity Slash inferno frames,
+ * ember and ground shadow. Feature 043 Revision 3: the heal edge arrow.
+ */
+const CODE_DRAWN_TEXTURE_KEYS: ReadonlySet<string> = new Set([
+  "skill_halo_shade",
+  "lightning_void",
+  "lightning_halo_void",
+  "void_shadow",
+  "volley_glow",
+  "volley_trail",
+  "volley_sparkle",
+  "slash_inferno",
+  "slash_ember",
+  "slash_inferno_shadow",
+  // Feature 043 Revision 3: the triangle of the healing pickup edge arrow.
+  "heal-arrow",
+])
+
+/**
+ * Feature 040 Revision 2: the fire slash frames as the effects atlas has them (the real build's
+ * trimmed cuts: source x, y, width, height and trim offset; every frame is 400 × 300 untrimmed).
+ */
+const SLASH_FRAME_CUTS: ReadonlyArray<{
+  cutX: number
+  cutY: number
+  cutWidth: number
+  cutHeight: number
+  x: number
+  y: number
+}> = [
+  { cutX: 174, cutY: 1921, cutWidth: 89, cutHeight: 55, x: 265, y: 33 },
+  { cutX: 0, cutY: 1921, cutWidth: 172, cutHeight: 60, x: 179, y: 33 },
+  { cutX: 444, cutY: 1375, cutWidth: 279, cutHeight: 157, x: 69, y: 33 },
+  { cutX: 547, cutY: 431, cutWidth: 261, cutHeight: 246, x: 62, y: 31 },
+  { cutX: 810, cutY: 431, cutWidth: 192, cutHeight: 239, x: 62, y: 38 },
+  { cutX: 253, cutY: 704, cutWidth: 170, cutHeight: 233, x: 62, y: 44 },
+  { cutX: 425, cutY: 704, cutWidth: 166, cutHeight: 231, x: 52, y: 51 },
+  { cutX: 593, cutY: 704, cutWidth: 166, cutHeight: 222, x: 49, y: 59 },
+  { cutX: 0, cutY: 1375, cutWidth: 158, cutHeight: 197, x: 50, y: 71 },
+  { cutX: 377, cutY: 1921, cutWidth: 48, cutHeight: 46, x: 150, y: 214 },
+  { cutX: 525, cutY: 1921, cutWidth: 31, cutHeight: 29, x: 159, y: 224 },
+  { cutX: 685, cutY: 1921, cutWidth: 20, cutHeight: 19, x: 164, y: 229 },
+]
+
+/**
+ * Feature 040 Revision 1: the lightning frames as the effects atlas has them (trimmed cuts: source
+ * x, width and trim offset; every frame is 77 × 429 untrimmed and starts at the atlas top).
+ */
+const LIGHTNING_FRAME_CUTS: ReadonlyArray<{ cutX: number; cutWidth: number; x: number }> = [
+  { cutX: 196, cutWidth: 53, x: 16 },
+  { cutX: 79, cutWidth: 58, x: 11 },
+  { cutX: 139, cutWidth: 55, x: 17 },
+  { cutX: 0, cutWidth: 77, x: 0 },
+  { cutX: 251, cutWidth: 45, x: 21 },
+  { cutX: 298, cutWidth: 45, x: 23 },
+]
 
 export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
   const timers: TimerStub[] = []
@@ -327,10 +461,42 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
         // real 0.92), so the Mega puddle's drawn width is checked against a known frame width
         if (frame === "toxicMega/0") return { realWidth: 203, realHeight: 91, cutWidth: 203 }
         if (frame === "haloOrb/0") return { realWidth: 115, realHeight: 115, cutWidth: 83 }
+        // Feature 040 Revision 1: the lightning cuts the Void Storm recolour draws into its cells
+        const lightningCut = frame?.startsWith("lightning/")
+          ? LIGHTNING_FRAME_CUTS[Number(frame.slice("lightning/".length))]
+          : undefined
+        if (lightningCut) {
+          return {
+            realWidth: 77,
+            realHeight: 429,
+            cutX: lightningCut.cutX,
+            cutY: 0,
+            cutWidth: lightningCut.cutWidth,
+            cutHeight: 429,
+            x: lightningCut.x,
+            y: 0,
+          }
+        }
+        // Feature 040 Revision 2: the slash cuts the Trinity Slash recolour lays out in a row
+        const slashCut = frame?.startsWith("slash/")
+          ? SLASH_FRAME_CUTS[Number(frame.slice("slash/".length))]
+          : undefined
+        if (slashCut) return { realWidth: 400, realHeight: 300, ...slashCut }
         return { realWidth: 77, realHeight: 429 }
       }),
-      createCanvas: vi.fn(() => createCanvasTextureStub()),
-      get: vi.fn(() => ({ has: vi.fn(() => true) })),
+      // Feature 040 Revision 1: the made texture counts as existing from then on (the Void Storm
+      // recolour runs once per game). Revision 2: until it is destroyed, as Phaser's
+      // Texture.destroy removes its key (a recolour that cannot read the pixels leaves none).
+      createCanvas: vi.fn((key?: string, width?: number, height?: number) => {
+        if (key) generatedKeys.add(key)
+        const texture = createCanvasTextureStub(width, height)
+        texture.destroy.mockImplementation(() => {
+          if (key) generatedKeys.delete(key)
+        })
+        return texture
+      }),
+      // Feature 040 Revision 1: getSourceImage is the atlas image the Void Storm recolour draws from.
+      get: vi.fn(() => ({ has: vi.fn(() => true), getSourceImage: vi.fn(() => ({})) })),
     },
     make: {
       graphics: vi.fn(() => createGraphicsStub(generatedKeys)),
@@ -436,6 +602,45 @@ export const createSceneStub = (options: SceneStubOptions = {}): SceneStub => {
   return stub
 }
 
+/** A world-space rectangle, as `ViewRect` (src/data/visibleView.rules.ts). */
+export interface StubViewRect {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/**
+ * Feature 043 T009 (research R7): sets the stub main camera's visible view (createSceneStub's is
+ * 800 x 600 around the origin). Attacks choose targets only inside it, so a test about the view
+ * narrows it and a test about the range widens it. x, y, width and height follow the edges.
+ */
+export const setStubWorldView = (scene: object, view: StubViewRect): void => {
+  const worldView = (scene as SceneStub).cameras.main.worldView
+  worldView.left = view.left
+  worldView.top = view.top
+  worldView.right = view.right
+  worldView.bottom = view.bottom
+  worldView.x = view.left
+  worldView.y = view.top
+  worldView.width = view.right - view.left
+  worldView.height = view.bottom - view.top
+}
+
+/** Feature 043 T009 (SC-007): a phone portrait view (390 x 844) centred on a hero at the origin. */
+export const PHONE_VIEW_AT_ORIGIN: StubViewRect = { left: -195, top: -422, right: 195, bottom: 422 }
+
+/**
+ * Feature 043 T009 (research R7): a view that holds every point the specs place, for the tests that
+ * prove a range with a target outside the 800 x 600 stub view: with it the range alone decides.
+ */
+export const WIDE_STUB_VIEW: StubViewRect = {
+  left: -10_000,
+  top: -10_000,
+  right: 10_000,
+  bottom: 10_000,
+}
+
 // ─── Physics group stub ───────────────────────────────────────────────────────
 export interface GroupStub {
   children: unknown[]
@@ -539,8 +744,11 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
     this.filters = { internal: { addGlow: vi.fn(() => createGlowFilterStub()) } }
     return this
   }),
-  clearTint: vi.fn(function (this: { tint: number }) {
+  // Like Phaser 4.0.0's clearTint: white tint and the multiply mode (0) again (feature 040
+  // Revision 1: the Hunter's Volley arrow's fill must not stay on a later plain arrow).
+  clearTint: vi.fn(function (this: { tint: number; tintMode: number }) {
     this.tint = 0xffffff
+    this.tintMode = 0
     return this
   }),
   setAlpha: vi.fn(function (this: { alpha: number }, value: number) {
@@ -594,6 +802,9 @@ export const createSpriteStub = (x = 0, y = 0, scene: unknown = null) => ({
   destroy: vi.fn(),
   body: {
     enable: true,
+    // Feature 040 Revision 1: Arcade's body centre, which the Hunter's Volley trails follow (a
+    // test moves it by hand; the stub never moves it).
+    center: { x, y },
     velocity: { x: 0, y: 0 },
     setVelocity: vi.fn().mockReturnThis(),
     setEnable: vi.fn(),
@@ -621,6 +832,8 @@ export interface PlayerStub {
   atk: number
   attackSpeed: number
   critChance: number
+  /** Feature 036: the chance every crit roll uses (the capped crit chance). */
+  critRollChance: number
   critDmg: number
   heroId: string
   sprite: { x: number; y: number }
@@ -628,7 +841,8 @@ export interface PlayerStub {
   container: { x: number; y: number }
   getWorldPosition: ReturnType<typeof vi.fn>
   playAttack: ReturnType<typeof vi.fn>
-  getAimDirection: ReturnType<typeof vi.fn>
+  // Feature 040 T012: writes the hero's unit aim into `out` (no allocation per swing)
+  writeAimDirection: ReturnType<typeof vi.fn>
   takeDamage: ReturnType<typeof vi.fn>
   // Feature 018: writes the beam start into `out`; false = the hero holds no weapon with one
   writeBeamStart: ReturnType<typeof vi.fn>
@@ -636,6 +850,13 @@ export interface PlayerStub {
   writeArrowStart: ReturnType<typeof vi.fn>
   getFacing: ReturnType<typeof vi.fn<() => 1 | -1>> // feature 023: 1 = right, -1 = left
 }
+
+/** A `writeAimDirection` stub that writes `aim` into the caller's object (feature 040 T012). */
+export const aimWriter = (aim: { readonly x: number; readonly y: number }) =>
+  vi.fn((out: { x: number; y: number }) => {
+    out.x = aim.x
+    out.y = aim.y
+  })
 
 export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStub => {
   const base: PlayerStub = {
@@ -648,6 +869,7 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     atk: 10,
     attackSpeed: 1,
     critChance: 0,
+    critRollChance: 0,
     critDmg: 2,
     heroId: "warrior",
     sprite: { x: 0, y: 0 },
@@ -655,19 +877,33 @@ export const createPlayerStub = (overrides: Partial<PlayerStub> = {}): PlayerStu
     container: { x: 0, y: 0 },
     getWorldPosition: vi.fn(() => ({ x: 0, y: 0 })),
     playAttack: vi.fn(),
-    getAimDirection: vi.fn(() => ({ x: 1, y: 0 })),
+    writeAimDirection: aimWriter({ x: 1, y: 0 }),
     takeDamage: vi.fn(),
     writeBeamStart: vi.fn(() => false),
     writeArrowStart: vi.fn(() => false),
     getFacing: vi.fn((): 1 | -1 => 1),
   }
-  return { ...base, ...overrides }
+  // A key given as `undefined` keeps its default (a test helper may forward an unset option).
+  const definedOverrides = Object.fromEntries(
+    Object.entries(overrides).filter(([, value]) => value !== undefined)
+  ) as Partial<PlayerStub>
+  // The roll chance follows the stub's own crit chance unless a test sets it apart
+  return {
+    ...base,
+    critRollChance: capCritChance(definedOverrides.critChance ?? 0),
+    ...definedOverrides,
+  }
 }
 
 // ─── Enemy stub (minimal Targetable-compatible shape) ─────────────────────────
 export interface EnemyStub {
   alive: boolean
   sprite: { x: number; y: number }
+  /**
+   * Feature 040 Revision 3 (research R23): like Enemy.spawnCount, so the stub is a LockableTarget
+   * the bow can lock its volley arrows on. A test raises it to act out a re-spawn of the slot.
+   */
+  spawnCount: number
   hp: number
   takeDamage: ReturnType<typeof vi.fn>
   applyKnockback?: ReturnType<typeof vi.fn>
@@ -676,6 +912,7 @@ export interface EnemyStub {
 export const createEnemyStub = (x = 0, y = 0, alive = true): EnemyStub => ({
   alive,
   sprite: { x, y },
+  spawnCount: 1,
   hp: 10,
   takeDamage: vi.fn(() => false), // returns true when lethal
   applyKnockback: vi.fn(),

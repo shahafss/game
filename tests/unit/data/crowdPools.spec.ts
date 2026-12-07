@@ -8,6 +8,8 @@ import {
   GEM_POOL_INITIAL,
   PROJECTILE_POOL_INITIAL,
   POOL_GROWTH_CHUNK,
+  CORPSE_CAP,
+  CORPSE_POOL_INITIAL,
 } from "@/data/crowd.config"
 
 // Feature 015 T025 (research R11; FR-028): the pools follow the enemy cap.
@@ -39,6 +41,9 @@ describe("pool initial sizes (feature 029)", () => {
     expect(GEM_POOL_INITIAL).toBeLessThanOrEqual(GEM_POOL_CAPACITY)
     expect(PROJECTILE_POOL_INITIAL).toBeGreaterThanOrEqual(1)
     expect(PROJECTILE_POOL_INITIAL).toBeLessThanOrEqual(PROJECTILE_POOL_CAPACITY)
+    // Feature 034 (research R3): the corpse pool follows the same rule.
+    expect(CORPSE_POOL_INITIAL).toBeGreaterThanOrEqual(1)
+    expect(CORPSE_POOL_INITIAL).toBeLessThanOrEqual(CORPSE_CAP)
     expect(POOL_GROWTH_CHUNK).toBeGreaterThanOrEqual(1)
   })
 

@@ -45,6 +45,7 @@ afterEach(() => {
 
 const makeTarget = (x: number, y: number, killedByHit = false): BlinkEnemyStub => ({
   alive: true,
+  spawnCount: 1,
   hp: 1000,
   takeDamage: vi.fn(() => false),
   sprite: { x, y, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
@@ -65,7 +66,7 @@ describe("Titan's Cleave damage", () => {
     const enemyOutside = makeTarget(221, 0)
     const boss = makeTarget(0, 200)
     const subject = makeSystem("warrior", [enemyInside, enemyOutside], () => 0.99, 0, [boss])
-    Object.assign(subject.player, { atk: 40, critChance: 0.5, critDmg: 2 })
+    Object.assign(subject.player, { atk: 40, critChance: 0.5, critRollChance: 0.5, critDmg: 2 })
 
     landCleave(subject)
 
@@ -84,7 +85,7 @@ describe("Titan's Cleave damage", () => {
     const boss = makeTarget(30, 0)
     const rolls = [0.1, 0.9, 0.2]
     const subject = makeSystem("warrior", [first, second], () => rolls.shift() ?? 0.99, 0, [boss])
-    Object.assign(subject.player, { atk: 40, critChance: 0.5, critDmg: 2 })
+    Object.assign(subject.player, { atk: 40, critChance: 0.5, critRollChance: 0.5, critDmg: 2 })
 
     landCleave(subject)
 

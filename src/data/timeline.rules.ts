@@ -21,6 +21,11 @@ export interface TimelineEvent {
 
 /** No event starts in the 20 s before a boss time, nor at it (FR-021). */
 export const MINI_BOSS_QUIET_MS = 20_000
+/**
+ * Feature 041 (research R5, FR-015): the first mini-boss starts at 3:00 on every stage and
+ * difficulty (it started at two thirds of the stage's interval, 1:00 on stage 1).
+ */
+export const FIRST_MINI_BOSS_MS = 180_000
 
 const MS_PER_SECOND = 1_000
 const SEGMENT_COUNT = 3
@@ -63,7 +68,7 @@ const miniBossTimes = (stageNumber: number): number[] => {
   const lastStartMs = stageLengthMs(stageNumber) - MINI_BOSS_QUIET_MS
   const bossTimes = bossTimesMs(stageNumber)
   const times: number[] = []
-  let timeMs = Math.round((2 / 3) * (intervalMs / MS_PER_SECOND)) * MS_PER_SECOND
+  let timeMs = FIRST_MINI_BOSS_MS
   while (timeMs < lastStartMs) {
     for (const bossTime of bossTimes) {
       if (timeMs >= bossTime - MINI_BOSS_QUIET_MS && timeMs <= bossTime) {

@@ -599,45 +599,6 @@ const signIn = (email: string, password: string): Promise<boolean> =>
     return true
   })
 
-/** The session another tab may have stored; a storage error counts as "none". */
-const readOtherSession = async (): Promise<{
-  otherSet: TokenSetV1 | null
-  otherStatus: AuthStatus
-}> => {
-  try {
-    const otherSet = await tokenStore.load()
-    const otherStatus: AuthStatus = (await loadAuthRecord()).account?.kind ?? "unknown"
-    return { otherSet, otherStatus }
-  } catch {
-    return { otherSet: null, otherStatus: "unknown" }
-  }
-}
-
-const register = (email: string, password: string): Promise<boolean> =>
-  runUserAction("register", async () => {
-    if (!available.value) {
-      lastError.value = "disabled"
-      return false
-    }
-    // A register only happens with no account: an existing session would be orphaned.
-    if (hasSession.value) return false
-    const installId = activeInstall
-    const result = await authApi.register({ email, password })
-    if (!isActive(installId)) return false
-    if (!result.ok) {
-      lastError.value = failureKind(result.error)
-      return false
-    }
-    // Another tab may have stored a session meanwhile. The registered account wins; the other
-    // session is cleaned up exactly like the one signIn leaves (research R11).
-    // The account already exists on the server, so a storage error here counts as "no other
-    // session" and storing the new one still proceeds.
-    const { otherSet, otherStatus } = await readOtherSession()
-    await storeSession(result.data)
-    if (otherSet !== null) void cleanUpPreviousSession(otherSet, otherStatus)
-    return true
-  })
-
 // The UI shows the same neutral text whenever this succeeds (FR-016); a failure sets lastError.
 const requestPasswordReset = (email: string): Promise<boolean> =>
   runUserAction("reset", async () => {
@@ -715,7 +676,6 @@ export const useAuth = () => ({
   signIn,
   signOut,
   deleteAccount,
-  register,
   requestPasswordReset,
   resendVerification,
   dismissGuestReminder,

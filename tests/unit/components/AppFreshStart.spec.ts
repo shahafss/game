@@ -7,6 +7,7 @@ import { authMock, resetAuthMock } from "../../helpers/authStateMock"
 import { clearState, useGameState } from "@/composables/useGameState"
 import { useConnection } from "@/composables/useConnection"
 import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
+import { useTutorial } from "@/composables/useTutorial"
 
 const getPlayerStateMock = vi.hoisted(() => vi.fn())
 const sendActionMock = vi.hoisted(() => vi.fn())
@@ -134,5 +135,26 @@ describe("App fresh-start notice", () => {
     expect(useGameState().state.gold).toBe(12)
     expect(await getRaw(SAVE_KEY)).toBeNull()
     expect(mountedWrapper.find('[data-testid="fresh-start-notice"]').exists()).toBe(false)
+  })
+})
+
+// Feature 044 T012 (research R9): for a new account the guide waits for the notice in the real app.
+describe("App fresh-start notice and the tutorial guide", () => {
+  it("hides the guide while the notice shows and shows it after the dismiss", async () => {
+    getPlayerStateMock.mockResolvedValue({
+      ok: true,
+      data: buildPlayerStateDto({ tutorialStep: "notStarted" }),
+    })
+    await Preferences.set({ key: SAVE_KEY, value: "{}" })
+    authMock.status.value = "guest"
+    mountedWrapper = mount(App)
+    await flushPromises()
+
+    expect(mountedWrapper.find('[data-testid="fresh-start-notice"]').exists()).toBe(true)
+    expect(useTutorial().shown.value).toBe(false)
+
+    await mountedWrapper.get('[data-testid="fresh-start-dismiss"]').trigger("click")
+    await flushPromises()
+    expect(useTutorial().shown.value).toBe(true)
   })
 })

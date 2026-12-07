@@ -59,7 +59,6 @@ describe("PlayerStateService", () => {
       expect(row).toMatchObject({
         gold: 0,
         diamonds: 0,
-        bestStageTimeMs: 0,
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
@@ -68,6 +67,10 @@ describe("PlayerStateService", () => {
         skillTree: {},
         progressedAt: null,
       })
+      // Feature 035: a new account has no best time on any stage.
+      expect(row.bestStageTimes).toEqual({})
+      // Feature 042: a new account has won nothing on Normal, so Hard is locked everywhere.
+      expect(row.normalWonStages).toEqual([])
       expect(row.updatedAt).toEqual(START)
     })
 
@@ -128,17 +131,22 @@ describe("PlayerStateService", () => {
         gold: 0,
         diamonds: 0,
         materials: {},
-        bestStageTimeMs: 0,
+        bestStageTimes: {},
         selectedHeroId: DEFAULT_HERO_ID,
         selectedStageId: "stage_1",
         selectedDifficulty: "normal",
         unlockedStages: ["stage_1"],
+        normalWonStages: [],
         heroProgression: {},
         skillTree: {},
         inventory: [],
         heroEquipment: {},
         activeRunRef: null,
         hasProgress: false,
+        // feature 044 adds the tutorial step/action: a new account has not started the tutorial.
+        tutorialStep: "notStarted",
+        // Revision 1 (feature 044) adds the done side tours: a new account has done none.
+        tutorialToursDone: [],
         version: 0,
       })
     })

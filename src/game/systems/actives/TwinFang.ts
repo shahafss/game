@@ -30,7 +30,6 @@ export class TwinFang implements ActiveSkill {
     dirY: 0,
     speed: 0,
     damage: 0,
-    crit: false,
     rangeMs: 0,
     look: "dagger",
     mode: "pierce",
@@ -91,6 +90,15 @@ export class TwinFang implements ActiveSkill {
     // A positive budget pays one pierce; -1 (unlimited) never releases here.
     if (projectile.piercesRemaining > 0) projectile.piercesRemaining -= 1
     return false
+  }
+
+  /** The play time gathered toward the next cast (saved by a run save, feature 038). */
+  get cooldownProgressMs(): number {
+    return this.cooldown.progressMs
+  }
+
+  restoreCooldownProgress(progressMs: number): void {
+    this.cooldown.restore(progressMs)
   }
 
   clear(): void {

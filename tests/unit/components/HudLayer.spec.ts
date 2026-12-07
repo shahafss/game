@@ -8,6 +8,7 @@ import { phaserBridge } from "@/game/PhaserBridge"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import { formatStageTime } from "@/data/stageClock.rules"
 import type * as StageClockRules from "@/data/stageClock.rules"
+import type { BridgeEventMap } from "@/types/events"
 
 // The timer text is built in the render function, so the number of calls counts the renders.
 vi.mock("@/data/stageClock.rules", async (importOriginal) => {
@@ -101,6 +102,36 @@ describe("HudLayer special skill button", () => {
   })
 })
 
+// Feature 032 (FR-004, research R3): the cooldown circle starts at 12 o'clock and clears clockwise.
+describe("HudLayer cooldown circle (feature 032)", () => {
+  /** The inline background of the cooldown overlay, the first element inside the button. */
+  const overlayBackground = (wrapper: VueWrapper): string => {
+    const overlay = wrapper.get(SPECIAL_BUTTON_SELECTOR).element.querySelector("div")
+    expect(overlay).not.toBeNull()
+    return (overlay as HTMLElement).style.backgroundImage
+  }
+
+  it("clears a quarter clockwise from 12 o'clock when a quarter of the cooldown has passed", async () => {
+    const wrapper = await mountRunningHud()
+    phaserBridge.emit("run:special-cooldown", { remainingMs: 7500, cooldownMs: 10_000 })
+    await nextTick()
+
+    expect(overlayBackground(wrapper)).toBe(
+      "conic-gradient(from 0deg at center, transparent 90deg, rgba(0,0,0,0.75) 90deg)"
+    )
+  })
+
+  it("is fully dark when the cooldown has just started", async () => {
+    const wrapper = await mountRunningHud()
+    phaserBridge.emit("run:special-cooldown", { remainingMs: 10_000, cooldownMs: 10_000 })
+    await nextTick()
+
+    expect(overlayBackground(wrapper)).toBe(
+      "conic-gradient(from 0deg at center, transparent 0deg, rgba(0,0,0,0.75) 0deg)"
+    )
+  })
+})
+
 // Feature 031 US5 removes the DEV STATS panel and the Skill Bar.
 describe("HudLayer removed panels (feature 031)", () => {
   it("shows no DEV STATS panel with DEV true", async () => {
@@ -122,6 +153,102 @@ describe("HudLayer removed panels (feature 031)", () => {
     vi.advanceTimersByTime(1_800)
     await nextTick()
     expect(wrapper.find('[data-testid="hud-mega-flash"]').exists()).toBe(false)
+  })
+})
+
+// Feature 032 (FR-005, research R4.2, data-model "Mega flash queue"): Megas that arrive during a
+// flash play one after another, each for the full 1,800 ms, and none plays after the run ends.
+describe("HudLayer Mega flash queue (feature 032)", () => {
+  const FLASH_SELECTOR = '[data-testid="hud-mega-flash"]'
+  const FLASH_MS = 1_800
+
+  const RUN_ENDED: BridgeEventMap["run:ended"] = {
+    stageTimeMs: 60_000,
+    bossesKilled: 0,
+    kills: 0,
+    rewards: { currency: {}, items: [], xp: 0 },
+    outcome: "death",
+    stageId: null,
+    killGold: 0,
+    deathAnimMs: 0,
+  }
+
+  const emitMega = async (weaponId: string): Promise<void> => {
+    phaserBridge.emit("run:skill-mega", { weaponId })
+    await nextTick()
+  }
+
+  const advance = async (ms: number): Promise<void> => {
+    vi.advanceTimersByTime(ms)
+    await nextTick()
+  }
+
+  it("plays two Megas 100 ms apart one after another, each for the full duration", async () => {
+    vi.useFakeTimers()
+    const wrapper = await mountRunningHud()
+
+    await emitMega("twin_fang")
+    const firstFlash = wrapper.get(FLASH_SELECTOR).element
+    await advance(100)
+    await emitMega("fireball")
+    // The second Mega waits: the first flash is still the same element.
+    expect(wrapper.get(FLASH_SELECTOR).element).toBe(firstFlash)
+
+    // The first flash ends at 1,800 ms and the second starts as a new element (a new key).
+    await advance(FLASH_MS - 100)
+    const secondFlash = wrapper.get(FLASH_SELECTOR).element
+    expect(secondFlash).not.toBe(firstFlash)
+
+    await advance(FLASH_MS - 1)
+    expect(wrapper.get(FLASH_SELECTOR).element).toBe(secondFlash)
+
+    await advance(1)
+    expect(wrapper.find(FLASH_SELECTOR).exists()).toBe(false)
+  })
+
+  it("stops the flash at once on run:ended and plays no queued Mega", async () => {
+    vi.useFakeTimers()
+    const wrapper = await mountRunningHud()
+    await emitMega("twin_fang")
+    await emitMega("fireball")
+
+    phaserBridge.emit("run:ended", RUN_ENDED)
+    await nextTick()
+    expect(wrapper.find(FLASH_SELECTOR).exists()).toBe(false)
+
+    await advance(FLASH_MS * 3)
+    expect(wrapper.find(FLASH_SELECTOR).exists()).toBe(false)
+  })
+
+  it("stops the flash at once on run:started and plays no queued Mega", async () => {
+    vi.useFakeTimers()
+    const wrapper = await mountRunningHud()
+    await emitMega("twin_fang")
+    await emitMega("fireball")
+
+    phaserBridge.emit("run:started", {})
+    await nextTick()
+    expect(wrapper.find(FLASH_SELECTOR).exists()).toBe(false)
+
+    await advance(FLASH_MS * 3)
+    expect(wrapper.find(FLASH_SELECTOR).exists()).toBe(false)
+  })
+
+  it("after run:started, a new Mega plays its full duration (no stale timer cuts it short)", async () => {
+    vi.useFakeTimers()
+    const wrapper = await mountRunningHud()
+    await emitMega("twin_fang")
+    await emitMega("fireball")
+    await advance(1_000)
+
+    phaserBridge.emit("run:started", {})
+    await nextTick()
+    await emitMega("shuriken")
+
+    await advance(FLASH_MS - 1)
+    expect(wrapper.find(FLASH_SELECTOR).exists()).toBe(true)
+    await advance(1)
+    expect(wrapper.find(FLASH_SELECTOR).exists()).toBe(false)
   })
 })
 
@@ -301,7 +428,10 @@ describe("HudLayer XP bar (feature 015 T028)", () => {
     const wrapper = await mountRunningHud()
     expect(wrapper.get(BAR_SELECTOR).attributes("data-flashing")).toBe("false")
 
-    phaserBridge.emit("run:levelup-offer", { cards: [], build: { actives: [], passives: [] } })
+    phaserBridge.emit("run:levelup-offer", {
+      cards: [],
+      build: { actives: [], passives: [], basicCardKey: null },
+    })
     await nextTick()
     expect(wrapper.get(BAR_SELECTOR).attributes("data-flashing")).toBe("true")
 

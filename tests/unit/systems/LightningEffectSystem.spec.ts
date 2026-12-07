@@ -1,7 +1,18 @@
 import { describe, it, expect, vi } from "vitest"
 import type * as Phaser from "phaser"
-import { LightningEffectSystem, HALO_TEXTURE_KEY } from "@/game/systems/LightningEffectSystem"
+import {
+  LightningEffectSystem,
+  HALO_TEXTURE_KEY,
+  staffLightningPoolSizes,
+  type LightningPoolSizes,
+} from "@/game/systems/LightningEffectSystem"
 import { EFFECTS_ATLAS_KEY, LIGHTNING_FRAMES } from "@/game/effects/effectAssets"
+import {
+  VOID_HALO_TEXTURE_KEY,
+  VOID_LIGHTNING_FRAMES,
+  VOID_LIGHTNING_TEXTURE_KEY,
+  VOID_SHADOW_TEXTURE_KEY,
+} from "@/game/effects/voidLightningTextures"
 import {
   BEAM_BLEND_ADD,
   BEAM_DEPTH,
@@ -18,6 +29,15 @@ import {
   HALO_POOL_SIZE,
   HALO_RADIUS_PX,
   HALO_TINT,
+  VOID_BEAM_SHADOW_ALPHA,
+  VOID_BEAM_SHADOW_EXTRA_LENGTH_PX,
+  VOID_BEAM_SHADOW_POOL_SIZE,
+  VOID_BEAM_SHADOW_WIDTH_PX,
+  VOID_HALO_SHADOW_ALPHA,
+  VOID_HALO_SHADOW_POOL_SIZE,
+  VOID_HALO_SHADOW_SIZE_PX,
+  VOID_SHADOW_DEPTH,
+  VOID_SHADOW_TEXTURE_SIZE,
 } from "@/data/effectArt.config"
 import { createSceneStub, type createSpriteStub } from "tests/helpers/phaserStub"
 
@@ -47,13 +67,16 @@ const visibleCount = (objects: SpriteStub[]): number =>
   objects.filter((object) => object.visible).length
 
 // Feature 027 T012 (research R4): the Void Blink builds its own small instance for the charge
-// bolts: 6 beams, no halos.
+// bolts: 6 beams, no halos. Feature 040 Revision 1: the sizes also name the Void Storm shadow pools
+// (0 here), so these instances pass beamShadows and haloShadows 0.
 describe("LightningEffectSystem pool sizes (feature 027)", () => {
   it("builds the pool sizes it is given: 6 beams and 0 halos", () => {
     const scene = createSceneStub()
     const system = new LightningEffectSystem(scene as unknown as Phaser.Scene, {
       beams: 6,
       halos: 0,
+      beamShadows: 0,
+      haloShadows: 0,
     })
 
     expect(scene.add.sprite).toHaveBeenCalledTimes(6)
@@ -67,6 +90,8 @@ describe("LightningEffectSystem pool sizes (feature 027)", () => {
     const system = new LightningEffectSystem(scene as unknown as Phaser.Scene, {
       beams: 2,
       halos: 1,
+      beamShadows: 0,
+      haloShadows: 0,
     })
 
     expect(system.playBeam(0, 0, 100, 0)).toBe(true)
@@ -522,6 +547,390 @@ describe("LightningEffectSystem allocation", () => {
       system.playBeam(100, attack % 50, 200, 0)
       system.playHalo(100, 100)
       system.playHalo(200, 0)
+      system.update(16)
+    }
+
+    expect(spies.map((spy) => spy.mock.calls.length)).toEqual(callsBefore)
+  })
+})
+
+// Feature 040 T008 (research R8): the pools hold two overlapping Void Storm casts.
+describe("LightningEffectSystem pool sizes (feature 040)", () => {
+  it("pools hold 32 beams and 32 halos", () => {
+    expect(BEAM_POOL_SIZE).toBe(32)
+    expect(HALO_POOL_SIZE).toBe(32)
+  })
+})
+
+// Feature 040 Revision 1 T019 (spec FR-012a, research R16 and "Revision 1, plan-review round 2"):
+// the Void Storm "Dark void" look replaces T008's purple tint. A void play shows the recoloured
+// `lightning_void` frames and the violet halo, each with a pooled black-purple shadow under it; a
+// plain play shows today's atlas frames and halo with no shadow, whatever the reused entry showed
+// before. The tint tests of T008 are gone with the tint (no play tints an entry any more).
+describe("LightningEffectSystem void look (feature 040 Revision 1)", () => {
+  const VOID_POOLS: LightningPoolSizes = {
+    beams: BEAM_POOL_SIZE,
+    halos: HALO_POOL_SIZE,
+    beamShadows: VOID_BEAM_SHADOW_POOL_SIZE,
+    haloShadows: VOID_HALO_SHADOW_POOL_SIZE,
+  }
+
+  // A real scene stub: the void textures are made by the constructor (createCanvas, graphics)
+  const buildVoid = (
+    pools: LightningPoolSizes = VOID_POOLS,
+    scene: ReturnType<typeof createSceneStub> = createSceneStub()
+  ) => {
+    const imagesBefore = scene.add.image.mock.calls.length
+    const spritesBefore = scene.add.sprite.mock.calls.length
+    const system = new LightningEffectSystem(scene as unknown as Phaser.Scene, pools)
+    const beams = scene.add.sprite.mock.results
+      .slice(spritesBefore)
+      .map((result) => result.value as SpriteStub)
+    const imageCalls = scene.add.image.mock.calls.slice(imagesBefore)
+    const images = scene.add.image.mock.results
+      .slice(imagesBefore)
+      .map((result) => result.value as SpriteStub)
+    const halos = images.filter((_image, index) => imageCalls[index][2] === HALO_TEXTURE_KEY)
+    const shadows = images.filter(
+      (_image, index) => imageCalls[index][2] === VOID_SHADOW_TEXTURE_KEY
+    )
+    return { scene, system, beams, halos, shadows }
+  }
+
+  const visibleOf = (objects: SpriteStub[]): SpriteStub[] =>
+    objects.filter((object) => object.visible)
+
+  const onlyVisible = (objects: SpriteStub[]): SpriteStub => {
+    const visible = visibleOf(objects)
+    expect(visible).toHaveLength(1)
+    return visible[0]
+  }
+
+  it("staffLightningPoolSizes: shadow pools only on a Chain Lightning run", () => {
+    expect(staffLightningPoolSizes("chain_lightning")).toEqual(VOID_POOLS)
+    for (const key of ["cleave", "multishot", null] as const) {
+      expect(staffLightningPoolSizes(key), String(key)).toEqual({
+        beams: BEAM_POOL_SIZE,
+        halos: HALO_POOL_SIZE,
+        beamShadows: 0,
+        haloShadows: 0,
+      })
+    }
+  })
+
+  it("a Chain Lightning instance builds the void textures and the hidden shadow pools", () => {
+    const { scene, halos, shadows } = buildVoid()
+
+    expect(scene.textures.createCanvas).toHaveBeenCalledTimes(1)
+    expect(scene.textures.createCanvas.mock.calls[0][0]).toBe(VOID_LIGHTNING_TEXTURE_KEY)
+    expect(halos).toHaveLength(HALO_POOL_SIZE)
+    expect(shadows).toHaveLength(VOID_BEAM_SHADOW_POOL_SIZE + VOID_HALO_SHADOW_POOL_SIZE)
+    for (const shadow of shadows) {
+      expect(shadow.depth).toBe(VOID_SHADOW_DEPTH)
+      expect(shadow.visible).toBe(false)
+      expect(shadow.active).toBe(false)
+    }
+  })
+
+  it("a void beam uses the lightning_void frames and shows a shadow stretched along it", () => {
+    const { system, beams, shadows } = buildVoid()
+
+    expect(system.playBeam(10, 20, 110, 20, undefined, "void")).toBe(true)
+
+    const beam = onlyVisible(beams)
+    expect(beam.setTexture).toHaveBeenLastCalledWith(
+      VOID_LIGHTNING_TEXTURE_KEY,
+      VOID_LIGHTNING_FRAMES[0]
+    )
+    expect(beam.frameName).toBe(VOID_LIGHTNING_FRAMES[0])
+    // Same placement and size as a plain beam: the void frames have the atlas frames' source size
+    expect(beam.scaleX).toBeCloseTo(BEAM_WIDTH_PX / SOURCE_WIDTH, 10)
+    expect(beam.scaleY).toBeCloseTo(100 / SOURCE_HEIGHT, 10)
+    expect(beam.tint).toBe(0xffffff)
+    const shadow = onlyVisible(shadows)
+    expect(shadow.active).toBe(true)
+    expect(shadow.x).toBe(60)
+    expect(shadow.y).toBe(20)
+    expect(shadow.rotation).toBeCloseTo(0, 10)
+    expect(shadow.scaleX).toBeCloseTo(
+      (100 + VOID_BEAM_SHADOW_EXTRA_LENGTH_PX) / VOID_SHADOW_TEXTURE_SIZE,
+      10
+    )
+    expect(shadow.scaleY).toBeCloseTo(VOID_BEAM_SHADOW_WIDTH_PX / VOID_SHADOW_TEXTURE_SIZE, 10)
+    expect(shadow.alpha).toBe(VOID_BEAM_SHADOW_ALPHA)
+  })
+
+  it("a beam shadow turns with a diagonal beam", () => {
+    const { system, shadows } = buildVoid()
+
+    system.playBeam(0, 0, 30, 40, undefined, "void")
+
+    const shadow = onlyVisible(shadows)
+    expect(shadow.x).toBe(15)
+    expect(shadow.y).toBe(20)
+    expect(shadow.rotation).toBeCloseTo(Math.atan2(40, 30), 10)
+    expect(shadow.scaleX).toBeCloseTo(
+      (50 + VOID_BEAM_SHADOW_EXTRA_LENGTH_PX) / VOID_SHADOW_TEXTURE_SIZE,
+      10
+    )
+  })
+
+  it("steps a void beam through the void frames", () => {
+    const { system, beams } = buildVoid()
+    system.playBeam(0, 0, 0, 100, undefined, "void")
+    const beam = onlyVisible(beams)
+
+    system.update(FRAME_MS * 2 + 1)
+
+    expect(beam.frameName).toBe(VOID_LIGHTNING_FRAMES[2])
+  })
+
+  it("a void halo uses lightning_halo_void and shows a 60 px shadow disc under it", () => {
+    const { system, halos, shadows } = buildVoid()
+
+    expect(system.playHalo(30, 40, "void")).toBe(true)
+
+    const halo = onlyVisible(halos)
+    expect(halo.setTexture).toHaveBeenLastCalledWith(VOID_HALO_TEXTURE_KEY)
+    expect(halo.tint).toBe(0xffffff)
+    const shadow = onlyVisible(shadows)
+    expect(shadow.x).toBe(30)
+    expect(shadow.y).toBe(40)
+    expect(shadow.scaleX).toBeCloseTo(VOID_HALO_SHADOW_SIZE_PX / VOID_SHADOW_TEXTURE_SIZE, 10)
+    expect(shadow.scaleY).toBeCloseTo(VOID_HALO_SHADOW_SIZE_PX / VOID_SHADOW_TEXTURE_SIZE, 10)
+    expect(shadow.alpha).toBe(VOID_HALO_SHADOW_ALPHA)
+  })
+
+  it("a plain play after a void play on the same entry uses the atlas art and hides the shadow", () => {
+    const { system, beams, halos, shadows } = buildVoid()
+    system.playBeam(0, 0, 100, 0, undefined, "void")
+    system.playHalo(10, 10, "void")
+    const voidBeam = onlyVisible(beams)
+    const voidHalo = onlyVisible(halos)
+    system.update(1000)
+    expect(visibleOf(beams)).toHaveLength(0)
+    expect(visibleOf(shadows)).toHaveLength(0)
+
+    system.playBeam(0, 0, 100, 0, undefined, "plain")
+    system.playHalo(10, 10, "plain")
+
+    // The pool hands out the same entries again
+    expect(onlyVisible(beams)).toBe(voidBeam)
+    expect(onlyVisible(halos)).toBe(voidHalo)
+    expect(voidBeam.setTexture).toHaveBeenLastCalledWith(EFFECTS_ATLAS_KEY, LIGHTNING_FRAMES[0])
+    expect(voidBeam.frameName).toBe(LIGHTNING_FRAMES[0])
+    expect(voidHalo.setTexture).toHaveBeenLastCalledWith(HALO_TEXTURE_KEY)
+    expect(visibleOf(shadows)).toHaveLength(0)
+    expect(shadows.every((shadow) => !shadow.active)).toBe(true)
+  })
+
+  it("a plain play (or one with no look) on a fresh entry keeps today's art: no texture switch", () => {
+    const { system, beams, halos, shadows } = buildVoid()
+
+    system.playBeam(0, 0, 100, 0, undefined, "plain")
+    system.playBeam(0, 0, 0, 100)
+    system.playHalo(10, 10, "plain")
+    system.playHalo(20, 20)
+
+    for (const beam of visibleOf(beams)) {
+      expect(beam.setTexture).not.toHaveBeenCalled()
+      expect(beam.frameName).toBe(LIGHTNING_FRAMES[0])
+    }
+    for (const halo of visibleOf(halos)) expect(halo.setTexture).not.toHaveBeenCalled()
+    expect(visibleOf(shadows)).toHaveLength(0)
+  })
+
+  it("a full shadow pool skips only the shadow: the void beam and halo still play", () => {
+    const { system, beams, halos, shadows } = buildVoid({
+      beams: 4,
+      halos: 4,
+      beamShadows: 1,
+      haloShadows: 1,
+    })
+
+    expect(system.playBeam(0, 0, 100, 0, undefined, "void")).toBe(true)
+    expect(system.playBeam(0, 0, 0, 100, undefined, "void")).toBe(true)
+    expect(system.playHalo(10, 10, "void")).toBe(true)
+    expect(system.playHalo(20, 20, "void")).toBe(true)
+
+    expect(visibleOf(beams)).toHaveLength(2)
+    for (const beam of visibleOf(beams)) expect(beam.frameName).toBe(VOID_LIGHTNING_FRAMES[0])
+    expect(visibleOf(halos)).toHaveLength(2)
+    // One beam shadow and one halo shadow
+    expect(visibleOf(shadows)).toHaveLength(2)
+  })
+
+  it("returns a shadow with its beam, so a later void beam gets it again", () => {
+    const { system, shadows } = buildVoid({ beams: 4, halos: 0, beamShadows: 1, haloShadows: 0 })
+    system.playBeam(0, 0, 100, 0, undefined, "void")
+    system.update(1000)
+    expect(visibleOf(shadows)).toHaveLength(0)
+
+    system.playBeam(0, 0, 0, 100, undefined, "void")
+
+    const shadow = onlyVisible(shadows)
+    expect(shadow.y).toBe(50)
+  })
+
+  it("an anchored void beam's shadow moves with it and hides with it", () => {
+    const { system, beams, shadows } = buildVoid()
+    const anchor = {
+      x: 0,
+      y: 0,
+      writeBeamStart(out: { x: number; y: number }): boolean {
+        out.x = anchor.x
+        out.y = anchor.y
+        return true
+      },
+    }
+    system.playBeam(0, 0, 100, 0, anchor, "void")
+    const beam = onlyVisible(beams)
+    const shadow = onlyVisible(shadows)
+
+    anchor.y = 50
+    system.update(1)
+    const length = Math.sqrt(100 * 100 + 50 * 50)
+    expect(shadow.x).toBe(50)
+    expect(shadow.y).toBe(25)
+    expect(shadow.rotation).toBeCloseTo(Math.atan2(-50, 100), 10)
+    expect(shadow.scaleX).toBeCloseTo(
+      (length + VOID_BEAM_SHADOW_EXTRA_LENGTH_PX) / VOID_SHADOW_TEXTURE_SIZE,
+      10
+    )
+
+    // Too short: both hidden for the frame, then shown again
+    anchor.x = 100 - (BEAM_MIN_LENGTH_PX - 1)
+    anchor.y = 0
+    system.update(1)
+    expect(beam.visible).toBe(false)
+    expect(shadow.visible).toBe(false)
+    anchor.x = 0
+    system.update(1)
+    expect(beam.visible).toBe(true)
+    expect(shadow.visible).toBe(true)
+    expect(shadow.x).toBe(50)
+    expect(shadow.y).toBe(0)
+  })
+
+  it("a shadow's alpha follows its beam's and its halo's fade", () => {
+    const { system, beams, shadows } = buildVoid()
+    system.playBeam(0, 0, 100, 0, undefined, "void")
+    system.playHalo(200, 200, "void")
+    const beam = onlyVisible(beams)
+    const beamShadow = visibleOf(shadows).find((shadow) => shadow.x === 50)
+    const haloShadow = visibleOf(shadows).find((shadow) => shadow.x === 200)
+    if (!beamShadow || !haloShadow) throw new Error("no shadows")
+
+    // Halfway through the halo's fade: (1 - 0.5)^3 = 0.125
+    system.update(HALO_DURATION_MS / 2)
+    expect(beamShadow.alpha).toBe(VOID_BEAM_SHADOW_ALPHA)
+    expect(haloShadow.alpha).toBeCloseTo(VOID_HALO_SHADOW_ALPHA * 0.125, 5)
+
+    // Halfway through the beam's last frame: the beam is at 0.5
+    system.update(FRAME_MS * (BEAM_FRAME_COUNT - 0.5) - HALO_DURATION_MS / 2)
+    expect(beam.alpha).toBeCloseTo(0.5, 5)
+    expect(beamShadow.alpha).toBeCloseTo(VOID_BEAM_SHADOW_ALPHA * 0.5, 5)
+  })
+
+  it("clear hides every beam, halo and shadow and returns the shadows to their pools", () => {
+    const { system, shadows } = buildVoid({ beams: 2, halos: 2, beamShadows: 1, haloShadows: 1 })
+    system.playBeam(0, 0, 100, 0, undefined, "void")
+    system.playHalo(10, 10, "void")
+
+    system.clear()
+
+    expect(visibleOf(shadows)).toHaveLength(0)
+    expect(shadows.every((shadow) => !shadow.active)).toBe(true)
+    system.playBeam(0, 0, 100, 0, undefined, "void")
+    system.playHalo(10, 10, "void")
+    expect(visibleOf(shadows)).toHaveLength(2)
+  })
+
+  it("with no canvas the void play shows the plain look without error; the shadows still show", () => {
+    const scene = createSceneStub()
+    scene.textures.createCanvas.mockReturnValue(null)
+    const { system, beams, halos, shadows } = buildVoid(VOID_POOLS, scene)
+
+    expect(() => system.playBeam(0, 0, 100, 0, undefined, "void")).not.toThrow()
+    expect(() => system.playHalo(10, 10, "void")).not.toThrow()
+
+    const beam = onlyVisible(beams)
+    expect(beam.setTexture).not.toHaveBeenCalled()
+    expect(beam.frameName).toBe(LIGHTNING_FRAMES[0])
+    system.update(FRAME_MS + 1)
+    expect(beam.frameName).toBe(LIGHTNING_FRAMES[1])
+    expect(onlyVisible(halos).setTexture).not.toHaveBeenCalled()
+    expect(visibleOf(shadows)).toHaveLength(2)
+  })
+
+  it("an instance without shadow pools (Void Blink; a Warrior or Archer run) builds no shadow and no void texture", () => {
+    const scene = createSceneStub()
+    const system = new LightningEffectSystem(scene as unknown as Phaser.Scene, {
+      beams: 6,
+      halos: 2,
+      beamShadows: 0,
+      haloShadows: 0,
+    })
+
+    const shadowImages = scene.add.image.mock.calls.filter(
+      (call) => call[2] === VOID_SHADOW_TEXTURE_KEY
+    )
+    expect(shadowImages).toHaveLength(0)
+    expect(scene.add.image).toHaveBeenCalledTimes(2)
+    expect(scene.textures.createCanvas).not.toHaveBeenCalled()
+    // A void play there falls back to the plain look, with no shadow
+    expect(system.playBeam(0, 0, 100, 0, undefined, "void")).toBe(true)
+    const beam = scene.add.sprite.mock.results
+      .map((result) => result.value as SpriteStub)
+      .find((sprite) => sprite.visible)
+    expect(beam?.setTexture).not.toHaveBeenCalled()
+  })
+
+  it("the boot recolour runs once: a later run's instance and the Void Blink's reuse the textures", () => {
+    const scene = createSceneStub()
+    buildVoid(VOID_POOLS, scene)
+    const graphicsAfterFirst = scene.make.graphics.mock.calls.length
+
+    // The next run's staff instance on the same game, then the Void Blink's charge bolts
+    const later = buildVoid(VOID_POOLS, scene)
+    new LightningEffectSystem(scene as unknown as Phaser.Scene, {
+      beams: 6,
+      halos: 0,
+      beamShadows: 0,
+      haloShadows: 0,
+    })
+
+    expect(scene.textures.createCanvas).toHaveBeenCalledTimes(1)
+    expect(scene.make.graphics.mock.calls.length).toBe(graphicsAfterFirst)
+    // The later instance still shows the void look from the textures made by the first
+    later.system.playBeam(0, 0, 100, 0, undefined, "void")
+    expect(onlyVisible(later.beams).frameName).toBe(VOID_LIGHTNING_FRAMES[0])
+  })
+
+  it("allocates nothing after construction with void plays, anchored beams and shadows", () => {
+    const { scene, system } = buildVoid()
+    const anchor = {
+      writeBeamStart(out: { x: number; y: number }): boolean {
+        out.x = 0
+        out.y = 5
+        return true
+      },
+    }
+    const spies = [
+      scene.add.sprite,
+      scene.add.image,
+      scene.add.graphics,
+      scene.make.graphics,
+      scene.tweens.add,
+      scene.textures.createCanvas,
+    ]
+    const callsBefore = spies.map((spy) => spy.mock.calls.length)
+
+    for (let attack = 0; attack < 1000; attack++) {
+      const look = attack % 3 === 0 ? "plain" : "void"
+      system.playBeam(0, 0, 100, attack % 50, anchor, look)
+      system.playBeam(100, attack % 50, 200, 0, undefined, look)
+      system.playHalo(100, 100, look)
       system.update(16)
     }
 

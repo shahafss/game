@@ -82,21 +82,22 @@ export const OfferCard = defineComponent({
                 data-icon-key={face.iconKey}
               />
             </div>
-            {face.pair !== null && (
+            {face.pairs.map((pair, index) => (
               <span
-                class={socketStyle(face.pair.owned)}
+                key={pair.iconKey}
+                class={socketStyle(pair.owned, index)}
                 role="img"
-                aria-label={`Pairs with ${face.pair.name}`}
+                aria-label={`Pairs with ${pair.name}`}
                 data-testid="card-pairs-with"
-                data-owned={face.pair.owned ? "true" : "false"}
+                data-owned={pair.owned ? "true" : "false"}
               >
                 <span
                   class={cardIconSheetClass}
-                  style={cardIconStyle(face.pair.iconKey)}
-                  data-icon-key={face.pair.iconKey}
+                  style={cardIconStyle(pair.iconKey)}
+                  data-icon-key={pair.iconKey}
                 />
               </span>
-            )}
+            ))}
           </div>
 
           <p class={textStyle} data-testid="card-text">
@@ -361,16 +362,21 @@ const newTagStyle = css({
   lineHeight: 1.1,
 })
 
-const socketStyles = new Map<boolean, string>()
+const socketStyles = new Map<string, string>()
 
-/** The pair socket: gold ring when the paired skill is owned, dimmed iron ring when not. */
-const socketStyle = (owned: boolean): string => {
-  const cached = socketStyles.get(owned)
+/**
+ * The pair socket: gold ring when the paired skill is owned, dimmed iron ring when not. The first
+ * socket sits on the icon frame's bottom-right corner, a second one (Haste with a basic card) on
+ * the bottom-left corner. At most two partners are supported (a third would need a new corner).
+ */
+const socketStyle = (owned: boolean, index: number): string => {
+  const cacheKey = `${owned}-${index}`
+  const cached = socketStyles.get(cacheKey)
   if (cached !== undefined) return cached
   const created = css({
     "--icon-size": "1.125rem",
     position: "absolute",
-    right: "-0.5rem",
+    ...(index === 0 ? { right: "-0.5rem" } : { left: "-0.5rem" }),
     bottom: "-0.5rem",
     display: "flex",
     alignItems: "center",
@@ -384,7 +390,7 @@ const socketStyle = (owned: boolean): string => {
     opacity: owned ? 1 : 0.75,
     filter: owned ? "none" : "grayscale(0.7)",
   })
-  socketStyles.set(owned, created)
+  socketStyles.set(cacheKey, created)
   return created
 }
 

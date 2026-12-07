@@ -1,13 +1,14 @@
 import { computed } from "vue"
 import type { StageId } from "@/types/ids"
-import type { Difficulty, StageBlock } from "@/types/stages"
+import type { Difficulty } from "@/types/stages"
 import { useGameState } from "@/composables/useGameState"
 import { refuseWhileRunElsewhere, usePlayerActions } from "@/composables/usePlayerActions"
 import type { ActionOutcome } from "@/composables/usePlayerActions"
-import { STAGES, STAGE_COUNT, getStageById, stageNumberOf } from "@/data/stages.config"
-import { highestUnlockedStageNumber } from "@/data/materialDrops.rules"
-
-const STAGES_PER_BLOCK = 10
+import { STAGES, getStageById } from "@/data/stages.config"
+import {
+  isHardUnlocked as isHardUnlockedRule,
+  shownDifficulty as shownDifficultyRule,
+} from "@/data/hardLock.rules"
 
 /**
  * Derived composable over useGameState that exposes stage selection and unlock logic. Selections
@@ -32,31 +33,26 @@ export const useStageManager = () => {
     return actions.selectStage(stageId)
   }
 
-  const selectDifficulty = (difficulty: Difficulty): Promise<ActionOutcome> =>
-    actions.selectDifficulty(difficulty)
+  // Feature 042 (FR-001): Hard opens on a stage only after a Normal win on it.
+  const isHardUnlocked = (stageId: StageId): boolean =>
+    isHardUnlockedRule(game.state.normalWonStages, stageId)
 
-  // Feature 013 (FR-018): the data behind the jump bar. The frontier is the highest unlocked stage
-  // by number, whatever the order of the unlocked list.
-  const frontierStageId = computed(
-    (): StageId => STAGES[highestUnlockedStageNumber(game.state.unlockedStages) - 1].id
+  // The difficulty the lobby shows and starts with: a stored Hard only counts where it is open.
+  const shownDifficulty = computed((): Difficulty =>
+    shownDifficultyRule(
+      game.state.selectedDifficulty,
+      game.state.selectedStage,
+      game.state.normalWonStages
+    )
   )
 
-  const stageBlocks = computed((): StageBlock[] => {
-    const unlockedNumbers = game.state.unlockedStages
-      .filter((stageId) => getStageById(stageId) !== undefined)
-      .map((stageId) => stageNumberOf(stageId))
-    const blocks: StageBlock[] = []
-    for (let firstNumber = 1; firstNumber <= STAGE_COUNT; firstNumber += STAGES_PER_BLOCK) {
-      blocks.push({
-        label: `${firstNumber}–${firstNumber + STAGES_PER_BLOCK - 1}`,
-        firstStageId: STAGES[firstNumber - 1].id,
-        hasUnlocked: unlockedNumbers.some(
-          (stageNumber) => stageNumber >= firstNumber && stageNumber < firstNumber + STAGES_PER_BLOCK
-        ),
-      })
-    }
-    return blocks
-  })
+  const selectDifficulty = async (difficulty: Difficulty): Promise<ActionOutcome | null> => {
+    const viewOnly = refuseWhileRunElsewhere("stage")
+    if (viewOnly) return viewOnly
+    // A locked Hard is never sent: the server would refuse it with HARD_LOCKED.
+    if (difficulty === "hard" && !isHardUnlocked(game.state.selectedStage)) return null
+    return actions.selectDifficulty(difficulty)
+  }
 
   const allStages = STAGES
 
@@ -64,11 +60,11 @@ export const useStageManager = () => {
 
   return {
     allStages,
-    frontierStageId,
-    stageBlocks,
     unlockedStages,
     selectedStage,
     selectedDifficulty,
+    shownDifficulty,
+    isHardUnlocked,
     isStageUnlocked,
     selectStage,
     selectDifficulty,

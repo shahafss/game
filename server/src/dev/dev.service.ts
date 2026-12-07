@@ -42,6 +42,11 @@ export class DevService {
       if (!stage) return this.invalid("unlockStages", "contains an unknown stage")
       return stage.id
     })
+    const winStagesOnNormal = (body.winStagesOnNormal ?? []).map((stageId) => {
+      const stage = getStageById(stageId)
+      if (!stage) return this.invalid("winStagesOnNormal", "contains an unknown stage")
+      return stage.id
+    })
     const materials = this.validatedMaterials(body.materials)
     const itemOptions = (body.items ?? []).map((spec) => {
       this.assertItemExists(spec.baseId)
@@ -88,13 +93,18 @@ export class DevService {
       for (const [heroId, xp] of Object.entries(heroXp)) {
         heroProgression[heroId] = { ...heroProgression[heroId], xp: (heroProgression[heroId]?.xp ?? 0) + xp }
       }
+      // A stage won on Normal is unlocked too (feature 042, contract C6).
       const unlockedStages: StageId[] = [...state.unlockedStages]
-      for (const stageId of unlockStages) {
+      for (const stageId of [...unlockStages, ...winStagesOnNormal]) {
         if (!unlockedStages.includes(stageId)) unlockedStages.push(stageId)
+      }
+      const normalWonStages: StageId[] = [...state.normalWonStages]
+      for (const stageId of winStagesOnNormal) {
+        if (!normalWonStages.includes(stageId)) normalWonStages.push(stageId)
       }
       await tx
         .update(playerStates)
-        .set({ heroProgression, unlockedStages, updatedAt: this.clock() })
+        .set({ heroProgression, unlockedStages, normalWonStages, updatedAt: this.clock() })
         .where(eq(playerStates.accountId, accountId))
 
       await this.playerState.bumpVersion(tx, accountId)

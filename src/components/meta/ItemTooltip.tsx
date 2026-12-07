@@ -14,6 +14,7 @@ import {
 } from "@/styles/tokens"
 import { RARITY_CONFIG } from "@/data/rarity.config"
 import { getItemBase } from "@/data/items.catalog"
+import { formatPercent, formatSignedPercent } from "@/data/statFormat"
 import { LEVEL_SCALE_PER_LEVEL, scaleItemStats } from "@/composables/useCharacterStats"
 import { getGearThemeLine } from "@/components/meta/gearThemeLine"
 import { ItemOptionGroups } from "@/components/meta/ItemOptionsList"
@@ -177,17 +178,14 @@ const formatStatKey = (key: string): string =>
 
 const formatStatValue = (key: string, value: number): string => {
   const isPct = key === "critChance" || key === "critDmg" || key === "attackSpeed"
-  if (isPct) {
-    const pct = Math.round(value * 100)
-    return `${pct >= 0 ? "+" : ""}${pct}%`
-  }
+  if (isPct) return formatSignedPercent(value)
   const rounded = Math.round(value * 100) / 100
   return rounded >= 0 ? `+${rounded}` : `${rounded}`
 }
 
 const formatDeltaAbs = (key: string, abs: number): string => {
   const isPct = key === "critChance" || key === "critDmg" || key === "attackSpeed"
-  if (isPct) return `${Math.round(abs * 100)}%`
+  if (isPct) return formatPercent(abs)
   return `${Math.round(abs * 100) / 100}`
 }
 

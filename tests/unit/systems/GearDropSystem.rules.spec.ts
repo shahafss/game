@@ -9,14 +9,16 @@ import { materialDropChance } from "@/data/materialDrops.rules"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 import type { SystemOptions } from "./helpers/gearDropSystemHarness"
 import {
-  SPILL_IDENTITY,
+  CHEST_PIECE_IDENTITY,
   FRAME_MS,
   MAX_FRAMES,
   buildItem,
+  gearPiece,
   scalesAt,
   createSystem,
   readDrops,
   readDropIdentities,
+  readPool,
   runFrames,
 } from "./helpers/gearDropSystemHarness"
 
@@ -321,7 +323,7 @@ describe("GearDropSystem drop identity and claims", () => {
     })
   })
 
-  // Feature 025 play-test (T027): chest spills rest on the ground; before, a chest spill was pulled
+  // Feature 025 play-test (T027): chest pieces rest on the ground; before, a chest spill was pulled
   // to the hero without the pickup radius as soon as it landed (feature 007).
   const runUntilCollected = (
     system: GearDropSystem,
@@ -333,40 +335,16 @@ describe("GearDropSystem drop identity and claims", () => {
     }
   }
 
-  it("keeps a restored chest spill on the ground outside the pickup radius (feature 025 play-test: chest spills rest on the ground)", () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5)
-    const { system, onLootCollected } = createSystem()
-    system.spawnDropFromSave(1000, 0, buildItem(), SPILL_IDENTITY)
+  // Feature 037 (FR-003; reason: chest loot is owned on pickup): a picked-up chest piece claims
+  // exactly that piece. Before, a chest spill reported its item with no claim (the chest claim at
+  // the opening had granted the whole chest).
+  const CHEST_PIECE_CLAIM = { kind: "chest", index: 4, piece: 0, stageTimeMs: 10 }
 
-    runFrames(system, 200)
-
-    expect(onLootCollected).not.toHaveBeenCalled()
-    expect(readDrops(system)).toHaveLength(1)
-  })
-
-  it("pulls a restored chest spill when the hero comes within the pickup radius, and emits no claim", () => {
-    vi.spyOn(Math, "random").mockReturnValue(0.5)
-    const { system, player, onLootCollected } = createSystem()
-    const item = buildItem()
-    system.spawnDropFromSave(1000, 0, item, SPILL_IDENTITY)
-    player.container.x = 1000 - 60
-
-    runUntilCollected(system, onLootCollected)
-
-    expect(onLootCollected).toHaveBeenCalledTimes(1)
-    expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [],
-      items: [item],
-      gold: 0,
-      diamonds: 0,
-    })
-  })
-
-  it("leaves a landed chest spill grounded outside the pickup radius, then pulls it when the hero comes in range (feature 025 play-test)", () => {
+  it("leaves a landed chest piece grounded outside the pickup radius, then pulls it when the hero comes in range and claims that piece (feature 025 play-test)", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { scene, system, player, onLootCollected } = createSystem()
     const item = buildItem()
-    system.spawnSpilled(1000, 0, item, SPILL_IDENTITY)
+    system.spawnChestPiece(1000, 0, gearPiece(item), CHEST_PIECE_IDENTITY)
     scene.tweens.__completeHeld()
     const [drop] = system.drops.filter((candidate) => candidate.alive)
 
@@ -380,38 +358,39 @@ describe("GearDropSystem drop identity and claims", () => {
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [],
+      claims: [CHEST_PIECE_CLAIM],
       items: [item],
       gold: 0,
       diamonds: 0,
     })
   })
 
-  it("takes a grounded chest spill with the end-of-round pull and reports nothing for it twice", () => {
+  it("takes a grounded chest piece with the end-of-round pull and claims it once", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { scene, system, onLootCollected } = createSystem()
     const item = buildItem()
-    system.spawnSpilled(1000, 0, item, SPILL_IDENTITY)
+    system.spawnChestPiece(1000, 0, gearPiece(item), CHEST_PIECE_IDENTITY)
     scene.tweens.__completeHeld()
     runFrames(system, 20)
     expect(onLootCollected).not.toHaveBeenCalled()
 
     system.startVictoryPull()
     runUntilCollected(system, onLootCollected)
+    runFrames(system, 20)
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [],
+      claims: [CHEST_PIECE_CLAIM],
       items: [item],
       gold: 0,
       diamonds: 0,
     })
   })
 
-  it("hides a grounded chest spill far outside the view like any grounded drop, and shows it again", () => {
+  it("hides a grounded chest piece far outside the view like any grounded drop, and shows it again", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { scene, system, view } = createSystem()
-    system.spawnSpilled(1000, 0, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(1000, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
     scene.tweens.__completeHeld()
     const [drop] = system.drops.filter((candidate) => candidate.alive)
     view.worldView = { x: -500, y: -500, width: 200, height: 200 }
@@ -423,23 +402,29 @@ describe("GearDropSystem drop identity and claims", () => {
     expect(drop.sprite.visible).toBe(true)
   })
 
-  it("keeps the spill identity for the snapshot", () => {
+  it("keeps the chest piece's identity: its chest index, chest kind, piece and stage time", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { system } = createSystem()
 
-    system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(0, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
 
-    expect(readDropIdentities(system)).toEqual([
-      { dropKind: "chestSpill", dropIndex: 4, stageTimeMs: 10 },
+    expect(readPool(system).map(({ drop }) => drop)).toEqual([
+      expect.objectContaining({
+        dropKind: "chestPiece",
+        dropIndex: 4,
+        chestKind: "boss",
+        piece: 0,
+        stageTimeMs: 10,
+      }),
     ])
   })
 
-  it("collectAllNow claims every remaining gear drop but not a spill", () => {
+  it("collectAllNow claims every remaining gear drop and the chest piece", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { system, onLootCollected } = createSystem({ dropChance: ALWAYS_DROP })
     system.tryDropFromEnemy(500, 500, "grunt", 2)
     system.tryDropFromEnemy(500, 500, "grunt", 3)
-    system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(0, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
 
     system.collectAllNow()
 
@@ -448,6 +433,7 @@ describe("GearDropSystem drop identity and claims", () => {
     expect(report.claims).toEqual([
       { kind: "gear", index: 0, stageTimeMs: 2 },
       { kind: "gear", index: 1, stageTimeMs: 3 },
+      CHEST_PIECE_CLAIM,
     ])
     expect(report.items).toHaveLength(3)
   })

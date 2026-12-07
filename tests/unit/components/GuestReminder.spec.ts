@@ -5,7 +5,10 @@ import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
 import type { RunSyncResult } from "@/composables/useRunSync"
+import type { RunEndOutcome, RunResultDto } from "@/types/api"
 import { useRunSession } from "@/composables/useRunSession"
+import { applyServerState, clearState } from "@/composables/useGameState"
+import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
 import { zIndex } from "@/styles/tokens"
 import { layerOf } from "../../helpers/layerOf"
 
@@ -13,15 +16,31 @@ vi.mock("@/composables/useAuth", async () =>
   (await import("../../helpers/authStateMock")).authModuleMock()
 )
 
-// The run sync publishes the result of each finished run; the reminder only reads it.
+// The run sync publishes the result of each finished run; the reminder only reads it. Revision 1
+// (T028): the side-tour tests move the guide, which reads whether the run-active dialog is open
+// (always closed here).
 const runSyncMock = vi.hoisted(() => ({ lastRunResult: { value: null } as { value: unknown } }))
 vi.mock("@/composables/useRunSync", async () => {
   const { ref: makeRef } = await import("vue")
   runSyncMock.lastRunResult = makeRef<RunSyncResult | null>(null)
-  return { useRunSync: () => ({ lastRunResult: runSyncMock.lastRunResult }) }
+  const runActive = makeRef(null)
+  return { useRunSync: () => ({ lastRunResult: runSyncMock.lastRunResult, runActive }) }
 })
 
+// Revision 1 (T028): a side tour's end saves it; the save is refused here, so nothing is retried.
+vi.mock("@/api/player", () => ({
+  sendAction: vi.fn(async () => ({
+    ok: false,
+    error: { kind: "api", status: 500, body: { code: "INTERNAL", message: "raw" } },
+  })),
+  getPlayerState: vi.fn(),
+}))
+vi.mock("@/api/client", () => ({
+  apiRequest: vi.fn(async () => ({ ok: false, error: { kind: "unreachable" } })),
+}))
+
 import { GuestReminder } from "@/components/meta/GuestReminder"
+import { beginLobbyVisit, endLobbyVisit, useTutorial } from "@/composables/useTutorial"
 
 // Feature 007 T045 (FR-019b, research R11): once, after the first victory, for a guest with
 // progress; dismissible, with a direct way to add an email.
@@ -30,17 +49,33 @@ const GUEST_NOTICE =
   "Your progress is saved to your account. Until you add an email, it can only be used on this device."
 
 let seq = 0
-const publishResult = (victory: boolean): void => {
+const makeDto = (outcome: RunEndOutcome): RunResultDto => ({
+  outcome,
+  stageTimeMs: 60_000,
+  bossesKilled: 0,
+  heroXp: 0,
+  xpFactor: 1,
+  killGold: 0,
+  passivePointsEarned: 0,
+  levelBefore: 1,
+  levelAfter: 1,
+  newlyUnlockedStageIds: [],
+  loot: { items: [], gold: 0, diamonds: 0, materials: {} },
+  capped: false,
+})
+// Feature 033: the reminder follows the server's outcome of a saved result (RunSyncResult has no
+// device `victory` flag any more).
+const publish = (phase: RunSyncResult["phase"], outcome: RunEndOutcome | null): void => {
   ;(runSyncMock.lastRunResult as Ref<RunSyncResult | null>).value = {
     seq: ++seq,
     kills: 0,
-    phase: "saving",
-    victory,
+    phase,
     // feature 017: US5 death (T027): the published result carries the screen's delay
     revealDelayMs: 0,
-    result: null,
+    result: outcome === null ? null : makeDto(outcome),
   }
 }
+const publishResult = (victory: boolean): void => publish("saved", victory ? "victory" : "death")
 
 let wrapper: VueWrapper | null = null
 const mountReminder = (): VueWrapper => {
@@ -127,6 +162,37 @@ describe("GuestReminder", () => {
     expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
   })
 
+  // Feature 033: the device's victory flag no longer exists, so this only checks that a saving
+  // phase followed by a saved server death does not arm the reminder.
+  it("is not shown after saving, then a saved server death", async () => {
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    useRunSession().startRun()
+    publish("saving", null)
+    publish("saved", "death")
+    await nextTick()
+    useRunSession().endRun()
+    await nextTick()
+
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+  })
+
+  it("is not shown while a victory is still saving, nor when the report was deferred", async () => {
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    useRunSession().startRun()
+    publish("saving", null)
+    await nextTick()
+    publish("unavailable", null)
+    await nextTick()
+    useRunSession().endRun()
+    await nextTick()
+
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+  })
+
   it("never shows for an email account", async () => {
     authMock.status.value = "email"
     authMock.hasProgress.value = true
@@ -189,5 +255,98 @@ describe("GuestReminder", () => {
     expect(authMock.upgradeFormRequested.value).toBe(true)
     expect(authMock.dismissGuestReminder).toHaveBeenCalledTimes(1)
     expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+  })
+})
+
+// Feature 044 T012 (research R9; FR-029): the reminder waits for the new-player tutorial.
+describe("GuestReminder and the tutorial", () => {
+  afterEach(() => {
+    clearState()
+  })
+
+  it("shows no reminder while the tutorial is in its closing, and shows it as soon as the tutorial ends", async () => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: "battleStarted" }))
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    await winRunAndReturn()
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+
+    applyServerState(buildPlayerStateDto({ tutorialStep: "finished" }))
+    await nextTick()
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(true)
+  })
+
+  it("behaves as before when the tutorial is finished from the start", async () => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: "finished" }))
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    await winRunAndReturn()
+
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(true)
+  })
+})
+
+// Revision 1, T028 (FR-066 with FR-029): a side tour holds the reminder back like the first tutorial.
+describe("GuestReminder and the side tours", () => {
+  const SKILLS_DUE = {
+    tutorialStep: "finished",
+    tutorialToursDone: [],
+    heroProgression: { warrior: { xp: 0, level: 2, passivePoints: 1, highestClearedStage: 0 } },
+    selectedHeroId: "warrior",
+  } as const
+
+  afterEach(() => {
+    endLobbyVisit()
+    clearState()
+  })
+
+  /** A guest's run is won; the lobby comes back, and its visit opens the Skills tour. */
+  const winRunAndReturnToTheSkillsTour = async (): Promise<void> => {
+    useRunSession().startRun()
+    publishResult(true)
+    await nextTick()
+    useRunSession().endRun()
+    beginLobbyVisit()
+    await nextTick()
+    expect(useTutorial().phase.value).toBe("skillsTour")
+  }
+
+  it("shows no reminder while the tour runs, and shows it after the tour's last line", async () => {
+    applyServerState(buildPlayerStateDto({ ...SKILLS_DUE, tutorialToursDone: [] }))
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    await winRunAndReturnToTheSkillsTour()
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+
+    const tutorial = useTutorial()
+    useRunSession().setActiveTab("skills")
+    await nextTick()
+    for (let guard = 0; guard < 10 && tutorial.phase.value === "skillsTour"; guard += 1) {
+      tutorial.markLineDone()
+      tutorial.tap()
+    }
+    await nextTick()
+
+    expect(tutorial.phase.value).toBe("none")
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(true)
+  })
+
+  it("shows the reminder once Skip then Yes ends the tour", async () => {
+    applyServerState(buildPlayerStateDto({ ...SKILLS_DUE, tutorialToursDone: [] }))
+    setUpGuestWithProgress()
+    const reminder = mountReminder()
+
+    await winRunAndReturnToTheSkillsTour()
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(false)
+
+    useTutorial().openSkipQuestion()
+    useTutorial().confirmSkip()
+    await nextTick()
+
+    expect(reminder.find('[data-testid="guest-reminder"]').exists()).toBe(true)
+    await flushPromises()
   })
 })

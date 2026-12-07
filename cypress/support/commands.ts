@@ -23,6 +23,10 @@ const LEVEL_UP_CARD_SELECTOR = `[data-testid^="${LEVEL_UP_CARD_PREFIX}"]:not([da
 
 /** Allowed distance between a spawned chest and the position it was asked for. */
 const CHEST_POSITION_TOLERANCE_PX = 1
+/** The hero's base pickup radius: a chest spawned closer than this opens at once. */
+const CHEST_OPEN_RADIUS_PX = 80
+/** Heartbeats (one every 3 s) `spawnLoot("chest")` waits for a chest at the hero to be opened. */
+const CHEST_OPEN_HEARTBEATS = 3
 
 /** Resolves with the payload of the next `event`. Registers the listener immediately. */
 const nextBridgeEvent = <K extends BridgeEventKey>(
@@ -89,12 +93,87 @@ Cypress.Commands.add(
 
 /**
  * Select a hero in the lobby carousel. The carousel renders every hero three times (loop
- * illusion), so `hero-card-<id>` matches 3 buttons; click the first visible one and wait until
- * the copy at the centre reports aria-pressed="true".
+ * illusion), so `hero-card-<id>` matches 3 buttons; take the copy that overlaps the carousel the most and wait until
+ * the copy at the centre reports aria-pressed="true". Side cards are half hidden (feature 042),
+ * so the middle of a side card sits on the carousel's clipping edge: click the middle of the part
+ * of the card that is inside the carousel instead. The centre card needs no click.
  */
 Cypress.Commands.add("selectHero", (heroId: string) => {
   const cardSelector = `[data-testid="hero-card-${heroId}"]`
-  cy.get(`${cardSelector}:visible`).first().click()
+  // Cypress's :visible rejects a card clipped by the overflow-hidden carousel viewport, so the copy
+  // is chosen by geometry: the one whose box overlaps the carousel the most.
+  // A tap while the strip is still sliding (e.g. right after another selectHero) is ignored by the
+  // carousel, so first wait until the strip has stopped moving for several frames.
+  cy.get('[data-component="carousel-strip"]').then(($strip) => {
+    const strip = $strip[0]
+    const appWindow = strip.ownerDocument.defaultView
+    if (!appWindow) throw new Error("carousel strip has no window")
+    return new Cypress.Promise<void>((resolve, reject) => {
+      const startedAt = appWindow.performance.now()
+      let lastLeft = Number.NaN
+      let stillFrames = 0
+      const onFrame = () => {
+        const left = strip.getBoundingClientRect().left
+        stillFrames = left === lastLeft ? stillFrames + 1 : 0
+        lastLeft = left
+        if (stillFrames >= 3) {
+          resolve()
+        } else if (appWindow.performance.now() - startedAt > 2000) {
+          reject(new Error("selectHero: the hero carousel strip kept moving for 2 s"))
+        } else {
+          appWindow.requestAnimationFrame(onFrame)
+        }
+      }
+      appWindow.requestAnimationFrame(onFrame)
+    })
+  })
+  cy.get(cardSelector).then(($cards) => {
+    const carousel = $cards[0].closest('[data-component="hero-select-carousel"]')
+    if (!carousel) throw new Error("hero card is outside the hero carousel")
+    const carouselBox = carousel.getBoundingClientRect()
+    const overlapOf = (box: DOMRect) => {
+      const left = Math.max(box.left, carouselBox.left)
+      const right = Math.min(box.right, carouselBox.right)
+      const top = Math.max(box.top, carouselBox.top)
+      const bottom = Math.min(box.bottom, carouselBox.bottom)
+      return {
+        left,
+        right,
+        top,
+        bottom,
+        area: Math.max(0, right - left) * Math.max(0, bottom - top),
+      }
+    }
+    let bestCard: HTMLElement | null = null
+    let bestOverlap = { left: 0, right: 0, top: 0, bottom: 0, area: 0 }
+    $cards.each((_index, card) => {
+      const overlap = overlapOf(card.getBoundingClientRect())
+      if (overlap.area > bestOverlap.area) {
+        bestCard = card
+        bestOverlap = overlap
+      }
+    })
+    if (bestCard === null) throw new Error(`no ${heroId} hero card overlaps the carousel`)
+    const card: HTMLElement = bestCard
+    if (card.getAttribute("aria-pressed") === "true") return
+    const cardBox = card.getBoundingClientRect()
+    // scrollBehavior false: Cypress must not scroll the half-hidden card into view, which would
+    // leave the overflow-hidden carousel viewport scrolled sideways. force true: the actionability
+    // check treats the clipped card as hidden; the coordinates are inside its visible part.
+    const clickX = (bestOverlap.left + bestOverlap.right) / 2
+    const clickY = (bestOverlap.top + bestOverlap.bottom) / 2
+    // force skips Cypress's cover check, so check it here: the point must hit the card itself.
+    const hit = card.ownerDocument.elementFromPoint(clickX, clickY)
+    if (!hit || !card.contains(hit)) {
+      throw new Error(
+        `selectHero: the click point of hero card ${heroId} is covered by another element`
+      )
+    }
+    cy.wrap(card).click(clickX - cardBox.left, clickY - cardBox.top, {
+      scrollBehavior: false,
+      force: true,
+    })
+  })
   cy.get(`${cardSelector}[aria-pressed="true"]`).should("have.length", 1)
 })
 
@@ -286,21 +365,56 @@ type SpawnLootKind = "gear" | "chest" | "stone" | "purity" | "scroll"
 
 /** True when a collection event holds a scroll of any rank (feature 012). */
 const holdsScroll = (materials: Partial<Record<string, number>> | undefined): boolean =>
-  Object.entries(materials ?? {}).some(([material, count]) => material.startsWith("scroll_") && (count ?? 0) > 0)
+  Object.entries(materials ?? {}).some(
+    ([material, count]) => material.startsWith("scroll_") && (count ?? 0) > 0
+  )
 
 /** The material a `stone` or `purity` drop holds, as saved in the snapshot. */
 const STONE_MATERIALS = { stone: "enhancementStone", purity: "purityStone" } as const
+
+/** True when a snapshot holds a chest within the position tolerance of (x, y). */
+const holdsChestAt = (snapshot: MidRunSnapshot, x: number, y: number): boolean =>
+  snapshot.loot.some(
+    (entry) =>
+      entry.type === "chest" &&
+      Math.abs(entry.x - x) <= CHEST_POSITION_TOLERANCE_PX &&
+      Math.abs(entry.y - y) <= CHEST_POSITION_TOLERANCE_PX
+  )
+
+/**
+ * Resolves with the first of the next `heartbeatsLeft` heartbeats whose loot no longer holds a
+ * chest at (x, y), or with the last one. Listeners are registered one at a time, before each wait.
+ */
+const heartbeatWithoutChestAt = (
+  win: Window,
+  x: number,
+  y: number,
+  heartbeatsLeft: number
+): Promise<MidRunSnapshot> =>
+  nextBridgeEvent(win, "run:heartbeat").then(({ snapshot }) =>
+    !holdsChestAt(snapshot, x, y) || heartbeatsLeft <= 1
+      ? snapshot
+      : heartbeatWithoutChestAt(win, x, y, heartbeatsLeft - 1)
+  )
 
 /**
  * Emit the dev-only `cmd:debug-spawn-loot` (offset from the hero), then wait for the next
  * `run:heartbeat` and assert the spawned entry is in it: gear by `item.id`, a chest, a stone or a
  * Purity Stone by position (+-1 px of the hero position plus the offset; a stone also by its
- * material). Skipped when a `run:loot-collected` took it first (gear: the given item; chest: any
- * chest gold; stone and purity: a stone of that kind). An open level-up offer is answered first,
- * and the check and the emit run in one callback.
+ * material). Skipped when a `run:loot-collected` took it first (gear: the given item; stone and
+ * purity: a stone of that kind). A chest inside the pickup radius opens at once and, since
+ * feature 037 (FR-001), its opening reports nothing (each piece is claimed when it is picked up):
+ * instead of a gold > 0 event, the command waits for a heartbeat whose loot no longer holds the
+ * chest, and checks that the chest did open (its pieces are on the ground or a chest piece was
+ * already collected). An open level-up offer is answered first, and the check and the emit run in
+ * one callback.
  */
 Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, item?: Item) => {
-  return cy.window().then({ timeout: HEARTBEAT_TIMEOUT_MS + LEVEL_UP_TIMEOUT_MS }, (win) =>
+  const timeout =
+    kind === "chest"
+      ? HEARTBEAT_TIMEOUT_MS * CHEST_OPEN_HEARTBEATS + LEVEL_UP_TIMEOUT_MS
+      : HEARTBEAT_TIMEOUT_MS + LEVEL_UP_TIMEOUT_MS
+  return cy.window().then({ timeout }, (win) =>
     answerOpenOffer(win).then(() => {
       const bridge = getBridge(win)
       let collected = false
@@ -318,15 +432,38 @@ Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, 
           if ((event.materials?.purity_stone ?? 0) > 0) collected = true
         } else if (kind === "scroll") {
           if (holdsScroll(event.materials)) collected = true
-        } else if (event.gold > 0) {
+        } else if (event.claims.some((claim) => claim.kind === "chest")) {
+          // Feature 037: a piece of an opened chest was picked up.
           collected = true
         }
       })
+      const opensAtOnce = kind === "chest" && Math.hypot(dx, dy) < CHEST_OPEN_RADIUS_PX
       const nextHeartbeat = nextBridgeEvent(win, "run:heartbeat")
       bridge.emit(
         "cmd:debug-spawn-loot",
         item === undefined ? { kind, dx, dy } : { kind, dx, dy, item }
       )
+      if (opensAtOnce) {
+        return nextHeartbeat.then(({ snapshot: first }) => {
+          const expectedX = first.heroPosition.x + dx
+          const expectedY = first.heroPosition.y + dy
+          const settled = holdsChestAt(first, expectedX, expectedY)
+            ? heartbeatWithoutChestAt(win, expectedX, expectedY, CHEST_OPEN_HEARTBEATS - 1)
+            : Promise.resolve(first)
+          return settled.then((snapshot) => {
+            stopCollected()
+            expect(
+              holdsChestAt(snapshot, expectedX, expectedY),
+              "the chest at the hero is still closed after its heartbeats"
+            ).to.equal(false)
+            const piecesOnGround = snapshot.loot.some((entry) => entry.type === "chestPiece")
+            expect(
+              collected || piecesOnGround,
+              "the chest opened: its pieces lie on the ground or one was collected"
+            ).to.equal(true)
+          })
+        })
+      }
       return nextHeartbeat.then(({ snapshot }) => {
         stopCollected()
         if (collected) return
@@ -361,16 +498,19 @@ Cypress.Commands.add("spawnLoot", (kind: SpawnLootKind, dx: number, dy: number, 
           expect(foundStone, `spawned ${kind} in the next heartbeat`).to.equal(true)
           return
         }
-        const found = snapshot.loot.some(
-          (entry) =>
-            entry.type === "chest" &&
-            Math.abs(entry.x - expectedX) <= CHEST_POSITION_TOLERANCE_PX &&
-            Math.abs(entry.y - expectedY) <= CHEST_POSITION_TOLERANCE_PX
-        )
-        expect(found, "spawned chest in the next heartbeat").to.equal(true)
+        expect(
+          holdsChestAt(snapshot, expectedX, expectedY),
+          "spawned chest in the next heartbeat"
+        ).to.equal(true)
       })
     })
   )
+})
+
+// Surrender from the pause menu asks once (feature 032): click it, then accept the confirmation.
+Cypress.Commands.add("surrenderFromPause", () => {
+  cy.get('[data-testid="pause-surrender"]').click()
+  cy.get('[data-testid="pause-surrender-confirm"] [data-testid="confirm-accept"]').click()
 })
 
 /**
@@ -401,6 +541,7 @@ declare global {
       answerLevelUpIfOpen(): void
       spawnLoot(kind: SpawnLootKind, dx: number, dy: number, item?: Item): void
       triggerVictory(): void
+      surrenderFromPause(): void
       requestCooldown(): Chainable<BridgeEventMap["run:special-cooldown"]>
       waitForEnemyKill(opts: { timeout: number }): Chainable<BridgeEventMap["run:enemy-killed"]>
     }

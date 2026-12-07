@@ -102,7 +102,6 @@ export class WindBoomerang implements ActiveSkill {
       dirY: 0,
       speed: 0,
       damage: 0,
-      crit: false,
       rangeMs: MAX_FLIGHT_MS,
       look: "wind",
       mode: "boomerang",
@@ -169,6 +168,15 @@ export class WindBoomerang implements ActiveSkill {
     if (blocked) return true
     dealProjectileDamage(this.context, projectile.damageMultiplier, target, isBoss)
     return false
+  }
+
+  /** The play time gathered toward the next cast (saved by a run save, feature 038). */
+  get cooldownProgressMs(): number {
+    return this.cooldown.progressMs
+  }
+
+  restoreCooldownProgress(progressMs: number): void {
+    this.cooldown.restore(progressMs)
   }
 
   clear(): void {

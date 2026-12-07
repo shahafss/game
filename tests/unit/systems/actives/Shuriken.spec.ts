@@ -21,6 +21,7 @@ import {
   makeTarget,
   runSkill,
 } from "../../../helpers/activeSkillHarness"
+import { PHONE_VIEW_AT_ORIGIN, setStubWorldView } from "../../../helpers/phaserStub"
 import type { FakeProjectile, TargetStub } from "../../../helpers/activeSkillHarness"
 import {
   REF_DISTANCE_PX,
@@ -140,7 +141,12 @@ describe("Shuriken ricochet", () => {
 
   it("deals skillHitDamage with one crit roll and reports the damage and a kill", () => {
     const hit = makeTarget(100, 0, true)
-    const { skill, callbacks } = makeShuriken(1, { enemies: [hit], rolls: [0.1] })
+    const { skill, callbacks } = makeShuriken(1, {
+      enemies: [hit],
+      rolls: [0.1],
+      critChance: 0.5,
+      critRollChance: 0.5, // feature 036: the roll uses critRollChance, not critChance
+    })
     const shuriken = throwAt(hit, 0)
     shuriken.damageMultiplier = 0.9
 
@@ -149,6 +155,25 @@ describe("Shuriken ricochet", () => {
     expect(hit.applyDamage).toHaveBeenCalledWith(skillHitDamage(40, 0.9, true, 2))
     expect(callbacks.onDamageDealt).toHaveBeenCalledWith(100, 0, 72, true)
     expect(callbacks.onEnemyKilled).toHaveBeenCalledWith(hit)
+  })
+
+  it("rolls the crit at critRollChance, not at critChance (feature 036)", () => {
+    const hit = makeTarget(100, 0)
+    const { skill, callbacks } = makeShuriken(1, {
+      enemies: [hit],
+      rolls: [0.4, 0.2],
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+    const shuriken = throwAt(hit, 0)
+    shuriken.damageMultiplier = 1
+
+    resolve(skill, shuriken, hit)
+    resolve(skill, shuriken, hit)
+
+    expect(hit.applyDamage).toHaveBeenNthCalledWith(1, skillHitDamage(40, 1, false, 2))
+    expect(hit.applyDamage).toHaveBeenNthCalledWith(2, skillHitDamage(40, 1, true, 2))
+    expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([false, true])
   })
 
   it("ignores a target beyond the level's bounce range and releases the shuriken", () => {
@@ -420,5 +445,44 @@ describe("Shuriken single-target check (FR-011)", () => {
       const scripted = (shurikensReaching(level) * config.multiplier * 1_000) / config.cooldownMs
       expect(scripted).toBeCloseTo(singleTargetRate(fanRowOf(level)), 9)
     }
+  })
+})
+
+// Feature 043 T009 (FR-019, SC-007, research R7): the throw and every bounce choose only inside
+// the visible view.
+describe("Shuriken and the visible view (feature 043)", () => {
+  it("does not throw at an enemy 300 px to the side on a phone even though it is in range", () => {
+    const { skill, shots, context } = makeShuriken(1, { enemies: [makeTarget(300, 0)] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, SHURIKEN_LEVELS[0].cooldownMs * 2)
+
+    expect(shots).toHaveLength(0)
+  })
+
+  it("does not bounce to an off-view enemy in bounce range; turns to an in-view one instead", () => {
+    const hit = makeTarget(100, 0)
+    const offView = makeTarget(250, 0)
+    const inView = makeTarget(100, -200)
+    const { skill, context } = makeShuriken(4, { enemies: [hit, offView, inView] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+    const shuriken = throwAt(hit, 2)
+
+    expect(resolve(skill, shuriken, hit)).toBe(false)
+
+    const [dirX, dirY] = shuriken.redirect.mock.calls[0]
+    expect(dirX).toBeCloseTo(0, 9)
+    expect(dirY).toBeCloseTo(-1, 9)
+  })
+
+  it("releases the shuriken when the only enemy in bounce range is off the view", () => {
+    const hit = makeTarget(100, 0)
+    const offView = makeTarget(250, 0)
+    const { skill, context } = makeShuriken(4, { enemies: [hit, offView] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+    const shuriken = throwAt(hit, 2)
+
+    expect(resolve(skill, shuriken, hit)).toBe(true)
+    expect(shuriken.redirect).not.toHaveBeenCalled()
   })
 })

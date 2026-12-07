@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { makeSystem, MAGE_COOLDOWN_MS, WORLD_VIEW } from "tests/helpers/specialSkillHarness"
-import type { BlinkEnemyStub, SpyFn } from "tests/helpers/specialSkillHarness"
+import type { BlinkEnemyStub, BlinkProjectileStub, SpyFn } from "tests/helpers/specialSkillHarness"
 import type { Rng } from "@/data/rng"
 import { blinkCirclePulseAlpha, blinkCircleScale, skillHitDamage } from "@/data/specialSkills.rules"
 import {
@@ -143,6 +143,7 @@ describe("Void Blink time limit", () => {
     const random: Rng = () => draws.shift() ?? 0
     const enemy: BlinkEnemyStub = {
       alive: true,
+      spawnCount: 1,
       hp: 50,
       takeDamage: vi.fn(() => false),
       sprite: { x: 0, y: -398, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
@@ -203,6 +204,7 @@ describe("Void Blink after the combat ended (feature 017: death review)", () => 
 
   const makeEnemyInBlast = (): BlinkEnemyStub => ({
     alive: true,
+    spawnCount: 1,
     hp: 5,
     takeDamage: vi.fn(() => true),
     sprite: { x: 10, y: 20, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
@@ -306,6 +308,7 @@ describe("Void Blink with obstacles (feature 021)", () => {
     // In the blast of the landing point (199 px), but outside the blast of the tapped point.
     const enemy: BlinkEnemyStub = {
       alive: true,
+      spawnCount: 1,
       hp: 50,
       takeDamage: vi.fn(() => false),
       sprite: {
@@ -350,6 +353,7 @@ describe("Void Blink with obstacles (feature 021)", () => {
 describe("Void Blink blast damage (feature 027)", () => {
   const makeTarget = (x: number, y: number, hp = 1000): BlinkEnemyStub => ({
     alive: true,
+    spawnCount: 1,
     hp,
     takeDamage: vi.fn(() => false),
     sprite: { x, y, body: { velocity: { x: 0, y: 0 }, setVelocity: vi.fn() } },
@@ -369,7 +373,7 @@ describe("Void Blink blast damage (feature 027)", () => {
     const boss = makeTarget(100, 100 - 150)
     // random() = 0.99 never crits at critChance 0.5.
     const subject = makeSystem("mage", [enemyInside, enemyOutside], () => 0.99, 0, [boss])
-    Object.assign(subject.player, { atk: 80, critChance: 0.5, critDmg: 2 })
+    Object.assign(subject.player, { atk: 80, critChance: 0.5, critRollChance: 0.5, critDmg: 2 })
     subject.useSkill()
 
     tap(subject, 100, 100)
@@ -389,7 +393,7 @@ describe("Void Blink blast damage (feature 027)", () => {
     const second = makeTarget(0, 20)
     const rolls = [0.1, 0.9]
     const subject = makeSystem("mage", [first, second], () => rolls.shift() ?? 0.99)
-    Object.assign(subject.player, { atk: 80, critChance: 0.5, critDmg: 2 })
+    Object.assign(subject.player, { atk: 80, critChance: 0.5, critRollChance: 0.5, critDmg: 2 })
     subject.useSkill()
 
     tap(subject, 0, 0)
@@ -499,6 +503,21 @@ describe("Void Blink charge art (feature 027)", () => {
     expect(scene.add.image).not.toHaveBeenCalled()
     // Only the landing sprite, the six charge beams and the shield (round 2) are sprites.
     expect(scene.add.sprite).toHaveBeenCalledTimes(8)
+  })
+
+  // Feature 040 Revision 1 (research R16): the Void Blink keeps today's cyan bolts. Its lightning
+  // instance has no Void Storm shadow pools (0 + 0), so it builds no shadow image and no void
+  // texture, and its bolts never switch to the void frames.
+  it("keeps the plain look: no void shadows, no void textures, atlas frames only", () => {
+    const { scene, beams, useSkill, system } = build(() => 0.25)
+
+    useSkill()
+    system.update(500)
+
+    expect(scene.add.image).not.toHaveBeenCalled()
+    expect(scene.textures.createCanvas).not.toHaveBeenCalled()
+    expect(visibleBeams(beams).length).toBeGreaterThan(0)
+    for (const beam of beams) expect(beam.setTexture).not.toHaveBeenCalled()
   })
 
   it("starts a bolt every 110 ms of raw time, ending 40 px outside the circle's radius", () => {
@@ -919,5 +938,82 @@ describe("Void Blink landing shield (FR-015a)", () => {
   it("a Warrior or an Archer system is never shielded", () => {
     expect(makeSystem("warrior").system.isHeroShielded).toBe(false)
     expect(makeSystem("archer").system.isHeroShielded).toBe(false)
+  })
+})
+
+// Feature 039 T007 (research R3; inventory 02 #3): the Blink slows the world through the game time
+// that physics and every system step on, so it changes no body velocity. It used to multiply every
+// enemy's and projectile's velocity by 0.2 on each aiming frame: a projectile keeps the velocity it
+// was fired with, so it shrank to 0.2ⁿ of it and stayed slow after the Blink. Regression for that.
+describe("Void Blink changes no body velocity (feature 039)", () => {
+  type MovingBody = BlinkProjectileStub["sprite"]["body"]
+
+  /** A body whose setVelocity really sets the velocity, so a change would show. */
+  const createMovingBody = (velocityX: number, velocityY: number): MovingBody => {
+    const body: MovingBody = {
+      velocity: { x: velocityX, y: velocityY },
+      setVelocity: vi.fn((x: number, y: number) => {
+        body.velocity.x = x
+        body.velocity.y = y
+      }),
+    }
+    return body
+  }
+  // Far outside the blast around the tap at (10, 20).
+  const makeMovingEnemy = (): BlinkEnemyStub => ({
+    alive: true,
+    spawnCount: 1,
+    hp: 5,
+    takeDamage: vi.fn(() => false),
+    sprite: { x: 1000, y: 1000, body: createMovingBody(120, -80) },
+    applyDamage: vi.fn(() => false),
+  })
+  const makeFlyingProjectile = (velocityX: number, velocityY: number): BlinkProjectileStub => ({
+    alive: true,
+    sprite: { x: -1000, y: 1000, body: createMovingBody(velocityX, velocityY) },
+  })
+  const tap = (scene: ReturnType<typeof makeSystem>["scene"]): void => {
+    const handler = scene.input.once.mock.calls[0][1] as (pointer: {
+      worldX: number
+      worldY: number
+      downTime: number
+    }) => void
+    handler({ worldX: 10, worldY: 20, downTime: 1 })
+  }
+
+  it("changes no enemy or projectile velocity on the aiming frames", () => {
+    const enemy = makeMovingEnemy()
+    const projectile = makeFlyingProjectile(600, -300)
+    const { system, useSkill } = makeSystem("mage", [enemy], () => 0.9, 0, [], [projectile])
+    useSkill()
+
+    for (let frame = 0; frame < 10; frame++) system.update(16)
+
+    expect(system.isAimingBlink).toBe(true)
+    expect(enemy.sprite.body.setVelocity).not.toHaveBeenCalled()
+    expect(enemy.sprite.body.velocity).toEqual({ x: 120, y: -80 })
+    expect(projectile.sprite.body.setVelocity).not.toHaveBeenCalled()
+    expect(projectile.sprite.body.velocity).toEqual({ x: 600, y: -300 })
+  })
+
+  it("leaves a projectile flying at its fire velocity after the Blink", () => {
+    const projectile = makeFlyingProjectile(600, -300)
+    const { system, scene, player, useSkill } = makeSystem(
+      "mage",
+      [],
+      () => 0.9,
+      0,
+      [],
+      [projectile]
+    )
+    useSkill()
+    for (let frame = 0; frame < 10; frame++) system.update(16)
+
+    tap(scene)
+    system.update(16)
+
+    expect(player.container.setPosition).toHaveBeenCalledWith(10, 20)
+    expect(system.timeScale).toBe(1)
+    expect(projectile.sprite.body.velocity).toEqual({ x: 600, y: -300 })
   })
 })

@@ -74,6 +74,7 @@ describe("http layer", () => {
       "NODE_MAXED",
       "NODE_FORK_LOCKED",
       "STAGE_LOCKED",
+      "HARD_LOCKED", // feature 042
       "MAX_LEVEL",
       "INVALID_ACTION",
     ])("keeps the %s code of a 409 error body", async (code) => {

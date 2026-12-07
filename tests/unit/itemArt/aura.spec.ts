@@ -21,6 +21,12 @@ const item = (rarity: (typeof RARITIES)[number], level = 0): GroundDropArt => ({
   level,
 })
 const material = (id: MaterialId): GroundDropArt => ({ kind: "material", material: id })
+const gold = (amount: number): GroundDropArt => ({ kind: "currency", currency: "gold", amount })
+const diamonds = (amount: number): GroundDropArt => ({
+  kind: "currency",
+  currency: "diamonds",
+  amount,
+})
 
 describe("auraColorOf", () => {
   it("has no aura for a common item or a Low scroll", () => {
@@ -44,6 +50,28 @@ describe("auraColorOf", () => {
   it("gives the two stones their own colours", () => {
     expect(auraColorOf(material("enhancement_stone"))).toBe("#7dd3fc")
     expect(auraColorOf(material("purity_stone"))).toBe("#c4b5fd")
+  })
+})
+
+// Feature 037 (T011, research R8): the glow and label of a chest's gold pile and diamond.
+describe("currency drops", () => {
+  it("glows gold #e8c33a and diamonds #e05aa8", () => {
+    expect(auraColorOf(gold(184))).toBe("#e8c33a")
+    expect(auraColorOf(diamonds(3))).toBe("#e05aa8")
+    expect(auraColorNumberOf(gold(184))).toBe(0xe8c33a)
+    expect(auraColorNumberOf(diamonds(3))).toBe(0xe05aa8)
+  })
+
+  it("labels them 'Gold ×184' and 'Diamonds ×3' in the glow colour", () => {
+    expect(groundLabelName(gold(184))).toBe("Gold ×184")
+    expect(groundLabelName(diamonds(3))).toBe("Diamonds ×3")
+    expect(groundLabelColor(gold(184))).toBe("#e8c33a")
+    expect(groundLabelColor(diamonds(3))).toBe("#e05aa8")
+  })
+
+  it("picks the gold_pile and diamond frames", () => {
+    expect(groundArtKey(gold(5))).toBe("gold_pile")
+    expect(groundArtKey(diamonds(1))).toBe("diamond")
   })
 })
 

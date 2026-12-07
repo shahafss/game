@@ -42,15 +42,29 @@ export class ActiveCooldown {
   reset(): void {
     this.accMs = 0
   }
+
+  /** The play time gathered toward the next cast. */
+  get progressMs(): number {
+    return this.accMs
+  }
+
+  /** Puts a saved accumulator back; a value that is not a finite number >= 0 becomes 0. */
+  restore(progressMs: number): void {
+    this.accMs = Number.isFinite(progressMs) && progressMs > 0 ? progressMs : 0
+  }
 }
 
-/** The nearest alive enemy or boss within the target range of the hero, or null. */
+/**
+ * The nearest alive enemy or boss within the target range of the hero and inside the camera's
+ * visible view (feature 043, FR-019, research R7), or null.
+ */
 export const findAimTarget = (context: ActiveSkillContext): Targetable | null =>
   nearestTarget<Targetable>(
     context.player.container,
     context.enemies.all,
     context.bosses.allBosses,
-    TARGET_RANGE_SQ
+    TARGET_RANGE_SQ,
+    context.scene.cameras.main.worldView
   )
 
 /**
@@ -98,7 +112,7 @@ export const dealProjectileDamage = (
   isBoss: boolean
 ): boolean => {
   const { player, callbacks } = context
-  const isCrit = context.random() < player.critChance
+  const isCrit = context.random() < player.critRollChance
   const damage = skillHitDamage(player.atk, multiplier, isCrit, player.critDmg)
   const lethal = target.applyDamage(damage)
   callbacks.onDamageDealt(target.sprite.x, target.sprite.y, damage, isCrit)

@@ -4,13 +4,19 @@ import type { CardFace } from "@/components/game/levelUp/cardFace"
 import { SKILL_DEFINITIONS, getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { nextCardFor } from "@/data/skillOffers.rules"
 import { toSkillCardId } from "@/types/ids"
-import type { ActiveSkillId, PassiveSkillId, RunBuild, SkillCard } from "@/types/skills"
+import type {
+  ActiveSkillId,
+  BasicCardId,
+  PassiveSkillId,
+  RunBuild,
+  SkillCard,
+} from "@/types/skills"
 import { colors, rarityPalette } from "@/styles/tokens"
 
 // Feature 030 (T005, research R2, data-model.md section 4): the pure view model of one card,
 // built from the real catalog.
 
-const EMPTY_BUILD: RunBuild = { actives: [], passives: [] }
+const EMPTY_BUILD: RunBuild = { actives: [], passives: [], basicCardKey: null }
 
 /** The card a pick gives when the skill is at `level - 1` (what the director sends). */
 const cardAt = (cardKey: string, level: number): SkillCard => {
@@ -39,6 +45,7 @@ const fallbacks = SKILL_DEFINITIONS.filter((definition) => definition.kind === "
 const buildWith = (activeKeys: string[], passiveKeys: string[]): RunBuild => ({
   actives: activeKeys.map((cardKey) => ({ cardKey: cardKey as ActiveSkillId, level: 1 })),
   passives: passiveKeys.map((cardKey) => ({ cardKey: cardKey as PassiveSkillId, level: 1 })),
+  basicCardKey: null,
 })
 
 describe("cardFace name and look", () => {
@@ -155,35 +162,34 @@ describe("cardFace isNew", () => {
   })
 })
 
-describe("cardFace pair", () => {
+const basics = SKILL_DEFINITIONS.filter((definition) => definition.kind === "basic")
+
+describe("cardFace pairs", () => {
   it("shows an active's passive and a passive's active, with owned from the build", () => {
     for (const definition of actives) {
       if (definition.kind !== "active" || !definition.pairKey) continue
       const passive = getSkillDefinitionByKey(definition.pairKey)
-      const notOwned = cardFace(cardAt(definition.cardKey, 2), EMPTY_BUILD, "offer").pair
-      expect(notOwned).toEqual({
-        iconKey: definition.pairKey,
-        name: passive?.title,
-        owned: false,
-      })
+      const notOwned = cardFace(cardAt(definition.cardKey, 2), EMPTY_BUILD, "offer").pairs
+      expect(notOwned).toEqual([
+        { iconKey: definition.pairKey, name: passive?.title, owned: false },
+      ])
       const owned = cardFace(
         cardAt(definition.cardKey, 2),
         buildWith([], [definition.pairKey]),
         "offer"
-      ).pair
-      expect(owned?.owned).toBe(true)
+      ).pairs
+      expect(owned[0]?.owned).toBe(true)
     }
     for (const definition of passives) {
       if (definition.kind !== "passive" || !definition.pairKey) continue
+      if (definition.cardKey === "haste") continue
       const active = getSkillDefinitionByKey(definition.pairKey)
-      expect(cardFace(cardAt(definition.cardKey, 1), EMPTY_BUILD, "offer").pair).toEqual({
-        iconKey: definition.pairKey,
-        name: active?.title,
-        owned: false,
-      })
+      expect(cardFace(cardAt(definition.cardKey, 1), EMPTY_BUILD, "offer").pairs).toEqual([
+        { iconKey: definition.pairKey, name: active?.title, owned: false },
+      ])
       expect(
-        cardFace(cardAt(definition.cardKey, 1), buildWith([definition.pairKey], []), "offer").pair
-          ?.owned
+        cardFace(cardAt(definition.cardKey, 1), buildWith([definition.pairKey], []), "offer")
+          .pairs[0]?.owned
       ).toBe(true)
     }
   })
@@ -193,16 +199,89 @@ describe("cardFace pair", () => {
     expect(withPair).toHaveLength(12)
   })
 
-  it("is null for Focus and both fallbacks", () => {
-    expect(cardFace(cardAt("focus", 1), EMPTY_BUILD, "offer").pair).toBeNull()
+  it("is empty for Focus and both fallbacks", () => {
+    expect(cardFace(cardAt("focus", 1), EMPTY_BUILD, "offer").pairs).toEqual([])
     for (const definition of fallbacks) {
-      expect(cardFace(cardAt(definition.cardKey, 1), EMPTY_BUILD, "offer").pair).toBeNull()
+      expect(cardFace(cardAt(definition.cardKey, 1), EMPTY_BUILD, "offer").pairs).toEqual([])
     }
   })
 
   it("keeps the pair on a Mega card", () => {
     const face = cardFace(cardAt("fireball", 5), buildWith([], ["might"]), "offer")
-    expect(face.pair).toEqual({ iconKey: "might", name: "Might", owned: true })
+    expect(face.pairs).toEqual([{ iconKey: "might", name: "Might", owned: true }])
+  })
+
+  it("pairs each basic card with Haste", () => {
+    expect(basics).toHaveLength(3)
+    for (const definition of basics) {
+      expect(cardFace(cardAt(definition.cardKey, 2), EMPTY_BUILD, "offer").pairs).toEqual([
+        { iconKey: "haste", name: "Haste", owned: false },
+      ])
+      expect(
+        cardFace(cardAt(definition.cardKey, 2), buildWith([], ["haste"]), "offer").pairs[0]?.owned
+      ).toBe(true)
+    }
+  })
+
+  it("shows Wind Boomerang and the run's basic card on Haste, for each hero", () => {
+    for (const definition of basics) {
+      const build: RunBuild = { ...EMPTY_BUILD, basicCardKey: definition.cardKey as BasicCardId }
+      expect(cardFace(cardAt("haste", 1), build, "offer").pairs).toEqual([
+        { iconKey: "wind_boomerang", name: "Wind Boomerang", owned: false },
+        { iconKey: definition.cardKey, name: definition.title, owned: false },
+      ])
+    }
+  })
+
+  it("marks the basic partner of Haste owned once the card is in the build's actives", () => {
+    const build: RunBuild = {
+      actives: [{ cardKey: "cleave", level: 2 }],
+      passives: [],
+      basicCardKey: "cleave",
+    }
+    const pairs = cardFace(cardAt("haste", 2), build, "offer").pairs
+    expect(pairs.map((pair) => pair.owned)).toEqual([false, true])
+  })
+
+  it("shows only Wind Boomerang on Haste when the run has no basic card", () => {
+    expect(cardFace(cardAt("haste", 1), EMPTY_BUILD, "offer").pairs).toEqual([
+      { iconKey: "wind_boomerang", name: "Wind Boomerang", owned: false },
+    ])
+  })
+})
+
+describe("cardFace basic cards", () => {
+  it("uses the Mega look, sub-line, icon and text at level 5", () => {
+    for (const definition of basics) {
+      if (definition.kind !== "basic") continue
+      const face = cardFace(cardAt(definition.cardKey, 5), EMPTY_BUILD, "offer")
+      expect(face.look).toBe("mega")
+      expect(face.name).toBe(definition.megaName)
+      expect(face.subLine).toBe(`${definition.title} evolves`)
+      expect(face.iconKey).toBe(`${definition.cardKey}_mega`)
+      expect(face.frameColor).toBe(colors.gold)
+      expect(face.text).toBe(megaText(definition))
+      expect(face.text).not.toMatch(/^MEGA/)
+    }
+  })
+
+  it("is never new (its first offer is level 2) and has pips", () => {
+    for (const definition of basics) {
+      const face = cardFace(cardAt(definition.cardKey, 2), EMPTY_BUILD, "offer")
+      expect(face.isNew).toBe(false)
+      expect(face.look).toBe("skill")
+      expect(face.pips).toEqual(["filled", "offered", "empty", "empty", "empty"])
+    }
+  })
+
+  it("needs Haste at level 4 unless the build owns it", () => {
+    for (const definition of basics) {
+      expect(cardFace(cardAt(definition.cardKey, 4), EMPTY_BUILD, "offer").megaNeeds).toBe("Haste")
+      expect(
+        cardFace(cardAt(definition.cardKey, 4), buildWith([], ["haste"]), "offer").megaNeeds
+      ).toBeNull()
+      expect(cardFace(cardAt(definition.cardKey, 3), EMPTY_BUILD, "offer").megaNeeds).toBeNull()
+    }
   })
 })
 

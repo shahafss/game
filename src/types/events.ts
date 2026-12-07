@@ -7,7 +7,7 @@ import type { CharacterStats, RunEffects } from "@/types/character"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import type { GroundDropArt } from "@/types/itemArt"
 import type { MidRunSnapshot } from "@/types/save"
-import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
+import type { DevClaimDebugItemRequest, RunClaim, RunEndOutcome } from "@/types/api"
 import type { RegularArchetype } from "@/data/enemies.config"
 
 /**
@@ -32,8 +32,8 @@ export interface RunRewards {
 }
 
 /**
- * Hero data Phaser needs, sent by Vue on cmd:sync-loadout (Constitution I: Phaser never reads
- * useGameState).
+ * Hero data Phaser needs (Constitution I: Phaser never reads useGameState). A run's loadout rides
+ * cmd:start-run (feature 038); cmd:sync-loadout carries the lobby's copy for the idle scene.
  */
 export interface HeroLoadout {
   heroId: string
@@ -59,7 +59,10 @@ export interface BridgeEventMap {
     /** The coming boss during playing and bossWarning (1..3), the current one in bossFight. */
     bossIndex: number
   }
-  /** Kills and kill gold of the run; at most every 100 ms, and only when a value changed. */
+  /**
+   * Kills and counted kill gold of the run; at most every 100 ms, and only when a value changed.
+   * Kill gold counts when its coin pile reaches the hero, not at the kill (feature 037 Revision 2).
+   */
   "run:run-counters": { kills: number; killGold: number }
   "run:combat-stats": { fps: number; enemyCount: number; projectileCount: number }
   /**
@@ -82,7 +85,7 @@ export interface BridgeEventMap {
     ttkMsByType: Partial<Record<RegularArchetype | "splitterCopy" | "elite", number>>
     /** Kills in the last 60 s of stage time. */
     killsPerMinute: number
-    /** Raw damage passed to Player.takeDamage in the last 60 s of stage time. */
+    /** Damage after Defense, passed to Player.takeDamage in the last 60 s of stage time. */
     damageTakenPerMinute: number
     boltsAlive: number
   }
@@ -120,18 +123,32 @@ export interface BridgeEventMap {
    * can rebuild its skill list without replaying individual levelup events.
    */
   "run:skills-restored": { cardKeys: ReadonlyArray<string> }
+  /**
+   * Whether the touch joystick may steer (feature 033). `enabled` is true while the scene has a
+   * live run (started, not ended) and no pause reason is set (player, level-up, skill chest,
+   * connection). Emitted right after `run:started` (when not paused), on every pause transition
+   * during a live run, and with `false` before `run:ended` and on scene shutdown.
+   * Never per frame. The same value may arrive twice; treat it as a level, not a toggle.
+   */
+  "run:joystick-enabled": { enabled: boolean }
+  /**
+   * The run is over. `outcome` says why (feature 033): `death` (hero HP 0), `victory` (last boss
+   * collected) or `surrender` (the pause menu's confirmed Surrender, `cmd:end-run`).
+   */
   "run:ended": {
     stageTimeMs: number
     bossesKilled: number
     /** Display only. */
     kills: number
     rewards: RunRewards
-    victory: boolean
+    outcome: RunEndOutcome
     stageId: StageId | null
     /**
      * Gold from enemy kills this run (incl. a resumed snapshot's collectedGold). Applied by Vue
      * at run end; chest and drop gold were already granted mid-run via run:loot-collected, so
-     * rewards.currency.gold is display-only.
+     * rewards.currency.gold is display-only. Only counted kill gold: piles that reached the hero
+     * (a victory also counts the rest); at a death or surrender, piles on the ground or flying and
+     * the gold of kills since the last pile are not counted (feature 037 Revision 2, FR-024).
      */
     killGold: number
     /**
@@ -143,6 +160,12 @@ export interface BridgeEventMap {
     deathAnimMs: number
   }
   "run:stats-changed": { stats: CharacterStats }
+  /**
+   * An active skill reached level 5 (its Mega form). A Mega reached through a level-up card is
+   * emitted at the pick. A Mega reached through a skill chest is emitted when the chest screen
+   * closes (`cmd:close-skill-chest`), one event per skill in the order reached (feature 032); a run
+   * that ends with the chest open never emits it.
+   */
   "run:skill-mega": { weaponId: string }
   "run:input-reset": Record<string, never>
   /**
@@ -161,18 +184,22 @@ export interface BridgeEventMap {
    */
   "run:special-cooldown": { remainingMs: number; cooldownMs: number }
   /**
-   * Loot just collected mid-run (a gear drop picked up, a chest opened, a chest spill picked up,
-   * or a victory force-credit).
-   * `claims` names what the server must be asked to grant: one claim for a gear or elite drop,
-   * one for a whole chest when it opens, none for a chest spill (its chest claim covered it).
-   * `items` is the display copy: the spilled item of a spill pickup, or the items the full drop
-   * pool refused when a chest opened. `snapshot` is taken AFTER the scene applied this
-   * collection, so `snapshot.collectedLoot` includes it and `snapshot.loot` no longer holds the
-   * collected drop or opened chest. `debugItems` is set only in DEV, for debug-spawned loot.
+   * Loot just collected mid-run (a ground drop or a chest piece picked up, or a victory
+   * force-credit).
+   * `claims` names what the server must be asked to grant: one claim per gear, stone, Purity
+   * Stone or scroll drop, and one per chest piece. A chest opening emits nothing; a chest piece
+   * pickup emits one claim with its `piece` and its content (feature 037): the item in `items`,
+   * the material in `materials`, or the amount in `gold` or `diamonds`. `items` is the display
+   * copy of the collected items. `snapshot` is taken AFTER the scene applied this collection, so
+   * `snapshot.collectedLoot` includes it and `snapshot.loot` no longer holds the collected drop.
+   * `debugItems` is set only in DEV, for debug-spawned loot. `direct` (feature 037) is set only
+   * when the game credited loot that had no room on the ground (a kill drop or a chest piece on a
+   * full ground): credited without a ground pickup, so Vue names it with a pickup line. Never set by
+   * a ground pickup or the victory force-credit.
    * Invariants: (I1) the Vue sync applies the grant and stores `snapshot` as the active run in one
    * synchronous handler, so the in-memory copy never shows the grant without the run that counts
-   * it; (I2) spilled chest items that did not fit in the drop pool are in `items` of the same
-   * event; (I3) never emitted before run:started or after run:ended for the same run.
+   * it; (I2) every claim is reported once, with the content it names; (I3) never emitted before
+   * run:started or after run:ended for the same run.
    */
   "run:loot-collected": {
     claims: RunClaim[]
@@ -183,6 +210,8 @@ export interface BridgeEventMap {
     materials?: MaterialCounts
     snapshot: MidRunSnapshot
     debugItems?: DevClaimDebugItemRequest[]
+    /** Credited without a ground pickup because the ground was full (feature 037). */
+    direct?: true
   }
   "cmd:pause": Record<string, never>
   "cmd:resume": Record<string, never>
@@ -199,9 +228,15 @@ export interface BridgeEventMap {
     materialFactor?: number
     resumeSnapshot?: MidRunSnapshot
     equippedWeapon: EquippedWeaponInfo
+    /**
+     * Feature 038: the loadout the run plays with: the server's start answer, or the one saved with
+     * the run.
+     */
+    loadout: HeroLoadout
   }
   "cmd:sync-loadout": HeroLoadout
   "cmd:return-to-lobby": Record<string, never>
+  /** Sent only by the pause menu's confirmed Surrender; ends the run as `surrender`. */
   "cmd:end-run": Record<string, never>
   "cmd:select-levelup-card": { cardKey: string }
   /** Feature 028: the player closed the skill chest screen. */

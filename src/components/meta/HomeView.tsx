@@ -1,16 +1,21 @@
 import { computed, defineComponent, onMounted, ref } from "vue"
-import { css, keyframes } from "@emotion/css"
+import { css } from "@emotion/css"
 import { useStageManager } from "@/composables/useStageManager"
 import { startRun, useRunSync } from "@/composables/useRunSync"
 import { refreshLobby } from "@/composables/useLobbyRefresh"
 import { useGameState } from "@/composables/useGameState"
 import { useAuth } from "@/composables/useAuth"
+import type { Difficulty } from "@/types/stages"
 import type { StageId } from "@/types/ids"
+import { bestStageTimeFor } from "@/data/bestStageTimes.rules"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { HeroSelectCarousel } from "@/components/meta/HeroSelectCarousel"
-import { StageCarousel } from "@/components/meta/StageCarousel"
+import { StageCard } from "@/components/meta/StageCard"
+import { StagePickerModal } from "@/components/meta/StagePickerModal"
 import { RunActiveElsewhereDialog } from "@/components/meta/RunActiveElsewhereDialog"
 import { ResumeRunModal } from "@/components/meta/ResumeRunModal"
 import { AccountButton } from "@/components/meta/AccountButton"
+import { busySpinnerStyle } from "@/components/shared/busySpinner"
 import { colors, fontSize, radius, shadow, spacing, transition } from "@/styles/tokens"
 
 export const HomeView = defineComponent({
@@ -27,15 +32,28 @@ export const HomeView = defineComponent({
       void refreshLobby()
     })
 
-    // The stage shown in the carousel, locked or not. START follows it (research R7).
-    const viewedStageId = ref<StageId | null>(null)
+    // Feature 042: the lobby shows one card, for the stage the server holds as selected, and START
+    // follows it. Other stages are browsed in the picker, which changes the selection on Select.
+    const selectedStageConfig = computed(() => stageManager.getStage(gameState.state.selectedStage))
     const canStart = computed(
-      () => viewedStageId.value !== null && stageManager.isStageUnlocked(viewedStageId.value)
+      () => gameState.isReady.value && stageManager.isStageUnlocked(gameState.state.selectedStage)
     )
 
-    const handleViewedStageChange = (stageId: StageId): void => {
-      if (viewedStageId.value === stageId) return
-      viewedStageId.value = stageId
+    const pickerOpen = ref(false)
+    const openPicker = (): void => {
+      pickerOpen.value = true
+    }
+    const closePicker = (): void => {
+      pickerOpen.value = false
+    }
+    // The picker closes first; a refused request is shown under the card by the selection chain.
+    const handlePickerSelect = (stageId: StageId): void => {
+      pickerOpen.value = false
+      void stageManager.selectStage(stageId)
+    }
+
+    const handleDifficulty = (difficulty: Difficulty): void => {
+      void stageManager.selectDifficulty(difficulty)
     }
 
     // Set while a start request is on its way, so a second tap starts nothing.
@@ -43,16 +61,16 @@ export const HomeView = defineComponent({
     const startError = ref<string | null>(null)
 
     const handleStartBattle = async (): Promise<void> => {
-      const stageId = viewedStageId.value
-      if (!canStart.value || stageId === null || starting.value) return
+      const stageId = gameState.state.selectedStage
+      if (!canStart.value || starting.value) return
       starting.value = true
       startError.value = null
       try {
-        // The server run, its seed and the order of cmd:sync-loadout and cmd:start-run are
-        // useRunSync's. A run that is already going opens its dialog (below), not an error.
+        // The server run, its seed and the loadout the run plays with are useRunSync's. A run
+        // that is already going opens its dialog (below), not an error.
         const outcome = await startRun({
           stageId,
-          difficulty: stageManager.selectedDifficulty.value,
+          difficulty: stageManager.shownDifficulty.value,
         })
         if (!outcome.ok && outcome.kind !== "run-active") startError.value = outcome.message
       } finally {
@@ -74,6 +92,14 @@ export const HomeView = defineComponent({
           {/* The resume offer waits for auth to be ready (research R13) */}
           {gameState.state.activeRun !== null && ready.value && <ResumeRunModal />}
 
+          {pickerOpen.value && (
+            <StagePickerModal
+              selectedStageId={gameState.state.selectedStage}
+              onSelect={handlePickerSelect}
+              onClose={closePicker}
+            />
+          )}
+
           {runActive.value !== null && (
             <RunActiveElsewhereDialog
               busy={runActive.value.busy}
@@ -87,26 +113,42 @@ export const HomeView = defineComponent({
 
           {/* The content scrolls when it is taller than the room; Start Battle stays pinned below. */}
           <div class={contentStyle} data-testid="home-content">
-            <div class={heroSelectCarouselContainerStyle}>
+            <div class={heroSelectCarouselContainerStyle} data-tutorial-target="heroes">
               <HeroSelectCarousel />
             </div>
-            <div class={stageCarouselContainerStyle}>
-              <StageCarousel onViewedStageChange={handleViewedStageChange} />
+            <div
+              class={stageCardContainerStyle}
+              data-testid="lobby-stage-card"
+              data-tutorial-target="stage"
+              data-tutorial-avoid
+            >
+              {selectedStageConfig.value && (
+                <StageCard
+                  stage={selectedStageConfig.value}
+                  unlocked={stageManager.isStageUnlocked(selectedStageConfig.value.id)}
+                  openable
+                  hardUnlocked={stageManager.isHardUnlocked(selectedStageConfig.value.id)}
+                  selectedDifficulty={stageManager.shownDifficulty.value}
+                  bestStageTimeMs={bestStageTimeFor(
+                    gameState.state.bestStageTimes,
+                    selectedStageConfig.value.id,
+                    stageManager.shownDifficulty.value
+                  )}
+                  onDifficulty={handleDifficulty}
+                  onOpen={openPicker}
+                />
+              )}
+              <PlayerActionNotice scope="stage" />
             </div>
           </div>
-          <div class={startWrapStyle}>
+          <div class={startWrapStyle} data-tutorial-target="start" data-tutorial-avoid>
             {startError.value !== null && (
               <p class={messageStyle} role="alert" data-testid="start-error">
                 {startError.value}
               </p>
             )}
             {notice.value !== null && (
-              <p
-                class={messageStyle}
-                role="status"
-                data-testid="run-notice"
-                onClick={clearNotice}
-              >
+              <p class={messageStyle} role="status" data-testid="run-notice" onClick={clearNotice}>
                 {notice.value}
               </p>
             )}
@@ -136,7 +178,7 @@ export const HomeView = defineComponent({
                   <span class={startBtnIconBoxStyle}>
                     {starting.value ? (
                       <span
-                        class={startBtnSpinnerStyle}
+                        class={busySpinnerStyle}
                         data-testid="start-battle-spinner"
                         aria-hidden="true"
                       />
@@ -182,7 +224,10 @@ const contentStyle = css({
   overscrollBehavior: "contain",
 })
 
-const stageCarouselContainerStyle = css({
+const stageCardContainerStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  gap: spacing.sm,
   marginTop: "auto",
   marginBottom: "auto",
   width: "100%",
@@ -207,10 +252,15 @@ const startWrapStyle = css({
   flexDirection: "column",
   alignItems: "center",
   gap: spacing.sm,
-  width: "100%",
+  alignSelf: "center",
+  maxWidth: "100%",
   flexShrink: 0,
-  paddingTop: spacing.sm,
-  paddingBottom: spacing.sm,
+  // Even, thin lit frame in the tutorial; the margin keeps the lobby's vertical room (xs + xs = sm).
+  // border-box keeps the padding inside max-width 100%, so it cannot overflow a narrow column.
+  boxSizing: "border-box",
+  padding: spacing.xs,
+  marginTop: spacing.xs,
+  marginBottom: spacing.xs,
 })
 
 const startBtnStyle = (enabled: boolean, busy: boolean) =>
@@ -266,22 +316,4 @@ const startBtnIconBoxStyle = css({
   height: fontSize.lg,
   fontSize: fontSize.lg,
   lineHeight: 1,
-})
-
-const spin = keyframes({
-  from: { transform: "translateZ(0) rotate(0deg)" },
-  to: { transform: "translateZ(0) rotate(360deg)" },
-})
-
-// Same box as the icon's line height, so the button keeps its size. Only transform animates.
-const startBtnSpinnerStyle = css({
-  display: "inline-block",
-  width: fontSize.lg,
-  height: fontSize.lg,
-  boxSizing: "border-box",
-  border: "0.15rem solid currentColor",
-  borderTopColor: "transparent",
-  borderRadius: "50%",
-  transform: "translateZ(0)",
-  animation: `${spin} 0.8s linear infinite`,
 })

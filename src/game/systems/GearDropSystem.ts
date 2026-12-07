@@ -2,6 +2,7 @@ import type * as Phaser from "phaser"
 import { nanoid } from "nanoid"
 import { ObjectPool } from "@/game/pools/ObjectPool"
 import { GearDrop } from "@/game/entities/GearDrop"
+import type { ChestPieceContent } from "@/game/util/chestPieceContent"
 import { createItem } from "@/data/itemFactory"
 import { createRng, deriveSeed } from "@/data/rng"
 import type { Rng } from "@/data/rng"
@@ -13,14 +14,17 @@ import { LOOT_CULL_MARGIN_PX } from "@/data/groundLoot.config"
 import { resolveDropPoint } from "@/data/obstacleCollision.rules"
 import type { ObstacleField } from "@/data/obstacleCollision.rules"
 import type { Item } from "@/types/item"
+import type { DropCurrency } from "@/types/itemArt"
 import type { Difficulty } from "@/types/stages"
 import type { MaterialCounts, MaterialDropScales, MaterialId } from "@/types/material"
 import { toItemId } from "@/types/ids"
 import type { DevClaimDebugItemRequest, RunClaim } from "@/types/api"
 import type {
+  ChestKind,
   GearDropIdentity,
   GearDropKind,
   LootCollectedCallback,
+  LootReport,
   StoneDropKind,
   StoneMaterial,
 } from "@/types/save"
@@ -86,6 +90,14 @@ export interface GearDropSystemOptions {
   }
 }
 
+/**
+ * The identity of a drop a kill (or a DEV next-drop hook) rolls; it is claimed with its own kind
+ * (feature 037: credited directly with it when the ground is full).
+ */
+interface KillDropIdentity extends GearDropIdentity {
+  dropKind: "gear" | StoneDropKind | "scroll"
+}
+
 /** The counters of the drops rolled so far, one per kind. */
 export interface DropIndices {
   nextGearDropIndex: number
@@ -95,7 +107,8 @@ export interface DropIndices {
 }
 
 /**
- * GearDropSystem — manages pooled ground loot (item, stone and scroll pictures) dropped by enemies and chests.
+ * GearDropSystem — manages pooled ground loot dropped by enemies (items, stones, scrolls) and the
+ * pieces chests spill (feature 037: also gold piles and diamonds).
  *
  * Drop chances (`gearDropChance`, computed once per run):
  *   Regular enemies → 1 % chance (hard: times the stage's factor)
@@ -117,9 +130,15 @@ export interface DropIndices {
  *
  * Identity (research R3, R6): every drop stores its kind, index within the kind and stage time
  * when it is created. Picking up a `gear`, `stone`, `purity` or `scroll` drop reports one claim of
- * that identity; a `chestSpill` is visual only (its chest claim already granted it), so it reports no claim; it
- * lands and rests on the ground like a kill drop (feature 025 play-test) until the hero is within the
- * pickup radius.
+ * that identity. A `chestPiece` (feature 037) is one piece of an opened chest: an item, a material
+ * unit, or the gold pile or diamond; picking it up reports one chest claim with its piece and its
+ * content. It lands and rests on the ground (feature 025 play-test) until the hero is within the
+ * pickup radius. A `display` drop (DEV showcase) and a `debug` drop report no claim.
+ *
+ * Full ground (feature 037, FR-011): the pool holds at most 60 drops. A kill's drop (or a DEV
+ * next-drop hook's) that finds no room is credited at once: one `onLootCollected` report with its
+ * claim (the index it already took, so the draw order is unchanged), its content and `direct: true`.
+ * A chest piece without room is credited by BossDirector (`spawnChestPiece` only returns false).
  *
  * Victory: `startVictoryPull()` pulls everything regardless of radius; `collectAllNow()` is the
  * time-cap fallback.
@@ -185,6 +204,23 @@ export class GearDropSystem {
   }
 
   /**
+   * Feature 043: appends the [x, y] of every drop on the ground to `out` from index `count` on, stops
+   * when `out` is full and returns the new count. Read-only and allocation-free.
+   */
+  writeDropPoints(out: Float32Array, count: number): number {
+    const all = this.pool.all
+    let written = count
+    for (let i = 0; i < all.length && written * 2 + 1 < out.length; i++) {
+      const drop = all[i]
+      if (!drop.alive) continue
+      out[written * 2] = drop.sprite.x
+      out[written * 2 + 1] = drop.sprite.y
+      written++
+    }
+    return written
+  }
+
+  /**
    * Per-frame update, allocation-free. Grounded drops inside the pickup radius start homing;
    * pulled drops move toward the hero and are collected on arrival. Spilling drops are skipped.
    */
@@ -213,7 +249,7 @@ export class GearDropSystem {
       const distanceSq = dx * dx + dy * dy
 
       if (drop.state === "grounded") {
-        // A landed chest spill rests first (feature 025 T031); the end-of-round pull skips the rest.
+        // A landed chest piece rests first (feature 025 T031); the end-of-round pull skips the rest.
         const isResting = drop.restRemainingMs > 0
         if (isResting) drop.restRemainingMs -= deltaMs
         if (this.victoryPullActive) this.enterVictoryPull(drop, Math.sqrt(distanceSq))
@@ -278,49 +314,44 @@ export class GearDropSystem {
     // Feature 026: a boss never rolls here either; its chest rolls per slot. After this return the
     // archetype is a KillMaterialArchetype (the splitter copy included).
     if (archetype === "elite" || archetype === "boss" || archetype === "splitter") return
-    if (this.dropChance() < this.regularDropChance * gearChanceShare(archetype)) {
-      // The contents depend only on the seed and the index.
-      const dropIndex = this.nextGearDropIndex++
-      this.spawnDrop(x, y, this.rollDropItem(dropIndex), {
-        dropKind: "gear",
-        dropIndex,
-        stageTimeMs,
-      })
-    }
-
     const stage = this.stageNumber
+    const gearHit = this.dropChance() < this.regularDropChance * gearChanceShare(archetype)
     const stoneHit =
       this.stoneDrops() < materialDropChance(this.scales, "stone", archetype, stageTimeMs, stage)
     const purityHit =
       this.stoneDrops() < materialDropChance(this.scales, "purity", archetype, stageTimeMs, stage)
     const scrollHit =
       this.scrollDrops() < materialDropChance(this.scales, "scroll", archetype, stageTimeMs, stage)
-    if (stoneHit) {
-      this.spawnDrop(x, y, null, {
-        dropKind: "stone",
-        dropIndex: this.nextStoneDropIndex++,
+    // Every draw is made and every index taken before a drop is placed: a drop credited directly
+    // on a full ground reports at once, and its report's snapshot must already hold the whole kill
+    // (feature 037). -1 = no drop of that kind.
+    const gearIndex = gearHit ? this.nextGearDropIndex++ : -1
+    const stoneIndex = stoneHit ? this.nextStoneDropIndex++ : -1
+    const purityIndex = purityHit ? this.nextPurityDropIndex++ : -1
+    const scrollIndex = scrollHit ? this.nextScrollDropIndex++ : -1
+    if (gearIndex >= 0) {
+      // The contents depend only on the seed and the index.
+      this.dropOrCredit(x, y, this.rollDropItem(gearIndex), {
+        dropKind: "gear",
+        dropIndex: gearIndex,
         stageTimeMs,
       })
     }
-    if (purityHit) {
-      this.spawnDrop(x, y, null, {
-        dropKind: "purity",
-        dropIndex: this.nextPurityDropIndex++,
-        stageTimeMs,
-      })
+    if (stoneIndex >= 0) {
+      this.dropOrCredit(x, y, null, { dropKind: "stone", dropIndex: stoneIndex, stageTimeMs })
     }
-    if (scrollHit) {
-      this.spawnDrop(x, y, null, {
-        dropKind: "scroll",
-        dropIndex: this.nextScrollDropIndex++,
-        stageTimeMs,
-      })
+    if (purityIndex >= 0) {
+      this.dropOrCredit(x, y, null, { dropKind: "purity", dropIndex: purityIndex, stageTimeMs })
+    }
+    if (scrollIndex >= 0) {
+      this.dropOrCredit(x, y, null, { dropKind: "scroll", dropIndex: scrollIndex, stageTimeMs })
     }
   }
 
   /**
-   * Allocation-free iterator over uncollected drops on the ground. Used by
-   * RunScene's heartbeat serializer to avoid per-drop result objects every 7 s.
+   * Allocation-free iterator over uncollected item drops on the ground (`gear` and `debug`). Used
+   * by RunScene's heartbeat serializer to avoid per-drop result objects every 7 s. A chest's gear
+   * piece is skipped: it is saved by its identity only (`forEachAliveChestPiece`, feature 037).
    */
   forEachAliveDrop(
     cb: (
@@ -336,6 +367,7 @@ export class GearDropSystem {
     for (let i = 0; i < all.length; i++) {
       const drop = all[i]
       if (!drop.alive || drop.isCollected || drop.item === null) continue
+      if (drop.dropKind === "chestPiece") continue
       // A spilling drop is saved where it will land.
       if (drop.state === "spilling") {
         cb(drop.item, drop.landingX, drop.landingY, drop.dropKind, drop.dropIndex, drop.stageTimeMs)
@@ -420,41 +452,49 @@ export class GearDropSystem {
 
   /**
    * Victory cap: releases every remaining drop at once (spilling ones included) and reports all
-   * their items in one `onLootCollected` call, after the pool no longer holds them.
+   * their content in one `onLootCollected` call, after the pool no longer holds them: the items,
+   * the materials, and the gold and diamonds of the remaining chest piles (feature 037, FR-005).
    */
   collectAllNow(): void {
     const remaining: Item[] = []
     const claims: RunClaim[] = []
     const debugItems: DevClaimDebugItemRequest[] = []
     const materials: MaterialCounts = {}
+    let gold = 0
+    let diamonds = 0
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
       const drop = all[i]
       if (!drop.alive || drop.isCollected) continue
-      if (isSpilledMaterial(drop)) {
-        // The chest report granted it; it is only released so the victory collector sees 0.
+      if (drop.dropKind === "display") {
+        // A DEV showcase drop counts for nothing; it is only released so the collector sees 0.
         this.pool.release(drop)
         continue
       }
       if (drop.item !== null) {
         remaining.push(drop.item)
         if (drop.dropKind === "debug") debugItems.push(toDebugItem(drop.item))
+      } else if (drop.material !== null) {
+        materials[drop.material] = (materials[drop.material] ?? 0) + 1
+      } else if (drop.currency === "gold") {
+        gold += drop.amount
+      } else if (drop.currency === "diamonds") {
+        diamonds += drop.amount
       } else {
-        const material = this.materialOf(drop)
-        if (material === null) continue
-        materials[material] = (materials[material] ?? 0) + 1
+        continue
       }
       const claim = toClaim(drop)
       if (claim !== null) claims.push(claim)
       this.pool.release(drop)
     }
     const hasMaterials = Object.keys(materials).length > 0
-    if (remaining.length === 0 && !hasMaterials) return
+    // Nothing at all to report: no item, no material, no gold and no diamonds.
+    if (remaining.length === 0 && !hasMaterials && gold === 0 && diamonds === 0) return
     this.onLootCollected({
       claims,
       items: remaining,
-      gold: 0,
-      diamonds: 0,
+      gold,
+      diamonds,
       ...(hasMaterials ? { materials } : {}),
       ...(debugItems.length > 0 ? { debugItems } : {}),
     })
@@ -462,92 +502,65 @@ export class GearDropSystem {
 
   /** Reconstructs a saved drop directly without re-rolling drop chance, keeping its identity. */
   spawnDropFromSave(x: number, y: number, item: Item, identity: GearDropIdentity): void {
-    this.spawnDrop(x, y, item, identity)
+    this.spawnDrop(x, y, item, identity, undefined, null, 0, false)
   }
 
   /**
    * Spawns the next regular `gear` drop of the run exactly at (x, y), without the chance roll and
    * with no random scatter: the counter advances and the item is rolled from the seed, so the
-   * server's claim grants the same item. Dev hook.
+   * server's claim grants the same item. On a full ground it is credited directly, like a kill's
+   * drop (feature 037). Dev hook.
    */
   spawnNextRegularDropAt(x: number, y: number, stageTimeMs: number): void {
     const dropIndex = this.nextGearDropIndex++
-    const drop = this.pool.acquire()
-    if (!drop) return
-    const point = this.resolvePoint(x, y)
-    drop.spawn(
-      point.x,
-      point.y,
-      this.rollDropItem(dropIndex),
-      { dropKind: "gear", dropIndex, stageTimeMs },
-      null
-    )
+    this.placeOrCredit(x, y, this.rollDropItem(dropIndex), {
+      dropKind: "gear",
+      dropIndex,
+      stageTimeMs,
+    })
   }
 
   /** Reconstructs a saved stone or Purity drop, keeping its identity (feature 011). */
   spawnStoneDropFromSave(x: number, y: number, identity: GearDropIdentity): void {
-    this.spawnDrop(x, y, null, identity)
+    this.spawnDrop(x, y, null, identity, undefined, null, 0, false)
   }
 
   /**
    * Spawns the run's next stone or Purity drop of `kind` exactly at (x, y), without the chance
-   * draw and with no random scatter: the counter advances, so the pickup sends a real claim.
-   * Dev hook.
+   * draw and with no random scatter: the counter advances first, so the pickup sends a real claim,
+   * and on a full ground the drop is credited directly with that index (feature 037). Dev hook.
    */
   spawnNextStoneDropAt(x: number, y: number, kind: StoneDropKind, stageTimeMs: number): void {
-    const drop = this.pool.acquire()
-    if (!drop) return
     const dropIndex = kind === "stone" ? this.nextStoneDropIndex++ : this.nextPurityDropIndex++
-    const point = this.resolvePoint(x, y)
-    drop.spawn(
-      point.x,
-      point.y,
-      null,
-      { dropKind: kind, dropIndex, stageTimeMs },
-      this.materialAtSpawn(kind, dropIndex)
-    )
+    this.placeOrCredit(x, y, null, { dropKind: kind, dropIndex, stageTimeMs })
   }
 
   /** Reconstructs a saved scroll drop, keeping its identity (feature 012). */
   spawnScrollDropFromSave(x: number, y: number, identity: GearDropIdentity): void {
-    this.spawnDrop(x, y, null, identity)
+    this.spawnDrop(x, y, null, identity, undefined, null, 0, false)
   }
 
   /**
    * Spawns the run's next scroll drop exactly at (x, y), without the chance draw and with no random
-   * scatter: the counter advances, so the pickup sends a real claim. Dev hook.
+   * scatter: the counter advances first, so the pickup sends a real claim, and on a full ground the
+   * drop is credited directly with that index (feature 037). Dev hook.
    */
   spawnNextScrollDropAt(x: number, y: number, stageTimeMs: number): void {
-    const drop = this.pool.acquire()
-    if (!drop) return
-    const point = this.resolvePoint(x, y)
     const dropIndex = this.nextScrollDropIndex++
-    drop.spawn(
-      point.x,
-      point.y,
-      null,
-      { dropKind: "scroll", dropIndex, stageTimeMs },
-      this.materialAtSpawn("scroll", dropIndex)
-    )
+    this.placeOrCredit(x, y, null, { dropKind: "scroll", dropIndex, stageTimeMs })
   }
 
   /**
    * Spawns a display-only drop of `material` exactly at (x, y), with no random scatter: a grounded
-   * `chestSpill` drop, so picking it up plays the flash and reports nothing, and no drop counter
-   * moves. Dev hook of the loot showcase (feature 025 T029). Such a drop rides the chest-spilled
-   * material list of the snapshot with chest index 0, like a real chest's.
+   * `display` drop, so picking it up plays the flash and reports nothing, and no drop counter
+   * moves. Dev hook of the loot showcase (feature 025 T029). Such a drop rides the snapshot's
+   * `spilledMaterial` list (feature 037: only display drops do).
    */
   spawnDisplayMaterialAt(x: number, y: number, material: MaterialId, stageTimeMs: number): void {
     const drop = this.pool.acquire()
     if (!drop) return
     const point = this.resolvePoint(x, y)
-    drop.spawn(
-      point.x,
-      point.y,
-      null,
-      { dropKind: "chestSpill", dropIndex: 0, stageTimeMs },
-      material
-    )
+    drop.spawn(point.x, point.y, null, { dropKind: "display", dropIndex: 0, stageTimeMs }, material)
   }
 
   /**
@@ -562,42 +575,99 @@ export class GearDropSystem {
   }
 
   /**
-   * Spawns a chest item that flies from (x, y) to a random point `CHEST_SPILL_MIN_DISTANCE`..
-   * `CHEST_SPILL_MAX_DISTANCE` away, clamped to the world. `identity` is the chest's (kind
-   * `chestSpill`, the chest's index and stageTimeMs). Returns false (spawning nothing) when the drop
-   * pool is full.
+   * Spawns one chest piece (feature 037, research R4) that flies from (x, y) to a random point
+   * `CHEST_SPILL_MIN_DISTANCE`..`CHEST_SPILL_MAX_DISTANCE` away, clamped to the world, and rests
+   * `CHEST_SPILL_REST_MS` after it lands. `content` is what it holds (a gold pile's amount already
+   * has the gold bonus); `identity` is the piece's (kind `chestPiece`, the chest's index, chest kind
+   * and stage time, and the piece). Picking it up claims that piece. Returns false (spawning
+   * nothing, reporting nothing) when the drop pool is full: BossDirector credits that piece.
    */
-  spawnSpilled(x: number, y: number, item: Item, identity: GearDropIdentity): boolean {
-    return this.spill(x, y, item, identity, null)
+  spawnChestPiece(
+    x: number,
+    y: number,
+    content: ChestPieceContent,
+    identity: GearDropIdentity
+  ): boolean {
+    if (content.kind === "gear") return this.spill(x, y, content.item, identity, null, null, 0)
+    if (content.kind === "material") {
+      return this.spill(x, y, null, identity, content.material, null, 0)
+    }
+    return this.spill(x, y, null, identity, null, content.kind, content.amount)
   }
 
   /**
-   * Spawns a chest material (a stone or a scroll of its rank) as a visual-only drop that flies like
-   * a spilled item (feature 025, research R9). Picking it up reports nothing: the chest report
-   * already granted the material. Returns false (spawning nothing) when the drop pool is full.
+   * Reconstructs a saved chest piece (feature 037, research R7): grounded, without the rest, with
+   * the content the resume rebuilt from the chest's identity. Picking it up claims that piece.
    */
-  spawnSpilledMaterial(
+  spawnChestPieceFromSave(
     x: number,
     y: number,
-    material: MaterialId,
+    content: ChestPieceContent,
     identity: GearDropIdentity
-  ): boolean {
-    return this.spill(x, y, null, identity, material)
+  ): void {
+    if (content.kind === "gear") {
+      this.spawnDrop(x, y, content.item, identity, undefined, null, 0, false)
+    } else if (content.kind === "material") {
+      this.spawnDrop(x, y, null, identity, content.material, null, 0, false)
+    } else {
+      this.spawnDrop(x, y, null, identity, undefined, content.kind, content.amount, false)
+    }
   }
 
-  /** Reconstructs a saved spilled material: a grounded `chestSpill` drop. */
+  /**
+   * Allocation-free iterator over uncollected chest pieces (feature 037), for the heartbeat
+   * snapshot: only the identity of each piece is saved. A flying one is reported at its landing
+   * point.
+   */
+  forEachAliveChestPiece(
+    cb: (
+      chestKind: ChestKind,
+      chestIndex: number,
+      piece: number,
+      stageTimeMs: number,
+      x: number,
+      y: number
+    ) => void
+  ): void {
+    const all = this.pool.all
+    for (let i = 0; i < all.length; i++) {
+      const drop = all[i]
+      if (!drop.alive || drop.isCollected || drop.dropKind !== "chestPiece") continue
+      if (drop.state === "spilling") {
+        cb(
+          drop.chestKind,
+          drop.dropIndex,
+          drop.piece,
+          drop.stageTimeMs,
+          drop.landingX,
+          drop.landingY
+        )
+      } else {
+        cb(
+          drop.chestKind,
+          drop.dropIndex,
+          drop.piece,
+          drop.stageTimeMs,
+          drop.sprite.x,
+          drop.sprite.y
+        )
+      }
+    }
+  }
+
+  /** Reconstructs a saved DEV showcase material: a grounded `display` drop. */
   spawnSpilledMaterialFromSave(
     x: number,
     y: number,
     material: MaterialId,
     identity: GearDropIdentity
   ): void {
-    this.spawnDrop(x, y, null, identity, material)
+    this.spawnDrop(x, y, null, identity, material, null, 0, false)
   }
 
   /**
-   * Allocation-free iterator over uncollected chest-spilled materials, for the heartbeat snapshot.
-   * A flying one is reported at its landing point.
+   * Allocation-free iterator over uncollected DEV showcase (`display`) materials, for the heartbeat
+   * snapshot's `spilledMaterial` entries. A flying one is reported at its landing point.
    */
   forEachAliveSpilledMaterial(
     cb: (
@@ -611,7 +681,7 @@ export class GearDropSystem {
     const all = this.pool.all
     for (let i = 0; i < all.length; i++) {
       const drop = all[i]
-      if (!drop.alive || drop.isCollected || drop.dropKind !== "chestSpill") continue
+      if (!drop.alive || drop.isCollected || drop.dropKind !== "display") continue
       if (drop.material === null) continue
       if (drop.state === "spilling") {
         cb(drop.material, drop.dropIndex, drop.stageTimeMs, drop.landingX, drop.landingY)
@@ -652,13 +722,15 @@ export class GearDropSystem {
 
   // ─── Private ─────────────────────────────────────────────────────────────
 
-  /** Flies a new drop from (x, y) to a random point around it (`item` or `material`, not both). */
+  /** Flies a new drop from (x, y) to a random point around it (one content: item, material or currency). */
   private spill(
     x: number,
     y: number,
     item: Item | null,
     identity: GearDropIdentity,
-    material: MaterialId | null
+    material: MaterialId | null,
+    currency: DropCurrency | null,
+    amount: number
   ): boolean {
     const drop = this.pool.acquire()
     if (!drop) return false
@@ -677,7 +749,7 @@ export class GearDropSystem {
     // The landing point is resolved before the flight starts: a chest next to a rock never spills
     // an item into it (feature 021, FR-014).
     const landing = this.resolvePoint(landingX, landingY)
-    drop.spawn(x, y, item, identity, material)
+    drop.spawn(x, y, item, identity, material, currency, amount)
     drop.startSpill(x, y, landing.x, landing.y, CHEST_SPILL_DURATION_MS)
     return true
   }
@@ -687,46 +759,14 @@ export class GearDropSystem {
     drop.startVictoryPull(Math.max(LOOT_MAGNET_SPEED, requiredSpeed))
   }
 
-  /** Marks the drop collected, reports its item, then plays the flash and releases it. */
+  /** Marks the drop collected, reports its content, then plays the flash and releases it. */
   private collectDrop(drop: GearDrop): void {
-    const item = drop.item
     if (drop.isCollected) return
     // Collected before the report: the report snapshots the pools, which must not hold this drop.
     drop.state = "collected"
-    if (isSpilledMaterial(drop)) {
-      // A chest-spilled material is only shown (the chest report granted it): flash, no report.
-      drop.collect(() => this.pool.release(drop))
-      return
-    }
-    const claim = toClaim(drop)
-    if (item === null) {
-      // A stone, a Purity Stone or a scroll: no item, one material of its kind (and rank).
-      const material = this.materialOf(drop)
-      this.onLootCollected({
-        claims: claim === null ? [] : [claim],
-        items: [],
-        gold: 0,
-        diamonds: 0,
-        ...(material !== null ? { materials: { [material]: 1 } } : {}),
-      })
-    } else {
-      this.onLootCollected({
-        claims: claim === null ? [] : [claim],
-        items: [item],
-        gold: 0,
-        diamonds: 0,
-        ...(drop.dropKind === "debug" ? { debugItems: [toDebugItem(item)] } : {}),
-      })
-    }
+    // A DEV showcase drop is only shown: flash, no report.
+    if (drop.dropKind !== "display") this.onLootCollected(pickupReport(drop))
     drop.collect(() => this.pool.release(drop))
-  }
-
-  /**
-   * The material a drop without an item holds, or null for an item drop. It was fixed at spawn (a
-   * scroll's rank included, research R8), so what the player saw is what the pickup reports.
-   */
-  private materialOf(drop: GearDrop): MaterialId | null {
-    return drop.material
   }
 
   /** The item of the k-th `gear` drop: it depends only on the seed and the index. */
@@ -738,18 +778,73 @@ export class GearDropSystem {
     return createItem({ id: toItemId(nanoid(10)), baseId, rarity, level })
   }
 
+  /**
+   * A kill's drop (feature 037, FR-011): placed on the ground with the scatter, or, when the pool
+   * is full, credited at once with the index it already took.
+   */
+  private dropOrCredit(x: number, y: number, item: Item | null, identity: KillDropIdentity): void {
+    if (!this.spawnDrop(x, y, item, identity)) this.creditDirectly(item, identity)
+  }
+
+  /**
+   * A DEV hook's next drop: placed exactly at (x, y) (no scatter), or, when the pool is full,
+   * credited at once with the index it already took, like a kill's drop.
+   */
+  private placeOrCredit(x: number, y: number, item: Item | null, identity: KillDropIdentity): void {
+    const drop = this.pool.acquire()
+    if (!drop) {
+      this.creditDirectly(item, identity)
+      return
+    }
+    const point = this.resolvePoint(x, y)
+    drop.spawn(
+      point.x,
+      point.y,
+      item,
+      identity,
+      item === null ? this.materialAtSpawn(identity.dropKind, identity.dropIndex) : null
+    )
+  }
+
+  /**
+   * Credits a drop that found no room on the ground (feature 037, FR-011, FR-013): one report with
+   * its claim and the content it would have shown (the item, or one unit of its material), flagged
+   * `direct`. Runs only on a full pool, so its allocations never reach a normal frame.
+   */
+  private creditDirectly(item: Item | null, identity: KillDropIdentity): void {
+    const material =
+      item === null ? this.materialAtSpawn(identity.dropKind, identity.dropIndex) : null
+    this.onLootCollected({
+      claims: [
+        { kind: identity.dropKind, index: identity.dropIndex, stageTimeMs: identity.stageTimeMs },
+      ],
+      items: item === null ? [] : [item],
+      gold: 0,
+      diamonds: 0,
+      ...(material !== null ? { materials: { [material]: 1 } } : {}),
+      direct: true,
+    })
+  }
+
+  /**
+   * Places a drop, with a slight scatter unless `scatter` is false (a restored drop lies exactly
+   * where it was saved); false (nothing placed) when the pool is full.
+   */
   private spawnDrop(
     x: number,
     y: number,
     item: Item | null,
     identity: GearDropIdentity,
-    material?: MaterialId
-  ): void {
+    material?: MaterialId,
+    currency: DropCurrency | null = null,
+    amount = 0,
+    scatter = true
+  ): boolean {
     const drop = this.pool.acquire()
-    if (!drop) return
+    if (!drop) return false
     // Slight random scatter so stacked drops are distinguishable
-    const offsetX = (Math.random() - 0.5) * 24 // visual-only random
-    const offsetY = (Math.random() - 0.5) * 24 // visual-only random
+    const offsetX = scatter ? (Math.random() - 0.5) * 24 : 0 // visual-only random
+    const offsetY = scatter ? (Math.random() - 0.5) * 24 : 0 // visual-only random
     const point = this.resolvePoint(x + offsetX, y + offsetY)
     drop.spawn(
       point.x,
@@ -758,8 +853,11 @@ export class GearDropSystem {
       identity,
       item === null
         ? (material ?? this.materialAtSpawn(identity.dropKind, identity.dropIndex))
-        : null
+        : null,
+      currency,
+      amount
     )
+    return true
   }
 
   /**
@@ -790,12 +888,48 @@ const toDebugItem = (item: Item): DevClaimDebugItemRequest => ({
   rarity: item.rarity,
 })
 
-/** A chest-spilled stone or scroll: visual only, its chest report already granted it. */
-const isSpilledMaterial = (drop: GearDrop): boolean =>
-  drop.dropKind === "chestSpill" && drop.item === null
+/**
+ * The claim for a picked-up drop; a display and a debug drop have none. A chest piece names its
+ * chest (`chest` or `miniChest`), the chest's index and the piece (feature 037).
+ */
+const toClaim = (drop: GearDrop): RunClaim | null => {
+  const dropKind = drop.dropKind
+  if (dropKind === "display" || dropKind === "debug") return null
+  if (dropKind === "chestPiece") {
+    return {
+      kind: drop.chestKind === "boss" ? "chest" : "miniChest",
+      index: drop.dropIndex,
+      piece: drop.piece,
+      stageTimeMs: drop.stageTimeMs,
+    }
+  }
+  return { kind: dropKind, index: drop.dropIndex, stageTimeMs: drop.stageTimeMs }
+}
 
-/** The claim for a picked-up drop; a chest spill and a debug drop have none. */
-const toClaim = (drop: GearDrop): RunClaim | null =>
-  drop.dropKind === "chestSpill" || drop.dropKind === "debug"
-    ? null
-    : { kind: drop.dropKind, index: drop.dropIndex, stageTimeMs: drop.stageTimeMs }
+/**
+ * What picking up one drop reports: its claim and its one content (the item, one unit of the
+ * material, or the gold or diamonds of a chest pile). The material and the currency were fixed at
+ * spawn (a scroll's rank included, research R8), so what the player saw is what is reported.
+ */
+const pickupReport = (drop: GearDrop): LootReport => {
+  const claim = toClaim(drop)
+  const claims = claim === null ? [] : [claim]
+  const item = drop.item
+  if (item !== null) {
+    return {
+      claims,
+      items: [item],
+      gold: 0,
+      diamonds: 0,
+      ...(drop.dropKind === "debug" ? { debugItems: [toDebugItem(item)] } : {}),
+    }
+  }
+  const material = drop.material
+  return {
+    claims,
+    items: [],
+    gold: drop.currency === "gold" ? drop.amount : 0,
+    diamonds: drop.currency === "diamonds" ? drop.amount : 0,
+    ...(material !== null ? { materials: { [material]: 1 } } : {}),
+  }
+}

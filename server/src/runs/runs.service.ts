@@ -20,7 +20,9 @@ import type { CappedEndReport } from "./end-caps"
 import { loadoutEffects } from "./loadout-effects"
 import { ReviewFlagsService } from "./review-flags.service"
 import { RunExpiryService } from "./run-expiry.service"
+import { withBestStageTime } from "@/data/bestStageTimes.rules"
 import { computeCharacterStats } from "@/data/characterStats.rules"
+import { isHardUnlocked } from "@/data/hardLock.rules"
 import {
   getHeroConfig,
   heroLevelBonusFromXp,
@@ -35,6 +37,7 @@ import {
 } from "@/data/materialDrops.rules"
 import { STAGES, getStageById, stageNumberOf } from "@/data/stages.config"
 import { markStageCompleted } from "@/data/stages.rules"
+import { tutorialStepAfterRunStart } from "@/data/tutorial.rules"
 import type {
   AbandonRunResponse,
   EndRunResponse,
@@ -214,8 +217,8 @@ export class RunsService {
   }
 
   /**
-   * Ends the account's active run and grants its rewards by today's rules (`applyRunOutcome`,
-   * `applySurrender`), within what the stage, difficulty and server time allow. A repeat of the
+   * Ends the account's active run and grants its rewards by today's rules (`applyRunOutcome`; a
+   * surrender counts exactly like a death), within what the stage, difficulty and server time allow. A repeat of the
    * same `requestId` answers with the stored result and the current state.
    */
   async end(
@@ -312,21 +315,24 @@ export class RunsService {
       })
     }
 
-    // Rewards. A surrender is only kill gold and the XP of the stage time; the other two outcomes
-    // also record the best stage time and unlock stages. Passive points are not granted here: a hero
-    // gets 1 per level (feature 014).
+    // Rewards. A death and a surrender are treated the same (kill gold, the XP of the stage time and
+    // the best time of the run's stage and difficulty, feature 035); only a victory unlocks stages.
+    // Passive points are not granted here: a hero gets 1 per level (feature 014).
     const heroId = run.heroId
     const isVictory = outcome === "victory"
-    const isSurrender = outcome === "surrender"
     const stageNumber = stageNumberOf(run.stageId)
     // The factor was decided at the start and stored (feature 014, research R6).
     const xpFactor = run.xpFactor
     const heroXp = Math.round(heroXpForRun(stageTimeMs, isVictory) * xpFactor)
     const xpBefore = state.heroProgression[heroId]?.xp ?? 0
     const xpAfter = xpBefore + heroXp
-    const bestStageTimeMs = isSurrender
-      ? state.bestStageTimeMs
-      : Math.max(state.bestStageTimeMs, stageTimeMs)
+    // Only this run's stage and difficulty can change, and only upward (contract C2).
+    const bestStageTimes = withBestStageTime(
+      state.bestStageTimes,
+      run.stageId,
+      run.difficulty,
+      stageTimeMs
+    )
     const levelBefore = heroLevelFromXp(xpBefore)
     const levelAfter = heroLevelFromXp(xpAfter)
     // One point per level gained (FR-011); the points themselves are derived, never stored.
@@ -344,15 +350,29 @@ export class RunsService {
     }
     // The lobby lands on the newly unlocked stage that comes last in stage order.
     const newestStage = STAGES.filter((stage) => newlyUnlockedStageIds.includes(stage.id)).at(-1)
+    // Feature 042 (FR-001, research R1): a server-accepted Normal victory records the stage as won
+    // on Normal, once, which opens Hard on it. Nothing ever removes an entry.
+    const normalWonStages =
+      isVictory && run.difficulty === "normal" && !state.normalWonStages.includes(run.stageId)
+        ? [...state.normalWonStages, run.stageId]
+        : state.normalWonStages
+    // Feature 042 (research R3 point 3): a newly unlocked stage is never won on Normal, so moving
+    // the selection onto it also moves a stored Hard back to Normal.
+    const autoSelected = newestStage
+      ? {
+          selectedStageId: newestStage.id,
+          ...(state.selectedDifficulty === "hard" ? { selectedDifficulty: "normal" as const } : {}),
+        }
+      : {}
 
-    // A death or victory with a second of stage time always leaves a run_end row (zero deltas when
+    // Any outcome with a second of stage time always leaves a run_end row (zero deltas when
     // there is no gold), which marks the account as having progress; this was the rule while the
     // run granted passive points (feature 014 keeps it; feature 015: the unit is a second of stage time).
-    if (killGold !== 0 || (!isSurrender && stageTimeMs >= 1000)) {
+    if (killGold !== 0 || stageTimeMs >= 1000) {
       await this.ledger.record(tx, [
         {
           accountId,
-          reason: isSurrender ? "run_surrender" : "run_end",
+          reason: "run_end",
           goldDelta: killGold,
           runId,
           requestId: body.requestId,
@@ -368,9 +388,10 @@ export class RunsService {
     await tx
       .update(playerStates)
       .set({
-        bestStageTimeMs,
+        bestStageTimes,
         unlockedStages,
-        ...(newestStage ? { selectedStageId: newestStage.id } : {}),
+        normalWonStages,
+        ...autoSelected,
         ...(heroRowChanged
           ? {
               heroProgression: {
@@ -441,6 +462,11 @@ export class RunsService {
     if (!state.unlockedStages.includes(stage.id)) {
       return apiError(409, "STAGE_LOCKED", "The stage is locked.")
     }
+    // Feature 042 (FR-004, contract C2): Hard opens on a stage only after a Normal win on it, for
+    // dev runs too. Refused before anything is written, so the lobby's selection stays as it was.
+    if (body.difficulty === "hard" && !isHardUnlocked(state.normalWonStages, stage.id)) {
+      return apiError(409, "HARD_LOCKED", "Win this stage on Normal first.")
+    }
 
     const [active] = await tx
       .select({ id: runs.id, deviceKey: runs.deviceKey })
@@ -480,10 +506,15 @@ export class RunsService {
       startedAt: now,
       lastActivityAt: now,
     })
-    // The lobby shows the run's stage and difficulty from now on.
+    // The lobby shows the run's stage and difficulty from now on. A run started from the
+    // tutorial's START BATTLE step marks the first battle as started (feature 044, contract S3).
     await tx
       .update(playerStates)
-      .set({ selectedStageId: stage.id, selectedDifficulty: body.difficulty })
+      .set({
+        selectedStageId: stage.id,
+        selectedDifficulty: body.difficulty,
+        tutorialStep: tutorialStepAfterRunStart(state.tutorialStep),
+      })
       .where(eq(playerStates.accountId, accountId))
     await this.playerState.bumpVersion(tx, accountId)
     return { runId, seed, loadout, materialFactor, xpFactor }

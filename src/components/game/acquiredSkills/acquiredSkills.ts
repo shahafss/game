@@ -2,17 +2,17 @@ import { MAX_SKILL_LEVEL, getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { colors, rarityPalette } from "@/styles/tokens"
 import { megaText } from "@/components/game/levelUp/cardFace"
 import type { CardIconKey } from "@/assets/cardIcons/layout"
-import type { ActiveSkillId, PassiveSkillId } from "@/types/skills"
+import type { ActiveSkillId, BasicCardId, PassiveSkillId } from "@/types/skills"
 
 // Feature 030 Revision 1 (research R11, data-model.md section 7): what one acquired skill shows
 // in the "Skills Acquired" section of the Pause and Run in Progress screens. Pure: no Vue, no DOM.
 
 export interface AcquiredSkill {
-  cardKey: ActiveSkillId | PassiveSkillId
+  cardKey: ActiveSkillId | BasicCardId | PassiveSkillId
   kind: "active" | "passive"
-  /** Times the key was taken, 1..MAX_SKILL_LEVEL. */
+  /** The level: picks counted (a basic card has a free level 1 on top), capped at MAX_SKILL_LEVEL. */
   level: number
-  /** An active at the maximum level. */
+  /** An active or basic card at the maximum level. */
   isMega: boolean
   iconKey: CardIconKey
   name: string
@@ -35,8 +35,9 @@ export const acquiredSkillsOf = (keys: ReadonlyArray<string>): AcquiredSkill[] =
   for (const [key, count] of counts) {
     const definition = getSkillDefinitionByKey(key)
     if (!definition || definition.kind === "fallback") continue
-    const level = Math.min(count, MAX_SKILL_LEVEL)
-    if (definition.kind === "active") {
+    // A basic-attack card has a free level 1, so its first pick is level 2 (feature 040)
+    const level = Math.min(definition.kind === "basic" ? count + 1 : count, MAX_SKILL_LEVEL)
+    if (definition.kind === "active" || definition.kind === "basic") {
       const isMega = level === MAX_SKILL_LEVEL
       actives.push({
         cardKey: definition.cardKey,

@@ -1,8 +1,12 @@
 import { describe, it, expect, vi } from "vitest"
 import {
   RUN_XP_BASE,
+  RUN_XP_EARLY_LEVELS,
+  RUN_XP_EARLY_STEP,
   RUN_XP_STEP,
   baseXpRequired,
+  carriedXp,
+  isLevelUpDue,
   runXpRequired,
   stageXpScale,
 } from "@/data/runLevel.rules"
@@ -24,23 +28,48 @@ import type { Difficulty } from "@/types/stages"
 // Test-only: the share of scheduled regular and event enemies the model kills (not exported by the rules)
 const PACE_KILL_SHARE = 0.9
 
+// feature 041 T004 (research R4, FR-011): the two-part curve (6 + 8 a level up to level 6, then 27
+// a level) replaces feature 028's single line (30 + 15 a level), so the first level-up comes at
+// about 9 s and level 6 or 7 by 2:00
 describe("level curve", () => {
-  it("has the agreed base and step", () => {
-    expect(RUN_XP_BASE).toBe(30)
-    expect(RUN_XP_STEP).toBe(15)
+  it("has the agreed base and steps", () => {
+    expect(RUN_XP_BASE).toBe(6)
+    expect(RUN_XP_EARLY_STEP).toBe(8)
+    expect(RUN_XP_EARLY_LEVELS).toBe(6)
+    expect(RUN_XP_STEP).toBe(27)
   })
 
-  it("baseXpRequired grows by 15 a level from 30", () => {
-    expect(baseXpRequired(1)).toBe(30)
-    expect(baseXpRequired(2)).toBe(45)
-    expect(baseXpRequired(10)).toBe(165)
+  it("needs 6, 14, 22, 30, 38, 46, 73, 100 for levels 1 to 8", () => {
+    const needs = [1, 2, 3, 4, 5, 6, 7, 8].map((level) => baseXpRequired(level))
+    expect(needs).toEqual([6, 14, 22, 30, 38, 46, 73, 100])
+  })
+
+  it("rises strictly from level 1 to 60", () => {
+    for (let level = 2; level <= 60; level++) {
+      expect(baseXpRequired(level), `level ${level}`).toBeGreaterThan(baseXpRequired(level - 1))
+    }
   })
 
   it("runXpRequired multiplies by the stage scale and rounds", () => {
     expect(runXpRequired(1, 1)).toBe(baseXpRequired(1))
     expect(runXpRequired(5, 1)).toBe(baseXpRequired(5))
-    expect(runXpRequired(3, 2)).toBe(120)
-    expect(runXpRequired(2, 1.1)).toBe(Math.round(45 * 1.1))
+    expect(runXpRequired(3, 2)).toBe(44)
+    expect(runXpRequired(2, 1.1)).toBe(Math.round(14 * 1.1))
+  })
+})
+
+// Feature 036 (T004; FR-006; research R6): XP above the need is kept for the next level.
+describe("XP carry-over", () => {
+  it("carriedXp keeps the XP above the level's need, and nothing below or at it", () => {
+    expect(carriedXp(35, 30)).toBe(5)
+    expect(carriedXp(29, 30)).toBe(0)
+    expect(carriedXp(30, 30)).toBe(0)
+  })
+
+  it("isLevelUpDue is true once the XP reaches the need, and never for a need of 0", () => {
+    expect(isLevelUpDue(30, 30)).toBe(true)
+    expect(isLevelUpDue(29, 30)).toBe(false)
+    expect(isLevelUpDue(5, 0)).toBe(false)
   })
 })
 
@@ -136,13 +165,8 @@ describe("pace model (SC-001, SC-002)", () => {
   const results = new Map<number, number[]>()
   for (const stage of stages) results.set(stage, simulate(stage, "normal"))
 
-  it("lands the first level-up at 25 to 35 s on every stage", () => {
-    for (const stage of stages) {
-      const first = results.get(stage)?.[0] ?? Number.POSITIVE_INFINITY
-      expect(first, `stage ${stage}`).toBeGreaterThanOrEqual(25)
-      expect(first, `stage ${stage}`).toBeLessThanOrEqual(35)
-    }
-  })
+  // feature 041 T004 (research R4, FR-011): feature 028's "first level-up at 25 to 35 s" check is
+  // replaced by the FR-011 checks below (first level-up at 7 to 13 s, kill-everything model)
 
   it("gives 17 to 20 level-ups by 15:00 on every stage", () => {
     for (const stage of stages) {
@@ -155,5 +179,110 @@ describe("pace model (SC-001, SC-002)", () => {
   it("keeps the stages within 2 levels of each other", () => {
     const counts = stages.map((stage) => results.get(stage)?.length ?? 0)
     expect(Math.max(...counts) - Math.min(...counts)).toBeLessThanOrEqual(2)
+  })
+})
+
+// Feature 041 T004 (research R4; FR-011, SC-004, US3): the level-up pace of a hero that kills every
+// scheduled regular enemy and every event enemy at its start time and collects all the XP. Regular
+// XP uses the mix of each second, as expectedStageXp does; mini-bosses and bosses are not counted.
+const PACE_TICK_MS = 100
+const STAGE_NUMBERS = Array.from({ length: 50 }, (_, index) => index + 1)
+const PACE_DIFFICULTIES: Difficulty[] = ["normal", "hard"]
+const levelUpTimesCache = new Map<number, readonly number[]>()
+
+// Stage time (ms) of every level-up over the full stage, at PACE_TICK_MS resolution. Cached.
+function levelUpTimesMs(stage: number, difficulty: Difficulty): readonly number[] {
+  const key = stage * 2 + (difficulty === "hard" ? 1 : 0)
+  const cached = levelUpTimesCache.get(key)
+  if (cached) return cached
+  const scale = stageXpScale(stage, difficulty)
+  const events = stageTimeline(stage, difficulty).filter((event) => event.kind !== "miniBoss")
+  const times: number[] = []
+  let nextEvent = 0
+  let level = 1
+  let xp = 0
+  let previousSpawns = 0
+  for (let timeMs = 0; timeMs <= stageLengthMs(stage); timeMs += PACE_TICK_MS) {
+    const spawns = scheduledSpawnsBy(stage, difficulty, timeMs)
+    if (spawns > previousSpawns) {
+      // the mix of the second the tick ends, as expectedStageXp samples it
+      const secondEndMs = Math.ceil(timeMs / 1000) * 1000
+      xp += (spawns - previousSpawns) * meanSlotXp(stage, secondEndMs)
+      previousSpawns = spawns
+    }
+    while (nextEvent < events.length && events[nextEvent].startMs <= timeMs) {
+      const event = events[nextEvent]
+      const perEnemy =
+        event.archetype === "mix" || event.archetype === "elite"
+          ? meanSlotXp(stage, event.startMs)
+          : ENEMY_ARCHETYPE_STATS[event.archetype].xpValue
+      xp += event.count * perEnemy
+      nextEvent += 1
+    }
+    while (xp >= runXpRequired(level, scale)) {
+      xp -= runXpRequired(level, scale)
+      level += 1
+      times.push(timeMs)
+    }
+  }
+  levelUpTimesCache.set(key, times)
+  return times
+}
+
+// The run level at stage time `timeMs` (up to the stage length) of the kill-everything hero.
+function runLevelAt(stage: number, difficulty: Difficulty, timeMs: number): number {
+  return 1 + levelUpTimesMs(stage, difficulty).filter((levelUpMs) => levelUpMs <= timeMs).length
+}
+
+describe("feature 041 FR-011: level-up pace of a hero that kills everything", () => {
+  const configs = STAGE_NUMBERS.flatMap((stage) =>
+    PACE_DIFFICULTIES.map((difficulty) => ({ stage, difficulty }))
+  )
+
+  it("gives the first level-up at 7 to 13 s on every stage, normal and hard", () => {
+    for (const { stage, difficulty } of configs) {
+      const first = levelUpTimesMs(stage, difficulty)[0] ?? Number.POSITIVE_INFINITY
+      expect(first, `stage ${stage} ${difficulty}`).toBeGreaterThanOrEqual(7_000)
+      expect(first, `stage ${stage} ${difficulty}`).toBeLessThanOrEqual(13_000)
+    }
+  })
+
+  it("gives the first level-up at 8 to 9.5 s on stage 1 normal (about 9 s)", () => {
+    const first = levelUpTimesMs(1, "normal")[0] ?? Number.POSITIVE_INFINITY
+    expect(first).toBeGreaterThanOrEqual(8_000)
+    expect(first).toBeLessThanOrEqual(9_500)
+  })
+
+  it("reaches run level 6 or 7 at 2:00 on every stage, normal and hard", () => {
+    for (const { stage, difficulty } of configs) {
+      const level = runLevelAt(stage, difficulty, 120_000)
+      expect(level, `stage ${stage} ${difficulty}`).toBeGreaterThanOrEqual(6)
+      expect(level, `stage ${stage} ${difficulty}`).toBeLessThanOrEqual(7)
+    }
+  })
+
+  // today (feature 028's curve with the old schedule) the same run ends at level 20; within 10%
+  it("ends the stage at run level 18 to 22 on every stage, normal and hard", () => {
+    for (const { stage, difficulty } of configs) {
+      const level = runLevelAt(stage, difficulty, stageLengthMs(stage))
+      expect(level, `stage ${stage} ${difficulty}`).toBeGreaterThanOrEqual(18)
+      expect(level, `stage ${stage} ${difficulty}`).toBeLessThanOrEqual(22)
+    }
+  })
+
+  // US3 scenario 4: every stage keeps stage 1's pace (worst expected 25 s, stage 22)
+  it("keeps each of the first six level-ups within 26 s of stage 1 normal", () => {
+    const reference = levelUpTimesMs(1, "normal")
+    expect(reference.length).toBeGreaterThanOrEqual(6)
+    for (const { stage, difficulty } of configs) {
+      const times = levelUpTimesMs(stage, difficulty)
+      for (let levelUp = 0; levelUp < 6; levelUp++) {
+        const timeMs = times[levelUp] ?? Number.POSITIVE_INFINITY
+        expect(
+          Math.abs(timeMs - reference[levelUp]),
+          `stage ${stage} ${difficulty}, level-up ${levelUp + 1}`
+        ).toBeLessThanOrEqual(26_000)
+      }
+    }
   })
 })

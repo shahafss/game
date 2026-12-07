@@ -288,10 +288,11 @@ describe("maxBossChests and maxMiniChests", () => {
     expect(maxBossChests(STAGE_50, 900_000)).toBe(3)
   })
 
+  // feature 041 T003 (research R5, FR-015): the first mini-boss starts at 3:00, not 1:00
   it("opens a small chest at each mini-boss start", () => {
     expect(maxMiniChests(STAGE_1, "normal", 0)).toBe(0)
-    expect(maxMiniChests(STAGE_1, "normal", 59_999)).toBe(0)
-    expect(maxMiniChests(STAGE_1, "normal", 60_000)).toBe(1)
+    expect(maxMiniChests(STAGE_1, "normal", 179_999)).toBe(0)
+    expect(maxMiniChests(STAGE_1, "normal", 180_000)).toBe(1)
     for (const [stageId, difficulty] of FULL_RUN_CONFIGS) {
       const stageNumber = stageNumberOf(stageId)
       expect(maxMiniChests(stageId, difficulty, LENGTH)).toBe(

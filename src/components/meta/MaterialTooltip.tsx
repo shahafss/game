@@ -54,7 +54,8 @@ export const MaterialTooltip = defineComponent({
       return rarityPalette[scrollRankRarity(material)].fg
     })
 
-    // Scroll tooltips list the rank odds of the stage selected in the lobby (FR-005b).
+    // Scroll tooltips list the rank odds of the selected stage (FR-005b; feature 042: the lobby
+    // shows only the selected stage).
     const { state } = useGameState()
     const rankOddsText = computed((): string | null => {
       if (definition.value?.kind !== "scroll") return null

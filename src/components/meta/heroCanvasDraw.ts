@@ -46,6 +46,65 @@ export interface HeroDrawBox {
   height: number
   /** Device pixels kept free on every side for the glow ring (see glowMarginPx). */
   marginPx?: number
+  /**
+   * Device pixels added to the fitted horizontal origin (feature 042 Revision 3, research R13);
+   * the lobby portrait uses it to centre the drawn body. Default 0.
+   */
+  shiftXPx?: number
+}
+
+/** Options of drawHeroFrame that no other caller sets. */
+export interface HeroDrawOptions {
+  /** Draw every part but the held weapon, and no weapon glow (portrait body measuring). */
+  skipWeapon?: boolean
+}
+
+/** First and last opaque pixel column of an image, both inclusive. */
+export interface ColumnRange {
+  minX: number
+  maxX: number
+}
+
+/**
+ * The opaque column range of RGBA pixel data (alpha above `alphaMin`), or null when no pixel
+ * passes (feature 042 Revision 3, research R13).
+ */
+export function opaqueColumnRange(
+  data: ArrayLike<number>,
+  width: number,
+  height: number,
+  alphaMin = 40
+): ColumnRange | null {
+  let minX = -1
+  let maxX = -1
+  for (let row = 0; row < height; row++) {
+    const rowStart = row * width * 4
+    for (let column = 0; column < width; column++) {
+      if (data[rowStart + column * 4 + 3] <= alphaMin) continue
+      if (minX === -1 || column < minX) minX = column
+      if (column > maxX) maxX = column
+    }
+  }
+  return minX === -1 ? null : { minX, maxX }
+}
+
+/**
+ * Horizontal shift in device pixels that puts the body's opaque centre on the canvas centre,
+ * clamped so the whole figure (`full`, weapon included) shifted stays inside [0, canvasWidth - 1].
+ * 0 when either range is unknown.
+ */
+export function bodyCentringShiftPx(input: {
+  canvasWidth: number
+  body: ColumnRange | null
+  full: ColumnRange | null
+}): number {
+  const { canvasWidth, body, full } = input
+  if (!body || !full) return 0
+  const wanted = canvasWidth / 2 - (body.minX + body.maxX + 1) / 2
+  const lowest = -full.minX
+  const highest = canvasWidth - 1 - full.maxX
+  if (lowest > highest) return 0
+  return Math.min(Math.max(wanted, lowest), highest)
 }
 
 /** One image ready to draw: its atlas rectangle, its top-left from the pivot, its transform. */
@@ -331,11 +390,12 @@ export function layoutHeroFrame(
 ): DrawPart[] {
   const rig = rigs[heroId]
   const atlasScale = atlas.frames.meta.scale
-  const { pxPerUnit, originX, originY } = fitInto(
-    heroFitBounds(rig, looks.weapon),
-    box,
-    FIT_SCRATCH
-  )
+  const {
+    pxPerUnit,
+    originX: fittedOriginX,
+    originY,
+  } = fitInto(heroFitBounds(rig, looks.weapon), box, FIT_SCRATCH)
+  const originX = fittedOriginX + (box.shiftXPx ?? 0)
   // One atlas pixel covers 1 / atlasScale rig units
   const drawScale = pxPerUnit / atlasScale
   const table = lookTableFor(rig, atlas.parts, heroId as HeroId, looks, atlas.image)
@@ -537,9 +597,12 @@ export function drawHeroFrame(
   clip: ClipData,
   frame: number,
   box: HeroDrawBox,
-  glow?: HeroGlowOptions
+  glow?: HeroGlowOptions,
+  options?: HeroDrawOptions
 ): void {
-  const parts = layoutHeroFrame(atlas, rigs, heroId, looks, clip, frame, box)
+  const laidOut = layoutHeroFrame(atlas, rigs, heroId, looks, clip, frame, box)
+  // Only the portrait's body measuring skips the weapon, so the copy is off the in-run path
+  const parts = options?.skipWeapon ? laidOut.filter((part) => part.slot !== "Weapon") : laidOut
   if (glow && glow.armor) {
     const ringIndex = armorRingIndex(parts)
     drawParts(ctx, parts, 0, ringIndex)
@@ -549,7 +612,7 @@ export function drawHeroFrame(
   } else {
     drawParts(ctx, parts)
   }
-  if (glow && glow.weapon) {
+  if (glow && glow.weapon && !options?.skipWeapon) {
     const weaponParts = collectParts(parts, WEAPON_PARTS_SCRATCH, false)
     drawGlowRing(ctx, glow.offscreen, weaponParts, glow.weapon, glow.timeSeconds, glow.pxPerRem)
   }

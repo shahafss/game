@@ -43,6 +43,7 @@ const UPGRADED_HELM: GroundDropArt = {
   level: 3,
 }
 const PURITY: GroundDropArt = { kind: "material", material: "purity_stone" }
+const GOLD_PILE: GroundDropArt = { kind: "currency", currency: "gold", amount: 184 }
 
 const mousePointer = (worldX: number, worldY: number, downTime = 100): PointerStub => ({
   wasTouch: false,
@@ -111,6 +112,15 @@ describe("GroundTooltipSystem opening", () => {
     const payload = opened.mock.calls[0][0]
     expect(payload).toEqual({ art: RARE_HELM, x: 300, y: 250 })
     expect(payload.art).not.toBe(drop.art)
+  })
+
+  // feature 037 (T011): a pile opens with its currency and amount, as a copy.
+  it("opens with the currency and amount of a gold pile", () => {
+    const drop = makeDrop(400, 300, GOLD_PILE)
+    const { opened, press } = setup([drop])
+    press(mousePointer(400, 300))
+    expect(opened.mock.calls[0][0].art).toEqual(GOLD_PILE)
+    expect(opened.mock.calls[0][0].art).not.toBe(drop.art)
   })
 
   // feature 026 (FR-016): the payload's item art carries the drop's level.

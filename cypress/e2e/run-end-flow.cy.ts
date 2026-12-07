@@ -6,12 +6,15 @@
  * `run:ended` payload, for a fresh run and for a resumed run that is surrendered.
  */
 
+import type { EndRunRequest, EndRunResponse, StartRunRequest } from "../../src/types/api"
 import type { BridgeEventMap } from "../../src/types/events"
 import { getBridge } from "../support/bridge"
 import { buildSeedRunSnapshot, readActiveRunRecord } from "../support/storage"
-import { seedResumableRun, waitForPlayerState } from "../support/server"
+import { API_BASE_URL, seedResumableRun, waitForPlayerState } from "../support/server"
 
 const RUN_ENDED_TIMEOUT_MS = 10000
+// The HUD timer reads "MM:SS"; "00:03" is the first label at 3 s of stage time.
+const MIN_STAGE_CLOCK_LABEL = "00:03"
 
 describe("Run End Flow — surrender to lobby", () => {
   beforeEach(() => {
@@ -45,7 +48,7 @@ describe("Run End Flow — surrender to lobby", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     let payload: BridgeEventMap["run:ended"]
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
@@ -79,6 +82,82 @@ describe("Run End Flow — surrender to lobby", () => {
     })
   })
 
+  it("the pause menu's Surrender is reported as a surrender and records the best time (feature 033)", () => {
+    cy.intercept("POST", `${API_BASE_URL}/runs`).as("startRunRequest")
+    cy.intercept("POST", `${API_BASE_URL}/runs/*/end`).as("endRun")
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+    cy.playerState().then((state) => {
+      expect(state.bestStageTimes, "fresh guest has no best time").to.deep.equal({})
+    })
+
+    cy.startRun({ heroId: "warrior" })
+    // Feature 035: the best time belongs to the run's own stage and difficulty.
+    let startRequest: StartRunRequest
+    cy.wait("@startRunRequest").then((interception) => {
+      startRequest = interception.request.body as StartRunRequest
+    })
+    cy.get('[data-testid="hud-timer"]', { timeout: RUN_ENDED_TIMEOUT_MS }).should(($timer) => {
+      expect($timer.text().trim() >= MIN_STAGE_CLOCK_LABEL, "stage clock at 3 s or more").to.equal(
+        true
+      )
+    })
+
+    cy.get('[data-testid="hud-pause"]').click()
+    cy.surrenderFromPause()
+
+    cy.wait("@endRun", { timeout: RUN_ENDED_TIMEOUT_MS }).then((interception) => {
+      const request = interception.request.body as EndRunRequest
+      const response = interception.response?.body as EndRunResponse
+      expect(request.outcome, "end request outcome").to.equal("surrender")
+      expect(response.result.outcome, "end response outcome").to.equal("surrender")
+      expect(response.result.stageTimeMs, "accepted stage time").to.be.greaterThan(0)
+
+      // Feature 033: the header follows the server's outcome.
+      cy.get('[data-testid="run-result-badge"]').should("have.text", "🏳 SURRENDERED")
+      cy.get('[data-testid="run-result-title"]').should("have.text", "Battle Report")
+      cy.get('[data-testid="run-result-return"]').click()
+      cy.get('[data-testid="home-root"]').should("be.visible")
+      cy.playerState().then((state) => {
+        expect(
+          state.bestStageTimes,
+          "best time like a death, on the run's stage only"
+        ).to.deep.equal({
+          [startRequest.stageId]: { [startRequest.difficulty]: response.result.stageTimeMs },
+        })
+      })
+    })
+  })
+
+  it("a victory the server refuses shows the death header and the verification line (033)", () => {
+    // A dev run skips the server's end caps, so the refusal is simulated on the response.
+    cy.intercept("POST", `${API_BASE_URL}/runs/*/end`, (req) => {
+      req.continue((res) => {
+        const body = res.body as EndRunResponse
+        body.result.outcome = "death"
+        body.result.capped = true
+        // A refused victory unlocks nothing; the real server would not send an unlock either.
+        body.result.newlyUnlockedStageIds = []
+        res.send(body)
+      })
+    }).as("endRun")
+    cy.visit("/")
+    cy.get('[data-testid="home-root"]').should("be.visible")
+
+    cy.startRun({ heroId: "warrior" })
+    cy.triggerVictory()
+
+    cy.wait("@endRun", { timeout: RUN_ENDED_TIMEOUT_MS }).then((interception) => {
+      const request = interception.request.body as EndRunRequest
+      expect(request.outcome, "the device reported a victory").to.equal("victory")
+    })
+    cy.get('[data-testid="run-result-badge"]').should("have.text", "☠ RUN ENDED")
+    cy.get('[data-testid="run-result-title"]').should("have.text", "Battle Report")
+    cy.get('[data-testid="run-result-capped"]').should("be.visible")
+    cy.get('[data-testid="run-result-return"]').click()
+    cy.get('[data-testid="home-root"]').should("be.visible")
+  })
+
   it("a resumed run that is surrendered applies its outcome once (US2-3)", () => {
     seedResumableRun(buildSeedRunSnapshot({ collectedGold: 100 }))
     cy.visit("/")
@@ -100,7 +179,7 @@ describe("Run End Flow — surrender to lobby", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     let payload: BridgeEventMap["run:ended"]
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {

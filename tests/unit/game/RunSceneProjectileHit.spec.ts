@@ -27,7 +27,8 @@ interface ProjectileOptions {
   sprite?: Point
   velocityX?: number
   piercesRemaining?: number
-  crit?: boolean
+  /** Feature 036: for the bow and Storm arrows, the damage before the crit roll (unrounded). */
+  damage?: number
 }
 
 const makeProjectile = (options: ProjectileOptions = {}) => {
@@ -40,8 +41,7 @@ const makeProjectile = (options: ProjectileOptions = {}) => {
     dirY: 0,
     hitHalfLength: look === "arrow" ? ARROW_HALF_LENGTH : 0,
     hitHalfWidth: look === "arrow" ? ARROW_HALF_WIDTH : 0,
-    damage: 9,
-    crit: options.crit ?? false,
+    damage: options.damage ?? 9,
     piercesRemaining: options.piercesRemaining ?? 0,
     hitSprites: new Set<unknown>(),
     sprite: {
@@ -79,6 +79,9 @@ interface HitProbe {
   activeSkills: { resolveProjectileHit: ReturnType<typeof vi.fn> }
   onEnemyKilled: ReturnType<typeof vi.fn>
   onBossKilled: ReturnType<typeof vi.fn>
+  /** Feature 036: a non-active arrow hit rolls its crit on the combat stream. */
+  runRandom: { streams: { combat: ReturnType<typeof vi.fn<() => number>> } }
+  player: { critRollChance: number; critDmg: number }
 }
 
 const prototype = RunScene.prototype as unknown as {
@@ -94,19 +97,34 @@ const prototype = RunScene.prototype as unknown as {
   onProjectileHitBoss: (this: HitProbe, projectile: unknown, boss: unknown, sprite: unknown) => void
 }
 
-const makeProbe = (): HitProbe => ({
-  projectiles: { release: vi.fn() },
-  damageNumbers: { spawn: vi.fn() },
-  abilities: { playBlockSpark: vi.fn() },
-  hitContact: { x: 0, y: 0 },
-  hitSparks: { play: vi.fn(() => true) },
-  blockWithShield: prototype.blockWithShield,
-  arrowTouchesBody: prototype.arrowTouchesBody,
-  resolveActiveProjectileHit: prototype.resolveActiveProjectileHit,
-  activeSkills: { resolveProjectileHit: vi.fn(() => true) },
-  onEnemyKilled: vi.fn(),
-  onBossKilled: vi.fn(),
-})
+interface CritOptions {
+  /** The combat stream's draws in turn; then 0.99 (no crit). */
+  draws?: number[]
+  critRollChance?: number
+  critDmg?: number
+}
+
+// Feature 036: the hero rolls no crit by default (roll chance 0), so the older tests see the
+// projectile's damage as it is.
+const makeProbe = (crit: CritOptions = {}): HitProbe => {
+  const draws = crit.draws ?? []
+  let nextDraw = 0
+  return {
+    projectiles: { release: vi.fn() },
+    damageNumbers: { spawn: vi.fn() },
+    abilities: { playBlockSpark: vi.fn() },
+    hitContact: { x: 0, y: 0 },
+    hitSparks: { play: vi.fn(() => true) },
+    blockWithShield: prototype.blockWithShield,
+    arrowTouchesBody: prototype.arrowTouchesBody,
+    resolveActiveProjectileHit: prototype.resolveActiveProjectileHit,
+    activeSkills: { resolveProjectileHit: vi.fn(() => true) },
+    onEnemyKilled: vi.fn(),
+    onBossKilled: vi.fn(),
+    runRandom: { streams: { combat: vi.fn(() => draws[nextDraw++] ?? 0.99) } },
+    player: { critRollChance: crit.critRollChance ?? 0, critDmg: crit.critDmg ?? 2 },
+  }
+}
 
 const hitEnemy = (
   probe: HitProbe,
@@ -142,13 +160,15 @@ describe("arrow narrow phase in the projectile → enemy overlap (feature 019)",
 
   it("hits an enemy the arrow touches: damage, number, hit recorded, released", () => {
     const probe = makeProbe()
-    const projectile = makeProjectile({ crit: true })
+    // Feature 036: the projectile has no crit flag any more (the hit rolls it); this probe's hero
+    // never crits, so the number shows the projectile's damage as a normal hit.
+    const projectile = makeProjectile()
     const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
 
     hitEnemy(probe, projectile, enemy)
 
     expect(enemy.applyDamage).toHaveBeenCalledWith(9)
-    expect(probe.damageNumbers.spawn).toHaveBeenCalledWith(IN_FRONT.x, IN_FRONT.y, 9, true)
+    expect(probe.damageNumbers.spawn).toHaveBeenCalledWith(IN_FRONT.x, IN_FRONT.y, 9, false)
     expect(projectile.hitSprites.has(enemy.sprite)).toBe(true)
     expect(probe.projectiles.release).toHaveBeenCalledWith(projectile)
     expect(probe.onEnemyKilled).not.toHaveBeenCalled()
@@ -470,7 +490,6 @@ describe("arrow path allocation guard (feature 019)", () => {
         dirY: 0,
         speed: 540,
         damage: 9,
-        crit: false,
         rangeMs: 1400,
         look,
       })
@@ -640,5 +659,247 @@ describe("active skill projectile hits (feature 028)", () => {
     expect(probe.activeSkills.resolveProjectileHit).not.toHaveBeenCalled()
     expect(probe.abilities.playBlockSpark).toHaveBeenCalledTimes(1)
     expect(probe.projectiles.release).toHaveBeenCalledWith(blocked)
+  })
+})
+
+// Feature 036 T011 (FR-022, FR-025; research R11): a bow or Storm arrow carries its damage before
+// the crit; each hit rolls the crit on the combat stream when it lands, with the hero's crit chance
+// (capped) and crit damage at that moment. A shield block and an active projectile roll nothing here.
+describe("arrow crit rolled at each hit (feature 036)", () => {
+  const BASE_DAMAGE = 22.4
+  const CRIT = { critRollChance: 0.5, critDmg: 2 }
+  const CRIT_HIT = 45 // round(22.4 x 2)
+  const NORMAL_HIT = 22 // round(22.4)
+
+  it("rolls once per enemy a piercing arrow hits, in hit order, and deals the rounded damage", () => {
+    const probe = makeProbe({ ...CRIT, draws: [0.1, 0.9, 0.1] })
+    const projectile = makeProjectile({ damage: BASE_DAMAGE, piercesRemaining: 2 })
+    const enemies = [
+      makeTarget(IN_FRONT.x, IN_FRONT.y),
+      makeTarget(IN_FRONT.x - 2, IN_FRONT.y + 5),
+      makeTarget(IN_FRONT.x + 2, IN_FRONT.y - 5),
+    ]
+
+    for (const enemy of enemies) hitEnemy(probe, projectile, enemy)
+
+    expect(probe.runRandom.streams.combat).toHaveBeenCalledTimes(3)
+    expect(enemies[0].applyDamage).toHaveBeenCalledWith(CRIT_HIT)
+    expect(enemies[1].applyDamage).toHaveBeenCalledWith(NORMAL_HIT)
+    expect(enemies[2].applyDamage).toHaveBeenCalledWith(CRIT_HIT)
+    expect(probe.damageNumbers.spawn.mock.calls).toEqual([
+      [enemies[0].sprite.x, enemies[0].sprite.y, CRIT_HIT, true],
+      [enemies[1].sprite.x, enemies[1].sprite.y, NORMAL_HIT, false],
+      [enemies[2].sprite.x, enemies[2].sprite.y, CRIT_HIT, true],
+    ])
+    // The projectile keeps its damage before the crit for the next enemy it pierces
+    expect(projectile.damage).toBe(BASE_DAMAGE)
+    expect(probe.projectiles.release).toHaveBeenCalledWith(projectile)
+  })
+
+  it("rolls a boss hit the same way", () => {
+    const critProbe = makeProbe({ ...CRIT, draws: [0.1] })
+    const critBoss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    hitBoss(critProbe, makeProjectile({ damage: BASE_DAMAGE }), critBoss)
+
+    const normalProbe = makeProbe({ ...CRIT, draws: [0.9] })
+    const normalBoss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    hitBoss(normalProbe, makeProjectile({ damage: BASE_DAMAGE }), normalBoss)
+
+    expect(critProbe.runRandom.streams.combat).toHaveBeenCalledTimes(1)
+    expect(critBoss.applyDamage).toHaveBeenCalledWith(CRIT_HIT)
+    expect(critProbe.damageNumbers.spawn).toHaveBeenCalledWith(IN_FRONT.x, IN_FRONT.y, CRIT_HIT, true)
+    expect(normalProbe.runRandom.streams.combat).toHaveBeenCalledTimes(1)
+    expect(normalBoss.applyDamage).toHaveBeenCalledWith(NORMAL_HIT)
+    expect(normalProbe.damageNumbers.spawn).toHaveBeenCalledWith(
+      IN_FRONT.x,
+      IN_FRONT.y,
+      NORMAL_HIT,
+      false
+    )
+  })
+
+  it("compares the draw with the capped roll chance, not a fixed one", () => {
+    const probe = makeProbe({ critRollChance: 0.3, critDmg: 2, draws: [0.4, 0.2] })
+    const projectile = makeProjectile({ damage: BASE_DAMAGE, piercesRemaining: 1 })
+    const first = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const second = makeTarget(IN_FRONT.x - 2, IN_FRONT.y + 5)
+
+    hitEnemy(probe, projectile, first)
+    hitEnemy(probe, projectile, second)
+
+    expect(first.applyDamage).toHaveBeenCalledWith(NORMAL_HIT)
+    expect(second.applyDamage).toHaveBeenCalledWith(CRIT_HIT)
+  })
+
+  it("reads the hero's crit damage at the hit, not when the arrow was fired", () => {
+    const probe = makeProbe({ ...CRIT, draws: [0.1, 0.1] })
+    const projectile = makeProjectile({ damage: 10, piercesRemaining: 1 })
+    const first = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const second = makeTarget(IN_FRONT.x - 2, IN_FRONT.y + 5)
+
+    hitEnemy(probe, projectile, first)
+    probe.player.critDmg = 3
+    hitEnemy(probe, projectile, second)
+
+    expect(first.applyDamage).toHaveBeenCalledWith(20)
+    expect(second.applyDamage).toHaveBeenCalledWith(30)
+  })
+
+  it("deals at least 1 on a hit", () => {
+    const probe = makeProbe()
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+
+    hitEnemy(probe, makeProjectile({ damage: 0.2 }), enemy)
+
+    expect(enemy.applyDamage).toHaveBeenCalledWith(1)
+  })
+
+  it("makes no draw for a shield-blocked arrow, which deals nothing", () => {
+    const probe = makeProbe({ ...CRIT, draws: [0.1] })
+    const blocked = makeProjectile({ damage: BASE_DAMAGE, velocityX: -540 })
+    blocked.dirX = -1
+    const shield = makeTarget(-IN_FRONT.x, IN_FRONT.y, { behaviour: "shield" })
+
+    hitEnemy(probe, blocked, shield)
+
+    expect(probe.runRandom.streams.combat).not.toHaveBeenCalled()
+    expect(shield.applyDamage).not.toHaveBeenCalled()
+    expect(probe.damageNumbers.spawn).not.toHaveBeenCalled()
+    expect(probe.projectiles.release).toHaveBeenCalledWith(blocked)
+  })
+
+  it("makes no draw for a narrow-phase miss or a second overlap of an enemy already hit", () => {
+    const probe = makeProbe({ ...CRIT, draws: [0.1] })
+    const projectile = makeProjectile({ damage: BASE_DAMAGE, piercesRemaining: 3 })
+
+    hitEnemy(probe, projectile, makeTarget(BESIDE.x, BESIDE.y))
+    expect(probe.runRandom.streams.combat).not.toHaveBeenCalled()
+
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    hitEnemy(probe, projectile, enemy)
+    hitEnemy(probe, projectile, enemy)
+    expect(probe.runRandom.streams.combat).toHaveBeenCalledTimes(1)
+  })
+
+  it("leaves an active skill's projectile to resolveActiveProjectileHit with no roll in the scene", () => {
+    const probe = makeProbe({ ...CRIT, draws: [0.1] })
+    const enemyHit = { ...makeProjectile({ look: "dot" }), activeSkill: { id: "twin_fang" } }
+    const bossHit = { ...makeProjectile({ look: "dot" }), activeSkill: { id: "twin_fang" } }
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const boss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+
+    hitEnemy(probe, enemyHit, enemy)
+    hitBoss(probe, bossHit, boss)
+
+    expect(probe.activeSkills.resolveProjectileHit).toHaveBeenCalledTimes(2)
+    expect(probe.runRandom.streams.combat).not.toHaveBeenCalled()
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(boss.applyDamage).not.toHaveBeenCalled()
+  })
+})
+
+// Feature 040 Revision 3 T031 (spec FR-015d, research R23): a volley arrow locked on a target flies
+// straight on after it hits that target, so the hit that touches the locked target ends the lock
+// (`clearLock()`); a hit on any other enemy or boss on the way keeps it.
+describe("locked volley arrow hits (feature 040 Revision 3)", () => {
+  /** A piercing arrow locked on `lockTarget` (pierce keeps it flying after the hit). */
+  const lockedArrow = (lockTarget: unknown) => {
+    const projectile = { ...makeProjectile({ piercesRemaining: 3 }), lockTarget }
+    const clearLock = vi.fn(() => {
+      projectile.lockTarget = null
+    })
+    return Object.assign(projectile, { clearLock })
+  }
+
+  it("a hit on the locked enemy clears the lock", () => {
+    const probe = makeProbe()
+    const enemy = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(enemy)
+
+    hitEnemy(probe, projectile, enemy)
+
+    expect(enemy.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).toHaveBeenCalledTimes(1)
+    expect(projectile.lockTarget).toBeNull()
+    expect(projectile.piercesRemaining).toBe(2)
+  })
+
+  it("a hit on another enemy keeps the lock", () => {
+    const probe = makeProbe()
+    const lockedOn = makeTarget(300, 0)
+    const onTheWay = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(lockedOn)
+
+    hitEnemy(probe, projectile, onTheWay)
+
+    expect(onTheWay.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).not.toHaveBeenCalled()
+    expect(projectile.lockTarget).toBe(lockedOn)
+  })
+
+  it("an overlap with the locked enemy that the arrow's rectangle does not touch keeps the lock", () => {
+    const probe = makeProbe()
+    const enemy = makeTarget(BESIDE.x, BESIDE.y)
+    const projectile = lockedArrow(enemy)
+
+    hitEnemy(probe, projectile, enemy)
+
+    expect(enemy.applyDamage).not.toHaveBeenCalled()
+    expect(projectile.clearLock).not.toHaveBeenCalled()
+  })
+
+  it("a hit on the locked boss clears the lock", () => {
+    const probe = makeProbe()
+    const boss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(boss)
+
+    hitBoss(probe, projectile, boss)
+
+    expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).toHaveBeenCalledTimes(1)
+    expect(projectile.lockTarget).toBeNull()
+  })
+
+  it("a hit on a boss the arrow is not locked on keeps the lock", () => {
+    const probe = makeProbe()
+    const lockedOn = makeTarget(0, -300)
+    const boss = makeTarget(IN_FRONT.x, IN_FRONT.y)
+    const projectile = lockedArrow(lockedOn)
+
+    hitBoss(probe, projectile, boss)
+
+    expect(boss.applyDamage).toHaveBeenCalledTimes(1)
+    expect(projectile.clearLock).not.toHaveBeenCalled()
+    expect(projectile.lockTarget).toBe(lockedOn)
+  })
+
+  it("a real arrow hitting its locked enemy flies straight on afterwards", () => {
+    const scene = createSceneStub()
+    const pool = new ProjectilePool(scene as unknown as Phaser.Scene, 1)
+    const probe = makeProbe()
+    Object.assign(probe, { projectiles: pool })
+    const enemy = Object.assign(makeTarget(IN_FRONT.x, IN_FRONT.y), { spawnCount: 1 })
+    const projectile = pool.acquire()
+    expect(projectile).not.toBeNull()
+    if (!projectile) return
+    projectile.fire({
+      x: 0,
+      y: 0,
+      dirX: 1,
+      dirY: 0,
+      speed: 540,
+      damage: 9,
+      rangeMs: 1400,
+      look: "arrow",
+      piercesRemaining: 1,
+      lockTarget: enemy,
+      lockSpawnCount: 1,
+    })
+    Object.assign(projectile.sprite.body as object, { center: { x: 0, y: 0 } })
+
+    hitEnemy(probe, projectile as never, enemy)
+
+    expect(projectile.alive).toBe(true)
+    expect(projectile.lockTarget).toBeNull()
   })
 })

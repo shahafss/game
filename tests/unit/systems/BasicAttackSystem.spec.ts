@@ -19,8 +19,10 @@ import type {
   HitSplashEffects,
   LightningEffects,
   SwordSlashEffects,
+  VolleyTrailEffects,
 } from "@/game/systems/attacks/AttackStrategy"
 import { makeTestRng } from "../../helpers/runRandomFixture"
+import type { Rng } from "@/data/rng"
 import { BOW_KICK_TIMING } from "@/data/heroArt.config"
 import type { BasicAttackStats } from "@/data/basicAttack.config"
 import { BASIC_ATTACK_CONFIG } from "@/data/basicAttack.config"
@@ -34,7 +36,10 @@ const makeSystem = (
   lightning?: LightningEffects,
   slashes?: SwordSlashEffects,
   hitSparks?: HitSplashEffects,
-  isSuppressed?: () => boolean
+  isSuppressed?: () => boolean,
+  random: Rng = makeTestRng("combat"),
+  cardLevel?: () => number,
+  volleyTrails?: VolleyTrailEffects
 ) => {
   const scene = createSceneStub()
   const player = {
@@ -55,7 +60,7 @@ const makeSystem = (
     player: player as unknown as Player,
     enemies: enemyPool as unknown as EnemyPool,
     projectiles: projectilePool as unknown as ProjectilePool,
-    random: makeTestRng("combat"),
+    random,
     onEnemyKilled,
     onBossKilled,
     onDamageDealt,
@@ -63,6 +68,8 @@ const makeSystem = (
     slashes,
     hitSparks,
     isSuppressed,
+    cardLevel,
+    volleyTrails,
   })
 
   return { system, scene, player, enemyPool, projectilePool, onEnemyKilled, onBossKilled }
@@ -221,7 +228,7 @@ describe("BasicAttackSystem — lightning effects", () => {
   const executedContext = (lightning: LightningEffects | undefined) => {
     const { system } = makeSystem("staff", {}, [createEnemyStub(100, 0)], lightning)
     const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
-    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => {})
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
     system.update(1000)
     expect(execute).toHaveBeenCalledTimes(1)
     return execute.mock.calls[0][0]
@@ -254,7 +261,7 @@ describe("BasicAttackSystem — sword slash and hit splash effects", () => {
       hitSparks
     )
     const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
-    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => {})
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
     system.update(1000)
     expect(execute).toHaveBeenCalledTimes(1)
     return execute.mock.calls[0][0]
@@ -275,6 +282,40 @@ describe("BasicAttackSystem — sword slash and hit splash effects", () => {
 
     expect(context.slashes).toBeUndefined()
     expect(context.hitSparks).toBeUndefined()
+  })
+})
+
+// Feature 040 Revision 1 T020 (research R17): the Hunter's Volley glow and trail reach the bow
+// strategy through the attack context, as the lightning and the slashes do.
+describe("BasicAttackSystem — volley trails", () => {
+  const executedContext = (volleyTrails?: VolleyTrailEffects) => {
+    const { system } = makeSystem(
+      "bow",
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      volleyTrails
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it("hands the same volley trails object to the strategy", () => {
+    const volleyTrails: VolleyTrailEffects = { attach: vi.fn(() => true) }
+
+    expect(executedContext(volleyTrails).volleyTrails).toBe(volleyTrails)
+  })
+
+  it("leaves it absent when none was given", () => {
+    expect(executedContext(undefined).volleyTrails).toBeUndefined()
   })
 })
 
@@ -394,10 +435,284 @@ describe("BasicAttackSystem — no hero-weapon bonus (feature 031)", () => {
     const stats = (system as unknown as { stats: BasicAttackStats }).stats
     const base = BASIC_ATTACK_CONFIG[weaponType]
 
-    expect(stats.piercing).toBe(base.piercing)
-    expect(stats.count).toBe(base.count)
+    // Feature 040 T011: `piercing` and `count` were removed from the stats (the card level gives
+    // them now), so the plain stats are checked through the fields that remain.
+    expect(stats.damageMultiplier).toBe(base.damageMultiplier)
+    expect(stats.arcDeg).toBe(base.arcDeg)
+    expect(stats.knockback).toBe(base.knockback)
     expect(stats.range).toBe(123)
     expect(stats.cooldownMs).toBe(777)
     expect(logSpy).not.toHaveBeenCalled()
+  })
+})
+
+// ─── Bow and staff wait ready (feature 036 T016; FR-017 to FR-020, SC-006, SC-007) ───────────────
+
+// The staff resolves its bolt through applyDamage, which the plain enemy stub lacks.
+const createTargetStub = (x: number, y: number) => ({
+  ...createEnemyStub(x, y),
+  applyDamage: vi.fn(() => false),
+})
+
+const FRAME_MS = 16
+
+describe("BasicAttackSystem — bow and staff wait ready (feature 036)", () => {
+  const idleFor = (system: BasicAttackSystem, totalMs: number): void => {
+    for (let elapsed = 0; elapsed < totalMs; elapsed += FRAME_MS) system.update(FRAME_MS)
+  }
+
+  it("the bow attacks on the first update after an enemy appears, once, with no random draw", () => {
+    const random = vi.fn(() => 0.5)
+    const enemies: ReturnType<typeof createEnemyStub>[] = []
+    const { system, scene, player, projectilePool } = makeSystem(
+      "bow",
+      {},
+      enemies,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      random
+    )
+
+    idleFor(system, 5000)
+    expect(player.playAttack).not.toHaveBeenCalled()
+    expect(random).not.toHaveBeenCalled()
+
+    enemies.push(createEnemyStub(200, 0))
+    system.update(FRAME_MS)
+    releaseArrows(scene)
+
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
+    expect(random).not.toHaveBeenCalled()
+
+    // No burst: the next frames wait for the next cooldown
+    system.update(FRAME_MS)
+    system.update(FRAME_MS)
+    releaseArrows(scene)
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(1)
+  })
+
+  it("the staff attacks on the first update after an enemy appears, once, with one draw for its bolt", () => {
+    const random = vi.fn(() => 0.5)
+    const enemies: ReturnType<typeof createTargetStub>[] = []
+    const { system, player } = makeSystem(
+      "staff",
+      {},
+      enemies,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      random
+    )
+
+    idleFor(system, 5000)
+    expect(player.playAttack).not.toHaveBeenCalled()
+    expect(random).not.toHaveBeenCalled()
+
+    const target = createTargetStub(200, 0)
+    enemies.push(target)
+    system.update(FRAME_MS)
+
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+    expect(target.applyDamage).toHaveBeenCalledTimes(1)
+    expect(random).toHaveBeenCalledTimes(1)
+
+    system.update(FRAME_MS)
+    system.update(FRAME_MS)
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+    expect(random).toHaveBeenCalledTimes(1)
+  })
+
+  it("a bow that attacked and then loses its target waits again, holding one attack", () => {
+    const enemies = [createEnemyStub(200, 0)]
+    const { system, scene, player, projectilePool } = makeSystem("bow", {}, enemies)
+    system.update(1000)
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+
+    enemies[0].alive = false
+    idleFor(system, 4000)
+    releaseArrows(scene)
+    expect(player.playAttack).toHaveBeenCalledTimes(1)
+
+    enemies[0].alive = true
+    system.update(FRAME_MS)
+    system.update(FRAME_MS)
+    releaseArrows(scene)
+    expect(player.playAttack).toHaveBeenCalledTimes(2)
+    expect(projectilePool.acquire).toHaveBeenCalledTimes(2)
+  })
+
+  // SC-007: the attacks over 60 s with an enemy always in range equal what today's loop gives.
+  const oldLoopAttackCount = (effectiveMs: number, totalMs: number): number => {
+    let accMs = 0
+    let attacks = 0
+    for (let elapsed = 0; elapsed < totalMs; elapsed += FRAME_MS) {
+      accMs += FRAME_MS
+      if (accMs < effectiveMs) continue
+      accMs -= effectiveMs
+      if (accMs > effectiveMs) accMs = effectiveMs
+      attacks++
+    }
+    return attacks
+  }
+
+  it.each([
+    ["bow", 1],
+    ["bow", 2.3],
+    ["staff", 1],
+    ["staff", 1.7],
+  ] as const)(
+    "a %s with attack speed %s and an enemy always in range attacks as often as before over 60 s",
+    (weapon, attackSpeed) => {
+      const { system, player } = makeSystem(weapon, { attackSpeed }, [createTargetStub(200, 0)])
+      const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+      const realExecute = strategy.execute.bind(strategy)
+      const execute = vi.spyOn(strategy, "execute").mockImplementation((ctx) => realExecute(ctx))
+
+      idleFor(system, 60_000)
+
+      const effectiveMs = createWeaponInfo(weapon).cooldown / attackSpeed
+      const expected = oldLoopAttackCount(effectiveMs, 60_000)
+      expect(expected).toBeGreaterThan(30)
+      expect(execute).toHaveBeenCalledTimes(expected)
+      expect(player.playAttack).toHaveBeenCalledTimes(expected)
+    }
+  )
+
+  it("a sword (always attacks) keeps today's timing, with or without a target", () => {
+    const { system } = makeSystem("sword", {}, [])
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+
+    idleFor(system, 60_000)
+
+    expect(execute).toHaveBeenCalledTimes(oldLoopAttackCount(1000, 60_000))
+  })
+
+  it("hands the strategy the same context object on every call", () => {
+    const { system } = makeSystem("sword")
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+
+    idleFor(system, 5000)
+
+    expect(execute.mock.calls.length).toBeGreaterThan(2)
+    const first = execute.mock.calls[0][0]
+    for (const call of execute.mock.calls) expect(call[0]).toBe(first)
+  })
+
+  it("while suppressed the strategy is not called and the accumulator stays capped (FR-020)", () => {
+    const state = { suppressed: true }
+    const { system } = makeSystem(
+      "bow",
+      {},
+      [createEnemyStub(200, 0)],
+      undefined,
+      undefined,
+      undefined,
+      () => state.suppressed
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+    const cancelPending = vi.spyOn(strategy, "cancelPending")
+
+    system.update(3000)
+    system.update(3000)
+    expect(execute).not.toHaveBeenCalled()
+    expect((system as unknown as { cooldownAccMs: number }).cooldownAccMs).toBe(1000)
+    // Only the first suppressed update cancels the queued shots
+    expect(cancelPending).toHaveBeenCalledTimes(1)
+
+    state.suppressed = false
+    system.update(0)
+    system.update(FRAME_MS)
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Feature 040 T007 (research R7; contracts/basic-attack-rules.md): the basic-attack card's level
+// reaches the strategies through the built-once attack context. The getter is read on every call,
+// clamped to 1..5, and the fists always see level 1.
+describe("BasicAttackSystem — card level on the attack context (feature 040)", () => {
+  /** The context the strategy got on its first attack, with the card level given by `cardLevel`. */
+  const executedContext = (weapon: WeaponType, cardLevel?: () => number) => {
+    const { system } = makeSystem(
+      weapon,
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeTestRng("combat"),
+      cardLevel
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+    system.update(1000)
+    expect(execute).toHaveBeenCalledTimes(1)
+    return execute.mock.calls[0][0]
+  }
+
+  it.each(["bow", "staff", "sword"] as const)(
+    "a %s reports the level the getter gives",
+    (weapon) => {
+      for (const level of [1, 2, 3, 4, 5]) {
+        expect(executedContext(weapon, () => level).cardLevel()).toBe(level)
+      }
+    }
+  )
+
+  it("reads the getter on every call (the level rises during the run)", () => {
+    const state = { level: 1 }
+    const context = executedContext("staff", () => state.level)
+    expect(context.cardLevel()).toBe(1)
+    state.level = 4
+    expect(context.cardLevel()).toBe(4)
+  })
+
+  it.each([
+    [0, 1],
+    [-3, 1],
+    [7, 5],
+    [Number.NaN, 1],
+    [Number.POSITIVE_INFINITY, 1],
+  ])("clamps a getter value of %s to %s", (given, expected) => {
+    expect(executedContext("bow", () => given).cardLevel()).toBe(expected)
+  })
+
+  it("reports 1 when no getter was given", () => {
+    expect(executedContext("sword").cardLevel()).toBe(1)
+  })
+
+  it("reports 1 for the fists, whatever the getter says", () => {
+    const getter = vi.fn(() => 4)
+    expect(executedContext("none", getter).cardLevel()).toBe(1)
+  })
+
+  it("keeps the same cardLevel function across attacks (no allocation per update)", () => {
+    const { system } = makeSystem(
+      "sword",
+      {},
+      [createEnemyStub(100, 0)],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      makeTestRng("combat"),
+      () => 3
+    )
+    const strategy = (system as unknown as { strategy: AttackStrategy }).strategy
+    const execute = vi.spyOn(strategy, "execute").mockImplementation(() => true)
+    for (let attack = 0; attack < 3; attack++) system.update(1000)
+
+    expect(execute).toHaveBeenCalledTimes(3)
+    const first = execute.mock.calls[0][0].cardLevel
+    expect(first).toBeTypeOf("function")
+    for (const call of execute.mock.calls) expect(call[0].cardLevel).toBe(first)
   })
 })

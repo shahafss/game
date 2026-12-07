@@ -65,6 +65,8 @@ describe("HeroPortrait", () => {
     expect(element.attributes("data-look-key")).toBe("sword|none|none|none|none")
   })
 
+  // The default mock's canvas cannot be read (getImageData is a no-op returning nothing), so the
+  // portrait draws once, unshifted; the centring sequence is tested in its own describe below
   it("draws once when the art is ready", async () => {
     mountPortrait()
     await flushPromises()
@@ -143,6 +145,7 @@ describe("HeroPortrait", () => {
     expect(drawSpy).not.toHaveBeenCalled()
   })
 
+  // Relies on the default mock's unreadable canvas: one draw per look change
   it("redraws when the look key changes", async () => {
     const root = mountPortrait()
     await flushPromises()
@@ -199,5 +202,98 @@ describe("HeroPortrait", () => {
     mountPortrait()
     await flushPromises()
     expect(drawSpy).not.toHaveBeenCalled()
+  })
+
+  // Feature 042 Revision 3, research R13: the body, not the weapon's reach, is centred
+  describe("centring the drawn body", () => {
+    // A canvas of 100 px: first read (full figure) columns 10..90, second (body only) 20..39
+    const mockReads = (reads: Array<{ minX: number; maxX: number }>, events: string[] = []) => {
+      const queue = [...reads]
+      const clearRect = vi.fn(() => events.push("clear"))
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+        new Proxy(
+          {},
+          {
+            get: (_target, property) => {
+              if (property === "clearRect") return clearRect
+              if (property !== "getImageData") return vi.fn()
+              return (_x: number, _y: number, width: number, height: number) => {
+                events.push("read")
+                const range = queue.shift()
+                if (!range) throw new Error("unexpected read")
+                const data = new Uint8ClampedArray(width * height * 4)
+                for (let column = range.minX; column <= range.maxX; column++) {
+                  data[column * 4 + 3] = 255
+                }
+                return { data }
+              }
+            },
+          }
+        ) as unknown as CanvasRenderingContext2D
+      )
+    }
+
+    it("draws the figure, the body alone, then the figure shifted onto the canvas centre", async () => {
+      mockReads([
+        { minX: 10, maxX: 90 },
+        { minX: 20, maxX: 39 },
+      ])
+      mountPortrait()
+      await flushPromises()
+      expect(drawSpy).toHaveBeenCalledTimes(3)
+      expect(drawSpy.mock.calls[0][7].shiftXPx).toBeUndefined()
+      expect(drawSpy.mock.calls[0][9]).toBeUndefined()
+      expect(drawSpy.mock.calls[1][9]).toEqual({ skipWeapon: true })
+      // Body columns 20..39 centre at 30, canvas centre 50: wanted shift 20, clamped to 9 so the figure ends at column 99
+      expect(drawSpy.mock.calls[2][7].shiftXPx).toBe(9)
+      expect(drawSpy.mock.calls[2][9]).toBeUndefined()
+    })
+
+    it("clears the canvas before every draw", async () => {
+      const events: string[] = []
+      drawSpy.mockImplementation(() => {
+        events.push("draw")
+      })
+      mockReads(
+        [
+          { minX: 10, maxX: 90 },
+          { minX: 20, maxX: 39 },
+        ],
+        events
+      )
+      mountPortrait()
+      await flushPromises()
+      expect(events).toEqual(["clear", "draw", "read", "clear", "draw", "read", "clear", "draw"])
+    })
+
+    it("shifts by the full distance when the figure still fits", async () => {
+      mockReads([
+        { minX: 20, maxX: 60 },
+        { minX: 20, maxX: 39 },
+      ])
+      mountPortrait()
+      await flushPromises()
+      expect(drawSpy.mock.calls[2][7].shiftXPx).toBe(20)
+    })
+
+    it("draws once, unshifted, when the canvas cannot be read", async () => {
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+        new Proxy(
+          {},
+          {
+            get: (_target, property) => {
+              if (property !== "getImageData") return vi.fn()
+              return () => {
+                throw new Error("tainted canvas")
+              }
+            },
+          }
+        ) as unknown as CanvasRenderingContext2D
+      )
+      mountPortrait()
+      await flushPromises()
+      expect(drawSpy).toHaveBeenCalledTimes(1)
+      expect(drawSpy.mock.calls[0][7].shiftXPx).toBeUndefined()
+    })
   })
 })

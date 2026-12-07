@@ -25,6 +25,7 @@ import { toStageId } from "@/types/ids"
 const DEVICE_KEY = "2b0f3c2e-8f4a-4b6e-9d1a-5c7e2f3a4b5c"
 const STAGE_1 = toStageId("stage_1")
 const STAGE_2 = toStageId("stage_2")
+const STAGE_3 = toStageId("stage_3")
 const weaponBaseId = Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === "weapon")!
 const armorBaseId = Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === "armor")!
 const ringBaseId = Object.keys(ITEM_CATALOG).find((key) => ITEM_CATALOG[key].slot === "ring")!
@@ -146,6 +147,72 @@ describe("dev tools", () => {
         expect((response.body as PlayerStateDto).unlockedStages).toEqual(allStages)
 
         const tooMany = await post("/dev/player/grant", { unlockStages: [...allStages, "stage_1"] })
+        expect(tooMany.status).toBe(400)
+        expect((tooMany.body as ApiErrorBody).code).toBe("VALIDATION_FAILED")
+      }, 60_000)
+
+      // Feature 042 (contract C6, research R10): the grant can record Normal wins, which open Hard
+      // on those stages, and unlocks them too.
+      it("records winStagesOnNormal as Normal wins and unlocks those stages, without duplicates", async () => {
+        await open(withDevTools)
+        const before = await getState()
+
+        const response = await post("/dev/player/grant", { winStagesOnNormal: [STAGE_1, STAGE_3] })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+        const state = response.body as PlayerStateDto
+        expect(state.normalWonStages).toEqual([STAGE_1, STAGE_3])
+        // Stage 1 was already unlocked: it is not added twice.
+        expect(state.unlockedStages).toEqual([STAGE_1, STAGE_3])
+        expect(state.version).toBe(before.version + 1)
+        const [row] = await testApp.db
+          .select()
+          .from(playerStates)
+          .where(eq(playerStates.accountId, session.accountId))
+        expect(row.normalWonStages).toEqual([STAGE_1, STAGE_3])
+
+        const again = await post("/dev/player/grant", {
+          winStagesOnNormal: [STAGE_3, STAGE_2],
+          unlockStages: [STAGE_2],
+        })
+
+        expect(again.status, JSON.stringify(again.body)).toBe(200)
+        const second = again.body as PlayerStateDto
+        expect(second.normalWonStages).toEqual([STAGE_1, STAGE_3, STAGE_2])
+        expect(second.unlockedStages).toEqual([STAGE_1, STAGE_3, STAGE_2])
+      }, 60_000)
+
+      it("opens Hard on a stage won through the grant", async () => {
+        await open(withDevTools)
+        await post("/dev/player/grant", { winStagesOnNormal: [STAGE_1] })
+
+        const selected = await post("/player/actions", {
+          requestId: randomUUID(),
+          action: { type: "selectDifficulty", difficulty: "hard" },
+        })
+        const started = await post("/runs", {
+          requestId: randomUUID(),
+          stageId: STAGE_1,
+          difficulty: "hard",
+          dev: true,
+        })
+
+        expect(selected.status, JSON.stringify(selected.body)).toBe(200)
+        expect(started.status, JSON.stringify(started.body)).toBe(201)
+      }, 60_000)
+
+      it("accepts all 50 stage ids in winStagesOnNormal and refuses 51 entries", async () => {
+        await open(withDevTools)
+        const allStages = Array.from({ length: 50 }, (_, index) => `stage_${index + 1}`)
+
+        const response = await post("/dev/player/grant", { winStagesOnNormal: allStages })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(200)
+        expect((response.body as PlayerStateDto).normalWonStages).toEqual(allStages)
+
+        const tooMany = await post("/dev/player/grant", {
+          winStagesOnNormal: [...allStages, "stage_1"],
+        })
         expect(tooMany.status).toBe(400)
         expect((tooMany.body as ApiErrorBody).code).toBe("VALIDATION_FAILED")
       }, 60_000)
@@ -407,6 +474,14 @@ describe("dev tools", () => {
         ],
         ["an unknown hero", { heroXp: { nobody: 100 } }],
         ["an unknown stage", { unlockStages: ["stage_99"] }],
+        // Feature 042 (contract C6): unknown ids are refused like unlockStages.
+        ["an unknown stage in winStagesOnNormal", { winStagesOnNormal: ["stage_99"] }],
+        [
+          "an unknown stage next to a known one in winStagesOnNormal",
+          { winStagesOnNormal: ["stage_1", "stage_51"] },
+        ],
+        ["a winStagesOnNormal entry that is not a string", { winStagesOnNormal: [7] }],
+        ["a winStagesOnNormal that is not a list", { winStagesOnNormal: "stage_1" }],
       ])(
         "refuses %s with VALIDATION_FAILED and changes nothing",
         async (_name, body) => {
@@ -443,6 +518,9 @@ describe("dev tools", () => {
             { baseId: armorBaseId, rarity: "common" },
           ],
           unlockStages: [STAGE_2],
+          // Feature 042: the reset also empties the Normal-wins list. `state` toEqual `starting`
+          // below proves the list is [] again.
+          winStagesOnNormal: [STAGE_1],
         })
         // feature 014: the reset also clears hero progression and skill trees.
         await testApp.db
@@ -450,6 +528,7 @@ describe("dev tools", () => {
           .set({ skillTree: { warrior: { vitality: 2 } } })
           .where(eq(playerStates.accountId, session.accountId))
         const granted = await getState()
+        expect(granted.normalWonStages).toEqual([STAGE_1])
         // By baseId, not by position (the grant shares one createdAt, so the order is random): the
         // weapon base is the sword, which the Warrior may wear (feature 031).
         const weaponItem = granted.inventory.find((item) => item.baseId === weaponBaseId)!
@@ -475,6 +554,7 @@ describe("dev tools", () => {
         expect(response.status, JSON.stringify(response.body)).toBe(200)
         const state = response.body as PlayerStateDto
         expect(state).toEqual({ ...starting, version: versionBefore + 1 })
+        expect(state.normalWonStages).toEqual([])
         expect(state.inventory).toEqual([])
         expect(state.activeRunRef).toBeNull()
         expect(state.materials).toEqual({})
@@ -626,10 +706,14 @@ describe("dev tools", () => {
         post("/dev/player/grant", { gold: 1 }),
         post("/dev/player/reset"),
         post(`/dev/runs/${runId}/claim-debug-item`, { baseId: weaponBaseId, rarity: "rare" }),
+        // Feature 042 (contract C6): the Normal-wins grant is dev-only too.
+        post("/dev/player/grant", { winStagesOnNormal: [STAGE_1] }),
       ])
 
-      expect(responses.map((response) => response.status)).toEqual([404, 404, 404])
-      expect((await getState()).gold).toBe(0)
+      expect(responses.map((response) => response.status)).toEqual([404, 404, 404, 404])
+      const state = await getState()
+      expect(state.gold).toBe(0)
+      expect(state.normalWonStages).toEqual([])
     })
 
     it("refuses dev: true on a run start with 400", async () => {

@@ -167,7 +167,7 @@ describe("Enemy freeze", () => {
     const { enemy, sprite } = makeEnemy()
     enemy.freeze()
 
-    enemy.die(() => undefined)
+    enemy.die()
 
     expect(enemy.isFrozen).toBe(false)
     expect(sprite.anims.resume).toHaveBeenCalled()
@@ -203,7 +203,7 @@ describe("Enemy hit listener", () => {
     enemy.applyDamage(1000)
     ;(listener as ReturnType<typeof vi.fn>).mockClear()
 
-    enemy.die(() => undefined)
+    enemy.die()
     enemy.applyDamage(5)
 
     expect(listener).not.toHaveBeenCalled()

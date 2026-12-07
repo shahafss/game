@@ -85,6 +85,12 @@ export interface BossSpawnOptions {
 export class Boss implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
+  /**
+   * Feature 040 Revision 3 (research R23 "Spawn count"): how many times this pooled boss was
+   * spawned; `spawn()` adds 1, nothing else changes it. A locked volley arrow stores it with the
+   * boss and lets go when it changes, so it never chases the slot's next boss.
+   */
+  spawnCount = 0
   hp = 0
   maxHp = 0
   damage = 0
@@ -124,6 +130,7 @@ export class Boss implements Poolable {
   }
 
   spawn(opts: BossSpawnOptions): void {
+    this.spawnCount++
     this.alive = true
     this.hp = opts.hp
     this.maxHp = opts.hp

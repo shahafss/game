@@ -1,7 +1,7 @@
 /**
  * Hero art E2E (feature 017, T029; SC-005; quickstart section 4).
  * Against the real server (DEV_TOOLS=1):
- *  - Dying: the result is reported at once (`run:ended`, victory false, `deathAnimMs` 1500) and the
+ *  - Dying: the result is reported at once (`run:ended`, outcome death, `deathAnimMs` 1500) and the
  *    result screen appears about 1.5 s later, so the Died animation is seen (FR-029; research
  *    R19.11). "Return to Camp" works afterwards.
  *  - Surrendering shows the screen with no delay and reports `deathAnimMs` 0 (FR-030).
@@ -87,7 +87,7 @@ describe("Hero art — the hero dies on screen", () => {
       expect(stamps.payload, "run:ended payload").to.not.equal(null)
     })
     cy.then(() => {
-      expect(stamps.payload?.victory, "victory").to.equal(false)
+      expect(stamps.payload?.outcome, "outcome").to.equal("death")
       expect(stamps.payload?.deathAnimMs, "deathAnimMs").to.equal(DEATH_SCREEN_DELAY_MS)
     })
 
@@ -112,11 +112,11 @@ describe("Hero art — the hero dies on screen", () => {
     const stamps: EndStamps = { endedAt: null, modalAt: null, payload: null }
     cy.get('[data-testid="hud-pause"]').click()
     recordEndStamps(stamps)
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
 
     cy.get(MODAL_SELECTOR, { timeout: RUN_ENDED_TIMEOUT_MS }).should("be.visible")
     cy.then(() => {
-      expect(stamps.payload?.victory, "victory").to.equal(false)
+      expect(stamps.payload?.outcome, "outcome").to.equal("surrender")
       expect(stamps.payload?.deathAnimMs, "deathAnimMs").to.equal(0)
       expect(readGap(stamps), "ms from run:ended to the result modal").to.be.below(
         MAX_SURRENDER_GAP_MS

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { acquiredSkillsOf } from "@/components/game/acquiredSkills/acquiredSkills"
+import { megaText } from "@/components/game/levelUp/cardFace"
 import { SKILL_DEFINITIONS, getSkillDefinitionByKey } from "@/data/skills.catalog"
 import { colors, rarityPalette } from "@/styles/tokens"
 
@@ -15,6 +16,54 @@ const definitionOf = (key: string) => {
 }
 
 const repeat = (key: string, times: number): string[] => Array.from({ length: times }, () => key)
+
+describe("acquiredSkillsOf basic-attack cards", () => {
+  const basics = SKILL_DEFINITIONS.filter((definition) => definition.kind === "basic")
+
+  it("starts at level 2 with the first pick (level 1 is free) and counts up to 4", () => {
+    expect(basics).toHaveLength(3)
+    for (const definition of basics) {
+      for (let picks = 1; picks <= 3; picks++) {
+        const [skill] = acquiredSkillsOf(repeat(definition.cardKey, picks))
+        expect(skill.cardKey).toBe(definition.cardKey)
+        expect(skill.kind).toBe("active")
+        expect(skill.level).toBe(picks + 1)
+        expect(skill.isMega).toBe(false)
+        expect(skill.iconKey).toBe(definition.cardKey)
+        expect(skill.name).toBe(definition.title)
+        expect(skill.levelLabel).toBe(`Level ${picks + 1}`)
+        expect(skill.description).toBe(definition.description)
+        expect(skill.frameColor).toBe(rarityPalette[definition.rarity].fg)
+      }
+    }
+  })
+
+  it("is a Mega with its own name, icon and text after 4 picks, and stays 5 after more", () => {
+    for (const definition of basics) {
+      if (definition.kind !== "basic") continue
+      for (const picks of [4, 6]) {
+        const [skill] = acquiredSkillsOf(repeat(definition.cardKey, picks))
+        expect(skill.level).toBe(5)
+        expect(skill.isMega).toBe(true)
+        expect(skill.iconKey).toBe(`${definition.cardKey}_mega`)
+        expect(skill.name).toBe(definition.megaName)
+        expect(skill.levelLabel).toBe("Mega")
+        expect(skill.frameColor).toBe(colors.gold)
+        expect(skill.description).toBe(megaText(definition))
+      }
+    }
+  })
+
+  it("lists the basic card with the actives, before passives, in first-seen order", () => {
+    const skills = acquiredSkillsOf(["might", "fireball", "cleave", "cleave", "twin_fang"])
+    expect(skills.map((skill) => [skill.cardKey, skill.kind, skill.level])).toEqual([
+      ["fireball", "active", 1],
+      ["cleave", "active", 3],
+      ["twin_fang", "active", 1],
+      ["might", "passive", 1],
+    ])
+  })
+})
 
 describe("acquiredSkillsOf", () => {
   it("counts picks, lists actives first, then passives, each in first-seen order", () => {

@@ -39,6 +39,9 @@ export interface ActiveSkill {
   ): boolean
   onExpired?(projectile: Projectile): void
   onEnemyKilled?(enemy: Enemy): void
+  /** Play time gathered toward the next cast; only skills that cast on a cooldown have it. */
+  readonly cooldownProgressMs?: number
+  restoreCooldownProgress?(progressMs: number): void
   clear(): void
 }
 
@@ -152,6 +155,36 @@ export class ActiveSkillSystem implements ActiveSkillRegistry {
   onEnemyKilled(enemy: Enemy): void {
     for (let i = 0; i < this.entries.length; i++) {
       this.entries[i].skill?.onEnemyKilled?.(enemy)
+    }
+  }
+
+  /**
+   * Calls back once per skill that casts on a cooldown with its progress toward the next cast
+   * (feature 038: the run save). Allocation-free.
+   */
+  forEachCooldown(callback: (skillId: ActiveSkillId, progressMs: number) => void): void {
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i]
+      const progressMs = entry.skill?.cooldownProgressMs
+      if (progressMs !== undefined) callback(entry.id, progressMs)
+    }
+  }
+
+  /**
+   * Puts saved cooldown progress back (feature 038). `saved` comes from a stored record, so it is
+   * checked here: anything but a plain object is ignored, a value that is not a finite number
+   * >= 0 becomes 0, and an id the run does not hold is ignored.
+   */
+  restoreCooldowns(saved: unknown): void {
+    if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return
+    const progressById = saved as Record<string, unknown>
+    for (let i = 0; i < this.entries.length; i++) {
+      const entry = this.entries[i]
+      if (!entry.skill?.restoreCooldownProgress) continue
+      const progressMs = progressById[entry.id]
+      if (progressMs === undefined) continue
+      const isValid = typeof progressMs === "number" && Number.isFinite(progressMs) && progressMs >= 0
+      entry.skill.restoreCooldownProgress(isValid ? progressMs : 0)
     }
   }
 

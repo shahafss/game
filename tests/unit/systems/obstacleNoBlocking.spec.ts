@@ -21,6 +21,8 @@ import {
   createPlayerStub,
   createProjectilePoolStub,
   createSceneStub,
+  setStubWorldView,
+  WIDE_STUB_VIEW,
 } from "tests/helpers/phaserStub"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
@@ -62,7 +64,7 @@ describe("obstacles block no shot (SC-008)", () => {
         dirX: 1,
         dirY: 0,
         damage: 9,
-        crit: false,
+        // Feature 036: no `crit` on a projectile any more (the hit rolls it)
         piercesRemaining: pierces,
         hitSprites: new Set<unknown>(),
         sprite: { x: rock.x, y: rock.y, body: { center: { x: rock.x, y: rock.y } } },
@@ -86,6 +88,9 @@ describe("obstacles block no shot (SC-008)", () => {
         arrowTouchesBody: prototype.arrowTouchesBody,
         onEnemyKilled: vi.fn(),
         onBossKilled: vi.fn(),
+        // Feature 036: a basic projectile's hit rolls its crit on the combat stream (never here)
+        runRandom: { streams: { combat: () => 0.99 } },
+        player: { critRollChance: 0, critDmg: 2 },
       })
       ;(
         prototype.onProjectileHitEnemy as unknown as (
@@ -151,13 +156,15 @@ describe("obstacles block no shot (SC-008)", () => {
         cooldownMs: 1000,
         damageMultiplier: 1,
         range: 600,
-        count: 1,
-        piercing: 0,
         arcDeg: 0,
         knockback: 0,
       }
+      // Feature 043, research R7: targets are chosen only inside the visible view, and the camera
+      // follows the hero by the rock, so the stub view is widened to hold the hero and the target
+      const strikeScene = createSceneStub()
+      setStubWorldView(strikeScene, WIDE_STUB_VIEW)
       const ctx = {
-        scene: createSceneStub() as unknown as Phaser.Scene,
+        scene: strikeScene as unknown as Phaser.Scene,
         player: {
           ...createPlayerStub(),
           container: { x: rock.x - 200, y: rock.y },
@@ -165,6 +172,7 @@ describe("obstacles block no shot (SC-008)", () => {
         enemies: createEnemyPoolStub([target]) as unknown as EnemyPool,
         projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
         stats,
+        cardLevel: () => 1,
         random: makeTestRng("combat"),
         onEnemyKilled: vi.fn(),
         onBossKilled: vi.fn(),

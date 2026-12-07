@@ -37,7 +37,6 @@ vi.mock("@/composables/useRunSync", () => ({
 }))
 vi.mock("@/api/auth", () => ({
   createGuest: vi.fn(),
-  register: vi.fn(),
   login: vi.fn(),
   refresh: vi.fn(),
   upgrade: vi.fn(),
@@ -1627,214 +1626,8 @@ describe("useAuth leaves an account mid-run (T039/T040)", () => {
   })
 })
 
-describe("useAuth register", () => {
-  let modules: Modules
-
-  const newPair = (overrides: Partial<TokenPairResponse> = {}): TokenPairResponse => ({
-    accessToken: "registered-access",
-    accessTokenExpiresIn: 600,
-    refreshToken: "registered-refresh",
-    account: { ...emailAccount, id: "account-3", emailVerified: false },
-    ...overrides,
-  })
-
-  beforeEach(async () => {
-    vi.stubEnv("VITE_API_BASE_URL", "http://api.test")
-    modules = await loadModules()
-    vi.mocked(modules.authApi.register).mockResolvedValue({ ok: true, data: newPair() })
-  })
-
-  afterEach(() => {
-    vi.unstubAllEnvs()
-    vi.restoreAllMocks()
-  })
-
-  it("stores the token set and the account and clears endedReason", async () => {
-    await modules.persistence.updateAuthRecord({ endedReason: "expired" })
-    const auth = modules.useAuth()
-    modules.installAuth()
-    await flush()
-
-    expect(await auth.register("player@mail.com", "password1")).toBe(true)
-
-    expect(modules.authApi.register).toHaveBeenCalledWith({
-      email: "player@mail.com",
-      password: "password1",
-    })
-    expect((await modules.tokenStore.load())?.refreshToken).toBe("registered-refresh")
-    expect(auth.status.value).toBe("email")
-    expect(auth.account.value?.id).toBe("account-3")
-    expect(auth.endedReason.value).toBeNull()
-    expect(auth.lastError.value).toBeNull()
-    expect(auth.busy.value).toBeNull()
-    expect((await modules.persistence.loadAuthRecord()).account?.id).toBe("account-3")
-  })
-
-  it("maps EMAIL_TAKEN to the taken text and stores nothing", async () => {
-    vi.mocked(modules.authApi.register).mockResolvedValue({
-      ok: false,
-      error: { kind: "api", status: 409, body: { code: "EMAIL_TAKEN", message: "x" } },
-    })
-    const auth = modules.useAuth()
-    modules.installAuth()
-    await flush()
-
-    expect(await auth.register("player@mail.com", "password1")).toBe(false)
-
-    expect(auth.lastError.value).toBe("EMAIL_TAKEN")
-    expect(messageFor("EMAIL_TAKEN")).toBe("That email already has an account.")
-    expect(auth.status.value).toBe("none")
-    expect(await modules.tokenStore.load()).toBeNull()
-  })
-
-  it("returns false without a request and reports disabled when no base URL is configured", async () => {
-    vi.stubEnv("VITE_API_BASE_URL", "")
-    modules = await loadModules()
-    const auth = modules.useAuth()
-    modules.installAuth()
-    await flush()
-
-    expect(await auth.register("player@mail.com", "password1")).toBe(false)
-
-    expect(modules.authApi.register).not.toHaveBeenCalled()
-    expect(auth.lastError.value).toBe("disabled")
-  })
-
-  it("sends nothing while a session exists", async () => {
-    await modules.tokenStore.save(tokenSet())
-    await modules.persistence.updateAuthRecord({ account: guestAccount })
-    const auth = modules.useAuth()
-    modules.installAuth()
-    await flush()
-
-    expect(await auth.register("player@mail.com", "password1")).toBe(false)
-
-    expect(modules.authApi.register).not.toHaveBeenCalled()
-    expect(auth.status.value).toBe("guest")
-  })
-
-  it("still stores the registered session when reading the other session fails", async () => {
-    const auth = modules.useAuth()
-    modules.installAuth()
-    await flush()
-    // The load right after the server created the account fails (once).
-    const store = modules.configureApi.mock.calls[0][0].tokenStore
-    vi.mocked(modules.authApi.register).mockImplementation(async () => {
-      vi.spyOn(store, "load").mockRejectedValueOnce(new Error("blocked"))
-      return { ok: true, data: newPair() }
-    })
-
-    expect(await auth.register("player@mail.com", "password1")).toBe(true)
-    await flush()
-
-    expect((await modules.tokenStore.load())?.refreshToken).toBe("registered-refresh")
-    expect(auth.status.value).toBe("email")
-    expect(auth.account.value?.id).toBe("account-3")
-    expect(modules.authApi.refresh).not.toHaveBeenCalled()
-    expect(modules.authApi.logout).not.toHaveBeenCalled()
-    expect(modules.authApi.deleteAccount).not.toHaveBeenCalled()
-  })
-
-  describe("another tab stores a session during the request (T070)", () => {
-    const otherTabSet = tokenSet({ refreshToken: "other-tab-refresh" })
-
-    // The other tab's set and record appear while the register request is in flight.
-    const registerWithOtherTab = async (otherAccount: AccountDto | null) => {
-      const auth = modules.useAuth()
-      modules.installAuth()
-      await flush()
-      vi.mocked(modules.authApi.register).mockImplementation(async () => {
-        await modules.tokenStore.save(otherTabSet)
-        await modules.persistence.updateAuthRecord({ account: otherAccount })
-        return { ok: true, data: newPair() }
-      })
-      const succeeded = await auth.register("player@mail.com", "password1")
-      await flush()
-      return { auth, succeeded }
-    }
-
-    it("keeps the registered account and deletes the other tab's guest", async () => {
-      vi.mocked(modules.authApi.refresh).mockResolvedValue({
-        ok: true,
-        data: {
-          accessToken: "fresh-access",
-          accessTokenExpiresIn: 600,
-          refreshToken: "fresh-refresh",
-          account: guestAccount,
-        },
-      })
-      vi.mocked(modules.authApi.deleteAccount).mockResolvedValue(okVoid)
-
-      const { auth, succeeded } = await registerWithOtherTab(guestAccount)
-
-      expect(succeeded).toBe(true)
-      expect((await modules.tokenStore.load())?.refreshToken).toBe("registered-refresh")
-      expect(auth.account.value?.id).toBe("account-3")
-      expect(auth.status.value).toBe("email")
-      expect(modules.authApi.refresh).toHaveBeenCalledWith("other-tab-refresh")
-      expect(modules.authApi.deleteAccount).toHaveBeenCalledWith(
-        {},
-        { accessToken: "fresh-access" }
-      )
-      expect(modules.authApi.logout).not.toHaveBeenCalled()
-    })
-
-    it("logs out the other tab's email session without refreshing", async () => {
-      const { auth, succeeded } = await registerWithOtherTab({
-        ...emailAccount,
-        id: "other-account",
-      })
-
-      expect(succeeded).toBe(true)
-      expect(auth.account.value?.id).toBe("account-3")
-      expect(modules.authApi.logout).toHaveBeenCalledWith("other-tab-refresh")
-      expect(modules.authApi.refresh).not.toHaveBeenCalled()
-      expect(modules.authApi.deleteAccount).not.toHaveBeenCalled()
-    })
-
-    it("queues the other tab's token when the cleanup cannot reach the server", async () => {
-      vi.mocked(modules.authApi.refresh).mockResolvedValue(unreachable)
-
-      const { succeeded } = await registerWithOtherTab(guestAccount)
-
-      expect(succeeded).toBe(true)
-      expect(await modules.tokenStore.takePendingRevocations()).toEqual(["other-tab-refresh"])
-    })
-
-    it("makes no cleanup calls when no other session appeared", async () => {
-      const auth = modules.useAuth()
-      modules.installAuth()
-      await flush()
-
-      expect(await auth.register("player@mail.com", "password1")).toBe(true)
-      await flush()
-
-      expect(modules.authApi.refresh).not.toHaveBeenCalled()
-      expect(modules.authApi.logout).not.toHaveBeenCalled()
-      expect(modules.authApi.deleteAccount).not.toHaveBeenCalled()
-    })
-  })
-
-  it("is single-flight like the other user actions", async () => {
-    let resolveRegister: (value: ApiResult<TokenPairResponse>) => void = () => {}
-    vi.mocked(modules.authApi.register).mockReturnValue(
-      new Promise((resolver) => {
-        resolveRegister = resolver
-      })
-    )
-    const auth = modules.useAuth()
-    modules.installAuth()
-    await flush()
-
-    const first = auth.register("player@mail.com", "password1")
-    expect(auth.busy.value).toBe("register")
-    expect(await auth.register("player@mail.com", "password1")).toBe(false)
-    resolveRegister({ ok: true, data: newPair() })
-
-    expect(await first).toBe(true)
-    expect(modules.authApi.register).toHaveBeenCalledTimes(1)
-  })
-})
+// Feature 035 T015: the "useAuth register" tests were removed: no caller after the unreachable
+// register form was removed (feature 035).
 
 describe("useAuth requestPasswordReset", () => {
   let modules: Modules
@@ -2552,17 +2345,22 @@ describe("useAuth game state on account change", () => {
       gold,
       materials: {},
       diamonds: 0,
-      bestStageTimeMs: 0,
+      bestStageTimes: {},
       selectedHeroId: "warrior",
       selectedStageId: toStageId("stage_1"),
       selectedDifficulty: "normal",
       unlockedStages: [toStageId("stage_1")],
+      normalWonStages: [],
       heroProgression: {},
       skillTree: {},
       inventory: [],
       heroEquipment: {},
       activeRunRef: null,
       hasProgress: gold > 0,
+      // Feature 044: a finished tutorial keeps it out of these account-change tests.
+      tutorialStep: "finished",
+      // Revision 1: both side tours done, so these account-change tests never see them; research R28.
+      tutorialToursDone: ["skills", "blacksmith"],
       version: 1,
     },
   })

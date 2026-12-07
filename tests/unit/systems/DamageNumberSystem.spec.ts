@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
+import { DamageNumberSystem, HEAL_COLOR } from "@/game/systems/DamageNumberSystem"
 
 // Feature 027 (FR-008, research R6): 100 pooled labels stepped by update(), no tweens.
 
@@ -184,5 +184,52 @@ describe("DamageNumberSystem", () => {
     const { system, texts } = build()
     system.destroy()
     for (const text of texts) expect(text.destroy).toHaveBeenCalledTimes(1)
+  })
+
+  // Feature 043 (T004): the green heal number reuses the damage pool.
+  describe("spawnHeal", () => {
+    it("shows +N in the heal colour, rounded", () => {
+      const { system, texts } = build()
+      system.spawnHeal(10, 20, 24.6)
+      const label = visibleLabel(texts)
+      expect(label.setText).toHaveBeenLastCalledWith("+25")
+      expect(label.setColor).toHaveBeenLastCalledWith(HEAL_COLOR)
+      expect(HEAL_COLOR).toBe("#5dff7a")
+    })
+
+    it("shows nothing for an amount that rounds below 1", () => {
+      const { system, texts } = build()
+      system.spawnHeal(10, 20, 0.4)
+      system.spawnHeal(10, 20, 0)
+      expect(texts.some((text) => text.visible)).toBe(false)
+    })
+
+    it("rises and fades like a damage number", () => {
+      const { system, texts } = build()
+      system.spawnHeal(100, 200, 30)
+      const label = visibleLabel(texts)
+      const startY = label.y
+      system.update(360)
+      const ease = easeOutCubic(0.5)
+      expect(label.y).toBeCloseTo(startY - 44 * ease, 6)
+      expect(label.alpha).toBeCloseTo(1 - ease, 6)
+      system.update(360)
+      expect(label.visible).toBe(false)
+    })
+
+    it("takes a free damage slot and allocates no text beyond the pool", () => {
+      const { system, scene } = build()
+      system.spawnHeal(0, 0, 30)
+      expect(scene.add.text).toHaveBeenCalledTimes(100)
+    })
+
+    it("a damage number after a heal goes back to the damage colour", () => {
+      const { system, texts } = build()
+      system.spawnHeal(0, 0, 30)
+      system.update(10_000)
+      system.spawn(0, 0, 5, false)
+      const label = visibleLabel(texts)
+      expect(label.setColor).toHaveBeenLastCalledWith("#ffe566")
+    })
   })
 })

@@ -33,10 +33,11 @@ const openEnhanceMode = (): void => {
   cy.contains("nav button", "Blacksmith").click()
   cy.get('[data-testid="mode-enhance"]').click()
   cy.get('[data-testid="mode-enhance"]').should("have.attr", "aria-selected", "true")
-  cy.get('[data-testid="enhance-anvil"]').should("be.visible")
+  // feature 032: below 54rem the anvil is reached by scrolling the Blacksmith page
+  cy.get('[data-testid="enhance-anvil"]').scrollIntoView().should("be.visible")
 }
 
-// The DEV grant buttons sit over the tiles at the 390 px viewport, so tile clicks are forced.
+// Tile clicks are forced (kept from before feature 032, which moved the DEV grant row below the tiles).
 const selectTile = (selector: string): void => {
   cy.get(selector).first().click({ force: true })
 }
@@ -279,7 +280,7 @@ describe("Earning a stone in a run", () => {
         getBridge(win).once("run:ended", resolve)
       })
     })
-    cy.get('[data-testid="pause-surrender"]').click()
+    cy.surrenderFromPause()
     cy.then(() =>
       cy.wrap<Promise<BridgeEventMap["run:ended"]>, BridgeEventMap["run:ended"]>(ended, {
         timeout: RUN_ENDED_TIMEOUT_MS,

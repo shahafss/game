@@ -87,11 +87,12 @@ export const WEAPON_ICONS: readonly WeaponIcon[] = [
   { key: "dex_staff", file: "src/assets/items/dex_staff.png" },
 ]
 
-// The three new CraftPix packs (folder names inside HERO_PACKS_DIR).
+// The four new CraftPix packs (folder names inside HERO_PACKS_DIR).
 export const ITEM_PACK_FOLDERS = {
   jewelry: "craftpix-net-991553-50-rpg-jewelry-icons",
   gems: "craftpix-net-668473-rpg-gems-icons-pack",
   scrolls: "craftpix-net-435936-scroll-rpg-icons",
+  coins: "craftpix-net-606038-100-rpg-game-icons",
 } as const
 
 export interface PackPicture {
@@ -122,6 +123,26 @@ export const GEM_SOURCES: readonly PackPicture[] = [
   { key: "purity_stone", packFolder: ITEM_PACK_FOLDERS.gems, file: "PNG/27.png" },
 ]
 
+// The gold pile and the diamond of a chest's pieces (feature 037, research R8).
+export const CURRENCY_SOURCES: readonly PackPicture[] = [
+  {
+    key: "gold_pile",
+    packFolder: ITEM_PACK_FOLDERS.coins,
+    file: "PNG/without background/4.png",
+  },
+  { key: "diamond", packFolder: ITEM_PACK_FOLDERS.gems, file: "PNG/3.png" },
+]
+
+// The elixir of a heal pickup (feature 043, research R10). The meat has no source file: the build
+// draws it from an inline SVG.
+export const HEAL_SOURCES: readonly PackPicture[] = [
+  {
+    key: "elixir",
+    packFolder: ITEM_PACK_FOLDERS.coins,
+    file: "PNG/without background/62.png",
+  },
+]
+
 // The one scroll picture; each rank is it tinted (research R6).
 export const SCROLL_SOURCE = {
   packFolder: ITEM_PACK_FOLDERS.scrolls,
@@ -150,6 +171,9 @@ export const ITEM_ART_BUILD_KEYS: readonly string[] = [
   ...JEWELRY_SOURCES.map((source) => source.key),
   ...SCROLL_MATERIALS,
   ...GEM_SOURCES.map((source) => source.key),
+  ...CURRENCY_SOURCES.map((source) => source.key),
+  "meat",
+  ...HEAL_SOURCES.map((source) => source.key),
   "fallback",
 ]
 
@@ -202,7 +226,7 @@ export function checkItemPackInputs(
     }
   }
   // A file of a missing pack is not reported again: its folder already is
-  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES, SCROLL_SOURCE]) {
+  for (const source of [...JEWELRY_SOURCES, ...GEM_SOURCES, ...CURRENCY_SOURCES, SCROLL_SOURCE]) {
     if (missingFolders.has(source.packFolder)) continue
     const path = `${packsDir}/${source.packFolder}/${source.file}`
     if (!exists(path)) problems.push(`Missing picture: ${path}`)

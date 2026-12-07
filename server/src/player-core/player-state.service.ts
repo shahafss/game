@@ -124,13 +124,19 @@ export class PlayerStateService {
     return {
       gold: 0,
       diamonds: 0,
-      bestStageTimeMs: 0,
+      bestStageTimes: {},
       selectedHeroId: DEFAULT_HERO_ID,
       selectedStageId: DEFAULT_STAGE_ID,
       selectedDifficulty: DEFAULT_DIFFICULTY,
       unlockedStages: [DEFAULT_STAGE_ID],
+      // Explicit: the dev reset writes these values, and the column default would leave wins in place.
+      normalWonStages: [],
       heroProgression: {},
       skillTree: {},
+      // Explicit for the same reason: the dev reset starts the tutorial again (feature 044).
+      tutorialStep: "notStarted",
+      // Explicit for the same reason: the dev reset clears the done side tours (feature 044 Revision 1).
+      tutorialToursDone: [],
       progressedAt: null,
       updatedAt: this.clock(),
     }
@@ -174,7 +180,12 @@ export class PlayerStateService {
       .from(runClaims)
       .innerJoin(runs, eq(runs.id, runClaims.runId))
       .where(and(eq(runs.accountId, accountId), eq(runs.status, "active")))
-      .orderBy(asc(runClaims.createdAt), asc(runClaims.kind), asc(runClaims.claimKey))
+      .orderBy(
+        asc(runClaims.createdAt),
+        asc(runClaims.kind),
+        asc(runClaims.claimKey),
+        asc(runClaims.piece)
+      )
     const grantedIds = claims.flatMap((claim) => claim.granted.itemIds)
     if (grantedIds.length === 0) return []
     const existing = await executor
@@ -245,11 +256,12 @@ export class PlayerStateService {
       gold: state.gold,
       diamonds: state.diamonds,
       materials: await this.materialCounts(executor, accountId),
-      bestStageTimeMs: state.bestStageTimeMs,
+      bestStageTimes: state.bestStageTimes,
       selectedHeroId: state.selectedHeroId,
       selectedStageId: state.selectedStageId,
       selectedDifficulty: state.selectedDifficulty,
       unlockedStages: state.unlockedStages,
+      normalWonStages: state.normalWonStages,
       heroProgression,
       skillTree: state.skillTree,
       inventory: itemRows.map(itemRowToDto),
@@ -262,6 +274,8 @@ export class PlayerStateService {
           }
         : null,
       hasProgress: state.progressedAt !== null,
+      tutorialStep: state.tutorialStep,
+      tutorialToursDone: state.tutorialToursDone,
       version: Number(state.version),
     }
   }

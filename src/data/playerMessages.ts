@@ -45,6 +45,7 @@ const MESSAGES: Partial<Record<ActionErrorKind, string>> = {
   NODE_MAXED: "That skill is already at max rank.",
   NODE_FORK_LOCKED: "You chose another path for this hero, so that skill is locked.",
   STAGE_LOCKED: "That stage is still locked.",
+  HARD_LOCKED: "Win this stage on Normal first.",
   MAX_LEVEL: "This item is already at max level.",
   INVALID_ACTION: "That isn't available right now.",
   RATE_LIMITED: "Too many requests. Wait a moment and try again.",

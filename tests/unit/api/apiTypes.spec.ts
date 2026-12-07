@@ -21,8 +21,10 @@ import type { AdminCurrency } from "@/types/admin"
 import type { HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
+import type { BestStageTimes } from "@/types/stages"
+import type { TutorialEvent, TutorialStep, TutorialTour } from "@/types/tutorial"
 import { toItemId, toStageId } from "@/types/ids"
-import type { ItemId } from "@/types/ids"
+import type { ItemId, StageId } from "@/types/ids"
 
 // Feature 007 T012: compile-time fixtures for the shared player and run types (data-model.md,
 // "Shared types"). The assertions are checked by `npm run typecheck:tests`; at run time the
@@ -45,17 +47,20 @@ const playerState: PlayerStateDto = {
   gold: 10,
   materials: {},
   diamonds: 2,
-  bestStageTimeMs: 312_000,
+  bestStageTimes: { stage_1: { normal: 312_000 } },
   selectedHeroId: "warrior",
   selectedStageId: STAGE_1,
   selectedDifficulty: "normal",
   unlockedStages: [STAGE_1],
+  normalWonStages: [],
   heroProgression: { warrior: { xp: 120, level: 2, passivePoints: 0, highestClearedStage: 0 } },
   skillTree: { warrior: { vitality: 1 } },
   inventory: [sword],
   heroEquipment: { warrior: { weapon: sword.id } },
   activeRunRef: { runId: "run-1", sameDevice: true, lockedItemIds: [sword.id] },
   hasProgress: true,
+  tutorialStep: "tourDone",
+  tutorialToursDone: ["skills"],
   version: 7,
 }
 
@@ -79,6 +84,29 @@ describe("PlayerStateDto", () => {
     expect(playerState.activeRunRef?.sameDevice).toBe(true)
   })
 
+  it("has the per-stage best times and no single best time (feature 035)", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("bestStageTimes").toEqualTypeOf<BestStageTimes>()
+    expectTypeOf<PlayerStateDto>().not.toHaveProperty("bestStageTimeMs")
+    expect(playerState.bestStageTimes.stage_1?.normal).toBe(312_000)
+  })
+
+  it("has the Normal-wins list (feature 042)", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("normalWonStages").toEqualTypeOf<StageId[]>()
+    expect(playerState.normalWonStages).toEqual([])
+  })
+
+  it("has the tutorial step (feature 044)", () => {
+    expectTypeOf<PlayerStateDto>().toHaveProperty("tutorialStep").toEqualTypeOf<TutorialStep>()
+    expect(playerState.tutorialStep).toBe("tourDone")
+  })
+
+  it("has the done side tours (feature 044 Revision 1)", () => {
+    expectTypeOf<PlayerStateDto>()
+      .toHaveProperty("tutorialToursDone")
+      .toEqualTypeOf<TutorialTour[]>()
+    expect(playerState.tutorialToursDone).toEqual(["skills"])
+  })
+
   it("has activeRunRef and no activeRun (the client keeps its own activeRun snapshot)", () => {
     expectTypeOf<PlayerStateDto>().toHaveProperty("activeRunRef")
     expectTypeOf<PlayerStateDto>().not.toHaveProperty("activeRun")
@@ -86,7 +114,7 @@ describe("PlayerStateDto", () => {
 })
 
 describe("PlayerAction", () => {
-  it("is the union of the ten action types (feature 011 added enhanceItem in T007, resetItemOptions in T019)", () => {
+  it("is the union of the eleven action types (feature 011 added enhanceItem in T007, resetItemOptions in T019; feature 044 added tutorial)", () => {
     expectTypeOf<PlayerAction["type"]>().toEqualTypeOf<
       | "equip"
       | "unequip"
@@ -98,6 +126,7 @@ describe("PlayerAction", () => {
       | "dismantleItem"
       | "enhanceItem"
       | "resetItemOptions"
+      | "tutorial"
     >()
   })
 
@@ -113,8 +142,13 @@ describe("PlayerAction", () => {
       { type: "dismantleItem", itemId: sword.id },
       { type: "enhanceItem", itemId: sword.id },
       { type: "resetItemOptions", itemId: sword.id },
+      { type: "tutorial", event: "tourDone" },
     ]
-    expect(actions).toHaveLength(10)
+    expect(actions).toHaveLength(11)
+    // Feature 044: the tutorial action carries one of the three events, never a step.
+    expectTypeOf<
+      Extract<PlayerAction, { type: "tutorial" }>["event"]
+    >().toEqualTypeOf<TutorialEvent>()
     // Feature 008 widens the slot list from four to seven slots (Constitution III).
     expectTypeOf<Extract<PlayerAction, { type: "unequip" }>["slot"]>().toEqualTypeOf<
       "weapon" | "armor" | "helmet" | "gloves" | "boots" | "amulet" | "ring"
@@ -177,10 +211,12 @@ describe("run types", () => {
   })
 
   it("RunClaim has a kind, an index and a stage time; RunClaimResponse says if it was a repeat", () => {
-    const claim: RunClaim = { kind: "chest", index: 0, stageTimeMs: 300_000 }
+    // Feature 037 T003: a chest claim names its piece (optional in the type, absent on other kinds).
+    const claim: RunClaim = { kind: "chest", index: 0, piece: 0, stageTimeMs: 300_000 }
     expectTypeOf(claim.kind).toEqualTypeOf<
       "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
     >()
+    expectTypeOf<RunClaim>().toHaveProperty("piece").toEqualTypeOf<number | undefined>()
     expectTypeOf<RunClaimResponse>().toEqualTypeOf<{
       items: Item[]
       gold: number
@@ -254,11 +290,13 @@ describe("ApiErrorCode", () => {
       "NODE_MAXED",
       "NODE_FORK_LOCKED",
       "STAGE_LOCKED",
+      // feature 042
+      "HARD_LOCKED",
       "MAX_LEVEL",
       "INVALID_ACTION",
     ]
     const body: ApiErrorBody = { code: codes[0], message: "A run is already active." }
-    expect(codes).toHaveLength(15)
+    expect(codes).toHaveLength(16)
     expect(body.code).toBe("RUN_ACTIVE")
   })
 

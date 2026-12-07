@@ -2,16 +2,10 @@ import type { Player } from "@/game/entities/Player"
 import type { ProjectileFireOptions } from "@/game/entities/Projectile"
 import type { ProjectilePool } from "@/game/pools/ProjectilePool"
 import type { SkillRunner } from "@/game/systems/skills/SkillRunner"
-import type { Rng } from "@/data/rng"
 import type { Enemy } from "@/game/entities/Enemy"
 import type { Boss } from "@/game/entities/Boss"
 import type { AreaHit, SkillHits } from "@/game/systems/skills/skillHits"
-import {
-  skillHitDamage,
-  stormArrowsDue,
-  stormArrowTimeMs,
-  stormOrbitOffset,
-} from "@/data/specialSkills.rules"
+import { stormArrowsDue, stormArrowTimeMs, stormOrbitOffset } from "@/data/specialSkills.rules"
 import {
   STORM_ARROW_SPEED,
   STORM_BOW_DAMAGE_MULT,
@@ -35,16 +29,16 @@ type StormPhase = "idle" | "throwing" | "flyOut" | "orbit" | "return"
  * The Throwing clip plays, the bow leaves the hand at STORM_RELEASE_MS, flies out to the orbit
  * start, orbits the hero STORM_ORBITS times while firing 48 arrows straight outward, then returns
  * to the hand. The arrows are standard pooled projectiles (RunScene's overlap system handles the
- * hits). The spinning bow also hits every enemy and boss within STORM_BOW_HIT_RADIUS_PX of it for
- * STORM_BOW_DAMAGE_MULT x atk during the orbit, each target at most once per turn (FR-021a). The
- * whole timeline runs in `update` on the game clock: no timer, tween or game object is made per
- * cast, and a pause or a clear() leaves nothing pending.
+ * hits and rolls each hit's crit on the combat stream, feature 036). The spinning bow also hits
+ * every enemy and boss within STORM_BOW_HIT_RADIUS_PX of it for STORM_BOW_DAMAGE_MULT x atk during
+ * the orbit, each target at most once per turn (FR-021a). The whole timeline runs in `update` on
+ * the game clock: no timer, tween or game object is made per cast, and a pause or a clear() leaves
+ * nothing pending.
  */
 export class ArrowStorm implements SkillRunner {
   private readonly player: Player
   private readonly projectiles: ProjectilePool
   private readonly hits: SkillHits
-  private readonly random: Rng
 
   private phase: StormPhase = "idle"
   /** Time spent in the current phase, ms. */
@@ -89,17 +83,15 @@ export class ArrowStorm implements SkillRunner {
     dirY: 0,
     speed: STORM_ARROW_SPEED,
     damage: 0,
-    crit: false,
     rangeMs: STORM_RANGE_MS,
     look: "arrow",
     piercesRemaining: STORM_PIERCE,
   }
 
-  constructor(player: Player, projectiles: ProjectilePool, hits: SkillHits, random: Rng) {
+  constructor(player: Player, projectiles: ProjectilePool, hits: SkillHits) {
     this.player = player
     this.projectiles = projectiles
     this.hits = hits
-    this.random = random
   }
 
   /** True while the bow is out of the Archer's hands (release to return). */
@@ -247,20 +239,22 @@ export class ArrowStorm implements SkillRunner {
     this.bowHit.hitBosses?.clear()
   }
 
-  /** Fires arrow `index` from the hero + the orbit offset at its time, straight outward. */
+  /**
+   * Fires arrow `index` from the hero + the orbit offset at its time, straight outward. It carries
+   * the damage before the crit (atk × multiplier, unrounded): each hit rolls its own crit in the
+   * scene (feature 036, FR-025), so the fire makes no random draw.
+   */
   private fireArrow(index: number): void {
     const arrow = this.projectiles.acquire()
     if (!arrow) return
     stormOrbitOffset(stormArrowTimeMs(index), this.startAngle, this.offset)
     const length = Math.hypot(this.offset.x, this.offset.y)
-    const crit = this.random() < this.player.critChance
     const options = this.fireOptions
     options.x = this.player.container.x + this.offset.x
     options.y = this.player.container.y + this.offset.y
     options.dirX = this.offset.x / length
     options.dirY = this.offset.y / length
-    options.damage = skillHitDamage(this.player.atk, STORM_DAMAGE_MULT, crit, this.player.critDmg)
-    options.crit = crit
+    options.damage = this.player.atk * STORM_DAMAGE_MULT
     arrow.fire(options)
   }
 

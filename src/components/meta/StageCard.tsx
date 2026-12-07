@@ -24,6 +24,22 @@ export const StageCard = defineComponent({
       type: String as PropType<Difficulty>,
       default: undefined,
     },
+    /** Feature 042: Hard opens only after a Normal win on this stage; locked by default. */
+    hardUnlocked: {
+      type: Boolean,
+      default: false,
+    },
+    /** Feature 042: false in the stage picker, where the card shows no difficulty row. */
+    showDifficulty: {
+      type: Boolean,
+      default: true,
+    },
+    /** Feature 042: the lobby card opens the stage picker on a tap. */
+    openable: {
+      type: Boolean,
+      default: false,
+    },
+    /** This stage's best time at the selected difficulty in ms; 0 = none (feature 035). */
     bestStageTimeMs: {
       type: Number,
       default: 0,
@@ -31,6 +47,7 @@ export const StageCard = defineComponent({
   },
   emits: {
     difficulty: (_d: Difficulty) => true,
+    open: () => true,
   },
   setup(props, { emit }) {
     const unlockHint = (): string => {
@@ -67,14 +84,39 @@ export const StageCard = defineComponent({
         : []
     )
 
-    const handleDifficulty = (d: Difficulty): void => {
+    const handleDifficulty = (event: MouseEvent, d: Difficulty): void => {
+      // A difficulty tap never opens the picker, locked Hard included (feature 042).
+      event.stopPropagation()
+      // A locked Hard sends nothing (feature 042).
+      if (d === "hard" && !props.hardUnlocked) return
       emit("difficulty", d)
     }
 
+    const handleOpen = (): void => {
+      if (props.openable) emit("open")
+    }
+
+    const handleKeydown = (event: KeyboardEvent): void => {
+      if (!props.openable || event.target !== event.currentTarget) return
+      if (event.key !== "Enter" && event.key !== " ") return
+      event.preventDefault()
+      emit("open")
+    }
+
     return () => {
-      const { stage, unlocked, selectedDifficulty, bestStageTimeMs } = props
+      const { stage, unlocked, bestStageTimeMs, hardUnlocked, showDifficulty, openable } = props
+      // A card whose Hard is locked never shows Hard as the active choice.
+      const selectedDifficulty =
+        props.selectedDifficulty === "hard" && !hardUnlocked ? "normal" : props.selectedDifficulty
       return (
-        <div class={cardStyle(unlocked)} data-testid={`stage-card-${stage.id}`}>
+        <div
+          class={cardStyle(unlocked, openable)}
+          data-testid={`stage-card-${stage.id}`}
+          role={openable ? "button" : undefined}
+          tabindex={openable ? 0 : undefined}
+          onClick={openable ? handleOpen : undefined}
+          onKeydown={openable ? handleKeydown : undefined}
+        >
           <div class={topRowStyle}>
             <div class={thumbnailStyle(unlocked)}>
               {unlocked ? (
@@ -111,19 +153,38 @@ export const StageCard = defineComponent({
             </div>
           </div>
 
-          <div class={diffRowStyle(unlocked && selectedDifficulty !== undefined)}>
-            {(["normal", "hard"] as Difficulty[]).map((d) => (
-              <button
-                key={d}
-                type="button"
-                class={diffBtnStyle(selectedDifficulty === d, d === "hard")}
-                disabled={!unlocked}
-                onClick={() => handleDifficulty(d)}
-              >
-                {d === "normal" ? "⚔ Normal" : "💀 Hard"}
-              </button>
-            ))}
-          </div>
+          {showDifficulty && (
+            <div class={diffRowStyle(unlocked && selectedDifficulty !== undefined)}>
+              {(["normal", "hard"] as Difficulty[]).map((d) => {
+                const locked = d === "hard" && !hardUnlocked
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    class={diffBtnStyle(selectedDifficulty === d, d === "hard", locked)}
+                    disabled={!unlocked}
+                    aria-pressed={selectedDifficulty === d ? "true" : "false"}
+                    aria-disabled={locked ? "true" : undefined}
+                    data-locked={locked ? "true" : undefined}
+                    data-testid={`difficulty-${d}`}
+                    onClick={(event: MouseEvent) => handleDifficulty(event, d)}
+                  >
+                    {d === "normal" ? "⚔ Normal" : locked ? "🔒 Hard" : "💀 Hard"}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          {showDifficulty && unlocked && selectedDifficulty !== undefined && !hardUnlocked && (
+            <span class={hardHintStyle} data-testid="hard-locked-hint">
+              Win on Normal first
+            </span>
+          )}
+          {openable && (
+            <span class={changeHintStyle} data-testid="stage-change-hint">
+              Change stage ›
+            </span>
+          )}
         </div>
       )
     }
@@ -132,8 +193,9 @@ export const StageCard = defineComponent({
 
 // ─── Styles ──────────────────────────────────────────────────────────────────
 
-const cardStyle = (unlocked: boolean) =>
+const cardStyle = (unlocked: boolean, openable: boolean) =>
   css({
+    cursor: openable ? "pointer" : "default",
     display: "flex",
     flexDirection: "column",
     gap: spacing.sm,
@@ -260,15 +322,32 @@ const diffRowStyle = (visible: boolean) =>
     transition: `opacity ${transition.base}`,
   })
 
-const diffBtnStyle = (active: boolean, isDanger: boolean) =>
+const changeHintStyle = css({
+  alignSelf: "flex-end",
+  fontSize: fontSize.xs,
+  color: colors.accent,
+  fontWeight: 600,
+  letterSpacing: "0.06em",
+})
+
+const hardHintStyle = css({
+  fontSize: fontSize.xs,
+  color: colors.textDim,
+  fontStyle: "italic",
+  opacity: 0.8,
+})
+
+const diffBtnStyle = (active: boolean, isDanger: boolean, locked: boolean) =>
   css({
     flex: 1,
+    minHeight: "2.75rem",
+    opacity: locked ? 0.55 : 1,
     padding: `${spacing.sm} ${spacing.md}`,
     borderRadius: radius.md,
     fontSize: fontSize.sm,
     fontWeight: 700,
     letterSpacing: "0.06em",
-    cursor: "pointer",
+    cursor: locked ? "not-allowed" : "pointer",
     transition: `background ${transition.fast}, color ${transition.fast}`,
     background: active
       ? isDanger

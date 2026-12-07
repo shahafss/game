@@ -13,7 +13,8 @@ export interface LootCollectedHandlerDeps {
 /**
  * The single loot report handler of a run. Records the collection in the ledger FIRST, then
  * builds the snapshot (so it already counts this collection), then emits `run:loot-collected`
- * with the report's claims.
+ * with the report's claims, and its `direct` flag when the loot had no room on the ground (feature
+ * 037).
  */
 export const createLootCollectedHandler =
   (deps: LootCollectedHandlerDeps): LootCollectedCallback =>
@@ -33,5 +34,6 @@ export const createLootCollectedHandler =
       ...(loot.debugItems && loot.debugItems.length > 0
         ? { debugItems: loot.debugItems.map((debugItem) => ({ ...debugItem })) }
         : {}),
+      ...(loot.direct ? { direct: true } : {}),
     })
   }

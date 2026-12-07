@@ -19,6 +19,8 @@ import {
   createPlayerStub,
   createProjectilePoolStub,
   createSceneStub,
+  setStubWorldView,
+  WIDE_STUB_VIEW,
 } from "tests/helpers/phaserStub"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
@@ -36,8 +38,6 @@ const stats: BasicAttackStats = {
   cooldownMs: 1000,
   damageMultiplier: 1,
   range: 600,
-  count: 1,
-  piercing: 0,
   arcDeg: 0,
   knockback: 0,
 }
@@ -83,7 +83,6 @@ describe("obstacle hot paths create nothing (feature 021)", () => {
     })
     const enemy = {
       alive: true,
-      isDying: false,
       bodyRadius: 14,
       resolvedX: rock.x,
       resolvedY: rock.y,
@@ -112,6 +111,9 @@ describe("obstacle hot paths create nothing (feature 021)", () => {
 
     const target = { ...createEnemyStub(rock.x + 200, rock.y), applyDamage: vi.fn(() => false) }
     const strikeScene = createSceneStub()
+    // Feature 043, research R7: targets are chosen only inside the visible view, and the camera
+    // follows the hero by the rock, so the stub view is widened to hold the hero and the target
+    setStubWorldView(strikeScene, WIDE_STUB_VIEW)
     const player = {
       ...createPlayerStub(),
       container: { x: rock.x - 200, y: rock.y },
@@ -123,6 +125,7 @@ describe("obstacle hot paths create nothing (feature 021)", () => {
       enemies: createEnemyPoolStub([target]) as unknown as EnemyPool,
       projectiles: createProjectilePoolStub() as unknown as ProjectilePool,
       stats,
+      cardLevel: () => 1,
       random: makeTestRng("combat"),
       onEnemyKilled: vi.fn(),
       onBossKilled: vi.fn(),

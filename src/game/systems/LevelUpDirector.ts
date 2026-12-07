@@ -1,15 +1,21 @@
 import type * as Phaser from "phaser"
 import { nanoid } from "nanoid"
 import { phaserBridge } from "@/game/PhaserBridge"
-import { MAX_SKILL_LEVEL, getSkillDefinitionByKey } from "@/data/skills.catalog"
+import { MAX_SKILL_LEVEL, getSkillDefinitionByKey, isBasicCardId } from "@/data/skills.catalog"
 import { FALLBACK_HEAL_SHARE } from "@/data/fallbackCards.config"
-import { nextCardFor, rollChestUpgrades, rollOffer } from "@/data/skillOffers.rules"
+import { cardLevelOf, nextCardFor, rollChestUpgrades, rollOffer } from "@/data/skillOffers.rules"
 import type { RunSkillLevels } from "@/data/skillOffers.rules"
-import { runXpRequired } from "@/data/runLevel.rules"
+import { carriedXp, isLevelUpDue, runXpRequired } from "@/data/runLevel.rules"
 import { activeCooldownFactor } from "@/data/runStats.rules"
 import { toSkillCardId } from "@/types/ids"
 import type { Player } from "@/game/entities/Player"
-import type { RunBuild, RunBuildSlot, SkillCard, SkillEffect } from "@/types/skills"
+import type {
+  BasicCardId,
+  RunBuild,
+  RunBuildSlot,
+  SkillCard,
+  SkillEffect,
+} from "@/types/skills"
 import type { Rng } from "@/data/rng"
 import type { ActiveSkillRegistry } from "@/game/systems/ActiveSkillSystem"
 import { PauseReasons } from "@/game/systems/PauseReasons"
@@ -22,8 +28,14 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
  *   XpSystem.collectGem → addXp(n) → threshold met → triggerLevelUp()
  *   → pause reason "levelUp" + run:levelup-offer (cards from `rollOffer`)
  *   → Vue LevelUpModal → cmd:select-levelup-card
- *   → applyPick() → level++ → clears "levelUp" (the scene resumes only if no other pause
- *     reason is set) + run:levelup-applied
+ *   → applyPick() → xp = carriedXp(xp, need) → level++ → run:levelup-applied
+ *   → the carried XP fills the next level too ? the next offer at once ("levelUp" stays set)
+ *     : clears "levelUp" (the scene resumes only if no other pause reason is set)
+ *
+ * XP carry-over (feature 036, FR-006–FR-008; research R6): `xp` is the XP collected toward the
+ * current level and may exceed its need. XP collected while an offer waits or the chest screen is
+ * open is added too; the level-up it makes due follows the pick or the close. A pick spends
+ * exactly the level's need, so no XP is ever lost (SC-003).
  *
  * Skills (feature 028): `pickedSkills` holds the level (1..5) of every owned active and passive;
  * `runLevels` is its read-only copy, rebuilt only when a level changes. Actives go to the
@@ -33,7 +45,18 @@ import { PauseReasons } from "@/game/systems/PauseReasons"
  *
  * Skill chest (feature 028, research R9): `openSkillChest()` applies 3 upgrades of owned skills
  * at once (no XP, no run level change), saves a snapshot, pauses with reason "skillChest" and
- * emits `run:skill-chest-opened`; `cmd:close-skill-chest` resumes. While it is open no XP counts.
+ * emits `run:skill-chest-opened`; `cmd:close-skill-chest` resumes. XP collected while it is open
+ * counts and waits for the close: if it makes a level-up due, the close opens the offer instead of
+ * resuming (feature 036). A Mega the chest reaches is held and announced (`run:skill-mega`) when
+ * the chest screen closes (feature 032, research R4), so its flash is not hidden behind the chest
+ * screen.
+ *
+ * Basic-attack card (feature 040, research R2/R7): the run's card (`basicCardKey`, from the
+ * hero and its weapon; null for fists) is offered and chest-upgraded like an active, but nothing
+ * is added to the registry: the basic attack reads `basicCardLevel` itself. Its level 1 is the
+ * plain attack and is not stored (no slot, no snapshot entry); each pick raises it by one, so the
+ * snapshot lists it once per pick and a replay starts from 1. Another hero's card is never
+ * applied, replayed or restored in an offer.
  */
 export class LevelUpDirector {
   private readonly pauseReasons: PauseReasons
@@ -53,14 +76,23 @@ export class LevelUpDirector {
   private waitingForChoice = false
   /** True from `openSkillChest()` until the player closes the chest screen. */
   private chestScreenOpen = false
+  /** Skill ids of the Megas the open chest reached, in the order reached; emitted on close. */
+  private pendingChestMegas: string[] = []
+  /** True only while `openSkillChest()` applies its upgrades: a Mega is held, not emitted. */
+  private collectingChestMegas = false
   /** cardKeys for the currently displayed offer; non-null while modal is open. */
   private pendingChoiceKeys: string[] | null = null
 
-  /** cardKey to level (1..5) for the actives and passives owned this run, in first-pick order. */
+  /**
+   * cardKey to level for the skills owned this run, in first-pick order: 1..5 for actives and
+   * passives, 2..5 for the basic-attack card (absent = its free level 1).
+   */
   private readonly pickedSkills = new Map<string, number>()
   /** Read-only copy of `pickedSkills`; replaced (never mutated) when a level changes. */
   private runLevels: RunSkillLevels = {}
   private cachedCooldownFactor = 1
+  /** The run's basic-attack card (feature 040); null when the hero fights with its fists. */
+  private readonly basicCardKey: BasicCardId | null
 
   private readonly unsubCard: () => void
   private readonly unsubCloseChest: () => void
@@ -84,9 +116,13 @@ export class LevelUpDirector {
       pendingChoiceKeys?: ReadonlyArray<string> | null
     },
     onLevelUpTriggered?: () => void,
-    pauseReasons?: PauseReasons
+    pauseReasons?: PauseReasons,
+    /** Feature 040: the run's basic-attack card (`runBasicCardKey`); absent or null: none. */
+    options?: { basicCardKey?: BasicCardId | null }
   ) {
     this.pauseReasons = pauseReasons ?? new PauseReasons(scene)
+    // Set before the replay below, which skips any other basic card.
+    this.basicCardKey = options?.basicCardKey ?? null
     this.player = player
     this.registry = registry
     this.random = random
@@ -125,9 +161,7 @@ export class LevelUpDirector {
     })
 
     this.unsubCloseChest = phaserBridge.on("cmd:close-skill-chest", () => {
-      this.chestScreenOpen = false
-      // Idempotent: a second close finds no reason to clear.
-      this.pauseReasons.clear("skillChest")
+      this.onChestClosed()
     })
 
     this.emitXpNow()
@@ -148,15 +182,27 @@ export class LevelUpDirector {
     return this.cachedCooldownFactor
   }
 
+  /**
+   * The basic-attack card's level (feature 040): 1 until it is picked (and always 1 in a run
+   * without a card), then 2..5. Read by the basic attack on every attack; allocates nothing.
+   */
+  get basicCardLevel(): number {
+    if (this.basicCardKey === null) return 1
+    return this.pickedSkills.get(this.basicCardKey) ?? 1
+  }
+
   /** The owned skill levels. The same object is returned until a level changes. */
   getRunSkillLevels(): RunSkillLevels {
     return this.runLevels
   }
 
+  /**
+   * Adds collected XP. It always counts (feature 036, FR-007): while an offer waits or the chest
+   * screen is open it is only added, and the level-up it makes due follows the pick or the close.
+   */
   addXp(amount: number): void {
-    if (this.waitingForChoice || this.chestScreenOpen) return
     this.xp += amount
-    if (this.xp >= this.xpRequired) {
+    if (!this.waitingForChoice && !this.chestScreenOpen && isLevelUpDue(this.xp, this.xpRequired)) {
       this.triggerLevelUp()
     } else {
       this.emitXpNow()
@@ -164,12 +210,13 @@ export class LevelUpDirector {
   }
 
   /**
-   * Grants XP through the normal `addXp` flow so the usual level-up offer and the
-   * pending-choice guard apply. Backs the dev-only `cmd:debug-grant-xp` command.
-   * With no amount it grants exactly the XP missing for the next level. Non-finite values and values <= 0 are ignored.
+   * Grants XP through the normal `addXp` flow so the usual level-up offer applies: while an offer
+   * waits the XP is added and the next offer follows the pick. Backs the dev-only
+   * `cmd:debug-grant-xp` command. With no amount it grants exactly the XP missing for the next
+   * level (nothing when a level-up is already due). Non-finite values and values <= 0 are ignored.
    */
   grantXp(amount?: number): void {
-    const grantedAmount = amount ?? this.xpRequired - this.xp
+    const grantedAmount = amount ?? Math.max(0, this.xpRequired - this.xp)
     if (!Number.isFinite(grantedAmount) || grantedAmount <= 0) return
     this.addXp(grantedAmount)
   }
@@ -182,11 +229,15 @@ export class LevelUpDirector {
     return this.level
   }
 
-  /** Returns a flat ordered list of cardKeys picked this run (multi-level picks repeat the key). */
+  /**
+   * Returns a flat ordered list of cardKeys picked this run: a key once per pick, so a skill at
+   * level n appears n times and the basic-attack card (free level 1) n - 1 times.
+   */
   getActiveUpgradesSnapshot(): string[] {
     const result: string[] = []
-    for (const [key, count] of this.pickedSkills) {
-      for (let i = 0; i < count; i++) {
+    for (const [key, level] of this.pickedSkills) {
+      const picks = isBasicCardId(key) ? level - 1 : level
+      for (let i = 0; i < picks; i++) {
         result.push(key)
       }
     }
@@ -239,12 +290,14 @@ export class LevelUpDirector {
     this.chestScreenOpen = true
 
     const upgrades: SkillCard[] = []
-    for (const cardKey of rollChestUpgrades(this.runLevels, this.random)) {
+    this.collectingChestMegas = true
+    for (const cardKey of rollChestUpgrades(this.runLevels, this.random, this.basicCardKey)) {
       const card = this.buildCard(cardKey)
       if (card) upgrades.push(card)
       this.applyPick(cardKey)
       phaserBridge.emit("run:levelup-applied", { cardKey })
     }
+    this.collectingChestMegas = false
 
     // The upgrades are in activeUpgrades and the chest is off the ground: a resume cannot lose
     // them or apply them twice.
@@ -257,23 +310,29 @@ export class LevelUpDirector {
   destroy(): void {
     this.unsubCard()
     this.unsubCloseChest()
+    // A run that ends with the chest open never announces its held Megas.
+    this.pendingChestMegas = []
   }
 
   // ─── private ────────────────────────────────────────────────────────────────
 
+  /**
+   * Opens a level-up offer. The XP is left as it is (feature 036): the part above the need is
+   * carried over at the pick.
+   */
   private triggerLevelUp(): void {
     this.waitingForChoice = true
-    this.xp = this.xpRequired - 1
     this.emitXpNow()
 
     const cards: SkillCard[] = []
-    for (const cardKey of rollOffer(this.runLevels, this.random)) {
+    for (const cardKey of rollOffer(this.runLevels, this.random, this.basicCardKey)) {
       const card = this.buildCard(cardKey)
       if (card) cards.push(card)
     }
     this.pendingChoiceKeys = cards.map((c) => c.cardKey)
-    // Save a snapshot while the scene is still running so the pending offer
-    // is persisted atomically with the correct game state.
+    // Save a snapshot with the pending offer and the XP (carried XP included, FR-009). The first
+    // offer is saved while the scene is still running; a chained offer or one opened by the chest
+    // close is saved while the scene stays paused (the save does not need a running scene).
     this.onLevelUpTriggered?.()
 
     this.pauseReasons.set("levelUp")
@@ -288,15 +347,41 @@ export class LevelUpDirector {
     this.applyPick(cardKey)
     this.pendingChoiceKeys = null
 
+    // Feature 036 (FR-006): the level spends exactly its need; the XP above it is carried over.
+    this.xp = carriedXp(this.xp, this.xpRequired)
     this.level++
-    this.xp = 0
     this.xpRequired = runXpRequired(this.level, this.xpScale)
     this.waitingForChoice = false
 
     phaserBridge.emit("run:levelup-applied", { cardKey })
+    if (isLevelUpDue(this.xp, this.xpRequired)) {
+      // FR-008: the carried XP fills the next level too, so its offer follows at once. "levelUp"
+      // stays set and the scene does not resume between the two offers (no onBeforeResume).
+      // triggerLevelUp emits the XP itself, so a pick emits it once.
+      this.triggerLevelUp()
+      return
+    }
     this.emitXpNow()
     this.onBeforeResume()
     this.pauseReasons.clear("levelUp")
+  }
+
+  /**
+   * The chest screen closed. When the XP collected while it was open made a level-up due (feature
+   * 036, FR-007), "levelUp" is set before "skillChest" is cleared, so the scene never resumes
+   * between the two screens; the held Megas are announced first, then the offer (the modal shows
+   * its cards after its entrance flash, so the Mega flash starts first). Otherwise the scene
+   * resumes as before. Idempotent: a second close finds no reason to clear, no Mega to announce
+   * and no level-up to open.
+   */
+  private onChestClosed(): void {
+    const wasOpen = this.chestScreenOpen
+    this.chestScreenOpen = false
+    const levelUpDue = wasOpen && !this.waitingForChoice && isLevelUpDue(this.xp, this.xpRequired)
+    if (levelUpDue) this.pauseReasons.set("levelUp")
+    this.pauseReasons.clear("skillChest")
+    this.emitHeldChestMegas()
+    if (levelUpDue) this.triggerLevelUp()
   }
 
   /** Applies a pick from an offer: a skill level, or a fallback reward. Emits what changed. */
@@ -313,15 +398,24 @@ export class LevelUpDirector {
       }
       return
     }
+    // Only the run's own basic-attack card counts (feature 040).
+    if (definition.kind === "basic" && definition.cardKey !== this.basicCardKey) return
 
-    const nextLevel = Math.min((this.pickedSkills.get(cardKey) ?? 0) + 1, MAX_SKILL_LEVEL)
+    // From the current level: 0 for a new active or passive, 1 for the basic card's plain attack.
+    const nextLevel = Math.min(cardLevelOf(this.runLevels, definition) + 1, MAX_SKILL_LEVEL)
     this.setLevel(cardKey, nextLevel)
+
+    if (definition.kind === "basic") {
+      // The basic attack reads `basicCardLevel` itself: no registry call.
+      if (nextLevel === MAX_SKILL_LEVEL) this.announceMega(definition.cardKey)
+      return
+    }
 
     if (definition.kind === "active") {
       const skillId = definition.cardKey
       if (nextLevel === 1) this.registry.addSkill(skillId)
       this.registry.setSkillLevel(skillId, nextLevel)
-      if (nextLevel === MAX_SKILL_LEVEL) phaserBridge.emit("run:skill-mega", { weaponId: skillId })
+      if (nextLevel === MAX_SKILL_LEVEL) this.announceMega(skillId)
       return
     }
 
@@ -329,21 +423,30 @@ export class LevelUpDirector {
     this.emitStatsChanged()
   }
 
+  /** A Mega reached: held while a chest applies its upgrades, otherwise announced at once. */
+  private announceMega(weaponId: string): void {
+    if (this.collectingChestMegas) this.pendingChestMegas.push(weaponId)
+    else phaserBridge.emit("run:skill-mega", { weaponId })
+  }
+
   /**
-   * Replays a persisted flat list of keys (a key repeated per level). Only two filters apply:
-   * an unknown key (and a fallback key) is skipped and a level above 5 is ignored. No slot or
-   * pair check, so [twin_fang x5, swift_feet] restores Blade Fury (research R14). The passives
-   * are applied once at the end. Emits nothing.
+   * Replays a persisted flat list of keys (a key repeated per pick). Only these filters apply:
+   * an unknown key (and a fallback key) is skipped, a basic-attack card other than the run's is
+   * skipped (feature 040), and a level above 5 is ignored. No slot or pair check, so [twin_fang
+   * x5, swift_feet] restores Blade Fury (research R14). The basic card starts from its free level
+   * 1. The passives are applied once at the end. Emits nothing.
    */
   private replayUpgrades(upgrades: ReadonlyArray<string>): void {
     let anyPassive = false
     for (const cardKey of upgrades) {
       const definition = getSkillDefinitionByKey(cardKey)
       if (!definition || definition.kind === "fallback") continue
-      const currentLevel = this.pickedSkills.get(cardKey) ?? 0
+      if (definition.kind === "basic" && definition.cardKey !== this.basicCardKey) continue
+      const currentLevel = cardLevelOf(this.runLevels, definition)
       if (currentLevel >= MAX_SKILL_LEVEL) continue
       const nextLevel = currentLevel + 1
       this.setLevel(cardKey, nextLevel)
+      if (definition.kind === "basic") continue
       if (definition.kind === "active") {
         if (nextLevel === 1) this.registry.addSkill(definition.cardKey)
         this.registry.setSkillLevel(definition.cardKey, nextLevel)
@@ -361,8 +464,20 @@ export class LevelUpDirector {
     this.cachedCooldownFactor = activeCooldownFactor(this.runLevels)
   }
 
+  /** Emits `run:skill-mega` for each Mega the last chest reached, in order, and empties the list. */
+  private emitHeldChestMegas(): void {
+    if (this.pendingChestMegas.length === 0) return
+    const heldMegas = this.pendingChestMegas
+    // Emptied before emitting, so a listener that closes the chest again cannot repeat them.
+    this.pendingChestMegas = []
+    for (const skillId of heldMegas) phaserBridge.emit("run:skill-mega", { weaponId: skillId })
+  }
+
+  /** A key a saved offer may hold: a known card, and no other hero's basic-attack card. */
   private isOfferKey(cardKey: string): boolean {
-    return getSkillDefinitionByKey(cardKey) !== undefined
+    const definition = getSkillDefinitionByKey(cardKey)
+    if (!definition) return false
+    return definition.kind !== "basic" || definition.cardKey === this.basicCardKey
   }
 
   private emitStatsChanged(): void {
@@ -399,6 +514,13 @@ export class LevelUpDirector {
         skillId: definition.cardKey,
         level: view.level ?? 1,
       }
+    } else if (definition.kind === "basic") {
+      // Shown as an active (view.kind), applied to the basic attack (feature 040, research R11).
+      effect = {
+        kind: "basic-attack",
+        cardKey: definition.cardKey,
+        level: view.level ?? 2,
+      }
     } else {
       effect = { kind: "fallback", reward: cardKey === "fallback_heal" ? "heal" : "gold" }
     }
@@ -418,16 +540,22 @@ export class LevelUpDirector {
     }
   }
 
-  /** The owned actives and passives with their levels, in first-pick order (a fresh object). */
+  /**
+   * The owned actives (the owned basic-attack card among them) and passives with their levels, in
+   * first-pick order, and the run's basic card (a fresh object).
+   */
   private buildSnapshot(): RunBuild {
     const actives: RunBuildSlot[] = []
     const passives: RunBuildSlot[] = []
     for (const [cardKey, level] of this.pickedSkills) {
       const definition = getSkillDefinitionByKey(cardKey)
-      if (definition?.kind === "active") actives.push({ cardKey: definition.cardKey, level })
-      else if (definition?.kind === "passive") passives.push({ cardKey: definition.cardKey, level })
+      if (definition?.kind === "active" || definition?.kind === "basic") {
+        actives.push({ cardKey: definition.cardKey, level })
+      } else if (definition?.kind === "passive") {
+        passives.push({ cardKey: definition.cardKey, level })
+      }
     }
-    return { actives, passives }
+    return { actives, passives, basicCardKey: this.basicCardKey }
   }
 
   private emitXpNow(): void {

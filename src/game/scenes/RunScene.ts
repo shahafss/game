@@ -2,18 +2,26 @@ import * as Phaser from "phaser"
 import { Player, PLAYER_BODY_RADIUS } from "@/game/entities/Player"
 import { InputAdapter } from "@/game/input/InputAdapter"
 import { phaserBridge } from "@/game/PhaserBridge"
+import type { RunEndOutcome } from "@/types/api"
 import type { StageId } from "@/types/ids"
 import type { DebugSpeed, Difficulty } from "@/types/stages"
 import { DEBUG_SPEEDS } from "@/data/stageClock.rules"
 import { EnemyPool } from "@/game/pools/EnemyPool"
+import { CorpsePool } from "@/game/pools/CorpsePool"
 import { ShieldArcPool } from "@/game/pools/ShieldArcPool"
-import { LightningEffectSystem } from "@/game/systems/LightningEffectSystem"
+import {
+  LightningEffectSystem,
+  staffLightningPoolSizes,
+} from "@/game/systems/LightningEffectSystem"
 import { HitSparkSystem } from "@/game/systems/HitSparkSystem"
 import { SwordSlashSystem } from "@/game/systems/SwordSlashSystem"
+import { VolleyTrailSystem } from "@/game/systems/VolleyTrailSystem"
 import { EnemyBoltSystem } from "@/game/systems/EnemyBoltSystem"
 import { EnemyAbilitySystem } from "@/game/systems/EnemyAbilitySystem"
 import { shieldBlocks } from "@/data/enemyBehaviour.rules"
 import { arrowTouchesCircle } from "@/data/arrowHitbox.rules"
+import { damageTaken } from "@/data/heroCombat.rules"
+import { skillHitDamage } from "@/data/specialSkills.rules"
 import type { EnemyAbility } from "@/game/pools/EnemyPool"
 import { ProjectilePool } from "@/game/pools/ProjectilePool"
 import { ActiveSkillSystem } from "@/game/systems/ActiveSkillSystem"
@@ -29,10 +37,12 @@ import {
 } from "@/data/crowd.config"
 import { ArenaSystem } from "@/game/systems/ArenaSystem"
 import { XpSystem } from "@/game/systems/XpSystem"
+import { KillCoinSystem } from "@/game/systems/KillCoinSystem"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { PauseReasons } from "@/game/systems/PauseReasons"
 import { BossDirector } from "@/game/systems/BossDirector"
 import { SkillChestSystem } from "@/game/systems/SkillChestSystem"
+import { HealPickupSystem } from "@/game/systems/HealPickupSystem"
 import { HitEffects } from "@/game/systems/HitEffects"
 import { GearDropSystem } from "@/game/systems/GearDropSystem"
 import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
@@ -47,13 +57,17 @@ import type { BridgeEventMap } from "@/types/events"
 import { DamageNumberSystem } from "@/game/systems/DamageNumberSystem"
 import { StageLookSystem } from "@/game/systems/StageLookSystem"
 import { goldForKill } from "@/data/loot.rules"
+import { addKillGold, createKillCoinPurse, takePurse } from "@/data/killCoins.rules"
+import type { KillCoinPurse } from "@/data/killCoins.rules"
 import { FALLBACK_GOLD_BASE } from "@/data/fallbackCards.config"
 import { stageXpScale } from "@/data/runLevel.rules"
+import { runBasicCardKey, swordSlashPoolSizes } from "@/data/basicAttackCards.config"
 import type { Rng } from "@/data/rng"
-import { BOSS_COUNT, stageNumberOf } from "@/data/stages.config"
+import { SKILL_CHEST_BOSS_PHASES } from "@/data/skillChest.config"
+import { BOSS_COUNT, STAGES, stageNumberOf } from "@/data/stages.config"
 import { FALLBACK_LOOK, resolveStageLook } from "@/data/stageLayout.rules"
 import { ARENA_RADIUS_PX, bossSpawnPoint } from "@/data/arena.rules"
-import { pushOutOfObstacles } from "@/data/obstacleCollision.rules"
+import { obstacleOverlapsCircle, pushOutOfObstacles } from "@/data/obstacleCollision.rules"
 import type { EquippedWeaponInfo, HeroLoadout } from "@/types/events"
 import type { MidRunSnapshot, EnemySnapshot, LootCollectedCallback } from "@/types/save"
 import { buildHeartbeatSnapshot } from "@/game/util/buildHeartbeatSnapshot"
@@ -65,7 +79,7 @@ import { createLootCollectedHandler } from "@/game/util/createLootCollectedHandl
 import { VictoryCollector } from "@/game/systems/VictoryCollector"
 import { hydrateRunLoot } from "@/game/util/hydrateRunLoot"
 import { resolveResumePosition } from "@/game/util/resolveResumePosition"
-import { ELITE_TINT, REGULAR_ARCHETYPES, scaleEnemyStats } from "@/data/enemies.config"
+import { ELITE_TINT, REGULAR_ARCHETYPES, restoredEnemyStats } from "@/data/enemies.config"
 import type { RegularArchetype } from "@/data/enemies.config"
 import { DEFAULT_HERO_ID, heroXpForRun } from "@/data/heroes.config"
 import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
@@ -94,6 +108,8 @@ import {
 } from "@/game/stageArt/stageArtAssets"
 
 import { DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
+import { capFrameTime, physicsSlices } from "@/data/runClock.rules"
+import type { PhysicsSlices } from "@/data/runClock.rules"
 import { WORLD_MAX_PX, WORLD_MIN_PX, WORLD_SIZE_PX } from "@/data/world.config"
 
 // ─── Orc sprite-sheet URLs (resolved by Vite at build time) ──────────────────
@@ -119,6 +135,8 @@ interface RunSceneData {
   seed?: string
   /** The run's material factor from cmd:start-run (feature 012). Missing: 1. */
   materialFactor?: number
+  /** The loadout the run plays with, from cmd:start-run (feature 038); absent on the cold boot. */
+  loadout?: HeroLoadout
 }
 
 /**
@@ -126,6 +144,8 @@ interface RunSceneData {
  * played then, and every run restarts the scene with its own seed.
  */
 
+/** Feature 043: how far above the hero centre the green heal number starts. */
+const HEAL_NUMBER_LIFT_PX = 20
 const WORLD_MIN = WORLD_MIN_PX
 const WORLD_MAX = WORLD_MAX_PX
 const WORLD_SIZE = WORLD_SIZE_PX
@@ -185,8 +205,8 @@ const HEARTBEAT_INTERVAL_MS = 3000
  *   in-run:  normal update loop
  *   pause:   cmd:pause → pause reason "player" + run:paused
  *   resume:  cmd:resume → clears "player" + run:resumed (ignored while the connection is lost)
- *   end:     player dies / cmd:end-run → endRun(false) → run:ended
- *   victory: last boss killed → victory collect (chests open, loot pulled) → endRun(true) → run:ended (victory=true)
+ *   end:     player dies / cmd:end-run → endRun("death" / "surrender") → run:ended
+ *   victory: last boss killed → victory collect (chests open, loot pulled) → endRun("victory") → run:ended (outcome "victory")
  *   restart: Vue abandons the server run and starts a new one (cmd:start-run with a new seed)
  *
  * Every `cmd:start-run` triggers a full `scene.restart()` so pools,
@@ -206,6 +226,9 @@ export class RunScene extends Phaser.Scene {
   private stageLook: StageLookSystem | null = null
 
   private enemies!: EnemyPool
+  // Feature 034: the view-only corpses that play the killed enemies' death clips. Built in create();
+  // shutdown() calls it as `corpses?.` because create() may not have run.
+  private corpses!: CorpsePool
   // Feature 016: the shieldbearer arc images (their display objects die with the scene).
   private shieldArcs!: ShieldArcPool
   // Feature 016: shaman bolts, and bomber blasts / splitter copies.
@@ -216,9 +239,18 @@ export class RunScene extends Phaser.Scene {
   private stageDir!: StageDirector
   private arena!: ArenaSystem
   private xpSystem!: XpSystem
+  /** Kill gold piles on the ground or flying to the hero (feature 037 Revision 2, research R13). */
+  private killCoins!: KillCoinSystem
+  /**
+   * Gold of the gold-giving kills since the last pile (feature 037 Revision 2, research R12): it
+   * drops with the next pile. Emptied at every run start and resume.
+   */
+  private killPurse: KillCoinPurse = createKillCoinPurse()
   private levelUpDir!: LevelUpDirector
   /** The boss skill chests on the ground (feature 028); built after the director. */
   private skillChests!: SkillChestSystem
+  /** The meat and elixir pickups on the ground (feature 043); built after the kill coins. */
+  private healPickups!: HealPickupSystem
   /** Why the scene is paused: player, level-up offer, lost connection (research R9). */
   private pauseReasons!: PauseReasons
   private bossDir!: BossDirector
@@ -226,6 +258,12 @@ export class RunScene extends Phaser.Scene {
   // The loadout's more-gold bonus for kill gold (feature 011 T013).
   private goldBonus = 0
   private gearDrops!: GearDropSystem
+  /**
+   * The chest roll's run seed and material factor from the wiring (feature 037): a resumed chest
+   * piece is rebuilt from them with its chest's identity, as the opening rolled it.
+   */
+  private chestRollSeed = ""
+  private chestRollMaterialFactor = 1
   /** The mouse-only ground tooltip (feature 025); absent before `create` builds it. */
   private groundTooltip?: GroundTooltipSystem
   private specialSkills!: SpecialSkillSystem
@@ -237,10 +275,15 @@ export class RunScene extends Phaser.Scene {
   private hitSparks: HitSparkSystem | null = null
   // The sword's fire slash (feature 023); built in create(), always called as `swordSlashes?.`
   private swordSlashes: SwordSlashSystem | null = null
+  // The Hunter's Volley glow, trail and sparkles (feature 040 Revision 1); built in create() on a
+  // Multishot run only, null otherwise; always called as `volleyTrails?.`
+  private volleyTrails: VolleyTrailSystem | null = null
   private damageNumbers!: DamageNumberSystem
   private deathEmitter!: Phaser.GameObjects.Particles.ParticleEmitter
 
   private readonly vectorScratch = { x: 0, y: 0 }
+  /** The physics slices of the current frame (feature 039); scratch, so a step allocates nothing. */
+  private readonly physicsSlicesScratch: PhysicsSlices = { count: 0, sliceMs: 0 }
   /** Where the last arrow touched its target (feature 019); scratch, so a hit allocates nothing. */
   private readonly hitContact = { x: 0, y: 0 }
   /** Dev-only (T041): the dev Performance overlay frame timings; stays null in a production build. */
@@ -257,6 +300,12 @@ export class RunScene extends Phaser.Scene {
   private debugInvulnerable = false
   /** Dev-only (cmd:debug-set-speed): simulation speed multiplier; 1 on every run start. */
   private debugSpeed: DebugSpeed = 1
+  /**
+   * The Void Blink's time scale (feature 039, research R4): 0.2 while the Blink aims, 1 otherwise,
+   * set by SpecialSkillSystem's `onTimeScaleChange`. It scales the game time (physics and every
+   * system), the tweens and the sprite animations; it is never multiplied into a velocity.
+   */
+  private blinkScale = 1
   // Lifesteal heals: the HP event goes out at most every HEAL_EMIT_INTERVAL_MS.
   private healEmitPending = false
   private healEmitCooldownMs = 0
@@ -271,8 +320,9 @@ export class RunScene extends Phaser.Scene {
   private readonly ledger = new RunLootLedger()
   private runEnded = false
   /**
-   * Feature 017 (research R13, R19.11): the time left of the hero's Died clip after a death; the
-   * scene pauses when it runs out. 0 outside the dying phase (and for a quit or a victory).
+   * Feature 017 (research R13, R19.11), feature 039 (FR-013): the time left of the dying phase after a
+   * death, `max(Died clip, DEATH_SCREEN_DELAY_MS)`; the scene pauses when it runs out. 0 outside the
+   * dying phase (and for a quit, a victory, or a death with no clip).
    */
   private dyingRemainingMs = 0
   private waitingForStart = true
@@ -295,6 +345,8 @@ export class RunScene extends Phaser.Scene {
   private currentWeaponInfo: EquippedWeaponInfo | null = null
   private currentResumeSnapshot: MidRunSnapshot | null = null
   private currentSeed: string | null = null
+  /** The run's loadout from cmd:start-run (feature 038); null on the idle cold boot. */
+  private currentLoadout: HeroLoadout | null = null
   /** Share of the material drops this run keeps (feature 012, research R17). */
   private currentMaterialFactor = 1
   private runRandom!: RunRandom
@@ -398,6 +450,7 @@ export class RunScene extends Phaser.Scene {
       resumeSnapshot: data.resumeSnapshot,
       seed: data.seed,
       materialFactor: data.materialFactor,
+      loadout: data.loadout,
     }
 
     if (incoming.stageId && incoming.difficulty && incoming.stageLengthMs) {
@@ -408,9 +461,11 @@ export class RunScene extends Phaser.Scene {
       this.currentResumeSnapshot = incoming.resumeSnapshot ?? null
       this.currentSeed = incoming.seed ?? null
       this.currentMaterialFactor = incoming.materialFactor ?? 1
+      this.currentLoadout = incoming.loadout ?? null
       this.shouldAutoStart = true
     } else {
       // Cold boot (initial Phaser start) — sit idle in the lobby.
+      this.currentLoadout = null
       this.shouldAutoStart = false
     }
   }
@@ -434,6 +489,7 @@ export class RunScene extends Phaser.Scene {
 
     this.runEnded = false
     this.runGold = 0
+    this.killPurse = createKillCoinPurse()
     this.kills = 0
     this.counterEmitElapsedMs = 0
     this.lastEmittedKills = 0
@@ -443,6 +499,8 @@ export class RunScene extends Phaser.Scene {
     this.playerHurtCooldownMs = 0
     this.touchWindow.windowMs = 0
     this.debugInvulnerable = false
+    // Before the first clock scales: the skill system that changes it is built further down.
+    this.blinkScale = 1
     this.applyDebugSpeed(1)
 
     this.buildParticleTexture()
@@ -450,7 +508,16 @@ export class RunScene extends Phaser.Scene {
     this.registerOrcAnimations()
     this.setupStageLook()
 
-    const loadout = this.readLoadout()
+    // Feature 038 (research R1): a run plays only with the loadout it was started with. A run boot
+    // without one stays idle, like a run without a seed; the idle scene then shows the lobby's
+    // copy, as on the cold boot, and plays nothing.
+    const runLoadout = this.runLoadout()
+    if (runLoadout === null) {
+      console.error("PHASER: run requested without a loadout; staying idle")
+      this.shouldAutoStart = false
+      this.currentResumeSnapshot = null
+    }
+    const loadout = runLoadout ?? this.readLoadout()
     this.player = new Player(this, 0, 0, loadout.stats, loadout.heroId)
     this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
 
@@ -468,9 +535,10 @@ export class RunScene extends Phaser.Scene {
     this.input$ = new InputAdapter(this)
 
     this.shieldArcs = new ShieldArcPool(this)
-    this.lightning = new LightningEffectSystem(this)
+    this.lightning = this.createStaffLightning()
     this.hitSparks = new HitSparkSystem(this)
-    this.swordSlashes = new SwordSlashSystem(this)
+    this.swordSlashes = this.createSwordSlashes()
+    this.volleyTrails = this.createVolleyTrails()
     this.enemies = new EnemyPool(
       this,
       ENEMY_POOL_CAPACITY,
@@ -479,6 +547,7 @@ export class RunScene extends Phaser.Scene {
       this.shieldArcs,
       ENEMY_POOL_INITIAL
     )
+    this.corpses = new CorpsePool(this)
     this.projectiles = new ProjectilePool(this, PROJECTILE_POOL_CAPACITY, PROJECTILE_POOL_INITIAL)
     this.damageNumbers = new DamageNumberSystem(this)
     this.bolts = new EnemyBoltSystem(this, (damage) => this.damageHeroRaw(damage))
@@ -505,6 +574,8 @@ export class RunScene extends Phaser.Scene {
     }
     this.ledger.seed(this.currentResumeSnapshot?.collectedLoot)
     const { runSeed } = wiring
+    this.chestRollSeed = runSeed
+    this.chestRollMaterialFactor = wiring.materialFactor
     this.runRandom = wiring.runRandom
     const streams = this.runRandom.streams
     const onLootCollected: LootCollectedCallback = createLootCollectedHandler({
@@ -544,9 +615,8 @@ export class RunScene extends Phaser.Scene {
       materialFactor: wiring.materialFactor,
       initialChestIndex: wiring.chestIndex,
       initialMiniChestIndex: wiring.miniChestIndex,
-      spawnSpilled: (x, y, item, identity) => this.gearDrops.spawnSpilled(x, y, item, identity),
-      spawnSpilledMaterial: (x, y, material, identity) =>
-        this.gearDrops.spawnSpilledMaterial(x, y, material, identity),
+      spawnChestPiece: (x, y, content, identity) =>
+        this.gearDrops.spawnChestPiece(x, y, content, identity),
     })
 
     // Lifesteal and freeze. The enemy pool was built before the streams existed, so it gets its
@@ -572,6 +642,12 @@ export class RunScene extends Phaser.Scene {
       GEM_POOL_CAPACITY,
       GEM_POOL_INITIAL
     )
+    // Feature 037 Revision 2: a pile's gold reaches runGold (and the HUD counter) on arrival.
+    this.killCoins = new KillCoinSystem(this, this.player, (amount) =>
+      this.onKillCoinCollected(amount)
+    )
+
+    this.healPickups = this.createHealPickups(runSeed)
 
     this.arena = new ArenaSystem(this, {
       worldMin: WORLD_MIN,
@@ -616,16 +692,28 @@ export class RunScene extends Phaser.Scene {
         onBossKilled: (boss) => this.onBossKilled(boss),
         onDamageDealt: (x, y, amount, isCrit) => this.damageNumbers.spawn(x, y, amount, isCrit),
       },
-      streams.skills
+      streams.skills,
+      // The cooldown reduction arrives with the run effects (applyRunEffects, below).
+      0,
+      // Feature 039: the Blink's time scale reaches the game time, the tweens and the animations.
+      (scale) => {
+        this.blinkScale = scale
+        this.applyClockScales()
+      }
     )
 
+    // The only place a run's effects are set (feature 038): kill gold, kill coin piles, chest and
+    // restored gold piles all read this gold bonus, the run loadout's (FR-003).
     this.applyRunEffects(loadout.effects)
 
     this.victoryCollector = new VictoryCollector({
       xpSystem: this.xpSystem,
       bossDir: this.bossDir,
       gearDrops: this.gearDrops,
-      onDone: () => this.endRun(true),
+      // Feature 037 Revision 2 (FR-025): the piles still alive and the purse count at the end.
+      killCoins: this.killCoins,
+      creditPurse: () => this.onKillCoinCollected(takePurse(this.killPurse)),
+      onDone: () => this.endRun("victory"),
     })
 
     this.wireOverlaps()
@@ -640,20 +728,11 @@ export class RunScene extends Phaser.Scene {
     this.wireEscKey()
     this.wireSpaceKey()
 
-    // Apply the loadout's stats ONLY while waiting for start. Gear cannot change during a run,
-    // but Vue re-sends the loadout after every mid-run save and loot grant; those re-sends carry
-    // nothing new, so they are ignored once the run has started.
-    const unsubLoadout = phaserBridge.on("cmd:sync-loadout", (updatedLoadout) => {
-      if (this.waitingForStart && !this.currentResumeSnapshot) {
-        this.player.applyStats(updatedLoadout.stats)
-      }
-      // The effects follow the stats: fixed once the run has started.
-      if (this.waitingForStart) this.applyRunEffects(updatedLoadout.effects)
-      this.player.updateAppearance({
-        inventory: updatedLoadout.inventory,
-        equipped: updatedLoadout.equipped,
-      })
-    })
+    // Vue pushes the lobby's loadout only while no run is active (feature 038, FR-005); even so, a
+    // push reaches only the idle scene, never a running hero (onLoadoutSync).
+    const unsubLoadout = phaserBridge.on("cmd:sync-loadout", (updatedLoadout) =>
+      this.onLoadoutSync(updatedLoadout)
+    )
     this.unsubs.push(unsubLoadout)
 
     // Use .once() with explicit `this` binding — both SHUTDOWN (fires on
@@ -693,15 +772,12 @@ export class RunScene extends Phaser.Scene {
     const resume = this.currentResumeSnapshot
     if (resume) {
       this.runElapsedMs = resume.elapsedTime
+      // The saved gold already holds the saved run's coin piles and purse (feature 037 Revision 2,
+      // research R14): it is all counted now, with an empty purse and no pile, so none counts twice.
       this.runGold = resume.collectedGold
+      this.killPurse = createKillCoinPurse()
 
-      // Restore saved weapon — overrides what was resolved at scene start.
-      if (resume.equippedWeapon) {
-        this.currentWeaponInfo = resume.equippedWeapon
-      }
-
-      // Clamp saved HP to maxHp in case gear was changed between sessions.
-      this.player.hp = Math.min(resume.currentHp, this.player.maxHp)
+      this.restoreSavedHeroState(resume)
 
       // Put the hero back where the run was saved, before loot is hydrated and before the first
       // heartbeat. The body follows the container on the next physics step.
@@ -727,13 +803,32 @@ export class RunScene extends Phaser.Scene {
       this.kills = resume.kills
       this.restoreEnemies(resume)
 
-      // Re-place XP gems, uncollected gear drops and unopened chests from the saved loot array.
-      hydrateRunLoot(resume.loot, {
-        xpSystem: this.xpSystem,
-        gearDrops: this.gearDrops,
-        bossDir: this.bossDir,
-        skillChest: this.skillChests,
-      })
+      // Re-place XP gems, uncollected gear drops, chest pieces and unopened chests from the saved
+      // loot array. The gold bonus was set by applyRunEffects in create(), so a restored gold pile
+      // shows the same amount as the one the chest spilled (feature 037, research R7).
+      hydrateRunLoot(
+        resume.loot,
+        {
+          xpSystem: this.xpSystem,
+          gearDrops: this.gearDrops,
+          bossDir: this.bossDir,
+          skillChest: this.skillChests,
+          healPickups: this.healPickups,
+        },
+        {
+          runSeed: this.chestRollSeed,
+          materialFactor: this.chestRollMaterialFactor,
+          stageNumber: this.stageNumber,
+          goldBonus: this.goldBonus,
+        }
+      )
+
+      // Feature 043 (research R3): the heal cursor is rebuilt from the saved stage time.
+      this.healPickups.setCursorFromStageTime(resume.stageTimeMs)
+
+      // The skills were rebuilt from the saved upgrades in create(); their cooldowns come back now,
+      // before the first ring event and the first save (feature 038, FR-008, FR-009).
+      this.restoreSkillCooldowns(resume)
 
       // After the loot is back, so the collector finds the final boss's chest.
       this.resumeIntoVictory(resume)
@@ -761,13 +856,12 @@ export class RunScene extends Phaser.Scene {
       lightning: this.lightning ?? undefined,
       slashes: this.swordSlashes ?? undefined,
       hitSparks: this.hitSparks ?? undefined,
+      volleyTrails: this.volleyTrails ?? undefined,
       isSuppressed: () => this.specialSkills.isWeaponOut,
+      // Feature 040 (research R7): read per attack, so the director's creation order is irrelevant.
+      cardLevel: () => this.levelUpDir?.basicCardLevel ?? 1,
     })
 
-    // Re-sync paper-doll glows after lobby → run; ensures latest equipped levels from state.
-    const loadout = this.readLoadout()
-    this.applyRunEffects(loadout.effects)
-    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
     this.emitHpNow()
     this.emitStatsNow()
 
@@ -780,11 +874,14 @@ export class RunScene extends Phaser.Scene {
     // constructor (XP, weapons) and the StageDirector (stage time) are
     // preserved without a 0→N visual jump.
     phaserBridge.emit("run:started", { isResume: !!resume, stageNumber: this.stageNumber })
+    // The joystick steers only in a live, unpaused run (feature 033, research R3).
+    if (!this.pauseReasons.paused) phaserBridge.emit("run:joystick-enabled", { enabled: true })
     // The clock goes out right after run:started with the restored (or zero) values, so a HUD that
     // resets on run:started gets the right time as its very next update.
     this.stageDir.broadcast()
     this.broadcastRunCounters()
-    // A new, restarted or resumed run always starts with the special skill ready (FR-013).
+    // A new or restarted run starts with the special skill ready; a resumed run reports the
+    // cooldown restored above, so the ring shows the saved time left (feature 038, FR-008).
     this.specialSkills.emitCooldownNow()
 
     if (resume) {
@@ -813,6 +910,29 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
+   * Puts back the weapon and HP of a saved run. The hero was built from the saved loadout and the
+   * run passives were replayed in create(), so the max HP is the saved run's; the clamp is only a
+   * guard against a corrupt save (feature 038, FR-006).
+   */
+  private restoreSavedHeroState(resume: MidRunSnapshot): void {
+    // Restore saved weapon — overrides what was resolved at scene start.
+    if (resume.equippedWeapon) {
+      this.currentWeaponInfo = resume.equippedWeapon
+    }
+    this.player.hp = Math.min(resume.currentHp, this.player.maxHp)
+  }
+
+  /**
+   * Puts back the saved special skill cooldown and the active skills' progress toward their next
+   * cast (feature 038, FR-008, FR-009). A save without them resumes with the skills ready, as
+   * before 038; the systems sanitise what a stored record may hold.
+   */
+  private restoreSkillCooldowns(resume: MidRunSnapshot): void {
+    this.specialSkills.restoreCooldown(resume.specialCooldownMs ?? 0)
+    this.activeSkills.restoreCooldowns(resume.activeCooldowns ?? {})
+  }
+
+  /**
    * Restores the field of a saved run. Playing: the saved enemies. Boss fight: the arena at its
    * saved centre and the boss at its exact saved hp, with no regular enemy (they vanish when a
    * fight begins). A fight whose boss already died restores nothing; see `resumeIntoVictory`.
@@ -835,7 +955,8 @@ export class RunScene extends Phaser.Scene {
       return
     }
     // The boss entry is missing or unusable: start the fight's boss again rather than leave the
-    // clock paused with nothing to kill.
+    // clock paused with nothing to kill. Feature 043 (FR-024): inside the visible view; before the
+    // first render the view has no size and the rule stands in a phone view on the hero.
     const heroPosition = this.player.getWorldPosition()
     bossSpawnPoint(
       heroPosition.x,
@@ -843,6 +964,7 @@ export class RunScene extends Phaser.Scene {
       this.arena.centreX,
       this.arena.centreY,
       ARENA_RADIUS_PX,
+      this.cameras.main.worldView,
       this.bossPoint
     )
     this.bossDir.spawnBoss(phase.bossIndex, this.bossPoint.x, this.bossPoint.y)
@@ -876,10 +998,11 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Recreates enemies from a saved snapshot array.
-   * Each entry carries the archetype so we can recover the time-scaled stats
-   * (damage, moveSpeed, xpValue, goldValue) and then override HP with the
-   * exact saved value so damaged enemies are not fully healed on resume.
+   * Recreates enemies from a saved snapshot array. Each one comes back as its saved type with the
+   * strength it spawned with: max HP, damage and speed as saved, not re-scaled to the save time
+   * (feature 038, FR-010; `restoredEnemyStats`). Only an entry saved without them (before 038)
+   * re-scales to `stageTimeMs`. A splitter copy keeps its saved share of the parent's rewards
+   * (feature 016). The saved HP then replaces the full HP, so a damaged enemy is not healed.
    * A saved "boss" entry is skipped here: a boss lives in BossDirector and comes back through
    * `restoreEnemies`.
    */
@@ -890,16 +1013,8 @@ export class RunScene extends Phaser.Scene {
       const enemy = this.enemies.acquire()
       if (!enemy) continue
 
-      const stats = scaleEnemyStats(snap.archetypeId, stageTimeMs, this.stageNumber)
+      const stats = restoredEnemyStats(snap, stageTimeMs, this.stageNumber)
       enemy.spawn({ archetypeId: snap.archetypeId, x: snap.x, y: snap.y, ...stats })
-      // A splitter copy comes back with its saved share of the parent's rewards (feature 016).
-      if (snap.archetypeId === "splitterCopy") {
-        enemy.xpValue = snap.xpValue ?? stats.xpValue
-        enemy.goldValue = snap.goldValue ?? stats.goldValue
-      }
-
-      // Override HP with the actual saved value — the enemy may have been
-      // damaged before the snapshot was taken.
       enemy.hp = Math.min(snap.hp, enemy.maxHp)
 
       // Re-apply elite visuals (tint + scale) if the snapshot flagged this enemy.
@@ -919,8 +1034,10 @@ export class RunScene extends Phaser.Scene {
    *
    * Serialization coverage:
    *   - Player: hp, level, xp, gold, position, equipped weapon
-   *   - Skills: full LevelUpDirector state (picked keys + pending offer)
-   *   - Enemies: all alive pool entries (bosses included) with archetype, elite flag, current hp, position
+   *   - Skills: full LevelUpDirector state (picked keys + pending offer), the special skill's
+   *     remaining cooldown and the active skills' cast progress (feature 038)
+   *   - Enemies: all alive pool entries (bosses included) with archetype, elite flag, current hp, position;
+   *     every non-boss entry also its spawn-time max HP, damage and speed (feature 038)
    *   - XP gems: every alive gem with position and value
    *   - Gear drops: every uncollected drop with position and full Item
    *   - Chests: every alive chest with position
@@ -950,6 +1067,8 @@ export class RunScene extends Phaser.Scene {
       difficulty: this.currentDifficulty,
       elapsedTime: this.runElapsedMs,
       runGold: this.runGold,
+      coinGold: this.killCoins.aliveTotal(),
+      purseGold: this.killPurse.gold,
       currentWeaponInfo: this.currentWeaponInfo,
       player: this.player,
       levelUpDir: this.levelUpDir,
@@ -962,8 +1081,11 @@ export class RunScene extends Phaser.Scene {
       gearDrops: this.gearDrops,
       bossDir: this.bossDir,
       skillChests: this.skillChests,
+      healPickups: this.healPickups,
       ledger: this.ledger,
       runRandom: this.runRandom,
+      specialSkills: this.specialSkills,
+      activeSkills: this.activeSkills,
     })
   }
 
@@ -978,7 +1100,7 @@ export class RunScene extends Phaser.Scene {
     const unsubEnd = phaserBridge.on("cmd:end-run", () => {
       if (this.victoryCollector.isCollecting) return
       if (!this.waitingForStart && !this.runEnded) {
-        this.endRun(false)
+        this.endRun("surrender")
       }
     })
     this.unsubs.push(unsubEnd)
@@ -1027,8 +1149,9 @@ export class RunScene extends Phaser.Scene {
         const allEnemies = this.enemies.all
         for (let i = 0; i < allEnemies.length; i++) {
           const enemy = allEnemies[i]
-          if (enemy.alive || enemy.isDying) this.enemies.release(enemy)
+          if (enemy.alive) this.enemies.release(enemy)
         }
+        this.corpses.clearAll()
         this.bossDir.releaseBosses()
         this.handleVictory()
       })
@@ -1064,6 +1187,8 @@ export class RunScene extends Phaser.Scene {
         if (this.stageDir.phase === "bossFight") return
         if (!Number.isFinite(event.stageTimeMs)) return
         this.stageDir.jumpTo(event.stageTimeMs)
+        // The director floors and clamps the target: pass the time it actually jumped to.
+        this.healPickups.jumpTo(this.stageDir.stageTimeMs)
       })
       this.unsubs.push(unsubDebugJumpToTime)
 
@@ -1112,19 +1237,34 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Dev only (research R14): runs the simulation at `speed` times normal. Arcade bodies, timers and
-   * tweens follow; the real-time run clock and the heartbeat interval stay on real time.
+   * Dev only (research R14): runs the simulation at `speed` times normal. Arcade bodies follow
+   * through the game time the scene steps them on (`stepPhysics`, feature 039: Arcade's own
+   * timeScale is not used); timers, tweens and sprite animations follow through their clocks' time
+   * scale (`applyClockScales`). The real-time run clock and the heartbeat interval stay on real time.
    */
   private applyDebugSpeed(speed: DebugSpeed): void {
     this.debugSpeed = speed
-    this.physics.world.timeScale = 1 / speed
-    this.time.timeScale = speed
-    this.tweens.timeScale = speed
+    this.applyClockScales()
     // The clock runs faster by `speed`, so the delay grows by the same factor to stay 3 s of real time.
     if (this.heartbeatTimer) {
       this.heartbeatTimer.destroy()
       this.startHeartbeatTimer()
     }
+  }
+
+  /**
+   * Feature 039 (research R4; contracts/run-clock.md step 7): the clocks Phaser steps on its own.
+   * Every scene tween and the sprite animations (the enemies' walk and attack clips, which time the
+   * axe window; bosses and corpses) draw the run's world, so they run on dev speed x Blink scale.
+   * The scene clock (heartbeat, bow release, hit flash, level-up re-show) keeps the dev speed only.
+   * Reads nothing from `specialSkills`: create() calls this before it builds them. Guarded, because
+   * the Blink's clear() also calls it during shutdown.
+   */
+  private applyClockScales(): void {
+    const worldScale = this.debugSpeed * this.blinkScale
+    if (this.tweens) this.tweens.timeScale = worldScale
+    if (this.anims) this.anims.globalTimeScale = worldScale
+    if (this.time) this.time.timeScale = this.debugSpeed
   }
 
   /**
@@ -1176,38 +1316,52 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
+   * Frame time (feature 039): `update` takes the raw delta from Phaser (no smoothing), pushes it to the dev
+   * `frame` timing, and uses it capped at 100 ms (`capFrameTime`) for everything else.
+   *
    * Frame loop order:
-   *   1. Apply input → player movement.
-   *   2. Drive enemy tracking + hit-flash decay.
-   *   3. Advance projectile lifetimes.
-   *   4. Tick the basic attack and the active skills.
-   *   5. Tick XP gem magnet + collect.
-   *   6. Tick gear drop magnet + collect.
-   *   7. Tick the skill chests (proximity opening; main update only).
-   *   8. Tick BossDirector (boss tracking, chest proximity opening).
-   *   9. Tick the stage director (clock, regular stream, boss phases) and the arena wall.
-   *  10. Emit throttled UI events.
-   *  11. Check player death → end run.
+   *   1. Step the physics world on the frame's game time (`stepPhysics`; feature 039: the config sets
+   *      `customUpdate`, so Arcade no longer steps on its own before this method).
+   *   2. Apply input → player movement.
+   *   3. Drive enemy tracking + hit-flash decay.
+   *   4. Advance projectile lifetimes.
+   *   5. Tick the basic attack and the active skills.
+   *   6. Tick XP gem magnet + collect.
+   *   7. Tick gear drop magnet + collect.
+   *   8. Tick the skill chests (proximity opening; main update only).
+   *   9. Tick BossDirector (boss tracking, chest proximity opening).
+   *  10. Tick the stage director (clock, regular stream, boss phases) and the arena wall.
+   *  11. Emit throttled UI events.
+   *  12. Check player death → end run.
+   * Arcade's own POST_UPDATE (after this method) still copies the body movement to the sprites.
    */
-  update(_time: number, delta: number): void {
+  update(time: number, delta: number): void {
+    // The dev overlay shows the real frame time, hitches included; everything else takes the capped one.
+    if (import.meta.env.DEV) this.devTimings?.frame.push(delta)
+    const frameMs = capFrameTime(delta)
     if (this.dyingRemainingMs > 0) {
-      this.updateDying(delta)
+      this.updateDying(frameMs)
       return
     }
     if (!this.isActive || this.waitingForStart || this.runEnded) return
 
-    this.runElapsedMs += delta
-    if (import.meta.env.DEV) this.devTimings?.frame.push(delta)
+    this.runElapsedMs += frameMs
 
     if (this.victoryCollector.isCollecting) {
-      this.updateVictoryCollect(delta)
+      this.updateVictoryCollect(time, frameMs)
       return
     }
 
     // debugSpeed is 1 outside the dev panel. Timers on play time (skill cooldown, hurt window) use
-    // `simDelta`; the blink slow-motion applies on top for the systems that already took it.
-    const simDelta = delta * this.debugSpeed
-    const effectiveDelta = simDelta * this.specialSkills.timeScale
+    // `simDelta`; the Blink's slow motion (`blinkScale`, the one source for it) applies on top for
+    // the game time: physics and every system, bosses included.
+    const simDelta = frameMs * this.debugSpeed
+    const effectiveDelta = simDelta * this.blinkScale
+
+    // Feature 039 (FR-005, FR-007): physics moves on the same game time as the systems, before the
+    // hero moves. A victory begun by an overlap inside this step lets the rest of the frame run once
+    // more, as a melee kill in the same frame already does (research R2).
+    this.stepPhysics(time, effectiveDelta)
 
     const vector = this.input$.readVector(this.vectorScratch)
     this.player.move(
@@ -1221,78 +1375,105 @@ export class RunScene extends Phaser.Scene {
 
     const playerPos = this.player.getWorldPosition()
     this.enemies.update(effectiveDelta, playerPos.x, playerPos.y)
-    // The bolts and the ability system take the same (capped) frame delta as the other systems;
+    // Feature 034: the death clips' hit flash ticks where the enemies tick (frozen while the hero dies).
+    this.corpses.update(effectiveDelta)
+    // The bolts and the ability system take the same frame time (capped at 100 ms, `FRAME_TIME_CAP_MS`) as the other systems;
     // a bolt's hit is checked at the end of each step.
     this.bolts.update(effectiveDelta, playerPos.x, playerPos.y)
     this.abilities.update(effectiveDelta, this.stageDir.stageTimeMs, this.stageNumber)
     this.projectiles.update(effectiveDelta)
     this.specialSkills.update(simDelta)
-    // Feature 027: the numbers step on the raw frame delta, the clock the label tweens used.
-    this.damageNumbers.update(delta)
+    // Feature 027: the numbers step on the frame time, not the dev speed or the Blink scale (039: capped).
+    this.damageNumbers.update(frameMs)
     // Before the attack, so a beam played this frame is first drawn at frame 0 (feature 018)
     this.lightning?.update(effectiveDelta)
     this.hitSparks?.update(effectiveDelta)
     this.swordSlashes?.update(effectiveDelta)
+    // After the projectiles, so an arrow that ran out this frame drops its trail at once
+    this.volleyTrails?.update(effectiveDelta)
     this.basicAttack?.update(effectiveDelta)
     this.activeSkills.update(effectiveDelta)
     this.xpSystem.update(effectiveDelta)
+    this.killCoins.update(effectiveDelta)
     this.gearDrops.update(effectiveDelta)
     // Main update only: never in the victory-collect or dying loops (a chest opens a screen).
     this.skillChests.update()
+    // Feature 043: a pickup is eaten in every frame that runs, boss fights included (this loop does
+    // not run while paused, at a level-up offer or in the victory collect).
+    this.healPickups.updateTouch(playerPos.x, playerPos.y, this.player)
+    // Revision 3 (FR-032): the edge arrows of the pickups outside the view, after the touch step so an
+    // eaten pickup has none.
+    this.healPickups.updateArrows(
+      this.cameras.main.worldView,
+      playerPos.x,
+      playerPos.y,
+      this.cameras.main.width,
+      this.cameras.main.height
+    )
     this.groundTooltip?.update()
     this.bossDir.update(effectiveDelta)
     this.arena.constrain(this.player, this.bossDir.allBosses)
     this.stageDir.update(effectiveDelta)
+    // Feature 043 (research R3): right after the stage director moved the clock and before any
+    // heartbeat save, because the resume cursor is rebuilt from the saved stage time. Not in a boss fight.
+    if (this.stageDir.phase === "playing") {
+      this.healPickups.updateSchedule(this.stageDir.stageTimeMs, playerPos.x, playerPos.y)
+    }
     this.stageLook?.update(effectiveDelta)
 
     if (this.playerHurtCooldownMs > 0) this.playerHurtCooldownMs -= simDelta
     tickTouchWindow(this.touchWindow, simDelta)
 
-    this.healEmitCooldownMs -= delta
+    this.healEmitCooldownMs -= frameMs
     if (this.healEmitPending && this.healEmitCooldownMs <= 0) {
       this.healEmitPending = false
       this.healEmitCooldownMs = HEAL_EMIT_INTERVAL_MS
       this.emitHpNow()
     }
 
-    this.lastHpEmit += delta
+    this.lastHpEmit += frameMs
     if (this.lastHpEmit >= HP_EMIT_INTERVAL_MS) {
       this.lastHpEmit = 0
       this.emitHpNow()
     }
 
-    this.tickRunCounters(delta)
+    this.tickRunCounters(frameMs)
 
-    this.lastCombatEmit += delta
+    this.lastCombatEmit += frameMs
     if (this.lastCombatEmit >= COMBAT_STATS_EMIT_INTERVAL_MS) {
       this.lastCombatEmit = 0
       this.emitCombatStats()
     }
     if (import.meta.env.DEV) {
-      this.emitDevTimings(delta)
-      this.tickDevCombat(delta)
+      this.emitDevTimings(frameMs)
+      this.tickDevCombat(frameMs)
     }
 
     if (this.player.hp <= 0) {
-      this.endRun(false, true)
+      this.endRun("death", true)
     }
   }
 
   /**
-   * Dying phase (feature 017, research R13): the run is over and the world is stopped, so only the
-   * hero moves on, playing the Died clip in place (a zero vector; the rig ignores movement from
-   * then on and holds the end pose). The raw frame `delta` drives it: the dev speed must not
-   * stretch it. A Blink that was still targeting at death is torn down by `endRun` (it calls
-   * `specialSkills.clear()`, which restores `timeScale` to 1 and removes the tap handler), and
-   * the dying phase uses the raw delta anyway. The scene pauses once the clip has ended.
+   * Dying phase (feature 017, research R13; feature 039, research R5): the run is over and the world
+   * is stopped: no physics step, no enemy update, the enemies hold their frame. The hero plays the
+   * Died clip in place (a zero vector; the rig ignores movement from then on and holds the end pose),
+   * while the effects and the stage look's scenery keep moving until the result screen. The frame time
+   * (capped at 100 ms) drives it: the dev speed must not stretch it. A Blink that was still targeting
+   * at death is torn down by `endRun` (it calls `specialSkills.clear()`, which restores the time scale
+   * to 1 and removes the tap handler). The scene pauses once the phase has ended, at
+   * DEATH_SCREEN_DELAY_MS.
    */
   private updateDying(delta: number): void {
     this.player.move(NO_MOVEMENT, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
-    // Beams in flight at the hero's death finish instead of freezing (feature 018); so do splashes and the sword's slash
+    // Beams in flight at the hero's death finish instead of freezing (feature 018); so do splashes and the sword's slash.
+    // The Hunter's Volley trails are not updated: the arrows freeze here, so their trails freeze with them.
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
     this.damageNumbers.update(delta)
+    // 039 FR-013: the scenery moves until the result screen
+    this.stageLook?.update(delta)
     this.dyingRemainingMs -= delta
     if (this.dyingRemainingMs > 0) return
     this.dyingRemainingMs = 0
@@ -1300,24 +1481,52 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Victory collect frame: nothing is left to fight, so only the hero, the loot systems and the
-   * collector run, on the unscaled `delta` (the time cap must not depend on a slow-motion blink).
+   * Victory collect frame: nothing is left to fight, so only the physics, the hero, the loot systems
+   * and the collector run, on the unscaled capped frame time (the time cap must not depend on a
+   * slow-motion blink).
    */
-  private updateVictoryCollect(delta: number): void {
+  private updateVictoryCollect(time: number, delta: number): void {
+    this.stepPhysics(time, delta)
     const vector = this.input$.readVector(this.vectorScratch)
     this.player.move(vector, delta, WORLD_MIN, WORLD_MAX, this.stageLook?.obstacles ?? null)
 
     this.gearDrops.update(delta)
+    // Feature 037 Revision 2: the kill coin piles fly in too (XP gems are gone; coins must move).
+    this.killCoins.update(delta)
     this.groundTooltip?.update()
     this.bossDir.update(delta)
     this.lightning?.update(delta)
     this.hitSparks?.update(delta)
     this.swordSlashes?.update(delta)
+    // The victory released the arrows: their trails go, the sparkles left fade out
+    this.volleyTrails?.update(delta)
     this.damageNumbers.update(delta)
     this.stageLook?.update(delta)
-    // The final boss's kills and gold still reach the HUD (FR-032).
+    // The final boss's kill still reaches the HUD (FR-032), and every pile's gold on arrival.
     this.tickRunCounters(delta)
     this.victoryCollector.update(delta)
+  }
+
+  /**
+   * Feature 039 (research R2; contracts/run-clock.md step 4): steps the Arcade world by `gameDeltaMs`
+   * of game time, in equal slices of at most PHYSICS_SLICE_MAX_MS. The first slice goes through
+   * `world.update` (body pre-update with the sprite sync, integration, colliders and overlaps), the
+   * others through `world.step` (integration, colliders and overlaps), as Arcade's fixed loop did
+   * for its extra steps. Nothing happens while the world is paused (`world.step` does not check it)
+   * or for a zero delta. The sprites take the movement in Arcade's own POST_UPDATE.
+   */
+  private stepPhysics(time: number, gameDeltaMs: number): void {
+    const world = this.physics.world
+    if (world.isPaused) return
+    const slices = physicsSlices(gameDeltaMs, this.physicsSlicesScratch)
+    if (slices.count === 0) return
+    // Folded away in a production build: no clock reads outside DEV.
+    const timings = import.meta.env.DEV ? this.devTimings : null
+    const stepStartMs = timings ? performance.now() : 0
+    world.update(time, slices.sliceMs)
+    const sliceSeconds = slices.sliceMs / 1000
+    for (let slice = 1; slice < slices.count; slice++) world.step(sliceSeconds)
+    if (timings) timings.recordPhysics(performance.now() - stepStartMs)
   }
 
   // ─── Collision wiring ─────────────────────────────────────────────────────
@@ -1396,7 +1605,12 @@ export class RunScene extends Phaser.Scene {
   /**
    * A projectile overlaps an enemy body. A dot hits on the overlap alone; an arrow's body is only
    * the circle that encloses the drawn arrow (broad phase), so it must also touch with its
-   * rectangle (feature 019, narrow phase) before a hit counts.
+   * rectangle (feature 019, narrow phase) before a hit counts. A basic projectile (the bow's and
+   * the Storm's arrows) carries the damage before the crit: each hit rolls its own crit on the
+   * combat stream with the hero's capped crit chance and crit damage of that moment, and rounds
+   * (feature 036, FR-022, FR-025). A blocked or skipped hit makes no roll. A hit on the enemy a
+   * volley arrow is locked on ends the lock (feature 040 Revision 3, FR-015d); a hit on any other
+   * enemy keeps it.
    */
   private onProjectileHitEnemy(
     projectile: Projectile,
@@ -1428,12 +1642,16 @@ export class RunScene extends Phaser.Scene {
       )
       return
     }
-    // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill.
+    // A shieldbearer's front arc stops the projectile: no damage, no hit effects, no kill, no roll.
     if (this.blockWithShield(projectile, enemy)) return
 
     projectile.hitSprites.add(enemySprite)
-    const lethal = enemy.applyDamage(projectile.damage)
-    this.damageNumbers.spawn(enemy.sprite.x, enemy.sprite.y, projectile.damage, projectile.crit)
+    // Feature 040 Revision 3 (FR-015d): a locked volley arrow flies straight on after its enemy
+    if (projectile.lockTarget === enemy) projectile.clearLock()
+    const isCrit = this.runRandom.streams.combat() < this.player.critRollChance
+    const dealt = skillHitDamage(projectile.damage, 1, isCrit, this.player.critDmg)
+    const lethal = enemy.applyDamage(dealt)
+    this.damageNumbers.spawn(enemy.sprite.x, enemy.sprite.y, dealt, isCrit)
 
     if (projectile.piercesRemaining === 0) {
       // Standard — release on first contact
@@ -1472,8 +1690,13 @@ export class RunScene extends Phaser.Scene {
     const flightY = projectile.dirY
 
     projectile.hitSprites.add(bossSprite)
-    const lethal = boss.applyDamage(projectile.damage)
-    this.damageNumbers.spawn(boss.sprite.x, boss.sprite.y, projectile.damage, projectile.crit)
+    // Feature 040 Revision 3 (FR-015d): a locked volley arrow flies straight on after its boss
+    if (projectile.lockTarget === boss) projectile.clearLock()
+    // One crit roll per hit, as for an enemy (feature 036, FR-025)
+    const isCrit = this.runRandom.streams.combat() < this.player.critRollChance
+    const dealt = skillHitDamage(projectile.damage, 1, isCrit, this.player.critDmg)
+    const lethal = boss.applyDamage(dealt)
+    this.damageNumbers.spawn(boss.sprite.x, boss.sprite.y, dealt, isCrit)
 
     if (projectile.piercesRemaining === 0) {
       this.projectiles.release(projectile)
@@ -1544,8 +1767,8 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Raw damage from a bolt or a blast (plan review W4): like touch and swing damage it skips the
-   * defense and, unlike them, the touch window and the hurt cooldown (each bolt hits once).
+   * Damage from a bolt or a blast (plan review W4): unlike touch and swing damage it skips the
+   * touch window and the hurt cooldown (each bolt hits once). Defense still applies, in hurtHero.
    */
   private damageHeroRaw(damage: number): void {
     if (this.debugInvulnerable) return
@@ -1555,10 +1778,14 @@ export class RunScene extends Phaser.Scene {
     this.emitHpNow()
   }
 
-  /** Every hit on the hero goes through here, so the DEV combat numbers see the raw amount. */
+  /**
+   * Every hit on the hero goes through here; Defense is applied once, here, so the DEV readout
+   * sees the damage taken (feature 036, FR-001).
+   */
   private hurtHero(amount: number): void {
-    this.player.takeDamage(amount)
-    if (import.meta.env.DEV) this.devCombat?.recordDamage(amount, this.stageDir.stageTimeMs)
+    const taken = damageTaken(amount, this.player.def)
+    this.player.takeDamage(taken)
+    if (import.meta.env.DEV) this.devCombat?.recordDamage(taken, this.stageDir.stageTimeMs)
   }
 
   /** A shaman fired or a bomber's flash ended (the enemy pool's ability listener). */
@@ -1666,7 +1893,9 @@ export class RunScene extends Phaser.Scene {
       // rolls no drop. The copies appear on the next ability update.
       this.abilities.queueSplit(x, y, enemy.maxHp, enemy.xpValue, enemy.goldValue)
     } else {
-      this.runGold += goldForKill(enemy.goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+      // Feature 037 Revision 2 (FR-021): the gold waits in the purse and drops with the next pile.
+      const gold = goldForKill(enemy.goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+      this.dropKillGold(x, y, gold, false)
       this.xpSystem.spawnGem(x, y, xp)
       // Gear drop chance: 1% per regular kill; plus the two stone draws (feature 011) and the
       // scroll draw (012). A mini-boss kill rolls nothing here (feature 015).
@@ -1679,11 +1908,25 @@ export class RunScene extends Phaser.Scene {
     }
     // A splitter spawns no gem: it reports no XP either.
     phaserBridge.emit("run:enemy-killed", { x, y, xp: enemy.archetypeId === "splitter" ? 0 : xp })
-    // Physics body is disabled immediately inside die(); pool release is deferred
-    // until the death animation completes so the sprite finishes playing.
-    enemy.die(() => {
-      if (this.isActive) this.enemies.release(enemy)
-    })
+    // Feature 034 (research R1, R2): the death clip plays on a corpse with the enemy's look; die()
+    // then frees the enemy's slot at once, so the next spawn takes the same slot as before.
+    this.corpses.spawnFrom(enemy)
+    enemy.die()
+  }
+
+  /**
+   * Feature 037 Revision 2 (research R12; FR-021): a kill's gold goes to the purse; every tenth
+   * gold-giving kill and every boss kill drops the purse as one coin pile at (x, y). The counter
+   * rises when the pile reaches the hero (`onKillCoinCollected`). No random draw.
+   */
+  private dropKillGold(x: number, y: number, gold: number, isBoss: boolean): void {
+    const pile = addKillGold(this.killPurse, gold, isBoss)
+    if (pile > 0) this.killCoins.spawn(x, y, pile)
+  }
+
+  /** A kill coin pile reached the hero, or found no room in the coin pool (FR-022, FR-023). */
+  private onKillCoinCollected(amount: number): void {
+    this.runGold += amount
   }
 
   /**
@@ -1704,9 +1947,17 @@ export class RunScene extends Phaser.Scene {
     // first and second drop a skill chest next to the loot chest (FR-020).
     const bossIndex = this.stageDir.bossIndex as 1 | 2 | 3
     this.skillChests.dropForBoss(bossIndex, x, y)
+    // Feature 043 (FR-007): the same two bosses also drop an elixir, beside the chest and never under
+    // the hero; the system pushes it out of obstacles as the skill chest is.
+    if (SKILL_CHEST_BOSS_PHASES.includes(bossIndex)) {
+      const heroPosition = this.player.getWorldPosition()
+      this.healPickups.dropElixir(x, y, heroPosition.x, heroPosition.y)
+    }
     // Spawn XP gems at the boss's death position
     this.xpSystem.spawnGem(x, y, xp)
-    this.runGold += goldForKill(goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+    // Feature 037 Revision 2 (FR-021): a boss drops the purse and its own gold as one pile.
+    const gold = goldForKill(goldValue, this.stageNumber, stageTimeMs, this.goldBonus)
+    this.dropKillGold(x, y, gold, true)
     phaserBridge.emit("run:enemy-killed", { x, y, xp })
     // The wall opens first, so the hero is free whether the clock resumes or the stage is won.
     this.arena.open()
@@ -1715,21 +1966,25 @@ export class RunScene extends Phaser.Scene {
 
   /**
    * The clock reached a boss time: every regular enemy vanishes with no reward and no kill, the
-   * arena closes around the hero and the boss appears inside it (FR-011).
+   * arena closes around the hero and the boss appears inside it (FR-011) and inside the visible
+   * view (feature 043, FR-024).
    */
   private handleBossStart(bossIndex: 1 | 2 | 3): void {
     this.enemies.vanishAll()
+    this.corpses.clearAll()
     // The field clears: bolts in flight and pending splits do not carry into the arena fight.
     this.bolts.clearAll()
     this.abilities.clear()
     const heroPosition = this.player.getWorldPosition()
     this.arena.close(heroPosition.x, heroPosition.y)
+    // Feature 043 (FR-024): the boss starts inside the visible view.
     bossSpawnPoint(
       heroPosition.x,
       heroPosition.y,
       this.arena.centreX,
       this.arena.centreY,
       ARENA_RADIUS_PX,
+      this.cameras.main.worldView,
       this.bossPoint
     )
     this.bossDir.setStageTime(this.stageDir.stageTimeMs)
@@ -1738,7 +1993,8 @@ export class RunScene extends Phaser.Scene {
 
   /**
    * Last boss killed: stop the combat side and hand over to the victory collector, which calls
-   * `endRun(true)` once every chest is open and every drop is credited.
+   * `endRun("victory")` once every chest is open, every drop is credited and every kill coin pile
+   * and the purse are counted (feature 037 Revision 2).
    */
   private handleVictory(): void {
     if (this.runEnded || this.victoryCollector.isCollecting) return
@@ -1754,12 +2010,15 @@ export class RunScene extends Phaser.Scene {
     this.activeSkills.clear()
     // A skill chest still on the ground is dropped with the run (it carries no server claim).
     this.skillChests.clear()
+    // Feature 043 (FR-016): healing on the ground is not pulled in at the victory; it goes.
+    this.healPickups.clear()
     // Clears the active skill: tears down an open blink so timeScale returns to 1, and stops a Storm in flight
     // (feature 027; safe to call again, shutdown() destroys it).
     this.specialSkills.clear()
     this.victoryCollector.begin()
-    // The final boss's kill and gold reach the HUD at once (FR-032): update() stops ticking the
-    // throttled counters of the fight, and the collection may be over in a moment.
+    // The final boss's kill reaches the HUD at once (FR-032): update() stops ticking the throttled
+    // counters of the fight, and the collection may be over in a moment. Its gold (feature 037
+    // Revision 2) arrives with its coin pile in the collect frames, or in the collector's finish().
     this.broadcastRunCounters()
   }
 
@@ -1768,7 +2027,7 @@ export class RunScene extends Phaser.Scene {
    * reached 0: then the Died clip plays before the pause and the result screen waits
    * DEATH_SCREEN_DELAY_MS. A quit or a victory pauses on the next frame and shows the screen at once.
    */
-  private endRun(victory: boolean, died = false): void {
+  private endRun(outcome: RunEndOutcome, died = false): void {
     if (this.runEnded) return
     this.runEnded = true
     this.input$.setCapture(false)
@@ -1793,15 +2052,17 @@ export class RunScene extends Phaser.Scene {
     // Hero XP for the run (XP per stage minute survived, doubled on a win; the server applies the
     // replay factor). Only reported here:
     // the Vue gameplay sync applies it, together with the kill gold, on run:ended.
-    const heroXp = heroXpForRun(stageTimeMs, victory)
+    const heroXp = heroXpForRun(stageTimeMs, outcome === "victory")
 
     // Close the ground tooltip first: no tooltip event may follow `run:ended` (contract T4).
     this.groundTooltip?.close()
+    // The joystick goes off before the run is reported over (feature 033, contract C1).
+    phaserBridge.emit("run:joystick-enabled", { enabled: false })
     phaserBridge.emit("run:ended", {
       stageTimeMs,
       bossesKilled: this.stageDir.bossesKilled,
       kills: this.kills,
-      victory,
+      outcome,
       stageId: this.currentStageId,
       killGold: this.runGold,
       rewards: buildRunRewards(this.ledger, this.runGold, heroXp),
@@ -1819,11 +2080,15 @@ export class RunScene extends Phaser.Scene {
     this.specialSkills.clear()
     this.activeSkills.clear()
     this.skillChests.clear()
+    this.healPickups.clear()
 
     if (died) {
-      // The scene stays running for the Died clip; update() advances only the hero and pauses the
-      // scene when the clip has ended. The enemies hold their current frame meanwhile.
-      this.dyingRemainingMs = this.player.playDied()
+      // The scene stays running until the result screen (039 FR-013: at least DEATH_SCREEN_DELAY_MS
+      // when there is a Died clip); update() advances the hero, the effects and the scenery, and pauses
+      // the scene when the phase has ended. The hero holds the end pose and the enemies hold their
+      // current frame meanwhile. A death with no clip (0) pauses at once.
+      const clipMs = this.player.playDied()
+      this.dyingRemainingMs = clipMs > 0 ? Math.max(clipMs, DEATH_SCREEN_DELAY_MS) : 0
       this.anims.pauseAll()
       if (this.dyingRemainingMs > 0) return
     }
@@ -1834,6 +2099,7 @@ export class RunScene extends Phaser.Scene {
     this.lightning?.clear()
     this.hitSparks?.clear()
     this.swordSlashes?.clear()
+    this.volleyTrails?.clear()
 
     // Queue a scene pause for the next frame. No delayedCall — the queued
     // pause fires before any restart can process (they're also queued), so
@@ -1977,6 +2243,10 @@ export class RunScene extends Phaser.Scene {
   onPauseTransition(): void {
     this.groundTooltip?.close()
     this.resetAllInputs()
+    // The hook runs after the reason set changed: the joystick follows "unpaused" (feature 033).
+    if (!this.runEnded && !this.waitingForStart) {
+      phaserBridge.emit("run:joystick-enabled", { enabled: !this.pauseReasons.paused })
+    }
   }
 
   /**
@@ -1997,9 +2267,21 @@ export class RunScene extends Phaser.Scene {
   // ─── Bridge helpers ───────────────────────────────────────────────────────
 
   /**
+   * The lobby's loadout push (cmd:sync-loadout). It is applied only while the scene idles in the
+   * lobby: a run plays with its own loadout, so a push never changes or redraws a running hero
+   * (feature 038, FR-004).
+   */
+  private onLoadoutSync(loadout: HeroLoadout): void {
+    if (!this.waitingForStart) return
+    if (!this.currentResumeSnapshot) this.player.applyStats(loadout.stats)
+    this.applyRunEffects(loadout.effects)
+    this.player.updateAppearance({ inventory: loadout.inventory, equipped: loadout.equipped })
+  }
+
+  /**
    * Hands the loadout's effects to every system that acts on them: lifesteal and freeze, kill and
-   * chest gold, the special skill's cooldown. Called before the run starts and, while waiting for
-   * start, whenever Vue re-sends the loadout.
+   * chest gold, the special skill's cooldown. Called once in create() with the run's loadout and,
+   * while the scene idles in the lobby, whenever Vue re-sends the lobby's loadout.
    */
   private applyRunEffects(effects: RunEffects): void {
     this.hitEffects.setEffects(effects)
@@ -2009,11 +2291,60 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
+   * The staff's lightning beams and halos (feature 018). Feature 040 Revision 1 (research
+   * "plan-review round 2"): the Void Storm shadow pools, and with them the void textures, are built
+   * only on a Chain Lightning run; the run's card is found as for the director (the resume
+   * snapshot's weapon wins over the start weapon).
+   */
+  private createStaffLightning(): LightningEffectSystem {
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+    return new LightningEffectSystem(this, staffLightningPoolSizes(basicCardKey))
+  }
+
+  /**
+   * The sword's fire slashes (feature 023). Feature 040 Revision 2 (research R20 "Pools"): the
+   * Trinity Slash embers and ground shadows, and with them the inferno textures, are built only on a
+   * Cleave run; the run's card is found as for the director (the resume snapshot's weapon wins over
+   * the start weapon).
+   */
+  private createSwordSlashes(): SwordSlashSystem {
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+    return new SwordSlashSystem(this, swordSlashPoolSizes(basicCardKey))
+  }
+
+  /**
+   * The Hunter's Volley glow, trail and sparkles (feature 040 Revision 1, research "plan-review
+   * round 2": only the run that needs them): built, with their textures and pools, only on a
+   * Multishot run; any other run gets null and its context no volley trails. The run's card is
+   * found as for the director (the resume snapshot's weapon wins over the start weapon).
+   */
+  private createVolleyTrails(): VolleyTrailSystem | null {
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+    return basicCardKey === "multishot" ? new VolleyTrailSystem(this) : null
+  }
+
+  /**
    * Feature 028: builds the active skill system and the LevelUpDirector that drives it. The
    * system's cooldown factor is the director's cached Focus factor, read through `this.levelUpDir`
    * because the director is built second. The director gets the XP scale of this run's stage and
    * difficulty (T015), a gold callback for the Gold Purse fallback and a heal callback so the HP bar
    * follows a Recovery pick at once.
+   *
+   * Feature 040: it also gets the run's basic-attack card. The director is built before
+   * `restoreSavedHeroState` puts a resumed run's weapon back, so the snapshot's weapon wins over
+   * the start weapon here (plan review).
    */
   private createSkillProgression(streams: { combat: Rng; levelup: Rng }): void {
     this.activeSkills = new ActiveSkillSystem({
@@ -2047,6 +2378,12 @@ export class RunScene extends Phaser.Scene {
         }
       : undefined
 
+    const basicCardKey = runBasicCardKey(
+      this.player.heroId,
+      this.currentResumeSnapshot?.equippedWeapon?.weaponType ?? null,
+      this.currentWeaponInfo?.weaponType ?? null
+    )
+
     this.pauseReasons = this.createPauseReasons()
     this.levelUpDir = new LevelUpDirector(
       this,
@@ -2066,7 +2403,8 @@ export class RunScene extends Phaser.Scene {
       () => {
         this.saveHeartbeatSnapshot()
       },
-      this.pauseReasons
+      this.pauseReasons,
+      { basicCardKey }
     )
   }
 
@@ -2114,8 +2452,8 @@ export class RunScene extends Phaser.Scene {
   }
 
   /**
-   * Dev-only (T041): frame timings for the dev Performance overlay. The pool times its own passes, the
-   * scene times the Arcade physics step from the frame start to the end of the last step.
+   * Dev-only (T041): frame timings for the dev Performance overlay. The pool times its own passes,
+   * `stepPhysics` times the scene's physics step (feature 039) and `update` pushes the raw frame time.
    */
   private wireDevTimings(): void {
     const timings = new DevTimings()
@@ -2128,13 +2466,7 @@ export class RunScene extends Phaser.Scene {
       holdingEnemies: 0,
     }
     this.enemies.setDevTimings(timings)
-    const onFrameStart = (): void => timings.markFrameStart(performance.now())
-    const onPhysicsStep = (): void => timings.recordPhysicsStepEnd(performance.now())
-    this.events.on(Phaser.Scenes.Events.PRE_UPDATE, onFrameStart)
-    this.physics.world.on(Phaser.Physics.Arcade.Events.WORLD_STEP, onPhysicsStep)
     this.unsubs.push(() => {
-      this.events.off(Phaser.Scenes.Events.PRE_UPDATE, onFrameStart)
-      this.physics?.world?.off(Phaser.Physics.Arcade.Events.WORLD_STEP, onPhysicsStep)
       this.enemies?.setDevTimings(null)
       this.devTimings = null
     })
@@ -2167,8 +2499,19 @@ export class RunScene extends Phaser.Scene {
   // ─── State helpers ────────────────────────────────────────────────────────
 
   /**
-   * The hero data Vue pushed over the bridge. The fallback is only reachable when the engine
-   * boots without the Vue gameplay sync (some tests); the app installs the sync first.
+   * The loadout this boot plays with (feature 038, research R1): the run's own from cmd:start-run
+   * on a run boot, and the bridge cache only on the idle cold boot. A run boot without a loadout
+   * gets null, never the cache.
+   */
+  private runLoadout(): HeroLoadout | null {
+    if (this.shouldAutoStart) return this.currentLoadout
+    return this.readLoadout()
+  }
+
+  /**
+   * The lobby's hero data Vue pushed over the bridge, for the idle scene only. The fallback is only
+   * reachable when the engine boots without the Vue gameplay sync (some tests); the app installs
+   * the sync first.
    */
   private readLoadout(): HeroLoadout {
     const loadout = phaserBridge.getLoadout()
@@ -2181,6 +2524,47 @@ export class RunScene extends Phaser.Scene {
       equipped: {},
       effects: NO_RUN_EFFECTS,
     }
+  }
+
+  // ─── Healing pickups (feature 043) ────────────────────────────────────────
+
+  /**
+   * Builds the healing pickups with the stage's schedule. The placement avoids every obstacle of the
+   * stage (the active flag ignored), the props and the objects on the ground; a heal shows the HP
+   * event at once and a green number over the hero.
+   */
+  private createHealPickups(runSeed: string): HealPickupSystem {
+    const obstacles = this.stageLook?.obstacles ?? null
+    const overlapsObstacle = (x: number, y: number, radius: number): boolean => {
+      if (obstacles === null) return false
+      for (let index = 0; index < obstacles.count; index++) {
+        if (obstacleOverlapsCircle(obstacles, index, x, y, radius)) return true
+      }
+      return false
+    }
+    return new HealPickupSystem({
+      scene: this,
+      schedule: STAGES[this.stageNumber - 1].healSchedule,
+      runSeed,
+      worldMin: WORLD_MIN,
+      worldMax: WORLD_MAX,
+      propBoxes: this.stageLook?.propBoxes ?? new Float32Array(0),
+      overlapsObstacle,
+      collectObjects: (out) => {
+        let count = this.bossDir.writeChestPoints(out, 0)
+        count = this.skillChests.writeChestPoints(out, count)
+        count = this.gearDrops.writeDropPoints(out, count)
+        return this.killCoins.writePilePoints(out, count)
+      },
+      onHealed: (amount) => {
+        this.emitHpNow()
+        this.damageNumbers.spawnHeal(
+          this.player.container.x,
+          this.player.container.y - HEAL_NUMBER_LIFT_PX,
+          amount
+        )
+      },
+    })
   }
 
   // ─── Obstacles (feature 021) ──────────────────────────────────────────────
@@ -2196,9 +2580,11 @@ export class RunScene extends Phaser.Scene {
     const field = this.stageLook?.obstacles ?? null
     this.specialSkills.setObstacles(field)
     this.xpSystem.setObstacles(field)
+    this.killCoins.setObstacles(field)
     this.bossDir.setObstacles(field)
     this.gearDrops.setObstacles(field)
     this.skillChests.setObstacles(field)
+    this.healPickups.setObstacles(field)
     const onObstaclesReturned = (): void => this.pushLootOutOfObstacles()
     this.arena.setObstacleLink(this.stageLook?.arenaLink ?? null, onObstaclesReturned)
     if (field === null) return
@@ -2208,22 +2594,26 @@ export class RunScene extends Phaser.Scene {
       this.events.off(Phaser.Scenes.Events.POST_UPDATE, this.resolveObstaclesAfterStep, this)
       this.specialSkills?.setObstacles(null)
       this.xpSystem?.setObstacles(null)
+      this.killCoins?.setObstacles(null)
       this.bossDir?.setObstacles(null)
       this.gearDrops?.setObstacles(null)
       this.skillChests?.setObstacles(null)
+      this.healPickups?.setObstacles(null)
       this.arena?.setObstacleLink(null, onObstaclesReturned)
     })
   }
 
   /**
-   * The arena gave its obstacles back (its `onObstaclesReturned`): moves every alive gem, unopened
-   * chest and gear drop out of them, so no loot sits inside a rock.
+   * The arena gave its obstacles back (its `onObstaclesReturned`): moves every alive gem, kill coin
+   * pile, unopened chest and gear drop out of them, so no loot sits inside a rock.
    */
   private pushLootOutOfObstacles(): void {
     this.xpSystem.resolveObstacles()
+    this.killCoins.resolveObstacles()
     this.bossDir.resolveObstacles()
     this.gearDrops.resolveObstacles()
     this.skillChests.resolveObstacles()
+    this.healPickups.resolveObstacles()
   }
 
   /**
@@ -2307,23 +2697,30 @@ export class RunScene extends Phaser.Scene {
     this.stageDir?.stop()
     this.arena?.destroy()
 
+    // Restart or return to the lobby: the joystick stops steering (once per teardown, feature 033).
+    phaserBridge.emit("run:joystick-enabled", { enabled: false })
+
     // Destroy the input adapter (removes Phaser keyboard/pointer listeners).
     this.input$?.destroy()
 
     // Release every object pool — returns all active entities to the inactive
     // state so sprites are hidden and physics bodies are disabled.
     this.enemies?.releaseAll()
+    this.corpses?.clearAll()
     this.bolts?.clearAll()
     this.abilities?.clear()
     this.projectiles?.releaseAll()
     this.activeSkills?.clear()
     this.skillChests?.clear()
+    this.healPickups?.clear()
     this.xpSystem?.releaseAll()
+    this.killCoins?.releaseAll()
     this.bossDir?.releaseAll()
     this.gearDrops?.releaseAll()
     this.lightning?.clear()
     this.hitSparks?.clear()
     this.swordSlashes?.clear()
+    this.volleyTrails?.clear()
 
     // Dispose systems that hold bridge subscriptions of their own.
     this.levelUpDir?.destroy()

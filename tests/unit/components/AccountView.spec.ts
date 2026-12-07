@@ -15,9 +15,22 @@ vi.mock("@/api/admin", () => ({
   getAdminHistory: vi.fn(),
 }))
 
+// Feature 044 T014: "Replay tutorial" sends a tutorial action.
+const sendActionMock = vi.hoisted(() => vi.fn())
+vi.mock("@/api/player", () => ({ sendAction: sendActionMock, getPlayerState: vi.fn() }))
+vi.mock("@/api/client", () => ({
+  apiRequest: vi.fn(async () => ({ ok: false, error: { kind: "unreachable" } })),
+}))
+
 import * as adminApi from "@/api/admin"
 import { AccountView } from "@/components/meta/AccountView"
 import { resetAdmin, useAdmin } from "@/composables/useAdmin"
+import { applyServerState, clearState } from "@/composables/useGameState"
+import { useRunSession } from "@/composables/useRunSession"
+import { beginLobbyVisit, endLobbyVisit, useTutorial } from "@/composables/useTutorial"
+import { buildPlayerStateDto } from "../../helpers/playerStateFixture"
+import type { PlayerStateOverrides } from "../../helpers/playerStateFixture"
+import type { TutorialStep } from "@/types/tutorial"
 
 const GUEST_NOTICE =
   "Your progress is saved to your account. Until you add an email, it can only be used on this device."
@@ -57,6 +70,9 @@ afterEach(() => {
   mountedWrapper = null
 })
 
+// Feature 035 T013: the tests of the no-account "Accounts aren't available" and session-expired
+// notices, "Continue as guest" and the "Create account" form were removed: unreachable no-account
+// screen (feature 035, architecture 6.4).
 describe("AccountView without an account", () => {
   // Feature 007 T045 (contracts/client-state.md): there is always an account, so the old
   // "progress is stored only on this device" notice is gone.
@@ -69,20 +85,6 @@ describe("AccountView without an account", () => {
     expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
   })
 
-  it("adds 'Accounts aren't available in this version.' when no server is configured", () => {
-    authMock.available.value = false
-    const wrapper = mountView()
-
-    expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain("Accounts aren't available in this version.")
-  })
-
-  it("omits the availability text when a server is configured", () => {
-    const wrapper = mountView()
-
-    expect(wrapper.text()).not.toContain("Accounts aren't available in this version.")
-  })
-
   it("closes through account-close", async () => {
     const wrapper = mountView()
 
@@ -91,31 +93,32 @@ describe("AccountView without an account", () => {
     expect(authMock.closeAccountView).toHaveBeenCalledTimes(1)
   })
 
-  it("shows the session-expired notice only when the session ended by expiry", () => {
-    authMock.endedReason.value = "expired"
-    const expired = mountView()
-    expect(expired.get('[data-testid="account-ended-notice"]').text()).toBe(
-      "Your session expired. Sign in again."
-    )
-    expired.unmount()
+  // Feature 035 T013 (contract C7): the connection screen always covers this screen while the
+  // device has no account, so the no-account parts are gone in every no-account state.
+  it.each([
+    [true, null],
+    [true, "expired"],
+    [false, null],
+    [false, "expired"],
+  ] as const)(
+    "renders no guest, register, expired or unavailable part (available %s, ended reason %s)",
+    (available, endedReason) => {
+      authMock.status.value = "none"
+      authMock.available.value = available
+      authMock.endedReason.value = endedReason
+      const wrapper = mountView()
 
-    authMock.endedReason.value = null
-    const plain = mountView()
-    expect(plain.find('[data-testid="account-ended-notice"]').exists()).toBe(false)
-  })
-})
-
-describe("AccountView without an account, unavailable and expired", () => {
-  it("shows every notice together without a cloud claim beyond the no-account notice", () => {
-    authMock.available.value = false
-    authMock.endedReason.value = "expired"
-    const wrapper = mountView()
-
-    expect(wrapper.find('[data-testid="account-notice"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="account-ended-notice"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain("Accounts aren't available in this version.")
-    expect(wrapper.text()).not.toMatch(CLOUD_CLAIM_PATTERN)
-  })
+      expect(wrapper.find('[data-testid="account-guest"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="account-register"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="auth-submit"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="account-ended-notice"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain("Continue as guest")
+      expect(wrapper.text()).not.toContain("Create account")
+      expect(wrapper.text()).not.toContain("Your session expired. Sign in again.")
+      expect(wrapper.text()).not.toContain("Accounts aren't available in this version.")
+      expect(wrapper.get('[data-testid="account-status"]').text()).toBe("")
+    }
+  )
 })
 
 describe("AccountView with an unknown account", () => {
@@ -161,21 +164,8 @@ describe("AccountView with a known account", () => {
 })
 
 describe("AccountView guest actions", () => {
-  it("calls continueAsGuest from account-guest in the no-account state", async () => {
-    const wrapper = mountView()
-
-    await wrapper.get('[data-testid="account-guest"]').trigger("click")
-
-    expect(authMock.continueAsGuest).toHaveBeenCalledTimes(1)
-  })
-
-  it("disables account-guest while busy", () => {
-    authMock.busy.value = "guest"
-    const wrapper = mountView()
-
-    expect(wrapper.get('[data-testid="account-guest"]').attributes("disabled")).toBeDefined()
-  })
-
+  // Feature 035 T013: the account-guest click, busy and no-server tests were removed: unreachable
+  // no-account screen (feature 035, architecture 6.4).
   it("shows the mapped error text", () => {
     authMock.lastError.value = "unreachable"
     const wrapper = mountView()
@@ -191,13 +181,6 @@ describe("AccountView guest actions", () => {
     const wrapper = mountView()
 
     expect(wrapper.get('[data-testid="account-notice"]').text()).toBe(GUEST_NOTICE)
-    expect(wrapper.find('[data-testid="account-guest"]').exists()).toBe(false)
-  })
-
-  it("hides account-guest when no server is configured", () => {
-    authMock.available.value = false
-    const wrapper = mountView()
-
     expect(wrapper.find('[data-testid="account-guest"]').exists()).toBe(false)
   })
 
@@ -616,74 +599,8 @@ describe("AccountView sign-in entry", () => {
 })
 
 describe("AccountView register entry", () => {
-  const fillAndSubmit = async (wrapper: VueWrapper) => {
-    await wrapper.get('[data-testid="auth-email"]').setValue("Player@Mail.com")
-    await wrapper.get('[data-testid="auth-password"]').setValue("password1")
-    await wrapper.get('[data-testid="auth-submit"]').trigger("click")
-    await flushPromises()
-  }
-
-  it("opens the form in register mode from account-register in the no-account state", async () => {
-    const wrapper = mountView()
-
-    await wrapper.get('[data-testid="account-register"]').trigger("click")
-
-    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Create account")
-    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
-  })
-
-  it("submits through register with the raw values and closes the form on success", async () => {
-    const wrapper = mountView()
-    await wrapper.get('[data-testid="account-register"]').trigger("click")
-
-    await fillAndSubmit(wrapper)
-
-    expect(authMock.register).toHaveBeenCalledWith("Player@Mail.com", "password1")
-    expect(wrapper.find('[data-testid="auth-email"]').exists()).toBe(false)
-  })
-
-  it("keeps the form open and shows the taken text, with a way to sign in instead", async () => {
-    authMock.register.mockImplementation(async () => {
-      authMock.lastError.value = "EMAIL_TAKEN"
-      return false
-    })
-    const wrapper = mountView()
-    await wrapper.get('[data-testid="account-register"]').trigger("click")
-
-    await fillAndSubmit(wrapper)
-
-    expect(wrapper.findAll('[data-testid="auth-error"]')).toHaveLength(1)
-    expect(wrapper.get('[data-testid="auth-error"]').text()).toBe(
-      "That email already has an account."
-    )
-
-    await wrapper.get('[data-testid="auth-switch-signin"]').trigger("click")
-
-    expect(wrapper.get('[data-testid="auth-submit"]').text()).toBe("Sign in")
-    expect(wrapper.find('[data-testid="confirm-dialog"]').exists()).toBe(false)
-  })
-
-  it("does not leak a failed registration's error to the account screen after cancel", async () => {
-    authMock.register.mockImplementation(async () => {
-      authMock.lastError.value = "EMAIL_TAKEN"
-      return false
-    })
-    const wrapper = mountView()
-    await wrapper.get('[data-testid="account-register"]').trigger("click")
-    await fillAndSubmit(wrapper)
-
-    await wrapper.get('[data-testid="auth-cancel"]').trigger("click")
-
-    expect(wrapper.find('[data-testid="auth-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="account-register"]').exists()).toBe(true)
-  })
-
-  it("hides account-register when no server is configured", () => {
-    authMock.available.value = false
-
-    expect(mountView().find('[data-testid="account-register"]').exists()).toBe(false)
-  })
-
+  // Feature 035 T013: the register form's open, submit, taken, error-leak and no-server tests were
+  // removed: unreachable no-account screen (feature 035, architecture 6.4).
   it.each([
     ["guest", guestAccount],
     ["email", emailAccount],
@@ -767,9 +684,12 @@ describe("AccountView email verification", () => {
     expect(wrapper.text()).not.toContain("Verification email sent.")
   })
 
-  it("shows a rate-limited resend error after registering in the same view", async () => {
+  // Feature 035 T013: reached through "Add email" now; the register form it used was removed.
+  it("shows a rate-limited resend error after adding an email in the same view", async () => {
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
     const wrapper = mountView()
-    await wrapper.get('[data-testid="account-register"]').trigger("click")
+    await wrapper.get('[data-testid="account-upgrade"]').trigger("click")
     await wrapper.get('[data-testid="auth-email"]').setValue("Player@Mail.com")
     await wrapper.get('[data-testid="auth-password"]').setValue("password1")
     await wrapper.get('[data-testid="auth-submit"]').trigger("click")
@@ -1102,7 +1022,11 @@ describe("AccountView sign-out (US8)", () => {
     const actionIds = wrapper
       .findAll("button")
       .map((button) => button.attributes("data-testid") ?? "")
-      .filter((id) => id.startsWith("account-") && id !== "account-close")
+      // The replay button (feature 044) shows in a DEV build at every step and is not a sign-in action.
+      .filter(
+        (id) =>
+          id.startsWith("account-") && id !== "account-close" && id !== "account-replay-tutorial"
+      )
     expect([...actionIds].sort()).toEqual(["account-delete", "account-signin", "account-upgrade"])
   })
 
@@ -1129,7 +1053,8 @@ describe("AccountView sign-out (US8)", () => {
   })
 })
 
-const DELETE_MESSAGE = "Permanently delete your account? Progress on this device stays."
+const DELETE_MESSAGE =
+  "Permanently delete your account? All your progress is deleted and you start again as a new guest."
 
 describe("AccountView delete account (US9)", () => {
   const openDialog = async (wrapper: VueWrapper) => {
@@ -1378,5 +1303,182 @@ describe("AccountView admin entry", () => {
     expect(authMock.closeAccountView).toHaveBeenCalledTimes(1)
     expect(authMock.accountViewOpen.value).toBe(false)
     expect(useAdmin().adminViewOpen.value).toBe(true)
+  })
+})
+
+// Feature 044 T014 (research R13; contracts/tutorial-ui.md U7; FR-032, FR-033, FR-044)
+describe("AccountView replay tutorial", () => {
+  const REPLAY = '[data-testid="account-replay-tutorial"]'
+
+  const applyStep = (step: TutorialStep, overrides: PlayerStateOverrides = {}): void => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: step, ...overrides }))
+  }
+
+  beforeEach(() => {
+    sendActionMock.mockReset()
+    authMock.status.value = "guest"
+    authMock.account.value = guestAccount
+  })
+
+  afterEach(async () => {
+    clearState()
+    vi.unstubAllEnvs()
+    await flushPromises()
+  })
+
+  it("shows the button at finished", () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    expect(mountView().find(REPLAY).exists()).toBe(true)
+    expect(mountedWrapper?.get(REPLAY).text()).toBe("Replay tutorial")
+  })
+
+  it.each(["notStarted", "tourDone", "battleStarted"] as const)(
+    "hides the button at %s when not a DEV build",
+    (step) => {
+      vi.stubEnv("DEV", false)
+      applyStep(step)
+      expect(mountView().find(REPLAY).exists()).toBe(false)
+    }
+  )
+
+  it.each(["notStarted", "tourDone", "battleStarted", "finished"] as const)(
+    "shows the button at %s in a DEV build",
+    (step) => {
+      vi.stubEnv("DEV", true)
+      applyStep(step)
+      expect(mountView().find(REPLAY).exists()).toBe(true)
+    }
+  )
+
+  it("sends one restart; on success the account view closes, Battle shows and the tour starts", async () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    useRunSession().setActiveTab("character")
+    authMock.accountViewOpen.value = true
+    sendActionMock.mockResolvedValue({
+      ok: true,
+      data: {
+        state: buildPlayerStateDto({ tutorialStep: "notStarted" }),
+        result: { kind: "ok" },
+      },
+    })
+    const wrapper = mountView()
+
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+
+    expect(sendActionMock).toHaveBeenCalledTimes(1)
+    expect(sendActionMock.mock.calls[0][1]).toEqual({ type: "tutorial", event: "restart" })
+    expect(authMock.closeAccountView).toHaveBeenCalled()
+    expect(useRunSession().activeTab.value).toBe("battle")
+    expect(useTutorial().shown.value).toBe(true)
+    expect(useTutorial().line.value?.id).toBe("welcome-1")
+  })
+
+  it("keeps the screen open, shows the message and starts nothing when the request fails", async () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    sendActionMock.mockResolvedValue({
+      ok: false,
+      error: { kind: "api", status: 500, body: { code: "INTERNAL", message: "raw" } },
+    })
+    const wrapper = mountView()
+
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+
+    expect(authMock.closeAccountView).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="account-view"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="account-replay-notice"]').attributes("role")).toBe("alert")
+    expect(wrapper.get('[data-testid="account-replay-notice"]').text().length).toBeGreaterThan(0)
+    expect(useTutorial().phase.value).toBe("none")
+  })
+
+  it("is disabled while the request is on its way", async () => {
+    vi.stubEnv("DEV", false)
+    applyStep("finished")
+    let answer: (value: unknown) => void = () => undefined
+    sendActionMock.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    const wrapper = mountView()
+
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+    expect(wrapper.get(REPLAY).attributes("disabled")).toBeDefined()
+
+    // Let the request end, so the shared flag is clear for the next test.
+    answer({
+      ok: false,
+      error: { kind: "api", status: 500, body: { code: "INTERNAL", message: "raw" } },
+    })
+    await flushPromises()
+    expect(useTutorial().replaying.value).toBe(false)
+  })
+
+  // Revision 1, T028 (contracts/tutorial-ui.md U7a, FR-065): Replay makes the side tours due again.
+  it("clears the local tour state on success, so a tour finished on this device is due again", async () => {
+    vi.stubEnv("DEV", false)
+    const point = {
+      heroProgression: { warrior: { xp: 0, level: 2, passivePoints: 1, highestClearedStage: 0 } },
+      selectedHeroId: "warrior",
+    }
+    const refusal = {
+      ok: false,
+      error: { kind: "api", status: 500, body: { code: "INTERNAL", message: "raw" } },
+    }
+    sendActionMock.mockImplementation(async (_requestId: string, action: { event?: string }) =>
+      action.event === "restart"
+        ? {
+            ok: true,
+            data: {
+              state: buildPlayerStateDto({
+                ...point,
+                tutorialStep: "notStarted",
+                tutorialToursDone: [],
+              }),
+              result: { kind: "ok" },
+            },
+          }
+        : refusal
+    )
+    applyStep("finished", { ...point, tutorialToursDone: [] })
+    // A lobby visit opens the Skills tour; it is skipped and its save is refused: done locally only.
+    beginLobbyVisit()
+    await flushPromises()
+    expect(useTutorial().phase.value).toBe("skillsTour")
+    useTutorial().confirmSkip()
+    await flushPromises()
+    expect(useTutorial().pendingTourSaves.value).toEqual(["skills"])
+    endLobbyVisit()
+    beginLobbyVisit()
+    await flushPromises()
+    expect(useTutorial().phase.value).toBe("none")
+    endLobbyVisit()
+
+    const wrapper = mountView()
+    await wrapper.get(REPLAY).trigger("click")
+    await flushPromises()
+    expect(useTutorial().pendingTourSaves.value).toEqual([])
+    // The replayed first tutorial is skipped; at the next visit the Skills tour is due again.
+    useTutorial().confirmSkip()
+    await flushPromises()
+    beginLobbyVisit()
+    await flushPromises()
+
+    expect(useTutorial().phase.value).toBe("skillsTour")
+    endLobbyVisit()
+  })
+
+  it("is disabled while the lobby is view-only", () => {
+    expect(useTutorial().replaying.value).toBe(false)
+    vi.stubEnv("DEV", false)
+    applyStep("finished", {
+      activeRunRef: { runId: "run-1", sameDevice: false, lockedItemIds: [] },
+    })
+    expect(mountView().get(REPLAY).attributes("disabled")).toBeDefined()
   })
 })

@@ -10,6 +10,8 @@ import { toSkillCardId } from "@/types/ids"
 import type { SkillCard } from "@/types/skills"
 import { CHEST_EXIT_MS, PICK_ANIM_MS } from "@/components/game/levelUp/levelUpMotion"
 import { warmCardIconSheet } from "@/components/game/levelUp/cardIcon"
+import { useRunSession } from "@/composables/useRunSession"
+import type { BridgeEventMap } from "@/types/events"
 
 // Feature 030 (T009): the sheet warm-up is observed; the real icon helpers stay.
 vi.mock("@/components/game/levelUp/cardIcon", async (importOriginal) => ({
@@ -48,7 +50,10 @@ const offerCards = async () => {
       skillKind: "active",
     }
   })
-  phaserBridge.emit("run:levelup-offer", { cards, build: { actives: [], passives: [] } })
+  phaserBridge.emit("run:levelup-offer", {
+    cards,
+    build: { actives: [], passives: [], basicCardKey: null },
+  })
   await nextTick()
   return cards
 }
@@ -98,7 +103,8 @@ describe("LevelUpModal entrance delay", () => {
 describe("LevelUpModal skill chest mode", () => {
   const upgradeCard = (cardKey: string, level: number, isMega = false): SkillCard => {
     const definition = getSkillDefinitionByKey(cardKey)
-    if (!definition || definition.kind === "fallback") throw new Error(`${cardKey} is not a skill`)
+    if (!definition || definition.kind === "fallback" || definition.kind === "basic")
+      throw new Error(`${cardKey} is not a skill`)
     return {
       id: toSkillCardId(`${cardKey}-${level}`),
       cardKey,
@@ -125,7 +131,7 @@ describe("LevelUpModal skill chest mode", () => {
   const openChest = async () => {
     phaserBridge.emit("run:skill-chest-opened", {
       upgrades: UPGRADES,
-      build: { actives: [], passives: [] },
+      build: { actives: [], passives: [], basicCardKey: null },
     })
     await nextTick()
   }
@@ -201,6 +207,34 @@ describe("LevelUpModal skill chest mode", () => {
     expect(mountedWrapper.find('[data-testid="levelup-card-twin_fang"]').exists()).toBe(true)
   })
 
+  // Feature 036 (FR-007, FR-008): XP collected while the chest was open makes a level-up due, so
+  // the director sends the offer from inside the close command, synchronously.
+  it("an offer sent from inside the close command shows its cards after the flash", async () => {
+    vi.useFakeTimers()
+    mountedWrapper = mount(LevelUpModal)
+    const offered = [upgradeCard("shuriken", 1), upgradeCard("haste", 1)]
+    phaserBridge.on("cmd:close-skill-chest", () => {
+      phaserBridge.emit("run:levelup-offer", {
+        cards: offered,
+        build: { actives: [], passives: [], basicCardKey: null },
+      })
+    })
+    await openChest()
+    await mountedWrapper.get('[data-testid="skill-chest-continue"]').trigger("click")
+
+    vi.advanceTimersByTime(CHEST_EXIT_MS)
+    await nextTick()
+    expect(mountedWrapper.find('[data-testid="skill-chest-modal"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="levelup-modal"]').exists()).toBe(false)
+
+    vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
+    await nextTick()
+    expect(mountedWrapper.find('[data-testid="skill-chest-modal"]').exists()).toBe(false)
+    expect(mountedWrapper.find('[data-testid="levelup-modal"]').exists()).toBe(true)
+    expect(mountedWrapper.find('[data-testid="levelup-card-shuriken"]').exists()).toBe(true)
+    expect(mountedWrapper.find('[data-testid="levelup-card-haste"]').exists()).toBe(true)
+  })
+
   // Feature 030 T015 (FR-017, FR-018; data-model.md section 6)
   describe("chest pops and exit", () => {
     it("gives each chest card its look and a gained pip with the card's pop index", async () => {
@@ -211,7 +245,7 @@ describe("LevelUpModal skill chest mode", () => {
           upgradeCard("focus", 1),
           upgradeCard("fireball", 5, true),
         ],
-        build: { actives: [{ cardKey: "fireball", level: 5 }], passives: [] },
+        build: { actives: [{ cardKey: "fireball", level: 5 }], passives: [], basicCardKey: null },
       })
       await nextTick()
 
@@ -314,7 +348,9 @@ describe("LevelUpModal skill chest mode", () => {
 
     mountedWrapper = mount(LevelUpModal)
     // feature 030: run:started warms the icon sheet (research R3)
+    // feature 033: onRunOver listens to run:ended
     expect(subscribed.sort()).toEqual([
+      "run:ended",
       "run:levelup-offer",
       "run:skill-chest-opened",
       "run:started",
@@ -332,7 +368,8 @@ describe("LevelUpModal skill chest mode", () => {
 describe("LevelUpModal card data (feature 028)", () => {
   const skillCard = (cardKey: string, level: number, isMega = false): SkillCard => {
     const definition = getSkillDefinitionByKey(cardKey)
-    if (!definition || definition.kind === "fallback") throw new Error(`${cardKey} is not a skill`)
+    if (!definition || definition.kind === "fallback" || definition.kind === "basic")
+      throw new Error(`${cardKey} is not a skill`)
     return {
       id: toSkillCardId(`${cardKey}-${level}`),
       cardKey,
@@ -374,7 +411,10 @@ describe("LevelUpModal card data (feature 028)", () => {
     vi.useFakeTimers()
     const wrapper = mount(LevelUpModal)
     mountedWrapper = wrapper
-    phaserBridge.emit("run:levelup-offer", { cards, build: { actives: [], passives: [] } })
+    phaserBridge.emit("run:levelup-offer", {
+      cards,
+      build: { actives: [], passives: [], basicCardKey: null },
+    })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
     await nextTick()
     return wrapper
@@ -512,6 +552,7 @@ describe("LevelUpModal card data (feature 028)", () => {
       build: {
         actives: [{ cardKey: "fireball", level: 2 }],
         passives: [{ cardKey: "might", level: 1 }],
+        basicCardKey: null,
       },
     })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
@@ -534,7 +575,7 @@ describe("LevelUpModal card data (feature 028)", () => {
     mountedWrapper = wrapper
     phaserBridge.emit("run:skill-chest-opened", {
       upgrades: [skillCard("might", 2), skillCard("focus", 1), skillCard("fireball", 3)],
-      build: { actives: [{ cardKey: "fireball", level: 3 }], passives: [] },
+      build: { actives: [{ cardKey: "fireball", level: 3 }], passives: [], basicCardKey: null },
     })
     await nextTick()
 
@@ -577,6 +618,7 @@ describe("LevelUpModal card data (feature 028)", () => {
           { cardKey: "golden_ward", level: 2 },
           { cardKey: "swift_feet", level: 1 },
         ],
+        basicCardKey: null,
       },
     })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
@@ -616,6 +658,7 @@ describe("LevelUpModal card data (feature 028)", () => {
       build: {
         actives: [{ cardKey: "fireball", level: 1 }],
         passives: [{ cardKey: "might", level: 1 }],
+        basicCardKey: null,
       },
     })
     vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
@@ -628,6 +671,7 @@ describe("LevelUpModal card data (feature 028)", () => {
           { cardKey: "twin_fang", level: 1 },
         ],
         passives: [{ cardKey: "might", level: 2 }],
+        basicCardKey: null,
       },
     })
     await nextTick()
@@ -687,7 +731,7 @@ describe("LevelUpModal card data (feature 028)", () => {
 
       phaserBridge.emit("run:levelup-offer", {
         cards: [skillCard("twin_fang", 1), skillCard("haste", 1)],
-        build: { actives: [], passives: [] },
+        build: { actives: [], passives: [], basicCardKey: null },
       })
       vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
       await nextTick()
@@ -707,6 +751,41 @@ describe("LevelUpModal card data (feature 028)", () => {
       expect(selectSpy).toHaveBeenCalledWith({ cardKey: "twin_fang" })
     })
 
+    // Feature 036 (FR-008, US2 AS3): carried XP that fills the next level makes the director send
+    // the next offer from inside the pick command, synchronously.
+    it("a chained offer sent from inside the pick command shows its cards after the flash", async () => {
+      const wrapper = await openOffer(pickOffer())
+      const selectSpy = spyOnBridge("cmd:select-levelup-card")
+      phaserBridge.on("cmd:select-levelup-card", () => {
+        phaserBridge.emit("run:levelup-offer", {
+          cards: [skillCard("twin_fang", 1), skillCard("haste", 1)],
+          build: { actives: [{ cardKey: "fireball", level: 1 }], passives: [], basicCardKey: null },
+        })
+      })
+      await wrapper.get('[data-testid="levelup-card-fireball"]').trigger("click")
+
+      vi.advanceTimersByTime(PICK_ANIM_MS)
+      await nextTick()
+      expect(selectSpy).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(false)
+
+      vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
+      await nextTick()
+      expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="levelup-card-twin_fang"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="levelup-card-fireball"]').exists()).toBe(false)
+      expect(
+        wrapper.get('[data-testid="levelup-modal"]').attributes("data-picking")
+      ).toBeUndefined()
+
+      // The chained offer takes a pick of its own.
+      await wrapper.get('[data-testid="levelup-card-haste"]').trigger("click")
+      vi.advanceTimersByTime(PICK_ANIM_MS)
+      await nextTick()
+      expect(selectSpy).toHaveBeenCalledTimes(2)
+      expect(selectSpy).toHaveBeenLastCalledWith({ cardKey: "haste" })
+    })
+
     it("a chest opening during the pick cancels the pending emit", async () => {
       const wrapper = await openOffer(pickOffer())
       const selectSpy = spyOnBridge("cmd:select-levelup-card")
@@ -714,7 +793,7 @@ describe("LevelUpModal card data (feature 028)", () => {
 
       phaserBridge.emit("run:skill-chest-opened", {
         upgrades: [skillCard("fireball", 2)],
-        build: { actives: [], passives: [] },
+        build: { actives: [], passives: [], basicCardKey: null },
       })
       vi.advanceTimersByTime(PICK_ANIM_MS * 2)
       await nextTick()
@@ -798,5 +877,133 @@ describe("card row column size", () => {
     expect(columnsOf(1)).toBe(`repeat(1, ${column})`)
     expect(columnsOf(2)).toBe(`repeat(2, ${column})`)
     expect(columnsOf(3)).toBe(`repeat(3, ${column})`)
+  })
+})
+
+// Feature 033 (FR-009, research R5, contract C6): a run that ends closes the offer and the skill chest,
+// and a command still waiting on a timer is never sent into the next run.
+describe("LevelUpModal closes on run over (feature 033)", () => {
+  const RUN_ENDED: BridgeEventMap["run:ended"] = {
+    stageTimeMs: 1000,
+    bossesKilled: 0,
+    kills: 0,
+    rewards: { currency: {}, items: [], xp: 0 },
+    outcome: "death",
+    stageId: null,
+    killGold: 0,
+    deathAnimMs: 0,
+  }
+
+  const runOvers: Array<[string, () => void]> = [
+    ["run:ended", () => phaserBridge.emit("run:ended", RUN_ENDED)],
+    ["inRun going false", () => useRunSession().endRun()],
+  ]
+
+  const openShownOffer = async (): Promise<VueWrapper> => {
+    useRunSession().startRun()
+    vi.useFakeTimers()
+    mountedWrapper = mount(LevelUpModal)
+    await offerCards()
+    vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
+    await nextTick()
+    return mountedWrapper
+  }
+
+  afterEach(() => {
+    useRunSession().endRun()
+  })
+
+  it.each(runOvers)("an open offer closes on %s", async (_name, endTheRun) => {
+    const wrapper = await openShownOffer()
+    expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(true)
+
+    endTheRun()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(false)
+  })
+
+  it.each(runOvers)(
+    "an offer still in its entrance delay never shows after %s",
+    async (_name, endTheRun) => {
+      useRunSession().startRun()
+      vi.useFakeTimers()
+      const wrapper = mount(LevelUpModal)
+      mountedWrapper = wrapper
+      await offerCards()
+
+      endTheRun()
+      // The inRun watcher runs on the next flush; a timer is a later macrotask.
+      await nextTick()
+      vi.advanceTimersByTime(LEVEL_UP_FLASH_MS * 2)
+      await nextTick()
+
+      expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it.each(runOvers)(
+    "a pick mid-animation closes on %s and sends no command",
+    async (_name, endTheRun) => {
+      const wrapper = await openShownOffer()
+      const selectSpy = spyOnBridge("cmd:select-levelup-card")
+      await wrapper.get('[data-testid="levelup-card-fireball"]').trigger("click")
+      vi.advanceTimersByTime(PICK_ANIM_MS / 2)
+
+      endTheRun()
+      // The inRun watcher runs on the next flush; a timer is a later macrotask.
+      await nextTick()
+      vi.advanceTimersByTime(PICK_ANIM_MS * 2)
+      await nextTick()
+
+      expect(wrapper.find('[data-testid="levelup-modal"]').exists()).toBe(false)
+      expect(selectSpy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it.each(runOvers)(
+    "a chest mid-Continue closes on %s and sends no command",
+    async (_name, endTheRun) => {
+      useRunSession().startRun()
+      vi.useFakeTimers()
+      const wrapper = mount(LevelUpModal)
+      mountedWrapper = wrapper
+      const closeSpy = spyOnBridge("cmd:close-skill-chest")
+      const cards = await offerCards()
+      phaserBridge.emit("run:skill-chest-opened", {
+        upgrades: cards,
+        build: { actives: [], passives: [], basicCardKey: null },
+      })
+      await nextTick()
+      await wrapper.get('[data-testid="skill-chest-continue"]').trigger("click")
+      vi.advanceTimersByTime(CHEST_EXIT_MS / 2)
+
+      endTheRun()
+      // The inRun watcher runs on the next flush; a timer is a later macrotask.
+      await nextTick()
+      vi.advanceTimersByTime(CHEST_EXIT_MS * 2)
+      await nextTick()
+
+      expect(wrapper.find('[data-testid="skill-chest-modal"]').exists()).toBe(false)
+      expect(closeSpy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    }
+  )
+
+  it("the next run's offer shows normally after a run over", async () => {
+    const wrapper = await openShownOffer()
+    await wrapper.get('[data-testid="levelup-card-fireball"]').trigger("click")
+    useRunSession().endRun()
+    await nextTick()
+
+    useRunSession().startRun()
+    await offerCards()
+    vi.advanceTimersByTime(LEVEL_UP_FLASH_MS)
+    await nextTick()
+
+    const picking = wrapper.get('[data-testid="levelup-modal"]').attributes("data-picking")
+    expect(picking).toBeUndefined()
   })
 })

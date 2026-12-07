@@ -7,7 +7,9 @@ import type { CharacterStats, RunEffects } from "@/types/character"
 import type { HeroProgressionEntry, MidRunSnapshot } from "@/types/save"
 import { DEFAULT_STAGE_ID, DEFAULT_DIFFICULTY } from "@/types/save"
 import type { ActiveRunRefDto, PlayerStateDto } from "@/types/api"
-import type { Difficulty } from "@/types/stages"
+import type { BestStageTimes, Difficulty } from "@/types/stages"
+import type { TutorialStep, TutorialTour } from "@/types/tutorial"
+import { isTutorialStep, toursDoneFromDto, TUTORIAL_TOURS } from "@/data/tutorial.rules"
 import type { MaterialCounts, MaterialId } from "@/types/material"
 import { MATERIAL_IDS } from "@/data/materials.config"
 import { ITEM_CATALOG } from "@/data/items.catalog"
@@ -35,11 +37,17 @@ interface GameStateContainer {
   heroProgression: Record<string, HeroProgressionEntry>
   /** heroId → nodeId → rank (feature 014) */
   skillTree: Record<string, Record<string, number>>
-  /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
-  bestStageTimeMs: number
+  /** Best time per stage and difficulty in ms; `{}` = none (feature 035). */
+  bestStageTimes: BestStageTimes
   unlockedStages: StageId[]
+  /** Stages won on Normal; Hard opens on them (feature 042). */
+  normalWonStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
+  /** How far the new-player tutorial got (feature 044); "finished" until the server says. */
+  tutorialStep: TutorialStep
+  /** Side tours already done (Revision 1); both until the server says, so none shows before the first load. */
+  tutorialToursDone: TutorialTour[]
   /** The in-memory copy of the current run's snapshot (the client's own, not the server's). */
   activeRun: MidRunSnapshot | null
   /** The server's active run for this account, with whether this device started it. */
@@ -58,9 +66,9 @@ interface GameStateSnapshot {
   selectedHeroId: string
   heroProgression: Record<string, HeroProgressionEntry>
   skillTree: Record<string, Record<string, number>>
-  bestStageTimeMs: number
   stats: CharacterStats
   unlockedStages: StageId[]
+  normalWonStages: StageId[]
   selectedStage: StageId
   selectedDifficulty: Difficulty
   /** What the selected hero's item options do in a run (feature 011). */
@@ -86,10 +94,13 @@ const createBlankState = (): GameStateContainer => ({
   selectedHeroId: DEFAULT_HERO_ID,
   heroProgression: {},
   skillTree: {},
-  bestStageTimeMs: 0,
+  bestStageTimes: {},
   unlockedStages: [DEFAULT_STAGE_ID],
+  normalWonStages: [],
   selectedStage: DEFAULT_STAGE_ID,
   selectedDifficulty: DEFAULT_DIFFICULTY,
+  tutorialStep: "finished",
+  tutorialToursDone: [...TUTORIAL_TOURS],
   activeRun: null,
   activeRunRef: null,
   hasProgress: false,
@@ -119,8 +130,9 @@ export const getStateEpoch = (): number => stateEpoch
 const clearHandlers = new Set<() => void>()
 
 /**
- * For usePlayerActions only. Calls `handler` whenever the state is cleared, so a caller that
- * tracks requests in flight can forget them: their answers will be dropped anyway. The handlers
+ * For usePlayerActions and useStageManager. Calls `handler` whenever the state is cleared, so a
+ * caller that tracks requests in flight can forget them: their answers will be dropped anyway
+ * (or, for useStageManager, forget the stage shown in the carousel). The handlers
  * live for the whole app (module-level registrations), so there is no way to remove one.
  */
 export const onStateCleared = (handler: () => void): void => {
@@ -145,7 +157,6 @@ const toSnapshot = (): GameStateSnapshot => {
     selectedHeroId: state.selectedHeroId,
     heroProgression: { ...state.heroProgression },
     skillTree: { ...state.skillTree },
-    bestStageTimeMs: state.bestStageTimeMs,
     stats: computeCharacterStats({
       inventory,
       equipped,
@@ -157,6 +168,7 @@ const toSnapshot = (): GameStateSnapshot => {
       ),
     }),
     unlockedStages: [...state.unlockedStages],
+    normalWonStages: [...state.normalWonStages],
     selectedStage: state.selectedStage,
     selectedDifficulty: state.selectedDifficulty,
     effects: computeRunEffects(computeItemOptionTotals(inventory, equipped)),
@@ -318,8 +330,19 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
     // Idempotent: a repeat of the same state touches nothing (Reactivity Hygiene).
     if (state.materials[material] !== count) state.materials[material] = count
   }
-  state.bestStageTimeMs = dto.bestStageTimeMs
   state.hasProgress = dto.hasProgress
+  // A missing or unknown step (an older server) reads as finished: no tutorial (feature 044).
+  const tutorialStep = isTutorialStep(dto.tutorialStep) ? dto.tutorialStep : "finished"
+  if (state.tutorialStep !== tutorialStep) state.tutorialStep = tutorialStep
+  // Revision 1: a missing or malformed list reads as every tour done; an equal list is not rewritten.
+  const toursDone = toursDoneFromDto(dto.tutorialToursDone)
+  const currentTours = state.tutorialToursDone
+  if (
+    currentTours.length !== toursDone.length ||
+    currentTours.some((tour, index) => tour !== toursDone[index])
+  ) {
+    state.tutorialToursDone = toursDone
+  }
 
   serverSelections = {
     hero: dto.selectedHeroId,
@@ -331,8 +354,11 @@ export const applyServerState = (dto: PlayerStateDto): boolean => {
   }
 
   replaceArrayIfChanged(state.unlockedStages, dto.unlockedStages)
+  // `?? []`: a client deployed before the server has no such field yet (feature 042).
+  replaceArrayIfChanged(state.normalWonStages, dto.normalWonStages ?? [])
   reconcileRecord(state.heroProgression, dto.heroProgression)
   reconcileRecord(state.skillTree, dto.skillTree)
+  reconcileRecord(state.bestStageTimes, dto.bestStageTimes)
   reconcileInventory(dto.inventory)
   serverEquipment = structuredClone(dto.heroEquipment)
   writeEquipmentChanges(dto.heroEquipment)

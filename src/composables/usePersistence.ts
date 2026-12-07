@@ -8,6 +8,9 @@ import { assertValidRngState } from "@/data/rng"
 import { BOSS_COUNT, STAGE_LENGTH_MS, getStageById } from "@/data/stages.config"
 import { OPTIONAL_RUN_STREAM_NAMES, REQUIRED_RUN_STREAM_NAMES } from "@/data/runRandom"
 import type { EndRunRequest, RunClaim, RunEndOutcome } from "@/types/api"
+import { STAT_KEYS } from "@/types/character"
+import type { RunEffects } from "@/types/character"
+import type { HeroLoadout } from "@/types/events"
 import type { ActiveRunRecordV1, EnemySnapshot, MidRunSnapshot, SnapshotPhase } from "@/types/save"
 
 const AUTH_KEY = "gem-survivor.auth.v1"
@@ -15,10 +18,25 @@ const TOKENS_KEY = "gem-survivor.tokens.v1"
 const PENDING_LOGOUT_KEY = "gem-survivor.pending-logout.v1"
 const DEVICE_KEY = "gem-survivor.device.v1"
 const ACTIVE_RUN_KEY = "gem-survivor.active-run.v1"
+/**
+ * DEV-only device switch (feature 044): "1" keeps the new-player tutorial off. The E2E suite seeds
+ * it (`cypress/support/server.ts` repeats the key, as Cypress cannot import this file).
+ */
+export const DEV_TUTORIAL_OFF_KEY = "gem-survivor.dev.tutorial-off"
 // Left by versions before feature 007. The save is never parsed or sent anywhere (FR-027): its
 // presence only triggers the fresh-start notice. Nothing reads the hero key anymore.
 const LEGACY_SAVE_KEY = "gem-survivor.save.v1"
 const LEGACY_HERO_KEY = "gem-survivor.hero"
+
+/** True in a DEV build when the device switch is set; always false in production. */
+export const isDevTutorialOff = (): boolean => {
+  if (!import.meta.env.DEV) return false
+  try {
+    return window.localStorage.getItem(DEV_TUTORIAL_OFF_KEY) === "1"
+  } catch {
+    return false
+  }
+}
 
 const hasLocalStorage = (): boolean => {
   try {
@@ -250,16 +268,21 @@ const isSnapshotPhase = (value: unknown): value is SnapshotPhase => {
   )
 }
 
-const isRunClaim = (value: unknown): value is RunClaim =>
-  isRecord(value) &&
-  (value.kind === "gear" ||
-    value.kind === "chest" ||
-    value.kind === "miniChest" ||
-    value.kind === "stone" ||
-    value.kind === "purity" ||
-    value.kind === "scroll") &&
-  isNonNegativeInteger(value.index) &&
-  isNonNegativeInteger(value.stageTimeMs)
+/** A chest claim names its piece (an integer >= 0, feature 037); no other claim has one. */
+const isRunClaim = (value: unknown): value is RunClaim => {
+  if (!isRecord(value)) return false
+  const isChest = value.kind === "chest" || value.kind === "miniChest"
+  return (
+    (isChest ||
+      value.kind === "gear" ||
+      value.kind === "stone" ||
+      value.kind === "purity" ||
+      value.kind === "scroll") &&
+    isNonNegativeInteger(value.index) &&
+    isNonNegativeInteger(value.stageTimeMs) &&
+    (isChest ? isNonNegativeInteger(value.piece) : value.piece === undefined)
+  )
+}
 
 const isRunEndOutcome = (value: unknown): value is RunEndOutcome =>
   value === "victory" || value === "death" || value === "surrender"
@@ -340,6 +363,39 @@ const readMaterialFactor = (value: unknown): number =>
     ? value
     : 1
 
+// A Record over every RunEffects key: the compiler rejects a missing or extra key.
+const RUN_EFFECT_KEY_TABLE: Record<keyof RunEffects, true> = {
+  lifesteal: true,
+  freezeChance: true,
+  goldBonus: true,
+  skillCooldownReduction: true,
+}
+
+const RUN_EFFECT_KEYS = Object.keys(RUN_EFFECT_KEY_TABLE) as (keyof RunEffects)[]
+
+/**
+ * True when the value has the shape the run needs from a loadout (feature 038): used on the start
+ * answer and on the stored record. Item contents beyond the id are not checked.
+ */
+export const isHeroLoadout = (value: unknown): value is HeroLoadout => {
+  if (!isRecord(value)) return false
+  const { heroId, stats, inventory, equipped, effects } = value
+  return (
+    isNonEmptyString(heroId) &&
+    isRecord(stats) &&
+    STAT_KEYS.every((key) => isFiniteNumber(stats[key])) &&
+    Array.isArray(inventory) &&
+    inventory.every((item) => isRecord(item) && typeof item.id === "string") &&
+    isRecord(equipped) &&
+    Object.values(equipped).every((id) => typeof id === "string") &&
+    isRecord(effects) &&
+    RUN_EFFECT_KEYS.every((key) => isFiniteNumber(effects[key]))
+  )
+}
+
+const readXpFactor = (value: unknown): number | undefined =>
+  isFiniteNumber(value) && value > 0 && value <= 1 ? value : undefined
+
 /** The record if it is valid, otherwise null (the caller then deletes it and resumes nothing). */
 export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | null => {
   if (!isRecord(value) || value.version !== 1) return null
@@ -361,6 +417,7 @@ export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | nu
   if (!Array.isArray(pendingClaims) || !pendingClaims.every(isRunClaim)) return null
   if (!Array.isArray(confirmedClaimKeys) || !confirmedClaimKeys.every(isNonEmptyString)) return null
   if (pendingEnd !== null && !isEndRunRequest(pendingEnd)) return null
+  const xpFactor = readXpFactor(value.xpFactor)
   return {
     version: 1,
     accountId,
@@ -368,6 +425,9 @@ export const normalizeActiveRunRecord = (value: unknown): ActiveRunRecordV1 | nu
     seed,
     // Added by feature 012: an older record, or a damaged value, reads 1.
     materialFactor: readMaterialFactor(value.materialFactor),
+    // Added by feature 038: a malformed field is dropped, never the record (pending claims live here).
+    ...(isHeroLoadout(value.loadout) ? { loadout: value.loadout } : {}),
+    ...(xpFactor !== undefined ? { xpFactor } : {}),
     status,
     snapshot,
     pendingClaims,

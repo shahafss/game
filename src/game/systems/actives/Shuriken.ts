@@ -58,7 +58,6 @@ export class Shuriken implements ActiveSkill {
     dirY: 0,
     speed: 0,
     damage: 0,
-    crit: false,
     rangeMs: SHURIKEN_THROW_RANGE_MS,
     look: "shuriken",
     mode: "ricochet",
@@ -77,7 +76,6 @@ export class Shuriken implements ActiveSkill {
     dirY: 0,
     speed: SHURIKEN_LEVELS[MAX_LEVEL - 1].speed,
     damage: 0,
-    crit: false,
     rangeMs: STORM_STAR_SPLIT.rangeMs,
     look: "shurikenMega",
     mode: "ricochet",
@@ -148,13 +146,25 @@ export class Shuriken implements ActiveSkill {
     return true
   }
 
+  /** The play time gathered toward the next cast (saved by a run save, feature 038). */
+  get cooldownProgressMs(): number {
+    return this.cooldown.progressMs
+  }
+
+  restoreCooldownProgress(progressMs: number): void {
+    this.cooldown.restore(progressMs)
+  }
+
   clear(): void {
     this.cooldown.reset()
     this.queuedSplits = 0
     this.splitExcluded.fill(null)
   }
 
-  /** Redirects the projectile to the nearest unhit target in range. False when there is none. */
+  /**
+   * Redirects the projectile to the nearest unhit target in range and inside the camera's visible
+   * view (feature 043, FR-019: a bounce is a new choice). False when there is none.
+   */
   private turnToNextTarget(projectile: Projectile): boolean {
     const rangePx = this.config.bounceRangePx
     const sprite = projectile.sprite
@@ -163,7 +173,8 @@ export class Shuriken implements ActiveSkill {
       this.context.enemies.all,
       this.context.bosses.allBosses,
       rangePx * rangePx,
-      projectile.hitSprites
+      projectile.hitSprites,
+      this.context.scene.cameras.main.worldView
     )
     if (next === null) return false
     const dx = next.sprite.x - sprite.x

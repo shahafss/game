@@ -29,7 +29,8 @@ const ENEMY_RADIUS = CROWD_RADIUS_PX
 const ELITE_RADIUS_MULTIPLIER = ELITE_CROWD_RADIUS_MULTIPLIER
 const ORC_FRAME_SIZE = 480
 const ORC_SCALE = ENEMY_SIZE / ORC_FRAME_SIZE
-const HIT_FLASH_TINT = 0xff4030
+/** The red tint of a hit; the corpse pool shows it for the flash left at a kill (feature 034). */
+export const HIT_FLASH_TINT = 0xff4030
 
 // Physics circle expressed in pre-scale (480 px frame) coordinates.
 // World radius = PHYSICS_RADIUS * ORC_SCALE ≈ 18 px.
@@ -115,7 +116,12 @@ export interface EnemySpawnOptions {
 export class Enemy implements Poolable {
   readonly sprite: Phaser.Physics.Arcade.Sprite
   alive = false
-  isDying = false
+  /**
+   * Feature 040 Revision 3 (research R23 "Spawn count"): how many times this pooled enemy was
+   * spawned; `spawn()` adds 1, nothing else changes it. A locked volley arrow stores it with the
+   * enemy and lets go when it changes, so it never chases the slot's next enemy.
+   */
+  spawnCount = 0
   /**
    * Feature 021 (research R4): where the last obstacle pass left this enemy (the spawn position
    * until the first pass). `EnemyPool.resolveObstacles` resolves the move from here to the sprite.
@@ -202,6 +208,12 @@ export class Enemy implements Poolable {
   hasDealtDamageThisCycle = false
 
   private hitFlashTimer = 0
+
+  /** Hit flash time left in ms (0 when none); the corpse pool copies it at a kill (feature 034). */
+  get hitFlashRemainingMs(): number {
+    return Math.max(0, this.hitFlashTimer)
+  }
+
   // Game milliseconds of freeze left; advanced in update() with the game's delta, like
   // hitFlashTimer, so it holds while the game is paused.
   private freezeRemainingMs = 0
@@ -219,7 +231,6 @@ export class Enemy implements Poolable {
   private bomberFlashOn = false
   private bomberFlashClockMs = 0
   private currentAnimKey: string | null = null
-  private deathCleanup: (() => void) | null = null
 
   // Direction the orc was facing when it entered the attack state (normalized).
   // Frozen for the entire animation cycle so the axe zone doesn't drift.
@@ -308,9 +319,9 @@ export class Enemy implements Poolable {
   }
 
   spawn(opts: EnemySpawnOptions): void {
+    this.spawnCount++
     this.isHolding = false
     this.alive = true
-    this.isDying = false
     this.archetypeId = opts.archetypeId
     this.traits = ENEMY_TRAITS[opts.archetypeId]
     this.lookScale = this.traits.look.scale
@@ -588,36 +599,38 @@ export class Enemy implements Poolable {
     if (this.hitFlashTimer <= 0) this.sprite.setTint(ICY_TINT)
   }
 
-  die(onComplete: () => void): void {
+  /**
+   * Feature 034 (research R1; contract C3): ends the enemy's gameplay at the kill and hides it, so
+   * its slot is free at once. The death clip plays on a corpse (`CorpsePool.spawnFrom`, called
+   * first), so there is no clip, callback or listener here. No `reset()` either: the reward fields
+   * and the position stay as they were at the kill until `spawn()` takes the slot again.
+   */
+  die(): void {
     this.isHolding = false
     this.clearFreeze()
     this.clearKnockback()
     this.alive = false
-    this.isDying = true
     this.attackDamageActive = false
     this.isInAttackState = false
+    this.pendingReAim = false
+    this.hasDealtDamageThisCycle = false
     this.giveShieldArc()
 
-    const body = this.sprite.body as Phaser.Physics.Arcade.Body | undefined
+    const sprite = this.sprite
+    const body = sprite.body as Phaser.Physics.Arcade.Body | undefined
     if (body) {
       body.enable = false
       body.setVelocity(0, 0)
     }
 
-    this.currentAnimKey = ORC_TEXTURES.death
-    this.sprite.play(ORC_TEXTURES.death)
-
-    const handler = (anim: Phaser.Animations.Animation) => {
-      if (anim.key !== ORC_TEXTURES.death) return
-      this.deathCleanup = null
-      onComplete()
-    }
-    this.deathCleanup = () => this.sprite.off("animationcomplete", handler)
-    this.sprite.once("animationcomplete", handler)
+    this.currentAnimKey = null
+    if (sprite.anims?.isPlaying) sprite.anims.stop()
+    sprite.setActive(false)
+    sprite.setVisible(false)
   }
 
   update(deltaMs: number): void {
-    if (!this.alive && !this.isDying) return
+    if (!this.alive) return
     if (this.chargeRemainingMs > 0)
       this.chargeRemainingMs = Math.max(0, this.chargeRemainingMs - deltaMs)
     if (this.knockbackRemainingMs > 0) {
@@ -640,13 +653,11 @@ export class Enemy implements Poolable {
       this.hitFlashTimer -= deltaMs
       if (this.hitFlashTimer <= 0) this.restoreTint()
     }
-    if (this.alive) {
-      this.updateBomberFlash(deltaMs)
-      const arc = this.shieldArc
-      if (arc !== null) {
-        arc.setPosition(this.sprite.x, this.sprite.y)
-        arc.setRotation(this.shieldFacingRad)
-      }
+    this.updateBomberFlash(deltaMs)
+    const arc = this.shieldArc
+    if (arc !== null) {
+      arc.setPosition(this.sprite.x, this.sprite.y)
+      arc.setRotation(this.shieldFacingRad)
     }
   }
 
@@ -655,7 +666,6 @@ export class Enemy implements Poolable {
     this.clearFreeze()
     this.clearKnockback()
     this.alive = false
-    this.isDying = false
     this.archetypeId = "grunt"
     this.attackDamageActive = false
     this.hasDealtDamageThisCycle = false
@@ -665,8 +675,6 @@ export class Enemy implements Poolable {
     this.attackDirX = 0
     this.attackDirY = 1
     this.lastDir = "front"
-    this.deathCleanup?.()
-    this.deathCleanup = null
     this.currentAnimKey = null
 
     const sprite = this.sprite

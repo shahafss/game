@@ -30,9 +30,9 @@ export const formatPassiveEffect = (effect: StatBlock): string => {
   if (effect.hp) parts.push(`+${trimNumber(effect.hp)} HP`)
   if (effect.def) parts.push(`+${trimNumber(effect.def)} DEF`)
   if (effect.moveSpeed) parts.push(`+${trimNumber(effect.moveSpeed)} Speed`)
-  if (effect.attackSpeed) parts.push(`+${trimNumber(effect.attackSpeed)}× Atk Spd`)
+  if (effect.attackSpeed) parts.push(`+${trimNumber(effect.attackSpeed * 100)}% Atk Spd`)
   if (effect.critChance) parts.push(`+${trimNumber(effect.critChance * 100)}% Crit`)
-  if (effect.critDmg) parts.push(`+${trimNumber(effect.critDmg)}× Crit Dmg`)
+  if (effect.critDmg) parts.push(`+${trimNumber(effect.critDmg * 100)}% Crit Dmg`)
   if (effect.pickupRadius) parts.push(`+${trimNumber(effect.pickupRadius)} Pickup`)
   return parts.join("  ·  ")
 }
@@ -196,7 +196,7 @@ export const SkillTreeView = defineComponent({
                 This hero gains 1 point per level. Spend it on ranks; a fork choice is final.
               </p>
             </div>
-            <div class={pointsBadgeStyle}>
+            <div class={pointsBadgeStyle} data-tutorial-target="skillsPoints">
               <span class={pointsIconStyle}>✦</span>
               <div>
                 <div class={pointsValueStyle} data-testid="hero-passive-points">
@@ -213,6 +213,7 @@ export const SkillTreeView = defineComponent({
               class={canvasStyle}
               style={{ width: `${svgW}px`, height: `${svgH}px` }}
               data-testid="skill-tree-canvas"
+              data-tutorial-target="skillsTree"
             >
               {/* SVG connector lines (rendered below nodes) */}
               <svg

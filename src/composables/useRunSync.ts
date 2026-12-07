@@ -1,4 +1,4 @@
-import { nextTick, readonly, ref, watch } from "vue"
+import { readonly, ref, watch } from "vue"
 import {
   abandonRun,
   claimLoot,
@@ -23,8 +23,10 @@ import { useAuth } from "@/composables/useAuth"
 import { useConnection } from "@/composables/useConnection"
 import { useDevTools } from "@/composables/useDevTools"
 import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
+import { lobbyLoadout } from "@/composables/useGameplaySync"
 import {
   clearActiveRunRecord,
+  isHeroLoadout,
   loadActiveRunRecord,
   saveActiveRunRecord,
 } from "@/composables/usePersistence"
@@ -83,7 +85,6 @@ export interface RunSyncResult {
   /** Increments per run end so equal consecutive results still notify watchers. */
   seq: number
   phase: "saving" | "saved" | "unavailable"
-  victory: boolean
   /** Kills of the run from `run:ended` (display only; the server does not take them). */
   kills: number
   /**
@@ -182,7 +183,14 @@ let sessionEndedAccountId: string | null = null
 
 // ─── The record ──────────────────────────────────────────────────────────────
 
-export const claimKey = (claim: RunClaim): string => `${claim.kind}:${claim.index}`
+/**
+ * A claim's key: `kind:index`, or `kind:index:piece` for a chest piece (feature 037), so two
+ * pieces of one chest are two claims and a piece is never merged twice.
+ */
+export const claimKey = (claim: RunClaim): string =>
+  claim.kind === "chest" || claim.kind === "miniChest"
+    ? `${claim.kind}:${claim.index}:${claim.piece}`
+    : `${claim.kind}:${claim.index}`
 
 const currentAccountId = (): string | null => useAuth().account.value?.id ?? null
 
@@ -649,8 +657,9 @@ const finishEndDelivered = (result: RunResultDto, request: EndRunRequest): void 
   clearActiveRun()
   clearEndWindow()
   const showing = lastRunResult.value
-  // The resume dialog's Surrender shows no result screen (it never did).
-  if (request.outcome !== "surrender" && showing?.phase === "saving") {
+  // Every outcome publishes its result, a pause-menu surrender too (feature 033, research R1).
+  // The resume dialog's Surrender never has a result in its saving phase, so it shows no screen.
+  if (showing?.phase === "saving" && !surrenderWaiting) {
     lastRunResult.value = { ...showing, phase: "saved", result }
     return
   }
@@ -759,7 +768,7 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
   liveRun = null
   const pendingEnd: EndRunRequest = {
     requestId: randomUuid(),
-    outcome: event.victory ? "victory" : "death",
+    outcome: event.outcome,
     stageTimeMs: event.stageTimeMs,
     bossesKilled: event.bossesKilled,
     killGold: event.killGold,
@@ -772,7 +781,6 @@ const handleRunEnded = (event: BridgeEventMap["run:ended"]): void => {
   lastRunResult.value = {
     seq: (lastRunResult.value?.seq ?? 0) + 1,
     phase: "saving",
-    victory: event.victory,
     kills: event.kills,
     revealDelayMs: event.deathAnimMs,
     result: null,
@@ -1008,7 +1016,10 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       return startFailure(isNetworkFailure(error) ? "connection" : "refused", failureMessage(error))
     }
 
-    const { runId, seed, state, materialFactor } = result.data
+    const { runId, seed, state, materialFactor, loadout, xpFactor } = result.data
+    // Feature 038 (research R3): a new run plays only with the server's loadout, never the lobby's.
+    // The server run stays active; the next Start meets RUN_ACTIVE on this device.
+    if (!isHeroLoadout(loadout)) return startFailure("refused", GENERIC_MESSAGE)
     applyServerState(state)
     setRecord({
       version: 1,
@@ -1016,6 +1027,9 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
       runId,
       seed,
       materialFactor,
+      // Feature 038 (FR-002): kept until the record is deleted; a resume plays with this loadout.
+      loadout,
+      xpFactor,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -1027,17 +1041,14 @@ const startRunOnServer = async (options: StartRunOptions = {}): Promise<StartRun
     clearActiveRun()
     beginLiveRun({ stageId, difficulty })
 
-    // Today `await persist()` already lets the loadout watcher flush; this tick keeps
-    // cmd:sync-loadout ahead of cmd:start-run (PhaserBridge.getLoadout()) even if that await moves.
-    await nextTick()
-    const snapshot = game.snapshot()
     useRunSession().startRun()
     phaserBridge.emit("cmd:start-run", {
       stageId,
       difficulty,
       seed,
       materialFactor,
-      equippedWeapon: resolveEquippedWeapon(snapshot.inventory, snapshot.equipped),
+      equippedWeapon: resolveEquippedWeapon(loadout.inventory, loadout.equipped),
+      loadout,
     })
     return { ok: true, runId, seed }
   } finally {
@@ -1085,7 +1096,9 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
   beginLiveRun({ stageId: snapshot.stageId, difficulty: snapshot.difficulty })
   // Claims of the resumed record go out again; confirmed ones are never merged twice.
   pumpClaims()
-  const gameSnapshot = useGameState().snapshot()
+  // Feature 038 (FR-006, FR-007): the loadout saved with the run, even when an item of it is no
+  // longer in the account. Only a record saved before 038 has none: it plays the lobby's copy.
+  const loadout = resumed.loadout ?? lobbyLoadout(useGameState().snapshot())
   useRunSession().startRun()
   phaserBridge.emit("cmd:start-run", {
     stageId: snapshot.stageId,
@@ -1094,8 +1107,8 @@ export const resumeRun = async (): Promise<ResumeOutcome> => {
     materialFactor,
     resumeSnapshot: snapshot,
     equippedWeapon:
-      snapshot.equippedWeapon ??
-      resolveEquippedWeapon(gameSnapshot.inventory, gameSnapshot.equipped),
+      snapshot.equippedWeapon ?? resolveEquippedWeapon(loadout.inventory, loadout.equipped),
+    loadout,
   })
   return { ok: true }
 }
@@ -1190,6 +1203,8 @@ export const abandonForAccountSwitch = async (): Promise<void> => {
   // A run paused for an ended session has no session left to send with.
   const pausedForEndedSession = sessionEndedAccountId !== null
   sessionEndedAccountId = null
+  // A live run is playing in the scene: the switch ends it too (feature 033, research R5).
+  const hadLiveRun = liveRun !== null
   liveRun = null
   // The recovery loop must not wait for its next wake-up to notice the switch.
   recoveryId += 1
@@ -1231,6 +1246,9 @@ export const abandonForAccountSwitch = async (): Promise<void> => {
       clearActiveRun()
       notifyClaimWaiters()
     }
+    // Not when a newer run started meanwhile (it owns `liveRun` now). It sits in the `finally`
+    // because the `try` has early returns.
+    if (hadLiveRun && liveRun === null) returnToLobby()
   }
 }
 

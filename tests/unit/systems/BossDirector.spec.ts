@@ -1,10 +1,11 @@
 import { beforeAll, describe, it, expect, vi } from "vitest"
 import type { Item } from "@/types/item"
-import type { GearDropIdentity } from "@/types/save"
+import type { ChestKind, GearDropIdentity, LootReport } from "@/types/save"
 import type { BossDirector as BossDirectorType } from "@/game/systems/BossDirector"
+import type { ChestPieceContent } from "@/game/util/chestPieceContent"
 import type * as LootRules from "@/data/loot.rules"
-import { chestItems, chestMaterials, rollMiniChestLoot } from "@/data/loot.rules"
-import type { ChestDrop, ChestRoll, ItemRoll } from "@/data/loot.rules"
+import { chestMaterials, rollMiniChestLoot } from "@/data/loot.rules"
+import type { ChestDrop, ChestPiece, ChestRoll, ItemRoll } from "@/data/loot.rules"
 import type { MaterialId, ScrollRank } from "@/types/material"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
 import type { Player } from "@/game/entities/Player"
@@ -18,9 +19,12 @@ import { createObstacleField, setArenaState } from "@/data/obstacleCollision.rul
 import { DROP_CLEARANCE_PX } from "@/data/stageLooks.config"
 import type { ObstaclePiece } from "@/types/stageLooks"
 
+// Feature 037 (reason: the chest is rolled by the shared rule `rollChestByIdentity`, research R2):
+// the chest roll is mocked at that rule. Before, `rollChestLoot` was mocked and BossDirector built
+// the stream itself; the rule now does both, so its stream and arguments are checked through it.
 vi.mock("@/data/loot.rules", async (importOriginal) => ({
   ...(await importOriginal<typeof LootRules>()),
-  rollChestLoot: vi.fn(),
+  rollChestByIdentity: vi.fn(),
 }))
 
 // Feature 015 T017: waves replaced by stage time. A chest names {chestIndex, stageTimeMs, chestKind};
@@ -28,14 +32,16 @@ vi.mock("@/data/loot.rules", async (importOriginal) => ({
 
 // tests/setup.ts imports PhaserBridge -> RunScene -> BossDirector -> loot.rules, so the real
 // modules are already cached when this file's mock is registered. Reset the module cache and
-// load BossDirector (and the mocked rollChestLoot) fresh.
+// load BossDirector (and the mocked rollChestByIdentity) fresh.
 let BossDirector: typeof BossDirectorType
-let rollChestLoot: typeof LootRules.rollChestLoot
+let rollChestByIdentity: typeof LootRules.rollChestByIdentity
+let actualRules: typeof LootRules
 
 beforeAll(async () => {
   vi.resetModules()
   BossDirector = (await import("@/game/systems/BossDirector")).BossDirector
-  rollChestLoot = (await import("@/data/loot.rules")).rollChestLoot
+  rollChestByIdentity = (await import("@/data/loot.rules")).rollChestByIdentity
+  actualRules = await vi.importActual<typeof LootRules>("@/data/loot.rules")
 })
 
 // The rules return rolls, not items: BossDirector creates the items and gives each its own id.
@@ -48,7 +54,6 @@ const SPILLED_ITEM_B = expect.objectContaining({
   rarity: ROLL_B.rarity,
   level: ROLL_B.level,
 })
-const isItemB = (item: Item): boolean => item.baseId === ROLL_B.baseId
 const CHEST_GOLD = 90
 const CHEST_DIAMONDS = 3
 const FRAME_MS = 16
@@ -83,11 +88,17 @@ const rollOf = (
     ...Array.from({ length: materials.purityStones ?? 0 }, () => materialDrop("purity_stone")),
   ])
 
+type SpawnChestPiece = (
+  x: number,
+  y: number,
+  content: ChestPieceContent,
+  identity: GearDropIdentity
+) => boolean
+
 const createDirector = () => {
   const options = {
     onLootCollected: vi.fn(),
-    spawnSpilled: vi.fn(() => true),
-    spawnSpilledMaterial: vi.fn(() => true),
+    spawnChestPiece: vi.fn<SpawnChestPiece>(() => true),
     runSeed: TEST_RUN_SEED,
     stageNumber: STAGE_NUMBER,
     difficulty: "normal" as const,
@@ -115,6 +126,44 @@ const collectChestIdentities = (director: BossDirectorType) => {
   return found
 }
 
+/** The identity of piece `piece` of a chest (feature 037). */
+const pieceIdentity = (
+  piece: number,
+  chestIndex = 0,
+  stageTimeMs = 0,
+  chestKind: ChestKind = "boss"
+): GearDropIdentity => ({
+  dropKind: "chestPiece",
+  dropIndex: chestIndex,
+  chestKind,
+  piece,
+  stageTimeMs,
+})
+
+interface SpawnedPieces {
+  spawnChestPiece: { mock: { calls: Array<Parameters<SpawnChestPiece>> } }
+}
+const contentsOf = (options: SpawnedPieces): ChestPieceContent[] =>
+  options.spawnChestPiece.mock.calls.map(([, , content]) => content)
+const identitiesOf = (options: SpawnedPieces): GearDropIdentity[] =>
+  options.spawnChestPiece.mock.calls.map(([, , , identity]) => identity)
+const spilledItems = (options: SpawnedPieces): Item[] =>
+  contentsOf(options).flatMap((content) => (content.kind === "gear" ? [content.item] : []))
+const isGearContent = (content: ChestPieceContent, roll: ItemRoll): boolean =>
+  content.kind === "gear" && content.item.baseId === roll.baseId
+
+/** What the director must spill for a rule piece: an item for a gear roll, the rest as is. */
+const comparableContent = (content: ChestPieceContent | ChestPiece): unknown =>
+  content.kind === "gear"
+    ? {
+        kind: "gear",
+        baseId: content.item.baseId,
+        rarity: content.item.rarity,
+        level: content.item.level,
+        dropOptions: content.item.dropOptions,
+      }
+    : content
+
 describe("BossDirector chests", () => {
   it("reports a spawned chest at its position and counts it", () => {
     const { director } = createDirector()
@@ -123,6 +172,19 @@ describe("BossDirector chests", () => {
 
     expect(collectChests(director)).toEqual([{ x: 120, y: -45 }])
     expect(director.countAliveChests()).toBe(1)
+  })
+
+  // Feature 043 (T006): the heal placement keeps clear of the chests through this accessor.
+  it("writes the chest points after `count` points for the heal placement", () => {
+    const { director } = createDirector()
+    director.spawnChest(120, -45)
+    const out = new Float32Array(6)
+
+    const written = director.writeChestPoints(out, 1)
+
+    expect(written).toBe(2)
+    expect(Array.from(out.slice(2, 4))).toEqual([120, -45])
+    expect(director.writeChestPoints(new Float32Array(2), 1)).toBe(1)
   })
 })
 
@@ -138,8 +200,7 @@ const createDirectorFor = (difficulty: "normal" | "hard", stageNumber = STAGE_NU
     createPlayerStub() as unknown as Player,
     {
       onLootCollected: vi.fn(),
-      spawnSpilled: vi.fn(() => true),
-      spawnSpilledMaterial: vi.fn(() => true),
+      spawnChestPiece: vi.fn<SpawnChestPiece>(() => true),
       runSeed: TEST_RUN_SEED,
       stageNumber,
       difficulty,
@@ -213,26 +274,45 @@ describe("BossDirector restoreBoss", () => {
 
     expect(director.countAlive()).toBe(0)
   })
+
+  // Feature 038 T009 (US4 scenario 3, FR-010; research R8): a boss's strength depends only on its
+  // index, so nothing new is saved for it and a restore at any later save time brings back the
+  // exact boss the fight spawned.
+  it.each([
+    [1, "normal"],
+    [2, "normal"],
+    [3, "hard"],
+  ] as const)(
+    "restores boss %i (%s) with the maxHp, damage and moveSpeed spawnBoss gave it",
+    (bossIndex, difficulty) => {
+      const spawner = createDirectorFor(difficulty)
+      spawner.setStageTime(bossTimesMs(STAGE_NUMBER)[bossIndex - 1])
+      spawner.spawnBoss(bossIndex, 0, 0)
+      const restorer = createDirectorFor(difficulty)
+      restorer.setStageTime(bossTimesMs(STAGE_NUMBER)[bossIndex - 1] + 40_000)
+
+      expect(restorer.restoreBoss(bossIndex, 0, 0, 1)).toBe(true)
+
+      const strength = (director: BossDirectorType) => {
+        const boss = director.allBosses.filter((candidate) => candidate.alive)[0]
+        return { maxHp: boss.maxHp, damage: boss.damage, moveSpeed: boss.moveSpeed }
+      }
+      expect(strength(restorer)).toEqual(strength(spawner))
+    }
+  )
 })
 
 const createHeldDirector = (
-  spawnSpilled: (x: number, y: number, item: Item, identity: GearDropIdentity) => boolean,
+  spawnChestPiece: SpawnChestPiece = () => true,
   initialChestIndex?: number,
-  stageNumber: number = STAGE_NUMBER,
-  spawnSpilledMaterial: (
-    x: number,
-    y: number,
-    material: MaterialId,
-    identity: GearDropIdentity
-  ) => boolean = () => true
+  stageNumber: number = STAGE_NUMBER
 ) => {
-  vi.mocked(rollChestLoot).mockReturnValue(rollOf([ROLL_A, ROLL_B]))
+  vi.mocked(rollChestByIdentity).mockReturnValue(rollOf([ROLL_A, ROLL_B]))
   const scene = createSceneStub({ holdTweens: true })
   const player = createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 })
   const options = {
     onLootCollected: vi.fn(),
-    spawnSpilled: vi.fn(spawnSpilled),
-    spawnSpilledMaterial: vi.fn(spawnSpilledMaterial),
+    spawnChestPiece: vi.fn<SpawnChestPiece>(spawnChestPiece),
     runSeed: TEST_RUN_SEED,
     stageNumber,
     difficulty: "normal" as const,
@@ -247,9 +327,24 @@ const createHeldDirector = (
   return { director, options, scene }
 }
 
+/** Every chest or mini chest claim of the reports names its piece; none is a whole-chest claim. */
+const expectEveryChestClaimHasAPiece = (reports: ReadonlyArray<LootReport>): void => {
+  const chestClaims = reports
+    .flatMap((report) => report.claims)
+    .filter((claim) => claim.kind === "chest" || claim.kind === "miniChest")
+  expect(chestClaims.length).toBeGreaterThan(0)
+  for (const claim of chestClaims) {
+    expect(Number.isInteger(claim.piece), `piece of ${JSON.stringify(claim)}`).toBe(true)
+    expect(claim.piece).toBeGreaterThanOrEqual(0)
+  }
+}
+
+const reportsOf = (options: { onLootCollected: ReturnType<typeof vi.fn> }): LootReport[] =>
+  options.onLootCollected.mock.calls.map(([report]) => report as LootReport)
+
 describe("BossDirector chest proximity opening", () => {
   it("starts opening a chest within the pickup radius, without moving it", () => {
-    const { director, scene } = createHeldDirector(() => true)
+    const { director, scene } = createHeldDirector()
     director.spawnChest(60, 0)
 
     director.update(FRAME_MS)
@@ -259,7 +354,7 @@ describe("BossDirector chest proximity opening", () => {
   })
 
   it("keeps a chest outside the pickup radius closed", () => {
-    const { director, scene } = createHeldDirector(() => true)
+    const { director, scene } = createHeldDirector()
     director.spawnChest(150, 0)
 
     director.update(FRAME_MS)
@@ -267,8 +362,8 @@ describe("BossDirector chest proximity opening", () => {
     expect(scene.tweens.__held).toHaveLength(0)
   })
 
-  it("reports an opening chest as alive until its rewards are granted (FR-001)", () => {
-    const { director, scene } = createHeldDirector(() => true)
+  it("reports an opening chest as alive until its pieces spill", () => {
+    const { director, scene } = createHeldDirector()
     director.spawnChest(60, 0)
     director.update(FRAME_MS)
 
@@ -282,7 +377,7 @@ describe("BossDirector chest proximity opening", () => {
   })
 
   it("cannot reopen a chest that is already opening", () => {
-    const { director, scene } = createHeldDirector(() => true)
+    const { director, scene } = createHeldDirector()
     director.spawnChest(60, 0)
 
     director.update(FRAME_MS)
@@ -291,71 +386,155 @@ describe("BossDirector chest proximity opening", () => {
     expect(scene.tweens.__held).toHaveLength(1)
   })
 
-  it("spills each item at the chest position, then reports gold and diamonds after releasing", () => {
-    const { director, options, scene } = createHeldDirector(() => true)
+  // Feature 037 (FR-001, FR-002; reason: chest loot is owned on pickup): the opening spills every
+  // piece and reports nothing. Before, it reported the chest's claim, gold and diamonds at once.
+  it("spills every piece at the chest position in chestPieces order after releasing the chest, and reports nothing", () => {
+    const { director, options, scene } = createHeldDirector()
     director.spawnChest(60, 0)
     director.update(FRAME_MS)
-    const chestsAliveWhenReported: number[] = []
-    options.onLootCollected.mockImplementation(() =>
-      chestsAliveWhenReported.push(collectChests(director).length)
-    )
+    const chestsAliveWhenSpilled: number[] = []
+    options.spawnChestPiece.mockImplementation(() => {
+      chestsAliveWhenSpilled.push(collectChests(director).length)
+      return true
+    })
 
     scene.tweens.__completeHeld()
 
-    expect(options.spawnSpilled.mock.calls).toEqual([
-      [60, 0, SPILLED_ITEM_A, { dropKind: "chestSpill", dropIndex: 0, stageTimeMs: 0 }],
-      [60, 0, SPILLED_ITEM_B, { dropKind: "chestSpill", dropIndex: 0, stageTimeMs: 0 }],
+    expect(options.spawnChestPiece.mock.calls).toEqual([
+      [60, 0, { kind: "gear", item: SPILLED_ITEM_A }, pieceIdentity(0)],
+      [60, 0, { kind: "gear", item: SPILLED_ITEM_B }, pieceIdentity(1)],
+      [60, 0, { kind: "gold", amount: CHEST_GOLD }, pieceIdentity(2)],
+      [60, 0, { kind: "diamonds", amount: CHEST_DIAMONDS }, pieceIdentity(3)],
     ])
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: expect.any(Number), stageTimeMs: 0 }],
-      items: [],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
-    })
-    expect(chestsAliveWhenReported).toEqual([0])
-    expect(options.spawnSpilled.mock.invocationCallOrder[1]).toBeLessThan(
-      options.onLootCollected.mock.invocationCallOrder[0]
-    )
+    expect(chestsAliveWhenSpilled).toEqual([0, 0, 0, 0])
+    expect(options.onLootCollected).not.toHaveBeenCalled()
   })
 
-  it("reports the chest gold with the more-gold bonus, and nothing else changed (feature 011 T013)", () => {
-    const { director, options, scene } = createHeldDirector(() => true)
+  it("spills the gold pile with the more-gold bonus, the rest unchanged (feature 011 T013, FR-008)", () => {
+    const { director, options, scene } = createHeldDirector()
     director.setGoldBonus(0.4)
     director.spawnChest(60, 0)
     director.update(FRAME_MS)
 
     scene.tweens.__completeHeld()
 
-    expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: expect.any(Number), stageTimeMs: 0 }],
-      items: [],
-      gold: applyGoldBonus(CHEST_GOLD, 0.4),
-      diamonds: CHEST_DIAMONDS,
-    })
-    expect(options.spawnSpilled).toHaveBeenCalledTimes(2)
+    expect(contentsOf(options)).toEqual([
+      { kind: "gear", item: SPILLED_ITEM_A },
+      { kind: "gear", item: SPILLED_ITEM_B },
+      { kind: "gold", amount: applyGoldBonus(CHEST_GOLD, 0.4) },
+      { kind: "diamonds", amount: CHEST_DIAMONDS },
+    ])
+    expect(options.onLootCollected).not.toHaveBeenCalled()
   })
 
-  it("grants items the full drop pool refused in the same report (plan review C1)", () => {
-    const { director, options, scene } = createHeldDirector((_x, _y, item) => !isItemB(item))
+  // Feature 037 (FR-012): a piece the full drop pool refuses is credited at once with its claim.
+  // Before (plan review C1), refused items rode the chest's one report. T012 (reason: the pickup
+  // line, FR-015): the report is flagged `direct`.
+  it("credits a piece the full drop pool refused at once: one direct report with its claim and content", () => {
+    const { director, options, scene } = createHeldDirector(
+      (_x, _y, content) => !isGearContent(content, ROLL_B)
+    )
     director.spawnChest(60, 0)
     director.update(FRAME_MS)
 
     scene.tweens.__completeHeld()
 
+    expect(options.spawnChestPiece).toHaveBeenCalledTimes(4)
     expect(options.onLootCollected).toHaveBeenCalledTimes(1)
     expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: 0, stageTimeMs: 0 }],
+      claims: [{ kind: "chest", index: 0, piece: 1, stageTimeMs: 0 }],
       items: [SPILLED_ITEM_B],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
+      gold: 0,
+      diamonds: 0,
+      direct: true,
     })
+  })
+
+  // Feature 037 T012 (research R6): BossDirector is the only owner of a refused piece's report, so
+  // each refused piece is reported exactly once and a placed piece never.
+  it("reports each refused piece exactly once, flagged direct, and never a placed piece", () => {
+    const refusedPieces = new Set([0, 3])
+    const { director, options } = createHeldDirector(
+      (_x, _y, _content, identity) => !refusedPieces.has(identity.piece ?? -1)
+    )
+    director.spawnChest(1500, -1500)
+
+    director.completeOpeningNow()
+
+    const reports = reportsOf(options)
+    expect(reports.map((report) => report.claims.map((claim) => claim.piece))).toEqual([[0], [3]])
+    expect(reports.every((report) => report.direct === true)).toBe(true)
+  })
+
+  it("credits every refused piece in its own direct report, the gold with the bonus", () => {
+    const { director, options, scene } = createHeldDirector(() => false)
+    vi.mocked(rollChestByIdentity).mockReturnValue(rollOf([ROLL_A], { scrollRank: "high" }))
+    director.setGoldBonus(0.25)
+    director.spawnChest(60, 0)
+    director.update(FRAME_MS)
+
+    scene.tweens.__completeHeld()
+
+    expect(reportsOf(options)).toEqual([
+      {
+        claims: [{ kind: "chest", index: 0, piece: 0, stageTimeMs: 0 }],
+        items: [SPILLED_ITEM_A],
+        gold: 0,
+        diamonds: 0,
+        direct: true,
+      },
+      {
+        claims: [{ kind: "chest", index: 0, piece: 1, stageTimeMs: 0 }],
+        items: [],
+        gold: 0,
+        diamonds: 0,
+        materials: { scroll_high: 1 },
+        direct: true,
+      },
+      {
+        claims: [{ kind: "chest", index: 0, piece: 2, stageTimeMs: 0 }],
+        items: [],
+        gold: applyGoldBonus(CHEST_GOLD, 0.25),
+        diamonds: 0,
+        direct: true,
+      },
+      {
+        claims: [{ kind: "chest", index: 0, piece: 3, stageTimeMs: 0 }],
+        items: [],
+        gold: 0,
+        diamonds: CHEST_DIAMONDS,
+        direct: true,
+      },
+    ])
+  })
+
+  // T006 guidance: a chest claim without a piece would get the client claim key `chest:0:undefined`.
+  it("never reports a chest or mini chest claim without its piece, and each piece once", () => {
+    const { director, options } = createHeldDirector(() => false)
+    vi.mocked(rollChestByIdentity).mockImplementation(actualRules.rollChestByIdentity)
+    director.setStageTime(130_000)
+    director.spawnChest(500, 500, { chestIndex: 1, stageTimeMs: 130_000, chestKind: "boss" })
+    director.dropMiniChest(600, 600)
+    director.dropMiniChest(700, 700)
+
+    director.completeOpeningNow()
+
+    const reports = reportsOf(options)
+    expectEveryChestClaimHasAPiece(reports)
+    const keys = reports.flatMap((report) =>
+      report.claims.map((claim) => `${claim.kind}:${claim.index}:${claim.piece}`)
+    )
+    expect(new Set(keys).size).toBe(keys.length)
+    expect(keys).toContain("chest:1:0")
+    expect(keys).toContain("miniChest:0:0")
+    expect(keys).toContain("miniChest:1:0")
+    expect(keys.every((key) => !key.endsWith(":undefined"))).toBe(true)
   })
 })
 
 describe("BossDirector victory opening", () => {
   it("openAllChests starts every closed chest regardless of distance, once", () => {
-    const { director, scene } = createHeldDirector(() => true)
+    const { director, scene } = createHeldDirector()
     director.spawnChest(60, 0)
     director.spawnChest(1500, -1500)
     director.update(FRAME_MS)
@@ -367,8 +546,10 @@ describe("BossDirector victory opening", () => {
     expect(director.countAliveChests()).toBe(2)
   })
 
-  it("completeOpeningNow finishes opening and closed chests at once, granting each exactly once", () => {
-    const { director, options, scene } = createHeldDirector(() => true)
+  // Feature 037 (FR-005): the victory opening spills the pieces (the collector then pulls them in or
+  // credits them at its limit); before, it granted each chest in one report.
+  it("completeOpeningNow finishes opening and closed chests at once, spilling each exactly once", () => {
+    const { director, options, scene } = createHeldDirector()
     director.spawnChest(60, 0)
     director.spawnChest(1500, -1500)
     director.update(FRAME_MS)
@@ -378,31 +559,29 @@ describe("BossDirector victory opening", () => {
 
     expect(scene.tweens.killTweensOf).toHaveBeenCalled()
     expect(director.countAliveChests()).toBe(0)
-    expect(options.onLootCollected).toHaveBeenCalledTimes(2)
-    expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: expect.any(Number), stageTimeMs: 0 }],
-      items: [],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
-    })
-    expect(options.spawnSpilled).toHaveBeenCalledTimes(4)
+    expect(options.spawnChestPiece).toHaveBeenCalledTimes(8)
+    expect(options.onLootCollected).not.toHaveBeenCalled()
 
-    // The killed open tween must not grant the first chest a second time.
+    // The killed open tween must not spill the first chest a second time.
     scene.tweens.__completeHeld()
-    expect(options.onLootCollected).toHaveBeenCalledTimes(2)
+    expect(options.spawnChestPiece).toHaveBeenCalledTimes(8)
   })
 
-  it("completeOpeningNow reports items the drop pool refused", () => {
-    const { director, options } = createHeldDirector((_x, _y, item) => !isItemB(item))
+  it("completeOpeningNow credits the pieces the drop pool refused, flagged direct", () => {
+    const { director, options } = createHeldDirector(
+      (_x, _y, content) => !isGearContent(content, ROLL_B)
+    )
     director.spawnChest(1500, -1500)
 
     director.completeOpeningNow()
 
+    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
     expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: 0, stageTimeMs: 0 }],
+      claims: [{ kind: "chest", index: 0, piece: 1, stageTimeMs: 0 }],
       items: [SPILLED_ITEM_B],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
+      gold: 0,
+      diamonds: 0,
+      direct: true,
     })
   })
 })
@@ -423,18 +602,20 @@ describe("BossDirector chest items", () => {
     scene.tweens.__completeHeld()
   }
 
-  it("rolls the first boss chest as boss 1 and creates real items from the rolls", () => {
-    const { director, options, scene } = createHeldDirector(() => true)
+  it("rolls the first boss chest with the shared rule and the run's seed, factor and stage, and creates real items", () => {
+    const { director, options, scene } = createHeldDirector()
 
     openChestAt(director, scene)
 
-    expect(rollChestLoot).toHaveBeenLastCalledWith(
-      1, // chest index 0 is boss 1's chest
-      expect.any(Function),
+    expect(rollChestByIdentity).toHaveBeenLastCalledWith(
+      TEST_RUN_SEED,
+      "chest",
+      0, // chest index 0 is boss 1's chest
+      0,
       MATERIAL_FACTOR, // the run's factor, not the scales
       STAGE_NUMBER
     )
-    const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
+    const spilled = spilledItems(options)
     expect(spilled).toHaveLength(2)
     expect(spilled[0]).toMatchObject({
       baseId: ROLL_A.baseId,
@@ -444,99 +625,110 @@ describe("BossDirector chest items", () => {
     })
   })
 
-  // Feature 013 T008 (FR-008, FR-022, research R13); feature 026: every gear piece spills.
-  it("creates the chest's items from rollChestLoot with the run's stage, seed, index and factor", async () => {
-    const actual = await vi.importActual<typeof LootRules>("@/data/loot.rules")
+  // Feature 037 (SC-005, FR-014): the pieces are exactly the shared rule's for the chest's identity,
+  // the roll itself unchanged (the stream key `chest:<index>`, boss chest index k rolled as boss k + 1).
+  it("spills exactly the shared rule's pieces for the run's seed, index and factor", () => {
     const { director, options, scene } = createHeldDirector(() => true, 2)
-    vi.mocked(rollChestLoot).mockImplementation(actual.rollChestLoot)
+    vi.mocked(rollChestByIdentity).mockImplementation(actualRules.rollChestByIdentity)
 
     openChestAt(director, scene)
 
-    const expected = actual.rollChestLoot(
+    const expectedRoll = actualRules.rollChestLoot(
       3, // chest index 2 is boss 3's chest
       createRng(deriveSeed(TEST_RUN_SEED, "chest:2")).next,
       MATERIAL_FACTOR,
       STAGE_NUMBER
     )
-    expect(chestItems(expected).length).toBeGreaterThanOrEqual(1)
-    const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
-    expect(
-      spilled.map((item) => ({ baseId: item.baseId, rarity: item.rarity, level: item.level }))
-    ).toEqual(chestItems(expected).map(({ baseId, rarity, level }) => ({ baseId, rarity, level })))
+    const expected = actualRules.chestPieces(expectedRoll)
+    expect(expected.length).toBeGreaterThanOrEqual(2)
+    expect(contentsOf(options).map(comparableContent)).toEqual(expected.map(comparableContent))
+    expect(identitiesOf(options)).toEqual(expected.map((_piece, piece) => pieceIdentity(piece, 2)))
   })
 
-  // feature 026 (FR-007, FR-013): every gear piece spills, with its level, as a chestSpill
-  it("spills every gear piece of the chest with its level and the chest's identity", () => {
-    const { director, options, scene } = createHeldDirector(() => true)
-    vi.mocked(rollChestLoot).mockReturnValue(rollOf([ROLL_B, ROLL_A, ROLL_B]))
+  // feature 026 (FR-007, FR-013): every gear piece spills, with its level; feature 037: each is a piece
+  it("spills every gear piece of the chest with its level and its own piece number", () => {
+    const { director, options, scene } = createHeldDirector()
+    vi.mocked(rollChestByIdentity).mockReturnValue(rollOf([ROLL_B, ROLL_A, ROLL_B]))
 
     openChestAt(director, scene)
 
-    expect(options.spawnSpilled).toHaveBeenCalledTimes(3)
-    expect(options.spawnSpilled.mock.calls.map(([, , item]) => item.level)).toEqual([2, 0, 2])
-    for (const call of options.spawnSpilled.mock.calls) {
-      expect(call[3]).toEqual({ dropKind: "chestSpill", dropIndex: 0, stageTimeMs: 0 })
-    }
+    expect(spilledItems(options).map((item) => item.level)).toEqual([2, 0, 2])
+    expect(identitiesOf(options)).toEqual([0, 1, 2, 3, 4].map((piece) => pieceIdentity(piece)))
   })
 
   // Feature 014 T004 (research R2): the item the chest spills carries the roll's drop options, so
   // the run's copy matches what the server grants for the same seed and chest index.
-  it("passes the drop options of the roll to the spilled item", async () => {
-    const actual = await vi.importActual<typeof LootRules>("@/data/loot.rules")
+  it("passes the drop options of the roll to the spilled item", () => {
     const rollAt = (chestIndex: number) =>
-      actual.rollChestLoot(
-        chestIndex + 1,
-        createRng(deriveSeed(TEST_RUN_SEED, "chest:" + chestIndex)).next,
+      actualRules.rollChestByIdentity(
+        TEST_RUN_SEED,
+        "chest",
+        chestIndex,
+        0,
         MATERIAL_FACTOR,
         STAGE_NUMBER
       )
     let chestIndex = 0
-    while (!chestItems(rollAt(chestIndex)).some((piece) => piece.dropOptions)) {
+    while (!actualRules.chestItems(rollAt(chestIndex)).some((piece) => piece.dropOptions)) {
       chestIndex++
       if (chestIndex > 500_000) throw new Error("no chest index with drop options found")
     }
-    const expectedPieces = chestItems(rollAt(chestIndex))
+    const expectedPieces = actualRules.chestItems(rollAt(chestIndex))
     const { director, options, scene } = createHeldDirector(() => true, chestIndex)
-    vi.mocked(rollChestLoot).mockImplementation(actual.rollChestLoot)
+    vi.mocked(rollChestByIdentity).mockImplementation(actualRules.rollChestByIdentity)
 
     openChestAt(director, scene)
 
-    const spilled = options.spawnSpilled.mock.calls.map(([, , item]) => item)
+    const spilled = spilledItems(options)
     expect(spilled).toHaveLength(expectedPieces.length)
     expect(spilled.map((item) => item.dropOptions)).toEqual(
       expectedPieces.map((piece) => piece.dropOptions)
     )
   })
 
-  it("still grants gold, diamonds and materials and reports its claim with a gear piece and materials", () => {
-    const { director, options, scene } = createHeldDirector(() => true)
-    vi.mocked(rollChestLoot).mockReturnValue(
+  // Feature 037 (FR-002; reason: chest loot is owned on pickup): the gear, the materials, the gold
+  // and the diamonds all spill as pieces. Before, the materials, gold and diamonds were reported
+  // with the chest's claim at the opening.
+  it("spills a chest's gear, materials, gold and diamonds as pieces in roll order", () => {
+    const { director, options, scene } = createHeldDirector()
+    vi.mocked(rollChestByIdentity).mockReturnValue(
       rollOf([ROLL_A], { scrollRank: "low", enhancementStones: 1 })
     )
     director.setStageTime(BOSS_1_MS)
 
     openChestAt(director, scene)
 
-    expect(options.spawnSpilled).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: 0, stageTimeMs: BOSS_1_MS }],
-      items: [],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
-      materials: { scroll_low: 1, enhancement_stone: 1 },
-    })
+    expect(contentsOf(options)).toEqual([
+      { kind: "gear", item: SPILLED_ITEM_A },
+      { kind: "material", material: "scroll_low" },
+      { kind: "material", material: "enhancement_stone" },
+      { kind: "gold", amount: CHEST_GOLD },
+      { kind: "diamonds", amount: CHEST_DIAMONDS },
+    ])
+    expect(identitiesOf(options)).toEqual(
+      [0, 1, 2, 3, 4].map((piece) => pieceIdentity(piece, 0, BOSS_1_MS))
+    )
+    expect(options.onLootCollected).not.toHaveBeenCalled()
+  })
+
+  it("spills no diamond for a chest with 0 diamonds (FR-002)", () => {
+    const { director, options, scene } = createHeldDirector()
+    vi.mocked(rollChestByIdentity).mockReturnValue({ ...rollOf([ROLL_A]), diamonds: 0 })
+
+    openChestAt(director, scene)
+
+    expect(contentsOf(options).map((content) => content.kind)).toEqual(["gear", "gold"])
   })
 
   // Feature 026 (FR-015): the test-only gear switch is gone; a dev chest is rolled like any chest
-  // of its index and the roll takes exactly the shared rule's four arguments.
+  // of its index. Feature 037: through the shared rule, with the chest's identity.
   describe("developer chests (feature 026, FR-015)", () => {
     const rolledArgsOf = (chestIndex: number, stageTimeMs: number): unknown[] => {
-      const { director, scene } = createHeldDirector(() => true)
+      const { director, scene } = createHeldDirector()
       director.spawnChest(60, 0, { chestIndex, stageTimeMs, chestKind: "boss" })
       director.update(FRAME_MS)
       scene.tweens.__completeHeld()
-      return vi.mocked(rollChestLoot).mock.calls.at(-1) as unknown[]
+      return vi.mocked(rollChestByIdentity).mock.calls.at(-1) as unknown[]
     }
 
     it.each([
@@ -544,21 +736,23 @@ describe("BossDirector chest items", () => {
       [0, 0], // at the very start of the stage
       [0, BOSS_1_MS], // a real boss's chest
       [3, bossTimesMs(STAGE_NUMBER)[2]], // beyond the three bosses
-    ])("rolls chest %i at %i ms with four arguments and no forcing flag", (chestIndex, time) => {
-      const args = rolledArgsOf(chestIndex, time)
-      expect(args).toHaveLength(4)
-      expect(args[0]).toBe(chestIndex + 1)
-      expect(args[2]).toBe(MATERIAL_FACTOR)
-      expect(args[3]).toBe(STAGE_NUMBER)
+    ])("rolls chest %i at %i ms with its identity and no forcing flag", (chestIndex, time) => {
+      expect(rolledArgsOf(chestIndex, time)).toEqual([
+        TEST_RUN_SEED,
+        "chest",
+        chestIndex,
+        time,
+        MATERIAL_FACTOR,
+        STAGE_NUMBER,
+      ])
     })
   })
 
   // Feature 015 T017: a dev chest after 3 bosses has index 3 (boss 4): the material time is the
   // last boss's, so no chance is undefined or NaN.
-  it("rolls a dev chest beyond boss 3 with finite chances (clamped to the last boss time)", async () => {
-    const actual = await vi.importActual<typeof LootRules>("@/data/loot.rules")
-    const { director, options, scene } = createHeldDirector(() => true)
-    vi.mocked(rollChestLoot).mockImplementation(actual.rollChestLoot)
+  it("rolls a dev chest beyond boss 3 with finite amounts (clamped to the last boss time)", () => {
+    const { director, options, scene } = createHeldDirector()
+    vi.mocked(rollChestByIdentity).mockImplementation(actualRules.rollChestByIdentity)
     director.spawnChest(60, 0, {
       chestIndex: 3,
       stageTimeMs: bossTimesMs(STAGE_NUMBER)[2],
@@ -567,28 +761,30 @@ describe("BossDirector chest items", () => {
     director.update(FRAME_MS)
     scene.tweens.__completeHeld()
 
-    const report = options.onLootCollected.mock.calls[0][0]
-    expect(Number.isFinite(report.gold)).toBe(true)
-    expect(Number.isFinite(report.diamonds)).toBe(true)
-    expect(options.spawnSpilled.mock.calls.length).toBeGreaterThanOrEqual(1) // drop 1 is gear
-    for (const count of Object.values(report.materials ?? {})) {
-      expect(Number.isFinite(count)).toBe(true)
+    const contents = contentsOf(options)
+    expect(contents[0].kind).toBe("gear") // drop 1 is gear
+    for (const content of contents) {
+      if (content.kind === "gold" || content.kind === "diamonds") {
+        expect(Number.isFinite(content.amount)).toBe(true)
+      }
     }
+    expect(contents.some((content) => content.kind === "gold")).toBe(true)
   })
 
-  it("rolls the k-th chest from a stream derived from the seed and k, and counts the chests", () => {
-    const { director, scene } = createHeldDirector(() => true)
+  it("rolls the k-th chest by its index and counts the chests", () => {
+    const { director, scene } = createHeldDirector()
     expect(director.getNextChestIndex()).toBe(0)
 
     openChestAt(director, scene)
     openChestAt(director, scene)
 
     expect(director.getNextChestIndex()).toBe(2)
-    const rollRngs = vi.mocked(rollChestLoot).mock.calls.map(([, rng]) => rng)
-    const expectedFirst = createRng(deriveSeed(TEST_RUN_SEED, "chest:0")).next
-    const expectedSecond = createRng(deriveSeed(TEST_RUN_SEED, "chest:1")).next
-    expect(rollRngs[0]()).toBe(expectedFirst())
-    expect(rollRngs[1]()).toBe(expectedSecond())
+    expect(
+      vi
+        .mocked(rollChestByIdentity)
+        .mock.calls.slice(-2)
+        .map((args) => args[2])
+    ).toEqual([0, 1])
   })
 
   it("continues the chest counter from initialChestIndex on a resume", () => {
@@ -598,54 +794,36 @@ describe("BossDirector chest items", () => {
     openChestAt(director, scene)
 
     expect(director.getNextChestIndex()).toBe(4)
-    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[1]
-    const expectedRng = createRng(deriveSeed(TEST_RUN_SEED, "chest:3")).next
-    expect(rollRng?.()).toBe(expectedRng())
+    expect(vi.mocked(rollChestByIdentity).mock.calls.at(-1)?.[2]).toBe(3)
   })
 
   it("gives every item from one chest a distinct, non-empty id", () => {
-    vi.mocked(rollChestLoot).mockReturnValue(rollOf([ROLL_A, ROLL_A, ROLL_A]))
-    const scene = createSceneStub({ holdTweens: true })
-    const options = {
-      onLootCollected: vi.fn(),
-      spawnSpilled: vi.fn(
-        (_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true
-      ),
-      spawnSpilledMaterial: vi.fn(() => true),
-      runSeed: TEST_RUN_SEED,
-      stageNumber: STAGE_NUMBER,
-      difficulty: "normal" as const,
-      materialFactor: MATERIAL_FACTOR,
-    }
-    const director = new BossDirector(
-      scene as unknown as Phaser.Scene,
-      createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 }) as unknown as Player,
-      options
-    )
+    const { director, options, scene } = createHeldDirector()
+    vi.mocked(rollChestByIdentity).mockReturnValue(rollOf([ROLL_A, ROLL_A, ROLL_A]))
 
     openChestAt(director, scene)
 
-    const ids = options.spawnSpilled.mock.calls.map(([, , item]) => item.id as string)
+    const ids = spilledItems(options).map((item) => item.id as string)
     expect(ids).toHaveLength(3)
     expect(ids.every((id) => id.length > 0)).toBe(true)
     expect(new Set(ids).size).toBe(3)
   })
 
   it("gives the items of two chests distinct ids", () => {
-    const { director, options, scene } = createHeldDirector(() => true)
+    const { director, options, scene } = createHeldDirector()
 
     openChestAt(director, scene)
     openChestAt(director, scene)
 
-    const ids = options.spawnSpilled.mock.calls.map(([, , item]) => item.id as string)
+    const ids = spilledItems(options).map((item) => item.id as string)
     expect(ids).toHaveLength(4)
     expect(new Set(ids).size).toBe(4)
   })
 })
 
 // Feature 007 T037: a chest gets its index and the stage time its boss died at when it drops, and
-// the claim sent on opening names that chest, not whatever time the run is at later (research R3).
-describe("BossDirector chest identity and claims", () => {
+// its pieces name that chest, not whatever time the run is at later (research R3; feature 037).
+describe("BossDirector chest identity", () => {
   const killBossAt = (director: BossDirectorType, bossIndex: 1 | 2 | 3) => {
     director.setStageTime(bossTimesMs(STAGE_NUMBER)[bossIndex - 1])
     director.spawnBoss(bossIndex, 0, 0)
@@ -654,7 +832,7 @@ describe("BossDirector chest identity and claims", () => {
   }
 
   it("stores chestIndex = k, the death stage time and kind boss when the boss dies", () => {
-    const { director } = createHeldDirector(() => true)
+    const { director } = createHeldDirector()
 
     killBossAt(director, 1)
     killBossAt(director, 2)
@@ -667,14 +845,14 @@ describe("BossDirector chest identity and claims", () => {
   })
 
   it("holds the chests of all three bosses plus more (the pool holds 20)", () => {
-    const { director } = createHeldDirector(() => true)
+    const { director } = createHeldDirector()
     for (let chest = 0; chest < 20; chest++) director.spawnChest(chest, 0)
     expect(director.countAliveChests()).toBe(20)
     director.spawnChest(99, 0)
     expect(director.countAliveChests()).toBe(20)
   })
 
-  it("rolls and claims with the death stage time and index, not the time at opening", () => {
+  it("rolls and spills with the death stage time and index, not the time at opening", () => {
     const { director, options, scene } = createHeldDirector(() => true, 5)
     killBossAt(director, 1)
     director.setStageTime(BOSS_1_MS + 120_000)
@@ -683,42 +861,40 @@ describe("BossDirector chest identity and claims", () => {
     director.openAllChests()
     scene.tweens.__completeHeld()
 
-    expect(rollChestLoot).toHaveBeenLastCalledWith(
-      6, // chest index 5 is boss 6's chest (a resumed counter)
-      expect.any(Function),
+    expect(rollChestByIdentity).toHaveBeenLastCalledWith(
+      TEST_RUN_SEED,
+      "chest",
+      5, // a resumed counter
+      BOSS_1_MS,
       MATERIAL_FACTOR,
       STAGE_NUMBER
     )
-    const rollRng = vi.mocked(rollChestLoot).mock.calls.at(-1)?.[1]
-    expect(rollRng?.()).toBe(createRng(deriveSeed(TEST_RUN_SEED, "chest:5")).next())
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected.mock.calls[0][0].claims).toEqual([
-      { kind: "chest", index: 5, stageTimeMs: BOSS_1_MS },
-    ])
+    expect(identitiesOf(options)).toEqual(
+      [0, 1, 2, 3].map((piece) => pieceIdentity(piece, 5, BOSS_1_MS))
+    )
+    expect(options.onLootCollected).not.toHaveBeenCalled()
   })
 
-  it("emits exactly one chest claim per chest, however it opens", () => {
-    const { director, options } = createHeldDirector(() => true)
+  it("spills each chest exactly once, however it opens", () => {
+    const { director, options } = createHeldDirector()
     killBossAt(director, 1)
 
     director.completeOpeningNow()
     director.completeOpeningNow()
 
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected.mock.calls[0][0].claims).toHaveLength(1)
+    expect(options.spawnChestPiece).toHaveBeenCalledTimes(4)
   })
 
-  it("spills items as chestSpill drops of the chest's index and stage time", () => {
+  it("spills pieces of the chest's index and stage time", () => {
     const { director, options } = createHeldDirector(() => true, 2)
     killBossAt(director, 1)
     director.setStageTime(BOSS_1_MS + 5_000)
 
     director.completeOpeningNow()
 
-    expect(options.spawnSpilled).toHaveBeenCalledTimes(2)
-    for (const call of options.spawnSpilled.mock.calls) {
-      expect(call[3]).toEqual({ dropKind: "chestSpill", dropIndex: 2, stageTimeMs: BOSS_1_MS })
-    }
+    expect(identitiesOf(options)).toEqual(
+      [0, 1, 2, 3].map((piece) => pieceIdentity(piece, 2, BOSS_1_MS))
+    )
   })
 
   it("restores a saved chest with its identity without moving the counter", () => {
@@ -731,9 +907,7 @@ describe("BossDirector chest identity and claims", () => {
     ])
     expect(director.getNextChestIndex()).toBe(8)
     director.completeOpeningNow()
-    expect(options.onLootCollected.mock.calls[0][0].claims).toEqual([
-      { kind: "chest", index: 3, stageTimeMs: 123_000 },
-    ])
+    expect(identitiesOf(options)[0]).toEqual(pieceIdentity(0, 3, 123_000))
   })
 })
 
@@ -754,58 +928,74 @@ describe("BossDirector debug chest (T053)", () => {
 })
 
 // Feature 011 T017 (FR-010), moved to `materials` in feature 012 T016: the materials a boss chest
-// rolled (its scroll by rank and its stones) are reported with its one claim.
+// rolled (its scroll by rank and its stones). Feature 037 (FR-002; reason: chest loot is owned on
+// pickup): each material unit spills as its own piece; before, they were reported with the chest's
+// claim and also spilled as visual-only drops (feature 025).
 describe("BossDirector chest materials", () => {
   // feature 026: a chest roll lists its drops; the materials are counted from them
   const rollOnlyOf = (
     stones: { enhancementStones: number; purityStones: number },
     scrollRank: ScrollRank | null = null
   ) => rollOf([], { ...stones, scrollRank })
-  const openOnly = (
-    stones: { enhancementStones: number; purityStones: number },
-    scrollRank: ScrollRank | null = null
-  ) => {
-    const { director, options, scene } = createHeldDirector(() => true)
-    vi.mocked(rollChestLoot).mockReturnValue(rollOnlyOf(stones, scrollRank))
+  const openWith = (roll: ChestRoll) => {
+    const { director, options, scene } = createHeldDirector()
+    vi.mocked(rollChestByIdentity).mockReturnValue(roll)
     director.setStageTime(BOSS_1_MS)
     director.spawnChest(60, 0)
     director.update(FRAME_MS)
     scene.tweens.__completeHeld()
     return options
   }
+  const materialsSpilled = (options: SpawnedPieces): MaterialId[] =>
+    contentsOf(options).flatMap((content) =>
+      content.kind === "material" ? [content.material] : []
+    )
 
-  it("reports the chest's Enhancement and Purity Stone as materials with its claim", () => {
-    const options = openOnly({ enhancementStones: 1, purityStones: 1 })
+  it("spills the chest's Enhancement and Purity Stone as one material piece each, and reports nothing", () => {
+    const options = openWith(rollOnlyOf({ enhancementStones: 1, purityStones: 1 }))
 
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected.mock.calls[0][0]).toMatchObject({
-      claims: [{ kind: "chest", index: 0, stageTimeMs: BOSS_1_MS }],
-      materials: { enhancement_stone: 1, purity_stone: 1 },
-    })
+    expect(materialsSpilled(options)).toEqual(["enhancement_stone", "purity_stone"])
+    expect(identitiesOf(options).slice(0, 2)).toEqual([
+      pieceIdentity(0, 0, BOSS_1_MS),
+      pieceIdentity(1, 0, BOSS_1_MS),
+    ])
+    expect(options.onLootCollected).not.toHaveBeenCalled()
   })
 
   it.each(["low", "medium", "high", "highest"] as const)(
-    "reports the chest's scroll of rank %s as scroll_<rank> in the report itself (feature 012 T014/T016)",
+    "spills the chest's scroll of rank %s as a scroll_<rank> piece (feature 012 T014/T016)",
     (rank) => {
-      const options = openOnly({ enhancementStones: 1, purityStones: 0 }, rank)
+      const options = openWith(rollOnlyOf({ enhancementStones: 1, purityStones: 0 }, rank))
 
-      const report = options.onLootCollected.mock.calls[0][0]
-      expect(report.materials).toEqual({ [`scroll_${rank}`]: 1, enhancement_stone: 1 })
-      expect(report).not.toHaveProperty("enhancementStones")
-      expect(report).not.toHaveProperty("purityStones")
+      expect(materialsSpilled(options)).toEqual([`scroll_${rank}`, "enhancement_stone"])
     }
   )
 
-  it("reports a scroll alone when the chest holds no stones", () => {
-    const options = openOnly({ enhancementStones: 0, purityStones: 0 }, "medium")
+  // feature 026 (FR-006, FR-013): a chest can hold two scrolls; each spills on its own
+  it("spills two scrolls of one rank as two pieces", () => {
+    const options = openWith(
+      dropsRoll([gearDrop(ROLL_A), materialDrop("scroll_low"), materialDrop("scroll_low")])
+    )
 
-    expect(options.onLootCollected.mock.calls[0][0].materials).toEqual({ scroll_medium: 1 })
+    expect(materialsSpilled(options)).toEqual(["scroll_low", "scroll_low"])
+    expect(identitiesOf(options).map((identity) => identity.piece)).toEqual([0, 1, 2, 3, 4])
   })
 
-  it("adds no materials field to the report of a chest without scroll or stones", () => {
-    const options = openOnly({ enhancementStones: 0, purityStones: 0 })
+  it("spills one unit per piece: the counts equal chestMaterials of the roll", () => {
+    const roll = rollOf([ROLL_A], { scrollRank: "high", enhancementStones: 2, purityStones: 1 })
+    const options = openWith(roll)
 
-    expect(options.onLootCollected.mock.calls[0][0]).not.toHaveProperty("materials")
+    const counts: Partial<Record<MaterialId, number>> = {}
+    for (const material of materialsSpilled(options)) {
+      counts[material] = (counts[material] ?? 0) + 1
+    }
+    expect(counts).toEqual(chestMaterials(roll))
+  })
+
+  it("spills no material piece for a chest without scroll or stones", () => {
+    const options = openWith(rollOnlyOf({ enhancementStones: 0, purityStones: 0 }))
+
+    expect(materialsSpilled(options)).toEqual([])
   })
 
   it("maps the roll to counts with chestMaterials", () => {
@@ -816,110 +1006,17 @@ describe("BossDirector chest materials", () => {
   })
 })
 
-// Feature 025 T018 (FR-015, FR-016, SC-009; research R9): a chest's stones and scroll also spill as
-// visual-only drops, while the chest report stays what it was.
-describe("BossDirector chest material spill (feature 025)", () => {
-  const rollWith = (
-    scrollRank: ScrollRank | null,
-    enhancementStones: number,
-    purityStones: number
-  ) => rollOf([ROLL_A], { scrollRank, enhancementStones, purityStones })
-  const open = (
-    roll: ReturnType<typeof rollWith>,
-    spawnSpilledMaterial?: (
-      x: number,
-      y: number,
-      material: MaterialId,
-      identity: GearDropIdentity
-    ) => boolean
-  ) => {
-    const created = createHeldDirector(() => true, undefined, undefined, spawnSpilledMaterial)
-    vi.mocked(rollChestLoot).mockReturnValue(roll)
-    created.director.setStageTime(BOSS_1_MS)
-    created.director.spawnChest(60, 0)
-    created.director.update(FRAME_MS)
-    created.scene.tweens.__completeHeld()
-    return created.options
-  }
-  const identity = { dropKind: "chestSpill", dropIndex: 0, stageTimeMs: BOSS_1_MS }
-
-  it("spills the scroll and each stone once per unit, after the item and before the report", () => {
-    const options = open(rollWith("high", 2, 1))
-
-    expect(options.spawnSpilledMaterial.mock.calls).toEqual([
-      [60, 0, "scroll_high", identity],
-      [60, 0, "enhancement_stone", identity],
-      [60, 0, "enhancement_stone", identity],
-      [60, 0, "purity_stone", identity],
-    ])
-    expect(options.spawnSpilled.mock.invocationCallOrder[0]).toBeLessThan(
-      options.spawnSpilledMaterial.mock.invocationCallOrder[0]
-    )
-    expect(options.spawnSpilledMaterial.mock.invocationCallOrder[3]).toBeLessThan(
-      options.onLootCollected.mock.invocationCallOrder[0]
-    )
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-  })
-
-  it("leaves the report as it was", () => {
-    const options = open(rollWith("medium", 2, 1))
-
-    expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: 0, stageTimeMs: BOSS_1_MS }],
-      items: [],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
-      materials: { scroll_medium: 1, enhancement_stone: 2, purity_stone: 1 },
-    })
-  })
-
-  // feature 026 (FR-006, FR-013): a chest can hold two scrolls; each spills on its own
-  it("spills two scrolls of one rank as two drops and reports a count of 2", () => {
-    const options = open(
-      dropsRoll([gearDrop(ROLL_A), materialDrop("scroll_low"), materialDrop("scroll_low")])
-    )
-
-    expect(options.spawnSpilledMaterial.mock.calls).toEqual([
-      [60, 0, "scroll_low", identity],
-      [60, 0, "scroll_low", identity],
-    ])
-    expect(options.onLootCollected.mock.calls[0][0].materials).toEqual({ scroll_low: 2 })
-  })
-
-  it("changes nothing in the report when a spill is refused", () => {
-    const options = open(rollWith("medium", 2, 1), () => false)
-
-    expect(options.spawnSpilledMaterial).toHaveBeenCalledTimes(4)
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "chest", index: 0, stageTimeMs: BOSS_1_MS }],
-      items: [],
-      gold: CHEST_GOLD,
-      diamonds: CHEST_DIAMONDS,
-      materials: { scroll_medium: 1, enhancement_stone: 2, purity_stone: 1 },
-    })
-  })
-
-  it("spills nothing for a chest without materials", () => {
-    const options = open(rollWith(null, 0, 0))
-
-    expect(options.spawnSpilledMaterial).not.toHaveBeenCalled()
-  })
-})
-
 // Feature 015 T023 (research R6; FR-022): the small chest of a mini-boss.
 describe("BossDirector mini-boss chests", () => {
   const MINI_STAGE_TIME_MS = 130_000
 
   const createMiniDirector = (initialMiniChestIndex?: number) => {
+    vi.mocked(rollChestByIdentity).mockImplementation(actualRules.rollChestByIdentity)
     const scene = createSceneStub({ holdTweens: true })
     const player = createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 })
     const options = {
       onLootCollected: vi.fn(),
-      spawnSpilled: vi.fn(
-        (_x: number, _y: number, _item: Item, _identity: GearDropIdentity) => true
-      ),
-      spawnSpilledMaterial: vi.fn(() => true),
+      spawnChestPiece: vi.fn<SpawnChestPiece>(() => true),
       runSeed: TEST_RUN_SEED,
       stageNumber: STAGE_NUMBER,
       difficulty: "normal" as const,
@@ -934,6 +1031,7 @@ describe("BossDirector mini-boss chests", () => {
     return { director, options, scene }
   }
 
+  // The mini chest roll as it was before the shared rule (SC-005: the roll is unchanged).
   const rollFor = (index: number) =>
     rollMiniChestLoot(
       MINI_STAGE_TIME_MS,
@@ -942,10 +1040,12 @@ describe("BossDirector mini-boss chests", () => {
       STAGE_NUMBER
     )
 
-  // feature 026: every mini chest holds gear; pick one with several drops to see them all spill
-  const indexWithGear = (() => {
-    for (let index = 0; index < 5_000; index++) if (rollFor(index).drops.length > 1) return index
-    throw new Error("no mini chest with several drops found")
+  // feature 026: every mini chest holds gear; pick one with materials to see every kind of piece
+  const indexWithMaterials = (() => {
+    for (let index = 0; index < 5_000; index++) {
+      if (Object.keys(chestMaterials(rollFor(index))).length > 0) return index
+    }
+    throw new Error("no mini chest with materials found")
   })()
 
   it("drops a small chest (scale 0.6) with the next mini index and the stage time", () => {
@@ -965,60 +1065,50 @@ describe("BossDirector mini-boss chests", () => {
     expect(scene.tweens.__held.map((tween) => tween.scaleX)).toEqual([0.6, 0.6])
   })
 
-  it("rolls rollMiniChestLoot from the miniChest seed and reports one miniChest claim", () => {
-    const { director, options } = createMiniDirector(indexWithGear)
-    director.setStageTime(MINI_STAGE_TIME_MS)
-    director.dropMiniChest(0, 0)
-    vi.mocked(rollChestLoot).mockClear()
-
-    director.completeOpeningNow()
-
-    const expected = rollFor(indexWithGear)
-    expect(rollChestLoot).not.toHaveBeenCalled()
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    const report = options.onLootCollected.mock.calls[0][0]
-    expect(report.claims).toEqual([
-      { kind: "miniChest", index: indexWithGear, stageTimeMs: MINI_STAGE_TIME_MS },
-    ])
-    expect(report.gold).toBe(expected.gold)
-    expect(report.diamonds).toBe(expected.diamonds)
-    expect(options.spawnSpilled).toHaveBeenCalledTimes(chestItems(expected).length)
-    expect(options.spawnSpilled.mock.calls[0][3]).toEqual({
-      dropKind: "chestSpill",
-      dropIndex: indexWithGear,
-      stageTimeMs: MINI_STAGE_TIME_MS,
-    })
-  })
-
-  it("spills a mini-boss chest's materials as visual drops, once per unit, before its report (feature 025, FR-015)", () => {
-    const indexWithMaterials = (() => {
-      for (let index = 0; index < 5_000; index++) {
-        if (Object.keys(chestMaterials(rollFor(index))).length > 0) return index
-      }
-      throw new Error("no mini chest with materials found")
-    })()
+  it("rolls the mini chest from its miniChest identity and spills its pieces as mini chest pieces, reporting nothing", () => {
     const { director, options } = createMiniDirector(indexWithMaterials)
     director.setStageTime(MINI_STAGE_TIME_MS)
     director.dropMiniChest(7, 9)
 
     director.completeOpeningNow()
 
-    const materials = chestMaterials(rollFor(indexWithMaterials))
-    const expectedCalls = Object.entries(materials).flatMap(([materialId, count]) =>
-      Array.from({ length: count }, () => [
-        7,
-        9,
-        materialId,
-        { dropKind: "chestSpill", dropIndex: indexWithMaterials, stageTimeMs: MINI_STAGE_TIME_MS },
+    expect(rollChestByIdentity).toHaveBeenLastCalledWith(
+      TEST_RUN_SEED,
+      "miniChest",
+      indexWithMaterials,
+      MINI_STAGE_TIME_MS,
+      MATERIAL_FACTOR,
+      STAGE_NUMBER
+    )
+    const expected = actualRules.chestPieces(rollFor(indexWithMaterials))
+    expect(contentsOf(options).map(comparableContent)).toEqual(expected.map(comparableContent))
+    expect(identitiesOf(options)).toEqual(
+      expected.map((_piece, piece) =>
+        pieceIdentity(piece, indexWithMaterials, MINI_STAGE_TIME_MS, "mini")
+      )
+    )
+    expect(options.spawnChestPiece.mock.calls.every(([x, y]) => x === 7 && y === 9)).toBe(true)
+    expect(options.onLootCollected).not.toHaveBeenCalled()
+  })
+
+  it("credits a refused mini chest piece with a miniChest claim and its piece", () => {
+    const { director, options } = createMiniDirector(indexWithMaterials)
+    options.spawnChestPiece.mockImplementation(() => false)
+    director.setStageTime(MINI_STAGE_TIME_MS)
+    director.dropMiniChest(0, 0)
+
+    director.completeOpeningNow()
+
+    const expected = actualRules.chestPieces(rollFor(indexWithMaterials))
+    const reports = reportsOf(options)
+    expect(reports).toHaveLength(expected.length)
+    expect(reports.map((report) => report.claims)).toEqual(
+      expected.map((_piece, piece) => [
+        { kind: "miniChest", index: indexWithMaterials, piece, stageTimeMs: MINI_STAGE_TIME_MS },
       ])
     )
-    expect(expectedCalls.length).toBeGreaterThan(0)
-    expect(options.spawnSpilledMaterial.mock.calls).toEqual(expectedCalls)
-    expect(options.onLootCollected).toHaveBeenCalledTimes(1)
-    expect(options.onLootCollected.mock.calls[0][0].materials).toEqual(materials)
-    expect(
-      options.spawnSpilledMaterial.mock.invocationCallOrder[expectedCalls.length - 1]
-    ).toBeLessThan(options.onLootCollected.mock.invocationCallOrder[0])
+    expectEveryChestClaimHasAPiece(reports)
+    expect(reports.every((report) => report.direct === true)).toBe(true)
   })
 
   it("saves and restores the mini chest counter and a saved mini chest's identity", () => {

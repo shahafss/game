@@ -350,7 +350,7 @@ export class GoldenWard implements ActiveSkill {
   /** One hit: one crit roll, the damage, one damage number. Returns true when the target died. */
   private strikeTarget(target: Enemy | Boss, isBoss: boolean, multiplier: number): boolean {
     const { player, callbacks, random } = this.context
-    const isCrit = random() < player.critChance
+    const isCrit = random() < player.critRollChance
     const damage = skillHitDamage(player.atk, multiplier, isCrit, player.critDmg)
     const lethal = target.applyDamage(damage)
     callbacks.onDamageDealt(target.sprite.x, target.sprite.y, damage, isCrit)

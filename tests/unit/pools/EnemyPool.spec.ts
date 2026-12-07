@@ -3,6 +3,7 @@ import type * as Phaser from "phaser"
 import type * as CrowdRules from "@/data/crowdSeparation.rules"
 import type { EnemyPool as EnemyPoolType } from "@/game/pools/EnemyPool"
 import type { Enemy as EnemyType } from "@/game/entities/Enemy"
+import type { CorpsePool as CorpsePoolType } from "@/game/pools/CorpsePool"
 import { ARCHETYPE_MASS } from "@/data/crowd.config"
 import { DevTimings } from "@/game/systems/DevTimings"
 import { createObstacleField, isInsideObstacle } from "@/data/obstacleCollision.rules"
@@ -34,13 +35,18 @@ vi.mock("@/data/crowdSeparation.rules", async (importOriginal) => {
 // cached when this file's mock is registered: reset the cache and load them fresh.
 let EnemyPool: typeof EnemyPoolType
 let Enemy: typeof EnemyType
+let CorpsePool: typeof CorpsePoolType
+let ORC_DEATH_KEY: string
 let computeSeparation: typeof CrowdRules.computeSeparation
 let createCrowdBuffers: typeof CrowdRules.createCrowdBuffers
 
 beforeAll(async () => {
   vi.resetModules()
   EnemyPool = (await import("@/game/pools/EnemyPool")).EnemyPool
-  Enemy = (await import("@/game/entities/Enemy")).Enemy
+  const enemyModule = await import("@/game/entities/Enemy")
+  Enemy = enemyModule.Enemy
+  ORC_DEATH_KEY = enemyModule.ORC_TEXTURES.death
+  CorpsePool = (await import("@/game/pools/CorpsePool")).CorpsePool
   const rules = await import("@/data/crowdSeparation.rules")
   computeSeparation = rules.computeSeparation
   createCrowdBuffers = rules.createCrowdBuffers
@@ -421,21 +427,21 @@ describe("EnemyPool.resolveObstacles (feature 021)", () => {
     )
   })
 
-  it("skips dying and released enemies", () => {
+  // Feature 034 T004: a killed enemy is just not alive (no dying state); it is skipped like a
+  // released one. Reason for the change: `isDying` was removed (contract C4).
+  it("skips killed and released enemies", () => {
     const pool = makePool(4)
     const field = fieldOfOne(ROCK)
-    const dying = spawnEnemy(pool, 2, 1)
+    const killed = spawnEnemy(pool, 2, 1)
     const released = spawnEnemy(pool, 3, 1)
-    // After both spawns: a not-alive slot counts as free for the pool.
-    dying.alive = false
-    dying.isDying = true
+    killed.die()
     pool.release(released)
     released.sprite.setPosition(3, 1)
 
     pool.resolveObstacles(field, 0, 400)
 
-    expect(dying.sprite.x).toBe(2)
-    expect(dying.sprite.y).toBe(1)
+    expect(killed.sprite.x).toBe(2)
+    expect(killed.sprite.y).toBe(1)
     expect(released.sprite.x).toBe(3)
     expect(released.sprite.y).toBe(1)
   })
@@ -633,5 +639,149 @@ describe("EnemyPool growth (feature 029)", () => {
     spawnAt(pool, 1, "shieldbearer")
 
     expect(arcs.take).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Feature 034 T004 (contract C4; research R1; FR-005): a kill frees the enemy's slot at once, as
+// before this feature, so the spawn order and the pool indices stay the same; the pool deals only
+// with alive enemies.
+describe("EnemyPool after a kill (feature 034)", () => {
+  /** Every `animationcomplete` handler ever registered on the sprite, with `on` or `once`. */
+  const fireDeathComplete = (enemy: EnemyType): void => {
+    const sprite = enemy.sprite as unknown as {
+      on: ReturnType<typeof vi.fn>
+      once: ReturnType<typeof vi.fn>
+    }
+    const calls = [...sprite.on.mock.calls, ...sprite.once.mock.calls]
+    for (const [event, handler] of calls) {
+      if (event === "animationcomplete") handler({ key: ORC_DEATH_KEY })
+    }
+  }
+
+  it("hands the killed enemy's slot to the next acquire()", () => {
+    const pool = makePool(5)
+    spawnAt(pool, 10)
+    const killed = spawnAt(pool, 20)
+    spawnAt(pool, 30)
+    const killedIndex = pool.all.indexOf(killed)
+
+    killed.die()
+
+    const next = pool.acquire()
+    expect(next).toBe(killed)
+    expect(pool.all.indexOf(next as EnemyType)).toBe(killedIndex)
+  })
+
+  it("counts the slot as free at once", () => {
+    const pool = makePool(4)
+    const killed = spawnAt(pool, 10)
+    spawnAt(pool, 20)
+    expect(pool.freeSlots()).toBe(2)
+
+    killed.die()
+
+    expect(pool.freeSlots()).toBe(3)
+    expect(pool.countAlive()).toBe(1)
+  })
+
+  it("release, vanish and vanishAll ignore a killed enemy", () => {
+    const pool = makePool(4)
+    const killed = spawnAt(pool, 10)
+    const alive = spawnAt(pool, 20)
+    killed.die()
+    const killedReset = vi.spyOn(killed, "reset")
+
+    pool.release(killed)
+    pool.vanish(killed)
+    pool.vanishAll()
+
+    expect(killedReset).not.toHaveBeenCalled()
+    expect(alive.alive).toBe(false)
+    expect(pool.freeSlots()).toBe(4)
+  })
+
+  it("does not track or update a killed enemy", () => {
+    const pool = makePool(4)
+    const killed = spawnAt(pool, 10)
+    const alive = spawnAt(pool, 300)
+    killed.die()
+    const trackSpy = vi.spyOn(Enemy.prototype, "trackTarget")
+    const updateSpy = vi.spyOn(Enemy.prototype, "update")
+
+    pool.update(16, 0, 0)
+
+    expect(trackSpy.mock.contexts).toEqual([alive])
+    expect(updateSpy.mock.contexts).toEqual([alive])
+    trackSpy.mockRestore()
+    updateSpy.mockRestore()
+  })
+
+  it("never releases the enemy a second time for the same kill", () => {
+    const pool = makePool(2)
+    const killed = spawnAt(pool, 10)
+    killed.die()
+    // The slot is taken by a new spawn; a late death-clip end must not free it.
+    const respawned = spawnAt(pool, 200)
+    expect(respawned).toBe(killed)
+    const releaseSpy = vi.spyOn(pool.pool, "release")
+
+    fireDeathComplete(respawned)
+
+    expect(respawned.alive).toBe(true)
+    expect(releaseSpy).not.toHaveBeenCalled()
+    expect(pool.countAlive()).toBe(1)
+  })
+
+  // SC-003: spawns due while killed enemies are dying, at the enemy cap.
+  it("at the cap, k kills free k slots for the next k spawns while k corpses play at the death points", () => {
+    const corpseSprites: ReturnType<typeof makeSprite>[] = []
+    const scene = {
+      physics: {
+        add: {
+          sprite: vi.fn(() => makeSprite()),
+          group: vi.fn(() => ({ add: vi.fn() })),
+        },
+      },
+      add: {
+        sprite: vi.fn(() => {
+          const sprite = makeSprite()
+          corpseSprites.push(sprite)
+          return sprite
+        }),
+      },
+    }
+    const capacity = 6
+    const pool = new EnemyPool(scene as unknown as Phaser.Scene, capacity, CAMERA)
+    const corpses = new CorpsePool(scene as unknown as Phaser.Scene, 8, 8)
+    // Building a corpse resets it; only what happens after the kills counts below.
+    corpseSprites.forEach((sprite) => sprite.anims.stop.mockClear())
+    for (let index = 0; index < capacity; index++) spawnAt(pool, index * 50)
+    expect(pool.freeSlots()).toBe(0)
+    expect(pool.acquire()).toBeNull()
+
+    const killedIndices = [1, 3, 4]
+    const killed = killedIndices.map((index) => pool.all[index])
+    const deathPoints = killed.map((enemy) => ({ x: enemy.sprite.x, y: enemy.sprite.y }))
+    for (const enemy of killed) {
+      corpses.spawnFrom(enemy)
+      enemy.die()
+    }
+
+    expect(pool.freeSlots()).toBe(killed.length)
+    const respawned = killed.map((_, order) => spawnAt(pool, 1_000 + order))
+    expect(respawned).toEqual(killed)
+    expect(pool.freeSlots()).toBe(0)
+
+    expect(corpses.countAlive()).toBe(killed.length)
+    const playingCorpses = corpseSprites.filter(
+      (sprite) => (sprite.setVisible.mock.lastCall?.[0] as boolean | undefined) === true
+    )
+    expect(playingCorpses).toHaveLength(killed.length)
+    playingCorpses.forEach((sprite, order) => {
+      expect(sprite.x).toBe(deathPoints[order].x)
+      expect(sprite.y).toBe(deathPoints[order].y)
+      expect(sprite.play).toHaveBeenLastCalledWith(ORC_DEATH_KEY)
+      expect(sprite.anims.stop).not.toHaveBeenCalled()
+    })
   })
 })

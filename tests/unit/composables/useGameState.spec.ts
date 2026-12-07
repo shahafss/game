@@ -115,7 +115,7 @@ describe("applyServerState", () => {
       gold: 120,
       diamonds: 7,
       materials: { scroll_low: 4 },
-      bestStageTimeMs: 432_000,
+      bestStageTimes: { stage_1: { normal: 432_000 } },
       selectedHeroId: "mage",
       selectedStageId: toStageId("stage_2"),
       selectedDifficulty: "hard",
@@ -136,7 +136,8 @@ describe("applyServerState", () => {
     expect(state.diamonds).toBe(7)
     expect(state.materials.scroll_low).toBe(4)
     expect(state).not.toHaveProperty("passivePoints")
-    expect(state.bestStageTimeMs).toBe(432_000)
+    expect(state.bestStageTimes).toEqual({ stage_1: { normal: 432_000 } })
+    expect(state).not.toHaveProperty("bestStageTimeMs")
     expect(state.selectedHeroId).toBe("mage")
     expect(state.selectedStage).toBe("stage_2")
     expect(state.selectedDifficulty).toBe("hard")
@@ -972,6 +973,81 @@ describe("materials", () => {
   })
 })
 
+// ─── Best stage times (feature 035 T005, research R4) ─────────────────────────
+// The single best time is replaced by one per stage and difficulty.
+
+describe("best stage times", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("the blank state has no best time", () => {
+    expect(useGameState().state.bestStageTimes).toEqual({})
+  })
+
+  it("applyServerState applies the per-stage map", () => {
+    seedPlayerState({
+      bestStageTimes: { stage_1: { normal: 130_000 }, stage_2: { hard: 240_000 } },
+    })
+
+    expect(useGameState().state.bestStageTimes).toEqual({
+      stage_1: { normal: 130_000 },
+      stage_2: { hard: 240_000 },
+    })
+  })
+
+  it("an equal map keeps the same objects and notifies nobody", async () => {
+    const dto = seedPlayerState({ bestStageTimes: { stage_1: { normal: 130_000, hard: 60_000 } } })
+    const { state } = useGameState()
+    const mapBefore = toRaw(state.bestStageTimes)
+    const stageBefore = toRaw(state.bestStageTimes.stage_1)
+    const listener = vi.fn()
+    const unsubscribe = subscribe(listener)
+    await nextTick()
+    listener.mockClear()
+
+    applyServerState({ ...structuredClone(dto), version: dto.version + 1 })
+    await nextTick()
+
+    expect(toRaw(state.bestStageTimes)).toBe(mapBefore)
+    expect(toRaw(state.bestStageTimes.stage_1)).toBe(stageBefore)
+    expect(listener).not.toHaveBeenCalled()
+    unsubscribe()
+  })
+
+  it("a changed map is applied: raised, added and removed entries", () => {
+    seedPlayerState({
+      bestStageTimes: { stage_1: { normal: 130_000 }, stage_3: { normal: 5_000 } },
+    })
+
+    seedPlayerState({
+      bestStageTimes: { stage_1: { normal: 200_000 }, stage_2: { hard: 240_000 } },
+    })
+
+    expect(useGameState().state.bestStageTimes).toEqual({
+      stage_1: { normal: 200_000 },
+      stage_2: { hard: 240_000 },
+    })
+  })
+
+  it("clearState gives an empty map again", () => {
+    seedPlayerState({ bestStageTimes: { stage_1: { normal: 130_000 } } })
+
+    clearState()
+
+    expect(useGameState().state.bestStageTimes).toEqual({})
+  })
+
+  it("the snapshot carries no best time (no subscriber reads it)", () => {
+    seedPlayerState({ bestStageTimes: { stage_1: { normal: 130_000 } } })
+
+    const snapshot = useGameState().snapshot()
+
+    expect(snapshot).not.toHaveProperty("bestStageTimeMs")
+    expect(snapshot).not.toHaveProperty("bestStageTimes")
+  })
+})
+
 // ─── Run effects in the snapshot (feature 011 T008, research R3) ──────────────
 
 describe("snapshot effects", () => {
@@ -1066,5 +1142,196 @@ describe("options when an item moves between heroes", () => {
     expect(state.inventory).toHaveLength(1)
     expect(state.inventory[0].options).toEqual(optionHelm.options)
     expect(state.inventory[0].level).toBe(3)
+  })
+})
+
+// ─── Normal wins (feature 042) ───────────────────────────────────────────────
+
+describe("normalWonStages (feature 042)", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("the blank state has no Normal win", () => {
+    expect(useGameState().state.normalWonStages).toEqual([])
+  })
+
+  it("applyServerState fills and replaces the list", () => {
+    seedPlayerState({ normalWonStages: [toStageId("stage_1")] })
+    expect(useGameState().state.normalWonStages).toEqual(["stage_1"])
+
+    seedPlayerState({ normalWonStages: [toStageId("stage_1"), toStageId("stage_2")] })
+    expect(useGameState().state.normalWonStages).toEqual(["stage_1", "stage_2"])
+  })
+
+  it("an answer without the field (a server from before the feature) gives an empty list", () => {
+    const dto = buildPlayerStateDto({ normalWonStages: [toStageId("stage_1")] })
+    const { normalWonStages: omitted, ...older } = dto
+    void omitted
+
+    applyServerState({ ...older, version: dto.version + 1 } as typeof dto)
+
+    expect(useGameState().state.normalWonStages).toEqual([])
+  })
+
+  it("the same list again notifies nobody", async () => {
+    const dto = seedPlayerState({ normalWonStages: [toStageId("stage_1")] })
+    const listener = vi.fn()
+    const unsubscribe = subscribe(listener)
+    await nextTick()
+    listener.mockClear()
+
+    applyServerState({ ...structuredClone(dto), version: dto.version + 1 })
+    await nextTick()
+
+    expect(listener).not.toHaveBeenCalled()
+    unsubscribe()
+  })
+
+  it("clearState empties it", () => {
+    seedPlayerState({ normalWonStages: [toStageId("stage_1")] })
+
+    clearState()
+
+    expect(useGameState().state.normalWonStages).toEqual([])
+  })
+})
+
+// ─── Tutorial step (feature 044 T003) ─────────────────────────────────────────
+
+describe("tutorial step", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("is finished before the first state, so nothing shows before the first load", () => {
+    expect(useGameState().state.tutorialStep).toBe("finished")
+  })
+
+  it("takes the step of the server's state", () => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: "tourDone", version: 1 }))
+
+    expect(useGameState().state.tutorialStep).toBe("tourDone")
+  })
+
+  it("reads a missing or unknown step as finished", () => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: "notStarted", version: 1 }))
+    const withoutStep = { ...buildPlayerStateDto({ version: 2 }) } as Partial<PlayerStateDto>
+    delete withoutStep.tutorialStep
+
+    applyServerState(withoutStep as PlayerStateDto)
+    expect(useGameState().state.tutorialStep).toBe("finished")
+
+    applyServerState(
+      buildPlayerStateDto({ tutorialStep: "bogus" as PlayerStateDto["tutorialStep"], version: 3 })
+    )
+    expect(useGameState().state.tutorialStep).toBe("finished")
+  })
+
+  it("does not let an older state overwrite a newer step", () => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: "battleStarted", version: 5 }))
+
+    expect(applyServerState(buildPlayerStateDto({ tutorialStep: "notStarted", version: 4 }))).toBe(
+      false
+    )
+    expect(useGameState().state.tutorialStep).toBe("battleStarted")
+  })
+
+  it("goes back to finished on clearState", () => {
+    applyServerState(buildPlayerStateDto({ tutorialStep: "notStarted", version: 1 }))
+
+    clearState()
+
+    expect(useGameState().state.tutorialStep).toBe("finished")
+  })
+
+  it("is not part of the snapshot", () => {
+    expect(useGameState().snapshot()).not.toHaveProperty("tutorialStep")
+  })
+})
+
+// ─── Done side tours (feature 044 Revision 1, T023) ───────────────────────────
+
+describe("tutorial tours done", () => {
+  beforeEach(() => {
+    clearState()
+  })
+
+  it("is both tours before the first state, so no side tour shows before the first load", () => {
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills", "blacksmith"])
+  })
+
+  it("takes the list of the server's state", () => {
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: ["skills"], version: 1 }))
+
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills"])
+  })
+
+  it("reads a missing, null or string field as both tours", () => {
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: [], version: 1 }))
+    const withoutField = { ...buildPlayerStateDto({ version: 2 }) } as Partial<PlayerStateDto>
+    delete withoutField.tutorialToursDone
+    applyServerState(withoutField as PlayerStateDto)
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills", "blacksmith"])
+
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: [], version: 3 }))
+    applyServerState(
+      buildPlayerStateDto({
+        tutorialToursDone: null as unknown as PlayerStateDto["tutorialToursDone"],
+        version: 4,
+      })
+    )
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills", "blacksmith"])
+
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: [], version: 5 }))
+    applyServerState(
+      buildPlayerStateDto({
+        tutorialToursDone: "skills" as unknown as PlayerStateDto["tutorialToursDone"],
+        version: 6,
+      })
+    )
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills", "blacksmith"])
+  })
+
+  it("drops unknown entries", () => {
+    applyServerState(
+      buildPlayerStateDto({
+        tutorialToursDone: [
+          "bogus",
+          "blacksmith",
+        ] as unknown as PlayerStateDto["tutorialToursDone"],
+        version: 1,
+      })
+    )
+
+    expect(useGameState().state.tutorialToursDone).toEqual(["blacksmith"])
+  })
+
+  it("does not let an older state overwrite a newer list", () => {
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: ["skills"], version: 5 }))
+
+    expect(applyServerState(buildPlayerStateDto({ tutorialToursDone: [], version: 4 }))).toBe(false)
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills"])
+  })
+
+  it("goes back to both tours on clearState", () => {
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: [], version: 1 }))
+
+    clearState()
+
+    expect(useGameState().state.tutorialToursDone).toEqual(["skills", "blacksmith"])
+  })
+
+  it("keeps the same array instance for an equal list", () => {
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: ["skills"], version: 1 }))
+    const before = useGameState().state.tutorialToursDone
+
+    applyServerState(buildPlayerStateDto({ tutorialToursDone: ["skills"], version: 2 }))
+
+    expect(useGameState().state.tutorialToursDone).toBe(before)
+  })
+
+  it("is not part of the snapshot", () => {
+    expect(useGameState().snapshot()).not.toHaveProperty("tutorialToursDone")
   })
 })

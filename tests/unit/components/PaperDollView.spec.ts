@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 import type { VueWrapper } from "@vue/test-utils"
 import { HERO_NAME_BANNER_HEIGHT, PaperDollView } from "@/components/meta/PaperDollView"
+import { getGlowStyle } from "@/styles/tokens"
 import { useGameState } from "@/composables/useGameState"
 import { createItem } from "@/data/itemFactory"
 import { itemIconUrl } from "@/assets/items"
@@ -642,5 +643,50 @@ describe("PaperDollView hero aura", () => {
     await flushPromises()
 
     expect(auraLayer(mountedWrapper).exists()).toBe(false)
+  })
+})
+
+// Feature 032 T014 (FR-012, research R9): jewelry rows glow in the slot picker like every other row.
+describe("PaperDollView slot picker jewelry glow", () => {
+  const jewel = (id: string, baseId: string, level: number): Item =>
+    createItem({ id: toItemId(id), baseId, rarity: "common", level })
+  const pickerRowClasses = (): string[][] =>
+    Array.from(document.body.querySelectorAll('[data-testid="picker-item-icon"]')).map((icon) =>
+      Array.from(icon.parentElement?.classList ?? [])
+    )
+  const glowClass = getGlowStyle(9)
+
+  it.each([
+    ["Amulet", "dex_amulet"],
+    ["Ring", "might_ring"],
+  ])("gives a +9 %s row the glow of a +9 item tile", async (label, baseId) => {
+    seedPlayerState({ inventory: [jewel("jw-plus9", baseId, 9)] })
+    mountedWrapper = mount(PaperDollView, { attachTo: document.body })
+
+    await mountedWrapper.get(`button[title="Equip ${label}"]`).trigger("click")
+
+    expect(glowClass).not.toBe("")
+    expect(pickerRowClasses()[0]).toContain(glowClass)
+  })
+
+  it("gives a +0 jewelry row no glow, as other rows", async () => {
+    seedPlayerState({ inventory: [jewel("jw-plus0", "dex_amulet", 0)] })
+    mountedWrapper = mount(PaperDollView, { attachTo: document.body })
+
+    await mountedWrapper.get('button[title="Equip Amulet"]').trigger("click")
+
+    expect(pickerRowClasses()[0]).not.toContain(glowClass)
+  })
+})
+
+// Feature 044 T024 (contracts/tutorial-ui.md U4a)
+describe("PaperDollView tutorial markers", () => {
+  it("has each target exactly once", async () => {
+    seedPlayerState()
+    mountedWrapper = mount(PaperDollView)
+    expect(
+      mountedWrapper.findAll('[data-tutorial-target="characterSlots"]'),
+      "characterSlots"
+    ).toHaveLength(1)
   })
 })

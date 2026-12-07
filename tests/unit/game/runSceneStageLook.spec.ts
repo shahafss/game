@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
+import { createCamerasStub, createHealPickupsStub } from "tests/helpers/healPickupsStub"
 import { RunScene } from "@/game/scenes/RunScene"
 import {
   STAGE_ART_URLS,
@@ -126,7 +127,10 @@ describe("RunScene.preload stage look", () => {
 
     const urls = STAGE_ART_URLS.autumnForest
     expect(loadedKeys(scene).sort()).toEqual(lookKeys("autumnForest").sort())
-    expect(scene.load.image.mock.calls).toContainEqual([stageGroundKey("autumnForest"), urls.ground])
+    expect(scene.load.image.mock.calls).toContainEqual([
+      stageGroundKey("autumnForest"),
+      urls.ground,
+    ])
     expect(scene.load.image.mock.calls).toContainEqual([stageEdgeKey("autumnForest"), urls.edge])
     expect(scene.load.atlas.mock.calls).toContainEqual([
       stagePropsKey("autumnForest"),
@@ -301,6 +305,7 @@ const createUpdateProbeState = (move: ReturnType<typeof vi.fn>) => ({
   runEnded: false,
   runElapsedMs: 0,
   debugSpeed: 1,
+  blinkScale: 1, // feature 039 T007: the scene's own Blink scale (a field the probe does not initialise)
   dyingRemainingMs: 0,
   lastHpEmit: 0,
   lastCombatEmit: 0,
@@ -316,21 +321,28 @@ const createUpdateProbeState = (move: ReturnType<typeof vi.fn>) => ({
   input$: { readVector: () => ({ x: 0, y: 0 }) },
   vectorScratch: { x: 0, y: 0 },
   victoryCollector: { isCollecting: false },
-  specialSkills: { timeScale: 1, update: vi.fn() },
+  specialSkills: { update: vi.fn() },
   damageNumbers: { update: vi.fn() }, // feature 027: the labels step in the frame
   player: { hp: 10, move, getWorldPosition: () => ({ x: 0, y: 0 }) },
   arena: { constrain: vi.fn() },
   bossDir: { allBosses: [], update: vi.fn() },
   enemies: { update: vi.fn() },
+  corpses: { update: vi.fn() }, // feature 034
   bolts: { update: vi.fn() },
   abilities: { update: vi.fn() },
   projectiles: { update: vi.fn() },
   basicAttack: { update: vi.fn() },
   activeSkills: { update: vi.fn(), clear: vi.fn() },
   skillChests: { update: vi.fn() }, // feature 028
+  healPickups: createHealPickupsStub(), // feature 043
+  cameras: createCamerasStub(),
   xpSystem: { update: vi.fn() },
+  killCoins: { update: vi.fn() }, // feature 037 Revision 2
   gearDrops: { update: vi.fn() },
   stageDir: { update: vi.fn(), stageTimeMs: 0 },
+  // Feature 039 T005: the main and victory-collect frames step the world themselves.
+  physics: { world: { isPaused: false, update: vi.fn(), step: vi.fn() } },
+  physicsSlicesScratch: { count: 0, sliceMs: 0 },
 })
 
 // Feature 020 T010 (FR-006): a look with an edge grows the camera bounds, never the playable area.
@@ -408,9 +420,8 @@ describe("RunScene.update steps the stage look", () => {
   })
 
   it("passes the delta scaled by the blink slow motion", () => {
-    const { scene, stageLookUpdate } = createStepProbe({
-      specialSkills: { timeScale: 0.5, update: vi.fn() },
-    })
+    // Feature 039 T007: the Blink scale is the scene's `blinkScale`, no longer read from the skill system.
+    const { scene, stageLookUpdate } = createStepProbe({ blinkScale: 0.5 })
 
     scene.update(0, 16)
 
@@ -431,8 +442,9 @@ describe("RunScene.update steps the stage look", () => {
     expect(stageLookUpdate).toHaveBeenCalledWith(16)
   })
 
-  it("does not step in the dying path", () => {
-    // The real updateDying runs (not a stub), so a stage look step added inside it would be seen.
+  // 039 FR-013: the scenery moves until the result screen, so the dying path steps the stage look too.
+  it("steps in the dying path, on the frame delta", () => {
+    // The real updateDying runs (not a stub).
     const move = vi.fn()
     const pause = vi.fn()
     const { scene, stageLookUpdate } = createStepProbe({
@@ -448,7 +460,8 @@ describe("RunScene.update steps the stage look", () => {
 
     expect(move).toHaveBeenCalledTimes(1)
     expect(pause).not.toHaveBeenCalled()
-    expect(stageLookUpdate).not.toHaveBeenCalled()
+    expect(stageLookUpdate).toHaveBeenCalledTimes(1)
+    expect(stageLookUpdate).toHaveBeenCalledWith(16)
   })
 
   it("does not step while waiting for the start", () => {

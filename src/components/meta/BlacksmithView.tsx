@@ -6,13 +6,13 @@ import type { MaterialStack } from "@/types/material"
 import { RARITIES } from "@/types/item"
 import { colors, fontSize, radius, shadow, spacing } from "@/styles/tokens"
 import { Button } from "@/components/shared/Button"
-import { CurrencyBar } from "@/components/meta/CurrencyBar"
 import { InventoryGrid } from "@/components/meta/InventoryGrid"
 import { useGameState } from "@/composables/useGameState"
 import { useEquipWithTransfer } from "@/composables/useEquipWithTransfer"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useDevTools } from "@/composables/useDevTools"
 import { listItemBases } from "@/data/items.catalog"
+import { heroDisplayName, itemDisplayName, slotDisplayName } from "@/data/displayNames"
 import { TransferConfirmModal } from "@/components/meta/TransferConfirmModal"
 import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { MaterialTooltip } from "@/components/meta/MaterialTooltip"
@@ -27,6 +27,8 @@ interface ResultBanner extends UpgradeBanner {
 }
 
 const BANNER_MS = 2200
+// Below this width the layout is one column (the same break as the Home and Character screens).
+const PHONE_MAX_WIDTH = "54rem"
 
 export const BlacksmithView = defineComponent({
   name: "BlacksmithView",
@@ -43,8 +45,15 @@ export const BlacksmithView = defineComponent({
     let bannerCounter = 0
     let bannerTimer: ReturnType<typeof setTimeout> | null = null
 
+    // Feature 032 (research R11.3): the anvils' notices belong to the moment they were made.
+    const clearAnvilNotices = (): void => {
+      actions.clearNotice("upgrade")
+      actions.clearNotice("enhancement")
+    }
+
     onUnmounted(() => {
       if (bannerTimer) clearTimeout(bannerTimer)
+      clearAnvilNotices()
     })
 
     const selectedItem = computed<Item | null>(() => {
@@ -58,6 +67,7 @@ export const BlacksmithView = defineComponent({
       mode.value = next
       // A banner worded for the other mode would mislead.
       resultBanner.value = null
+      clearAnvilNotices()
     }
 
     // Tapping a tile selects it for the anvil; the grid opens the tooltip with Equip/Unequip.
@@ -94,7 +104,7 @@ export const BlacksmithView = defineComponent({
           showBanner({
             flavor: "failure-held",
             title: "Unequipped",
-            subtitle: `${item.baseId} returned to inventory.`,
+            subtitle: `${itemDisplayName(item.baseId)} returned to inventory.`,
           })
         }
       } else {
@@ -103,7 +113,7 @@ export const BlacksmithView = defineComponent({
           showBanner({
             flavor: "success",
             title: "Equipped",
-            subtitle: `${item.baseId} now in ${item.slot} slot.`,
+            subtitle: `${itemDisplayName(item.baseId)} now in ${slotDisplayName(item.slot)} slot.`,
           })
         }
       }
@@ -159,102 +169,106 @@ export const BlacksmithView = defineComponent({
 
       return (
         <div class={rootStyle}>
-          <header class={headerStyle}>
-            <div class={titleBlockStyle}>
-              <span class={eyebrowStyle}>Blacksmith</span>
-              <h1 class={titleStyle}>
-                {mode.value === "upgrade" ? "Gear Upgrade" : "Gear Enhancement"}
-              </h1>
+          <div class={scrollStyle} data-testid="blacksmith-scroll">
+            <header class={headerStyle}>
+              <div class={titleBlockStyle}>
+                <span class={eyebrowStyle}>Blacksmith</span>
+                <h1 class={titleStyle}>
+                  {mode.value === "upgrade" ? "Gear Upgrade" : "Gear Enhancement"}
+                </h1>
+              </div>
+            </header>
+
+            <div
+              class={modeSwitchStyle}
+              role="tablist"
+              aria-label="Blacksmith mode"
+              data-testid="blacksmith-mode-switch"
+              data-tutorial-target="blacksmithModes"
+            >
+              <button
+                type="button"
+                role="tab"
+                class={modeButtonStyle(mode.value === "upgrade")}
+                aria-selected={mode.value === "upgrade"}
+                data-testid="mode-upgrade"
+                onClick={() => setMode("upgrade")}
+              >
+                Upgrade
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class={modeButtonStyle(mode.value === "enhance")}
+                aria-selected={mode.value === "enhance"}
+                data-testid="mode-enhance"
+                onClick={() => setMode("enhance")}
+              >
+                Enhance
+              </button>
             </div>
-            <CurrencyBar />
-          </header>
 
-          <div
-            class={modeSwitchStyle}
-            role="tablist"
-            aria-label="Blacksmith mode"
-            data-testid="blacksmith-mode-switch"
-          >
-            <button
-              type="button"
-              role="tab"
-              class={modeButtonStyle(mode.value === "upgrade")}
-              aria-selected={mode.value === "upgrade"}
-              data-testid="mode-upgrade"
-              onClick={() => setMode("upgrade")}
-            >
-              Upgrade
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class={modeButtonStyle(mode.value === "enhance")}
-              aria-selected={mode.value === "enhance"}
-              data-testid="mode-enhance"
-              onClick={() => setMode("enhance")}
-            >
-              Enhance
-            </button>
-          </div>
-
-          <section class={bodyStyle}>
-            <div class={inventoryColumnStyle}>
-              <div class={panelHeaderStyle}>
-                <span>Inventory</span>
-                <span class={mutedStyle}>{gameState.state.inventory.length} items</span>
-              </div>
-              <div class={inventoryScrollStyle}>
-                <InventoryGrid
-                  showControls={true}
-                  selectedItemId={selectedItemId.value}
-                  equipped={gameState.state.heroEquipment[gameState.shownHeroId.value] ?? {}}
-                  enhanceMode={mode.value === "enhance"}
-                  onSelect={handleSelect}
-                  onEquipToggle={handleCardEquipToggle}
-                  onOpenMaterial={openMaterial}
-                />
-              </div>
-              {import.meta.env.DEV && (
-                <div class={debugRowStyle}>
-                  <Button variant="ghost" size="sm" onClick={grantDebugItem}>
-                    + Random Item
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugAllGear}>
-                    + All gear
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
-                    + 25 Diamonds
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugGold}>
-                    + 500 Gold
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugScrolls}>
-                    + 5 Scrolls
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugStones}>
-                    + 5 Stones
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={grantDebugPurityStones}>
-                    + 2 Purity
-                  </Button>
+            <section class={bodyStyle}>
+              <div class={inventoryColumnStyle} data-tutorial-target="blacksmithInventory">
+                <div class={panelHeaderStyle}>
+                  <span>Inventory</span>
+                  <span class={mutedStyle}>{gameState.state.inventory.length} items</span>
                 </div>
+                <div class={inventoryScrollStyle} data-testid="blacksmith-inventory-scroll">
+                  <InventoryGrid
+                    showControls={true}
+                    selectedItemId={selectedItemId.value}
+                    equipped={gameState.state.heroEquipment[gameState.shownHeroId.value] ?? {}}
+                    enhanceMode={mode.value === "enhance"}
+                    onSelect={handleSelect}
+                    onEquipToggle={handleCardEquipToggle}
+                    onOpenMaterial={openMaterial}
+                  />
+                </div>
+                {import.meta.env.DEV && (
+                  <div class={debugRowStyle}>
+                    <Button variant="ghost" size="sm" onClick={grantDebugItem}>
+                      + Random Item
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={grantDebugAllGear}>
+                      + All gear
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={grantDebugDiamonds}>
+                      + 25 Diamonds
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={grantDebugGold}>
+                      + 500 Gold
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={grantDebugScrolls}>
+                      + 5 Scrolls
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={grantDebugStones}>
+                      + 5 Stones
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={grantDebugPurityStones}>
+                      + 2 Purity
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              {mode.value === "enhance" ? (
+                <EnhanceAnvil item={item} />
+              ) : (
+                <UpgradeAnvil
+                  item={item}
+                  onBanner={showBanner}
+                  onDismantled={() => {
+                    selectedItemId.value = null
+                  }}
+                />
               )}
+            </section>
+
+            <div class={noticeWrapStyle} data-testid="blacksmith-notice">
+              <PlayerActionNotice scope="equipment" />
             </div>
-
-            {mode.value === "enhance" ? (
-              <EnhanceAnvil item={item} />
-            ) : (
-              <UpgradeAnvil
-                item={item}
-                onBanner={showBanner}
-                onDismantled={() => {
-                  selectedItemId.value = null
-                }}
-              />
-            )}
-          </section>
-
-          <PlayerActionNotice scope="equipment" />
+          </div>
 
           {banner && (
             <div key={banner.id} class={cx(bannerBaseStyle, bannerFlavorStyle(banner.flavor))}>
@@ -274,7 +288,7 @@ export const BlacksmithView = defineComponent({
                   showBanner({
                     flavor: "success",
                     title: "Transferred",
-                    subtitle: `${item.baseId} moved to ${gameState.state.selectedHeroId}.`,
+                    subtitle: `${itemDisplayName(item.baseId)} moved to ${heroDisplayName(gameState.state.selectedHeroId)}.`,
                   })
                 }
               }}
@@ -303,12 +317,37 @@ const rootStyle = css({
   height: "100%",
   maxHeight: "100vh",
   overflow: "hidden",
-  padding: spacing.lg,
-  gap: spacing.lg,
   background: `radial-gradient(ellipse at top, ${colors.bgElevated} 0%, ${colors.bg} 70%)`,
 })
 
+// Holds everything but the banner and the modals, so the banner stays centred on the visible
+// screen. Not positioned: the anvils' confirm dialogs keep filling the root. On a phone this is
+// the one scroll area, and the children's `order` puts the equipment notice between the mode
+// switch and the body (feature 032, FR-001, FR-002).
+const scrollStyle = css({
+  display: "flex",
+  flexDirection: "column",
+  flex: 1,
+  minHeight: 0,
+  padding: spacing.lg,
+  gap: spacing.lg,
+  [`@media (max-width: ${PHONE_MAX_WIDTH})`]: {
+    overflowY: "auto",
+  },
+})
+
+// Wide: after the body, where the notice always was. Phone: next to the item tooltip's Equip
+// button, as on the Character tab. An empty wrapper takes no space (nor a flex gap).
+const noticeWrapStyle = css({
+  order: 5,
+  "&:empty": { display: "none" },
+  [`@media (max-width: ${PHONE_MAX_WIDTH})`]: {
+    order: 3,
+  },
+})
+
 const headerStyle = css({
+  order: 1,
   display: "flex",
   justifyContent: "space-between",
   alignItems: "flex-end",
@@ -343,6 +382,7 @@ const titleStyle = css({
 })
 
 const modeSwitchStyle = css({
+  order: 2,
   display: "flex",
   gap: spacing.xs,
   padding: spacing.xs,
@@ -368,14 +408,17 @@ const modeButtonStyle = (active: boolean) =>
   })
 
 const bodyStyle = css({
+  order: 4,
   flex: 1,
   display: "grid",
   gridTemplateColumns: "minmax(0, 2fr) minmax(17.5rem, 1fr)",
   gap: spacing.lg,
   minHeight: 0,
-  "@media (max-width: 54rem)": {
+  [`@media (max-width: ${PHONE_MAX_WIDTH})`]: {
     gridTemplateColumns: "1fr",
-    gridTemplateRows: "1fr auto",
+    // Both rows grow with their content: the page scrolls, not the tile box (feature 032).
+    gridTemplateRows: "auto auto",
+    flex: "none",
   },
 })
 
@@ -390,6 +433,14 @@ const inventoryColumnStyle = css({
   borderRadius: radius.lg,
   boxShadow: shadow.panel,
   backdropFilter: "blur(0.375rem)",
+  // On a phone the panel is a plain list on the page background, as on the Character tab.
+  [`@media (max-width: ${PHONE_MAX_WIDTH})`]: {
+    padding: 0,
+    border: "none",
+    background: "transparent",
+    boxShadow: "none",
+    backdropFilter: "none",
+  },
 })
 
 const panelHeaderStyle = css({
@@ -418,6 +469,11 @@ const inventoryScrollStyle = css({
   "&::-webkit-scrollbar-thumb": {
     background: colors.border,
     borderRadius: radius.pill,
+  },
+  [`@media (max-width: ${PHONE_MAX_WIDTH})`]: {
+    flex: "none",
+    overflowY: "visible",
+    paddingRight: 0,
   },
 })
 

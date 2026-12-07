@@ -22,9 +22,11 @@ import type { RunEffects } from "@/types/character"
 import type { StageId } from "@/types/ids"
 import type { MaterialCounts } from "@/types/material"
 import { MATERIAL_IDS } from "@/data/materials.config"
+import { TUTORIAL_STEPS, TUTORIAL_TOURS } from "@/data/tutorial.rules"
 import type { EquipSlot, ItemOption, ItemSource, Rarity, WeaponType } from "@/types/item"
 import { MAX_ITEM_LEVEL } from "@/types/item"
-import type { Difficulty } from "@/types/stages"
+import type { BestStageTimes, Difficulty } from "@/types/stages"
+import type { TutorialStep, TutorialTour } from "@/types/tutorial"
 
 // Timestamps have no database default: services write every value from CLOCK (data-model.md).
 
@@ -160,16 +162,34 @@ export const playerStates = pgTable(
       .references(() => accounts.id, { onDelete: "cascade" }),
     gold: integer("gold").notNull(),
     diamonds: integer("diamonds").notNull(),
-    /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
-    bestStageTimeMs: integer("best_stage_time_ms").notNull(),
+    /** Best time per stage and difficulty in ms, `{}` = none (feature 035). */
+    bestStageTimes: jsonb("best_stage_times")
+      .$type<BestStageTimes>()
+      .notNull()
+      .default(sql`'{}'::jsonb`),
     selectedHeroId: text("selected_hero_id").notNull(),
     selectedStageId: text("selected_stage_id").$type<StageId>().notNull(),
     selectedDifficulty: text("selected_difficulty").$type<Difficulty>().notNull(),
     unlockedStages: jsonb("unlocked_stages").$type<StageId[]>().notNull(),
+    /** Stages won on Normal, only ever added to; Hard opens on a stage after one (feature 042). */
+    normalWonStages: jsonb("normal_won_stages")
+      .$type<StageId[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     heroProgression: jsonb("hero_progression")
       .$type<Record<string, HeroProgressionRow>>()
       .notNull(),
     skillTree: jsonb("skill_tree").$type<Record<string, Record<string, number>>>().notNull(),
+    /**
+     * How far the new-player tutorial got (feature 044). Changed only by the `tutorial` action and
+     * by a run start at `tourDone`.
+     */
+    tutorialStep: text("tutorial_step").$type<TutorialStep>().notNull().default("notStarted"),
+    /**
+     * The side tours this account has finished or skipped, in `TUTORIAL_TOURS` order without
+     * duplicates (feature 044 Revision 1). Changed only by the `tutorial` action.
+     */
+    tutorialToursDone: jsonb("tutorial_tours_done").$type<TutorialTour[]>().notNull().default([]),
     /** Set by LedgerService on the first ledger entry other than account_created; never cleared. */
     progressedAt: timestamp("progressed_at", { withTimezone: true }),
     /**
@@ -182,10 +202,17 @@ export const playerStates = pgTable(
   (table) => [
     check("player_states_gold_check", sql`${table.gold} >= 0`),
     check("player_states_diamonds_check", sql`${table.diamonds} >= 0`),
-    check("player_states_best_stage_time_check", sql`${table.bestStageTimeMs} >= 0`),
     check(
       "player_states_selected_difficulty_check",
       sql`${table.selectedDifficulty} IN ('normal','hard')`
+    ),
+    check(
+      "player_states_tutorial_step_check",
+      sql`${table.tutorialStep} IN (${sql.raw(TUTORIAL_STEPS.map((step) => `'${step}'`).join(","))})`
+    ),
+    check(
+      "player_states_tutorial_tours_done_check",
+      sql`jsonb_typeof(${table.tutorialToursDone}) = 'array' AND ${table.tutorialToursDone} <@ ${sql.raw(`'${JSON.stringify(TUTORIAL_TOURS)}'::jsonb`)}`
     ),
   ]
 )
@@ -330,6 +357,11 @@ export const runClaims = pgTable(
     kind: text("kind").$type<RunClaim["kind"]>().notNull(),
     /** The drop index within its kind; each kind counts on its own (research R3). */
     claimKey: integer("claim_key").notNull(),
+    /**
+     * The chest piece's position in `chestPieces` (feature 037, research R3); 0 for every other
+     * kind. A chest is granted piece by piece, one row each.
+     */
+    piece: integer("piece").notNull().default(0),
     /** The run's stage time in ms when the drop was created (for a chest, when its boss died). */
     stageTimeMs: integer("stage_time_ms").notNull(),
     accountId: uuid("account_id")
@@ -339,7 +371,10 @@ export const runClaims = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => [
-    primaryKey({ name: "run_claims_pkey", columns: [table.runId, table.kind, table.claimKey] }),
+    primaryKey({
+      name: "run_claims_pkey",
+      columns: [table.runId, table.kind, table.claimKey, table.piece],
+    }),
     check(
       "run_claims_kind_check",
       sql`${table.kind} IN ('gear','chest','miniChest','stone','purity','scroll')`

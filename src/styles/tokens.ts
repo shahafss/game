@@ -94,6 +94,12 @@ export const materialPalette = {
   { fg: string; bg: string; glow: string }
 >
 
+/** Ground glow of chest gold and diamond piles, feature 037. */
+export const currencyAuraColor = {
+  gold: "#e8c33a",
+  diamonds: "#e05aa8",
+} as const
+
 export const spacing = {
   xxs: "0.125rem",
   xs: "0.25rem",
@@ -128,6 +134,8 @@ export const zIndex = {
   hud: 10,
   joystick: 20,
   overlay: 30,
+  /** The new-player guide: above the tab bar, under the lobby's modals. */
+  tutorial: 35,
   modal: 40,
   account: 42,
   runElsewhere: 43,
@@ -381,3 +389,12 @@ export const getGlowStyle = (level: number): string => {
   const step = getGlowStep(level)
   return step ? GLOW_CLASSES[step.level - GLOW_FIRST_LEVEL] : glowNoneClass
 }
+
+/** The tutorial guide's speech bubble (feature 044 Revision 1, research R24); text and name keep 4.5:1 on the background. */
+export const guideBubblePalette = {
+  background: colors.parchment,
+  text: colors.inkDeep,
+  name: colors.bronze,
+  edge: colors.gold,
+  mark: colors.bronzeRim,
+} as const

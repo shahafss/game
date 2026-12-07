@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createCamerasStub, createHealPickupsStub } from "tests/helpers/healPickupsStub"
+import type { HealPickupsStub } from "tests/helpers/healPickupsStub"
+import type { RunEndOutcome } from "@/types/api"
 import type * as Phaser from "phaser"
 import { RunScene } from "@/game/scenes/RunScene"
 import { BasicAttackSystem } from "@/game/systems/BasicAttackSystem"
@@ -6,6 +9,7 @@ import { GroundTooltipSystem } from "@/game/systems/GroundTooltipSystem"
 import type { PauseReasons } from "@/game/systems/PauseReasons"
 import { RunLootLedger } from "@/game/systems/RunLootLedger"
 import { createTouchWindowState } from "@/game/util/touchDamage"
+import type { KillCoinPurse } from "@/data/killCoins.rules"
 import { BOW_KICK_TIMING, DEATH_SCREEN_DELAY_MS } from "@/data/heroArt.config"
 import { spyOnBridge } from "tests/helpers/bridgeHelpers"
 import {
@@ -44,6 +48,7 @@ type DeathProbe = {
   ledger: RunLootLedger
   currentStageId: string
   debugSpeed: number
+  blinkScale: number
   heartbeatTimer: { destroy: Stub } | null
   vectorScratch: { x: number; y: number }
   touchWindow: ReturnType<typeof createTouchWindowState>
@@ -67,10 +72,11 @@ type DeathProbe = {
   arena: { constrain: Stub }
   bossDir: { allBosses: unknown[]; update: Stub }
   enemies: { update: Stub }
+  corpses: { update: Stub } // feature 034
   bolts: { update: Stub }
   abilities: { update: Stub }
   projectiles: { update: Stub }
-  specialSkills: { timeScale: number; update: Stub; disable: Stub; clear: Stub; destroy: Stub }
+  specialSkills: { update: Stub; disable: Stub; clear: Stub; destroy: Stub }
   damageNumbers: { update: Stub }
   basicAttack: { update: Stub; disable: Stub } | null
   lightning: { update: Stub; clear: Stub } | null
@@ -78,10 +84,20 @@ type DeathProbe = {
   swordSlashes: { update: Stub; clear: Stub } | null
   activeSkills: { update: Stub; clear: Stub }
   skillChests: { update: Stub; clear: Stub } // feature 028
+  healPickups: HealPickupsStub // feature 043
   xpSystem: { update: Stub }
+  // Feature 037 Revision 2: kill coin piles alive at the end and the unpiled kill gold.
+  killCoins: {
+    update: Stub
+    countAlive: Stub
+    aliveTotal: Stub
+    creditAllNow: Stub
+    releaseAll: Stub
+  }
+  killPurse: KillCoinPurse
   gearDrops: { update: Stub }
   stageDir: { stageTimeMs: number; bossesKilled: number; stop: Stub; update: Stub }
-  physics: { world: { pause: Stub } }
+  physics: { world: { pause: Stub; step?: Stub; update?: Stub } }
   scene: { pause: Stub; resume: Stub }
   anims: { pauseAll: Stub; resumeAll: Stub }
   tickRunCounters: Stub
@@ -90,7 +106,7 @@ type DeathProbe = {
   emitDevTimings: Stub
   tickDevCombat: Stub
   update: (time: number, delta: number) => void
-  endRun: (victory: boolean, died?: boolean) => void
+  endRun: (outcome: RunEndOutcome, died?: boolean) => void
   groundTooltip?: { update: Stub; close: Stub }
   onPauseTransition: () => void
   resetAllInputs: Stub
@@ -112,6 +128,7 @@ const buildProbe = (hp = 100): DeathProbe => {
     ledger: new RunLootLedger(),
     currentStageId: "stage_1",
     debugSpeed: 1,
+    blinkScale: 1, // feature 039 T007: the scene's own Blink scale
     heartbeatTimer: { destroy: vi.fn() },
     vectorScratch: { x: 0, y: 0 },
     touchWindow: createTouchWindowState(),
@@ -135,11 +152,11 @@ const buildProbe = (hp = 100): DeathProbe => {
     arena: { constrain: vi.fn() },
     bossDir: { allBosses: [], update: vi.fn() },
     enemies: { update: vi.fn() },
+    corpses: { update: vi.fn() }, // feature 034: the death clips tick with the enemies
     bolts: { update: vi.fn() },
     abilities: { update: vi.fn() },
     projectiles: { update: vi.fn() },
     specialSkills: {
-      timeScale: 1,
       update: vi.fn(),
       disable: vi.fn(),
       clear: vi.fn(),
@@ -152,10 +169,23 @@ const buildProbe = (hp = 100): DeathProbe => {
     swordSlashes: { update: vi.fn(), clear: vi.fn() },
     activeSkills: { update: vi.fn(), clear: vi.fn() },
     skillChests: { update: vi.fn(), clear: vi.fn() },
+    healPickups: createHealPickupsStub(), // feature 043
+    cameras: createCamerasStub(),
     xpSystem: { update: vi.fn() },
+    // Two piles worth 40 gold on the ground or flying, and 30 gold of four kills not piled yet.
+    killCoins: {
+      update: vi.fn(),
+      countAlive: vi.fn(() => 2),
+      aliveTotal: vi.fn(() => 40),
+      creditAllNow: vi.fn(),
+      releaseAll: vi.fn(),
+    },
+    killPurse: { gold: 30, kills: 4 },
     gearDrops: { update: vi.fn() },
     stageDir: { stageTimeMs: 300_000, bossesKilled: 1, stop: vi.fn(), update: vi.fn() },
-    physics: { world: { pause: vi.fn() } },
+    // Feature 039 T005: the main frame steps the world itself (customUpdate) before the hero moves.
+    physics: { world: { pause: vi.fn(), isPaused: false, update: vi.fn(), step: vi.fn() } },
+    physicsSlicesScratch: { count: 0, sliceMs: 0 },
     scene: { pause: vi.fn(), resume: vi.fn() },
     anims: { pauseAll: vi.fn(), resumeAll: vi.fn() },
     tickRunCounters: vi.fn(),
@@ -164,12 +194,15 @@ const buildProbe = (hp = 100): DeathProbe => {
     emitDevTimings: vi.fn(),
     tickDevCombat: vi.fn(),
   })
+  // Feature 033: onPauseTransition reads the reason set to decide the joystick state.
+  scene.pauseReasons = scene.createPauseReasons()
   return scene
 }
 
 /** The systems an alive frame ticks (everything but the hero). */
 const systemTicks = (scene: DeathProbe): Stub[] => [
   scene.enemies.update,
+  scene.corpses.update,
   scene.bolts.update,
   scene.abilities.update,
   scene.projectiles.update,
@@ -177,6 +210,7 @@ const systemTicks = (scene: DeathProbe): Stub[] => [
   scene.activeSkills.update,
   scene.skillChests.update,
   scene.xpSystem.update,
+  scene.killCoins.update, // feature 037 Revision 2: no coin arrives while the hero dies
   scene.gearDrops.update,
   scene.bossDir.update,
   scene.stageDir.update,
@@ -191,7 +225,7 @@ describe("DEATH_SCREEN_DELAY_MS", () => {
 })
 
 describe("RunScene death: the frame HP reaches 0", () => {
-  it("emits run:ended in the same update with victory false and deathAnimMs = DEATH_SCREEN_DELAY_MS", () => {
+  it("emits run:ended in the same update with outcome death and deathAnimMs = DEATH_SCREEN_DELAY_MS", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(0)
 
@@ -199,7 +233,7 @@ describe("RunScene death: the frame HP reaches 0", () => {
 
     expect(endedSpy).toHaveBeenCalledTimes(1)
     expect(endedSpy.mock.calls[0][0]).toMatchObject({
-      victory: false,
+      outcome: "death",
       deathAnimMs: DEATH_SCREEN_DELAY_MS,
       stageTimeMs: 300_000,
       kills: 77,
@@ -254,19 +288,20 @@ describe("RunScene death: the frame HP reaches 0", () => {
     expect(order).toEqual(["disable", "clear", "playDied"])
     expect(scene.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
     expect(scene.skillChests.clear).toHaveBeenCalledTimes(1) // feature 028 T023
+    expect(scene.healPickups.clear).toHaveBeenCalledTimes(1) // feature 043
   })
 
   // feature 027 (FR-026): every ending clears the skill, not only the death.
   it("a quit and a victory clear the active skill too", () => {
     const quit = buildProbe(100)
-    quit.endRun(false)
+    quit.endRun("surrender")
     expect(quit.specialSkills.clear).toHaveBeenCalledTimes(1)
     expect(quit.specialSkills.destroy).not.toHaveBeenCalled()
     expect(quit.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
     expect(quit.skillChests.clear).toHaveBeenCalledTimes(1)
 
     const victory = buildProbe(100)
-    victory.endRun(true)
+    victory.endRun("victory")
     expect(victory.specialSkills.clear).toHaveBeenCalledTimes(1)
     expect(victory.activeSkills.clear).toHaveBeenCalledTimes(1) // feature 028
     expect(victory.skillChests.clear).toHaveBeenCalledTimes(1)
@@ -316,8 +351,8 @@ describe("RunScene endings mid Arrow Storm", () => {
   }
 
   it.each([
-    ["victory", (probe: DeathProbe) => probe.endRun(true)],
-    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["victory", (probe: DeathProbe) => probe.endRun("victory")],
+    ["quit", (probe: DeathProbe) => probe.endRun("surrender")],
     ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
   ])("a %s mid-orbit hides the thrown bow and fires nothing after run:ended", (name, end) => {
     const { storm, projectile, firedBefore } = stormInOrbit()
@@ -355,8 +390,8 @@ describe("RunScene endings mid Titan's Cleave jump", () => {
   }
 
   it.each([
-    ["victory", (probe: DeathProbe) => probe.endRun(true)],
-    ["quit", (probe: DeathProbe) => probe.endRun(false)],
+    ["victory", (probe: DeathProbe) => probe.endRun("victory")],
+    ["quit", (probe: DeathProbe) => probe.endRun("surrender")],
     ["death", (probe: DeathProbe) => probe.update(0, FRAME_MS)],
   ])("a %s mid-jump lands no hit and ends the lift and the clip", (name, end) => {
     const { cleave, enemy } = cleaveInJump()
@@ -417,9 +452,10 @@ describe("RunScene death: the dying phase", () => {
     expect(deltaMs).toBe(FRAME_MS)
   })
 
-  it("pauses the scene once the Died clip has ended, not before", () => {
-    // 31 frames of 16 ms = 496 ms: not yet
-    for (let frame = 0; frame < 31; frame++) scene.update(0, FRAME_MS)
+  // 039 FR-013: the scenery moves until the result screen, so the phase lasts DEATH_SCREEN_DELAY_MS, not the clip.
+  it("pauses the scene after DEATH_SCREEN_DELAY_MS of dying frames, not at the end of the 500 ms clip", () => {
+    // 93 frames of 16 ms = 1488 ms: not yet (a 500 ms clip would have ended long ago)
+    for (let frame = 0; frame < 93; frame++) scene.update(0, FRAME_MS)
     expect(scene.scene.pause).not.toHaveBeenCalled()
 
     scene.update(0, FRAME_MS)
@@ -428,16 +464,17 @@ describe("RunScene death: the dying phase", () => {
   })
 
   it("pauses exactly once, however many updates follow", () => {
-    for (let frame = 0; frame < 60; frame++) scene.update(0, FRAME_MS)
+    for (let frame = 0; frame < 200; frame++) scene.update(0, FRAME_MS)
 
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
   })
 
-  it("the fall takes 500 ms on the raw frame delta, even in a slow-motion blink or the dev speed", () => {
-    scene.specialSkills.timeScale = 0.2
+  it("the phase takes 1500 ms on the raw frame delta, even in a slow-motion blink or the dev speed", () => {
+    // Feature 039 T007: the Blink scale is the scene's `blinkScale`.
+    scene.blinkScale = 0.2
     scene.debugSpeed = 4
 
-    for (let frame = 0; frame < 4; frame++) scene.update(0, 100)
+    for (let frame = 0; frame < 14; frame++) scene.update(0, 100)
     expect(scene.scene.pause).not.toHaveBeenCalled()
     scene.update(0, 100)
 
@@ -445,10 +482,55 @@ describe("RunScene death: the dying phase", () => {
     for (const call of scene.player.move.mock.calls) expect(call[1]).toBe(100)
   })
 
-  it("a long frame ends the phase at once", () => {
-    scene.update(0, 2000)
+  // 039 FR-013 (research R5): the stage look keeps moving on the frame time; there is no physics step.
+  it("steps the stage look with the frame delta on each dying frame, with no physics step and no enemy update", () => {
+    const stageLookUpdate = vi.fn()
+    ;(scene as unknown as { stageLook: { update: Stub; obstacles: null } }).stageLook = {
+      update: stageLookUpdate,
+      obstacles: null,
+    }
+    scene.physics.world.step?.mockClear()
+    scene.physics.world.update?.mockClear()
+
+    scene.update(0, FRAME_MS)
+
+    expect(stageLookUpdate).toHaveBeenCalledTimes(1)
+    expect(stageLookUpdate).toHaveBeenCalledWith(FRAME_MS)
+    expect(scene.physics.world.step).not.toHaveBeenCalled()
+    expect(scene.physics.world.update).not.toHaveBeenCalled()
+    expect(scene.enemies.update).not.toHaveBeenCalled()
+  })
+
+  it("the stage look runs on every dying frame until the scene pauses", () => {
+    const stageLookUpdate = vi.fn()
+    ;(scene as unknown as { stageLook: { update: Stub; obstacles: null } }).stageLook = {
+      update: stageLookUpdate,
+      obstacles: null,
+    }
+
+    for (let frame = 0; frame < 94; frame++) scene.update(0, FRAME_MS)
 
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+    expect(stageLookUpdate).toHaveBeenCalledTimes(94)
+  })
+
+  it("a death with no Died clip (0) still pauses at once, with no dying phase", () => {
+    const noClip = buildProbe(0)
+    noClip.player.playDied.mockReturnValue(0)
+
+    noClip.update(0, FRAME_MS)
+    expect(noClip.dyingRemainingMs).toBe(0)
+    noClip.update(0, FRAME_MS)
+
+    expect(noClip.scene.pause).toHaveBeenCalledTimes(1)
+  })
+
+  // 039 FR-002: one frame advances at most 100 ms, so a long frame no longer ends the phase at once.
+  it("a long frame advances the phase by at most 100 ms", () => {
+    scene.update(0, 2000)
+
+    expect(scene.scene.pause).not.toHaveBeenCalled()
+    expect(scene.player.move.mock.calls[0][1]).toBe(100)
   })
 
   it("a bow shot queued when the hero died never fires during the dying phase", () => {
@@ -482,9 +564,9 @@ describe("RunScene quit and victory keep today's flow", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
-    expect(endedSpy.mock.calls[0][0]).toMatchObject({ victory: false, deathAnimMs: 0 })
+    expect(endedSpy.mock.calls[0][0]).toMatchObject({ outcome: "surrender", deathAnimMs: 0 })
     expect(scene.player.playDied).not.toHaveBeenCalled()
     expect(scene.anims.pauseAll).not.toHaveBeenCalled()
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
@@ -494,9 +576,9 @@ describe("RunScene quit and victory keep today's flow", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
-    expect(endedSpy.mock.calls[0][0]).toMatchObject({ victory: true, deathAnimMs: 0 })
+    expect(endedSpy.mock.calls[0][0]).toMatchObject({ outcome: "victory", deathAnimMs: 0 })
     expect(scene.player.playDied).not.toHaveBeenCalled()
     expect(scene.anims.pauseAll).not.toHaveBeenCalled()
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
@@ -504,7 +586,7 @@ describe("RunScene quit and victory keep today's flow", () => {
 
   it("a quit leaves no dying phase: the following updates do nothing", () => {
     const scene = buildProbe(100)
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     scene.update(0, FRAME_MS)
 
@@ -515,9 +597,9 @@ describe("RunScene quit and victory keep today's flow", () => {
   it("a death after the run already ended (a second call) changes nothing", () => {
     const endedSpy = spyOnBridge("run:ended")
     const scene = buildProbe(0)
-    scene.endRun(false, true)
+    scene.endRun("death", true)
 
-    scene.endRun(false, true)
+    scene.endRun("death", true)
 
     expect(endedSpy).toHaveBeenCalledTimes(1)
     expect(scene.player.playDied).toHaveBeenCalledTimes(1)
@@ -571,7 +653,7 @@ describe("RunScene run end: the lightning effects", () => {
   it("a quit clears them (the scene is paused right after)", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
     expect(scene.scene.pause).toHaveBeenCalledTimes(1)
@@ -580,7 +662,7 @@ describe("RunScene run end: the lightning effects", () => {
   it("a victory clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
     expect(scene.lightning?.clear).toHaveBeenCalledTimes(1)
   })
@@ -607,7 +689,7 @@ describe("RunScene run end: the lightning effects", () => {
     const scene = buildProbe(100)
     scene.lightning = null
 
-    expect(() => scene.endRun(false)).not.toThrow()
+    expect(() => scene.endRun("surrender")).not.toThrow()
   })
 })
 
@@ -617,7 +699,7 @@ describe("RunScene run end: the hit sparks", () => {
   it("a quit clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
   })
@@ -625,7 +707,7 @@ describe("RunScene run end: the hit sparks", () => {
   it("a victory clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
     expect(scene.hitSparks?.clear).toHaveBeenCalledTimes(1)
   })
@@ -657,7 +739,7 @@ describe("RunScene run end: the hit sparks", () => {
     const scene = buildProbe(100)
     scene.hitSparks = null
 
-    expect(() => scene.endRun(false)).not.toThrow()
+    expect(() => scene.endRun("surrender")).not.toThrow()
   })
 })
 
@@ -667,7 +749,7 @@ describe("RunScene run end: the sword slashes", () => {
   it("a quit clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(false)
+    scene.endRun("surrender")
 
     expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
   })
@@ -675,7 +757,7 @@ describe("RunScene run end: the sword slashes", () => {
   it("a victory clears them", () => {
     const scene = buildProbe(100)
 
-    scene.endRun(true)
+    scene.endRun("victory")
 
     expect(scene.swordSlashes?.clear).toHaveBeenCalledTimes(1)
   })
@@ -707,7 +789,7 @@ describe("RunScene run end: the sword slashes", () => {
     const scene = buildProbe(100)
     scene.swordSlashes = null
 
-    expect(() => scene.endRun(false)).not.toThrow()
+    expect(() => scene.endRun("surrender")).not.toThrow()
   })
 })
 
@@ -759,7 +841,7 @@ describe("RunScene ground tooltip wiring (feature 025)", () => {
     const endedSpy = spyOnBridge("run:ended")
     endedSpy.mockImplementation(() => order.push("run:ended"))
 
-    scene.endRun(!died, died)
+    scene.endRun(died ? "death" : "surrender", died)
 
     expect(order).toEqual(["tooltip.close", "run:ended"])
   })
@@ -856,7 +938,7 @@ describe("RunScene ground tooltip wiring (feature 025)", () => {
     expect(opened).toHaveBeenCalledTimes(1)
     expect(scene.pauseReasons.paused).toBe(false)
     expect(scene.scene.pause).not.toHaveBeenCalled()
-    expect(scene.specialSkills.timeScale).toBe(1)
+    expect(scene.blinkScale).toBe(1)
   })
 
   it("a click while paused opens nothing", () => {
@@ -892,5 +974,24 @@ describe("RunScene ground tooltip wiring (feature 025)", () => {
     scene.pauseReasons.set("player")
 
     expect(scene.canClickGroundDrop()).toBe(false)
+  })
+})
+
+// Feature 037 Revision 2 T018 (FR-024): a death or a surrender counts only the kill gold that reached
+// the hero. Coins on the ground or flying and the unpiled kill gold are not counted.
+describe("RunScene death and surrender with kill coins (feature 037 Revision 2)", () => {
+  it.each([
+    ["death", (probe: DeathProbe) => probe.endRun("death", true)],
+    ["surrender", (probe: DeathProbe) => probe.endRun("surrender")],
+  ])("a %s reports killGold = runGold with matching rewards", (_name, end) => {
+    const endedSpy = spyOnBridge("run:ended")
+    const scene = buildProbe(0)
+
+    end(scene)
+
+    const payload = endedSpy.mock.calls[0][0]
+    expect(payload.killGold).toBe(12)
+    expect(payload.rewards.currency.gold).toBe(12)
+    expect(scene.killCoins.creditAllNow).not.toHaveBeenCalled()
   })
 })

@@ -14,6 +14,7 @@ import { itemIconUrl } from "@/assets/items"
 import { itemArtKey } from "@/itemArt/art"
 import { getItemBase } from "@/data/items.catalog"
 import { pickerItemsFor } from "@/data/equipment.rules"
+import { slotDisplayName } from "@/data/displayNames"
 import { HeroRigCanvas } from "@/components/meta/HeroRigCanvas"
 import {
   colors,
@@ -209,16 +210,6 @@ const compositeStyle = css({
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-const SLOT_LABELS: Record<EquipSlot, string> = {
-  weapon: "Weapon",
-  armor: "Armor",
-  helmet: "Helmet",
-  gloves: "Gloves",
-  boots: "Boots",
-  amulet: "Amulet",
-  ring: "Ring",
-}
-
 // The plural noun of each slot, lower case, for "No helmets this hero can wear." (feature 031).
 const SLOT_PLURALS: Record<EquipSlot, string> = {
   weapon: "weapons",
@@ -262,7 +253,7 @@ const SlotPickerModal = defineComponent({
         <div class={modalBackdropStyle} onClick={() => emit("close")}>
           <div class={modalSheetStyle} onClick={(e) => e.stopPropagation()}>
             <div class={modalHeaderStyle}>
-              <span class={modalTitleStyle}>Select {SLOT_LABELS[slot]}</span>
+              <span class={modalTitleStyle}>Select {slotDisplayName(slot)}</span>
               <button type="button" class={modalCloseStyle} onClick={() => emit("close")}>
                 ✕
               </button>
@@ -275,7 +266,7 @@ const SlotPickerModal = defineComponent({
                 </div>
               ) : (
                 <div class={modalEmptyStyle}>
-                  No {SLOT_LABELS[slot].toLowerCase()} items in inventory.
+                  No {slotDisplayName(slot).toLowerCase()} items in inventory.
                 </div>
               )
             ) : (
@@ -284,15 +275,13 @@ const SlotPickerModal = defineComponent({
                   const isEquipped = item.id === equippedId
                   const pal = rarityPalette[item.rarity]
                   const power = computeItemPower(item)
-                  const isJewelrySlot = slot === "amulet" || slot === "ring"
 
                   return (
                     <div
                       key={item.id}
-                      class={[
-                        modalItemRowStyle(isEquipped, pal.glow),
-                        !isJewelrySlot ? getGlowStyle(item.level) : "",
-                      ].join(" ")}
+                      class={[modalItemRowStyle(isEquipped, pal.glow), getGlowStyle(item.level)].join(
+                        " "
+                      )}
                       onClick={() => (isEquipped ? emit("unequip") : emit("equip", item.id))}
                     >
                       <div
@@ -406,7 +395,7 @@ export const PaperDollView = defineComponent({
       return (
         <div class={containerStyle}>
           {/* ── 3-column hero stage ── */}
-          <div class={stageAreaStyle}>
+          <div class={stageAreaStyle} data-tutorial-target="characterSlots">
             {/* Left column: Weapon, Amulet, Gloves */}
             <div class={slotColumnStyle} data-testid="slot-column-left">
               {LEFT_SLOTS.map(({ equipSlot, label, icon }) => (

@@ -36,7 +36,15 @@ const ATK = 40
 const CRIT_CHANCE = 0.5
 const CRIT_DMG = 2
 
-const build = (enemies: TargetStub[], bosses: TargetStub[], rolls: number[] = [0.99]) => {
+const build = (
+  enemies: TargetStub[],
+  bosses: TargetStub[],
+  rolls: number[] = [0.99],
+  playerStats: { critChance: number; critRollChance: number } = {
+    critChance: CRIT_CHANCE,
+    critRollChance: CRIT_CHANCE,
+  }
+) => {
   const queue = [...rolls]
   const random: Rng = () => queue.shift() ?? 0.99
   const callbacks = {
@@ -44,7 +52,7 @@ const build = (enemies: TargetStub[], bosses: TargetStub[], rolls: number[] = [0
     onBossKilled: vi.fn(),
     onDamageDealt: vi.fn(),
   }
-  const player = { atk: ATK, critChance: CRIT_CHANCE, critDmg: CRIT_DMG }
+  const player = { atk: ATK, ...playerStats, critDmg: CRIT_DMG }
   const hits = new SkillHits(
     player as unknown as Player,
     { all: enemies } as unknown as EnemyPool,
@@ -157,6 +165,42 @@ describe("SkillHits.hitArea damage and crits", () => {
     expect(second.applyDamage).toHaveBeenCalledWith(plain)
     expect(boss.applyDamage).toHaveBeenCalledWith(crit)
     expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([true, false, true])
+  })
+})
+
+// Feature 036 T010 (FR-011): the roll uses critRollChance, the capped chance, not critChance.
+describe("SkillHits.hitArea crit roll chance (feature 036)", () => {
+  const apart = { critChance: 0.9, critRollChance: 0.3 }
+
+  it("crits by critRollChance, once per target, for three enemies and a boss", () => {
+    const enemies = [makeTarget(10, 0), makeTarget(20, 0), makeTarget(30, 0)]
+    const boss = makeTarget(40, 0)
+    // 0.4 would crit at critChance 0.9 but not at the roll chance 0.3
+    const { hits, callbacks } = build(enemies, [boss], [0.2, 0.4, 0.29, 0.31], apart)
+
+    hits.hitArea(makeHit())
+
+    const plain = skillHitDamage(ATK, 12, false, CRIT_DMG)
+    const crit = skillHitDamage(ATK, 12, true, CRIT_DMG)
+    expect(enemies[0].applyDamage).toHaveBeenCalledWith(crit)
+    expect(enemies[1].applyDamage).toHaveBeenCalledWith(plain)
+    expect(enemies[2].applyDamage).toHaveBeenCalledWith(crit)
+    expect(boss.applyDamage).toHaveBeenCalledWith(plain)
+    expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([
+      true,
+      false,
+      true,
+      false,
+    ])
+  })
+
+  it("keeps the crit damage as the player's critDmg", () => {
+    const target = makeTarget(10, 0)
+    const { hits } = build([target], [], [0.1], apart)
+
+    hits.hitArea(makeHit({ multiplier: 10 }))
+
+    expect(target.applyDamage).toHaveBeenCalledWith(skillHitDamage(ATK, 10, true, CRIT_DMG))
   })
 })
 

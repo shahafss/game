@@ -17,7 +17,7 @@ import { SKILL_DEFINITIONS } from "@/data/skills.catalog"
 
 const ASSET_DIR = join(import.meta.dirname, "../../../src/assets/cardIcons")
 const SHEET = join(ASSET_DIR, "card-icons.webp")
-const BUDGET_BYTES = 102_400
+const BUDGET_BYTES = 131_072
 
 describe("card icon sheet", () => {
   it("exists and stays within the byte budget", () => {
@@ -25,10 +25,10 @@ describe("card icon sheet", () => {
     expect(statSync(SHEET).size).toBeLessThanOrEqual(BUDGET_BYTES)
   })
 
-  it("is 920 x 392 px (7 x 3 cells of 128 px with a 4 px gutter)", async () => {
+  it("is 920 x 524 px (7 x 4 cells of 128 px with a 4 px gutter)", async () => {
     const meta = await sharp(SHEET).metadata()
     expect(meta.width).toBe(920)
-    expect(meta.height).toBe(392)
+    expect(meta.height).toBe(524)
     const step = CARD_ICON_CELL_PX + CARD_ICON_GUTTER_PX
     expect(CARD_ICON_COLUMNS * step - CARD_ICON_GUTTER_PX).toBe(meta.width)
     expect(CARD_ICON_ROWS * step - CARD_ICON_GUTTER_PX).toBe(meta.height)
@@ -38,16 +38,22 @@ describe("card icon sheet", () => {
     expect(existsSync(join(ASSET_DIR, "SOURCES.md"))).toBe(true)
   })
 
-  it("fills the grid exactly", () => {
-    expect(CARD_ICON_KEYS).toHaveLength(CARD_ICON_COLUMNS * CARD_ICON_ROWS)
+  it("keys fit the grid with at most one row partly empty", () => {
+    // 27 keys in 7 x 4 = 28 cells: the last cell stays empty because the key list is not a
+    // multiple of the column count any more (feature 040 appended six basic-attack icons)
+    expect(CARD_ICON_KEYS).toHaveLength(27)
+    expect(CARD_ICON_KEYS.length).toBeLessThanOrEqual(CARD_ICON_COLUMNS * CARD_ICON_ROWS)
+    expect(CARD_ICON_KEYS.length).toBeGreaterThan(CARD_ICON_COLUMNS * (CARD_ICON_ROWS - 1))
   })
 })
 
 describe("CARD_ICON_KEYS", () => {
-  it("has an icon for every active, its Mega, every passive and both fallbacks", () => {
+  it("has an icon for every active, basic card, their Megas, every passive and both fallbacks", () => {
     const actives = SKILL_DEFINITIONS.filter((definition) => definition.kind === "active")
+    const basics = SKILL_DEFINITIONS.filter((definition) => definition.kind === "basic")
     const passives = SKILL_DEFINITIONS.filter((definition) => definition.kind === "passive")
     expect(actives).toHaveLength(6)
+    expect(basics).toHaveLength(3)
     expect(passives).toHaveLength(7)
     const expected = [
       ...actives.map((definition) => definition.cardKey),
@@ -55,6 +61,8 @@ describe("CARD_ICON_KEYS", () => {
       ...passives.map((definition) => definition.cardKey),
       "fallback_heal",
       "fallback_gold",
+      ...basics.map((definition) => definition.cardKey),
+      ...basics.map((definition) => `${definition.cardKey}_mega`),
     ]
     expect([...CARD_ICON_KEYS]).toEqual(expected)
   })

@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest"
 import { createRng } from "@/data/rng"
 import {
-  BASE_SPAWN_RATE,
+  FULL_STAGE_SPAWNS_STAGE_1,
   HARD_DENSITY,
   MAX_BATCH,
   SEGMENTS,
-  SPAWN_RATE_GROWTH,
+  SPAWN_RATE_KNOTS,
   compositionAt,
   densityOf,
   pickArchetype,
@@ -28,21 +28,47 @@ import { featuredTypes } from "@/data/featuredTypes.rules"
 const STAGE_LENGTH_MS = 900_000
 const SEED = "0123456789abcdef0123456789abcdef"
 
-/** The unfloored closed form of research R3, for the hard check. */
+/**
+ * Feature 041 (research R3): the end rate of stage 1 normal, written out by hand: 21 enemies in the
+ * first 30 s, 121.5 from 0:30 to 2:00, and the rest of today's 2160 over the last 780 s.
+ */
+const END_RATE = (2 * (2160 - 21 - 121.5)) / 780 - 2
+
+/** Stage 1 normal rate at `seconds`, by hand from research R3 (0.7, 0.7 at 0:30, 2.0 at 2:00). */
+const rateByHand = (seconds: number): number =>
+  seconds <= 30
+    ? 0.7
+    : seconds <= 120
+      ? 0.7 + (1.3 * (seconds - 30)) / 90
+      : seconds <= 900
+        ? 2 + ((END_RATE - 2) * (seconds - 120)) / 780
+        : END_RATE
+
+/**
+ * The unfloored closed form of research R3, for the hard check. Feature 041 (research R3): the
+ * three-segment integral replaces feature 015's `1.2 x (s + 2 s^2 / 1800)`.
+ */
 const unflooredNormal = (stage: number, timeMs: number): number => {
   const seconds = timeMs / 1000
-  const lengthSeconds = STAGE_LENGTH_MS / 1000
-  return (
-    BASE_SPAWN_RATE *
-    stageCountMultiplier(stage) *
-    (seconds + (SPAWN_RATE_GROWTH * seconds * seconds) / (2 * lengthSeconds))
-  )
+  const area =
+    seconds <= 30
+      ? 0.7 * seconds
+      : seconds <= 120
+        ? 21 + ((0.7 + rateByHand(seconds)) / 2) * (seconds - 30)
+        : seconds <= 900
+          ? 142.5 + ((2 + rateByHand(seconds)) / 2) * (seconds - 120)
+          : 2160 + END_RATE * (seconds - 900)
+  return stageCountMultiplier(stage) * area
 }
 
+/** Feature 015's full-stage count, today's formula written out (feature 041, FR-013). */
+const todaysFullStageCount = (stage: number, difficulty: "normal" | "hard"): number =>
+  Math.floor(1.2 * stageCountMultiplier(stage) * (difficulty === "hard" ? 2.5 : 1) * 1800 + 1e-6)
+
 describe("constants", () => {
+  // feature 041 (research R3): BASE_SPAWN_RATE (1.2) and SPAWN_RATE_GROWTH (2) are removed; the
+  // rate knots below replace them
   it("pins the tuning", () => {
-    expect(BASE_SPAWN_RATE).toBe(1.2)
-    expect(SPAWN_RATE_GROWTH).toBe(2)
     expect(HARD_DENSITY).toBe(2.5)
     expect(MAX_BATCH).toBe(5)
     expect(densityOf("normal")).toBe(1)
@@ -85,13 +111,139 @@ describe("scheduledSpawnsBy", () => {
 })
 
 describe("spawnRateAt", () => {
-  it("rises from 1.2 to 3.6 enemies a second on stage 1 normal", () => {
-    expect(spawnRateAt(1, "normal", 0)).toBeCloseTo(1.2, 12)
-    expect(spawnRateAt(1, "normal", STAGE_LENGTH_MS)).toBeCloseTo(3.6, 12)
+  // feature 041 (research R3; FR-012): replaces "rises from 1.2 to 3.6 enemies a second on stage 1
+  // normal"; the rate now starts at 0.7 and ends at the derived end rate (about 3.17)
+  it("rises from 0.7 to the end rate on stage 1 normal", () => {
+    expect(spawnRateAt(1, "normal", 0)).toBeCloseTo(0.7, 12)
+    expect(spawnRateAt(1, "normal", STAGE_LENGTH_MS)).toBeCloseTo(END_RATE, 12)
   })
 
+  // feature 041 (research R3): the start rate is 0.7, not 1.2
   it("multiplies by the stage count multiplier and the hard density", () => {
-    expect(spawnRateAt(39, "hard", 0)).toBeCloseTo(1.2 * 2.5 * 2.5, 12)
+    expect(spawnRateAt(39, "hard", 0)).toBeCloseTo(0.7 * 2.5 * 2.5, 12)
+  })
+})
+
+// Feature 041 T002 (research R3, data-model "Arrival-rate knot", contract; FR-012, FR-013, SC-003).
+describe("feature 041 arrival rate", () => {
+  it("has the knots (0, 0.7), (1/30, 0.7), (2/15, 2.0), (1, end rate), frozen", () => {
+    expect(FULL_STAGE_SPAWNS_STAGE_1).toBe(2160)
+    expect(SPAWN_RATE_KNOTS.map((knot) => knot.fraction)).toEqual([0, 1 / 30, 2 / 15, 1])
+    expect(SPAWN_RATE_KNOTS.slice(0, 3).map((knot) => knot.rate)).toEqual([0.7, 0.7, 2])
+    expect(SPAWN_RATE_KNOTS[3].rate).toBeCloseTo(END_RATE, 12)
+    expect(SPAWN_RATE_KNOTS[3].rate).toBeCloseTo(3.1731, 4)
+    expect(Object.isFrozen(SPAWN_RATE_KNOTS)).toBe(true)
+    for (const knot of SPAWN_RATE_KNOTS) expect(Object.isFrozen(knot)).toBe(true)
+  })
+
+  it("derives the end rate so the knots integrate to 2160 over a 900 s stage", () => {
+    let area = 0
+    for (let index = 1; index < SPAWN_RATE_KNOTS.length; index++) {
+      const from = SPAWN_RATE_KNOTS[index - 1]
+      const to = SPAWN_RATE_KNOTS[index]
+      area += ((from.rate + to.rate) / 2) * (to.fraction - from.fraction) * 900
+    }
+    expect(area).toBeCloseTo(FULL_STAGE_SPAWNS_STAGE_1, 9)
+  })
+
+  it("gives 0.7 at 0, 15 and 30 s, 1.35 at 75 s, 2.0 at 120 s and the end rate at 900 s on stage 1 normal", () => {
+    expect(spawnRateAt(1, "normal", 0)).toBeCloseTo(0.7, 12)
+    expect(spawnRateAt(1, "normal", 15_000)).toBeCloseTo(0.7, 12)
+    expect(spawnRateAt(1, "normal", 30_000)).toBeCloseTo(0.7, 12)
+    expect(spawnRateAt(1, "normal", 75_000)).toBeCloseTo(1.35, 12)
+    expect(spawnRateAt(1, "normal", 120_000)).toBeCloseTo(2, 12)
+    expect(spawnRateAt(1, "normal", 900_000)).toBeCloseTo(END_RATE, 12)
+    // past the stage length the rate stays at the end rate
+    expect(spawnRateAt(1, "normal", 1_200_000)).toBeCloseTo(END_RATE, 12)
+  })
+
+  it("follows the hand-written rate at every second of stage 1 normal", () => {
+    for (let seconds = 0; seconds <= 900; seconds++) {
+      expect(spawnRateAt(1, "normal", seconds * 1000), `${seconds} s`).toBeCloseTo(
+        rateByHand(seconds),
+        12
+      )
+    }
+  })
+
+  it("schedules 21 enemies by 0:30, 142 by 2:00 and 2160 by 15:00 on stage 1 normal (SC-003)", () => {
+    expect(scheduledSpawnsBy(1, "normal", 30_000)).toBe(21)
+    expect(scheduledSpawnsBy(1, "normal", 120_000)).toBe(142)
+    expect(scheduledSpawnsBy(1, "normal", 900_000)).toBe(2160)
+  })
+
+  it("keeps today's full-stage count on every stage 1 to 50 and both difficulties (FR-013)", () => {
+    for (let stage = 1; stage <= 50; stage++) {
+      for (const difficulty of ["normal", "hard"] as const) {
+        expect(
+          scheduledSpawnsBy(stage, difficulty, STAGE_LENGTH_MS),
+          `${stage} ${difficulty}`
+        ).toBe(todaysFullStageCount(stage, difficulty))
+      }
+    }
+  })
+
+  it("keeps growing at the end rate past the stage length", () => {
+    const atEnd = scheduledSpawnsBy(1, "normal", STAGE_LENGTH_MS)
+    expect(scheduledSpawnsBy(1, "normal", STAGE_LENGTH_MS + 100_000)).toBe(
+      Math.floor(2160 + END_RATE * 100 + 1e-6)
+    )
+    expect(scheduledSpawnsBy(1, "normal", STAGE_LENGTH_MS + 100_000)).toBeGreaterThan(atEnd)
+  })
+
+  it("never lowers the rate or the count over a 1-s sweep of stages 1 and 50 (FR-013)", () => {
+    for (const stage of [1, 50]) {
+      for (const difficulty of ["normal", "hard"] as const) {
+        let previousRate = 0
+        let previousCount = 0
+        for (let seconds = 0; seconds <= 900; seconds++) {
+          const rate = spawnRateAt(stage, difficulty, seconds * 1000)
+          const count = scheduledSpawnsBy(stage, difficulty, seconds * 1000)
+          expect(rate, `${stage} ${difficulty} ${seconds} s`).toBeGreaterThanOrEqual(previousRate)
+          expect(count, `${stage} ${difficulty} ${seconds} s`).toBeGreaterThanOrEqual(previousCount)
+          expect(Number.isInteger(count)).toBe(true)
+          previousRate = rate
+          previousCount = count
+        }
+      }
+    }
+  })
+
+  it("counts the numeric integral of the rate within 1 at 100 sample times", () => {
+    const stepMs = 10
+    for (const [stage, difficulty] of [
+      [1, "normal"],
+      [20, "hard"],
+      [50, "normal"],
+    ] as const) {
+      // 100 sample times spread over the stage, off the knots and off whole seconds
+      const samples = Array.from({ length: 100 }, (_, index) => (index + 1) * 8_990 + 7)
+      let integral = 0
+      let timeMs = 0
+      for (const sampleMs of samples) {
+        while (timeMs < sampleMs) {
+          const nextMs = Math.min(timeMs + stepMs, sampleMs)
+          integral +=
+            ((spawnRateAt(stage, difficulty, timeMs) + spawnRateAt(stage, difficulty, nextMs)) /
+              2) *
+            ((nextMs - timeMs) / 1000)
+          timeMs = nextMs
+        }
+        const count = scheduledSpawnsBy(stage, difficulty, sampleMs)
+        expect(Math.abs(count - integral), `${stage} ${difficulty} @ ${sampleMs}`).toBeLessThan(1)
+      }
+    }
+  })
+
+  it("is 2.5 times normal in rate on hard", () => {
+    for (const stage of [1, 10, 25, 39, 50]) {
+      for (const timeMs of [0, 15_000, 30_000, 75_000, 120_000, 450_000, 900_000]) {
+        expect(
+          spawnRateAt(stage, "hard", timeMs) / spawnRateAt(stage, "normal", timeMs),
+          `${stage} @ ${timeMs}`
+        ).toBeCloseTo(2.5, 12)
+      }
+    }
   })
 })
 

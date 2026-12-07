@@ -15,24 +15,22 @@ import { validateCredentials } from "@/data/authValidation"
 import type { CredentialErrors } from "@/data/authValidation"
 import type { AuthErrorKind } from "@/types/auth"
 
-export type CredentialsFormMode = "upgrade" | "signin" | "register"
+export type CredentialsFormMode = "upgrade" | "signin"
 
 const SUBMIT_LABELS: Record<CredentialsFormMode, string> = {
   upgrade: "Add email",
   signin: "Sign in",
-  register: "Create account",
 }
 
 const BUSY_LABELS: Record<CredentialsFormMode, string> = {
   upgrade: "Adding email…",
   signin: "Signing in…",
-  register: "Creating account…",
 }
 
 const isOnline = (): boolean => typeof navigator === "undefined" || navigator.onLine !== false
 
 /**
- * Email + password form for upgrade, sign-in and registration. It never calls useAuth: the parent
+ * Email + password form for upgrade and sign-in. It never calls useAuth: the parent
  * owns the action (`onSubmit`) and passes down `busy` and the last action error (`errorKind`).
  * The one exception is the "Forgot password?" sub-form (sign-in mode only), which owns its action.
  */

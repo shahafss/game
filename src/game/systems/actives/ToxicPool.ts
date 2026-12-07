@@ -1,6 +1,7 @@
 import type * as Phaser from "phaser"
 import type { ActiveSkill, ActiveSkillContext } from "@/game/systems/ActiveSkillSystem"
 import type { Enemy } from "@/game/entities/Enemy"
+import type { Boss } from "@/game/entities/Boss"
 import { SkillHits } from "@/game/systems/skills/skillHits"
 import type { AreaHit } from "@/game/systems/skills/skillHits"
 import { SKILLS_ATLAS_KEY, TOXIC_FRAME, TOXIC_MEGA_FRAME } from "@/game/effects/skillAssets"
@@ -18,6 +19,7 @@ import {
 import type { ToxicPoolLevel } from "@/data/activeSkills.config"
 import { fanAngle, ticksDue } from "@/data/activeSkills.rules"
 import type { Point2 } from "@/data/activeSkills.rules"
+import { nearestUnchosenInto } from "@/data/basicAttackTargeting.rules"
 import {
   TOXIC_ALPHA,
   TOXIC_DEPTH,
@@ -54,9 +56,9 @@ interface PoolSlot {
 
 /**
  * Toxic Pool -> Venom Bloom (feature 028, research R5). Every cooldown the k-th pool of a cast
- * lands on the k-th nearest enemy or boss in range; with fewer targets than pools the extra
- * pools sit on the nearest one, shifted on a fixed ring; with none, on a seeded point around the
- * hero. A pool ticks `hitArea` (no knockback) every `tickMs` for `durationMs`; every enemy a tick
+ * lands on the k-th nearest enemy or boss in range and inside the visible view (feature 043,
+ * `nearestUnchosenInto`); with fewer targets than pools the extra pools sit on the nearest one,
+ * shifted on a fixed ring; with none, on a seeded point around the hero. A pool ticks `hitArea` (no knockback) every `tickMs` for `durationMs`; every enemy a tick
  * hit is poisoned for POISON_MEMORY_MS.
  *
  * Venom Bloom (level 5): the death of a poisoned enemy QUEUES a small pool at that point (at
@@ -88,8 +90,16 @@ export class ToxicPool implements ActiveSkill {
   private queuedBlooms = 0
   private lastBloomMs = Number.NEGATIVE_INFINITY
 
-  // Scratch of a cast: the targets chosen so far (null past the last one)
+  // Scratch of a cast: the targets chosen so far (null past the last one) and how many there are
   private readonly chosenSprites: (Point2 | null)[] = [null, null, null, null]
+  private chosenCount = 0
+  /** Made once: the pure scan asks it whether a candidate is already chosen (no closure per call). */
+  private readonly isChosen = (target: Enemy | Boss): boolean => {
+    for (let index = 0; index < this.chosenCount; index++) {
+      if (this.chosenSprites[index] === target.sprite) return true
+    }
+    return false
+  }
 
   constructor(context: ActiveSkillContext) {
     this.context = context
@@ -161,6 +171,15 @@ export class ToxicPool implements ActiveSkill {
     this.lastBloomMs = this.elapsedMs
   }
 
+  /** The play time gathered toward the next cast (saved by a run save, feature 038). */
+  get cooldownProgressMs(): number {
+    return this.cooldown.progressMs
+  }
+
+  restoreCooldownProgress(progressMs: number): void {
+    this.cooldown.restore(progressMs)
+  }
+
   clear(): void {
     this.cooldown.reset()
     this.queuedBlooms = 0
@@ -176,14 +195,29 @@ export class ToxicPool implements ActiveSkill {
 
   private castPools(config: ToxicPoolLevel): void {
     const count = Math.min(MAX_POOLS_PER_CAST, config.poolsPerCast)
-    let found = 0
-    while (found < count) {
-      const next = this.nearestNotChosen(found)
-      if (next === null) break
-      this.chosenSprites[found] = next
-      found += 1
-    }
     const hero = this.context.player.container
+    const enemies = this.context.enemies.all
+    const bosses = this.context.bosses.allBosses
+    // Feature 043 (FR-019, research R7): pools land only on targets inside the camera's visible
+    // view, read once per cast; with none, the seeded fallback point below
+    const view = this.context.scene.cameras.main.worldView
+    let found = 0
+    this.chosenCount = 0
+    while (found < count) {
+      const next = nearestUnchosenInto<Enemy | Boss>(
+        hero.x,
+        hero.y,
+        enemies,
+        bosses,
+        RANGE_SQ,
+        view,
+        this.isChosen
+      )
+      if (next === null) break
+      this.chosenSprites[found] = next.sprite
+      found += 1
+      this.chosenCount = found
+    }
     for (let index = 0; index < count; index++) {
       let x: number
       let y: number
@@ -205,43 +239,7 @@ export class ToxicPool implements ActiveSkill {
       this.startPool(x, y, config.radius, config.durationMs, config.tickMs, config.tickMultiplier)
     }
     for (let index = 0; index < found; index++) this.chosenSprites[index] = null
-  }
-
-  /** The nearest alive enemy or boss in range that is not among the first `chosenCount` picks. */
-  private nearestNotChosen(chosenCount: number): Point2 | null {
-    const hero = this.context.player.container
-    const enemies = this.context.enemies.all
-    const bosses = this.context.bosses.allBosses
-    let best: Point2 | null = null
-    let bestDistSq = RANGE_SQ
-    for (let i = 0; i < enemies.length; i++) {
-      const enemy = enemies[i]
-      if (!enemy.alive) continue
-      const dx = enemy.sprite.x - hero.x
-      const dy = enemy.sprite.y - hero.y
-      const distSq = dx * dx + dy * dy
-      if (distSq > bestDistSq || this.isChosen(enemy.sprite, chosenCount)) continue
-      best = enemy.sprite
-      bestDistSq = distSq
-    }
-    for (let i = 0; i < bosses.length; i++) {
-      const boss = bosses[i]
-      if (!boss.alive) continue
-      const dx = boss.sprite.x - hero.x
-      const dy = boss.sprite.y - hero.y
-      const distSq = dx * dx + dy * dy
-      if (distSq > bestDistSq || this.isChosen(boss.sprite, chosenCount)) continue
-      best = boss.sprite
-      bestDistSq = distSq
-    }
-    return best
-  }
-
-  private isChosen(sprite: Point2, chosenCount: number): boolean {
-    for (let index = 0; index < chosenCount; index++) {
-      if (this.chosenSprites[index] === sprite) return true
-    }
-    return false
+    this.chosenCount = 0
   }
 
   private startQueuedBlooms(): void {

@@ -2,6 +2,7 @@ import { defineComponent, onBeforeUnmount, onMounted, ref, watchEffect } from "v
 import { css } from "@emotion/css"
 import { useJoystick } from "@/composables/useJoystick"
 import { useBridge } from "@/composables/useBridge"
+import { useRunSession } from "@/composables/useRunSession"
 import { colors, zIndex } from "@/styles/tokens"
 
 const BASE_SIZE = 128
@@ -26,6 +27,9 @@ export const JoystickOverlay = defineComponent({
   setup() {
     const joystick = useJoystick()
     const bridge = useBridge()
+    const { inRun } = useRunSession()
+    // The scene's last run:joystick-enabled value. False at mount, so the cold-boot lobby is inert.
+    const enabled = ref(false)
     const thumbRef = ref<HTMLDivElement | null>(null)
     const isVisible = ref(false)
     const originX = ref(0)
@@ -82,6 +86,9 @@ export const JoystickOverlay = defineComponent({
     const handleDown = (event: PointerEvent): void => {
       // Touch-only: mouse clicks on desktop are completely ignored.
       if (event.pointerType !== "touch") return
+      // Only in a live, unpaused run (feature 033). A touch that started while disabled stays
+      // ignored: no move listeners are attached for it.
+      if (!enabled.value || !inRun.value) return
       // Only track one finger for the joystick.
       if (activePointerId !== null) return
       // Skip touches that landed on interactive HUD elements.
@@ -107,6 +114,10 @@ export const JoystickOverlay = defineComponent({
     onMounted(() => {
       document.addEventListener("pointerdown", handleDown)
       bridge.on("run:input-reset", resetAll)
+      bridge.on("run:joystick-enabled", (event) => {
+        enabled.value = event.enabled
+        if (!event.enabled) resetAll()
+      })
     })
 
     onBeforeUnmount(() => {

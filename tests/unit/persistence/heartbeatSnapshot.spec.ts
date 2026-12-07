@@ -14,10 +14,28 @@ import { createRunRandom } from "@/data/runRandom"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 import { LevelUpDirector } from "@/game/systems/LevelUpDirector"
 import { SkillChestSystem } from "@/game/systems/SkillChestSystem"
-import type { MidRunSnapshot } from "@/types/save"
+import { HealPickupSystem } from "@/game/systems/HealPickupSystem"
+import { DEFAULT_HEAL_SCHEDULE } from "@/data/healing.config"
+import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
+import { normalizeActiveRunRecord } from "@/composables/usePersistence"
+import { runXpRequired } from "@/data/runLevel.rules"
+import { phaserBridge } from "@/game/PhaserBridge"
 import type { Player } from "@/game/entities/Player"
 import type * as Phaser from "phaser"
 import { createPlayerStub, createSceneStub } from "../../helpers/phaserStub"
+import { ActiveSkillSystem } from "@/game/systems/ActiveSkillSystem"
+import { makeActiveContext } from "../../helpers/activeSkillHarness"
+import {
+  MAGE_COOLDOWN_MS,
+  makeSystem as makeSpecialSkillSystem,
+} from "../../helpers/specialSkillHarness"
+import {
+  CHEST_PIECE_IDENTITY,
+  buildItem,
+  createSystem,
+  gearPiece,
+  materialPiece,
+} from "../systems/helpers/gearDropSystemHarness"
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -28,6 +46,9 @@ const makeContext = (
   difficulty: "normal",
   elapsedTime: 30000,
   runGold: 75,
+  // Feature 037 Revision 2: no kill coin pile alive and an empty purse unless a test sets them.
+  coinGold: 0,
+  purseGold: 0,
   currentWeaponInfo: { weaponType: "bow", damage: 12, cooldown: 800, range: 300 },
 
   player: {
@@ -60,6 +81,7 @@ const makeContext = (
   kills: 96,
   firedEventCount: 3,
 
+  // Feature 038: every enemy carries its spawn-time strength (maxHp, damage, moveSpeed).
   enemies: {
     all: [
       {
@@ -68,9 +90,30 @@ const makeContext = (
         isElite: false,
         sprite: { x: 200, y: 150 },
         hp: 8,
+        maxHp: 12,
+        damage: 6,
+        moveSpeed: 70,
       },
-      { alive: false, archetypeId: "orc_warrior", isElite: false, sprite: { x: 0, y: 0 }, hp: 0 }, // dead — should be excluded
-      { alive: true, archetypeId: "orc_shaman", isElite: true, sprite: { x: 350, y: 250 }, hp: 20 },
+      {
+        alive: false,
+        archetypeId: "orc_warrior",
+        isElite: false,
+        sprite: { x: 0, y: 0 },
+        hp: 0,
+        maxHp: 12,
+        damage: 6,
+        moveSpeed: 70,
+      }, // dead — should be excluded
+      {
+        alive: true,
+        archetypeId: "orc_shaman",
+        isElite: true,
+        sprite: { x: 350, y: 250 },
+        hp: 20,
+        maxHp: 40,
+        damage: 22,
+        moveSpeed: 75,
+      },
     ],
   },
 
@@ -91,6 +134,7 @@ const makeContext = (
     forEachAliveStoneDrop: vi.fn(),
     forEachAliveScrollDrop: vi.fn(),
     forEachAliveSpilledMaterial: vi.fn(),
+    forEachAliveChestPiece: vi.fn(),
     forEachAliveDrop: vi.fn(
       (
         cb: (
@@ -134,11 +178,18 @@ const makeContext = (
 
   skillChests: { snapshot: vi.fn(() => []) },
 
+  healPickups: { snapshot: vi.fn(() => []) },
+
   ledger: {
     toSnapshot: vi.fn(() => ({ items: [], gold: 0, diamonds: 0 })),
   },
 
   runRandom: createRunRandom(TEST_RUN_SEED),
+
+  // Feature 038: the special skill is ready and no active skill casts on a cooldown unless a test
+  // sets them.
+  specialSkills: { savedCooldownMs: 0 },
+  activeSkills: { forEachCooldown: vi.fn() },
 
   ...overrides,
 })
@@ -362,6 +413,7 @@ describe("buildHeartbeatSnapshot", () => {
           forEachAliveStoneDrop: vi.fn(),
           forEachAliveScrollDrop: vi.fn(),
           forEachAliveSpilledMaterial: vi.fn(),
+          forEachAliveChestPiece: vi.fn(),
         },
         bossDir: {
           getNextChestIndex: vi.fn(() => 0),
@@ -393,6 +445,14 @@ describe("buildHeartbeatSnapshot", () => {
     expect(snap.difficulty).toBe("normal")
     expect(snap.elapsedTime).toBe(30000)
     expect(snap.collectedGold).toBe(75)
+  })
+
+  // Feature 037 Revision 2 T019 (research R14; FR-026): a reload never loses kill gold. The gold of
+  // the piles on the ground or flying and of the kills since the last pile is saved as collected.
+  it("saves collectedGold = runGold + the alive coin piles' gold + the purse's gold", () => {
+    const snap = buildHeartbeatSnapshot(makeContext({ runGold: 75, coinGold: 40, purseGold: 13 }))
+
+    expect(snap.collectedGold).toBe(75 + 40 + 13)
   })
 })
 
@@ -496,8 +556,10 @@ describe("buildHeartbeatSnapshot scrolls", () => {
   })
 })
 
-// Feature 025 T019 (research R9): a chest-spilled stone or scroll on the ground is saved, so a
-// resume shows it again; it is written next to the stones and scrolls, which stay as they were.
+// Feature 025 T019 (research R9): a spilled stone or scroll on the ground is saved, so a resume
+// shows it again; it is written next to the stones and scrolls, which stay as they were. Feature
+// 037: only the DEV showcase's `display` drops are saved this way (chest pieces have their own
+// entries).
 describe("buildHeartbeatSnapshot spilled materials", () => {
   const spilledContext = (): HeartbeatSnapshotContext => {
     const base = makeContext()
@@ -552,6 +614,96 @@ describe("buildHeartbeatSnapshot spilled materials", () => {
   })
 })
 
+// Feature 037 (T007; FR-006, research R7): an unpicked chest piece is saved once, by its identity
+// only, as a `chestPiece` entry (its landing point while it flies); never as a gear, stone or
+// scroll entry. A picked piece is not in the snapshot.
+describe("buildHeartbeatSnapshot chest pieces (feature 037)", () => {
+  const MINI_PIECE = { ...CHEST_PIECE_IDENTITY, chestKind: "mini", dropIndex: 6, piece: 2 } as const
+
+  /** A context whose drop iterators are a real GearDropSystem's. */
+  const contextWith = (gearDrops: HeartbeatSnapshotContext["gearDrops"]) =>
+    makeContext({ gearDrops })
+
+  it("saves a chest gear piece exactly once, as a chestPiece entry and never as a gear entry", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { system } = createSystem()
+    const item = buildItem()
+    system.spawnChestPiece(100, 100, gearPiece(item), CHEST_PIECE_IDENTITY)
+    const [drop] = system.drops.filter((candidate) => candidate.alive)
+
+    const snap = buildHeartbeatSnapshot(contextWith(system))
+
+    expect(snap.loot.filter((entry) => entry.type === "gear")).toEqual([])
+    expect(snap.loot.filter((entry) => entry.type === "chestPiece")).toEqual([
+      {
+        type: "chestPiece",
+        chestKind: "boss",
+        chestIndex: 4,
+        piece: 0,
+        stageTimeMs: 10,
+        x: drop.landingX,
+        y: drop.landingY,
+      },
+    ])
+    expect(JSON.stringify(snap.loot)).not.toContain(item.id)
+    vi.restoreAllMocks()
+  })
+
+  it("saves material, gold and diamond pieces as chestPiece entries, not as stones, scrolls or display drops", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system } = createSystem()
+    system.spawnChestPiece(0, 0, materialPiece("enhancement_stone"), MINI_PIECE)
+    system.spawnChestPiece(0, 0, materialPiece("scroll_high"), { ...MINI_PIECE, piece: 3 })
+    system.spawnChestPiece(0, 0, { kind: "gold", amount: 50 }, { ...MINI_PIECE, piece: 4 })
+    system.spawnChestPiece(0, 0, { kind: "diamonds", amount: 2 }, { ...MINI_PIECE, piece: 5 })
+    scene.tweens.__completeHeld()
+
+    const snap = buildHeartbeatSnapshot(contextWith(system))
+
+    expect(
+      snap.loot.filter((entry) => ["stone", "scroll", "spilledMaterial", "gear"].includes(entry.type))
+    ).toEqual([])
+    const pieces = snap.loot.flatMap((entry) => (entry.type === "chestPiece" ? [entry] : []))
+    expect(pieces.map((entry) => entry.piece)).toEqual([2, 3, 4, 5])
+    for (const entry of pieces) {
+      expect(entry).toMatchObject({ chestKind: "mini", chestIndex: 6, stageTimeMs: 10 })
+    }
+    expect(JSON.parse(JSON.stringify(snap))).toEqual(snap)
+    vi.restoreAllMocks()
+  })
+
+  it("leaves a picked piece out of the snapshot", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0.5)
+    const { scene, system, player } = createSystem()
+    system.spawnChestPiece(0, 0, { kind: "gold", amount: 50 }, CHEST_PIECE_IDENTITY)
+    system.spawnChestPiece(1000, 0, materialPiece("purity_stone"), {
+      ...CHEST_PIECE_IDENTITY,
+      piece: 1,
+    })
+    const [picked] = system.drops.filter((candidate) => candidate.alive)
+    scene.tweens.__completeHeld()
+    system.update(1_001)
+    player.container.x = picked.sprite.x
+    player.container.y = picked.sprite.y
+    player.pickupRadius = 1
+    system.update(16)
+
+    const snap = buildHeartbeatSnapshot(contextWith(system))
+
+    expect(picked.state).toBe("collected")
+    expect(
+      snap.loot.flatMap((entry) => (entry.type === "chestPiece" ? [entry.piece] : []))
+    ).toEqual([1])
+    vi.restoreAllMocks()
+  })
+
+  it("writes no chestPiece entry when no chest piece is on the ground", () => {
+    expect(buildHeartbeatSnapshot(makeContext()).loot.some((entry) => entry.type === "chestPiece")).toBe(
+      false
+    )
+  })
+})
+
 // Feature 015 T030 (research R12; FR-040): the snapshot keeps the nearest regular enemies up to a
 // maximum, always keeps bosses and mini-bosses, and sums the XP of the gems it drops.
 describe("buildHeartbeatSnapshot enemy and gem caps", () => {
@@ -562,6 +714,9 @@ describe("buildHeartbeatSnapshot enemy and gem caps", () => {
     isElite,
     sprite: { x: 400 + distance, y: 300 },
     hp,
+    maxHp: hp,
+    damage: 6,
+    moveSpeed: 70,
   })
 
   it("keeps the nearest regular enemies when more than the maximum are alive", () => {
@@ -662,6 +817,9 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
     hp: 7,
     xpValue,
     goldValue,
+    maxHp: 9,
+    damage: 5,
+    moveSpeed: 100,
   })
 
   it("writes the archetype of each special type", () => {
@@ -691,6 +849,8 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
         },
       })
     )
+    // Updated by feature 038 T009 (reason: FR-010, every non-boss entry now also saves its
+    // spawn-time maxHp, damage and moveSpeed); the copy's XP and gold share is unchanged.
     expect(snap.enemies[0]).toEqual({
       archetypeId: "splitterCopy",
       isElite: false,
@@ -699,10 +859,83 @@ describe("buildHeartbeatSnapshot enemy types (feature 016)", () => {
       hp: 7,
       xpValue: 3,
       goldValue: 2,
+      maxHp: 9,
+      damage: 5,
+      moveSpeed: 100,
     })
     expect(snap.enemies[1]).not.toHaveProperty("xpValue")
     expect(snap.enemies[1]).not.toHaveProperty("goldValue")
     expect(snap.enemies[2]).not.toHaveProperty("xpValue")
+  })
+})
+
+// Feature 043 T007 (FR-017, FR-018, SC-009): the healing pickups are part of the heartbeat loot.
+describe("buildHeartbeatSnapshot healing pickups", () => {
+  it("round-trips 2 meats and an elixir through the loot array and JSON", () => {
+    const pickups = [
+      { type: "heal" as const, kind: "meat" as const, x: 10, y: 20 },
+      { type: "heal" as const, kind: "elixir" as const, x: -300, y: 40.5 },
+      { type: "heal" as const, kind: "meat" as const, x: 0, y: -90 },
+    ]
+    const snap = buildHeartbeatSnapshot(
+      makeContext({ healPickups: { snapshot: vi.fn(() => pickups) } })
+    )
+
+    const restored = JSON.parse(JSON.stringify(snap)) as typeof snap
+    expect(restored.loot.filter((entry) => entry.type === "heal")).toEqual(pickups)
+  })
+
+  it("holds a meat dropped in the frame the stage time passes 2:00 (the same-frame order of RunScene)", () => {
+    const scene = createSceneStub() as unknown as Phaser.Scene
+    const system = new HealPickupSystem({
+      scene,
+      schedule: DEFAULT_HEAL_SCHEDULE,
+      runSeed: TEST_RUN_SEED,
+      worldMin: -1500,
+      worldMax: 1500,
+      propBoxes: new Float32Array(0),
+      overlapsObstacle: () => false,
+      collectObjects: () => 0,
+      onHealed: vi.fn(),
+    })
+    system.updateSchedule(119_999, 0, 0)
+    expect(buildHeartbeatSnapshot(makeContext({ healPickups: system })).loot).toEqual(
+      expect.not.arrayContaining([expect.objectContaining({ type: "heal" })])
+    )
+
+    // The frame that passes 2:00: the schedule step runs, then the heartbeat is built.
+    system.updateSchedule(120_000, 0, 0)
+    const snap = buildHeartbeatSnapshot(makeContext({ healPickups: system }))
+
+    expect(snap.loot.filter((entry) => entry.type === "heal")).toHaveLength(1)
+  })
+
+  it("writes none when nothing is on the ground", () => {
+    const snap = buildHeartbeatSnapshot(makeContext())
+    expect(snap.loot.some((entry) => entry.type === "heal")).toBe(false)
+  })
+
+  it("a snapshot without heal entries resumes with none and the cursor rebuilt from stageTimeMs (SC-009)", () => {
+    const scene = createSceneStub() as unknown as Phaser.Scene
+    const system = new HealPickupSystem({
+      scene,
+      schedule: DEFAULT_HEAL_SCHEDULE,
+      runSeed: TEST_RUN_SEED,
+      worldMin: -1500,
+      worldMax: 1500,
+      propBoxes: new Float32Array(0),
+      overlapsObstacle: () => false,
+      collectObjects: () => 0,
+      onHealed: vi.fn(),
+    })
+    // A save made before the feature: no heal entries; the stage was at 4:10.
+    system.restore([])
+    system.setCursorFromStageTime(250_000)
+    system.updateSchedule(250_000, 0, 0)
+    expect(system.snapshot()).toEqual([])
+    // The entry at 7:00 is the next one.
+    system.updateSchedule(420_000, 0, 0)
+    expect(system.snapshot()).toHaveLength(1)
   })
 })
 
@@ -780,6 +1013,266 @@ describe("buildHeartbeatSnapshot skill chests", () => {
       "might",
       "twin_fang",
       "twin_fang",
+    ])
+  })
+})
+
+// Feature 036 (T006; FR-009, US2 AS4; research R6): XP above the level's need with a pending offer
+// is saved as it is in `currentXp`, passes the stored record's snapshot check unchanged (no format
+// change) and, restored, gives the carried XP after the pick.
+describe("buildHeartbeatSnapshot carried XP (feature 036)", () => {
+  const makeDirectorPlayer = (): Player =>
+    Object.assign(createPlayerStub({ container: { x: 0, y: 0 }, pickupRadius: 80 }), {
+      setRunPassives: vi.fn(),
+      heal: vi.fn(() => true),
+      def: 0,
+      moveSpeed: 0,
+    }) as unknown as Player
+
+  const makeRunDirector = (
+    initialState: ConstructorParameters<typeof LevelUpDirector>[8],
+    onLevelUpTriggered?: () => void
+  ): LevelUpDirector =>
+    new LevelUpDirector(
+      createSceneStub() as unknown as Phaser.Scene,
+      makeDirectorPlayer(),
+      { addSkill: vi.fn(), setSkillLevel: vi.fn() },
+      () => 0,
+      1,
+      vi.fn(),
+      vi.fn(),
+      vi.fn(),
+      initialState,
+      onLevelUpTriggered
+    )
+
+  it("saves XP above the need with the pending offer, and the record check keeps it unchanged", () => {
+    const need = runXpRequired(2, 1)
+    let saved: MidRunSnapshot | null = null
+    const holder: { director: LevelUpDirector | null } = { director: null }
+    holder.director = makeRunDirector({ level: 2, xp: 0, upgrades: ["twin_fang"] }, () => {
+      saved = buildHeartbeatSnapshot(
+        makeContext({ levelUpDir: holder.director as LevelUpDirector, enemies: { all: [] } })
+      )
+    })
+
+    holder.director.addXp(need + 5)
+
+    expect(saved).not.toBeNull()
+    const snapshot = saved as unknown as MidRunSnapshot
+    expect(snapshot.currentLevel).toBe(2)
+    expect(snapshot.currentXp).toBe(need + 5)
+    expect(snapshot.pendingLevelUpChoices).toEqual(holder.director.getPendingChoiceKeys())
+    expect(snapshot.pendingLevelUpChoices?.length).toBeGreaterThan(0)
+
+    const record: ActiveRunRecordV1 = {
+      version: 1,
+      accountId: "account-1",
+      runId: "run-1",
+      seed: TEST_RUN_SEED,
+      materialFactor: 1,
+      status: "running",
+      snapshot,
+      pendingClaims: [],
+      confirmedClaimKeys: [],
+      pendingEnd: null,
+    }
+    const checked = normalizeActiveRunRecord(JSON.parse(JSON.stringify(record)))
+    expect(checked).not.toBeNull()
+    expect(checked?.snapshot).toEqual(snapshot)
+
+    // A reload ends the first scene; restored as RunScene does, the offer comes back and the
+    // pick keeps the carried XP.
+    holder.director.destroy()
+    const restoredSnapshot = checked?.snapshot as MidRunSnapshot
+    const restored = makeRunDirector({
+      level: restoredSnapshot.currentLevel,
+      xp: restoredSnapshot.currentXp,
+      upgrades: restoredSnapshot.activeUpgrades,
+      pendingChoiceKeys: restoredSnapshot.pendingLevelUpChoices,
+    })
+    restored.restoreOffer()
+    expect(restored.isWaitingForChoice).toBe(true)
+    const [firstKey] = restoredSnapshot.pendingLevelUpChoices ?? []
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: firstKey })
+    expect(restored.getCurrentLevel()).toBe(3)
+    expect(restored.getCurrentXp()).toBe(5)
+  })
+})
+
+// Feature 038 T008 (FR-008, FR-009; research R6, R7; data-model section 2): the run save carries the
+// special skill's remaining cooldown and each active skill's progress toward its next cast, so a
+// reload does not refresh the skills.
+describe("buildHeartbeatSnapshot skill cooldowns (feature 038)", () => {
+  const buildActiveSkills = (): ActiveSkillSystem =>
+    new ActiveSkillSystem(makeActiveContext({ scene: createSceneStub() }).context)
+
+  it("saves the special skill's remaining cooldown", () => {
+    const snap = buildHeartbeatSnapshot(makeContext({ specialSkills: { savedCooldownMs: 2400 } }))
+
+    expect(snap.specialCooldownMs).toBe(2400)
+  })
+
+  it("saves a ready special skill as 0", () => {
+    const { system } = makeSpecialSkillSystem("warrior")
+
+    expect(buildHeartbeatSnapshot(makeContext({ specialSkills: system })).specialCooldownMs).toBe(0)
+  })
+
+  it("saves the full cooldown while the Mage's Void Blink target is held", () => {
+    const { system, useSkill } = makeSpecialSkillSystem("mage")
+    useSkill()
+    system.update(1000)
+
+    const snap = buildHeartbeatSnapshot(makeContext({ specialSkills: system }))
+
+    expect(snap.specialCooldownMs).toBe(MAGE_COOLDOWN_MS)
+  })
+
+  it("saves one entry per active skill with a cast cooldown and none for Golden Ward", () => {
+    const activeSkills = buildActiveSkills()
+    activeSkills.addSkill("twin_fang")
+    activeSkills.addSkill("golden_ward")
+    activeSkills.addSkill("toxic_pool")
+    activeSkills.update(200)
+
+    const snap = buildHeartbeatSnapshot(makeContext({ activeSkills }))
+
+    expect(snap.activeCooldowns).toEqual({ twin_fang: 200, toxic_pool: 200 })
+    expect(snap.activeCooldowns).not.toHaveProperty("golden_ward")
+  })
+
+  it("saves no entry when the run holds no active skill with a cast cooldown", () => {
+    const activeSkills = buildActiveSkills()
+    activeSkills.addSkill("golden_ward")
+
+    const snap = buildHeartbeatSnapshot(makeContext({ activeSkills }))
+
+    expect(snap.activeCooldowns).toEqual({})
+  })
+
+  it("keeps both through JSON and the stored record's check", () => {
+    const activeSkills = buildActiveSkills()
+    activeSkills.addSkill("shuriken")
+    activeSkills.update(350)
+    // No enemy: the default context's archetypes are not real ones and would fail the record check.
+    const snapshot = buildHeartbeatSnapshot(
+      makeContext({ specialSkills: { savedCooldownMs: 1800 }, activeSkills, enemies: { all: [] } })
+    )
+    const record: ActiveRunRecordV1 = {
+      version: 1,
+      accountId: "account-1",
+      runId: "run-1",
+      seed: TEST_RUN_SEED,
+      materialFactor: 1,
+      status: "running",
+      snapshot,
+      pendingClaims: [],
+      confirmedClaimKeys: [],
+      pendingEnd: null,
+    }
+
+    const checked = normalizeActiveRunRecord(JSON.parse(JSON.stringify(record)))
+
+    expect(checked?.snapshot?.specialCooldownMs).toBe(1800)
+    expect(checked?.snapshot?.activeCooldowns).toEqual({ shuriken: 350 })
+  })
+})
+
+// Feature 038 T009 (US4, FR-010; research R8; data-model section 3): every regular enemy, elite
+// and splitter copy saves the strength it spawned with, so a resume restores it instead of
+// re-scaling to the save time. A boss saves nothing new: its strength depends only on its index.
+describe("buildHeartbeatSnapshot enemy spawn strength (feature 038)", () => {
+  const spawned = (
+    archetypeId: string,
+    isElite: boolean,
+    strength: { maxHp: number; damage: number; moveSpeed: number },
+    rewards: { xpValue?: number; goldValue?: number } = {}
+  ) => ({
+    alive: true,
+    archetypeId,
+    isElite,
+    sprite: { x: 30, y: 40 },
+    hp: 1,
+    ...strength,
+    ...rewards,
+  })
+  const GRUNT = { maxHp: 40, damage: 7, moveSpeed: 72 }
+  const ELITE = { maxHp: 1103, damage: 22, moveSpeed: 75 }
+  const COPY = { maxHp: 70, damage: 5, moveSpeed: 100 }
+  const BOSS_ENTRY = { archetypeId: "boss", isElite: false, x: 640, y: -120, hp: 450 }
+
+  const contextWith = (all: ReadonlyArray<ReturnType<typeof spawned>>) =>
+    makeContext({
+      enemies: { all },
+      bossDir: {
+        getNextChestIndex: vi.fn(() => 0),
+        getNextMiniChestIndex: vi.fn(() => 0),
+        forEachAliveChest: vi.fn(),
+        forEachAliveBoss: vi.fn((cb: (x: number, y: number, hp: number) => void) => {
+          cb(BOSS_ENTRY.x, BOSS_ENTRY.y, BOSS_ENTRY.hp)
+        }),
+      },
+    })
+
+  it("writes maxHp, damage and moveSpeed on a regular enemy, an elite and a splitter copy", () => {
+    const snap = buildHeartbeatSnapshot(
+      contextWith([
+        spawned("grunt", false, GRUNT),
+        spawned("elite", true, ELITE),
+        spawned("splitterCopy", false, COPY, { xpValue: 1, goldValue: 2 }),
+      ])
+    )
+
+    expect(snap.enemies[0]).toMatchObject({ archetypeId: "grunt", ...GRUNT })
+    expect(snap.enemies[1]).toMatchObject({ archetypeId: "elite", isElite: true, ...ELITE })
+    expect(snap.enemies[2]).toMatchObject({ archetypeId: "splitterCopy", ...COPY })
+  })
+
+  it("writes them on the regular enemies kept by the nearest selection too", () => {
+    const snap = buildHeartbeatSnapshot(
+      contextWith([
+        spawned("grunt", false, GRUNT),
+        spawned("grunt", false, GRUNT),
+        spawned("elite", true, ELITE),
+      ]),
+      { maxRegularEnemies: 1, maxGems: 500 }
+    )
+
+    const grunts = snap.enemies.filter((enemy) => enemy.archetypeId === "grunt")
+    expect(grunts).toHaveLength(1)
+    expect(grunts[0]).toMatchObject(GRUNT)
+  })
+
+  it("writes none of them on a boss entry", () => {
+    const snap = buildHeartbeatSnapshot(contextWith([spawned("grunt", false, GRUNT)]))
+
+    expect(snap.enemies.find((enemy) => enemy.archetypeId === "boss")).toEqual(BOSS_ENTRY)
+  })
+
+  it("keeps them through JSON and the stored record's check", () => {
+    const snapshot = buildHeartbeatSnapshot(
+      contextWith([spawned("grunt", false, GRUNT), spawned("elite", true, ELITE)])
+    )
+    const record: ActiveRunRecordV1 = {
+      version: 1,
+      accountId: "account-1",
+      runId: "run-1",
+      seed: TEST_RUN_SEED,
+      materialFactor: 1,
+      status: "running",
+      snapshot,
+      pendingClaims: [],
+      confirmedClaimKeys: [],
+      pendingEnd: null,
+    }
+
+    const checked = normalizeActiveRunRecord(JSON.parse(JSON.stringify(record)))
+
+    expect(checked?.snapshot?.enemies).toEqual([
+      expect.objectContaining({ archetypeId: "grunt", ...GRUNT }),
+      expect.objectContaining({ archetypeId: "elite", ...ELITE }),
+      BOSS_ENTRY,
     ])
   })
 })

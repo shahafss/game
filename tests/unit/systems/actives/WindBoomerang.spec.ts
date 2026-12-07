@@ -28,7 +28,11 @@ import {
 } from "@/data/skillArt.config"
 import { SKILLS_ATLAS_KEY, TYPHOON_FRAMES, WIND_FRAMES } from "@/game/effects/skillAssets"
 import { MAX_SKILL_LEVEL } from "@/data/skills.catalog"
-import { createSceneStub } from "../../../helpers/phaserStub"
+import {
+  createSceneStub,
+  PHONE_VIEW_AT_ORIGIN,
+  setStubWorldView,
+} from "../../../helpers/phaserStub"
 import type { createSpriteStub } from "../../../helpers/phaserStub"
 import {
   asBoss,
@@ -137,7 +141,13 @@ describe("Wind Boomerang cast", () => {
 describe("Wind Boomerang hits", () => {
   it("deals skillHitDamage with one crit roll, reports the damage and the kill, and keeps flying", () => {
     const enemy = makeTarget(100, 0, true)
-    const { skill, callbacks } = makeWind(1, { enemies: [enemy], rolls: [0.1], atk: 50 })
+    const { skill, callbacks } = makeWind(1, {
+      enemies: [enemy],
+      rolls: [0.1],
+      atk: 50,
+      critChance: 0.5,
+      critRollChance: 0.5, // feature 036: the roll uses critRollChance, not critChance
+    })
     const crescent = makeFakeProjectile(100, 0)
     crescent.damageMultiplier = 0.8
 
@@ -148,6 +158,26 @@ describe("Wind Boomerang hits", () => {
     expect(enemy.applyDamage).toHaveBeenCalledWith(damage)
     expect(callbacks.onDamageDealt).toHaveBeenCalledWith(100, 0, damage, true)
     expect(callbacks.onEnemyKilled).toHaveBeenCalledWith(enemy)
+  })
+
+  it("rolls the crit at critRollChance, not at critChance (feature 036)", () => {
+    const enemy = makeTarget(100, 0)
+    const { skill, callbacks } = makeWind(1, {
+      enemies: [enemy],
+      rolls: [0.4, 0.2],
+      atk: 50,
+      critChance: 0.9,
+      critRollChance: 0.3,
+    })
+    const crescent = makeFakeProjectile(100, 0)
+    crescent.damageMultiplier = 1
+
+    skill.resolveHit(asProjectile(crescent), asEnemy(enemy), false, false)
+    skill.resolveHit(asProjectile(crescent), asEnemy(enemy), false, false)
+
+    expect(enemy.applyDamage).toHaveBeenNthCalledWith(1, skillHitDamage(50, 1, false, 2))
+    expect(enemy.applyDamage).toHaveBeenNthCalledWith(2, skillHitDamage(50, 1, true, 2))
+    expect(callbacks.onDamageDealt.mock.calls.map((call) => call[3])).toEqual([false, true])
   })
 
   it("hits a boss like an enemy", () => {
@@ -296,7 +326,7 @@ describe("Wind Boomerang flight", () => {
       dirY: 0,
       speed: 600,
       damage: 0,
-      crit: false,
+      // Feature 036: no `crit` fire option any more (the crit is rolled at each hit)
       rangeMs: MAX_FLIGHT_MS,
       look: "wind",
       mode: "boomerang",
@@ -773,5 +803,26 @@ describe("Typhoon single-target check (FR-011, plan review C2)", () => {
     expect((scripted * TYPHOON.multiplier * 1_000) / TYPHOON.intervalMs).toBeGreaterThanOrEqual(
       1.3 * singleTargetRate(fanRowOf(4))
     )
+  })
+})
+
+// Feature 043 T009 (FR-019, SC-007, research R7): Wind Boomerang aims only inside the visible view.
+describe("Wind Boomerang and the visible view (feature 043)", () => {
+  it("does not throw at an enemy 300 px to the side on a phone even though it is in range", () => {
+    const { skill, shots, context } = makeWind(1, { enemies: [makeTarget(300, 0)] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, WIND_BOOMERANG_LEVELS[0].cooldownMs * 2)
+
+    expect(shots).toHaveLength(0)
+  })
+
+  it("throws at it once it is 20 px inside the view", () => {
+    const { skill, shots, context } = makeWind(1, { enemies: [makeTarget(175, 0)] })
+    setStubWorldView(context.scene, PHONE_VIEW_AT_ORIGIN)
+
+    runSkill(skill, WIND_BOOMERANG_LEVELS[0].cooldownMs)
+
+    expect(shots).toHaveLength(WIND_BOOMERANG_LEVELS[0].count)
   })
 })

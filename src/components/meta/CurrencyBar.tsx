@@ -1,20 +1,37 @@
 import { defineComponent } from "vue"
 import { css } from "@emotion/css"
-import { colors, fontSize, radius, spacing } from "@/styles/tokens"
+import { colors, fontSize, spacing } from "@/styles/tokens"
 import { useGameState } from "@/composables/useGameState"
+import { itemIconUrl } from "@/assets/items"
+import { currencyArtKey } from "@/itemArt/art"
+import { clearFallbackFlag, swapToFallbackOnce } from "@/components/meta/itemImage"
 
 export const CurrencyBar = defineComponent({
   name: "CurrencyBar",
   setup() {
     const { state } = useGameState()
     return () => (
-      <div class={rootStyle}>
-        <div class={pillStyle(colors.gold)}>
-          <span class={iconStyle}>G</span>
+      <div class={rootStyle} data-testid="currency-bar">
+        <div class={countStyle} data-testid="currency-gold">
+          <img
+            class={iconStyle}
+            src={itemIconUrl(currencyArtKey("gold"))}
+            alt="Gold"
+            draggable={false}
+            onError={swapToFallbackOnce}
+            onLoad={clearFallbackFlag}
+          />
           <span class={valueStyle}>{formatNumber(state.gold)}</span>
         </div>
-        <div class={pillStyle(colors.diamond)}>
-          <span class={iconStyle}>D</span>
+        <div class={countStyle} data-testid="currency-diamonds">
+          <img
+            class={iconStyle}
+            src={itemIconUrl(currencyArtKey("diamonds"))}
+            alt="Diamonds"
+            draggable={false}
+            onError={swapToFallbackOnce}
+            onLoad={clearFallbackFlag}
+          />
           <span class={valueStyle}>{formatNumber(state.diamonds)}</span>
         </div>
       </div>
@@ -35,33 +52,20 @@ const rootStyle = css({
   padding: spacing.sm,
 })
 
-const pillStyle = (accentColor: string) =>
-  css({
-    display: "inline-flex",
-    alignItems: "center",
-    gap: spacing.sm,
-    padding: `${spacing.xs} ${spacing.md}`,
-    background: colors.bgPanel,
-    border: `0.125rem solid ${colors.border}`,
-    borderRadius: radius.pill,
-    color: colors.text,
-    fontSize: fontSize.sm,
-    fontWeight: 600,
-    backdropFilter: "blur(0.375rem)",
-    boxShadow: `inset 0 0 0 0.125rem ${accentColor}22`,
-  })
-
-const iconStyle = css({
+const countStyle = css({
   display: "inline-flex",
   alignItems: "center",
-  justifyContent: "center",
+  gap: spacing.sm,
+  color: colors.text,
+  fontSize: fontSize.sm,
+  fontWeight: 600,
+})
+
+const iconStyle = css({
   width: "1.375rem",
   height: "1.375rem",
-  borderRadius: radius.pill,
-  background: "rgba(255, 255, 255, 0.06)",
-  fontSize: fontSize.xs,
-  fontWeight: 700,
-  letterSpacing: "0.05em",
+  objectFit: "contain",
+  flexShrink: 0,
 })
 
 const valueStyle = css({

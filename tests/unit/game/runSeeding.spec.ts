@@ -82,7 +82,12 @@ describe("buildRunRandom", () => {
 
 interface SeedProbe {
   currentSeed: string | null
-  init: (data: { stageId: StageId; difficulty: "normal"; stageLengthMs: number; seed: string }) => void
+  init: (data: {
+    stageId: StageId
+    difficulty: "normal"
+    stageLengthMs: number
+    seed: string
+  }) => void
 }
 
 describe("RunScene seed", () => {

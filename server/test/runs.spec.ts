@@ -10,6 +10,7 @@ import { RunExpiryService } from "../src/runs/run-expiry.service"
 import { loadoutEffects } from "../src/runs/runs.service"
 import { createMovableClock } from "./helpers/fixtures"
 import { assertLedgerBalanced, grantForTest } from "./helpers/ledger"
+import { markNormalWon } from "./helpers/normalWins"
 import { createTestApp } from "./helpers/testApp"
 import type { TestApp, TestSession } from "./helpers/testApp"
 import { computeCharacterStats } from "@/data/characterStats.rules"
@@ -440,6 +441,8 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
         .update(playerStates)
         .set({ unlockedStages: [STAGE_1, STAGE_2] })
         .where(eq(playerStates.accountId, session.accountId))
+      // Feature 042 (FR-004, research R1): a Hard start needs a Normal win on the stage.
+      await markNormalWon(testApp.db, session.accountId, [STAGE_2])
 
       const body = await started({ stageId: STAGE_2, difficulty: "hard" })
 
@@ -483,6 +486,98 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       expect(errorOf(response).code).toBe("STAGE_LOCKED")
       expect(await testApp.db.select().from(runs)).toHaveLength(0)
       expect((await stateOf()).version).toBe(before.version)
+    })
+
+    // Feature 042 (FR-004, contract C2, research R1, R3): Hard opens on a stage only after a
+    // server-accepted Normal victory on it.
+    describe("Hard lock", () => {
+      const unlockStages1And2 = () =>
+        testApp.db
+          .update(playerStates)
+          .set({ unlockedStages: [STAGE_1, STAGE_2] })
+          .where(eq(playerStates.accountId, session.accountId))
+
+      it("refuses Hard on a stage not won on Normal with HARD_LOCKED, writing nothing", async () => {
+        await unlockStages1And2()
+        const before = await stateOf()
+        const rowBefore = await playerRow()
+
+        const response = await startRun({ stageId: STAGE_2, difficulty: "hard" })
+
+        expect(response.status, JSON.stringify(response.body)).toBe(409)
+        expect(errorOf(response)).toMatchObject({
+          code: "HARD_LOCKED",
+          message: "Win this stage on Normal first.",
+        })
+        expect(await testApp.db.select().from(runs)).toHaveLength(0)
+        // The start's own selection write never ran: the lobby keeps its stage and difficulty.
+        const row = await playerRow()
+        expect(row.selectedStageId).toBe(rowBefore.selectedStageId)
+        expect(row.selectedStageId).toBe(STAGE_1)
+        expect(row.selectedDifficulty).toBe("normal")
+        expect(row.version).toBe(rowBefore.version)
+        expect((await stateOf()).version).toBe(before.version)
+        expect(await ledgerOf()).toHaveLength(1)
+      })
+
+      it("starts Hard on a stage once it is won on Normal", async () => {
+        await unlockStages1And2()
+        await markNormalWon(testApp.db, session.accountId, [STAGE_2])
+
+        const body = await started({ stageId: STAGE_2, difficulty: "hard" })
+
+        expect((await runRow(body.runId)).difficulty).toBe("hard")
+        expect(body.state.selectedDifficulty).toBe("hard")
+        expect(body.state.normalWonStages).toEqual([STAGE_2])
+      })
+
+      it("opens Hard only on the won stage: its neighbour stays locked", async () => {
+        await unlockStages1And2()
+        await markNormalWon(testApp.db, session.accountId, [STAGE_1])
+
+        const response = await startRun({ stageId: STAGE_2, difficulty: "hard" })
+
+        expect(errorOf(response).code).toBe("HARD_LOCKED")
+      })
+
+      it("always starts Normal on an unlocked stage that is not won", async () => {
+        await unlockStages1And2()
+
+        const body = await started({ stageId: STAGE_2, difficulty: "normal" })
+
+        expect((await runRow(body.runId)).difficulty).toBe("normal")
+      })
+
+      it("checks the stage lock first: Hard on a locked stage is STAGE_LOCKED", async () => {
+        const response = await startRun({ stageId: STAGE_2, difficulty: "hard" })
+
+        expect(response.status).toBe(409)
+        expect(errorOf(response).code).toBe("STAGE_LOCKED")
+      })
+
+      it("checks the Hard lock before the active run: HARD_LOCKED while a run is active", async () => {
+        const first = await started()
+
+        const response = await startRun({ difficulty: "hard" })
+
+        expect(response.status).toBe(409)
+        expect(errorOf(response).code).toBe("HARD_LOCKED")
+        expect((await runRow(first.runId)).status).toBe("active")
+      })
+
+      it("applies to dev runs too", async () => {
+        await testApp.close()
+        await open(true)
+
+        const refused = await startRun({ difficulty: "hard", dev: true })
+        expect(refused.status).toBe(409)
+        expect(errorOf(refused).code).toBe("HARD_LOCKED")
+        expect(await testApp.db.select().from(runs)).toHaveLength(0)
+
+        await markNormalWon(testApp.db, session.accountId, [STAGE_1])
+        const body = await started({ difficulty: "hard", dev: true })
+        expect(await runRow(body.runId)).toMatchObject({ dev: true, difficulty: "hard" })
+      })
     })
 
     it("refuses a stage that does not exist with INVALID_ACTION", async () => {
@@ -952,8 +1047,14 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
         { gold: 50, diamonds: 4, items: [{ baseId: weaponBaseId ?? "", rarity: "common" }] },
         time.clock
       )
+      // A stored best time makes the "abandon leaves best times alone" check meaningful.
+      await testApp.db
+        .update(playerStates)
+        .set({ bestStageTimes: { [STAGE_1]: { normal: 600_000 } } })
+        .where(eq(playerStates.accountId, session.accountId))
       const { runId } = await started()
       const before = await stateOf()
+      expect(before.bestStageTimes).toEqual({ [STAGE_1]: { normal: 600_000 } })
       const ledgerBefore = await ledgerOf()
       time.advanceMs(HOUR_MS)
 
@@ -963,11 +1064,8 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
       const after = (response.body as { state: PlayerStateDto }).state
       expect(after.activeRunRef).toBeNull()
       expect(after.version).toBe(before.version + 1)
-      expect(after).toMatchObject({
-        gold: before.gold,
-        diamonds: before.diamonds,
-        bestStageTimeMs: before.bestStageTimeMs,
-      })
+      expect(after).toMatchObject({ gold: before.gold, diamonds: before.diamonds })
+      expect(after.bestStageTimes).toEqual(before.bestStageTimes)
       expect(after.inventory).toEqual(before.inventory)
       expect(await ledgerOf()).toHaveLength(ledgerBefore.length)
       const row = await runRow(runId)
@@ -1074,6 +1172,8 @@ describe("runs: start, ping, resume, abandon and expiry", () => {
     // The state in an action's answer must not show an expired run as active: the expiry is
     // applied before the action, as its own change.
     it("expires a stale run before a player action: no active run in the answer, version up by 2", async () => {
+      // Feature 042 (FR-001, research R3): Hard is selectable only on a stage won on Normal.
+      await markNormalWon(testApp.db, session.accountId, [STAGE_1])
       await started()
       const before = await stateOf()
       time.advanceMs(DAY_MS + 1)

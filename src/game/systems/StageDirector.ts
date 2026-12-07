@@ -17,11 +17,12 @@ import {
   onBossKilled as onClockBossKilled,
 } from "@/data/stageClock.rules"
 import { splitterCopyStats, swarmerOffsets } from "@/data/enemyBehaviour.rules"
-import { SWARMER_GROUP_MAX } from "@/data/enemyTypes.config"
+import { SWARMER_GROUP_MAX, SWARMER_GROUP_RADIUS_PX } from "@/data/enemyTypes.config"
 import { featuredEntries, forcedTypeAt } from "@/data/featuredTypes.rules"
 import { ringPositions, rushPositions, swarmPositions } from "@/data/eventShapes.rules"
-import type { ViewRect } from "@/data/eventShapes.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 import { fitViewInsideWorld } from "@/data/spawnView.rules"
+import { SPAWN_WORLD_PAD_PX, areaSpawnPoint, clampToSpawnArea } from "@/data/spawnPoints.rules"
 import { stageLengthMs } from "@/data/stages.config"
 import { stageTimeline } from "@/data/timeline.rules"
 import type { TimelineEvent } from "@/data/timeline.rules"
@@ -35,9 +36,6 @@ import type { ClockDisplay, Difficulty, StageClockState, StagePhase } from "@/ty
 // closed-form schedule and starts the boss phases. The arena and the boss themselves are wired by
 // the scene through `onBossStart` (T017/T019).
 
-const WORLD_PAD = 48
-const MIN_SPAWN_DIST = 220
-const VIEW_MARGIN = 60
 const MS_PER_SECOND = 1_000
 // Elite look of a mini-boss: orange tint (ELITE_TINT, enemies.config.ts) and 1.5x scale (spawn() resets the scale first).
 export const ELITE_SCALE_MULTIPLIER = 1.5
@@ -258,7 +256,7 @@ export class StageDirector {
 
   /**
    * Dev only (cmd:debug-spawn-type, feature 016 T026; FR-027): spawns up to `count` enemies of
-   * `archetype` at edge spawn points with the stats of the current stage time, as many as fit in
+   * `archetype` at area spawn points with the stats of the current stage time, as many as fit in
    * the pool. Returns how many were spawned. It does not touch the schedule, so the regular stream
    * continues unchanged. `spawnDebugType("grunt", n)` is the crowd stress test (feature 015).
    */
@@ -268,7 +266,8 @@ export class StageDirector {
     while (spawnedCount < count) {
       const enemy = this.enemies.acquire()
       if (!enemy) break
-      this.pickEdgeSpawnPoint(this.spawnPoint)
+      // One enemy each (a swarmer request spawns single swarmers): no group radius to keep clear.
+      this.pickAreaSpawnPoint(0, this.spawnPoint)
       enemy.spawn({ archetypeId: archetype, x: this.spawnPoint.x, y: this.spawnPoint.y, ...stats })
       spawnedCount += 1
     }
@@ -349,12 +348,14 @@ export class StageDirector {
     const heroY = this.player.container.y
     const isRush = event.kind === "rush"
     if (event.kind === "ring") {
+      // Feature 043 (research R8): the ring follows the view (an oval on a phone).
       ringPositions(
         event.count,
         heroX,
         heroY,
-        this.worldMin + WORLD_PAD,
-        this.worldMax - WORLD_PAD,
+        view,
+        this.worldMin + SPAWN_WORLD_PAD_PX,
+        this.worldMax - SPAWN_WORLD_PAD_PX,
         this.eventX,
         this.eventY
       )
@@ -367,10 +368,22 @@ export class StageDirector {
         this.random,
         this.eventX,
         this.eventY,
-        this.eventHeading
+        this.eventHeading,
+        this.worldMin + SPAWN_WORLD_PAD_PX,
+        this.worldMax - SPAWN_WORLD_PAD_PX
       )
     } else {
-      swarmPositions(event.count, view, this.random, this.eventX, this.eventY)
+      swarmPositions(
+        event.count,
+        view,
+        this.random,
+        heroX,
+        heroY,
+        this.eventX,
+        this.eventY,
+        this.worldMin + SPAWN_WORLD_PAD_PX,
+        this.worldMax - SPAWN_WORLD_PAD_PX
+      )
     }
 
     for (let index = 0; index < fitting; index++) {
@@ -398,11 +411,11 @@ export class StageDirector {
     }
   }
 
-  /** One elite at an edge spawn point, with the elite look; its small chest comes on its death. */
+  /** One elite at an area spawn point, with the elite look; its small chest comes on its death. */
   private spawnMiniBoss(): void {
     const enemy = this.enemies.acquire()
     if (!enemy) return
-    this.pickEdgeSpawnPoint(this.spawnPoint)
+    this.pickAreaSpawnPoint(0, this.spawnPoint)
     const stats = scaleEnemyStats("elite", this.clock.stageTimeMs, this.stageNumber)
     enemy.spawn({ archetypeId: "elite", x: this.spawnPoint.x, y: this.spawnPoint.y, ...stats })
     enemy.isElite = true
@@ -414,14 +427,15 @@ export class StageDirector {
   /**
    * Spawns one regular stream draw and returns the scheduled slots it used: 1, a whole swarmer
    * group (members beyond the free slots are skipped but stay consumed), or 0 (nothing drawn) when
-   * the pool is full. The draw order is edge point, type, then the group size (research R4, R5).
+   * the pool is full. The draw order is type, area point, then the group size (feature 016
+   * research R4, R5; feature 043 research R8 moved the point after the type, because a swarmer
+   * group's point keeps the group radius clear).
    */
   private spawnOne(): number {
     // Check for room first: no spawn point and no archetype draw for a spawn that cannot happen.
     const firstEnemy = this.enemies.acquire()
     if (!firstEnemy) return 0
 
-    this.pickEdgeSpawnPoint(this.spawnPoint)
     const stageTimeMs = this.clock.stageTimeMs
     // A forced entry still draws its number, so the stream stays in step (FR-013).
     const drawnArchetype = pickArchetype(compositionAt(this.stageNumber, stageTimeMs), this.random)
@@ -433,7 +447,9 @@ export class StageDirector {
 
     // A draw that is a swarmer group stays a group of that size under an override (same slots and
     // positions); a swarmer override turns any draw into a group (positions then differ, DEV only).
-    if (streamArchetype !== "swarmer" && archetype !== "swarmer") {
+    const isGroup = streamArchetype === "swarmer" || archetype === "swarmer"
+    this.pickAreaSpawnPoint(isGroup ? SWARMER_GROUP_RADIUS_PX : 0, this.spawnPoint)
+    if (!isGroup) {
       firstEnemy.spawn({
         archetypeId: archetype,
         x: this.spawnPoint.x,
@@ -445,20 +461,22 @@ export class StageDirector {
 
     const groupSize = swarmerGroupSize(this.random)
     swarmerOffsets(groupSize, this.groupOffsetX, this.groupOffsetY)
-    const minCoordinate = this.worldMin + WORLD_PAD
-    const maxCoordinate = this.worldMax - WORLD_PAD
+    const minCoordinate = this.worldMin + SPAWN_WORLD_PAD_PX
+    const maxCoordinate = this.worldMax - SPAWN_WORLD_PAD_PX
     let enemy: ReturnType<EnemyPool["acquire"]> = firstEnemy
     for (let member = 0; member < groupSize; member++) {
       if (member > 0) enemy = this.enemies.acquire()
       if (!enemy) break
       enemy.spawn({
         archetypeId: archetype,
-        x: Math.min(
-          Math.max(this.spawnPoint.x + this.groupOffsetX[member], minCoordinate),
+        x: clampToSpawnArea(
+          this.spawnPoint.x + this.groupOffsetX[member],
+          minCoordinate,
           maxCoordinate
         ),
-        y: Math.min(
-          Math.max(this.spawnPoint.y + this.groupOffsetY[member], minCoordinate),
+        y: clampToSpawnArea(
+          this.spawnPoint.y + this.groupOffsetY[member],
+          minCoordinate,
           maxCoordinate
         ),
         ...stats,
@@ -497,51 +515,20 @@ export class StageDirector {
   }
 
   /**
-   * Picks a position just outside the current camera viewport, clamped to world bounds and pushed
-   * at least MIN_SPAWN_DIST away from the player. Writes into `out`.
+   * Picks a position on screen or just off it, inside the world's spawn area and at least
+   * MIN_SPAWN_DIST_PX + `keepOut` away from the player (the rule lives in spawnPoints.rules.ts;
+   * `keepOut` is the group radius for a swarmer group, else 0). Writes into `out`.
    */
-  private pickEdgeSpawnPoint(out: { x: number; y: number }): void {
-    const view = this.fittedWorldView()
-    const left = view.left - VIEW_MARGIN
-    const right = view.right + VIEW_MARGIN
-    const top = view.top - VIEW_MARGIN
-    const bottom = view.bottom + VIEW_MARGIN
-
-    const edge = Math.floor(this.random() * 4)
-    let x: number
-    let y: number
-    switch (edge) {
-      case 0:
-        x = left + this.random() * (right - left)
-        y = top
-        break
-      case 1:
-        x = right
-        y = top + this.random() * (bottom - top)
-        break
-      case 2:
-        x = left + this.random() * (right - left)
-        y = bottom
-        break
-      default:
-        x = left
-        y = top + this.random() * (bottom - top)
-    }
-
-    x = Math.min(Math.max(x, this.worldMin + WORLD_PAD), this.worldMax - WORLD_PAD)
-    y = Math.min(Math.max(y, this.worldMin + WORLD_PAD), this.worldMax - WORLD_PAD)
-
-    const heroX = this.player.container.x
-    const heroY = this.player.container.y
-    const offsetX = x - heroX
-    const offsetY = y - heroY
-    const distSq = offsetX * offsetX + offsetY * offsetY
-    if (distSq < MIN_SPAWN_DIST * MIN_SPAWN_DIST) {
-      const length = Math.max(1, Math.sqrt(distSq))
-      x = heroX + (offsetX / length) * MIN_SPAWN_DIST
-      y = heroY + (offsetY / length) * MIN_SPAWN_DIST
-    }
-    out.x = x
-    out.y = y
+  private pickAreaSpawnPoint(keepOut: number, out: { x: number; y: number }): void {
+    areaSpawnPoint(
+      this.fittedWorldView(),
+      this.random,
+      this.player.container.x,
+      this.player.container.y,
+      this.worldMin + SPAWN_WORLD_PAD_PX,
+      this.worldMax - SPAWN_WORLD_PAD_PX,
+      keepOut,
+      out
+    )
   }
 }

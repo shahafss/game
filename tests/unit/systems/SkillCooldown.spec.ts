@@ -105,3 +105,36 @@ describe("SkillCooldown", () => {
     })
   })
 })
+
+describe("SkillCooldown restore (feature 038 T006, FR-008)", () => {
+  it("sets the remaining time, rounded and clamped to [0, cooldownMs]", () => {
+    const cooldown = new SkillCooldown(COOLDOWN_MS)
+    cooldown.restore(1234.6)
+    expect(cooldown.remainingMs).toBe(1235)
+    cooldown.restore(COOLDOWN_MS + 900)
+    expect(cooldown.remainingMs).toBe(COOLDOWN_MS)
+    cooldown.restore(-40)
+    expect(cooldown.remainingMs).toBe(0)
+    expect(cooldown.isReady).toBe(true)
+  })
+
+  it("treats a non-finite value as 0 (ready)", () => {
+    const cooldown = new SkillCooldown(COOLDOWN_MS)
+    cooldown.tryActivate()
+    cooldown.restore(Number.NaN)
+    expect(cooldown.remainingMs).toBe(0)
+    cooldown.tryActivate()
+    cooldown.restore(Number.POSITIVE_INFINITY)
+    expect(cooldown.remainingMs).toBe(0)
+  })
+
+  it("clears held and then counts down", () => {
+    const cooldown = new SkillCooldown(COOLDOWN_MS)
+    cooldown.tryActivate()
+    cooldown.hold()
+    cooldown.restore(2000)
+    expect(cooldown.isHeld).toBe(false)
+    cooldown.update(500)
+    expect(cooldown.remainingMs).toBe(1500)
+  })
+})

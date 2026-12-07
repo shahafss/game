@@ -4,7 +4,8 @@ import type { HeroLoadout } from "@/types/events"
 import type { StageId, ItemId } from "@/types/ids"
 import type { EquipSlot, Item, ItemOption, Rarity } from "@/types/item"
 import type { MaterialCounts, MaterialId } from "@/types/material"
-import type { Difficulty } from "@/types/stages"
+import type { BestStageTimes, Difficulty } from "@/types/stages"
+import type { TutorialEvent, TutorialStep, TutorialTour } from "@/types/tutorial"
 
 export type AccountKind = "guest" | "email"
 
@@ -108,6 +109,7 @@ export type ApiErrorCode =
   /** the node, or one above it, sits on a fork side the hero gave up (feature 014) */
   | "NODE_FORK_LOCKED"
   | "STAGE_LOCKED"
+  | "HARD_LOCKED"
   | "MAX_LEVEL"
   /** well-formed, but names something that does not exist in the game data */
   | "INVALID_ACTION"
@@ -185,12 +187,14 @@ export interface PlayerStateDto {
    * 0. The client derives inventory stacks from it (research R2).
    */
   materials: MaterialCounts
-  /** Best stage time in ms over death and victory runs; 0 = none (feature 015). */
-  bestStageTimeMs: number
+  /** Best time per stage and difficulty, `{}` when none (feature 035). */
+  bestStageTimes: BestStageTimes
   selectedHeroId: string
   selectedStageId: StageId
   selectedDifficulty: Difficulty
   unlockedStages: StageId[]
+  /** Stages won on Normal, only ever added to, `[]` for a new account; feature 042. */
+  normalWonStages: StageId[]
   /** heroId -> XP, derived level, derived passive points and highest cleared stage */
   heroProgression: Record<string, HeroProgressionDto>
   /** heroId -> nodeId -> rank (1 to the node's max rank; a missing node is rank 0) */
@@ -201,6 +205,16 @@ export interface PlayerStateDto {
   /** Not `activeRun`: the client keeps its own `state.activeRun` snapshot. */
   activeRunRef: ActiveRunRefDto | null
   hasProgress: boolean
+  /**
+   * How far the new-player tutorial got (feature 044); the client changes it only through the
+   * `tutorial` action.
+   */
+  tutorialStep: TutorialStep
+  /**
+   * The side tours (Skills, Blacksmith) this account has finished or skipped (feature 044
+   * Revision 1); changed only through the `tutorial` action.
+   */
+  tutorialToursDone: TutorialTour[]
   /**
    * `player_states.version`: +1 for every change the server makes to this state. The client
    * applies a state only when its version is higher than the last one it applied.
@@ -221,6 +235,7 @@ export type PlayerAction =
   | { type: "dismantleItem"; itemId: ItemId }
   | { type: "enhanceItem"; itemId: ItemId }
   | { type: "resetItemOptions"; itemId: ItemId }
+  | { type: "tutorial"; event: TutorialEvent }
 
 export type ActionResultDto =
   | { kind: "ok" }
@@ -274,6 +289,11 @@ export interface RunClaim {
   kind: "gear" | "chest" | "miniChest" | "stone" | "purity" | "scroll"
   /** The drop's index within its kind (each kind counts on its own). */
   index: number
+  /**
+   * Required for chest and miniChest claims: the piece's position in `chestPieces` (feature 037);
+   * absent for other kinds.
+   */
+  piece?: number
   /** The run's stage time in ms when the drop was created (feature 015). */
   stageTimeMs: number
 }
@@ -367,6 +387,8 @@ export interface DevGrantRequest {
     dropOptions?: ItemOption[]
   }[]
   unlockStages?: StageId[]
+  /** Stages to record as won on Normal (they are unlocked too); feature 042. */
+  winStagesOnNormal?: StageId[]
 }
 
 /** `POST /dev/runs/:runId/claim-debug-item` */

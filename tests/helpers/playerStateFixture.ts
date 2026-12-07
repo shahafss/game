@@ -41,17 +41,22 @@ export const buildPlayerStateDto = (overrides: PlayerStateOverrides = {}): Playe
     diamonds: 0,
     // Feature 012 T006: scrolls and stones are one materials map.
     materials: {},
-    bestStageTimeMs: 0,
+    bestStageTimes: {},
     selectedHeroId: DEFAULT_HERO_ID,
     selectedStageId: DEFAULT_STAGE_ID,
     selectedDifficulty: DEFAULT_DIFFICULTY,
     unlockedStages: [DEFAULT_STAGE_ID],
+    normalWonStages: [],
     heroProgression: heroProgression ?? derivedProgression,
     skillTree: {},
     inventory: [],
     heroEquipment: {},
     activeRunRef: null,
     hasProgress: false,
+    // Feature 044: specs that do not test the tutorial see an account that has finished it.
+    tutorialStep: "finished",
+    // Revision 1: both side tours done, so existing tests never see them; research R28.
+    tutorialToursDone: ["skills", "blacksmith"],
     version: ++lastBuiltVersion,
     ...rest,
   }

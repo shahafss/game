@@ -11,8 +11,8 @@ import {
 
 // Feature 025 (T010, contracts/item-art-module.md "src/assets/items/index.ts").
 describe("ITEM_ICON_URLS", () => {
-  it("has a URL for each of the 52 art keys", () => {
-    expect(ITEM_ART_KEYS).toHaveLength(52)
+  it("has a URL for each of the 56 art keys", () => {
+    expect(ITEM_ART_KEYS).toHaveLength(56)
     for (const key of ITEM_ART_KEYS) expect(ITEM_ICON_URLS[key], key).toBeTruthy()
   })
 })

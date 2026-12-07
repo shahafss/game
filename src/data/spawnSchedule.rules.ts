@@ -14,11 +14,9 @@ import type { Difficulty } from "@/types/stages"
 
 // Feature 015 T004 (research R3; FR-005, FR-006, FR-008, FR-017): the regular enemy stream as a
 // closed-form schedule of stage time. Pure, so the game and the server share the same counts.
+// Feature 041 T002 (research R3; FR-012, FR-013): the rate is piecewise linear between knots (a calm
+// 0.7 a second for the first 30 s, 2 a second at 2:00) with today's full-stage total.
 
-/** Regular enemies a second at the start of stage 1 on normal. */
-export const BASE_SPAWN_RATE = 1.2
-/** The rate grows linearly by this fraction of the base across the stage (x3 at the end). */
-export const SPAWN_RATE_GROWTH = 2
 /** Hard difficulty spawns this many times as many regular enemies as normal (FR-017). */
 export const HARD_DENSITY = 2.5
 /** The most enemies the director spawns in one frame. */
@@ -28,6 +26,68 @@ const MS_PER_SECOND = 1_000
 /** Guards `floor` against a product that lands a hair below an integer. */
 const FLOOR_EPSILON = 1e-6
 
+/**
+ * Regular enemies over a full normal stage 1 (feature 041, FR-013): feature 015's
+ * `1.2 x (900 + 2 x 900^2 / (2 x 900))`, kept so kill gold, the kill limits and gear per kill stay.
+ */
+export const FULL_STAGE_SPAWNS_STAGE_1 = 2160
+
+/** Feature 041 (data-model "Arrival-rate knot"): the rate of stage 1 normal at a share of the stage. */
+export interface SpawnRateKnot {
+  /** Share of the stage length, 0 to 1. */
+  fraction: number
+  /** Regular enemies a second on stage 1 normal at that time. */
+  rate: number
+}
+
+/** The knots before the last one; the last one's rate is derived from the stage total. */
+const LEADING_KNOTS: readonly SpawnRateKnot[] = [
+  { fraction: 0, rate: 0.7 },
+  { fraction: 1 / 30, rate: 0.7 },
+  { fraction: 2 / 15, rate: 2 },
+]
+
+/** Trapezoid area of the segment between two knots, in enemies a second x stage share. */
+const segmentArea = (from: SpawnRateKnot, to: SpawnRateKnot): number =>
+  ((from.rate + to.rate) / 2) * (to.fraction - from.fraction)
+
+/**
+ * The end rate (about 3.173): the rate at the stage length for which the three segments over
+ * stage 1's length add up to `FULL_STAGE_SPAWNS_STAGE_1`. Computed once at module load.
+ */
+const endRate = (): number => {
+  const lengthSeconds = stageLengthMs(1) / MS_PER_SECOND
+  let leadingArea = 0
+  for (let index = 1; index < LEADING_KNOTS.length; index++) {
+    leadingArea += segmentArea(LEADING_KNOTS[index - 1], LEADING_KNOTS[index])
+  }
+  const last = LEADING_KNOTS[LEADING_KNOTS.length - 1]
+  const lastShare = 1 - last.fraction
+  return (2 * (FULL_STAGE_SPAWNS_STAGE_1 / lengthSeconds - leadingArea)) / lastShare - last.rate
+}
+
+/**
+ * Feature 041 (research R3): the arrival rate of stage 1 normal, linear between knots: 0.7 a
+ * second from 0:00 to 0:30, 2.0 at 2:00 and the derived end rate at the stage length. The knots
+ * fall on whole seconds of a 900 s stage. Sorted by `fraction`, frozen.
+ */
+export const SPAWN_RATE_KNOTS: readonly SpawnRateKnot[] = Object.freeze(
+  [...LEADING_KNOTS, { fraction: 1, rate: endRate() }].map((knot) => Object.freeze({ ...knot }))
+)
+
+const LAST_KNOT = SPAWN_RATE_KNOTS[SPAWN_RATE_KNOTS.length - 1]
+
+/** The area under the knot rate from 0 to each knot, in enemies a second x stage share. */
+const KNOT_AREAS: readonly number[] = Object.freeze(
+  SPAWN_RATE_KNOTS.map((_, index) => {
+    let area = 0
+    for (let segment = 1; segment <= index; segment++) {
+      area += segmentArea(SPAWN_RATE_KNOTS[segment - 1], SPAWN_RATE_KNOTS[segment])
+    }
+    return area
+  })
+)
+
 export interface CompositionEntry {
   archetype: RegularArchetype
   weight: number
@@ -36,28 +96,68 @@ export interface CompositionEntry {
 export const densityOf = (difficulty: Difficulty): number =>
   difficulty === "hard" ? HARD_DENSITY : 1
 
-/** Enemies a second at stage time `stageTimeMs`. */
+/** Index of the knot that starts the segment holding `fraction` (0 to the second-to-last). */
+const segmentIndexOf = (fraction: number): number => {
+  let index = 0
+  while (index + 2 < SPAWN_RATE_KNOTS.length && fraction >= SPAWN_RATE_KNOTS[index + 1].fraction) {
+    index += 1
+  }
+  return index
+}
+
+/** The knot rate at `fraction` of the stage, inside the segment that starts at knot `index`. */
+const knotRateAt = (index: number, fraction: number): number => {
+  const from = SPAWN_RATE_KNOTS[index]
+  const to = SPAWN_RATE_KNOTS[index + 1]
+  return (
+    from.rate + ((to.rate - from.rate) * (fraction - from.fraction)) / (to.fraction - from.fraction)
+  )
+}
+
+/**
+ * Enemies a second at stage time `stageTimeMs` (feature 041, research R3): the knot rate (linear
+ * between knots) x `stageCountMultiplier` x `densityOf`. Never falls as stage time grows; at and
+ * past the stage length it is the end rate, before 0 the start rate. No allocation.
+ */
 export const spawnRateAt = (
   stageNumber: number,
   difficulty: Difficulty,
   stageTimeMs: number
-): number =>
-  BASE_SPAWN_RATE *
-  stageCountMultiplier(stageNumber) *
-  densityOf(difficulty) *
-  (1 + (SPAWN_RATE_GROWTH * stageTimeMs) / stageLengthMs(stageNumber))
+): number => {
+  const fraction = Math.max(0, stageTimeMs / stageLengthMs(stageNumber))
+  const rate = fraction >= 1 ? LAST_KNOT.rate : knotRateAt(segmentIndexOf(fraction), fraction)
+  return rate * stageCountMultiplier(stageNumber) * densityOf(difficulty)
+}
 
-/** Regular enemies scheduled up to stage time `stageTimeMs`; an integer that never falls with time. */
+/**
+ * The area under the knot rate from 0 to `fraction` (0 or more), in enemies a second x stage
+ * share: the knot areas before the segment plus the segment's trapezoid; past the stage length
+ * the end rate goes on.
+ */
+const knotAreaTo = (fraction: number): number => {
+  if (fraction >= 1) return KNOT_AREAS[KNOT_AREAS.length - 1] + LAST_KNOT.rate * (fraction - 1)
+  const index = segmentIndexOf(fraction)
+  const from = SPAWN_RATE_KNOTS[index]
+  return (
+    KNOT_AREAS[index] + ((from.rate + knotRateAt(index, fraction)) / 2) * (fraction - from.fraction)
+  )
+}
+
+/**
+ * Regular enemies scheduled up to stage time `stageTimeMs`; an integer that never falls with time
+ * (feature 041, research R3): the floor of the closed-form integral of `spawnRateAt` from 0. Past
+ * the stage length it keeps growing at the end rate; before 0 it is 0. No loop over seconds and no
+ * allocation.
+ */
 export const scheduledSpawnsBy = (
   stageNumber: number,
   difficulty: Difficulty,
   stageTimeMs: number
 ): number => {
-  const seconds = stageTimeMs / MS_PER_SECOND
-  const lengthSeconds = stageLengthMs(stageNumber) / MS_PER_SECOND
-  const cumulative = seconds + (SPAWN_RATE_GROWTH * seconds * seconds) / (2 * lengthSeconds)
+  const lengthMs = stageLengthMs(stageNumber)
+  const area = knotAreaTo(Math.max(0, stageTimeMs / lengthMs))
   return Math.floor(
-    BASE_SPAWN_RATE * stageCountMultiplier(stageNumber) * densityOf(difficulty) * cumulative +
+    stageCountMultiplier(stageNumber) * densityOf(difficulty) * (lengthMs / MS_PER_SECOND) * area +
       FLOOR_EPSILON
   )
 }

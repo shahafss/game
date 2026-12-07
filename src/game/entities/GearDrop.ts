@@ -1,9 +1,9 @@
 import type * as Phaser from "phaser"
 import type { Poolable } from "@/game/pools/ObjectPool"
 import type { Item } from "@/types/item"
-import type { GroundDropArt, ItemArtKey } from "@/types/itemArt"
+import type { DropCurrency, GroundDropArt, ItemArtKey } from "@/types/itemArt"
 import type { MaterialId } from "@/types/material"
-import type { GearDropIdentity, GearDropKind } from "@/types/save"
+import type { ChestKind, GearDropIdentity, GearDropKind } from "@/types/save"
 import { LOOT_MAGNET_SPEED } from "@/data/loot.config"
 import {
   AURA_DISTANCE,
@@ -35,15 +35,22 @@ interface MaterialArt {
   material: MaterialId
 }
 
+interface CurrencyArt {
+  kind: "currency"
+  currency: DropCurrency
+  amount: number
+}
+
 /** Lifecycle state of a ground drop (data-model "GearDrop state"). */
 export type GearDropState = "spilling" | "grounded" | "pulled" | "victoryPulled" | "collected"
 
 /**
- * A ground-placed gear item pickup. A plain sprite (no physics body): GearDropSystem decides
- * by distance to the hero when it is pulled and collected.
+ * A ground-placed loot pickup: an item, a material, or a chest's gold pile or diamond (feature
+ * 037). A plain sprite (no physics body): GearDropSystem decides by distance to the hero when it is
+ * pulled and collected.
  *
  * Lifecycle:
- *   spawn(x, y, item, identity, material)  →  hero within pickup radius  →  startPull()  →  collect(onComplete)  →  pool.release()
+ *   spawn(x, y, item, identity, material, currency?, amount?)  →  hero within pickup radius  →  startPull()  →  collect(onComplete)  →  pool.release()
  *   spawn + startSpill(...)  →  lands  →  grounded (same as above)
  */
 export class GearDrop implements Poolable {
@@ -51,14 +58,19 @@ export class GearDrop implements Poolable {
   alive = false
   state: GearDropState = "grounded"
   item: Item | null = null
-  /** What the server must be told when this drop is picked up (a chest spill: nothing). */
+  /** What the server must be told when this drop is picked up (a `display` or `debug` drop: no claim). */
   dropKind: GearDropKind = "gear"
+  /** Index within the drop's kind; for a `chestPiece`, the index of its chest. */
   dropIndex = 0
   stageTimeMs = 0
+  /** A `chestPiece`'s chest kind (feature 037); "boss" for every other drop. */
+  chestKind: ChestKind = "boss"
+  /** A `chestPiece`'s position in `chestPieces` of its chest (feature 037); 0 for every other drop. */
+  piece = 0
   /** Homing speed in px/s while pulled. */
   pullSpeed = LOOT_MAGNET_SPEED
   /**
-   * Game time a landed chest spill still has to rest before it can be picked up (feature 025
+   * Game time a landed chest piece still has to rest before it can be picked up (feature 025
    * T031). 0 for every other drop; counted down by `GearDropSystem.update`.
    */
   restRemainingMs = 0
@@ -66,11 +78,18 @@ export class GearDrop implements Poolable {
   landingX = 0
   landingY = 0
   /**
-   * The material of a stone, Purity Stone or scroll drop (a scroll's rank is known from spawn), or
-   * of a chest-spilled material; null for an item drop.
+   * The material of a stone, Purity Stone or scroll drop (a scroll's rank is known from spawn), of
+   * a chest's material piece or of a DEV showcase drop; null for an item or currency drop.
    */
   material: MaterialId | null = null
-  /** What the drop shows; one of the two objects below, written at spawn (no allocation). */
+  /**
+   * The currency of a chest's gold pile or diamond (feature 037); null for every other drop. A drop
+   * holds exactly one of `item`, `material` or `currency`.
+   */
+  currency: DropCurrency | null = null
+  /** How much of `currency` the drop holds; 0 without a currency. */
+  amount = 0
+  /** What the drop shows; one of the three objects below, written at spawn (no allocation). */
   art: GroundDropArt
   /** Increases on every `spawn`, so a tooltip can tell a re-used drop from the one it opened on. */
   spawnSerial = 0
@@ -84,6 +103,7 @@ export class GearDrop implements Poolable {
     level: 0,
   }
   private readonly materialArt: MaterialArt = { kind: "material", material: "scroll_low" }
+  private readonly currencyArt: CurrencyArt = { kind: "currency", currency: "gold", amount: 0 }
   private readonly atlas: Phaser.Textures.Texture
   private readonly glow: Phaser.Filters.Glow | null
 
@@ -119,9 +139,9 @@ export class GearDrop implements Poolable {
     return this.state === "collected"
   }
 
-  /** False for a drop spawned with neither an item nor a material: it has nothing to name. */
+  /** False for a drop spawned with no item, no material and no currency: it has nothing to name. */
   get hasArt(): boolean {
-    return this.item !== null || this.material !== null
+    return this.item !== null || this.material !== null || this.currency !== null
   }
 
   /** A stone or Purity Stone drop holds no item (feature 011). */
@@ -130,23 +150,31 @@ export class GearDrop implements Poolable {
   }
 
   /**
-   * `item` is null for a `stone`, `purity` or `scroll` drop; `material` is null for an item drop.
+   * `item` is null for a `stone`, `purity` or `scroll` drop; `material` is null for an item drop;
+   * `currency` and `amount` are set only for a chest's gold pile or diamond. The drop keeps exactly
+   * one content: an item first, then a material, then a currency. No allocation.
    */
   spawn(
     x: number,
     y: number,
     item: Item | null,
     identity: GearDropIdentity,
-    material: MaterialId | null
+    material: MaterialId | null,
+    currency: DropCurrency | null = null,
+    amount = 0
   ): void {
     this.alive = true
     this.spawnSerial++
-    this.material = material
-    this.state = "grounded"
     this.item = item
+    this.material = item === null ? material : null
+    this.currency = item === null && material === null ? currency : null
+    this.amount = this.currency === null ? 0 : amount
+    this.state = "grounded"
     this.dropKind = identity.dropKind
     this.dropIndex = identity.dropIndex
     this.stageTimeMs = identity.stageTimeMs
+    this.chestKind = identity.chestKind ?? "boss"
+    this.piece = identity.piece ?? 0
     this.pullSpeed = LOOT_MAGNET_SPEED
     this.restRemainingMs = 0
     this.landingX = x
@@ -167,8 +195,12 @@ export class GearDrop implements Poolable {
     } else if (material !== null) {
       this.materialArt.material = material
       this.art = this.materialArt
+    } else if (this.currency !== null) {
+      this.currencyArt.currency = this.currency
+      this.currencyArt.amount = this.amount
+      this.art = this.currencyArt
     } else {
-      // Nothing to show (should not happen): never keep the previous spawn's picture or art.
+      // A drop with nothing to show should not happen. Never keep the previous spawn's picture or art.
       this.itemArt.baseId = ""
       this.itemArt.rarity = "common"
       this.itemArt.level = 0
@@ -264,6 +296,8 @@ export class GearDrop implements Poolable {
     this.state = "grounded"
     this.item = null
     this.material = null
+    this.currency = null
+    this.amount = 0
     this.itemArt.level = 0
     this.pullSpeed = LOOT_MAGNET_SPEED
     this.restRemainingMs = 0

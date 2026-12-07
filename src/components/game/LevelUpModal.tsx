@@ -2,6 +2,7 @@ import { computed, defineComponent, ref, onMounted, onBeforeUnmount } from "vue"
 import type { VNode } from "vue"
 import { css } from "@emotion/css"
 import { useBridge } from "@/composables/useBridge"
+import { onRunOver } from "@/composables/useRunOver"
 import { colors, fontSize, radius, spacing, zIndex } from "@/styles/tokens"
 import type { RunBuild, SkillCard } from "@/types/skills"
 import { BuildStrip } from "@/components/game/levelUp/BuildStrip"
@@ -27,7 +28,7 @@ import {
  */
 export const LEVEL_UP_FLASH_MS = 250
 
-const EMPTY_BUILD: RunBuild = { actives: [], passives: [] }
+const EMPTY_BUILD: RunBuild = { actives: [], passives: [], basicCardKey: null }
 
 /**
  * LevelUpModal — appears as a full-screen overlay when `run:levelup-offer` fires: a title plate,
@@ -65,7 +66,8 @@ export const LevelUpModal = defineComponent({
     let entranceTimer: ReturnType<typeof setTimeout> | null = null
     let pickTimer: ReturnType<typeof setTimeout> | null = null
     // Feature 030 (FR-018): after Continue the chest fades out; one timer then hides it and emits
-    // the close command. Only an unmount clears it, so the close is never lost (data-model.md 6).
+    // the close command. Only an unmount or the end of the run clears it, so the close is never
+    // lost while the run lasts (data-model.md 6).
     const chestClosing = ref(false)
     let chestExitTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -80,6 +82,24 @@ export const LevelUpModal = defineComponent({
       clearTimeout(pickTimer)
       pickTimer = null
     }
+
+    const clearChestExitTimer = (): void => {
+      if (chestExitTimer === null) return
+      clearTimeout(chestExitTimer)
+      chestExitTimer = null
+    }
+
+    // The run is over: close the offer or the chest and drop every timer without sending the
+    // pick or close command it was waiting to send, so it cannot reach the next run (feature 033).
+    onRunOver(() => {
+      clearEntranceTimer()
+      clearPickTimer()
+      clearChestExitTimer()
+      visible.value = false
+      chestMode.value = false
+      chestClosing.value = false
+      pickedCardId.value = null
+    })
 
     onMounted(() => {
       bridge.on("run:levelup-offer", (event) => {
@@ -118,10 +138,7 @@ export const LevelUpModal = defineComponent({
     onBeforeUnmount(() => {
       clearEntranceTimer()
       clearPickTimer()
-      if (chestExitTimer !== null) {
-        clearTimeout(chestExitTimer)
-        chestExitTimer = null
-      }
+      clearChestExitTimer()
     })
 
     const handlePick = (card: SkillCard): void => {

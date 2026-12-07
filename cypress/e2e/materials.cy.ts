@@ -11,6 +11,7 @@
 
 import type { MaterialId } from "../../src/types/material"
 import type { StageId } from "../../src/types/ids"
+import { centeredStageCard, pickerGoToStage } from "../support/stagePicker"
 
 const STACK_SIZE = 5
 const START_GOLD = 20000
@@ -111,6 +112,13 @@ describe("Materials and ranked scrolls", () => {
     })
     cy.visit("/")
     cy.get('[data-testid="home-root"]').should("be.visible")
-    cy.get('[data-testid="stage-material-factor"]').should("contain.text", "Material drops 75%")
+    // Feature 042: the lobby shows only the selected stage, so the stage-2 card is read in the picker.
+    cy.get('[data-testid="lobby-stage-card"] [data-testid="stage-change-hint"]').click()
+    cy.get('[data-testid="stage-picker"]').should("be.visible")
+    pickerGoToStage(1)
+    centeredStageCard()
+      .should("have.attr", "data-testid", "stage-card-stage_2")
+      .find('[data-testid="stage-material-factor"]')
+      .should("contain.text", "Material drops 75%")
   })
 })

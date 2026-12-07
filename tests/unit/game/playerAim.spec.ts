@@ -17,8 +17,13 @@ const createSubject = () => ({
 const move = (subject: ReturnType<typeof createSubject>, x: number, y: number) =>
   Player.prototype.move.call(subject as unknown as Player, { x, y }, 16, -1000, 1000)
 
-const aimOf = (subject: ReturnType<typeof createSubject>) =>
-  Player.prototype.getAimDirection.call(subject as unknown as Player)
+// Feature 040 T012: the aim is written into the caller's object (was getAimDirection, which made a
+// new object per call).
+const aimOf = (subject: ReturnType<typeof createSubject>) => {
+  const aim = { x: Number.NaN, y: Number.NaN }
+  Player.prototype.writeAimDirection.call(subject as unknown as Player, aim)
+  return aim
+}
 
 describe("Player aim direction", () => {
   it("starts facing right", () => {

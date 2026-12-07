@@ -10,14 +10,18 @@ import type * as Phaser from "phaser"
 import type { Player } from "@/game/entities/Player"
 import type { ActiveSkillRegistry } from "@/game/systems/ActiveSkillSystem"
 import type { Rng } from "@/data/rng"
-import type { ActiveSkillId } from "@/types/skills"
+import type { ActiveSkillId, BasicCardId } from "@/types/skills"
 import { runXpRequired } from "@/data/runLevel.rules"
+import { MEGA_OFFER_CHANCE } from "@/data/skills.catalog"
 import { FALLBACK_HEAL_SHARE } from "@/data/fallbackCards.config"
+import { PauseReasons } from "@/game/systems/PauseReasons"
+import type { PauseReason } from "@/game/systems/PauseReasons"
 import { makeTestRng } from "../../helpers/runRandomFixture"
 
-// The run level curve of feature 028: 30 XP for level 1, then +15 per level (scale 1).
-const XP_L1 = 30
-const XP_L2 = 45
+// The run level curve (scale 1). feature 041 T004 (research R4, FR-011): 6 XP for level 1 and 14
+// for level 2 (6 + 8 a level up to level 6); feature 028's curve needed 30 and 45.
+const XP_L1 = 6
+const XP_L2 = 14
 
 /** Picks the first offerable card of the pool every time (pool order: actives, then passives). */
 const FIRST: Rng = () => 0
@@ -78,10 +82,31 @@ const createRegistryStub = (): RegistryStub => ({
   setSkillLevel: vi.fn<(skillId: ActiveSkillId, level: number) => void>(),
 })
 
+/**
+ * The real pause reasons on the scene stub, logging every set and clear in call order (feature
+ * 036), so a test can see that "levelUp" is set before "skillChest" is cleared and never cleared
+ * between chained offers. `onTransition` is the scene's hook: it runs on every pause and resume.
+ */
+class RecordingPauseReasons extends PauseReasons {
+  readonly log: string[] = []
+
+  override set(reason: PauseReason): void {
+    this.log.push(`set ${reason}`)
+    super.set(reason)
+  }
+
+  override clear(reason: PauseReason): void {
+    this.log.push(`clear ${reason}`)
+    super.clear(reason)
+  }
+}
+
 interface MakeDirectorOpts {
   initialState?: ConstructorParameters<typeof LevelUpDirector>[8]
   random?: Rng
   xpScale?: number
+  /** Feature 040: the run's basic-attack card. Absent: no options object (the default, null). */
+  basicCardKey?: BasicCardId | null
 }
 
 const makeDirector = (opts: MakeDirectorOpts = {}) => {
@@ -92,6 +117,10 @@ const makeDirector = (opts: MakeDirectorOpts = {}) => {
   const onLevelUpTriggered = vi.fn()
   const onGoldGranted = vi.fn()
   const onHealed = vi.fn()
+  const onTransition = vi.fn()
+  const pauseReasons = new RecordingPauseReasons(scene as unknown as Phaser.Scene, {
+    onTransition,
+  })
 
   const director = new LevelUpDirector(
     scene as unknown as Phaser.Scene,
@@ -103,7 +132,9 @@ const makeDirector = (opts: MakeDirectorOpts = {}) => {
     onHealed,
     onBeforeResume,
     opts.initialState,
-    onLevelUpTriggered
+    onLevelUpTriggered,
+    pauseReasons,
+    "basicCardKey" in opts ? { basicCardKey: opts.basicCardKey } : undefined
   )
 
   return {
@@ -115,13 +146,19 @@ const makeDirector = (opts: MakeDirectorOpts = {}) => {
     onGoldGranted,
     onHealed,
     onLevelUpTriggered,
+    pauseReasons,
+    onTransition,
   }
 }
 
-/** Opens an offer and returns the card keys it shows. */
+/**
+ * Opens an offer and returns the card keys it shows. It grants exactly the XP the level still
+ * needs (feature 036: XP above the need is kept, so a larger grant would chain more offers after
+ * the pick; before 036 this helper added 1,000,000 XP and the surplus was dropped).
+ */
 const openOffer = (director: LevelUpDirector): string[] => {
   const offerSpy = spyOnBridge("run:levelup-offer")
-  director.addXp(1_000_000)
+  director.grantXp()
   const { cards } = offerSpy.mock.calls[offerSpy.mock.calls.length - 1][0]
   return cards.map((card) => card.cardKey)
 }
@@ -162,18 +199,19 @@ describe("LevelUpDirector — XP threshold and scene pause", () => {
     expect(offerSpy).not.toHaveBeenCalled()
   })
 
-  it("uses runXpRequired(level, xpScale): scale 2 needs 60 XP for level 1", () => {
+  // feature 041 T004 (research R4): level 1 needs 6 XP at scale 1, so 12 at scale 2 (was 60)
+  it("uses runXpRequired(level, xpScale): scale 2 needs 12 XP for level 1", () => {
     const { director } = makeDirector({ xpScale: 2 })
     const offerSpy = spyOnBridge("run:levelup-offer")
     const xpSpy = spyOnBridge("run:xp-changed")
 
-    director.addXp(59)
+    director.addXp(11)
     expect(offerSpy).not.toHaveBeenCalled()
     director.addXp(1)
 
     expect(offerSpy).toHaveBeenCalledTimes(1)
-    expect(runXpRequired(1, 2)).toBe(60)
-    expect(xpSpy).toHaveBeenLastCalledWith(expect.objectContaining({ needed: 60, level: 1 }))
+    expect(runXpRequired(1, 2)).toBe(12)
+    expect(xpSpy).toHaveBeenLastCalledWith(expect.objectContaining({ needed: 12, level: 1 }))
   })
 
   it("getCurrentXp() and getCurrentLevel() report correct values after XP add", () => {
@@ -184,15 +222,18 @@ describe("LevelUpDirector — XP threshold and scene pause", () => {
     expect(director.getCurrentLevel()).toBe(1)
   })
 
-  it("addXp is ignored while waiting for a card choice", () => {
+  // Feature 036 (FR-007): XP collected while an offer waits used to be dropped; it now counts
+  // toward the next level, and the next offer (if due) follows the pick.
+  it("addXp while waiting for a card choice adds the XP but opens no second offer", () => {
     const { director } = makeDirector()
     const offerSpy = spyOnBridge("run:levelup-offer")
 
     director.addXp(XP_L1) // triggers first level-up — modal now open
     offerSpy.mockClear()
 
-    director.addXp(XP_L1 * 10) // should be silently discarded while waiting
+    director.addXp(7)
     expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.getCurrentXp()).toBe(XP_L1 + 7)
   })
 
   it("isWaitingForChoice follows the offer", () => {
@@ -236,7 +277,9 @@ describe("LevelUpDirector — card selection and scene resume", () => {
     expect(appliedSpy).toHaveBeenCalledWith({ cardKey: "twin_fang" })
   })
 
-  it("increments level and resets XP after card selection", () => {
+  // Feature 036 (FR-006): the pick spends exactly the level's need. The offer here took exactly
+  // the need, so nothing is carried (the XP is no longer reset to 0 regardless).
+  it("increments level and keeps no XP when the offer took exactly the need", () => {
     const { director } = makeDirector({ random: FIRST })
 
     pickCard(director, "twin_fang")
@@ -245,7 +288,8 @@ describe("LevelUpDirector — card selection and scene resume", () => {
     expect(director.getCurrentXp()).toBe(0)
   })
 
-  it("allows another level-up after the first is resolved (level 2 needs 45 XP)", () => {
+  // feature 041 T004 (research R4): level 2 needs 14 XP (was 45)
+  it("allows another level-up after the first is resolved (level 2 needs 14 XP)", () => {
     const { director } = makeDirector({ random: FIRST })
     const offerSpy = spyOnBridge("run:levelup-offer")
 
@@ -287,6 +331,8 @@ describe("LevelUpDirector — offers come from rollOffer (US1)", () => {
   })
 
   it("offers Blade Fury once Swift Feet is owned", () => {
+    // Feature 040 Revision 2 (FR-005a): Twin Fang at 4 with Swift Feet is a Mega candidate, so
+    // FIRST's first draw (0, below MEGA_OFFER_CHANCE) puts Blade Fury first by the Mega rule.
     expect(offerWith([...FOUR("twin_fang"), "swift_feet"], FIRST)[0]).toBe("twin_fang")
   })
 
@@ -325,6 +371,8 @@ describe("LevelUpDirector — offers come from rollOffer (US1)", () => {
 
     director.addXp(1_000_000)
 
+    // Feature 040 Revision 2 (FR-005a): FIRST's Mega draw (0) puts the Mega first; the other two
+    // cards come from the non-Mega cards (Fireball, Shuriken).
     const [mega, ...rest] = offerSpy.mock.calls[0][0].cards
     expect(mega).toMatchObject({
       cardKey: "twin_fang",
@@ -435,6 +483,18 @@ describe("LevelUpDirector — picking skills", () => {
     expect(player.setRunPassives).toHaveBeenLastCalledWith({ focus: 1 })
     expect(statsSpy).toHaveBeenCalledTimes(1)
     expect(statsSpy.mock.calls[0][0].stats).toMatchObject({ atk: 100, hp: 500 })
+  })
+
+  it("run:stats-changed keeps the uncapped critChance of a hero at 0.67 (feature 036, FR-015)", () => {
+    const { director, player } = makeDirector({ random: LAST })
+    // The player stub has no capped roll chance of its own: the event must send the stat.
+    Object.assign(player, { critChance: 0.67, critRollChance: 0.5 })
+    const statsSpy = spyOnBridge("run:stats-changed")
+
+    pickCard(director, "focus")
+
+    expect(statsSpy).toHaveBeenCalledTimes(1)
+    expect(statsSpy.mock.calls[0][0].stats.critChance).toBe(0.67)
   })
 
   it("passive levels accumulate across picks", () => {
@@ -784,18 +844,28 @@ describe("LevelUpDirector — grantXp", () => {
     expect(director.getCurrentXp()).toBe(3)
   })
 
-  it("grantXp() is ignored while an offer is pending", () => {
+  // Feature 036 (FR-007): the grant is no longer dropped while an offer waits. With no amount
+  // nothing is missing for the level (the offer is already due), so it grants nothing; an amount
+  // is added and counts after the pick, with no second offer.
+  it("grantXp() grants nothing while an offer is pending, and grantXp(n) adds without a second offer", () => {
     const { director } = makeDirector()
     const offerSpy = spyOnBridge("run:levelup-offer")
+    const xpSpy = spyOnBridge("run:xp-changed")
 
     director.grantXp()
     const xpWhilePending = director.getCurrentXp()
+    const offered = offerSpy.mock.calls[0][0].cards[0].cardKey
     offerSpy.mockClear()
 
     director.grantXp()
-
-    expect(offerSpy).not.toHaveBeenCalled()
     expect(director.getCurrentXp()).toBe(xpWhilePending)
+
+    director.grantXp(5)
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.getCurrentXp()).toBe(xpWhilePending + 5)
+
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: offered })
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 5, needed: XP_L2, level: 2 })
   })
 
   it("grantXp(0) and grantXp(-5) change nothing", () => {
@@ -869,7 +939,9 @@ describe("LevelUpDirector — skill chest", () => {
     expect(player.setRunPassives).toHaveBeenLastCalledWith(expect.objectContaining({ might: 2 }))
   })
 
-  it("does not change the run level or the XP", () => {
+  // Feature 036: the chest itself still changes neither; XP collected while it is open now
+  // counts (see "addXp while the chest screen is open adds the XP" below).
+  it("the chest itself does not change the run level or the XP", () => {
     const { director } = openChestWith()
 
     expect(director.getCurrentLevel()).toBe(CHEST_STATE.level)
@@ -910,6 +982,8 @@ describe("LevelUpDirector — skill chest", () => {
     const openedSpy = spyOnBridge("run:skill-chest-opened")
 
     made.director.openSkillChest()
+    // Feature 032: chest Megas arrive on close.
+    phaserBridge.emit("cmd:close-skill-chest", {})
 
     expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
     const { upgrades } = openedSpy.mock.calls[0][0]
@@ -979,16 +1053,37 @@ describe("LevelUpDirector — skill chest", () => {
     expect(scene.scene.resume).toHaveBeenCalledTimes(1)
   })
 
-  it("addXp is ignored while the chest screen is open, and counts again after it closes", () => {
+  // Feature 036 (FR-007, spec edge case): XP collected while the chest screen is open used to be
+  // dropped; it now counts, and a level-up it makes due opens when the chest screen closes.
+  it("addXp while the chest screen is open adds the XP without an offer, and the close opens it", () => {
     const { director } = openChestWith()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const need = runXpRequired(CHEST_STATE.level, 1)
 
-    director.addXp(1_000_000)
-    expect(director.getCurrentXp()).toBe(CHEST_STATE.xp)
+    director.addXp(need)
+    expect(director.getCurrentXp()).toBe(CHEST_STATE.xp + need)
     expect(director.isWaitingForChoice).toBe(false)
+    expect(offerSpy).not.toHaveBeenCalled()
 
     phaserBridge.emit("cmd:close-skill-chest", {})
-    director.addXp(1)
-    expect(director.getCurrentXp()).toBe(CHEST_STATE.xp + 1)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(director.isWaitingForChoice).toBe(true)
+    expect(director.getCurrentXp()).toBe(CHEST_STATE.xp + need)
+  })
+
+  it("without enough XP the chest close opens no offer and resumes the scene", () => {
+    const { director, scene } = openChestWith()
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const need = runXpRequired(CHEST_STATE.level, 1)
+
+    director.addXp(need - CHEST_STATE.xp - 1)
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.isWaitingForChoice).toBe(false)
+    expect(director.getCurrentXp()).toBe(need - 1)
+    expect(scene.scene.resume).toHaveBeenCalledTimes(1)
   })
 
   it("does nothing when it cannot open (an offer is waiting)", () => {
@@ -1021,20 +1116,118 @@ describe("LevelUpDirector — skill chest", () => {
   })
 })
 
+// Feature 032 (FR-005; research R4.1; data-model "Chest Megas held until the chest screen
+// closes"): a Mega reached through a skill chest is announced when the chest screen closes, so
+// its flash is not hidden behind the chest screen.
+describe("LevelUpDirector — chest Megas held until the chest screen closes (feature 032)", () => {
+  /** twin_fang at level 4 with its pair: a chest with FIRST takes it to level 5 (the Mega). */
+  const ONE_MEGA_STATE = { level: 4, xp: 0, upgrades: [...FOUR("twin_fang"), "swift_feet"] }
+
+  it("(a) emits no run:skill-mega while the chest opens, and exactly one on close", () => {
+    const { director } = makeDirector({ initialState: ONE_MEGA_STATE, random: FIRST })
+    const megaSpy = spyOnBridge("run:skill-mega")
+
+    director.openSkillChest()
+    expect(megaSpy).not.toHaveBeenCalled()
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(megaSpy).toHaveBeenCalledTimes(1)
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
+  })
+
+  it("(b) a chest that makes two Megas emits both on close, in the order the chest applied them", () => {
+    // Both actives at level 4 with their pairs maxed, so the chest can only raise the two actives.
+    // LAST takes fireball first, so the order differs from the catalogue order.
+    const { director } = makeDirector({
+      initialState: {
+        level: 4,
+        xp: 0,
+        upgrades: [...FOUR("twin_fang"), ...FOUR("fireball"), ...FIVE("swift_feet"), ...FIVE("might")],
+      },
+      random: LAST,
+    })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+
+    director.openSkillChest()
+    expect(megaSpy).not.toHaveBeenCalled()
+    const appliedActives = appliedSpy.mock.calls
+      .map(([payload]) => payload.cardKey)
+      .filter((cardKey) => cardKey === "twin_fang" || cardKey === "fireball")
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    const megaOrder = megaSpy.mock.calls.map(([payload]) => payload.weaponId)
+    expect(megaOrder).toEqual(["fireball", "twin_fang"])
+    expect(megaOrder).toEqual(appliedActives)
+  })
+
+  it("(c) a second close emits nothing more", () => {
+    const { director } = makeDirector({ initialState: ONE_MEGA_STATE, random: FIRST })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    director.openSkillChest()
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    const afterFirstClose = megaSpy.mock.calls.length
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(megaSpy).toHaveBeenCalledTimes(afterFirstClose)
+  })
+
+  it("(d) a close after destroy() with the chest open emits nothing", () => {
+    const { director } = makeDirector({ initialState: ONE_MEGA_STATE, random: FIRST })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    director.openSkillChest()
+    director.destroy()
+    const beforeClose = megaSpy.mock.calls.length
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(megaSpy).toHaveBeenCalledTimes(beforeClose)
+  })
+
+  it("(e) a Mega reached through a level-up card after a chest is emitted at the pick", () => {
+    // The chest takes twin_fang from 3 to 4 (no Mega); the card then takes it to 5.
+    const { director } = makeDirector({
+      initialState: { level: 4, xp: 0, upgrades: ["twin_fang", "twin_fang", "twin_fang", "swift_feet"] },
+      random: FIRST,
+    })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    director.openSkillChest()
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    expect(director.getRunSkillLevels()).toMatchObject({ twin_fang: 4 })
+    expect(megaSpy).not.toHaveBeenCalled()
+
+    pickCard(director, "twin_fang")
+
+    expect(megaSpy).toHaveBeenCalledTimes(1)
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
+  })
+})
+
 // Feature 030 (research R1, contracts/bridge-events.md): the run build travels with the events.
 describe("LevelUpDirector — run build in the payloads", () => {
+  // Feature 036: the grants give exactly the XP each level needs (grantXp()); 1,000,000 XP would
+  // now be kept and chain an offer straight after the pick.
   it("the offer carries the build before the pick, split by kind, in first-pick order", () => {
     const { director } = makeDirector({ random: FIRST })
     const firstOffer = spyOnBridge("run:levelup-offer")
-    director.addXp(1_000_000)
-    expect(firstOffer.mock.calls[0][0].build).toEqual({ actives: [], passives: [] })
+    director.grantXp()
+    expect(firstOffer.mock.calls[0][0].build).toEqual({
+      actives: [],
+      passives: [],
+      // Feature 040: the build carries the run's basic card key (null: built without one).
+      basicCardKey: null,
+    })
 
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
     const offer = spyOnBridge("run:levelup-offer")
-    director.addXp(1_000_000)
+    director.grantXp()
     expect(offer.mock.calls[0][0].build).toEqual({
       actives: [{ cardKey: "twin_fang", level: 1 }],
       passives: [],
+      basicCardKey: null,
     })
   })
 
@@ -1048,9 +1241,10 @@ describe("LevelUpDirector — run build in the payloads", () => {
       random: FIRST,
     })
     const offer = spyOnBridge("run:levelup-offer")
-    director.addXp(1_000_000)
+    // Feature 036: exact grants, so the second offer comes from the second grant, not a chain.
+    director.grantXp()
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "fallback_heal" })
-    director.addXp(1_000_000)
+    director.grantXp()
     const { build } = offer.mock.calls[offer.mock.calls.length - 1][0]
     expect(build.actives).toHaveLength(6)
     expect(build.passives).toHaveLength(6)
@@ -1075,6 +1269,7 @@ describe("LevelUpDirector — run build in the payloads", () => {
         { cardKey: "twin_fang", level: 1 },
       ],
       passives: [{ cardKey: "might", level: 1 }],
+      basicCardKey: null,
     })
   })
 
@@ -1100,14 +1295,756 @@ describe("LevelUpDirector — run build in the payloads", () => {
     const { director } = makeDirector({ random: FIRST })
     const offer = spyOnBridge("run:levelup-offer")
     pickCard(director, "twin_fang")
-    director.addXp(1_000_000)
+    // Feature 036: exact grants, so each offer comes from its own grant, not a chain.
+    director.grantXp()
     const firstBuild = offer.mock.calls[offer.mock.calls.length - 1][0].build
     const snapshot = JSON.parse(JSON.stringify(firstBuild))
     phaserBridge.emit("cmd:select-levelup-card", { cardKey: "twin_fang" })
-    director.addXp(1_000_000)
+    director.grantXp()
     const secondBuild = offer.mock.calls[offer.mock.calls.length - 1][0].build
     expect(secondBuild).not.toBe(firstBuild)
     expect(secondBuild.actives[0]).toEqual({ cardKey: "twin_fang", level: 2 })
     expect(firstBuild).toEqual(snapshot)
+  })
+})
+
+// Feature 036 (T005; US2; FR-006–FR-008, FR-010, SC-003; research R6; data-model "state
+// transitions"): XP above the need and XP collected before the pick count toward the next level,
+// and offers chain one at a time while the scene stays paused.
+describe("LevelUpDirector — XP carry-over and chained offers (feature 036)", () => {
+  /** The card keys of the latest offer. */
+  const latestOfferKeys = (offerSpy: ReturnType<typeof spyOnBridge<"run:levelup-offer">>) =>
+    offerSpy.mock.calls[offerSpy.mock.calls.length - 1][0].cards.map((card) => card.cardKey)
+
+  /** Picks the first card of the latest offer. */
+  const pickFirstOffered = (offerSpy: ReturnType<typeof spyOnBridge<"run:levelup-offer">>) => {
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: latestOfferKeys(offerSpy)[0] })
+  }
+
+  // feature 041 T004 (research R4): level 1 needs 6 XP (was 30), so the grants are 5 and 6 (were
+  // 25 and 10); the carried 5 XP stays below level 2's need of 14
+  it("5 of 6 XP plus 6 gives one offer, and 5 XP toward level 3 after the pick (US2 AS1)", () => {
+    const { director } = makeDirector({ random: FIRST })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const xpSpy = spyOnBridge("run:xp-changed")
+
+    director.addXp(5)
+    expect(offerSpy).not.toHaveBeenCalled()
+    director.addXp(6)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(director.getCurrentXp()).toBe(11)
+    // The trigger no longer cuts the XP to the need minus 1.
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 11, needed: XP_L1, level: 1 })
+
+    pickFirstOffered(offerSpy)
+
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 5, needed: runXpRequired(2, 1), level: 2 })
+    expect(director.getCurrentXp()).toBe(5)
+    expect(director.getCurrentLevel()).toBe(2)
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("XP added while the offer waits opens no second offer and shows after the pick (FR-007, US2 AS2)", () => {
+    const { director, scene } = makeDirector({ random: FIRST })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const xpSpy = spyOnBridge("run:xp-changed")
+
+    director.addXp(XP_L1)
+    director.addXp(4)
+    director.addXp(6)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(director.getCurrentXp()).toBe(XP_L1 + 10)
+
+    pickFirstOffered(offerSpy)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 10, needed: XP_L2, level: 2 })
+    expect(scene.scene.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it("a grant covering levels 1, 2 and 3 chains the offers one at a time while the scene stays paused (FR-008, US2 AS3)", () => {
+    const { director, scene, pauseReasons, onTransition, onBeforeResume, onLevelUpTriggered } =
+      makeDirector({ random: FIRST })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+    const needs = [1, 2, 3].map((level) => runXpRequired(level, 1))
+    const surplus = 10
+
+    director.addXp(needs[0] + needs[1] + needs[2] + surplus)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(onLevelUpTriggered).toHaveBeenCalledTimes(1)
+
+    for (let pickIndex = 0; pickIndex < 2; pickIndex++) {
+      pickFirstOffered(offerSpy)
+      // The next offer follows at once, one at a time, while "levelUp" stays set.
+      expect(appliedSpy).toHaveBeenCalledTimes(pickIndex + 1)
+      expect(offerSpy).toHaveBeenCalledTimes(pickIndex + 2)
+      expect(onLevelUpTriggered).toHaveBeenCalledTimes(pickIndex + 2)
+      expect(director.isWaitingForChoice).toBe(true)
+      expect(pauseReasons.has("levelUp")).toBe(true)
+      expect(pauseReasons.log).not.toContain("clear levelUp")
+      expect(scene.scene.resume).not.toHaveBeenCalled()
+      expect(onBeforeResume).not.toHaveBeenCalled()
+      // The chained offer was sent after the pick that made it due.
+      expect(appliedSpy.mock.invocationCallOrder[pickIndex]).toBeLessThan(
+        offerSpy.mock.invocationCallOrder[pickIndex + 1]
+      )
+    }
+    // The chained offer shows the build with the picks so far.
+    expect(offerSpy.mock.calls[2][0].build.actives.length).toBeGreaterThan(0)
+
+    pickFirstOffered(offerSpy)
+
+    expect(offerSpy).toHaveBeenCalledTimes(3)
+    expect(director.getCurrentLevel()).toBe(4)
+    expect(director.getCurrentXp()).toBe(surplus)
+    expect(director.getCurrentXp()).toBeLessThan(runXpRequired(4, 1))
+    expect(pauseReasons.log.filter((entry) => entry === "clear levelUp")).toHaveLength(1)
+    expect(pauseReasons.log[pauseReasons.log.length - 1]).toBe("clear levelUp")
+    expect(onBeforeResume).toHaveBeenCalledTimes(1)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+    expect(scene.scene.resume).toHaveBeenCalledTimes(1)
+    // One pause and one resume of the scene for the whole chain.
+    expect(onTransition).toHaveBeenCalledTimes(2)
+  })
+
+  it("a pick emits run:xp-changed once, with and without a chained offer (feature 036 T005 review)", () => {
+    const { director } = makeDirector({ random: FIRST })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const xpSpy = spyOnBridge("run:xp-changed")
+    director.addXp(runXpRequired(1, 1) + runXpRequired(2, 1) + 10)
+    xpSpy.mockClear()
+
+    // Chained: level 2 is due again, so the pick's one emit comes from the next offer.
+    pickFirstOffered(offerSpy)
+    expect(xpSpy).toHaveBeenCalledTimes(1)
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: runXpRequired(2, 1) + 10, needed: runXpRequired(2, 1), level: 2 })
+    xpSpy.mockClear()
+
+    // Not chained: the pick's one emit shows the carried XP.
+    pickFirstOffered(offerSpy)
+    expect(xpSpy).toHaveBeenCalledTimes(1)
+    expect(xpSpy).toHaveBeenLastCalledWith({ xp: 10, needed: runXpRequired(3, 1), level: 3 })
+  })
+
+  it("a chest close with no chest open opens no offer, even when the XP is above the need", () => {
+    const { director } = makeDirector({
+      initialState: {
+        level: 2,
+        xp: 50,
+        upgrades: [],
+        pendingChoiceKeys: ["might", "iron_skin", "fireball"],
+      },
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    director.restoreOffer()
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.isWaitingForChoice).toBe(false)
+  })
+
+  it("chest close with a level-up due sets levelUp before clearing skillChest, so the scene never resumes", () => {
+    const { director, scene, pauseReasons, onTransition } = makeDirector({
+      initialState: { level: 4, xp: 7, upgrades: ["twin_fang", "twin_fang", "fireball", "might"] },
+      random: FIRST,
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    director.openSkillChest()
+    director.addXp(runXpRequired(4, 1))
+    expect(offerSpy).not.toHaveBeenCalled()
+    pauseReasons.log.length = 0
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    const setLevelUp = pauseReasons.log.indexOf("set levelUp")
+    const clearChest = pauseReasons.log.indexOf("clear skillChest")
+    expect(setLevelUp).toBeGreaterThanOrEqual(0)
+    expect(clearChest).toBeGreaterThan(setLevelUp)
+    expect(pauseReasons.has("levelUp")).toBe(true)
+    expect(pauseReasons.has("skillChest")).toBe(false)
+    // Only the chest's pause went through the scene hook: no resume in between.
+    expect(onTransition).toHaveBeenCalledTimes(1)
+    expect(scene.scene.pause).toHaveBeenCalledTimes(1)
+    expect(scene.scene.resume).not.toHaveBeenCalled()
+    expect(director.canOpenSkillChest).toBe(false)
+  })
+
+  it("chest close with a level-up due announces the held Megas before the offer", () => {
+    const { director } = makeDirector({
+      initialState: { level: 4, xp: 0, upgrades: [...FOUR("twin_fang"), "swift_feet"] },
+      random: FIRST,
+    })
+    const megaSpy = spyOnBridge("run:skill-mega")
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    director.openSkillChest()
+    director.addXp(runXpRequired(4, 1))
+    expect(megaSpy).not.toHaveBeenCalled()
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "twin_fang" })
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(megaSpy.mock.invocationCallOrder[0]).toBeLessThan(offerSpy.mock.invocationCallOrder[0])
+  })
+
+  it("a second chest close after the offer opened changes nothing", () => {
+    const { director, pauseReasons } = makeDirector({
+      initialState: { level: 4, xp: 7, upgrades: ["twin_fang", "twin_fang", "fireball", "might"] },
+      random: FIRST,
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    director.openSkillChest()
+    director.addXp(runXpRequired(4, 1))
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(pauseReasons.has("levelUp")).toBe(true)
+  })
+
+  it("after destroy() (run end) no offer follows a pick or a chest close", () => {
+    const pending = makeDirector({ random: FIRST })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    pending.director.addXp(XP_L1 + XP_L2 * 3)
+    const offered = latestOfferKeys(offerSpy)[0]
+    pending.director.destroy()
+
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: offered })
+    pending.director.addXp(XP_L2)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+
+    const chest = makeDirector({
+      initialState: { level: 4, xp: 7, upgrades: ["twin_fang", "twin_fang", "fireball", "might"] },
+      random: FIRST,
+    })
+    offerSpy.mockClear()
+    chest.director.openSkillChest()
+    chest.director.addXp(runXpRequired(4, 1) * 3)
+    chest.director.destroy()
+
+    phaserBridge.emit("cmd:close-skill-chest", {})
+
+    expect(offerSpy).not.toHaveBeenCalled()
+  })
+
+  it("SC-003: no XP is lost over grants, waits, chained offers, picks and a chest", () => {
+    const { director } = makeDirector({ random: FIRST })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    let totalAdded = 0
+    const addXp = (amount: number): void => {
+      totalAdded += amount
+      director.addXp(amount)
+    }
+    /** XP spent on the levels left so far plus the XP in the bar. */
+    const accountedXp = (): number => {
+      let spent = 0
+      for (let level = 1; level < director.getCurrentLevel(); level++) {
+        spent += runXpRequired(level, 1)
+      }
+      return spent + director.getCurrentXp()
+    }
+    // feature 041 T004 (research R4): the amounts follow the new needs 6, 14, 22, 30, 38, 46 (they
+    // were picked for feature 028's 30, 45, 60, 75, 90); the same five offers and level 6 at the end
+    const steps: Array<() => void> = [
+      () => addXp(4),
+      () => addXp(5), // offer (9 of 6)
+      () => addXp(2), // while the offer waits
+      () => pickFirstOffered(offerSpy), // 5 toward level 2
+      () => addXp(60), // offer
+      () => pickFirstOffered(offerSpy), // chained offer
+      () => addXp(5), // while the chained offer waits
+      () => pickFirstOffered(offerSpy), // chained offer
+      () => pickFirstOffered(offerSpy), // 4 toward level 5
+      () => director.openSkillChest(),
+      () => addXp(40), // while the chest is open: due, no offer yet
+      () => phaserBridge.emit("cmd:close-skill-chest", {}), // offer
+      () => addXp(3),
+      () => pickFirstOffered(offerSpy),
+      () => addXp(4),
+    ]
+
+    for (const step of steps) {
+      step()
+      expect(accountedXp()).toBe(totalAdded)
+    }
+    expect(offerSpy).toHaveBeenCalledTimes(5)
+    expect(director.getCurrentLevel()).toBe(6)
+    expect(director.isWaitingForChoice).toBe(false)
+    expect(director.getCurrentXp()).toBeLessThan(runXpRequired(6, 1))
+  })
+})
+
+// Feature 036 (T006; FR-009, US2 AS4; research R6): a resume keeps the carried XP. The scene
+// calls restoreOffer() only for a saved offer; there is no other restore path.
+describe("LevelUpDirector — resume keeps the carried XP (feature 036)", () => {
+  // feature 041 T004 (research R4): the saved XP is 20 (was 50), above level 2's need of 14 (was
+  // 45), so the carried 6 stays below level 3's need of 22 and no second offer chains
+  it("a restored offer with XP above the need comes back, and the pick carries the rest", () => {
+    const need = runXpRequired(2, 1)
+    const savedXp = 20
+    const { director, scene } = makeDirector({
+      initialState: {
+        level: 2,
+        xp: savedXp,
+        upgrades: [],
+        pendingChoiceKeys: ["might", "swift_feet", "fireball"],
+      },
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    const xpSpy = spyOnBridge("run:xp-changed")
+
+    director.restoreOffer()
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(director.isWaitingForChoice).toBe(true)
+    expect(director.getCurrentXp()).toBe(savedXp)
+
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "might" })
+
+    expect(director.getCurrentLevel()).toBe(3)
+    expect(director.getCurrentXp()).toBe(savedXp - need)
+    expect(xpSpy).toHaveBeenLastCalledWith({
+      xp: savedXp - need,
+      needed: runXpRequired(3, 1),
+      level: 3,
+    })
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(scene.scene.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it("a dropped saved offer with the XP at the need opens no offer at once; the next addXp opens one", () => {
+    const need = runXpRequired(2, 1)
+    // "iron_skin" no longer exists, so the saved offer is dropped whole (feature 028 R14).
+    const { director, scene } = makeDirector({
+      initialState: {
+        level: 2,
+        xp: 50,
+        upgrades: [],
+        pendingChoiceKeys: ["might", "iron_skin", "fireball"],
+      },
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    // The scene calls it because the snapshot held an offer.
+    director.restoreOffer()
+
+    expect(offerSpy).not.toHaveBeenCalled()
+    expect(director.isWaitingForChoice).toBe(false)
+    expect(scene.scene.pause).not.toHaveBeenCalled()
+    expect(director.getCurrentXp()).toBe(50)
+
+    director.addXp(1)
+
+    expect(offerSpy).toHaveBeenCalledTimes(1)
+    expect(director.getCurrentXp()).toBe(51)
+    const offered = offerSpy.mock.calls[0][0].cards[0].cardKey
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: offered })
+    expect(director.getCurrentLevel()).toBe(3)
+    expect(director.getCurrentXp()).toBe(51 - need)
+  })
+})
+
+// Feature 040 T006 (contracts/basic-attack-rules.md "Level-up director"; research R2, R7;
+// data-model §5, §6): the hero's basic-attack card. Level 1 is the plain attack (not stored, no
+// slot); each pick or chest upgrade raises it by one; level 5 is its Mega.
+describe("LevelUpDirector — basic-attack card (feature 040)", () => {
+  /** Five actives maxed and Haste owned: with FIRST the pool starts golden_ward, the card, might. */
+  const FIVE_ACTIVES_MAXED = ALL_ACTIVES.slice(0, 5).flatMap(FIVE)
+  const MAGE_START = { level: 2, xp: 0, upgrades: [...FIVE_ACTIVES_MAXED, "haste"] }
+  const BASIC_KEYS: readonly BasicCardId[] = ["cleave", "multishot", "chain_lightning"]
+
+  const copies = (key: string, count: number): string[] => Array<string>(count).fill(key)
+
+  /** The keys of the offer a fresh director with the run's card shows. */
+  const basicOfferWith = (upgrades: string[], random: Rng, basicCardKey: BasicCardId | null) =>
+    openOffer(
+      makeDirector({ initialState: { level: 2, xp: 0, upgrades }, random, basicCardKey }).director
+    )
+
+  it("basicCardLevel is 1 until the card is picked, and 1 for a run without a card", () => {
+    expect(makeDirector({ basicCardKey: "cleave" }).director.basicCardLevel).toBe(1)
+    expect(makeDirector({ basicCardKey: null }).director.basicCardLevel).toBe(1)
+    expect(makeDirector().director.basicCardLevel).toBe(1)
+  })
+
+  it("the first offer shows the card at Lv.2, sent as an active with a basic-attack effect", () => {
+    const { director } = makeDirector({
+      initialState: MAGE_START,
+      random: FIRST,
+      basicCardKey: "chain_lightning",
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp()
+
+    const cards = offerSpy.mock.calls[0][0].cards
+    expect(cards.map((card) => card.cardKey)).toEqual(["golden_ward", "chain_lightning", "might"])
+    expect(cards[1]).toMatchObject({
+      cardKey: "chain_lightning",
+      title: "Chain Lightning Lv.2",
+      rarity: "epic",
+      weight: 15,
+      level: 2,
+      maxLevel: 5,
+      isMega: false,
+      skillKind: "active",
+      effect: { kind: "basic-attack", cardKey: "chain_lightning", level: 2 },
+    })
+  })
+
+  it("pick → Lv.2 → Lv.3 → Lv.4 → Mega: one level per pick, no registry call, run:skill-mega at 5", () => {
+    const { director, registry, player } = makeDirector({
+      initialState: MAGE_START,
+      random: FIRST,
+      basicCardKey: "chain_lightning",
+    })
+    registry.addSkill.mockClear()
+    registry.setSkillLevel.mockClear()
+    player.setRunPassives.mockClear()
+    const megaSpy = spyOnBridge("run:skill-mega")
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    // Feature 040 Revision 2 (FR-005a): at level 4 with Haste the card is a Mega candidate, so the
+    // fourth offer reads one more draw from FIRST (0) and shows Void Storm first.
+    for (const expectedLevel of [2, 3, 4, 5]) {
+      pickCard(director, "chain_lightning")
+      const offered = offerSpy.mock.calls[offerSpy.mock.calls.length - 1][0].cards
+      expect(offered.find((card) => card.cardKey === "chain_lightning")?.level).toBe(expectedLevel)
+      expect(director.basicCardLevel).toBe(expectedLevel)
+      expect(director.getRunSkillLevels()).toMatchObject({ chain_lightning: expectedLevel })
+      expect(megaSpy).toHaveBeenCalledTimes(expectedLevel === 5 ? 1 : 0)
+    }
+
+    const megaCard = offerSpy.mock.calls[3][0].cards.find(
+      (card) => card.cardKey === "chain_lightning"
+    )
+    expect(megaCard).toMatchObject({
+      title: "Void Storm",
+      rarity: "legendary",
+      isMega: true,
+      skillKind: "active",
+      effect: { kind: "basic-attack", cardKey: "chain_lightning", level: 5 },
+    })
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "chain_lightning" })
+    expect(appliedSpy).toHaveBeenCalledTimes(4)
+    expect(registry.addSkill).not.toHaveBeenCalled()
+    expect(registry.setSkillLevel).not.toHaveBeenCalled()
+    expect(player.setRunPassives).not.toHaveBeenCalled()
+    expect(director.getActiveUpgradesSnapshot().filter((key) => key === "chain_lightning")).toEqual(
+      copies("chain_lightning", 4)
+    )
+  })
+
+  it("an owned card takes an active slot: no 6th active is offered next to it", () => {
+    const { director } = makeDirector({
+      initialState: MAGE_START,
+      random: FIRST,
+      basicCardKey: "chain_lightning",
+    })
+    pickCard(director, "chain_lightning")
+
+    expect(openOffer(director)).toEqual(["chain_lightning", "might", "haste"])
+  })
+
+  it("never offers the Mega without Haste, and offers it once Haste is owned", () => {
+    const atLevelFour = [...FIVE_ACTIVES_MAXED, ...copies("multishot", 3)]
+    for (const random of [FIRST, LAST, () => 0.5, () => 0.2, () => 0.8]) {
+      expect(basicOfferWith(atLevelFour, random, "multishot")).not.toContain("multishot")
+    }
+    // Feature 040 Revision 2 (FR-005a): with Haste the card is a Mega candidate, and FIRST's Mega
+    // draw (0) puts Hunter's Volley first.
+    expect(basicOfferWith([...atLevelFour, "haste"], FIRST, "multishot")[0]).toBe("multishot")
+  })
+
+  it("never offers a basic card in a run without one (null), whatever the draws", () => {
+    for (const random of [FIRST, LAST, () => 0.5, () => 0.2, () => 0.8, makeTestRng("levelup")]) {
+      const keys = basicOfferWith(MAGE_START.upgrades, random, null)
+      for (const key of keys) expect(BASIC_KEYS).not.toContain(key)
+    }
+    // FIRST would reach the card right after golden_ward: without a card the pool goes on to might.
+    expect(basicOfferWith(MAGE_START.upgrades, FIRST, null)).toEqual([
+      "golden_ward",
+      "might",
+      "haste",
+    ])
+  })
+
+  it("a chest upgrades the owned card, and holds its Mega until the chest screen closes", () => {
+    const { director } = makeDirector({
+      // Haste is maxed, so the card is the only owned skill a chest can raise.
+      initialState: { level: 4, xp: 0, upgrades: [...copies("cleave", 2), ...FIVE("haste")] },
+      random: FIRST,
+      basicCardKey: "cleave",
+    })
+    const openedSpy = spyOnBridge("run:skill-chest-opened")
+    const appliedSpy = spyOnBridge("run:levelup-applied")
+    const megaSpy = spyOnBridge("run:skill-mega")
+
+    director.openSkillChest()
+    expect(openedSpy.mock.calls[0][0].upgrades[0]).toMatchObject({
+      cardKey: "cleave",
+      level: 4,
+      skillKind: "active",
+      effect: { kind: "basic-attack", cardKey: "cleave", level: 4 },
+    })
+    expect(appliedSpy).toHaveBeenCalledWith({ cardKey: "cleave" })
+    expect(director.basicCardLevel).toBe(4)
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    expect(megaSpy).not.toHaveBeenCalled()
+
+    director.openSkillChest()
+    expect(director.basicCardLevel).toBe(5)
+    expect(openedSpy.mock.calls[1][0].upgrades[0]).toMatchObject({
+      cardKey: "cleave",
+      level: 5,
+      isMega: true,
+      // Feature 040 Revision 2 (FR-001a, research R19): the Warrior Mega is "Trinity Slash" (was
+      // "Whirlwind")
+      title: "Trinity Slash",
+    })
+    expect(megaSpy).not.toHaveBeenCalled()
+    phaserBridge.emit("cmd:close-skill-chest", {})
+    expect(megaSpy).toHaveBeenCalledTimes(1)
+    expect(megaSpy).toHaveBeenCalledWith({ weaponId: "cleave" })
+  })
+
+  it("a chest never upgrades the card while it is at level 1", () => {
+    for (const random of [FIRST, LAST, () => 0.5]) {
+      const { director } = makeDirector({
+        initialState: { level: 4, xp: 0, upgrades: ["twin_fang", "haste"] },
+        random,
+        basicCardKey: "cleave",
+      })
+      const openedSpy = spyOnBridge("run:skill-chest-opened")
+
+      director.openSkillChest()
+
+      const keys = openedSpy.mock.calls[0][0].upgrades.map((card) => card.cardKey)
+      expect(keys).not.toContain("cleave")
+      expect(director.basicCardLevel).toBe(1)
+      phaserBridge.emit("cmd:close-skill-chest", {})
+    }
+  })
+
+  it.each([2, 3, 4, 5])("snapshot and replay round-trip the card at level %i", (level) => {
+    const upgrades = ["fireball", ...copies("multishot", level - 1), "haste"]
+    const saved = makeDirector({
+      initialState: { level: 6, xp: 0, upgrades },
+      basicCardKey: "multishot",
+    }).director
+    expect(saved.basicCardLevel).toBe(level)
+    const snapshot = saved.getActiveUpgradesSnapshot()
+    // Once per pick: the free level 1 is never listed.
+    expect(snapshot.filter((key) => key === "multishot")).toHaveLength(level - 1)
+
+    const resumed = makeDirector({
+      initialState: { level: 6, xp: 0, upgrades: snapshot },
+      basicCardKey: "multishot",
+    }).director
+
+    expect(resumed.basicCardLevel).toBe(level)
+    expect(resumed.getActiveUpgradesSnapshot()).toEqual(snapshot)
+  })
+
+  it("the picks' snapshot resumes at the picked level", () => {
+    const { director } = makeDirector({
+      initialState: MAGE_START,
+      random: FIRST,
+      basicCardKey: "chain_lightning",
+    })
+    pickCard(director, "chain_lightning")
+    pickCard(director, "chain_lightning")
+
+    const resumed = makeDirector({
+      initialState: { level: 4, xp: 0, upgrades: director.getActiveUpgradesSnapshot() },
+      basicCardKey: "chain_lightning",
+    }).director
+
+    expect(resumed.basicCardLevel).toBe(3)
+  })
+
+  it("replay raises the card from base 1, capped at 5, silently and without the registry", () => {
+    const megaSpy = spyOnBridge("run:skill-mega")
+    const { director, registry } = makeDirector({
+      initialState: { level: 6, xp: 0, upgrades: copies("cleave", 6) },
+      basicCardKey: "cleave",
+    })
+
+    expect(director.basicCardLevel).toBe(5)
+    expect(director.getActiveUpgradesSnapshot()).toEqual(copies("cleave", 4))
+    expect(megaSpy).not.toHaveBeenCalled()
+    expect(registry.addSkill).not.toHaveBeenCalled()
+    expect(registry.setSkillLevel).not.toHaveBeenCalled()
+  })
+
+  it("replay skips another hero's card, and every card in a run without one", () => {
+    const warrior = makeDirector({
+      initialState: {
+        level: 3,
+        xp: 0,
+        upgrades: ["multishot", "multishot", "chain_lightning", "fireball"],
+      },
+      basicCardKey: "cleave",
+    }).director
+    expect(warrior.basicCardLevel).toBe(1)
+    expect(warrior.getRunSkillLevels()).toEqual({ fireball: 1 })
+    expect(warrior.getActiveUpgradesSnapshot()).toEqual(["fireball"])
+
+    const fists = makeDirector({
+      initialState: { level: 3, xp: 0, upgrades: ["cleave", "cleave", "might"] },
+    }).director
+    expect(fists.basicCardLevel).toBe(1)
+    expect(fists.getRunSkillLevels()).toEqual({ might: 1 })
+  })
+
+  it("the build lists the owned card with the actives in first-pick order and carries the run's card", () => {
+    const { director } = makeDirector({
+      initialState: {
+        level: 4,
+        xp: 0,
+        upgrades: ["fireball", "chain_lightning", "might", "chain_lightning"],
+        pendingChoiceKeys: ["haste", "shuriken", "fireball"],
+      },
+      basicCardKey: "chain_lightning",
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.restoreOffer()
+
+    expect(offerSpy.mock.calls[0][0].build).toEqual({
+      actives: [
+        { cardKey: "fireball", level: 1 },
+        { cardKey: "chain_lightning", level: 3 },
+      ],
+      passives: [{ cardKey: "might", level: 1 }],
+      basicCardKey: "chain_lightning",
+    })
+  })
+
+  it("the build carries the run's card before it is picked, with no slot for it", () => {
+    const { director } = makeDirector({ random: FIRST, basicCardKey: "multishot" })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp()
+
+    expect(offerSpy.mock.calls[0][0].build).toEqual({
+      actives: [],
+      passives: [],
+      basicCardKey: "multishot",
+    })
+  })
+
+  it("a saved offer with another hero's card is dropped whole; with the run's card it comes back", () => {
+    const stale = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: [], pendingChoiceKeys: ["might", "multishot", "fireball"] },
+      basicCardKey: "cleave",
+    }).director
+    const staleSpy = spyOnBridge("run:levelup-offer")
+    stale.restoreOffer()
+    expect(staleSpy).not.toHaveBeenCalled()
+    expect(stale.getPendingChoiceKeys()).toBeNull()
+    expect(stale.isWaitingForChoice).toBe(false)
+
+    const own = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: [], pendingChoiceKeys: ["might", "cleave", "fireball"] },
+      basicCardKey: "cleave",
+    }).director
+    const ownSpy = spyOnBridge("run:levelup-offer")
+    own.restoreOffer()
+    expect(ownSpy.mock.calls[0][0].cards[1]).toMatchObject({
+      cardKey: "cleave",
+      level: 2,
+      effect: { kind: "basic-attack", cardKey: "cleave", level: 2 },
+    })
+
+    phaserBridge.emit("cmd:select-levelup-card", { cardKey: "cleave" })
+    expect(own.basicCardLevel).toBe(2)
+  })
+})
+
+// Feature 040 Revision 2 T028 (FR-005a; research R22): the director's offers use the Mega-first
+// rule on the director's own seeded stream (no other random source).
+describe("LevelUpDirector — a ready Mega first, MEGA_OFFER_CHANCE of the time (feature 040 Revision 2)", () => {
+  /** A scripted random that counts its draws (0 once the script runs out). */
+  const scriptedRandom = (values: number[]): { random: Rng; draws: () => number } => {
+    let index = 0
+    return {
+      random: () => {
+        const value = values[index] ?? 0
+        index++
+        return value
+      },
+      draws: () => index,
+    }
+  }
+
+  const FIREBALL_MEGA_READY = [...FOUR("fireball"), "might"]
+
+  it("a draw below the chance shows Meteor Strike first; the other cards are not Megas", () => {
+    const { random, draws } = scriptedRandom([MEGA_OFFER_CHANCE - 0.01, 0, 0, 0])
+    const { director } = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades: FIREBALL_MEGA_READY },
+      random,
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+
+    director.grantXp()
+
+    const cards = offerSpy.mock.calls[0][0].cards
+    expect(cards.map((card) => card.cardKey)).toEqual(["fireball", "twin_fang", "shuriken"])
+    expect(cards[0]).toMatchObject({ isMega: true, title: "Meteor Strike", level: 5 })
+    expect(cards.slice(1).some((card) => card.isMega)).toBe(false)
+    // The Mega draw comes from the director's stream: one more than the three cards.
+    expect(draws()).toBe(4)
+  })
+
+  it("a draw at or above the chance shows no Mega in any slot", () => {
+    const { random, draws } = scriptedRandom([MEGA_OFFER_CHANCE, 0, 0, 0])
+    const offer = offerWith(FIREBALL_MEGA_READY, random)
+    expect(offer).toEqual(["twin_fang", "shuriken", "toxic_pool"])
+    expect(draws()).toBe(4)
+  })
+
+  it("the basic-attack Mega (Lv.4 with Haste) counts: Trinity Slash first below the chance", () => {
+    // Cleave at level 4: three picks over its free level 1.
+    const upgrades = ["cleave", "cleave", "cleave", "haste"]
+    const below = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades },
+      // Without the rule these draws would show Twin Fang, Fireball, Shuriken.
+      random: scriptedRandom([0, 0, 0, 0]).random,
+      basicCardKey: "cleave",
+    })
+    const offerSpy = spyOnBridge("run:levelup-offer")
+    below.director.grantXp()
+    const cards = offerSpy.mock.calls[0][0].cards
+    expect(cards.map((card) => card.cardKey)).toEqual(["cleave", "twin_fang", "fireball"])
+    expect(cards[0]).toMatchObject({
+      isMega: true,
+      title: "Trinity Slash",
+      effect: { kind: "basic-attack", cardKey: "cleave", level: 5 },
+    })
+
+    // Without the rule the second draw would land on Cleave (60..75 of the 135 left after Focus).
+    const above = makeDirector({
+      initialState: { level: 2, xp: 0, upgrades },
+      random: scriptedRandom([0.999999, 0.5, 0]).random,
+      basicCardKey: "cleave",
+    })
+    expect(openOffer(above.director)).not.toContain("cleave")
+  })
+
+  it("a card at Lv.4 without its pair is no candidate: no extra draw, today's offer", () => {
+    const { random, draws } = scriptedRandom([0, 0, 0])
+    expect(offerWith(FOUR("fireball"), random)).toEqual(["twin_fang", "shuriken", "toxic_pool"])
+    expect(draws()).toBe(3)
   })
 })

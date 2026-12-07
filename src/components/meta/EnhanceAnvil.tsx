@@ -4,6 +4,7 @@ import { css, keyframes } from "@emotion/css"
 import type { Item, ItemOption } from "@/types/item"
 import { colors, fontSize, radius, shadow, spacing } from "@/styles/tokens"
 import { Button } from "@/components/shared/Button"
+import { PlayerActionNotice } from "@/components/meta/PlayerActionNotice"
 import { ConfirmDialog } from "@/components/meta/ConfirmDialog"
 import { ItemCard } from "@/components/meta/ItemCard"
 import { ItemOptionGroups } from "@/components/meta/ItemOptionsList"
@@ -85,11 +86,26 @@ export const EnhanceAnvil = defineComponent({
       errorText.value = ""
     }
 
-    // A result belongs to the item it was rolled for.
+    // A result belongs to the item it was rolled for, and so does the scope's notice (feature 032).
     watch(
       () => props.item?.id,
-      () => clearOutcome()
+      () => {
+        clearOutcome()
+        actions.clearNotice("enhancement")
+      }
     )
+
+    /**
+     * Feature 032 (FR-014, research R11): an error shows once. When its text is the notice the
+     * action wrote for this scope, the notice is the display and `enhance-error` stays empty. An
+     * error that wrote no notice (a local check) shows in `enhance-error`, and an older notice
+     * goes first.
+     */
+    const showOwnError = (message: string): void => {
+      if (message === actions.noticeFor("enhancement")) return
+      actions.clearNotice("enhancement")
+      errorText.value = message
+    }
 
     // The prop is the item as selected; the player's state has its current options, and they change
     // after an enhance or a reset.
@@ -130,9 +146,12 @@ export const EnhanceAnvil = defineComponent({
       try {
         const result = await enhancement.enhanceItem(item.id)
         // The player may have picked another item while the request was in flight.
-        if (props.item?.id !== item.id) return
+        if (props.item?.id !== item.id) {
+          actions.clearNotice("enhancement")
+          return
+        }
         if (result.kind === "success") rolled.value = result.options
-        else errorText.value = result.message
+        else showOwnError(result.message)
       } finally {
         busy.value = false
       }
@@ -161,8 +180,11 @@ export const EnhanceAnvil = defineComponent({
       try {
         const result = await enhancement.resetItemOptions(item.id)
         confirmingReset.value = false
-        if (props.item?.id !== item.id) return
-        if (result.kind === "error") errorText.value = result.message
+        if (props.item?.id !== item.id) {
+          actions.clearNotice("enhancement")
+          return
+        }
+        if (result.kind === "error") showOwnError(result.message)
       } finally {
         busy.value = false
       }
@@ -187,7 +209,7 @@ export const EnhanceAnvil = defineComponent({
 
       return (
         <>
-          <aside class={anvilStyle} data-testid="enhance-anvil">
+          <aside class={anvilStyle} data-testid="enhance-anvil" data-tutorial-target="blacksmithAnvil">
             <div class={panelHeaderStyle}>
               <span>Anvil</span>
             </div>
@@ -285,6 +307,8 @@ export const EnhanceAnvil = defineComponent({
                 {errorText.value}
               </p>
             )}
+
+            <PlayerActionNotice scope="enhancement" />
 
             <Button
               variant="primary"

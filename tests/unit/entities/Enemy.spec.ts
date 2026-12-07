@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { Enemy } from "@/game/entities/Enemy"
+import { Enemy, HIT_FLASH_TINT, ORC_TEXTURES } from "@/game/entities/Enemy"
 import { ATTACK_EXIT_MARGIN_PX, STOP_DISTANCE } from "@/data/crowd.config"
 import { composeEnemyVelocity, heroKeepOutDistance } from "@/data/crowdSeparation.rules"
 import { ENEMY_TRAITS, ELITE_TINT } from "@/data/enemies.config"
@@ -431,7 +431,7 @@ describe("Enemy shieldbearer (feature 016 T007)", () => {
     const { pool } = makeArcPool(2)
     const first = makeEnemy(300, { archetypeId: "shieldbearer", arcs: pool })
     expect(pool.freeSlots).toBe(1)
-    first.enemy.die(() => undefined)
+    first.enemy.die()
     expect(pool.freeSlots).toBe(2)
 
     const second = makeEnemy(300, { archetypeId: "shieldbearer", arcs: pool })
@@ -531,5 +531,202 @@ describe("Enemy.wardHitMs (feature 028)", () => {
     })
 
     expect(Array.from(enemy.wardHitMs)).toEqual(Array(6).fill(Number.NEGATIVE_INFINITY))
+  })
+})
+
+// Feature 040 Revision 3 T031 (research R23 "Spawn count"): a locked volley arrow stores its
+// enemy and the enemy's spawnCount; the pooled enemy counts every spawn, so a reused slot is never
+// chased by an arrow fired at its previous life.
+describe("Enemy.spawnCount (feature 040 Revision 3)", () => {
+  const spawnAgain = (enemy: Enemy): void =>
+    enemy.spawn({
+      archetypeId: "grunt",
+      x: 0,
+      y: 0,
+      hp: 10,
+      damage: 1,
+      moveSpeed: SPEED,
+      xpValue: 1,
+      goldValue: 1,
+    })
+
+  it("rises by 1 per spawn(), and a kill or reset keeps it", () => {
+    const { enemy } = makeEnemy(100)
+    const afterFirstSpawn = enemy.spawnCount
+    expect(afterFirstSpawn).toBe(1)
+
+    spawnAgain(enemy)
+    expect(enemy.spawnCount).toBe(afterFirstSpawn + 1)
+
+    enemy.die()
+    expect(enemy.spawnCount).toBe(afterFirstSpawn + 1)
+    spawnAgain(enemy)
+    expect(enemy.spawnCount).toBe(afterFirstSpawn + 2)
+  })
+})
+
+// Feature 034 T003 (contract C3; research R1): a kill frees the enemy at once. `die()` ends its
+// gameplay and hides its sprite; the death clip plays on a separate corpse (CorpsePool), so the
+// enemy has no clip, no callback and no dying state, and keeps its reward fields until re-spawned.
+describe("Enemy.die (feature 034)", () => {
+  /** Private countdowns read through a cast: die() has no other observable effect on them. */
+  type PrivateTimers = { knockbackRemainingMs: number; freezeRemainingMs: number }
+
+  it("takes no callback", () => {
+    const { enemy } = makeEnemy(300)
+    expect(enemy.die).toHaveLength(0)
+  })
+
+  it("ends the enemy's gameplay: not alive, not frozen, no knockback, no attack", () => {
+    const { enemy, sprite } = makeEnemy(STOP_DISTANCE - 8)
+    enemy.trackTarget(0, 0)
+    enemy.attackDamageActive = true
+    expect(enemy.isAttacking).toBe(true)
+    enemy.freeze()
+
+    enemy.die()
+
+    expect(enemy.alive).toBe(false)
+    expect(enemy.isFrozen).toBe(false)
+    expect(sprite.anims.resume).toHaveBeenCalled()
+    expect(enemy.attackDamageActive).toBe(false)
+    expect(enemy.isAttacking).toBe(false)
+    expect(enemy.isHolding).toBe(false)
+  })
+
+  it("drops a knockback in progress", () => {
+    const { enemy } = makeEnemy(300)
+    enemy.applyKnockback(1, 0, 24)
+    expect((enemy as unknown as PrivateTimers).knockbackRemainingMs).toBeGreaterThan(0)
+
+    enemy.die()
+
+    expect((enemy as unknown as PrivateTimers).knockbackRemainingMs).toBe(0)
+  })
+
+  it("turns the body off with velocity 0, stops the animation and hides the sprite", () => {
+    const { enemy, sprite, body } = makeEnemy(300)
+    body.enable = true
+
+    enemy.die()
+
+    expect(body.enable).toBe(false)
+    expect(body.setVelocity).toHaveBeenLastCalledWith(0, 0)
+    expect(sprite.anims.stop).toHaveBeenCalled()
+    expect(sprite.setActive).toHaveBeenLastCalledWith(false)
+    expect(sprite.setVisible).toHaveBeenLastCalledWith(false)
+  })
+
+  it("does not play the death clip or listen for its end", () => {
+    const { enemy, sprite } = makeEnemy(300)
+    sprite.on.mockClear()
+    sprite.once.mockClear()
+
+    enemy.die()
+
+    expect(sprite.play).not.toHaveBeenCalledWith(ORC_TEXTURES.death)
+    expect(sprite.once).not.toHaveBeenCalled()
+    expect(sprite.on).not.toHaveBeenCalledWith("animationcomplete", expect.anything())
+  })
+
+  it("keeps the reward fields and the position as they were at the kill", () => {
+    const { enemy, sprite } = makeEnemy(300, { archetypeId: "brute" })
+    enemy.isElite = true
+    sprite.setPosition(140, -60)
+
+    enemy.die()
+
+    expect(enemy.archetypeId).toBe("brute")
+    expect(enemy.maxHp).toBe(100)
+    expect(enemy.xpValue).toBe(1)
+    expect(enemy.goldValue).toBe(1)
+    expect(enemy.isElite).toBe(true)
+    expect(sprite.x).toBe(140)
+    expect(sprite.y).toBe(-60)
+  })
+
+  it("has no dying state any more", () => {
+    const { enemy } = makeEnemy(300)
+    enemy.die()
+    expect("isDying" in enemy).toBe(false)
+  })
+
+  it("does nothing on later frames", () => {
+    const { enemy, sprite } = makeEnemy(300)
+    enemy.applyDamage(1)
+    enemy.die()
+    sprite.setTint.mockClear()
+    sprite.clearTint.mockClear()
+    sprite.setPosition.mockClear()
+
+    enemy.update(500)
+
+    expect(sprite.setTint).not.toHaveBeenCalled()
+    expect(sprite.clearTint).not.toHaveBeenCalled()
+    expect(sprite.setPosition).not.toHaveBeenCalled()
+  })
+
+  it("behaves as a fresh enemy when spawn() takes it again", () => {
+    const { enemy, sprite, body } = makeEnemy(300, { archetypeId: "brute" })
+    enemy.isElite = true
+    enemy.applyDamage(30)
+    enemy.freeze()
+    enemy.die()
+
+    enemy.spawn({
+      archetypeId: "swarmer",
+      x: -50,
+      y: 75,
+      hp: 12,
+      damage: 2,
+      moveSpeed: SPEED,
+      xpValue: 3,
+      goldValue: 4,
+    })
+
+    expect(enemy.alive).toBe(true)
+    expect(enemy.archetypeId).toBe("swarmer")
+    expect(enemy.hp).toBe(12)
+    expect(enemy.maxHp).toBe(12)
+    expect(enemy.isElite).toBe(false)
+    expect(enemy.isFrozen).toBe(false)
+    expect(enemy.hitFlashRemainingMs).toBe(0)
+    expect((enemy as unknown as PrivateTimers).freezeRemainingMs).toBe(0)
+    expect(enemy.baseTint).toBe(ENEMY_TRAITS.swarmer.look.tint)
+    expect(sprite.x).toBe(-50)
+    expect(sprite.y).toBe(75)
+    expect(sprite.setActive).toHaveBeenLastCalledWith(true)
+    expect(sprite.setVisible).toHaveBeenLastCalledWith(true)
+    expect(sprite.play).toHaveBeenLastCalledWith(ORC_TEXTURES.walkFront)
+    expect(body.enable).toBe(true)
+  })
+})
+
+// Feature 034 T003 (contract C3; research R2): what the corpse pool reads from a killed enemy.
+describe("Enemy hit flash for the corpse (feature 034)", () => {
+  it("exports the hit-flash tint the enemy shows", () => {
+    const { enemy, sprite } = makeEnemy(300)
+    enemy.applyDamage(1)
+    expect(sprite.setTint).toHaveBeenLastCalledWith(HIT_FLASH_TINT)
+    expect(HIT_FLASH_TINT).toBe(0xff4030)
+  })
+
+  it("reports the flash time left through a read-only getter", () => {
+    const { enemy } = makeEnemy(300)
+    expect(enemy.hitFlashRemainingMs).toBe(0)
+    enemy.applyDamage(1)
+    expect(enemy.hitFlashRemainingMs).toBe(80)
+    enemy.update(30)
+    expect(enemy.hitFlashRemainingMs).toBe(50)
+    const descriptor = Object.getOwnPropertyDescriptor(Enemy.prototype, "hitFlashRemainingMs")
+    expect(descriptor?.get).toBeTypeOf("function")
+    expect(descriptor?.set).toBeUndefined()
+  })
+
+  it("reports 0, never a negative time, once the flash has run out", () => {
+    const { enemy } = makeEnemy(300)
+    enemy.applyDamage(1)
+    enemy.update(100)
+    expect(enemy.hitFlashRemainingMs).toBe(0)
   })
 })

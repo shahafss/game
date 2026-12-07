@@ -1,5 +1,7 @@
 import type * as Phaser from "phaser"
 import { scaleEnemyStats } from "@/data/enemies.config"
+import { SPAWN_WORLD_PAD_PX, clampToSpawnArea } from "@/data/spawnPoints.rules"
+import { WORLD_MAX_PX, WORLD_MIN_PX } from "@/data/world.config"
 import { SPLITTER_COPY_OFFSETS, blastHits, splitterCopyStats } from "@/data/enemyBehaviour.rules"
 import {
   BLAST_RING_POOL_SIZE,
@@ -133,8 +135,9 @@ export class EnemyAbilitySystem {
   private queued = 0
 
   /**
-   * `hero` is read live (the player's sprite). `onHeroBlast(damage)` applies the raw damage; the
-   * scene decides about invulnerability and the victory collector.
+   * `hero` is read live (the player's sprite). `onHeroBlast(damage)` passes the damage before
+   * Defense (the scene applies it); the scene decides about invulnerability and the victory
+   * collector.
    */
   constructor(
     scene: Phaser.Scene,
@@ -221,8 +224,17 @@ export class EnemyAbilitySystem {
           )
           copy.spawn({
             archetypeId: "splitterCopy",
-            x: this.queueX[slot] + SPLITTER_COPY_OFFSETS[index].x,
-            y: this.queueY[slot] + SPLITTER_COPY_OFFSETS[index].y,
+            // Feature 034: a copy of a splitter killed at the border still starts inside the map.
+            x: clampToSpawnArea(
+              this.queueX[slot] + SPLITTER_COPY_OFFSETS[index].x,
+              WORLD_MIN_PX + SPAWN_WORLD_PAD_PX,
+              WORLD_MAX_PX - SPAWN_WORLD_PAD_PX
+            ),
+            y: clampToSpawnArea(
+              this.queueY[slot] + SPLITTER_COPY_OFFSETS[index].y,
+              WORLD_MIN_PX + SPAWN_WORLD_PAD_PX,
+              WORLD_MAX_PX - SPAWN_WORLD_PAD_PX
+            ),
             ...stats,
           })
         }

@@ -3,11 +3,11 @@
 
 import { getItemBase } from "@/data/items.catalog"
 import { MATERIALS } from "@/data/materials.config"
-import { itemArtKey, materialArtKey } from "./art"
+import { currencyArtKey, itemArtKey, materialArtKey } from "./art"
 import { scrollRankRarity } from "@/data/materials.rules"
-import { materialPalette, rarityPalette } from "@/styles/tokens"
+import { currencyAuraColor, materialPalette, rarityPalette } from "@/styles/tokens"
 import type { Rarity } from "@/types/item"
-import type { GroundDropArt, ItemArtKey } from "@/types/itemArt"
+import type { DropCurrency, GroundDropArt, ItemArtKey } from "@/types/itemArt"
 import type { MaterialId } from "@/types/material"
 
 const COMMON_LABEL_COLOR = rarityPalette.common.fg
@@ -52,18 +52,32 @@ const MATERIAL_NAMES: ReadonlyMap<MaterialId, string> = new Map(
   MATERIALS.map((material) => [material.id, material.name])
 )
 
+const CURRENCY_AURA_NUMBER: Readonly<Record<DropCurrency, number>> = {
+  gold: toColorNumber(currencyAuraColor.gold),
+  diamonds: toColorNumber(currencyAuraColor.diamonds),
+}
+
+const CURRENCY_NAMES: Readonly<Record<DropCurrency, string>> = {
+  gold: "Gold",
+  diamonds: "Diamonds",
+}
+
 export function groundArtKey(art: GroundDropArt): ItemArtKey {
-  return art.kind === "item" ? itemArtKey(art.baseId, art.rarity) : materialArtKey(art.material)
+  if (art.kind === "item") return itemArtKey(art.baseId, art.rarity)
+  if (art.kind === "currency") return currencyArtKey(art.currency)
+  return materialArtKey(art.material)
 }
 
 export function auraColorOf(art: GroundDropArt): string | null {
-  return art.kind === "item" ? RARITY_AURA[art.rarity] : (MATERIAL_AURA[art.material] ?? null)
+  if (art.kind === "item") return RARITY_AURA[art.rarity]
+  if (art.kind === "currency") return currencyAuraColor[art.currency]
+  return MATERIAL_AURA[art.material] ?? null
 }
 
 export function auraColorNumberOf(art: GroundDropArt): number | null {
-  return art.kind === "item"
-    ? RARITY_AURA_NUMBER[art.rarity]
-    : (MATERIAL_AURA_NUMBER[art.material] ?? null)
+  if (art.kind === "item") return RARITY_AURA_NUMBER[art.rarity]
+  if (art.kind === "currency") return CURRENCY_AURA_NUMBER[art.currency]
+  return MATERIAL_AURA_NUMBER[art.material] ?? null
 }
 
 export function groundLabelColor(art: GroundDropArt): string {
@@ -76,5 +90,6 @@ export function groundLabelName(art: GroundDropArt): string {
     // Feature 026 (FR-016): an upgraded drop reads "<name> +N".
     return art.level > 0 ? `${name} +${art.level}` : name
   }
+  if (art.kind === "currency") return `${CURRENCY_NAMES[art.currency]} ×${art.amount}`
   return MATERIAL_NAMES.get(art.material) ?? art.material
 }

@@ -1,7 +1,15 @@
 import type { StageId } from "@/types/ids"
 import type { LookId } from "@/types/stageLooks"
+import type { HealEntry } from "@/types/healing"
 
 export type Difficulty = "normal" | "hard"
+
+/**
+ * Stage id → difficulty → best accepted stage time in ms; only positive times are stored, a
+ * missing key = no best time (feature 035). The key is a plain string because `StageId` is
+ * branded.
+ */
+export type BestStageTimes = Record<string, Partial<Record<Difficulty, number>>>
 
 export interface StageConfig {
   id: StageId
@@ -13,6 +21,8 @@ export interface StageConfig {
   stageLengthMs: number
   /** The look the stage is drawn with (feature 020). */
   lookId: LookId
+  /** Timed healing of the stage, ordered by atMs (feature 043). The default list on every stage today. */
+  healSchedule: readonly HealEntry[]
 }
 
 /** The stage clock's phase (feature 015): time runs only while playing. */
@@ -33,13 +43,4 @@ export interface StageClockState {
   bossIndex: number
   /** 0..3, real kills only; a dev jump does not raise it. */
   bossesKilled: number
-}
-
-/** One chip of the stage jump bar: a block of ten stages (feature 013, FR-018). */
-export interface StageBlock {
-  /** For example "11–20". */
-  label: string
-  firstStageId: StageId
-  /** False when every stage of the block is locked (the chip is dimmed, still tappable). */
-  hasUnlocked: boolean
 }

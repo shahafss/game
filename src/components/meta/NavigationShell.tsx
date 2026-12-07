@@ -1,11 +1,14 @@
-import { defineComponent } from "vue"
+import { defineComponent, onMounted, onUnmounted } from "vue"
 import { css } from "@emotion/css"
 import { useRunSession } from "@/composables/useRunSession"
+import type { TutorialTarget } from "@/types/tutorial"
+import { beginLobbyVisit, endLobbyVisit, flushTutorialSave } from "@/composables/useTutorial"
 import { HomeView } from "@/components/meta/HomeView"
 import { CharacterView } from "@/components/meta/CharacterView"
 import { ShopView } from "@/components/meta/ShopView"
 import { BlacksmithView } from "@/components/meta/BlacksmithView"
 import { SkillTreeView } from "@/components/meta/SkillTreeView"
+import { TutorialOverlay } from "@/components/meta/tutorial/TutorialOverlay"
 import { CurrencyBar } from "@/components/meta/CurrencyBar"
 import { HeroEnvironment } from "@/components/meta/HeroEnvironment"
 import {
@@ -18,7 +21,7 @@ import {
   zIndex,
 } from "@/styles/tokens"
 
-type TabId = "home" | "character" | "shop" | "blacksmith" | "skills"
+type TabId = "battle" | "character" | "shop" | "blacksmith" | "skills"
 
 interface TabDef {
   id: TabId
@@ -26,12 +29,18 @@ interface TabDef {
   icon: string
 }
 
+const TAB_TUTORIAL_TARGETS: Partial<Record<TabId, TutorialTarget>> = {
+  character: "tabCharacter",
+  skills: "tabSkills",
+  blacksmith: "tabBlacksmith",
+}
+
 const TABS: TabDef[] = [
-  { id: "home", label: "Home", icon: "⚔" },
-  { id: "character", label: "Character", icon: "👤" },
-  { id: "shop", label: "Shop", icon: "🛒" },
   { id: "blacksmith", label: "Blacksmith", icon: "🔨" },
+  { id: "character", label: "Character", icon: "👤" },
+  { id: "battle", label: "Battle", icon: "⚔" },
   { id: "skills", label: "Skills", icon: "⭐" },
+  { id: "shop", label: "Shop", icon: "🛒" },
 ]
 
 export const NavigationShell = defineComponent({
@@ -39,13 +48,23 @@ export const NavigationShell = defineComponent({
   setup() {
     const runSession = useRunSession()
 
+    // A tutorial save that did not land is sent again whenever the lobby shows (research R5). The
+    // shell's life is a lobby visit, which may bring a side tour (Revision 1, U9).
+    onMounted(() => {
+      flushTutorialSave()
+      beginLobbyVisit()
+    })
+    onUnmounted(() => {
+      endLobbyVisit()
+    })
+
     const setTab = (id: TabId): void => {
       runSession.setActiveTab(id)
     }
 
     const renderView = (tab: TabId) => {
       switch (tab) {
-        case "home":
+        case "battle":
           return <HomeView />
         case "character":
           return <CharacterView />
@@ -78,21 +97,23 @@ export const NavigationShell = defineComponent({
           <div class={vignetteStyle} />
 
           {/* ── Currency Bar ── */}
-          <div class={currencyBarWrapStyle}>
+          <div class={currencyBarWrapStyle} data-tutorial-target="currencies">
             <CurrencyBar />
           </div>
 
           {/* ── Active View ── */}
-          <div class={viewportStyle}>{renderView(tab)}</div>
+          <div class={viewportStyle} data-tutorial-viewport>{renderView(tab)}</div>
 
           {/* ── Bottom Tab Bar ── */}
-          <nav class={tabBarStyle}>
+          <nav class={tabBarStyle} data-tutorial-target="tabs">
             {TABS.map((t) => {
               const isActive = tab === t.id
               return (
                 <button
                   key={t.id}
                   type="button"
+                  data-testid={`tab-${t.id}`}
+                  data-tutorial-target={TAB_TUTORIAL_TARGETS[t.id]}
                   class={tabItemStyle(isActive)}
                   onClick={() => setTab(t.id)}
                 >
@@ -103,6 +124,9 @@ export const NavigationShell = defineComponent({
               )
             })}
           </nav>
+
+          {/* ── New-player guide (renders nothing unless the tutorial is showing) ── */}
+          <TutorialOverlay />
         </div>
       )
     }

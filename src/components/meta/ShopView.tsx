@@ -29,10 +29,8 @@ export const ShopView = defineComponent({
 
         <div class={comingSoonStyle}>
           <span class={comingSoonIconStyle}>🛒</span>
-          <h2 class={comingSoonTitleStyle}>Coming in M11</h2>
-          <p class={comingSoonDescStyle}>
-            Buy items, open chests, and find rare treasures with your hard-earned Gold and Diamonds.
-          </p>
+          <h2 class={comingSoonTitleStyle}>Coming soon</h2>
+          <p class={comingSoonDescStyle}>Cosmetics and extra inventory space will be sold here.</p>
         </div>
       </div>
     )

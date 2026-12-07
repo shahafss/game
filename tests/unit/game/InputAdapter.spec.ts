@@ -1,8 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
-
-vi.mock("@/game/PhaserBridge", () => ({ phaserBridge: { on: vi.fn(() => () => undefined) } }))
-
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { InputAdapter } from "@/game/input/InputAdapter"
+import { phaserBridge } from "@/game/PhaserBridge"
 import type * as Phaser from "phaser"
 
 const createKeyboard = () => ({
@@ -15,11 +13,23 @@ const createKeyboard = () => ({
 
 let keyboard: ReturnType<typeof createKeyboard>
 
+// Every adapter subscribes to the real bridge's `cmd:apply-joystick`; destroying them after each
+// test keeps the tests isolated (destroy is idempotent).
+const created: InputAdapter[] = []
+const track = (adapter: InputAdapter): InputAdapter => {
+  created.push(adapter)
+  return adapter
+}
+
 const createAdapter = (): InputAdapter =>
-  new InputAdapter({ input: { keyboard } } as unknown as Phaser.Scene)
+  track(new InputAdapter({ input: { keyboard } } as unknown as Phaser.Scene))
 
 beforeEach(() => {
   keyboard = createKeyboard()
+})
+
+afterEach(() => {
+  created.splice(0).forEach((adapter) => adapter.destroy())
 })
 
 describe("InputAdapter keyboard capture", () => {
@@ -93,7 +103,7 @@ describe("InputAdapter stuck keys on context menu and hidden tab", () => {
       },
       game: { canvas },
     } as unknown as Phaser.Scene
-    return { adapter: new InputAdapter(scene), keys, canvas, resetKeys }
+    return { adapter: track(new InputAdapter(scene)), keys, canvas, resetKeys }
   }
 
   const fireContextMenu = (target: EventTarget): Event => {
@@ -151,5 +161,88 @@ describe("InputAdapter stuck keys on context menu and hidden tab", () => {
     document.dispatchEvent(new Event("visibilitychange"))
     Object.defineProperty(document, "hidden", { configurable: true, get: () => false })
     expect(resetKeys).not.toHaveBeenCalled()
+  })
+})
+
+describe("InputAdapter move vector (feature 033, contract C5)", () => {
+  // Feature 033, decision #14: the keys add to the joystick instead of overwriting it (the old
+  // code let Right beat Left and Down beat Up, and a key replaced the joystick axis).
+  interface KeyState {
+    isDown: boolean
+  }
+  const setup = () => {
+    const keys: Record<"W" | "A" | "S" | "D", KeyState> = {
+      W: { isDown: false },
+      A: { isDown: false },
+      S: { isDown: false },
+      D: { isDown: false },
+    }
+    const scene = {
+      input: { keyboard: { ...createKeyboard(), addKeys: vi.fn(() => keys) } },
+    } as unknown as Phaser.Scene
+    const adapter = track(new InputAdapter(scene))
+    const push = (x: number, y: number) => phaserBridge.emit("cmd:apply-joystick", { x, y })
+    return { adapter, keys, push }
+  }
+
+  it("keeps a joystick pushed alone part of the way", () => {
+    const { adapter, push } = setup()
+    push(0.5, 0)
+    expect(adapter.readVector()).toEqual({ x: 0.5, y: 0 })
+  })
+
+  it("moves right with Right alone", () => {
+    const { adapter, keys } = setup()
+    keys.D.isDown = true
+    expect(adapter.readVector()).toEqual({ x: 1, y: 0 })
+  })
+
+  it("cancels Left and Right (Right no longer beats Left)", () => {
+    const { adapter, keys } = setup()
+    keys.A.isDown = true
+    keys.D.isDown = true
+    expect(adapter.readVector()).toEqual({ x: 0, y: 0 })
+  })
+
+  it("cancels Up and Down (Down no longer beats Up)", () => {
+    const { adapter, keys } = setup()
+    keys.W.isDown = true
+    keys.S.isDown = true
+    expect(adapter.readVector()).toEqual({ x: 0, y: 0 })
+  })
+
+  it("gives a unit diagonal for Right + Down", () => {
+    const { adapter, keys } = setup()
+    keys.D.isDown = true
+    keys.S.isDown = true
+    const vector = adapter.readVector()
+    expect(vector.x).toBeCloseTo(0.7071, 4)
+    expect(vector.y).toBeCloseTo(0.7071, 4)
+  })
+
+  it("sums the joystick (0.6, -0.6) and Left to (-0.4, -0.6)", () => {
+    const { adapter, keys, push } = setup()
+    push(0.6, -0.6)
+    keys.A.isDown = true
+    const vector = adapter.readVector()
+    expect(vector.x).toBeCloseTo(-0.4, 6)
+    expect(vector.y).toBeCloseTo(-0.6, 6)
+  })
+
+  it("scales the joystick (1, 0) + Up down to length 1", () => {
+    const { adapter, keys, push } = setup()
+    push(1, 0)
+    keys.W.isDown = true
+    const vector = adapter.readVector()
+    expect(vector.x).toBeCloseTo(0.7071, 4)
+    expect(vector.y).toBeCloseTo(-0.7071, 4)
+  })
+
+  it("writes into the given out object", () => {
+    const { adapter, keys } = setup()
+    keys.D.isDown = true
+    const out = { x: 9, y: 9 }
+    expect(adapter.readVector(out)).toBe(out)
+    expect(out).toEqual({ x: 1, y: 0 })
   })
 })

@@ -11,15 +11,17 @@ import { createRng, deriveSeed } from "@/data/rng"
 import { rollGearDrop } from "@/data/loot.rules"
 import { TEST_RUN_SEED } from "../../helpers/runRandomFixture"
 import {
-  SPILL_IDENTITY,
+  CHEST_PIECE_IDENTITY,
   WORLD_MAX,
   FRAME_MS,
   MAX_FRAMES,
   DROP_POOL_CAPACITY,
   buildItem,
   createSystem,
+  gearPiece,
   readDrops,
   readDropIdentities,
+  readPool,
   runFrames,
 } from "./helpers/gearDropSystemHarness"
 
@@ -100,15 +102,17 @@ describe("GearDropSystem pickup magnet", () => {
   })
 })
 
+// Feature 037: a chest spills chest pieces (`spawnChestPiece` replaced the visual-only spill); the
+// gear iterator skips them, so they are read from the pool.
 describe("GearDropSystem spill", () => {
   it("lands the drop within the spill distance range of the chest", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { system } = createSystem()
 
-    const spawned = system.spawnSpilled(100, 100, buildItem(), SPILL_IDENTITY)
+    const spawned = system.spawnChestPiece(100, 100, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
 
     expect(spawned).toBe(true)
-    const [drop] = readDrops(system)
+    const [drop] = readPool(system)
     const distance = Math.hypot(drop.x - 100, drop.y - 100)
     expect(distance).toBeGreaterThanOrEqual(CHEST_SPILL_MIN_DISTANCE - 0.001)
     expect(distance).toBeLessThanOrEqual(CHEST_SPILL_MAX_DISTANCE + 0.001)
@@ -118,21 +122,21 @@ describe("GearDropSystem spill", () => {
     vi.spyOn(Math, "random").mockReturnValue(0)
     const { system } = createSystem()
 
-    system.spawnSpilled(WORLD_MAX - 5, 0, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(WORLD_MAX - 5, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
 
-    expect(readDrops(system)[0].x).toBe(WORLD_MAX)
+    expect(readPool(system)[0].x).toBe(WORLD_MAX)
   })
 
   it("cannot be pulled while spilling, then grounds and is pulled when in range", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { scene, system, player, onLootCollected } = createSystem()
-    system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
-    const landing = readDrops(system)[0]
+    system.spawnChestPiece(0, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
+    const landing = readPool(system)[0]
     player.container.x = landing.x
     player.container.y = landing.y
 
     runFrames(system, 5)
-    expect(readDrops(system)[0]).toMatchObject({ x: landing.x, y: landing.y })
+    expect(readPool(system)[0]).toMatchObject({ x: landing.x, y: landing.y })
     expect(onLootCollected).not.toHaveBeenCalled()
 
     // The tween stub does not move the sprite, so the landed drop still has to fly to the hero.
@@ -147,14 +151,14 @@ describe("GearDropSystem spill", () => {
   it("leaves a landed drop on the ground when the hero is out of range", () => {
     vi.spyOn(Math, "random").mockReturnValue(0.5)
     const { scene, system, player, onLootCollected } = createSystem()
-    system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(0, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
     player.container.x = 1000
     scene.tweens.__completeHeld()
 
     runFrames(system, 20)
 
     expect(onLootCollected).not.toHaveBeenCalled()
-    expect(readDrops(system)).toHaveLength(1)
+    expect(readPool(system)).toHaveLength(1)
   })
 
   it("refuses to spawn once the 60-drop pool is full", () => {
@@ -163,7 +167,7 @@ describe("GearDropSystem spill", () => {
       system.spawnDebugItemAt(500 + count, 500, buildItem())
     }
 
-    expect(system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)).toBe(false)
+    expect(system.spawnChestPiece(0, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)).toBe(false)
     expect(readDrops(system)).toHaveLength(DROP_POOL_CAPACITY)
   })
 })
@@ -241,7 +245,7 @@ describe("GearDropSystem victory pull", () => {
     const { scene, system, player, onLootCollected } = createSystem()
     player.container.x = 900
     system.startVictoryPull()
-    system.spawnSpilled(0, 0, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(0, 0, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
 
     runFrames(system, 10)
     expect(onLootCollected).not.toHaveBeenCalled()
@@ -261,15 +265,19 @@ describe("GearDropSystem collectAllNow", () => {
     const spilling = buildItem()
     system.spawnNextRegularDropAt(500, 500, 1)
     const [{ item: grounded }] = readDrops(system)
-    system.spawnSpilled(0, 0, spilling, SPILL_IDENTITY)
+    system.spawnChestPiece(0, 0, gearPiece(spilling), CHEST_PIECE_IDENTITY)
     const aliveWhenReported: number[] = []
-    onLootCollected.mockImplementation(() => aliveWhenReported.push(readDrops(system).length))
+    onLootCollected.mockImplementation(() => aliveWhenReported.push(readPool(system).length))
 
     system.collectAllNow()
 
     expect(onLootCollected).toHaveBeenCalledTimes(1)
+    // Feature 037: the chest piece is claimed with its piece (before, a spill had no claim).
     expect(onLootCollected).toHaveBeenCalledWith({
-      claims: [{ kind: "gear", index: 0, stageTimeMs: 1 }],
+      claims: [
+        { kind: "gear", index: 0, stageTimeMs: 1 },
+        { kind: "chest", index: 4, piece: 0, stageTimeMs: 10 },
+      ],
       items: [grounded, spilling],
       gold: 0,
       diamonds: 0,
@@ -293,7 +301,7 @@ describe("GearDropSystem countAlive", () => {
     const { system, onLootCollected } = createSystem()
     system.spawnDebugItemAt(500, 500, buildItem())
     system.spawnDebugItemAt(60, 0, buildItem())
-    system.spawnSpilled(1000, 1000, buildItem(), SPILL_IDENTITY)
+    system.spawnChestPiece(1000, 1000, gearPiece(buildItem()), CHEST_PIECE_IDENTITY)
     system.update(FRAME_MS)
     expect(system.countAlive()).toBe(3)
 
@@ -361,5 +369,19 @@ describe("GearDropSystem debug drops (T053)", () => {
     expect({ baseId: drop.item.baseId, rarity: drop.item.rarity, level: drop.item.level }).toEqual(
       expected
     )
+  })
+})
+
+// Feature 043 (T006): the heal placement keeps clear of the drops through this read-only accessor.
+describe("GearDropSystem.writeDropPoints (feature 043)", () => {
+  it("appends the drops on the ground after `count` points and stops at the buffer end", () => {
+    const { system } = createSystem()
+    system.spawnNextRegularDropAt(60, 0, 1)
+    system.spawnNextRegularDropAt(-80, 30, 2)
+    const out = new Float32Array(8)
+
+    expect(system.writeDropPoints(out, 1)).toBe(3)
+    expect(Array.from(out.slice(2, 6))).toEqual([60, 0, -80, 30])
+    expect(system.writeDropPoints(new Float32Array(4), 1)).toBe(2)
   })
 })

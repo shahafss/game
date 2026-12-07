@@ -120,10 +120,10 @@ const GRANTED_ITEM_COUNT = 5
 
 const INVENTORY_TILE_SELECTOR = '[data-component="inventory-tiles"] [role="button"]'
 
-/** The panel's text for a stat as a number: "1.15x" -> 1.15, "5%" -> 0.05, "220" -> 220. */
+/** The panel's text for a stat as a number: "125%" -> 1.25, "5%" -> 0.05, "220" -> 220. */
 const parsePanelValue = (key: StatKey, text: string): number => {
   const parsed = Number.parseFloat(text.replace(/[x%]/g, ""))
-  return key === "critChance" ? parsed / 100 : parsed
+  return key === "critChance" || key === "attackSpeed" || key === "critDmg" ? parsed / 100 : parsed
 }
 
 const readPanelValue = (key: StatKey): Cypress.Chainable<number> =>
@@ -245,7 +245,7 @@ describe("Gear slots", () => {
     // The first run:stats-changed is emitted in RunScene.beginRun() before run:started, so the
     // listener must exist before the click.
     let firstRunStats: Promise<RunStatsPayload>
-    cy.contains("nav button", "Home").click()
+    cy.get('[data-testid="tab-battle"]').click()
     cy.get('[data-testid="home-root"]').should("be.visible")
     cy.window().then((win) => {
       firstRunStats = new Promise((resolve) => {

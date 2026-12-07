@@ -10,12 +10,14 @@ import type {
 import type { ApiResult } from "@/api/client"
 import { useConnection } from "@/composables/useConnection"
 import { clearState, setActiveRun, useGameState } from "@/composables/useGameState"
-import { installGameplaySync } from "@/composables/useGameplaySync"
+import { installGameplaySync, lobbyLoadout } from "@/composables/useGameplaySync"
+import { resolveEquippedWeapon } from "@/composables/useEquippedWeapon"
 import { loadActiveRunRecord, saveActiveRunRecord } from "@/composables/usePersistence"
 import { usePlayerActions } from "@/composables/usePlayerActions"
 import { useRunSession } from "@/composables/useRunSession"
 import {
   abandonForAccountSwitch,
+  claimKey,
   endedSessionRunAccountId,
   installRunSync,
   pauseRunForEndedSession,
@@ -30,8 +32,9 @@ import {
 import { GENERIC_MESSAGE, playerMessageFor } from "@/data/playerMessages"
 import { RUN_MESSAGES } from "@/data/runMessages"
 import { phaserBridge } from "@/game/PhaserBridge"
+import { BASE_CHARACTER_STATS, NO_RUN_EFFECTS } from "@/types/character"
 import { toItemId, toStageId } from "@/types/ids"
-import type { BridgeEventMap } from "@/types/events"
+import type { BridgeEventMap, HeroLoadout } from "@/types/events"
 import type { Item } from "@/types/item"
 import type { ActiveRunRecordV1, MidRunSnapshot } from "@/types/save"
 import { authMock, resetAuthMock } from "../../helpers/authStateMock"
@@ -160,7 +163,8 @@ const makeResult = (overrides: Partial<RunResultDto> = {}): RunResultDto => ({
 
 const GEAR_0: RunClaim = { kind: "gear", index: 0, stageTimeMs: 60_000 }
 const GEAR_1: RunClaim = { kind: "gear", index: 1, stageTimeMs: 120_000 }
-const MINI_CHEST_0: RunClaim = { kind: "miniChest", index: 0, stageTimeMs: 180_000 }
+// Feature 037 T003 (reason: FR-003, a chest claim names its piece; one without is malformed).
+const MINI_CHEST_0: RunClaim = { kind: "miniChest", index: 0, piece: 0, stageTimeMs: 180_000 }
 
 const ok = <T>(data: T): ApiResult<T> => ({ ok: true, data })
 
@@ -192,14 +196,38 @@ const claimResponse = (overrides: Partial<RunClaimResponse> = {}): ApiResult<Run
     ...overrides,
   })
 
+// Feature 038 T002 (research R3, R11): the start answer carries a full loadout and the XP share,
+// as the server sends them; `loadout: {}` would now fail the start's loadout check. The server's
+// loadout differs from the lobby's on purpose (other stats, another weapon, a gold bonus).
+const SERVER_BOW: Item = {
+  ...makeItem("server-bow"),
+  baseId: "dex_bow",
+  baseStats: { atk: 12, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0.25, critChance: 0, critDmg: 0 },
+}
+const SERVER_LOADOUT: HeroLoadout = {
+  heroId: "warrior",
+  stats: { ...BASE_CHARACTER_STATS, atk: 321, hp: 654 },
+  inventory: [SERVER_BOW],
+  equipped: { weapon: SERVER_BOW.id },
+  effects: { ...NO_RUN_EFFECTS, goldBonus: 0.2 },
+}
+
+const startResponseData = (
+  runId = RUN_ID,
+  seed = SEED,
+  stateOverrides = {},
+  materialFactor = 1
+) => ({
+  runId,
+  seed,
+  loadout: SERVER_LOADOUT,
+  state: buildPlayerStateDto({ gold: 77, ...stateOverrides }),
+  materialFactor,
+  xpFactor: 1,
+})
+
 const startResponse = (runId = RUN_ID, seed = SEED, stateOverrides = {}, materialFactor = 1) =>
-  ok({
-    runId,
-    seed,
-    loadout: {} as never,
-    state: buildPlayerStateDto({ gold: 77, ...stateOverrides }),
-    materialFactor,
-  })
+  ok(startResponseData(runId, seed, stateOverrides, materialFactor))
 
 const endResponse = (result: RunResultDto = makeResult(), stateOverrides = {}) =>
   ok({ result, state: buildPlayerStateDto({ gold: 500, ...stateOverrides }) })
@@ -240,7 +268,7 @@ const emitEnded = (overrides: Partial<BridgeEventMap["run:ended"]> = {}): void =
     bossesKilled: 0,
     kills: 80,
     rewards: { currency: {}, items: [], xp: 0 },
-    victory: false,
+    outcome: "death",
     stageId: toStageId("stage_1"),
     killGold: 25,
     // feature 017: US5 death (T027): the payload carries the delay before the result screen
@@ -420,20 +448,79 @@ describe("startRun", () => {
     expect(useGameState().state.gold).toBe(77)
   })
 
-  it("emits cmd:sync-loadout before cmd:start-run, with the real loadout sync installed", async () => {
+  // Feature 038 T002 (FR-001, research R1): replaces "emits cmd:sync-loadout before
+  // cmd:start-run" (reason: the loadout now rides cmd:start-run, so its order against the lobby's
+  // push no longer matters).
+  it("sends the server's loadout and its weapon on cmd:start-run, not the lobby's", async () => {
     install()
     const disposeGameplay = installGameplaySync()
-    const order: string[] = []
-    phaserBridge.on("cmd:sync-loadout", () => order.push("sync-loadout"))
-    phaserBridge.on("cmd:start-run", (payload) => {
-      order.push(`start-run:${payload.seed}`)
-    })
-    runApi.startRun.mockResolvedValueOnce(startResponse(RUN_ID, SEED))
+    const started = spyOnBridge("cmd:start-run")
+    const lobbySword: Item = {
+      ...makeItem("lobby-sword"),
+      baseId: "dex_sword",
+      baseStats: { atk: 50, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+    }
+    runApi.startRun.mockResolvedValueOnce(
+      startResponse(RUN_ID, SEED, {
+        inventory: [lobbySword],
+        heroEquipment: { warrior: { weapon: lobbySword.id } },
+      })
+    )
 
     await startRun()
     disposeGameplay()
 
-    expect(order).toEqual(["sync-loadout", `start-run:${SEED}`])
+    const lobby = lobbyLoadout(useGameState().snapshot())
+    const payload = started.mock.calls[0][0]
+    expect(started).toHaveBeenCalledTimes(1)
+    expect(payload.loadout).toEqual(SERVER_LOADOUT)
+    expect(payload.loadout).not.toEqual(lobby)
+    expect(payload.equippedWeapon).toEqual(
+      resolveEquippedWeapon(SERVER_LOADOUT.inventory, SERVER_LOADOUT.equipped)
+    )
+    expect(payload.equippedWeapon).not.toEqual(
+      resolveEquippedWeapon(lobby.inventory, lobby.equipped)
+    )
+  })
+
+  // Feature 038 T002 (FR-002, research R2).
+  it("keeps the answer's loadout and XP share in the record through later heartbeats and claims", async () => {
+    install()
+    runApi.startRun.mockResolvedValueOnce(ok({ ...startResponseData(), xpFactor: 0.5 }))
+
+    await startRun()
+    await settle()
+
+    expect((await storedRecord())?.loadout).toEqual(SERVER_LOADOUT)
+    expect((await storedRecord())?.xpFactor).toBe(0.5)
+
+    phaserBridge.emit("run:heartbeat", { snapshot: makeSnapshot({ stageTimeMs: 420_000 }) })
+    await settle()
+    emitLoot([GEAR_0])
+    await settle()
+
+    const record = await storedRecord()
+    expect(claimCalls().map((call) => call.claim)).toEqual([GEAR_0])
+    expect(record?.snapshot?.stageTimeMs).toBe(432_000)
+    expect(record?.loadout).toEqual(SERVER_LOADOUT)
+    expect(record?.xpFactor).toBe(0.5)
+  })
+
+  // Feature 038 T002 (spec Edge Cases, research R3): a new run never plays the lobby's copy.
+  it("refuses a start whose answer has no usable loadout: no record and no cmd:start-run", async () => {
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.startRun.mockResolvedValueOnce(
+      ok({ ...startResponseData(), loadout: { ...SERVER_LOADOUT, stats: {} } })
+    )
+
+    const outcome = await startRun()
+    await settle()
+
+    expect(outcome).toEqual({ ok: false, kind: "refused", message: GENERIC_MESSAGE })
+    expect(started).not.toHaveBeenCalled()
+    expect(await storedRecord()).toBeNull()
+    expect(useRunSession().inRun.value).toBe(false)
   })
 
   it("writes the running record and leaves no resume offer before the first heartbeat", async () => {
@@ -442,12 +529,15 @@ describe("startRun", () => {
 
     await startLiveRun()
 
+    // Feature 038 T002 (FR-002): the record also holds the answer's loadout and XP share.
     expect(await storedRecord()).toEqual({
       version: 1,
       accountId: ACCOUNT_ID,
       runId: RUN_ID,
       seed: SEED,
       materialFactor: 1,
+      loadout: SERVER_LOADOUT,
+      xpFactor: 1,
       status: "running",
       snapshot: null,
       pendingClaims: [],
@@ -865,6 +955,71 @@ describe("claims", () => {
     expect(claimCalls()).toEqual([{ runId: RUN_ID, claim: GEAR_0 }])
   })
 
+  // Feature 037 T003 (contracts/loot-claims.md, data-model.md "RunClaim"): a chest is claimed
+  // piece by piece, so a chest claim's key names its piece.
+  it("keys a claim kind:index, and a chest piece kind:index:piece", () => {
+    expect(claimKey(GEAR_0)).toBe("gear:0")
+    expect(claimKey({ kind: "scroll", index: 4, stageTimeMs: 1_000 })).toBe("scroll:4")
+    expect(claimKey({ kind: "chest", index: 2, piece: 3, stageTimeMs: 600_000 })).toBe("chest:2:3")
+    expect(claimKey({ kind: "miniChest", index: 0, piece: 0, stageTimeMs: 180_000 })).toBe(
+      "miniChest:0:0"
+    )
+  })
+
+  it("keeps two pieces of one chest as two pending claims and sends each with its piece", async () => {
+    install()
+    await startLiveRun()
+    const firstPiece: RunClaim = { kind: "chest", index: 0, piece: 0, stageTimeMs: 300_000 }
+    const goldPiece: RunClaim = { kind: "chest", index: 0, piece: 3, stageTimeMs: 300_000 }
+    const answers: Array<ReturnType<typeof deferred<ApiResult<RunClaimResponse>>>> = []
+    runApi.claimLoot.mockImplementation(() => {
+      const answer = deferred<ApiResult<RunClaimResponse>>()
+      answers.push(answer)
+      return answer.promise
+    })
+
+    emitLoot([firstPiece])
+    emitLoot([goldPiece])
+    await settle()
+
+    expect((await storedRecord())?.pendingClaims).toEqual([firstPiece, goldPiece])
+    expect(claimCalls()).toEqual([
+      { runId: RUN_ID, claim: firstPiece },
+      { runId: RUN_ID, claim: goldPiece },
+    ])
+
+    for (const answer of answers) answer.resolve(claimResponse())
+    await settle()
+    const stored = await storedRecord()
+    expect(stored?.pendingClaims).toEqual([])
+    expect(stored?.confirmedClaimKeys).toEqual(["chest:0:0", "chest:0:3"])
+  })
+
+  it("never sends a confirmed chest piece again, but sends another piece of the same chest", async () => {
+    install()
+    await startLiveRun()
+    const gold = useGameState().state.gold
+    const firstPiece: RunClaim = { kind: "miniChest", index: 1, piece: 0, stageTimeMs: 200_000 }
+    const goldPiece: RunClaim = { kind: "miniChest", index: 1, piece: 1, stageTimeMs: 200_000 }
+    runApi.claimLoot
+      .mockResolvedValueOnce(claimResponse({ items: [makeItem("chest-piece")] }))
+      .mockResolvedValueOnce(claimResponse({ gold: 24 }))
+
+    emitLoot([firstPiece])
+    await settle()
+    emitLoot([firstPiece])
+    await settle()
+    emitLoot([goldPiece])
+    await settle()
+
+    expect(claimCalls()).toEqual([
+      { runId: RUN_ID, claim: firstPiece },
+      { runId: RUN_ID, claim: goldPiece },
+    ])
+    expect(useGameState().state.inventory.map((item) => item.id)).toEqual(["chest-piece"])
+    expect(useGameState().state.gold).toBe(gold + 24)
+  })
+
   it("sends at most 6 claims at a time", async () => {
     install()
     await startLiveRun()
@@ -1111,6 +1266,8 @@ describe("claims", () => {
       expect(ended).not.toHaveBeenCalled()
       expect(await storedRecord()).toBeNull()
       expect(useRunSync().notice.value).toBe(RUN_MESSAGES.endedElsewhere)
+      // feature 033 (SC-006): a forced end leaves the run, so the run screens close
+      expect(useRunSession().inRun.value).toBe(false)
       expect(useRunSync().notice.value).toBe("This run was ended on another device.")
       expect(useGameState().state.gold).toBe(gold)
       expect(runApi.endRun).not.toHaveBeenCalled()
@@ -1259,7 +1416,7 @@ describe("run end", () => {
     emitLoot([GEAR_0])
     await settle()
 
-    emitEnded({ victory: false, stageTimeMs: 360_000, bossesKilled: 2, killGold: 40 })
+    emitEnded({ outcome: "death", stageTimeMs: 360_000, bossesKilled: 2, killGold: 40 })
     await settle()
 
     const stored = await storedRecord()
@@ -1281,7 +1438,7 @@ describe("run end", () => {
     emitLoot([GEAR_0])
     await settle()
 
-    emitEnded({ victory: false, stageTimeMs: 360_000, bossesKilled: 0, killGold: 40 })
+    emitEnded({ outcome: "death", stageTimeMs: 360_000, bossesKilled: 0, killGold: 40 })
     await vi.advanceTimersByTimeAsync(2_999)
     expect(runApi.endRun).not.toHaveBeenCalled()
 
@@ -1320,21 +1477,33 @@ describe("run end", () => {
     expect(runApi.endRun).toHaveBeenCalledTimes(1)
   })
 
-  it.each([
-    [true, "victory"],
-    [false, "death"],
-  ] as const)(
-    "reports run:ended with victory %s as %s (the pause menu's Surrender is a death)",
-    async (victory, outcome) => {
+  it.each(["victory", "death", "surrender"] as const)(
+    "reports run:ended with outcome %s as the end request's outcome (feature 033)",
+    async (outcome) => {
       install()
       await startLiveRun()
 
-      emitEnded({ victory })
+      emitEnded({ outcome })
       await settle()
 
       expect(endCalls()[0].request.outcome).toBe(outcome)
     }
   )
+
+  it("a pause-menu surrender persists pendingEnd.outcome surrender and publishes saved without a notice (feature 033)", async () => {
+    install()
+    await startLiveRun()
+    const result = makeResult({ outcome: "surrender" })
+    runApi.endRun.mockResolvedValueOnce(endResponse(result, { gold: 5 }))
+
+    emitEnded({ outcome: "surrender", deathAnimMs: 0 })
+    expect(useRunSync().lastRunResult.value?.phase).toBe("saving")
+    await settle()
+
+    expect(endCalls()[0].request.outcome).toBe("surrender")
+    expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", result })
+    expect(useRunSync().notice.value).toBeNull()
+  })
 
   it("publishes lastRunResult from the server's RunResultDto, applies the state and deletes the record", async () => {
     install()
@@ -1400,20 +1569,21 @@ describe("run end", () => {
     install()
     await startLiveRun()
 
-    emitEnded({ victory: false, deathAnimMs: 1500 })
+    emitEnded({ outcome: "death", deathAnimMs: 1500 })
 
     expect(useRunSync().lastRunResult.value).toMatchObject({
       phase: "saving",
-      victory: false,
       revealDelayMs: 1500,
     })
+    // feature 033: the result carries no device victory flag; the header reads the server's outcome
+    expect(useRunSync().lastRunResult.value).not.toHaveProperty("victory")
   })
 
   it("reveals at once (0) for a quit or a victory", async () => {
     install()
     await startLiveRun()
 
-    emitEnded({ victory: true, deathAnimMs: 0 })
+    emitEnded({ outcome: "victory", deathAnimMs: 0 })
 
     expect(useRunSync().lastRunResult.value?.revealDelayMs).toBe(0)
   })
@@ -1423,7 +1593,7 @@ describe("run end", () => {
     await startLiveRun()
     runApi.endRun.mockResolvedValueOnce(endResponse(makeResult(), { gold: 1 }))
 
-    emitEnded({ victory: false, deathAnimMs: 1500 })
+    emitEnded({ outcome: "death", deathAnimMs: 1500 })
     await settle()
 
     expect(useRunSync().lastRunResult.value).toMatchObject({ phase: "saved", revealDelayMs: 1500 })
@@ -1437,7 +1607,7 @@ describe("run end", () => {
     expect(useGameState().state.activeRun).not.toBeNull()
     runApi.endRun.mockImplementation(() => new Promise(() => undefined))
 
-    emitEnded({ victory: false, deathAnimMs: 1500, stageTimeMs: 200_000 })
+    emitEnded({ outcome: "death", deathAnimMs: 1500, stageTimeMs: 200_000 })
     await settle()
 
     const stored = await storedRecord()
@@ -1743,6 +1913,85 @@ describe("resumeRun", () => {
     expect(useRunSync().notice.value).toBe("This run was ended on another device.")
   })
 
+  // Feature 038 T002 (FR-006, FR-007, research R1): the run plays with the loadout saved with it.
+  it("sends the record's loadout, even when an item of it is no longer in the account", async () => {
+    const lobbySword: Item = {
+      ...makeItem("lobby-sword"),
+      baseId: "dex_sword",
+      baseStats: { atk: 50, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+    }
+    seedPlayerState({
+      inventory: [lobbySword],
+      heroEquipment: { warrior: { weapon: lobbySword.id } },
+    })
+    await saveActiveRunRecord(
+      makeRecord({ loadout: SERVER_LOADOUT, xpFactor: 0.5, snapshot: makeSnapshot() })
+    )
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
+
+    await resumeRun()
+
+    const payload = started.mock.calls[0][0]
+    // The server bow is in no inventory of the account any more.
+    expect(useGameState().state.inventory.map((item) => item.id)).not.toContain(SERVER_BOW.id)
+    expect(payload.loadout).toEqual(SERVER_LOADOUT)
+    expect(payload.equippedWeapon).toEqual(
+      resolveEquippedWeapon(SERVER_LOADOUT.inventory, SERVER_LOADOUT.equipped)
+    )
+  })
+
+  it("keeps the weapon saved in the snapshot over the one of the record's loadout", async () => {
+    const savedWeapon = { weaponType: "staff" as const, damage: 7, cooldown: 900, range: 280 }
+    await saveActiveRunRecord(
+      makeRecord({ loadout: SERVER_LOADOUT, snapshot: makeSnapshot({ equippedWeapon: savedWeapon }) })
+    )
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
+
+    await resumeRun()
+
+    expect(started.mock.calls[0][0]).toMatchObject({
+      loadout: SERVER_LOADOUT,
+      equippedWeapon: savedWeapon,
+    })
+  })
+
+  // Feature 038 T002 (spec Edge Cases): a record saved before 038 resumes with the lobby's copy.
+  it("sends the lobby's loadout for a record without one", async () => {
+    const lobbySword: Item = {
+      ...makeItem("lobby-sword"),
+      baseId: "dex_sword",
+      baseStats: { atk: 50, def: 0, moveSpeed: 0, hp: 0, attackSpeed: 0, critChance: 0, critDmg: 0 },
+    }
+    seedPlayerState({
+      inventory: [lobbySword],
+      heroEquipment: { warrior: { weapon: lobbySword.id } },
+    })
+    await saveActiveRunRecord(makeRecord({ snapshot: makeSnapshot() }))
+    install()
+    const started = spyOnBridge("cmd:start-run")
+    runApi.resumeRun.mockResolvedValueOnce(ok({ runId: RUN_ID, seed: SEED, materialFactor: 1 }))
+
+    await resumeRun()
+
+    const snapshot = useGameState().snapshot()
+    const payload = started.mock.calls[0][0]
+    expect(payload.loadout).toEqual({
+      heroId: snapshot.selectedHeroId,
+      stats: snapshot.stats,
+      inventory: snapshot.inventory,
+      equipped: snapshot.equipped,
+      effects: snapshot.effects,
+    })
+    expect(payload.loadout.equipped.weapon).toBe(lobbySword.id)
+    expect(payload.equippedWeapon).toEqual(
+      resolveEquippedWeapon(snapshot.inventory, snapshot.equipped)
+    )
+  })
+
   it("re-sends the pending claims of a resumed record", async () => {
     await saveActiveRunRecord(makeRecord({ pendingClaims: [GEAR_0, MINI_CHEST_0] }))
     install()
@@ -1781,6 +2030,9 @@ describe("surrenderRun (the resume dialog's Surrender)", () => {
       return endResponse(makeResult({ outcome: "surrender" }))
     })
 
+    // lastRunResult is module state that earlier tests leave behind: compare against it.
+    const resultBefore = useRunSync().lastRunResult.value
+
     const outcome = await surrenderRun()
 
     expect(outcome.ok).toBe(true)
@@ -1790,6 +2042,8 @@ describe("surrenderRun (the resume dialog's Surrender)", () => {
       request: { outcome: "surrender", stageTimeMs: 480_000, bossesKilled: 2, killGold: 140 },
     })
     expect(await storedRecord()).toBeNull()
+    // Feature 033: the Resume dialog's Surrender publishes no result (no result screen).
+    expect(useRunSync().lastRunResult.value).toBe(resultBefore)
   })
 
   it("keeps the report as an ending record when it cannot be delivered, and never offers it for resume", async () => {
@@ -1865,6 +2119,8 @@ describe("restartRun", () => {
     expect(returned).toHaveBeenCalledTimes(1)
     expect(useRunSync().notice.value).toBe(outcome.ok ? null : outcome.message)
     expect(useRunSync().notice.value).toBeTruthy()
+    // feature 033 (SC-006): the forced end leaves the run, so the run screens close
+    expect(useRunSession().inRun.value).toBe(false)
   })
 
   it("shows the generic text, not the other-device one, when the new start answers RUN_ACTIVE", async () => {
@@ -2233,6 +2489,7 @@ describe("late Surrender", () => {
   it("shows the saved notice when a deferred surrender is finally delivered", async () => {
     await saveActiveRunRecord(makeRecord())
     install()
+    const resultBefore = useRunSync().lastRunResult.value
     runApi.endRun.mockResolvedValueOnce(unreachable())
     await surrenderRun()
     useRunSync().clearNotice()
@@ -2242,15 +2499,18 @@ describe("late Surrender", () => {
 
     expect(await storedRecord()).toBeNull()
     expect(useRunSync().notice.value).toBe(RUN_MESSAGES.resultsSaved)
+    expect(useRunSync().lastRunResult.value).toBe(resultBefore)
   })
 
   it("shows no notice when the surrender is delivered at once", async () => {
     await saveActiveRunRecord(makeRecord())
     install()
+    const resultBefore = useRunSync().lastRunResult.value
 
     expect(await surrenderRun()).toMatchObject({ ok: true, saved: true })
 
     expect(useRunSync().notice.value).toBeNull()
+    expect(useRunSync().lastRunResult.value).toBe(resultBefore)
   })
 })
 
@@ -3021,14 +3281,70 @@ describe("session ended during a run", () => {
       expect(calls).toHaveLength(0)
     })
 
-    it("a run that was not paused for an ended session is not sent to the lobby by the switch (lock)", async () => {
+    // Feature 033 (research R5): an account switch ends a live run in every path. This replaces the
+    // old lock test, which expected a live run to be left playing without a lobby return.
+    it("a switch with a live run that is not paused for an ended session returns to the lobby", async () => {
       install()
       await startLiveRun()
+      expect(useRunSession().inRun.value).toBe(true)
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      await abandonForAccountSwitch()
+
+      expect(returned).toHaveBeenCalledTimes(1)
+      expect(useRunSession().inRun.value).toBe(false)
+      expect(await storedRecord()).toBeNull()
+    })
+
+    it("a switch without a live run (a record left by an earlier launch) does not return to the lobby", async () => {
+      install()
+      await settle()
+      disposeSync?.()
+      disposeSync = null
+      await saveActiveRunRecord(makeRecord())
       const returned = spyOnBridge("cmd:return-to-lobby")
 
       await abandonForAccountSwitch()
 
       expect(returned).not.toHaveBeenCalled()
+      expect(await storedRecord()).toBeNull()
+    })
+
+    it("a switch whose abandon fails still returns a live run to the lobby, once", async () => {
+      install()
+      await startLiveRun()
+      runApi.abandonRun.mockResolvedValue(unreachable())
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      await abandonForAccountSwitch()
+
+      expect(returned).toHaveBeenCalledTimes(1)
+      expect(useRunSession().inRun.value).toBe(false)
+    })
+
+    it("a switch does not send a run that started meanwhile to the lobby", async () => {
+      install()
+      await startLiveRun()
+      // The abandon is slow; a new run starts on the (new) account while it is on its way.
+      let finishAbandon: () => void = () => undefined
+      runApi.abandonRun.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finishAbandon = () => resolve(ok({ state: buildPlayerStateDto() }))
+          })
+      )
+      const returned = spyOnBridge("cmd:return-to-lobby")
+
+      const switching = abandonForAccountSwitch()
+      await settle()
+      runApi.startRun.mockResolvedValueOnce(startResponse("run-new"))
+      await startRun()
+      finishAbandon()
+      await switching
+      await settle()
+
+      expect(returned).not.toHaveBeenCalled()
+      expect(useRunSession().inRun.value).toBe(true)
     })
   })
 })

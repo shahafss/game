@@ -1,8 +1,11 @@
 /**
  * Lightweight math helpers for the simulation loop.
- * Kept allocation-free: the nearest-enemy search returns null or an index
- * into the caller's array so we never produce new objects per frame.
+ * Kept allocation-free: the nearest-target searches return null or an entry
+ * of the caller's array so we never produce new objects per frame.
  */
+
+import { isInView } from "@/data/visibleView.rules"
+import type { ViewRect } from "@/data/visibleView.rules"
 
 export interface Point2 {
   x: number
@@ -13,40 +16,6 @@ export const distanceSquared = (a: Point2, b: Point2): number => {
   const dx = b.x - a.x
   const dy = b.y - a.y
   return dx * dx + dy * dy
-}
-
-/**
- * Nearest-within-radius search. Iterates the candidates array and returns
- * the closest alive entity, or null. The `positionOf` callback decouples
- * the caller's entity shape from Point2 (e.g. Enemy stores its position
- * on `.sprite`), and `isAlive` filters out pooled-but-inactive slots
- * without allocating a filtered array.
- *
- * Distance formula: d = sqrt((x2-x1)^2 + (y2-y1)^2). We only compare
- * squared distances here so no sqrt is needed in the hot path.
- */
-export const nearest = <T>(
-  origin: Point2,
-  candidates: readonly T[],
-  isAlive: (candidate: T) => boolean,
-  positionOf: (candidate: T) => Point2,
-  maxRangeSq = Number.POSITIVE_INFINITY
-): T | null => {
-  let best: T | null = null
-  let bestDistSq = maxRangeSq
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i]
-    if (!isAlive(c)) continue
-    const pos = positionOf(c)
-    const dx = pos.x - origin.x
-    const dy = pos.y - origin.y
-    const d = dx * dx + dy * dy
-    if (d < bestDistSq) {
-      bestDistSq = d
-      best = c
-    }
-  }
-  return best
 }
 
 interface TargetLike {
@@ -60,22 +29,27 @@ interface TargetLike {
  */
 export type Targetable = TargetLike
 
-const isTargetAlive = (candidate: TargetLike): boolean => candidate.alive
-const targetPosition = (candidate: TargetLike): Point2 => candidate.sprite
+/**
+ * Feature 040 Revision 3 (research R23): what a locked volley arrow holds, a target that also
+ * counts its spawns (pooled entities are reused, so the lock also stores the count at the attack
+ * and breaks when it changes). Satisfied by both Enemy and Boss.
+ */
+export type LockableTarget = Targetable & { readonly spawnCount: number }
 
 /**
- * Nearest alive target within range across regular enemies and bosses, by
- * squared distance. Bosses get no priority; ties go to the regular enemy.
- * Allocation-free.
+ * Nearest alive target within range (strict) and inside the visible `view` (edges inclusive;
+ * feature 043, FR-019) across regular enemies and bosses, by squared distance. Bosses get no
+ * priority; ties go to the regular enemy. Allocation-free: no closures or arrays per call.
  */
 export const nearestTarget = <T extends TargetLike>(
   origin: Point2,
   enemies: readonly T[],
   bosses: readonly T[],
-  rangeSq: number
+  rangeSq: number,
+  view: ViewRect
 ): T | null => {
-  const nearestEnemy = nearest(origin, enemies, isTargetAlive, targetPosition, rangeSq)
-  const nearestBoss = nearest(origin, bosses, isTargetAlive, targetPosition, rangeSq)
+  const nearestEnemy = nearestInView(origin, enemies, rangeSq, view, null)
+  const nearestBoss = nearestInView(origin, bosses, rangeSq, view, null)
   if (!nearestEnemy) return nearestBoss
   if (!nearestBoss) return nearestEnemy
   return distanceSquared(origin, nearestBoss.sprite) < distanceSquared(origin, nearestEnemy.sprite)
@@ -84,19 +58,20 @@ export const nearestTarget = <T extends TargetLike>(
 }
 
 /**
- * Nearest alive target within range that is not in `excluded` (the sprites a projectile already
- * hit), across regular enemies and bosses. Ties go to the regular enemy, as in nearestTarget.
- * Allocation-free: no closures or arrays are created per call.
+ * Nearest alive target within range and inside the visible `view` that is not in `excluded` (the
+ * sprites a projectile already hit), across regular enemies and bosses. Ties go to the regular
+ * enemy, as in nearestTarget. Allocation-free: no closures or arrays are created per call.
  */
 export const nearestUnhitTarget = <T extends TargetLike>(
   origin: Point2,
   enemies: readonly T[],
   bosses: readonly T[],
   maxDistSq: number,
-  excluded: ReadonlySet<unknown>
+  excluded: ReadonlySet<unknown>,
+  view: ViewRect
 ): T | null => {
-  const nearestEnemy = nearestUnexcluded(origin, enemies, maxDistSq, excluded)
-  const nearestBoss = nearestUnexcluded(origin, bosses, maxDistSq, excluded)
+  const nearestEnemy = nearestInView(origin, enemies, maxDistSq, view, excluded)
+  const nearestBoss = nearestInView(origin, bosses, maxDistSq, view, excluded)
   if (!nearestEnemy) return nearestBoss
   if (!nearestBoss) return nearestEnemy
   return distanceSquared(origin, nearestBoss.sprite) < distanceSquared(origin, nearestEnemy.sprite)
@@ -104,20 +79,28 @@ export const nearestUnhitTarget = <T extends TargetLike>(
     : nearestEnemy
 }
 
-const nearestUnexcluded = <T extends TargetLike>(
+/**
+ * The scan of both helpers above: the nearest alive candidate closer than `maxDistSq` (strict),
+ * inside `view` and, when `excluded` is given, whose sprite is not in it. A direct loop, so the
+ * view test needs no callback (feature 043, research R7).
+ */
+const nearestInView = <T extends TargetLike>(
   origin: Point2,
   candidates: readonly T[],
   maxDistSq: number,
-  excluded: ReadonlySet<unknown>
+  view: ViewRect,
+  excluded: ReadonlySet<unknown> | null
 ): T | null => {
   let best: T | null = null
   let bestDistSq = maxDistSq
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i]
     if (!candidate.alive) continue
-    if (excluded.has(candidate.sprite)) continue
-    const dx = candidate.sprite.x - origin.x
-    const dy = candidate.sprite.y - origin.y
+    const sprite = candidate.sprite
+    if (!isInView(sprite.x, sprite.y, view)) continue
+    if (excluded !== null && excluded.has(sprite)) continue
+    const dx = sprite.x - origin.x
+    const dy = sprite.y - origin.y
     const distSq = dx * dx + dy * dy
     if (distSq < bestDistSq) {
       bestDistSq = distSq

@@ -115,7 +115,8 @@ const meanKillValue = (
 /**
  * The sum of `valueOf` over every scheduled kill of a full run: the regular stream (a Simpson sum
  * over 1-s cells of `spawnRateAt` x the mix's mean value; a cell never straddles a change of the
- * mix, which falls on a whole second) and the timeline's events. Mini-bosses and bosses are not
+ * mix nor a knot of the piecewise-linear rate (feature 041), which fall on whole seconds) and the
+ * timeline's events. Mini-bosses and bosses are not
  * kills here: their chests roll per slot (feature 026).
  */
 const sumOverKills = (
