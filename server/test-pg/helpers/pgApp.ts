@@ -89,6 +89,10 @@ export async function createPgApp(
 ): Promise<PgApp> {
   const databaseUrl = container.getConnectionUri()
   const pool = new Pool({ connectionString: databaseUrl, max: TEST_POOL_SIZE })
+  // pool.end() resolves before its sockets have closed, so stopping the container right after
+  // close() can still reach an ending client ("terminating connection due to administrator
+  // command"). The pool re-emits that as "error"; without a listener it is an uncaught exception.
+  pool.on("error", () => {})
   await migrate(drizzle(pool, { schema }), migrationsConfig)
 
   const config: AppConfig = {
