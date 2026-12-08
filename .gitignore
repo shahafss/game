@@ -32,3 +32,7 @@ coverage/
 # Claude Code local state
 .claude/settings.local.json
 .claude/worktrees/
+
+# npm is the package manager (package-lock.json); a stray pnpm lockfile makes Railway build with pnpm
+pnpm-lock.yaml
+pnpm-workspace.yaml
